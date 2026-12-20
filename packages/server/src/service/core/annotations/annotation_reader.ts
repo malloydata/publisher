@@ -856,7 +856,7 @@ export interface RouteSpec {
  * - `flag`: a bare word, with no value.
  * - `properties`: keys the author names (`query_metadata.team=`), each a
  *   string.
- * - a list of words: one of them, quoted.
+ * - a list of words: one of them, quoted or bare.
  */
 export type KeyValue =
    | "string"
@@ -876,7 +876,10 @@ export interface KeySpec {
    value?: KeyValue;
    /** The note is refused without it. */
    required?: true;
-   /** Other keys, each with its value, that the key is read only beside. */
+   /**
+    * Other keys, each with its value, the key must be written beside: a note
+    * that writes it without them is refused.
+    */
    needs?: Readonly<Record<string, string>>;
    /**
     * The key passes the route's key check, and a later check then refuses
@@ -1264,7 +1267,7 @@ const MATERIALIZE_KEY_TYPES: Readonly<Record<string, KeySpec>> = {
       value: "column",
       needs: INCREMENTAL,
       onResult: "invalid",
-      note: "the column a new row is found by",
+      note: "the column a new row is found by; a list of columns only on an incremental pair table",
    },
    merge_key: {
       value: "columns",
@@ -1364,7 +1367,7 @@ const PERSIST_KEY_TYPES: Readonly<Record<string, KeySpec>> = {
    persist: {
       value: "flag",
       refusedAs: "persist-retired",
-      note: "`#@ -persist` stays valid: it opts a reader out",
+      note: "`#@ -persist`, a deletion, writes nothing and stays valid: it opts a reader out",
    },
    name: PERSIST_RETIRED,
    storage: PERSIST_RETIRED,
@@ -1394,7 +1397,12 @@ const COLUMN_KEY_TYPES: Readonly<Record<string, KeySpec>> = {
 
 /** `#(filter)`'s keys, typed. */
 const FILTER_KEY_TYPES: Readonly<Record<string, KeySpec>> = {
-   dimension: { value: "column", required: true },
+   dimension: {
+      value: "column",
+      required: true,
+      unchecked: true,
+      note: "a dimension of the source",
+   },
    type: {
       value: ["equal", "in", "like", "greater_than", "less_than"],
       required: true,
@@ -1451,7 +1459,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       grammar:
          'MOTLY tag properties, written `#(index)` exactly, on a line of its own. `refresh` is `"full"` or `"incremental"`; `freshness.window` and `freshness.fallback` as on `#(materialize)`. A bare word (`#(index) primary_key`), another note on the same line, or a value its key does not take fails the load as `index-invalid`.',
       summary:
-         "MOTLY tag properties, written `#(index)` exactly, on a line of its own. Publisher reports the keys as the dimension's `indexPolicy` and acts on none of them. A bare word (`#(index) primary_key`), another note on the same line, or a value its key does not take fails the load as `index-invalid`; over a source with a stored table, any key fails as `freshness-key-on-follower`.",
+         "MOTLY tag properties, written `#(index)` exactly, on a line of its own. Publisher reports `freshness.window` as the dimension's `indexPolicy` and acts on it nowhere. A bare word (`#(index) primary_key`), another note on the same line, or a value its key does not take fails the load as `index-invalid`; over a source with a stored table, any key fails as `freshness-key-on-follower`.",
       keyTypes: INDEX_KEY_TYPES,
       keys: INDEX_KEYS,
       groups: INDEX_GROUPS,

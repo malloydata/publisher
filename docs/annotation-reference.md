@@ -62,13 +62,12 @@ misspelling of it. An **alias** is an older spelling read as its route; the near
 suggests one, so `#(text)` is not taken for a misspelled `#(test)`.
 
 **Freshness keys.** The `freshness` group on `#(materialize)`, `#@`, `#(rollup)`, `#(extract)` and
-`#(index)` is described in [freshness.md](freshness.md), with what 0.25.0 does and the planned
-freshness design v1. On `#(index)`, Publisher reports `freshness.window` as the dimension's
-`indexPolicy` and acts on it nowhere. An index takes only `freshness.window`, and only over a live
-source: `refresh=` on it fails the load as `freshness-key-unknown`, `freshness.fallback=` as
-`freshness-fallback-not-allowed`, and any freshness key on a rollup or index whose source has a
-stored table as `freshness-key-on-follower`. Each key's value type, and which keys a later check
-refuses, are listed under its route below.
+`#(index)` is described in [freshness.md](freshness.md). On `#(index)`, Publisher reports
+`freshness.window` as the dimension's `indexPolicy` and acts on it nowhere. An index takes only
+`freshness.window`, and only over a live source: `refresh=` on it fails the load as
+`freshness-key-unknown`, `freshness.fallback=` as `freshness-fallback-not-allowed`, and any
+freshness key on a rollup or index whose source has a stored table as `freshness-key-on-follower`.
+Each key's value type, and which keys a later check refuses, are listed under its route below.
 
 <!-- annotation-reference:start (generated from PUBLISHER_ROUTES in packages/server/src/service/annotation_reader.ts; run `bun run generate-annotation-reference`) -->
 
@@ -157,7 +156,7 @@ Deprecated: any note on it where it attaches is `deprecated-agent-hidden`, which
 - **Attaches to:** A source, a named query, a dimension, a measure, a view or a join. Anywhere else: `dbmeta-invalid`, which fails the load.
 - **Payload:** MOTLY tag properties. A connection with `dbmeta` on writes it.
 - **Keys:** `description`. Closed: any other key is `dbmeta-unknown-key`, which fails the load.
-  - `description=`: a quoted string; its value's type is not checked; the database's description of the table or column; a key under it is `dbmeta-unknown-key`.
+  - `description=`: a quoted string (not checked); the database's description of the table or column; a key under it is `dbmeta-unknown-key`.
 - **Does not parse:** `dbmeta-unparseable`, which fails the load.
 - **Before a statement that declares two or more fields:** `dbmeta-invalid`, which fails the load.
 
@@ -182,9 +181,9 @@ Retired: any note on it, wherever it is written, is `dbt-retired`, which fails t
 - **Keys:** `freshness`, `into`, `lookback`, `merge_key`, `query_metadata`, `refresh`, `watermark`. Closed: any other key is `extract-unknown-key`, which fails the load.
   - `into=`: a quoted table name; required; `<connection>.<table>`, exactly two plain names.
   - `refresh=`: `"full"` or `"incremental"`.
-  - `watermark=`: a column name; read only beside `refresh="incremental"`.
-  - `merge_key=`: a column name, or a list of them; read only beside `refresh="incremental"`, `watermark="<column>"`; one column: a list of more than one is `extract-merge-key-invalid`.
-  - `lookback=`: a duration, or an unquoted number; read only beside `refresh="incremental"`, `watermark="<column>"`; a number over a numeric watermark.
+  - `watermark=`: a column name; refused without `refresh="incremental"`.
+  - `merge_key=`: a column name, or a list of them; refused without `refresh="incremental"`, `watermark="<column>"`; one column: a list of more than one is `extract-merge-key-invalid`.
+  - `lookback=`: a duration, or an unquoted number; refused without `refresh="incremental"`, `watermark="<column>"`; a number over a numeric watermark.
   - `freshness.window=`: a duration: a whole number and `s`, `m`, `h`, `d` or `w` (`"2d"`).
   - `freshness.max=`: a duration: a whole number and `s`, `m`, `h`, `d` or `w` (`"2d"`); no shorter than the window; default twice the window.
   - `query_metadata.<property>=`: a property the author names (`query_metadata.team="growth"`), each a quoted string.
@@ -198,11 +197,11 @@ Deprecated: any note on it where it attaches is `deprecated-filter`, which warns
 - **Attaches to:** A source. The model file (`##`), a named query, a given, a dimension, a measure, a view or a join: `filter-invalid`, naming the JSON form on a field as the notebook filter-bar setting it is, which warns.
 - **Payload:** Deprecated: write `given:` (docs/givens.md). MOTLY tag properties, written above the `source:` statement. Keys and flags are read in any case. The JSON form on a field (`#(filter) {"type": "Star"}`) is a notebook filter-bar setting Publisher does not read.
 - **Keys:** `dimension`, `implicit`, `name`, `required`, `type`. Closed: any other key is `filter-unknown-key`, which warns (the route's enforcement is `warn`).
-  - `dimension=`: a column name; required.
+  - `dimension=`: a column name (not checked); required; a dimension of the source.
   - `type=`: `"equal"`, `"in"`, `"like"`, `"greater_than"` or `"less_than"`; required.
-  - `name=`: a quoted string; its value's type is not checked; the dimension's name, by default.
-  - `implicit=`: a bare flag, with no value.
-  - `required=`: a bare flag, with no value; never `required=true`.
+  - `name=`: a quoted string (not checked); the dimension's name, by default.
+  - `implicit`: a bare flag, with no value.
+  - `required`: a bare flag, with no value; never `required=true`.
 - **Does not parse:** `filter-unparseable` for a note read as written that is not tag properties; a key it does not read is `filter-unknown-key`, and a missing or bad value `filter-invalid`, which warns (the route's enforcement is `warn`).
 - **Before a statement that declares two or more fields:** `filter-invalid`, which warns (the route's enforcement is `warn`).
 
@@ -216,7 +215,7 @@ Deprecated: any note on it where it attaches is `deprecated-filters`, which warn
 ### `#(index)`
 
 - **Attaches to:** A dimension. Anywhere else: `index-invalid`, which fails the load.
-- **Payload:** MOTLY tag properties, written `#(index)` exactly, on a line of its own. Publisher reports the keys as the dimension's `indexPolicy` and acts on none of them. A bare word (`#(index) primary_key`), another note on the same line, or a value its key does not take fails the load as `index-invalid`; over a source with a stored table, any key fails as `freshness-key-on-follower`.
+- **Payload:** MOTLY tag properties, written `#(index)` exactly, on a line of its own. Publisher reports `freshness.window` as the dimension's `indexPolicy` and acts on it nowhere. A bare word (`#(index) primary_key`), another note on the same line, or a value its key does not take fails the load as `index-invalid`; over a source with a stored table, any key fails as `freshness-key-on-follower`.
 - **Keys:** `freshness`, `refresh`. Closed: any other key is `index-unknown-key`, which fails the load.
   - `refresh=`: `"full"` or `"incremental"`; it passes the key check, then any note writing it fails the load as `freshness-key-unknown`.
   - `freshness.window=`: a duration: a whole number and `s`, `m`, `h`, `d` or `w` (`"2d"`).
@@ -251,11 +250,11 @@ Retired: any note on it, wherever it is written, is `ingest-retired`, which fail
 - **Payload:** MOTLY tag properties. On a view or a named query it stores the result, as `#@ persist` there did: the keys marked so below are refused there, as `materialize-view-invalid` or `materialize-query-invalid`, or `materialize-retired-key`.
 - **Keys:** `freshness`, `inline`, `lookback`, `merge_key`, `name`, `query_metadata`, `refresh`, `storage`, `watermark`. Closed: any other key is `materialize-unknown-key`, which fails the load.
   - `name=`: a quoted table name; the stored table.
-  - `storage=`: refused whatever its value: `storage-retired`, which fails the load; retired: the refusal names the `#(extract)` to write; an empty value is `materialize-invalid`; on a view or a named query: `materialize-retired-key`.
+  - `storage=`: refused: `storage-retired`, which fails the load; retired: the refusal names the `#(extract)` to write; an empty value is `materialize-invalid`; on a view or a named query: `materialize-retired-key`.
   - `refresh=`: `"full"` or `"incremental"`; on a view or a named query, `incremental` is refused as the incremental keys are.
-  - `watermark=`: a column name; read only beside `refresh="incremental"`; the column a new row is found by; on a view or a named query: `materialize-view-invalid` or `materialize-query-invalid`.
-  - `merge_key=`: a column name, or a list of them; read only beside `refresh="incremental"`, `watermark="<column>"`; no column twice, and not the watermark; on a view or a named query: `materialize-view-invalid` or `materialize-query-invalid`.
-  - `lookback=`: a duration: a whole number and `s`, `m`, `h`, `d` or `w` (`"2d"`); read only beside `refresh="incremental"`, `watermark="<column>"`, `merge_key="<column>"`; how late a row may arrive; at most 365 days, over a date or timestamp watermark; on a view or a named query: `materialize-view-invalid` or `materialize-query-invalid`.
+  - `watermark=`: a column name; refused without `refresh="incremental"`; the column a new row is found by; a list of columns only on an incremental pair table; on a view or a named query: `materialize-view-invalid` or `materialize-query-invalid`.
+  - `merge_key=`: a column name, or a list of them; refused without `refresh="incremental"`, `watermark="<column>"`; no column twice, and not the watermark; on a view or a named query: `materialize-view-invalid` or `materialize-query-invalid`.
+  - `lookback=`: a duration: a whole number and `s`, `m`, `h`, `d` or `w` (`"2d"`); refused without `refresh="incremental"`, `watermark="<column>"`, `merge_key="<column>"`; how late a row may arrive; at most 365 days, over a date or timestamp watermark; on a view or a named query: `materialize-view-invalid` or `materialize-query-invalid`.
   - `freshness.window=`: a duration: a whole number and `s`, `m`, `h`, `d` or `w` (`"2d"`).
   - `freshness.max=`: a duration: a whole number and `s`, `m`, `h`, `d` or `w` (`"2d"`); no shorter than the window; default twice the window; read from this declaration only.
   - `freshness.fallback=`: `"live"` or `"refuse"`; the retired `stale_ok` and `fail` fail the load.
@@ -285,7 +284,7 @@ A retired spelling of `#(rollup)`, no longer read: any note on it fails the load
 - **Keys:** `freshness`, `grain`, `name`, `storage`. Closed: any other key is `rollup-unknown-key`, which fails the load.
   - `grain=`: a list of field names; required; the dimensions to store the measure at.
   - `name=`: a quoted string; `[container.]prefix`: the container places the table, the prefix names it.
-  - `storage=`: refused whatever its value: `storage-retired`, which fails the load; retired; an empty value is `rollup-invalid`.
+  - `storage=`: refused: `storage-retired`, which fails the load; retired; an empty value is `rollup-invalid`.
   - `freshness.window=`: a duration: a whole number and `s`, `m`, `h`, `d` or `w` (`"2d"`).
   - `freshness.max=`: a duration: a whole number and `s`, `m`, `h`, `d` or `w` (`"2d"`); no shorter than the window; default twice the window.
   - `freshness.fallback=`: `"live"` or `"refuse"`; the retired `stale_ok` and `fail` fail the load.
@@ -345,17 +344,17 @@ Retired, an older spelling of `#(markdown)`: any note on it, wherever it is writ
 - **Attaches to:** `#@ persist` attaches to a source, a named query or a view. Anywhere else: `persist-invalid`, which fails the load.
 - **Payload:** MOTLY tag properties: Malloy's `persist` directive. A positive `#@ persist` an author writes, on a source, a view or a named query, fails the load as `persist-retired`, its rewrite the `#(materialize)` line carrying the same keys; on a view or a named query, each of Publisher's keys it writes also fails as `persist-retired-key`. The retired `preaggregate` directive (`#@ preaggregate`, `#@ -preaggregate`) fails the load as `preaggregate-retired`, with the `#(rollup)` line to write instead.
 - **Keys:** `freshness`, `lookback`, `merge_key`, `name`, `persist`, `query_metadata`, `refresh`, `storage`, `watermark`. Closed: any other key is `persist-unknown-key`, which fails the load.
-  - `persist=`: a bare flag, with no value; `#@ -persist` stays valid: it opts a reader out; it passes the key check, then any note writing it fails the load as `persist-retired`.
-  - `name=`: refused whatever its value: `persist-retired-key`, which fails the load; on a view or a named query; on a source the whole line is `persist-retired`.
-  - `storage=`: refused whatever its value: `persist-retired-key`, which fails the load; on a view or a named query; on a source the whole line is `persist-retired`.
-  - `refresh=`: refused whatever its value: `persist-retired-key`, which fails the load; on a view or a named query; on a source the whole line is `persist-retired`.
-  - `watermark=`: refused whatever its value: `persist-retired-key`, which fails the load; on a view or a named query; on a source the whole line is `persist-retired`.
-  - `merge_key=`: refused whatever its value: `persist-retired-key`, which fails the load; on a view or a named query; on a source the whole line is `persist-retired`.
-  - `lookback=`: refused whatever its value: `persist-retired-key`, which fails the load; on a view or a named query; on a source the whole line is `persist-retired`.
-  - `freshness.window=`: refused whatever its value: `persist-retired-key`, which fails the load; on a view or a named query; on a source the whole line is `persist-retired`.
-  - `freshness.max=`: refused whatever its value: `persist-retired-key`, which fails the load; on a view or a named query; on a source the whole line is `persist-retired`.
-  - `freshness.fallback=`: refused whatever its value: `persist-retired-key`, which fails the load; on a view or a named query; on a source the whole line is `persist-retired`.
-  - `query_metadata=`: refused whatever its value: `persist-retired-key`, which fails the load; on a view or a named query; on a source the whole line is `persist-retired`.
+  - `persist`: a bare flag, with no value; `#@ -persist`, a deletion, writes nothing and stays valid: it opts a reader out; it passes the key check, then any note writing it fails the load as `persist-retired`.
+  - `name=`: refused: `persist-retired-key`, which fails the load; on a view or a named query; on a source the whole line is `persist-retired`.
+  - `storage=`: refused: `persist-retired-key`, which fails the load; on a view or a named query; on a source the whole line is `persist-retired`.
+  - `refresh=`: refused: `persist-retired-key`, which fails the load; on a view or a named query; on a source the whole line is `persist-retired`.
+  - `watermark=`: refused: `persist-retired-key`, which fails the load; on a view or a named query; on a source the whole line is `persist-retired`.
+  - `merge_key=`: refused: `persist-retired-key`, which fails the load; on a view or a named query; on a source the whole line is `persist-retired`.
+  - `lookback=`: refused: `persist-retired-key`, which fails the load; on a view or a named query; on a source the whole line is `persist-retired`.
+  - `freshness.window=`: refused: `persist-retired-key`, which fails the load; on a view or a named query; on a source the whole line is `persist-retired`.
+  - `freshness.max=`: refused: `persist-retired-key`, which fails the load; on a view or a named query; on a source the whole line is `persist-retired`.
+  - `freshness.fallback=`: refused: `persist-retired-key`, which fails the load; on a view or a named query; on a source the whole line is `persist-retired`.
+  - `query_metadata=`: refused: `persist-retired-key`, which fails the load; on a view or a named query; on a source the whole line is `persist-retired`.
 - **Retired keys** (`persist-retired-key`, which fails the load):
   - `sharing=`: set materialization.scope in publisher.json; a source no longer chooses its own sharing.
   - `schedule=`: set materialization.schedule in publisher.json; a source no longer sets its own schedule.

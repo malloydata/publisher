@@ -142,18 +142,17 @@ function keyTypeLine(route: string, path: string, key: KeySpec): string {
    const word = routeCodeWord(route);
    const parts = [
       key.value === undefined
-         ? `refused whatever its value: ${code(key.refusedAs ?? "")}, ${outcome(PUBLISHER_ROUTES[route])}`
-         : valueWords(key.value),
+         ? `refused: ${code(key.refusedAs ?? "")}, ${outcome(PUBLISHER_ROUTES[route])}`
+         : `${valueWords(key.value)}${key.unchecked ? " (not checked)" : ""}`,
    ];
    if (key.required) parts.push("required");
    if (key.needs) {
       parts.push(
-         `read only beside ${Object.entries(key.needs)
+         `refused without ${Object.entries(key.needs)
             .map(([k, v]) => code(`${k}=${v}`))
             .join(", ")}`,
       );
    }
-   if (key.unchecked) parts.push("its value's type is not checked");
    if (key.note) parts.push(key.note);
    if (key.value !== undefined && key.refusedAs) {
       parts.push(
@@ -170,7 +169,11 @@ function keyTypeLine(route: string, path: string, key: KeySpec): string {
       );
    }
    const written =
-      key.value === "properties" ? `${path}.<property>=` : `${path}=`;
+      key.value === "properties"
+         ? `${path}.<property>=`
+         : key.value === "flag"
+           ? path
+           : `${path}=`;
    return `  - ${code(written)}: ${parts.join("; ")}.`;
 }
 

@@ -70,7 +70,10 @@ describe("every closed tag route types its keys", () => {
 // The checks each route is asked through.
 
 /** The codes a check reports on a note: none when it is read cleanly. */
-type Check = (fragment: string, on: "source" | "result") => Promise<string[]>;
+type Check = (
+   fragment: string,
+   on: "source" | "view" | "query",
+) => Promise<string[]>;
 
 const ROWS = `duckdb.sql("""SELECT * FROM (VALUES (1, 'A', 10, TIMESTAMP '2024-01-01')) AS t(id, category, amount, ts)""")`;
 const HEADER = `##! experimental { persistence composite_sources }\n`;
@@ -104,15 +107,17 @@ async function loadCodes(model: string): Promise<string[]> {
    }
 }
 
-/** A view (or a named query's) note, on a source that has one. */
-const onView = (note: string) =>
-   `${HEADER}source: orders is ${ROWS} extend {\n  measure: total is amount.sum()\n  ${note}\n  view: by_category is { group_by: category; aggregate: total }\n}\n`;
+/** A note on a view, or on a named query. */
+const onResult = (note: string, on: "view" | "query") =>
+   on === "view"
+      ? `${HEADER}source: orders is ${ROWS} extend {\n  measure: total is amount.sum()\n  ${note}\n  view: by_category is { group_by: category; aggregate: total }\n}\n`
+      : `${HEADER}source: orders is ${ROWS}\n${note}\nquery: by_category is orders -> { group_by: category; aggregate: total is amount.sum() }\n`;
 
 const CHECKS: Record<string, Check> = {
    materialize: (fragment, on) =>
       loadCodes(
-         on === "result"
-            ? onView(`#(materialize) ${fragment}`)
+         on !== "source"
+            ? onResult(`#(materialize) ${fragment}`, on)
             : `${HEADER}source: raw is ${ROWS}\n#(materialize) ${fragment}\nsource: orders is raw extend { join_one: other is raw on id = other.id }\n`,
       ),
    rollup: (fragment) =>
@@ -121,8 +126,8 @@ const CHECKS: Record<string, Check> = {
       ),
    "@": (fragment, on) =>
       loadCodes(
-         on === "result"
-            ? onView(`#@ ${fragment}`)
+         on !== "source"
+            ? onResult(`#@ ${fragment}`, on)
             : `${HEADER}source: raw is ${ROWS}\n#@ ${fragment}\nsource: daily is raw -> { group_by: category; aggregate: total is amount.sum() }\n`,
       ),
    index: (fragment) =>
@@ -178,7 +183,8 @@ function samples(
       case "column":
          return {
             good: `${keyPath}="${column}"`,
-            bad: `${keyPath}=["${column}", "id"]`,
+            // No space inside: a space would split the note into words.
+            bad: `${keyPath}=["${column}","id"]`,
          };
       case "columns":
          return { good: `${keyPath}=["${column}"]`, bad: `${keyPath}=[]` };
@@ -221,6 +227,12 @@ function note(route: string, keyPath: string, written: string[]): string {
    return [...base, ...written].join(" ");
 }
 
+/** `codes` refuse the note with a code of a reader's, other than `but`. */
+function refusedFor(codes: string[], but?: string): void {
+   expect(codes.filter((c) => c.startsWith("uncoded"))).toEqual([]);
+   expect(codes.filter((c) => c !== but).length).toBeGreaterThan(0);
+}
+
 const settings = installSettings({ env: {} });
 usePackageLoadPool();
 afterAll(() => settings.restore());
@@ -232,24 +244,35 @@ describe("the readers take and refuse what the typed keys say", () => {
       if (!check) continue;
       for (const [keyPath, key] of Object.entries(spec.keyTypes ?? {})) {
          const label = `#(${route}) ${keyPath}=`;
-         const expected = key.refusedAs ? [key.refusedAs] : [];
+         const word = route === "@" ? "persist" : route;
          const with_ = (written: string) => [...needed(route, key), written];
+         const written = key.value
+            ? samples(route, keyPath, key.value).good
+            : `${keyPath}="x"`;
          if (key.onResult) {
-            it(`${label} on a view is ${key.onResult}`, async () => {
-               const word = route === "@" ? "persist" : route;
-               const written = key.value
-                  ? samples(route, keyPath, key.value).good
-                  : `${keyPath}="x"`;
-               const codes = await check(
-                  note(route, keyPath, with_(written)),
-                  "result",
-               );
-               expect(codes).toContain(
-                  key.onResult === "invalid"
-                     ? `${word}-view-invalid`
-                     : `${word}-retired-key`,
-               );
-            }, 60000);
+            for (const on of ["view", "query"] as const) {
+               it(`${label} on a ${on} is ${key.onResult}`, async () => {
+                  const codes = await check(
+                     note(route, keyPath, with_(written)),
+                     on,
+                  );
+                  expect(codes).toContain(
+                     key.onResult === "invalid"
+                        ? `${word}-${on}-invalid`
+                        : `${word}-retired-key`,
+                  );
+               }, 60000);
+            }
+         } else if (route === "materialize" && !key.refusedAs) {
+            for (const on of ["view", "query"] as const) {
+               it(`${label} is read on a ${on}`, async () => {
+                  const codes = await check(
+                     note(route, keyPath, with_(written)),
+                     on,
+                  );
+                  expect(codes).toEqual([]);
+               }, 60000);
+            }
          }
          if (key.value === undefined) {
             const refusedAs = key.refusedAs;
@@ -258,8 +281,8 @@ describe("the readers take and refuse what the typed keys say", () => {
             if (refusedAs === undefined) continue;
             // The `#@` route's keys are Publisher's only on a view or a
             // named query: on a source the whole line is `persist-retired`.
-            const on = route === "@" ? "result" : "source";
-            it(`${label} is refused as ${key.refusedAs} on a ${on === "result" ? "view" : "source"}`, async () => {
+            const on = route === "@" ? "view" : "source";
+            it(`${label} is refused as ${refusedAs} on a ${on}`, async () => {
                // A key refused whatever its value: any string stands in.
                const codes = await check(
                   note(route, keyPath, [`${keyPath}="x"`]),
@@ -275,21 +298,36 @@ describe("the readers take and refuse what the typed keys say", () => {
                note(route, keyPath, with_(good)),
                "source",
             );
-            if (key.refusedAs) expect(codes).toContain(key.refusedAs);
-            else expect(codes).toEqual(expected);
+            expect(codes).toEqual(key.refusedAs ? [key.refusedAs] : []);
          }, 60000);
-         it(`${label} ${key.unchecked ? "does not check" : "refuses"} a value of another type`, async () => {
-            const codes = await check(
-               note(route, keyPath, with_(bad)),
-               "source",
-            );
-            if (key.unchecked) expect(codes).toEqual([]);
-            else expect(codes.length).toBeGreaterThan(0);
-         }, 60000);
+         // A flag refused whenever it is written (`#@ persist`) has no
+         // value of another type to refuse.
+         if (!(key.value === "flag" && key.refusedAs))
+            it(`${label} ${key.unchecked ? "does not check" : "refuses"} a value of another type`, async () => {
+               const codes = await check(
+                  note(route, keyPath, with_(bad)),
+                  "source",
+               );
+               if (key.unchecked) expect(codes).toEqual([]);
+               // Refused for the value, not only for the key.
+               else refusedFor(codes, key.refusedAs);
+            }, 60000);
          if (key.required) {
             it(`${label} is required`, async () => {
-               const codes = await check(note(route, keyPath, []), "source");
-               expect(codes.length).toBeGreaterThan(0);
+               refusedFor(await check(note(route, keyPath, []), "source"));
+            }, 60000);
+         }
+         for (const need of Object.keys(key.needs ?? {})) {
+            it(`${label} is refused without ${need}=`, async () => {
+               const others = needed(route, key).filter(
+                  (text) => !text.startsWith(`${need}=`),
+               );
+               refusedFor(
+                  await check(
+                     note(route, keyPath, [...others, good]),
+                     "source",
+                  ),
+               );
             }, 60000);
          }
       }
