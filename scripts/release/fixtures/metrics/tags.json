@@ -1,0 +1,26 @@
+[
+  { "tag": "v0.9.0", "date": "2026-11-01T00:00:00Z", "commits": [] },
+  {
+    "tag": "v1.0.0",
+    "date": "2026-12-02T00:00:00Z",
+    "commits": [
+      { "sha": "m101", "subject": "feat(server): a feature (#101)" },
+      { "sha": "x1", "subject": "chore: a direct commit" }
+    ]
+  },
+  {
+    "tag": "v1.0.1",
+    "date": "2026-12-03T12:00:00Z",
+    "commits": [
+      { "sha": "m102", "subject": "fix(server): a regression fix (#102)" },
+      { "sha": "m103", "subject": "Revert \"feat(server): a feature\" (#103)" }
+    ]
+  },
+  {
+    "tag": "v1.1.0",
+    "date": "2026-12-05T00:00:00Z",
+    "commits": [{ "sha": "x2", "subject": "revert: undo a direct commit" }]
+  },
+  { "tag": "v1.0.2", "date": "2026-12-06T00:00:00Z", "commits": [] },
+  { "tag": "v1.1.1", "date": "2026-12-09T00:00:00Z", "commits": [] }
+]
