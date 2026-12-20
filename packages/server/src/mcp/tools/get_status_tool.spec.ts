@@ -342,4 +342,41 @@ describe("get_status", () => {
          },
       ]);
    });
+
+   it("passes the scheduler's counts through, and leaves them off a package URL", async () => {
+      const materializationScheduler = {
+         enabled: true,
+         intervalMs: 60_000,
+         maxRuns: 4,
+         inFlight: 1,
+         schedules: {
+            armed: 2,
+            due: 0,
+            held: 1,
+            stuck: 0,
+            disarmed: 1,
+            failing: 0,
+         },
+      };
+      const store = {
+         getStatus: async () =>
+            ({
+               initialized: true,
+               operationalState: "serving",
+               environments: [{ name: "local", packages: [{ name: "pkg" }] }],
+               materializationScheduler,
+            }) as never,
+      };
+      const payload = parse(await captureHandler(store)());
+      expect(payload.materializationScheduler).toEqual(
+         materializationScheduler,
+      );
+      const scoped = parse(
+         await captureHandler(store, {
+            environment: "local",
+            package: "pkg",
+         } as PackageUrlScope)(),
+      );
+      expect(scoped.materializationScheduler).toBeUndefined();
+   });
 });
