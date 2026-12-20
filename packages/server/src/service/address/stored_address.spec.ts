@@ -53,6 +53,7 @@ describe("storedTextAddress (publisher-stored/1)", () => {
          { tableFold: "name=a.b" },
          { upstream: [["pg", "table", "orders", [["id", "INTEGER"]]]] },
          { packageFiles: [{ path: "data/o.csv" }] },
+         { packageFiles: [{ path: "data/o.csv", versionId: "1.0.0" }] },
          { versionId: "1.0.0" },
       ];
       const all = moved.map(address);
@@ -68,6 +69,18 @@ describe("storedTextAddress (publisher-stored/1)", () => {
       expect(rollup(["a"], ["m"])).toBe(rollup(["a"], ["m"]));
       expect(rollup(["a"], ["m"])).not.toBe(rollup(["b"], ["m"]));
       expect(rollup(["a"], ["m"])).not.toBe(rollup(["a"], ["n"]));
+   });
+
+   it("hashes a #(materialize) annotation's content keys", () => {
+      const inline = (materialize?: StoredText["materialize"]) =>
+         address({ text: { ...BASE.text, materialize } });
+      expect(inline({ inline: ["a"] })).not.toBe(inline(undefined));
+      expect(inline({ inline: ["a"] })).not.toBe(inline({ inline: ["b"] }));
+      expect(inline({ inline: ["a", "b"], lanes: ["a", "b"] })).not.toBe(
+         inline({ inline: ["a", "b"], lanes: ["b", "a"] }),
+      );
+      // No content key: the address as before the key existed.
+      expect(inline(undefined)).toBe(storedTextAddress(BASE));
    });
 
    it("hashes a package file by its content when it has it", () => {
@@ -166,6 +179,8 @@ describe("every input of the text address moves it", () => {
          ...BASE.text,
          kind: "rollup",
          rollup: { grain: ["a"], measures: ["m"] },
+         materialize: { inline: ["j"], lanes: ["j", "k"] },
+         inheritedView: "v",
       },
       tableFold: "name=a.b",
       upstream: [["pg", "table", "orders", [["id", "INTEGER"]]]],
@@ -199,6 +214,8 @@ describe("every input of the text address moves it", () => {
       givens: { givens: ["K :: number is 1"] },
       flags: { flags: ["##! experimental.x"] },
       rollup: { rollup: { grain: ["b"], measures: ["m"] } },
+      materialize: { materialize: { inline: ["j", "k"] } },
+      inheritedView: { inheritedView: "w" },
    };
 
    it("pins the inputs, each with its mutation", () => {

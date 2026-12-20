@@ -10,9 +10,8 @@ SPDX-License-Identifier: MIT
 
 # A reading through an intermediate applies the filtered parent's filter
 
-`deals` is stored with `extend { where: not is_deleted }`; its table holds
-every deal, deleted ones included, and the filter applies when the table is
-read. `w` is stored over it through a `select: *` wrapper (`deals_wide is
+`deals` is stored with `extend { where: not is_deleted }`; its build applies
+that filter, and every reading of its table applies it again. `w` is stored over it through a `select: *` wrapper (`deals_wide is
 deals -> { select: * }`), and must count only the deals the parent's own
 filter admits. A chain that rebinds the parent's table without its filter
 counts deleted deals and reports `reused`. The other readings (an extension,
@@ -38,14 +37,14 @@ Not deleted: 100 + 200 + 50 = 350. All rows: 1350.
 
 source: t is orders_pg.table('public.frpw_deals')
 
-#@ persist name="frpw_deals_t"
+#(materialize) name="frpw_deals_t"
 source: deals is t -> { select: * } extend {
   where: not is_deleted
 }
 
 source: deals_wide is deals -> { select: * }
 
-#@ persist name="frpw_w"
+#(materialize) name="frpw_w"
 source: w is deals_wide -> { aggregate: total is amount.sum() }
 ```
 
@@ -68,8 +67,8 @@ Expect:
 
 ## Operator orders_pg
 
-The parent's table holds the deleted deal: the filter is a reading, not a
-property of the rows.
+The parent's table holds only the deals its own filter admits: its build
+applies the `where:`.
 
 ```sql
 SELECT count(*) AS n FROM frpw_deals_t;
@@ -79,4 +78,4 @@ Expect:
 
 | n:int |
 | ----- |
-| 4     |
+| 3     |

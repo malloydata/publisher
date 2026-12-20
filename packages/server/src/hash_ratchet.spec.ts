@@ -73,13 +73,7 @@ const CANONICAL_ENCODERS: Record<string, Allowed> = {
 };
 
 /** Files whose hashes spell a type with a live speller, not `addressSpelling`. */
-const LIVE_SPELLINGS: Record<string, Allowed> = {
-   "service/materialization/domain/column_contract.ts": {
-      count: 1,
-      reason:
-         "contractDigest: moves onto addressSpelling/1 at the 0.28.0 flip (PR-3)",
-   },
-};
+const LIVE_SPELLINGS: Record<string, Allowed> = {};
 
 /** Files whose hashes keep a preimage framed by hand. */
 const OWN_FRAMING: Record<string, Allowed> = {
@@ -595,8 +589,8 @@ function scan(): Record<keyof Sites, Record<string, number>> {
  * How many files the lists name, and how many sites they allow, together.
  * Both only fall: a file listed anew lowers another.
  */
-const LISTED_FILES = 22;
-const LISTED_SITES = 32;
+const LISTED_FILES = 21;
+const LISTED_SITES = 31;
 
 const RATCHETS: [keyof Sites, string, Record<string, Allowed>, string][] = [
    [

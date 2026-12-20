@@ -9,7 +9,7 @@
  * on its base's proven gates alone (`rollupGateEnforcedAtRead`), the plan's
  * question, by the build's gate (assertTierEligible) too, and `govern()`
  * grafts and re-proves them on the variant at read. A `#(materialize)` or
- * `#@ persist` source inheriting a row filter is still refused.
+ * `#(materialize)` source inheriting a row filter is still refused.
  */
 
 import { describe, expect, it } from "bun:test";

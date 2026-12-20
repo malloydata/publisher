@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // F-03 through a real package load (the load worker reads its containers
-// on the main thread): a database `#@ persist` whose `name=` names a schema
+// on the main thread): a database `#(materialize)` whose `name=` names a schema
 // its warehouse does not hold is refused at plan as `container_not_found`,
 // with a `materialize-not-built` warning naming the schema, rather than planned
 // and failing at build; one in a schema that exists is planned.

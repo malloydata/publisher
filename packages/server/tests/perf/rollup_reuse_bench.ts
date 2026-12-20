@@ -6,7 +6,7 @@
  * standalone run of a base and its rollup over a synthetic DuckDB table of
  * ROWS rows, counting the run's statements that scan the raw rows and timing
  * the rollup's build, then timing the same rollup built from the warehouse
- * (its planned SQL) on the same connection. Two bases: a `#@ persist` one
+ * (its planned SQL) on the same connection. Two bases: a `#(materialize)` one
  * grouped to 50k rows with a `#(rollup)` rollup, and a `#(materialize)`
  * one that stores the raw rows with a computed dimension, with a
  * `#(rollup)` rollup at that dimension.
@@ -38,7 +38,7 @@ const RAW = `source: raw is duckdb.sql("""
 const PERSIST_MODEL = `##! experimental.persistence
 ${RAW}
 
-#@ persist
+#(materialize)
 source: daily is raw -> {
   group_by: cat, sub
   aggregate: total is amt.sum(), n is count()
@@ -164,7 +164,7 @@ async function bench(base: string, model: string): Promise<unknown> {
 
 async function main(): Promise<void> {
    const results = [
-      await bench("#@ persist", PERSIST_MODEL),
+      await bench("#(materialize)", PERSIST_MODEL),
       await bench("#(materialize)", MATERIALIZE_MODEL),
    ];
    console.log(JSON.stringify(results, null, 2));

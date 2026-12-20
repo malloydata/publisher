@@ -154,7 +154,7 @@ info:
     while Malloy text that is not a file (a compile check's or a query's) is `source` or `query`. A hash is `…Hash` of
     what it hashes (a file's `contentHash`); a count ends in `Count` and a size in `Bytes` (a skill file's `digest` and `size` keep the names the MCP skills extension gives them); a boolean has no `is`
     prefix. One word, one meaning: `origin` is provenance (what made the object), `kind` is what it is (a persisted
-    source's `persist`, `materialize`, `view`, `query` or `rollup`), `live` is the pseudo-version and, as a serving value, an answer read from the source
+    source's `materialize`, `view`, `query` or `rollup`), `live` is the pseudo-version and, as a serving value, an answer read from the source
     warehouse rather than a stored table (`Freshness.fallback`, a query path's `live`), a version other than `live` is a stored version, a source discovery shows is exposed, and `manifest`
     is only a run's; a report's structure is
     its `layout`. A connection's own settings keep their warehouse's words.
@@ -5667,7 +5667,7 @@ components:
       properties:
         name:
           x-immutable: true
-          description: "The name an extract's build instruction names (`destination`), and a `storage=` declaration, rewritten into an extract at load, names. Set on create; a write that changes it answers 400 `INVALID_REQUEST`.
+          description: "The name an extract's build instruction names (`destination`). Set on create; a write that changes it answers 400 `INVALID_REQUEST`.
             `duckdb` is reserved, as for a connection: a destination named `duckdb` answers 400 `INVALID_REQUEST` with
             `details.field: name`."
           $ref: "#/components/schemas/IdentifierPattern"
@@ -6548,16 +6548,15 @@ components:
         query: the named query, `<source> -> <view>`, or the source's own.
         Carried on the target's `BuildPlanEntry` as `extract`. That entry's
         mechanism (`origin` in v0, `kind` in v1) names the target's kind:
-        `query` for a named query, `view` for a view, `persist` for a
+        `query` for a named query, `view` for a view, `materialize` for a
         query-shaped source. What makes it an extract is this block, and what
         makes it never live is `neverLive`, which a host must not infer from
         either. `#(extract)` annotates only a query-shaped target, never a
         table-shaped source: an extract copies an explicit column list, so
         nothing is copied by accident. Running the target answers from its
         stored copy, never live. A `storage=` declaration (`#(materialize)
-        storage=`, `#@ persist storage=`) is retired: at load it is rewritten
-        into a generated extract, which carries `generatedFrom`, and its
-        target is re-rooted on the copy. The query is built for no caller, which is stricter than a stored table's build: one whose copied query part reads a given, or passes through a gated source, through its own sources and their extend/derive chains at any depth, a joined source's gate included, is refused (`extract-caller-dependent`). A gate or a given on the target source itself, or in its extension (outside the copied `-> { … }` part), refuses nothing: it is enforced per caller over the copy, which holds the same rows, so it is as strict as it is live.
+        storage=`, `#@ persist storage=`) is retired: it fails the load
+        (`storage-retired`), naming the `#(extract)` to write in its place. The query is built for no caller, which is stricter than a stored table's build: one whose copied query part reads a given, or passes through a gated source, through its own sources and their extend/derive chains at any depth, a joined source's gate included, is refused (`extract-caller-dependent`). A gate or a given on the target source itself, or in its extension (outside the copied `-> { … }` part), refuses nothing: it is enforced per caller over the copy, which holds the same rows, so it is as strict as it is live.
         The freshness window is the plan entry's own `freshness` window, a
         signal that a refresh is due and never a refusal: optional, resolved
         as a stored table's is (the tag's `freshness.window=`, else the
@@ -6620,34 +6619,6 @@ components:
         modelPath:
           type: string
           description: Version-relative path of the `.malloy` file that declares it.
-        generatedFrom:
-          type: object
-          description: >-
-            Present exactly when the extract was generated at load from a
-            retired `storage=` declaration rather than written as
-            `#(extract)`: the declaration it was generated from. Its extract
-            query exists in no file; the build runs it from Publisher's
-            compiled model. A generated extract that cannot be derived fails
-            the package's load instead of being refused alone, so it is never
-            a `refusedSources` entry.
-          required: [modelPath, annotation]
-          properties:
-            modelPath:
-              type: string
-              description: Version-relative path of the file that declares it.
-            annotation:
-              type: string
-              enum: [materialize, persist]
-              description: The retired declaration, `#(materialize) storage=` or `#@ persist storage=`.
-            queryName:
-              type: string
-              description: The declaration's target, when it is a named query.
-            sourceName:
-              type: string
-              description: The declaration's source, alone or with `viewName`.
-            viewName:
-              type: string
-              description: The declaration's view, when it is a view of `sourceName`.
         exactCompare:
           type: array
           description: >-
@@ -7713,11 +7684,10 @@ components:
           enum:
             - live
             - refuse
-            - stale_ok
           description: "What a query does once no stored table satisfies the source's contract (none built, or past its
             freshness bound), in `publisher.json`'s words: `live`, read the source's own warehouse, provided its upstream
             input is bound; `refuse`, answer 409 `SOURCE_REFUSED`. Within the bound the table serves, marked stale past its
-            window. `stale_ok` is retired in 0.25.0 and read as `refuse`."
+            window."
         windowSeconds:
           type: integer
           description: The maximum acceptable staleness of the package's materialized sources, in seconds. An orchestrator
@@ -7934,6 +7904,14 @@ components:
                 match the version's plan for the source (matched by `sourceEntityId`, not by table address); otherwise
                 the source is rebuilt (`refreshed: full`), so a boundary never applies to a table whose definition,
                 watermark or merge keys have moved on. `reseed` overrides it either way."
+            addressScheme:
+              type: string
+              description: >-
+                The scheme `sourceEntityId` was computed under, as the boundary
+                was reported (`publisher-stored/1` from 0.28.0); echoed
+                unchanged. A boundary without it was measured under a pre-0.28
+                address: its source rebuilds in full, counted under the step
+                reason `address_scheme_changed`.
             tableId:
               type: string
               description: The table's stable identity, the `tableId` of the manifest entry the boundary was reported
@@ -8175,13 +8153,22 @@ components:
                 definition (a source's pre-edit table filed under the source's new address), so the source is unbound and
                 follows its declared fallback (live, or `409 SOURCE_REFUSED` under `freshness.fallback=refuse`), and the decline is logged and counted with reason `address_moved`.
                 Absent on an extract's entry, whose generation is matched to its address by `extract.address`."
+            addressScheme:
+              type: string
+              description: >-
+                From 0.28.0: the scheme `sourceEntityId` (and `builtAddress`)
+                was computed under, `publisher-stored/1`, written by every build
+                of a stored table. Not read-only: a host stores it and echoes it
+                unchanged. An entry without it was built before 0.28.0: its
+                `sourceEntityId` is an address no 0.28.0 plan holds, so it is
+                never bound. Absent on an extract's entry. An open set.
             sourceName:
               type: string
             modelPath:
               type: string
             kind:
               $ref: "#/components/schemas/StoredKind"
-              description: "What declared the source, as on `BuildPlanEntry.kind`: `persist`, `materialize`, `view`, `query`, or
+              description: "What declared the source, as on `BuildPlanEntry.kind`: `materialize`, `view`, `query`, or
                 `rollup` for a synthesized rollup."
             tableId:
               type: string
@@ -8744,17 +8731,14 @@ components:
     StoredKind:
       type: string
       enum:
-        - persist
         - materialize
         - view
         - query
         - rollup
-      description: "What declared a stored source: `persist`, not produced for a source since 0.25.0, which reads `#@ persist`
-        on a source as `#(materialize)` (it remains for a query-shaped-source extract, below); `materialize`, a source
-        carrying `#(materialize)` or `#@ persist`; `view` or `query`, a persisted view or named query; or `rollup`, a rollup the
-        server synthesized from `#(rollup)` annotations. An extract's entry reports
-        its target's kind: `query` for a named query, `view` for a view, and `persist` for a query-shaped source, so
-        `persist` also marks a query-shaped-source extract (`ExtractPlan` says which entry is an extract). v0 reports this
+      description: "What declared a stored source: `materialize`, a source carrying `#(materialize)`; `view` or `query`,
+        a persisted view or named query; or `rollup`, a rollup the server synthesized from `#(rollup)` annotations. An
+        extract's entry reports its target's kind: `query` for a named query, `view` for a view, and `materialize` for a
+        query-shaped source (`ExtractPlan` says which entry is an extract). v0 reports this
         as a serve verdict's or a refusal's `origin`; v1 calls it `kind`, keeping `origin` for provenance."
 
     ServeVerdict:
@@ -8874,10 +8858,17 @@ components:
             exactly the entries that carry `extract` (`ExtractPlan`), which is what marks an extract's entry today.
             `kind` says what declared the source within its mechanism."
           readOnly: true
+        addressScheme:
+          type: string
+          readOnly: true
+          description: >-
+            The scheme `sourceEntityId` is computed under: `publisher-stored/1`
+            from 0.28.0, when every stored table moved to it and rebuilt once.
+            An open set.
         neverLive:
           type: boolean
           description: True when this entry's table is the only answer its readers get, derived from its fallback, not its
-            kind - an entry whose `freshness.fallback` is `refuse` (or the retired `stale_ok`), and an extract's table
+            kind - an entry whose `freshness.fallback` is `refuse`, and an extract's table
             (`#(extract) into=`), which has no live answer. A missing, refused or expired such table is an error
             (`SOURCE_REFUSED`, with `load-table-unbuilt`, the extract's own `extract-*` finding or `load-table-expired`), never a fallback to
             the origin. Absent means false. A host must not plan or serve a `neverLive` entry with a live fallback.
@@ -8938,10 +8929,9 @@ components:
           type: string
         kind:
           $ref: "#/components/schemas/StoredKind"
-          description: "What declared the source: `materialize`, a `#(materialize)` or `#@ persist` on it (a source's
-            `#@ persist` is read as `#(materialize)` since 0.25.0); `view` or `query`, a persisted view or named query;
-            `rollup`, a rollup the server synthesized from `#(rollup)` annotations on `rollup.baseSourceName`'s measures;
-            or `persist`, a query-shaped-source extract (see `StoredKind`). All but an extract build alike; an extract
+          description: "What declared the source: `materialize`, a `#(materialize)` on it, or a query-shaped-source
+            extract (see `StoredKind`); `view` or `query`, a persisted view or named query; `rollup`, a rollup the server
+            synthesized from `#(rollup)` annotations on `rollup.baseSourceName`'s measures. All but an extract build alike; an extract
             builds into its destination under an extract generation (`ExtractPlan`), never under a stored source's
             instructions."
         tableName:
@@ -9798,7 +9788,7 @@ components:
       description: One declared `#(materialize)`/`#(extract)` source (or a mechanism read as one) refused at compile time, and why. It is computed from the same tier-appropriate
         eligibility check the build enforces, so a source reported refused is refused for the tier it would actually
         build under. A refusal of a source whose `kind` is `rollup` can coexist with an entry for the same source
-        in `BuildPlan.sources`; for a `persist` source a refusal means it is absent from `sources`.
+        in `BuildPlan.sources`; for a `materialize` source a refusal means it is absent from `sources`.
       required:
         - sourceName
         - tier
@@ -9809,7 +9799,7 @@ components:
         neverLive:
           type: boolean
           description: True when the refused source's resolved `freshness.fallback` refuses a live answer, derived from that
-            policy and never from its kind - a source declared `refuse` (or the retired `stale_ok`), and an extract (`#(extract)
+            policy and never from its kind - a source declared `refuse`, and an extract (`#(extract)
             into=`), which resolves to `refuse`. Its readers fail closed rather than answering live while it is refused.
             Absent means false.
           readOnly: true
@@ -11067,10 +11057,8 @@ components:
               description: The note's `freshness.window=`, such as `1d`.
             fallback:
               type: string
-              enum: [live, refuse, stale_ok]
-              description: >-
-                The note's `freshness.fallback=`. `stale_ok` is retired and
-                read as `refuse`.
+              enum: [live, refuse]
+              description: The note's `freshness.fallback=`.
 
     FieldRollup:
       type: object
@@ -11255,15 +11243,10 @@ components:
                 With `reason` `CONNECTION_POOL_EXHAUSTED`: the session broker's
                 account of the refusal, the shape of a 503's `pool`. Absent
                 otherwise.
-              required: [connection, lane, class, cap, inUse, waiting, waitedMs, cause]
+              required: [connection, class, cap, inUse, waiting, waitedMs, cause]
               properties:
                 connection:
                   type: string
-                lane:
-                  type: string
-                  enum: [query, metadata, build]
-                  deprecated: true
-                  description: Kept for the deprecation window beside `class`; `metadata` for a catalog read.
                 class:
                   type: string
                   enum: [query, build]
@@ -11282,7 +11265,7 @@ components:
                 cause:
                   type: string
                   enum:
-                    [queue_full, cap, breaker, lane, statements, login_rate, total]
+                    [queue_full, cap, breaker, login_rate, total]
             extractFinding:
               $ref: "#/components/schemas/ExtractFinding"
               description: >-
@@ -12104,7 +12087,6 @@ components:
               kind:
                 type: string
                 enum:
-                  - persist
                   - materialize
                   - view
                   - query

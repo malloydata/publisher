@@ -104,6 +104,7 @@ import { logger } from "../../../logger";
 import { offsetOf } from "../text/malloy_lexer";
 import {
    confirmedAncestors,
+   declaredStageBase,
    keptAncestorChainOrDeclared,
 } from "../text/kept_ancestors";
 import { classificationFindingsBySource } from "../../classification_findings";
@@ -1538,13 +1539,7 @@ export class ServedCopyServe {
       const reach = this.declaredAncestorReach(map);
       const id = authorIDs.find((a) => reach.has(a));
       const node = id ? detachedNode(this.declarationOf(id)) : undefined;
-      // Not one that filters its rows (its own `where:` or one it inherits):
-      // the inherited-filter guard proves a filter against its declaring
-      // source in this compile, which holds no node for it, and would deny
-      // every query; left as written, it answers live as before.
-      const filters = (node?.def as { filterList?: unknown[] } | undefined)
-         ?.filterList;
-      return node && id && !filters?.length
+      return node && id
          ? { node, declared: reach.get(id) ?? [] }
          : { node: undefined };
    }
@@ -1601,9 +1596,11 @@ export class ServedCopyServe {
          // The source the chain's first query stage reads (`d is q -> { … }`),
          // and the ancestors of it this model holds: what `d` reads of `q`
          // is `d`'s own fields, which the copy's compile of `d` is proven to
-         // carry. Only held ones, so the declared-ancestor reach (no node
-         // here) is unchanged.
-         const stage = map.node(chain.at(-1)?.sourceID ?? node.sourceID)?.base;
+         // carry. A held `q`'s held ancestors only; a `q` it holds no node
+         // for, with its own, below.
+         const owner = chain.at(-1) ?? { sourceID: node.sourceID, url };
+         const ownerNode = map.node(owner.sourceID);
+         const stage = ownerNode?.base;
          const read =
             stage?.hop === "query" && stage.sourceID !== undefined
                ? map.node(stage.sourceID)
@@ -1615,11 +1612,41 @@ export class ServedCopyServe {
             for (const a of chainOf(read.sourceID, readURL)) {
                if (map.node(a.sourceID)) add(a.sourceID);
             }
-         } else if (stage?.hop === "query" && stage.sourceID === undefined) {
+         } else if (stage?.hop === "query") {
             // A stage over an inline extension (`d is q extend { … } -> { … }`)
             // names no source: the held sources that extension is built on.
-            for (const id of map.chainOf(stage.def)) {
-               if (map.node(id)) add(id);
+            if (stage.sourceID === undefined) {
+               for (const id of map.chainOf(stage.def)) {
+                  if (map.node(id)) add(id);
+               }
+            }
+            // A source the stage reads that this model holds no node for
+            // (an import of an import), by the stage's edge or, over an
+            // inline extension, which records none, by the declaration's
+            // text: it and its declared ancestors, read as `d`'s base, so
+            // the copy re-roots them in their own files.
+            const declared =
+               stage.sourceID ??
+               declaredStageBase(
+                  map,
+                  ownerNode?.def,
+                  owner.url,
+                  (u) => lift.fileText(u),
+                  this.declarationOf,
+               );
+            const declaredURL =
+               declared !== undefined && !map.node(declared)
+                  ? (
+                       this.declarationOf?.(declared) as
+                          | { location?: { url?: unknown } }
+                          | undefined
+                    )?.location?.url
+                  : undefined;
+            if (declared !== undefined && typeof declaredURL === "string") {
+               add(declared);
+               for (const a of chainOf(declared, declaredURL)) {
+                  if (!map.node(a.sourceID)) add(a.sourceID);
+               }
             }
          }
       }

@@ -164,34 +164,16 @@ export function expiresAt(facts: FreshnessFacts): number | undefined {
  */
 export const FRESHNESS_FALLBACKS = ["live", "refuse"] as const;
 
-/**
- * The retired `stale_ok`, still read: as `refuse` past the bound, with the
- * load warning {@link FRESHNESS_STALE_OK_RETIRED_CODE} (docs/inputs.md, §5).
- * Within the bound every table serves stale anyway.
- */
-export const RETIRED_STALE_OK = "stale_ok";
-
-/** The load warning a declaration of the retired `stale_ok` carries. */
-export const FRESHNESS_STALE_OK_RETIRED_CODE = "freshness-stale-ok-retired";
-
-/** What a declaration of the retired `stale_ok` is told. */
-export const FRESHNESS_STALE_OK_RETIRED_MESSAGE =
-   '`freshness.fallback="stale_ok"` is retired: it is read as "refuse" past the ' +
-   "freshness bound, and within the bound every stored table serves, marked stale. " +
-   'Write freshness.fallback="refuse" (or remove it, to answer live past the bound)';
-
-export type FreshnessFallback =
-   | (typeof FRESHNESS_FALLBACKS)[number]
-   | typeof RETIRED_STALE_OK;
+export type FreshnessFallback = (typeof FRESHNESS_FALLBACKS)[number];
 
 /**
  * Whether a table whose fallback is `fallback` is refused past its bound
- * rather than answered live: `refuse`, and the retired `stale_ok`.
+ * rather than answered live: `refuse`.
  */
 export function refusesPastBound(
    fallback: FreshnessFallback | undefined,
 ): boolean {
-   return fallback === "refuse" || fallback === RETIRED_STALE_OK;
+   return fallback === "refuse";
 }
 
 /** Whether `value` is a `fallback` a declaration may give. */
@@ -200,20 +182,25 @@ export function isFreshnessFallback(
 ): value is FreshnessFallback {
    return (
       typeof value === "string" &&
-      (value === RETIRED_STALE_OK ||
-         (FRESHNESS_FALLBACKS as readonly string[]).includes(value))
+      (FRESHNESS_FALLBACKS as readonly string[]).includes(value)
    );
 }
 
 /**
  * Why a `freshness.fallback=` value is refused, or undefined when it is one
- * a declaration may give. `fail` is retired, and named as such.
+ * a declaration may give. `fail` and `stale_ok` are retired, and named as
+ * such.
  */
 export function freshnessFallbackProblem(value: unknown): string | undefined {
    if (isFreshnessFallback(value)) return undefined;
    if (value === "fail") return FRESHNESS_FALLBACK_FAIL_RETIRED;
+   if (value === "stale_ok") return FRESHNESS_FALLBACK_STALE_OK_RETIRED;
    return `has a freshness.fallback= that is not one of ${FRESHNESS_FALLBACKS.join(", ")}`;
 }
+
+/** What a declaration of the retired `freshness.fallback="stale_ok"` is told. */
+const FRESHNESS_FALLBACK_STALE_OK_RETIRED =
+   '`freshness.fallback="stale_ok"` is no longer supported: write freshness.fallback="refuse", which refuses past the freshness bound while every stored table within it serves, marked stale (or remove it, to answer live past the bound)';
 
 /** What a declaration of the retired `freshness.fallback="fail"` is told. */
 const FRESHNESS_FALLBACK_FAIL_RETIRED =
@@ -233,8 +220,8 @@ export const FRESHNESS_KEYS: ReadonlySet<string> = new Set([
 /**
  * Why one `freshness` key's value is refused, or undefined when it reads:
  * a window that is not a positive duration ({@link freshnessWindowSeconds}),
- * or a fallback other than `live` or `refuse` (the retired `fail` named as
- * such; the retired `stale_ok` still reads, with its load warning). The one
+ * or a fallback other than `live` or `refuse` (the retired `fail` and
+ * `stale_ok` named as such). The one
  * value grammar every route that takes the group reads.
  */
 export function freshnessKeyProblem(
@@ -349,8 +336,7 @@ export interface DeclaredFreshnessFacts {
  * The manifest facts one table's declaration stamps, or undefined when it
  * declares no window, fallback or max. One stored table has one freshness
  * (docs/freshness.md, §3.4): nothing folds the declarations of several
- * sources on one table together. The retired `stale_ok` is stamped as
- * `refuse`. A window or max that does not read as a duration stamps none.
+ * sources on one table together. A window or max that does not read as a duration stamps none.
  */
 export function declaredFreshnessFacts(
    declaration: DeclaredFreshness | null | undefined,
@@ -364,12 +350,7 @@ export function declaredFreshnessFacts(
       declaration.max === undefined
          ? undefined
          : freshnessWindowSeconds(declaration.max);
-   const fallback: FreshnessFallback | undefined =
-      declaration.fallback === undefined
-         ? undefined
-         : refusesPastBound(declaration.fallback)
-           ? "refuse"
-           : "live";
+   const fallback: FreshnessFallback | undefined = declaration.fallback;
    if (
       declaration.window === undefined &&
       declaration.max === undefined &&
@@ -389,7 +370,7 @@ export function declaredFreshnessFacts(
  * it on the warehouse; `base`, fall to the base source (a rollup, which only
  * accelerates, so it falls to its base source); `refuse`, never answer from
  * the warehouse; undefined, return the error. One rule, resolved where a
- * binding's freshness is: a `refuse` (or retired `stale_ok`) fallback
+ * binding's freshness is: a `refuse` fallback
  * refuses whatever the kind.
  */
 export type StoreFailureFallback = "live" | "base" | "refuse";
@@ -401,15 +382,4 @@ export function storeFailureFallbackOf(
    if (refusesPastBound(fallback)) return "refuse";
    if (kind === "rollup") return "base";
    return fallback === "live" ? "live" : undefined;
-}
-
-/**
- * The finding (`freshness-max-below-window`) on an extract whose
- * `freshness.max=` is shorter than the package default window it takes.
- */
-export function extractMaxBelowPackageWindowMessage(
-   max: string,
-   window: string,
-): string {
-   return `freshness.max="${max}" is shorter than the package default window (freshness.window="${window}") in publisher.json it takes: the extract would fail before it is ever stale. Raise its freshness.max to at least ${window}`;
 }

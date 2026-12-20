@@ -44,7 +44,6 @@ import {
    type CheckedMaterialization,
    type FreshnessCheckFinding,
    type IndexFreshnessFact,
-   type PolicyBoundExtract,
    type ScheduleGap,
 } from "./freshness_checks";
 import type {
@@ -356,12 +355,9 @@ export function freshnessGateFindings(
    scheduleGap?: ScheduleGap,
    /** See the checks' `underPolicy`: judge `materialization` as proposed. */
    underPolicy = false,
-   /** See the checks' `extracts`. */
-   extracts: readonly PolicyBoundExtract[] = [],
 ): FreshnessCheckFinding[] {
    return freshnessCheckFindings({
       underPolicy,
-      extracts,
       ...(scheduleGap ? { scheduleGap } : {}),
       plan: gated.plan,
       ...(gated.freshnessFacts ? { facts: gated.freshnessFacts } : {}),

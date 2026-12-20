@@ -803,29 +803,6 @@ query: d_extract is pg.table('public.t') -> { select: * }
             ],
          ]);
       }
-      // A max with no window of its own records the package window it is
-      // held to, which a policy PATCH re-checks (#2785); one with its own
-      // window, or no max, records none.
-      const kept = await scanExtracts({
-         packagePath: pkg({
-            ...files(""),
-            "m.malloy": `#(extract) into="credible.a" freshness.max="12h"
-query: a_extract is pg.table('public.t') -> { select: * }
-#(extract) into="credible.b" freshness.window="1h" freshness.max="12h"
-query: b_extract is pg.table('public.t') -> { select: * }
-#(extract) into="credible.c"
-query: c_extract is pg.table('public.t') -> { select: * }
-`,
-         }),
-      });
-      expect(kept.findings).toEqual([]);
-      expect(
-         kept.declarations.map((d) => [d.queryName, d.packageWindowMax]),
-      ).toEqual([
-         ["a_extract", { subject: "#(extract) on a_extract", max: "12h" }],
-         ["b_extract", undefined],
-         ["c_extract", undefined],
-      ]);
       // With no layer setting one, an extract has no window: never late.
       const none = await scanExtracts({
          packagePath: pkg({

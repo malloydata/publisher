@@ -5,8 +5,8 @@
 -- ==== source two_stage
 -- sourceID: two_stage@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: 2c9a41b07b97b53c525b3357ea2ac18d040c22dc82548fe282a2d81b9ea3a549
--- compiler key: 2c9a41b07b97b53c525b3357ea2ac18d040c22dc82548fe282a2d81b9ea3a549 (the sourceEntityId)
+-- sourceEntityId: f58aeea53601060ef41472142cf69470ed74ce9f0cb42186f64123eca7e28c9e
+-- compiler key: 2c9a41b07b97b53c525b3357ea2ac18d040c22dc82548fe282a2d81b9ea3a549
 -- build SQL:
 WITH __stage0 AS (
   SELECT 

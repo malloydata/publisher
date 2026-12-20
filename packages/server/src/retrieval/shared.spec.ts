@@ -17,6 +17,6 @@ describe("scrubForEgress", () => {
       expect(scrubForEgress("Keeps #(doc) inline marker text")).toContain(
          "Keeps",
       );
-      expect(scrubForEgress("x #@ persist name=t")).toBe("x");
+      expect(scrubForEgress("x #(materialize) name=t")).toBe("x");
    });
 });

@@ -4,7 +4,7 @@
 /**
  * A Postgres `real` (float4) column served from a stored table equals live,
  * value and JSON form, through every kind of stored table built in the
- * warehouse: `#(materialize)`, `#@ persist` on a source, a view and a query,
+ * warehouse: `#(materialize)`, `#(materialize)` on a source, a view and a query,
  * and a `#(rollup)`.
  *
  * Live reads a Postgres row through JSON, and Postgres writes a float4 as its
@@ -105,7 +105,7 @@ source: fmk is fm extend { join_many: k is fbig on k.g = g }
       "persist.malloy": `##! experimental { persistence }
 import "raw.malloy"
 
-#@ persist
+#(materialize)
 source: fp is f_raw -> { select: * }
 
 source: fv is f_raw extend {
@@ -161,7 +161,7 @@ const AGG = `group_by: g
 const QUERIES: Query[] = [
    ...[
       ["#(materialize)", "mat.malloy", "fm"],
-      ["#@ persist source", "persist.malloy", "fp"],
+      ["#(materialize) source", "persist.malloy", "fp"],
    ].flatMap(([label, model, source]) => [
       {
          name: `${label}: select`,
@@ -233,13 +233,13 @@ const QUERIES: Query[] = [
       servedBy: "materialized",
    },
    {
-      name: "#@ persist view",
+      name: "#(materialize) view",
       model: "persist.malloy",
       malloy: "run: fv -> by_g",
       servedBy: "view",
    },
    {
-      name: "#@ persist query",
+      name: "#(materialize) query",
       model: "persist.malloy",
       malloy: "run: fq",
       servedBy: "query",

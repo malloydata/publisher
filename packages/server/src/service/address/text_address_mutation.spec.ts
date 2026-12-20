@@ -6,8 +6,8 @@
  *
  * - each text mutation that moves what a build computes (today's address,
  *   its SQL, under this Malloy) moves the text address: the declaration, an
- *   ancestor, an imported file, a `given:` default, an `import` rename and a
- *   `%{}` embed;
+ *   ancestor, an imported file, a `given:` default, an `import` rename, a
+ *   `%{}` embed and a content key of the annotation (`inline=`);
  * - a respelling the build does not see moves neither: a comment, a note
  *   that defines no content, and `#@ persist` against `#(materialize)`;
  * - each Connection field, by the OpenAPI schema, moves the stored identity
@@ -113,6 +113,14 @@ const MUTATIONS: Record<
       },
       {
          "m.malloy": `${BASE}\n#(materialize)\nsource: stored is duckdb.sql("""SELECT * FROM %{ base -> { group_by: amount } }""")`,
+      },
+   ],
+   "inline=": [
+      {
+         "m.malloy": `source: dim is duckdb.sql("SELECT 'A' AS category, 5 AS more")\n#(materialize)\nsource: stored is ${ROWS} extend { join_one: dim on category = dim.category }`,
+      },
+      {
+         "m.malloy": `source: dim is duckdb.sql("SELECT 'A' AS category, 5 AS more")\n#(materialize) inline=["dim"]\nsource: stored is ${ROWS} extend { join_one: dim on category = dim.category }`,
       },
    ],
 };
@@ -320,7 +328,8 @@ function leaves(
 
 /**
  * Fields whose mutation answers otherwise than their class, each with why:
- * the D3 rule, which a class alone does not say.
+ * the D3 rule, which a class alone does not say. A key `<type> <path>`
+ * holds for that type alone.
  */
 const D3: Record<string, string> = {
    "duckdbConnection.setupSQL":
@@ -328,6 +337,8 @@ const D3: Record<string, string> = {
    "databricksConnection.setupSQL":
       "a Databricks connection with setupSQL has no identity of its own: it takes the driver's digest",
    "motherduckConnection.database":
+      "a MotherDuck connection always takes the driver's digest: its organization is its token's",
+   "motherduck managed":
       "a MotherDuck connection always takes the driver's digest: its organization is its token's",
 };
 
@@ -361,7 +372,8 @@ describe("each Connection field moves the stored identity by its class", () => {
             );
             const moved = identity(config) !== before;
             const hashed = leaf.cls === "identity" || leaf.cls === "session";
-            const expected = D3[leaf.path] !== undefined ? !hashed : hashed;
+            const d3 = D3[leaf.path] ?? D3[`${type} ${leaf.path}`];
+            const expected = d3 !== undefined ? !hashed : hashed;
             if (moved !== expected) {
                wrong.push(
                   `${leaf.path} (${leaf.cls}): ${moved ? "moved" : "did not move"}`,

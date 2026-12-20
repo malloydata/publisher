@@ -25,7 +25,13 @@ import { commitsBetween, lastRelease } from "./git.mjs";
 import { hasToken, repo, request } from "./github.mjs";
 import { nextRelease, npmLatest, planWithAuthors } from "./next-release.mjs";
 import { isShipped, LINES } from "./paths.mjs";
-import { GATES, latestByContext, passed, readStatuses } from "./statuses.mjs";
+import {
+  GATES,
+  GATES_PROSE,
+  latestByContext,
+  passed,
+  readStatuses,
+} from "./statuses.mjs";
 
 export const LABEL = "release-preview";
 export const HOLD = "hold-release";
@@ -131,7 +137,7 @@ export function previewBody({
   if (!gated) {
     ships.push(
       "> [!CAUTION]",
-      `> **Nothing can release.** No commit since ${since} has passed the release gates (macOS, Windows and the main-thread check). Every change below waits.`,
+      `> **Nothing can release.** No commit since ${since} has passed the release gates (${GATES_PROSE}). Every change below waits.`,
       "",
     );
   } else if (!plan.releases.length) {
@@ -141,7 +147,7 @@ export function previewBody({
     );
   } else {
     ships.push(
-      `A release now tags **${short(gated.sha)}**, the newest commit that passed the release gates (macOS, Windows and the main-thread check), and publishes:`,
+      `A release now tags **${short(gated.sha)}**, the newest commit that passed the release gates (${GATES_PROSE}), and publishes:`,
       "",
       "| Package | Last release | Next |",
       "| --- | --- | --- |",

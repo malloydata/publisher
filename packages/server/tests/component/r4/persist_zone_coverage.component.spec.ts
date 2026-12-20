@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * R4 for the zone a v1 `#@ persist` table is built and read in, the cases
- * served_copy_zone and served_copy_inherited_zone cover for `#(materialize)`:
+ * R4 for the zone a `#(materialize)` table is built and read in, the cases
+ * served_copy_zone and served_copy_inherited_zone cover:
  *
  *  - a table built in New York (a query stage that sets the zone, or a base
  *    that sets it), read through a join from a source that sets no zone;
@@ -17,8 +17,8 @@
  * Every case answers equal to live, served or declined, over tables in the
  * source's own database (the conformance shape "persist over a zoned base"
  * takes the same shape through a real package). A refinement of a base that
- * sets only the zone is served, its zone kept; one over a base that also declares zoned dimensions is not
- * re-rooted (`fields_not_carried`), so it answers live.
+ * sets the zone is served, its zone kept, whether or not that base also
+ * declares zoned dimensions.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -51,16 +51,16 @@ source: ev_ny is duckdb.sql("SELECT * FROM ev") extend {
   dimension: ts_hr is hour(ts), ts_day is ts.day
 }
 
-#@ persist ${at("pq_t")}
+#(materialize) ${at("pq_t")}
 source: pq is duckdb.table('ev') -> {
   timezone: 'America/New_York'
   group_by: id, ts, h is hour(ts), d is ts.day, hr is ts.hour
 } extend { primary_key: id }
 
-#@ persist ${at("pqi_t")}
+#(materialize) ${at("pqi_t")}
 source: pqi is ev_ny -> { group_by: id, ts, h is hour(ts), d is ts.day }
 
-#@ persist ${at("inh_t")}
+#(materialize) ${at("inh_t")}
 source: inh is ev_ny extend { measure: total is amt.sum() }
 
 source: ev_tz is duckdb.sql("SELECT * FROM ev") extend {
@@ -68,7 +68,7 @@ source: ev_tz is duckdb.sql("SELECT * FROM ev") extend {
   timezone: 'America/New_York'
 }
 
-#@ persist ${at("inh2_t")}
+#(materialize) ${at("inh2_t")}
 source: inh2 is ev_tz extend { measure: total is amt.sum() }
 
 source: q1 is duckdb.table('ev') -> {
@@ -76,10 +76,10 @@ source: q1 is duckdb.table('ev') -> {
   group_by: id, ts, d is ts.day
 }
 
-#@ persist ${at("q2_t")}
+#(materialize) ${at("q2_t")}
 source: q2 is q1 -> { group_by: id, d, w is ts.week }
 
-#@ persist ${at("q3_t")}
+#(materialize) ${at("q3_t")}
 source: q3 is q1 extend { timezone: 'America/Chicago' } -> { group_by: id, d, w is ts.week }
 
 source: jb is duckdb.table('ev') extend {
@@ -94,12 +94,10 @@ source: jb is duckdb.table('ev') extend {
 /**
  * How a case must be answered: from the table (`served`), or live, either
  * because no stored leg is considered (`unrouted`: the stored table is
- * reached through a join it cannot answer), declined for its zone
- * (`TIME_ZONE`: a value stored in New York read in another zone), or
- * declined with the path report's reason (`NOT_SERVED`: the served copy does
- * not carry the source, here `fields_not_carried`).
+ * reached through a join it cannot answer), or declined for its zone
+ * (`TIME_ZONE`: a value stored in New York read in another zone).
  */
-type Outcome = "served" | "unrouted" | "TIME_ZONE" | "NOT_SERVED";
+type Outcome = "served" | "unrouted" | "TIME_ZONE";
 
 const CASES: [string, string, Outcome][] = [
    [
@@ -125,7 +123,7 @@ const CASES: [string, string, Outcome][] = [
    [
       "through a join: a truncation of an inherited-zone column",
       "run: jb -> { group_by: d is inh.ts.day; aggregate: n is count() }",
-      "unrouted",
+      "served",
    ],
    [
       "the zone-setting query, read directly: its stored day",
@@ -150,12 +148,12 @@ const CASES: [string, string, Outcome][] = [
    [
       "inherited, over a base with zoned dimensions: hour(ts)",
       "run: inh -> { group_by: h is hour(ts); aggregate: n is count() }",
-      "NOT_SERVED",
+      "served",
    ],
    [
       "inherited, over a base with zoned dimensions: the base's dimension",
       "run: inh -> { group_by: ts_day; aggregate: total }",
-      "NOT_SERVED",
+      "served",
    ],
    [
       "inherited, over a zone-only base: hour(ts)",
@@ -204,22 +202,20 @@ const CASES: [string, string, Outcome][] = [
    ],
 ];
 
-describe("R4: a v1 #@ persist table's zone, read through a join or inherited", () => {
+describe("R4: a #(materialize) table's zone, read through a join or inherited", () => {
    let fixture: R4Fixture;
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": modelFor() },
          seedSql,
+         materialize: true,
       });
    });
    afterAll(async () => {
       await disposeScenarios();
    });
-   it("leaves the source over a base with zoned dimensions out of the copy (fields_not_carried)", async () => {
-      expect(await fixture.servedCopyProblems()).toContainEqual({
-         sourceName: "inh",
-         reason: "fields_not_carried",
-      });
+   it("carries every source in the served copy, the one over a base with zoned dimensions included", async () => {
+      expect(await fixture.servedCopyProblems()).toEqual([]);
    });
    for (const [name, malloy, outcome] of CASES) {
       it(`${name}: equal to live, ${outcome === "served" ? "served" : `live (${outcome})`}`, async () => {
@@ -235,7 +231,7 @@ describe("R4: a v1 #@ persist table's zone, read through a join or inherited", (
          }
          expect(run.servedBy?.kind).toBe("live");
          if (outcome === "TIME_ZONE") return;
-         expect(considered).toEqual(outcome === "unrouted" ? [] : [outcome]);
+         expect(considered).toEqual([]);
       });
    }
 });

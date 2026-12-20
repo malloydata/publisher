@@ -38,7 +38,7 @@ the missing upstream.
 
 source: orders is orders_pg.table('public.snb_orders')
 
-#@ persist name="snb_daily"
+#(materialize) name="snb_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -48,7 +48,7 @@ source: daily_wide is daily -> { select: * } extend {
   dimension: big_day is total_amount > 100
 }
 
-#@ persist name="snb_rollup"
+#(materialize) name="snb_rollup"
 source: rollup is daily_wide -> {
   aggregate: grand_total is total_amount.sum()
 }

@@ -88,7 +88,10 @@ import {
    openDuckDBInstancesByOwner,
 } from "./service/duckdb_instance_sharing";
 import { abandonedDuckDBInstanceCount } from "./service/duckdb_hard_close";
-import { removeRetiredSharedSecretDirectory } from "./service/duckdb_lockdown";
+import {
+   removeAbandonedInstanceDirectories,
+   removeRetiredSharedSecretDirectory,
+} from "./service/duckdb_lockdown";
 import { EnvironmentStore } from "./service/environment_store";
 import { removeStaleBuildDirs } from "./service/materialization";
 import { MaterializationScheduler } from "./service/materialization/run/materialization_scheduler";
@@ -322,6 +325,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    // missing directory and fails only at the first spill.
    assertDuckDBResourceConfig();
    removeRetiredSharedSecretDirectory();
+   removeAbandonedInstanceDirectories();
    const duckDBMemoryLimit = getDuckDBMemoryLimit();
    if (duckDBMemoryLimitSource() === "derived") {
       // Derived rather than left to DuckDB, which sizes each instance at about
@@ -483,6 +487,12 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    const queryController = new QueryController(queryUseCase);
    const compileController = new CompileController(environmentStore);
    const materializationService = new MaterializationService(environmentStore);
+   // A standalone run a crash or a shutdown interrupted resumes, once, when
+   // its package next loads; simulated materialization makes no run.
+   materializationService.configureResume({
+      enabled:
+         settings.get("materialization.resumeOnBoot") && !simulationActive(),
+   });
    // Under pressure the governor gives memory back before its refusals have
    // to hold: flush, squeeze idle DuckDB instances, and, when it lasts,
    // unload an idle version no statement or build holds.

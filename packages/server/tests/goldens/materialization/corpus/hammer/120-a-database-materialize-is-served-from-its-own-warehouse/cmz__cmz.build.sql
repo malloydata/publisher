@@ -5,8 +5,8 @@
 -- ==== source big_orders
 -- sourceID: big_orders@<hammer>/cmz/cmz.malloy
 -- connection: orders_pg
--- sourceEntityId: 61bfdd2aa3526c6a1a6379b588dff6e28f0707b1802f70e133c77b4ad602a2d4
--- compiler key: 61bfdd2aa3526c6a1a6379b588dff6e28f0707b1802f70e133c77b4ad602a2d4 (the sourceEntityId)
+-- sourceEntityId: 7906bb6123233cb76f145a8a92e939b3980fc1154f3946e51672f58f21a923e5
+-- compiler key: 61bfdd2aa3526c6a1a6379b588dff6e28f0707b1802f70e133c77b4ad602a2d4
 -- build SQL:
 SELECT 
    base."order_id" as "order_id",

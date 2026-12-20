@@ -68,7 +68,25 @@ describe("float4AsLive's fast path", () => {
          return seed;
       };
       let checked = 0;
-      for (let i = 0; i < 200_000; i++) {
+      // The cases the fast path declines (powers of two, the subnormals) are
+      // few, so every one is checked, and each one's neighbours.
+      for (let k = -149; k <= 127; k++) {
+         view.setFloat32(0, 2 ** k);
+         const base = view.getUint32(0);
+         for (const bits of [base - 1, base, base + 1]) {
+            view.setUint32(0, bits);
+            const f = view.getFloat32(0);
+            if (!Number.isFinite(f) || f === 0) continue;
+            checked++;
+            expect(Object.is(float4AsLive(f), float4AsLiveExact(f))).toBe(true);
+         }
+      }
+      // The rest is a seeded sample. The sweep was 200_000 values, which
+      // took 106 s of the 100 s unit timeout on a slow macOS runner (it is
+      // ~1 s on a developer machine); 40_000 keeps every kind of value the
+      // strides below pick, in the same proportions.
+      const SAMPLE = 40_000;
+      for (let i = 0; i < SAMPLE; i++) {
          let bits = (next() ^ (next() << 16)) >>> 0;
          if (i % 5 === 0) bits &= 0x807fffff; // subnormal
          if (i % 7 === 0) bits = (bits & 0xff800000) | i % 3; // near 2^k
@@ -87,7 +105,7 @@ describe("float4AsLive's fast path", () => {
             throw new Error(`${f}: fast ${fast}, exact ${exact}`);
          }
       }
-      expect(checked).toBeGreaterThan(190_000);
+      expect(checked).toBeGreaterThan(SAMPLE * 0.95);
    });
 });
 

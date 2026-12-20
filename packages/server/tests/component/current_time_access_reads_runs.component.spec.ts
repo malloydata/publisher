@@ -60,13 +60,13 @@ given: ORG :: number
 source: graw is warehouse.sql("""${grants}""")
 source: draw is warehouse.sql("""SELECT * FROM (VALUES (10, 1), (20, 1), (30, 1)) AS t(id, org)""")
 
-#@ persist name="vis5"
+#(materialize) name="vis5"
 source: vis5 is draw extend { join_one: g is graw on g.doc_id = id } -> { where: g.expires_at > now; select: id, user_id is g.user_id }
 #(access_filter) user_id = $USER
-#@ persist name="d5"
+#(materialize) name="d5"
 source: d5 is vis5 extend {}
 
-#@ persist name="g6"
+#(materialize) name="g6"
 source: g6 is graw -> { where: expires_at > now; select: doc_id, user_id }
 source: d6 is draw extend { where: org = $ORG; join_one: g is g6 on g.doc_id = id; dimension: visible is g.user_id = $USER }
 
@@ -78,16 +78,21 @@ source: d7 is g6 extend { where: user_id = $USER }
 
 // Reads the current time as g6 does, from the raw rows: a downstream over
 // g6, which is refused, would recompute it from raw, so it is refused too.
-#@ persist name="down6"
+#(materialize) name="down6"
 source: down6 is graw -> { where: expires_at > now; select: doc_id }
 
-#@ persist name="plainp"
+#(materialize) name="plainp"
 source: plainp is draw -> { select: id }
 `;
 /** The relations an access decision reads, refused; the one none reads, stored. */
-const REFUSED = ["vis5", "d5", "g6"];
+const REFUSED = ["vis5", "g6"];
 /**
- * E1: `d7` only inherits `g6`'s `#@ persist`, so it has no plan entry and no
+ * `d5` builds over `vis5`'s table, which is refused, so it is refused too
+ * rather than recompute `vis5` from raw.
+ */
+const UPSTREAM_REFUSED = ["d5"];
+/**
+ * E1: `d7` only inherits `g6`'s `#(materialize)`, so it has no plan entry and no
  * refusal of its own; it reads through `g6`, which is refused, so it answers
  * live (checked with the access decisions below).
  */
@@ -319,6 +324,16 @@ for (const tier of tiers) {
                         w.subject === name &&
                         w.code === "materialize-not-built",
                   )?.reason !== "current_time",
+            ),
+         ).toEqual([]);
+         expect(
+            UPSTREAM_REFUSED.filter(
+               (name) =>
+                  warnings.find(
+                     (w) =>
+                        w.subject === name &&
+                        w.code === "materialize-not-built",
+                  )?.reason !== "upstream_table_unusable",
             ),
          ).toEqual([]);
          expect(

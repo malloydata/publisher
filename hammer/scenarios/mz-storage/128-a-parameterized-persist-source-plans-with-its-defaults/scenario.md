@@ -9,7 +9,7 @@ Copyright (c) Credible Data Inc.
 SPDX-License-Identifier: MIT
 -->
 
-# A parameterized `#@ persist` source plans with its defaults written through
+# A parameterized `#(materialize)` source plans with its defaults written through
 
 The persist leg compiles a build source for each persisted source in a companion
 of its declaring file. A parameterized source's build source forwards every
@@ -34,19 +34,19 @@ unbound, and is refused `free_parameter`: there is no single relation to store.
 
 source: orders is orders_pg.table('public.ppd_orders')
 
-#@ persist name="ppd_by_region"
+#(materialize) name="ppd_by_region"
 source: by_region(since::date is @2026-01-01, at::timestamp is @2026-01-01 00:00:00) is orders -> {
   group_by: region
   aggregate: total is amount.sum()
 }
 
-#@ persist name="ppd_lake"
+#(materialize) name="ppd_lake"
 source: by_region_lake(since::date is @2026-01-01) is orders -> {
   group_by: region
   aggregate: total is amount.sum()
 }
 
-#@ persist name="ppd_unbound"
+#(materialize) name="ppd_unbound"
 source: by_region_unbound(tenant::string) is orders -> {
   group_by: region
   aggregate: total is amount.sum()
