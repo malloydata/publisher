@@ -181,6 +181,43 @@
       ]
     },
     {
+      "id": "fix-2904",
+      "dependsOn": [
+        "0.28.2/release"
+      ],
+      "inputs": {
+        "pr": 2866,
+        "title": "A gate written in a query stage or before run: fails the load"
+      },
+      "doneCheck": "test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset + named exception: gate in a stage refused + maintainer approval at head",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "regressionTest": "gate_in_stage_load.spec: every stage placement refused with file and line; a source gate still loads",
+      "rolloutCheck": "no hosted version parks in ERROR_STATE after deploy (consumer row: GCP scan clean)",
+      "status": "done",
+      "outputs": {
+        "pr": 2904
+      },
+      "evidence": [
+        "independent opus review: nothing blocking; 1948 related specs pass; patch gate PASS vs v0.28.2 with the ledger allow list; maintainer approval comment at c4b48ec941"
+      ]
+    },
+    {
+      "id": "merge-2904",
+      "dependsOn": [
+        "fix-2904"
+      ],
+      "inputs": {
+        "pr": 2866
+      },
+      "doneCheck": "squash-merged at the reviewed head; main moved",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "status": "pending",
+      "outputs": {},
+      "evidence": []
+    },
+    {
       "id": "gates-on-main",
       "dependsOn": [
         "merge-2830",
