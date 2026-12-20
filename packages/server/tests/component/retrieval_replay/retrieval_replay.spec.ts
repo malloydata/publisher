@@ -42,7 +42,7 @@ import * as path from "path";
 import { z } from "zod/v3";
 import type { RequestExtra } from "../../../src/mcp/request_extra";
 import { registerGetContextTool } from "../../../src/mcp/tools/get_context_tool";
-import { DEFAULT_LLM_CONCURRENCY } from "../../../src/retrieval/defaults";
+import { DEFAULT_LLM_CONCURRENCY } from "../../../src/settings/registry/retrieval_defaults";
 import { perSourceStateOf } from "../../../src/retrieval/index/engine_state";
 import {
    _clearEmbeddingProviderForTests,
@@ -50,7 +50,7 @@ import {
 } from "../../../src/retrieval/llm/embedding_provider";
 import { RetrievalRegistry } from "../../../src/retrieval/registry";
 import { RetrievalService } from "../../../src/retrieval/service";
-import type { EnvironmentCatalog } from "../../../src/service/environment_ports";
+import type { EnvironmentCatalog } from "../../../src/service/server_root/environment_ports";
 import { DuckDBConnection } from "../../../src/storage/duckdb/DuckDBConnection";
 import {
    createCatalogTables,

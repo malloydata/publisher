@@ -22,15 +22,15 @@ import type { GivenValue } from "@malloydata/malloy";
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod/v3";
 import type { components } from "../../api";
-import type { McpServices } from "../../app_services";
+import type { McpServices } from "../../routes/app_services";
 import {
    BadRequestError,
    internalErrorToHttpError,
    ReportNotFoundError,
 } from "../../errors";
-import { queryVersionRefOf } from "../../route_params";
-import { accessIdentityOf } from "../../service/access_record";
-import { VersionRef } from "../../service/identity";
+import { queryVersionRefOf } from "../../routes/route_params";
+import { accessIdentityOf } from "../../service/governance/access_record";
+import { VersionRef } from "../../service/core/identity";
 import { settings } from "../../settings";
 import { SERVER_VERSION } from "../../version";
 import { buildMalloyUri, classifyToolError } from "../handler_utils";

@@ -1,12 +1,13 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { queryTimezoneOf } from "../governance/ir/compiled_model";
+import { queryTimezoneOf } from "../model/ir/compiled_model";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import {
    bigIntegerReads,
    ducklakeStoresAsDouble,
+   holdsZonedTimestamp,
    isZonedTimestamp,
    castToDeclaredTypes,
    liveKeepsBigIntegers,
@@ -454,6 +455,62 @@ describe("storedColumnsOfOutput: a bigint read back from a table", () => {
          { name: "b", type: "BIGINT" },
          { name: "c", type: "DOUBLE" },
       ]);
+   });
+});
+
+describe("storedColumnsOfOutput: a zoned timestamp in a list or struct", () => {
+   const fields = [
+      {
+         name: "seen",
+         type: "array",
+         elementTypeDef: { type: "timestamptz" },
+      },
+      {
+         name: "visit",
+         type: "record",
+         fields: [
+            { name: "t", type: "timestamptz" },
+            { name: "s", type: "string" },
+         ],
+      },
+   ];
+
+   it("leaves it out of a plan's compiled output, whose warehouse may not hold the zone", () => {
+      expect(storedColumnsOfOutput(fields, { nested: true })).toEqual([]);
+   });
+
+   it("spells it from a table's own schema, so a build's capture holds it", () => {
+      const captured = storedColumnsOfOutput(fields, {
+         nested: true,
+         timestamptz: true,
+      });
+      expect(captured).toEqual([
+         { name: "seen", type: "TIMESTAMP WITH TIME ZONE[]" },
+         {
+            name: "visit",
+            type: 'STRUCT("t" TIMESTAMP WITH TIME ZONE, "s" VARCHAR)',
+         },
+      ]);
+      expect(captured.every((c) => holdsZonedTimestamp(c.type))).toBe(true);
+   });
+});
+
+describe("holdsZonedTimestamp", () => {
+   it.each([
+      ["TIMESTAMP WITH TIME ZONE", true],
+      ["timestamptz", true],
+      ["TIMESTAMP WITH TIME ZONE[]", true],
+      ["TIMESTAMPTZ[][]", true],
+      ['STRUCT("t" TIMESTAMP WITH TIME ZONE, "s" VARCHAR)', true],
+      ["STRUCT(a STRUCT(b TIMESTAMPTZ[]))[]", true],
+      ["TIMESTAMP", false],
+      ["TIMESTAMP[]", false],
+      ['STRUCT("t" TIMESTAMP, "s" VARCHAR)', false],
+      ["BIGINT[]", false],
+      ["MAP(VARCHAR, TIMESTAMPTZ)", false],
+      ["STRUCT(", false],
+   ] as const)("%s holds one: %p", (type, holds) => {
+      expect(holdsZonedTimestamp(type)).toBe(holds);
    });
 });
 

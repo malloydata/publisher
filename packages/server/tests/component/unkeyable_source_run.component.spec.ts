@@ -4,7 +4,7 @@
 /**
  * One source that cannot be keyed never stops a self-instructed run of its
  * package. Through a real run (`MaterializationService.createMaterialization`
- * with no host instructions): a package of normal `#@ persist`,
+ * with no host instructions): a package of normal `#(materialize)`,
  * `#(materialize)` and `#(rollup)` sources beside sources whose build cannot
  * be keyed. On 0.18.6 and since, one such source failed every
  * self-instructed run ("cannot be keyed: Parameter 'x' has no value
@@ -27,12 +27,12 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { Environment } from "../../src/service/environment/environment";
+import { parsePackageName } from "../../src/service/core/identity";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
-import { QueryPrivileges } from "../../src/service/model_query_request";
-import type { Package } from "../../src/service/package";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
+import type { Package } from "../../src/service/package/package";
 import type {
    Materialization,
    ResourceRepository,
@@ -55,7 +55,7 @@ source: raw is warehouse.sql("""
 """)
 source: reads_x(x::number) is raw extend { where: amt > x }
 
-#@ persist name="ok_a"
+#(materialize) name="ok_a"
 source: a is raw -> { select: cat, amt }
 
 #(materialize) name="ok_m"
@@ -211,6 +211,7 @@ describe("a self-instructed run with sources that cannot be keyed", () => {
                   sourceID: s.sourceID,
                   materializedTableId: `mt-host-${i}`,
                   physicalTableName: `host_${name}`,
+                  generation: 1,
                   realization: "COPY",
                };
             }),

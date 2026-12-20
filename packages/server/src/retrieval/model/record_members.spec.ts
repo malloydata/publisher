@@ -8,8 +8,8 @@ import { type Connection } from "@malloydata/malloy";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { Model } from "../../service/model";
-import type { PackageLookup } from "../../service/environment_ports";
+import { Model } from "../../service/package/model";
+import type { PackageLookup } from "../../service/server_root/environment_ports";
 import { fakeOf } from "../../test_helpers/store_fakes";
 import { RetrievalRegistry } from "../registry";
 import { valueFetcherFor } from "../search/values";
@@ -18,7 +18,7 @@ import { compilePerSourceFixture } from "../../test_helpers/per_source_fixture";
 import {
    DEFAULT_PER_SOURCE_SETTINGS,
    DEFAULT_PACKAGE_RETRIEVAL,
-} from "../../service/package_retrieval_settings";
+} from "../../service/package/package_retrieval_settings";
 import { buildCatalog, catalogInputOf } from "./catalog";
 import { registerGetContextTool } from "../../mcp/tools/get_context_tool";
 import { testRetrieval } from "../../test_helpers/test_retrieval";

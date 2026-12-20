@@ -5,8 +5,8 @@ import type {
    CatalogDatabase,
    EnvironmentPeek,
    PackageLookup,
-} from "../service/environment_ports";
-import type { Package } from "../service/package";
+} from "../service/server_root/environment_ports";
+import type { Package } from "../service/package/package";
 import type { TransactionQueries } from "../storage/duckdb/DuckDBConnection";
 import type { EmbeddingIndexStatus } from "./index/embedding_index";
 import {

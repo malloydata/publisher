@@ -9,7 +9,7 @@
 
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { testFilePath, testSourceID } from "../../test_helpers/test_file_url";
-import { recordConnectionType } from "../connection_type";
+import { recordConnectionType } from "../connections/connection_type";
 import * as addressing from "./plan/addressing";
 import type { RunPlan } from "./run/run_plan";
 import * as metadata from "./run/table_metadata_read";

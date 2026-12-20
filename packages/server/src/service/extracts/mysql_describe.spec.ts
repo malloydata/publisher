@@ -19,7 +19,7 @@ import {
    type TypeRow,
    typeTable,
 } from "../../test_helpers/conformance/dialect_describe";
-import { MYSQL_SESSION_SETUP_SQL } from "../dialects/mysql";
+import { MYSQL_SESSION_SETUP_SQL } from "../connections/types/mysql";
 import { DescribeDeadline } from "./describe_timeout";
 import { judgeExtractColumns, type TextComparison } from "./extract_types";
 import {

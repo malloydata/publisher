@@ -14,6 +14,7 @@ import * as path from "path";
 import type { S3 } from "@aws-sdk/client-s3";
 import type { Storage } from "@google-cloud/storage";
 import type { simpleGit } from "simple-git";
+import { internalErrorToHttpError } from "../../errors";
 import { logger } from "../../logger";
 import { PackageSources } from "./index";
 
@@ -129,6 +130,68 @@ describe("a package location in a download or clone line", () => {
       expect(warnings).toHaveLength(2);
       expect(warnings.join("\n")).not.toContain(SECRET);
       expect(warnings[0]).toContain("gs://bucket/dir");
+   });
+
+   it("keeps a query and userinfo out of the error a failed or empty object-store download answers", async () => {
+      const refused = Object.assign(new Error("denied"), { code: 403 });
+      const cases: Array<[string, Storage | undefined, S3 | undefined]> = [
+         // Nothing under the prefix.
+         [
+            `gs://user:${SECRET}@bucket/dir?sig=${SECRET}#${SECRET}`,
+            {
+               bucket: () => ({ getFiles: async () => [[]] }),
+            } as unknown as Storage,
+            undefined,
+         ],
+         [
+            `s3://user:${SECRET}@bucket/dir?sig=${SECRET}`,
+            undefined,
+            { listObjectsV2: async () => ({ Contents: [] }) } as unknown as S3,
+         ],
+         // The listing refused.
+         [
+            `gs://bucket/dir?key=${SECRET}`,
+            {
+               bucket: () => ({ getFiles: () => Promise.reject(refused) }),
+            } as unknown as Storage,
+            undefined,
+         ],
+         // Two objects that would be written to one local file.
+         [
+            `gs://user:${SECRET}@bucket/dir`,
+            {
+               bucket: () => ({
+                  getFiles: async () => [
+                     [
+                        { name: "dir/a.malloy", download: async () => [""] },
+                        { name: "dir/./a.malloy", download: async () => [""] },
+                     ],
+                  ],
+               }),
+            } as unknown as Storage,
+            undefined,
+         ],
+      ];
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "location-lines-"));
+      dirs.push(dir);
+      for (const [i, [location, gcs, s3]] of cases.entries()) {
+         const error = await new PackageSources(
+            { gcsClient: gcs, s3Client: s3 },
+            (location) => location,
+         )
+            .fetchForPublish("env", "p", location, path.join(dir, `p${i}`))
+            .then(
+               () => undefined,
+               (e: Error) => e,
+            );
+         expect(error, location).toBeInstanceOf(Error);
+         if (i === 3) expect(error!.message).toContain("one local file");
+         const answer = internalErrorToHttpError(error!, { log: false });
+         expect(error!.message).toContain("bucket/dir");
+         expect(
+            `${error!.message} ${JSON.stringify(answer.json)}`,
+         ).not.toContain(SECRET);
+      }
    });
 
    it("keeps userinfo out of a GitHub clone's error, its logs and its stack, for a publish", async () => {

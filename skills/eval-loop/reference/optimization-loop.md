@@ -300,7 +300,12 @@ candidate as its own package or version, wait for its build, and replay
 against the hosted Publisher with `--publisher`, `--environment` and
 `--package` (or `--target-version`). Set `EVAL_PUBLISHER_TOKEN` to a token for
 that environment first (your host's own skill or CLI covers getting one); it
-is sent as a bearer token and never printed. A live hosted query can move more
+is sent as a bearer token and never printed. It is sent only over `https://`,
+or over `http://` to this machine (`localhost`, `127.0.0.0/8`, `::1`): to any
+other host over plain `http://` the run stops with an error naming the host,
+because the token could be read on the way. Name the server with `https://`;
+on a private network you trust, `EVAL_PUBLISHER_ALLOW_INSECURE_TOKEN=1` sends
+it anyway. A live hosted query can move more
 than the default band between two replays of an unchanged package: measure the
 band first (`query-performance.md` section 2).
 

@@ -18,7 +18,7 @@ get_context indexes each field by one keyphrase, and its engine is named per-sou
 
 **[change] A judge reply may name a field.** A pick call's reply may give a field by the name its line shows as well as by its number. A field picked for a target it was not offered under is dropped and the rest of the reply is kept, so a model that answers one target with another target's fields no longer fails the call and leaves its source unranked with a warning. A field the call was not shown still fails the reply, which is asked again once.
 
-**What to do.** See [docs/upgrading-to-0.27.md](../docs/upgrading-to-0.27.md), sections 1 and 2:
+**What to do.** See [docs/upgrading-to-0.29.md](../docs/upgrading-to-0.29.md), sections 1 and 2:
 
 - Rename `retrieval.fcj` to `retrieval.perSource` in `publisher.json`. The old name still loads, read as `perSource`, with a warning.
 - Remove `retrieval.perSource.questions`, `retrieval.perSource.docParts`, `retrieval.prompts.questions` and `retrieval.prompts.docParts`. Each still loads, with a warning. To keep a package's content off the chat provider at index time, set `retrieval.perSource.keyphrases: false`.

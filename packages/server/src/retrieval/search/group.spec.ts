@@ -20,7 +20,7 @@ import { fieldOf, joinedKey } from "./fields";
 import type { Hits } from "./find";
 import { inScope } from "./authorize";
 import { sourceContextKey } from "../model/package_entities";
-import { DEFAULT_PER_SOURCE_SETTINGS } from "../../service/package_retrieval_settings";
+import { DEFAULT_PER_SOURCE_SETTINGS } from "../../service/package/package_retrieval_settings";
 
 const pairs = (...xs: Array<[string, number]>) =>
    xs.map(([source, rank]) => ({ source, rank }));

@@ -18,7 +18,7 @@
  */
 
 import { BadRequestError } from "../../errors";
-import { inputKey } from "../governance/ir/column_reads";
+import { inputKey } from "../model/ir/column_reads";
 import type { LoadFinding } from "./binding_check";
 import type { VersionContract } from "./contract";
 import type { InputVerdict } from "./refusal";

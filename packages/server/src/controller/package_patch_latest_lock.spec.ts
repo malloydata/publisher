@@ -13,8 +13,8 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { Environment } from "../service/environment";
-import type { PackageAdmin } from "../service/environment_ports";
+import { Environment } from "../service/environment/environment";
+import type { PackageAdmin } from "../service/server_root/environment_ports";
 import { DuckDBConnection } from "../storage/duckdb/DuckDBConnection";
 import type { ResourceRepository } from "../storage/DatabaseInterface";
 import { fakeOf } from "../test_helpers/store_fakes";

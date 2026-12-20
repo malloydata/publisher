@@ -11,7 +11,7 @@ import {
    resetPackageLoadMetricsForTesting,
    type PackageLoadPhase,
 } from "./package_load_metrics";
-import { Environment } from "./service/environment";
+import { Environment } from "./service/environment/environment";
 import {
    startMetricsHarness,
    type MetricsHarness,

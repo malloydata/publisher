@@ -26,7 +26,7 @@ import { MalloyConfig, getDialect } from "@malloydata/malloy";
 import { afterAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { Package } from "../package";
+import { Package } from "../package/package";
 import {
    usePackageLoadPool,
    writeTempPackage,

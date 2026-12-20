@@ -48,7 +48,7 @@ import type { QueryMaterializer } from "@malloydata/malloy";
 import {
    readPreparedQuery,
    resolveStructRefSource,
-} from "../../governance/ir/prepared_query";
+} from "../../model/ir/prepared_query";
 import { capabilitiesOf, type Capabilities } from "../domain/dialect";
 import type { GateReads } from "./gate_reads_types";
 import { type Reads, RESULT_POLICY, ReadWalk } from "./read_walk";

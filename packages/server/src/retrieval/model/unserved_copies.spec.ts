@@ -6,7 +6,7 @@ import {
    compilePerSourceFixture,
    type PerSourceFixture,
 } from "../../test_helpers/per_source_fixture";
-import { DEFAULT_PACKAGE_RETRIEVAL } from "../../service/package_retrieval_settings";
+import { DEFAULT_PACKAGE_RETRIEVAL } from "../../service/package/package_retrieval_settings";
 import { buildCatalog, catalogInputOf, type Catalog } from "./catalog";
 import { catalogReportLine } from "../index/catalog_store";
 

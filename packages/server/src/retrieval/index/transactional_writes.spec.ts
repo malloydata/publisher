@@ -65,12 +65,7 @@ async function counts(tables: readonly string[]): Promise<number[]> {
    return out;
 }
 
-const PURGED = [
-   ...ENGINE_TABLES,
-   "entity_embeddings",
-   "entity_keyphrases",
-   "source_summaries",
-];
+const PURGED = [...ENGINE_TABLES, "source_summaries"];
 
 /** One row in every table a delete owes, for package `pkg` of `env`. */
 async function seedEveryTable(env: string, pkg: string): Promise<void> {

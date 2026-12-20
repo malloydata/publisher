@@ -98,7 +98,20 @@ not take a `query` session, and the reverse.
 **One queue per pool.** A caller that finds no session waits in its pool's queue, strictly first
 in, first out. The queue holds `sessions.queueMax` callers (default 100); one more fails at once.
 An interactive caller waits `sessions.waitMs` (default 10 s); a package load, a publish and a bind
-wait until their own deadline ([§4](#4-the-catalog-connection)). An interactive caller past its wait
+wait until their own deadline ([§4](#4-the-catalog-connection)). A materialization or extract
+build's statement waits as long as a build statement may run (`sessions.buildStatementTimeoutMs`,
+60 min by default; with `0`, without limit), so builds past a connection's `build` pool queue and
+are admitted as others finish, rather than failing. Stopping the run, or its passing
+`materialization.runTimeoutSeconds`, ends the wait of every statement of the build still queued for a
+session when it lands, an extract's origin read and its attach included, so the run gives up its
+place under the scheduler's cap without waiting for a session. It cancels nothing already given a
+session but the statements that carry the run's signal ([materialization.md](materialization.md)). A
+statement that asks after the stop (the build's cleanup, such as dropping its staging table, or a read
+between two of the build's own checks for a stop) waits as before. Once the
+build writes its table (the swap onto its served name, an incremental delta's commit, an extract's
+commit), the reads after it finish: a stop no longer ends a wait there. The
+longer wait covers every statement of the build, its catalog reads too, except a read that keeps its
+own shorter deadline. An interactive caller past its wait
 fails with `503 CONNECTION_POOL_EXHAUSTED` ([§5](#5-admission-the-queue-and-refusal)); a load or a
 publish that reaches its deadline answers `504 PACKAGE_LOAD_TIMEOUT` (§13), and a bind's read its own
 timeout.
@@ -159,9 +172,11 @@ comes back. It fails closed: a statement whose SQL it cannot read marks its sess
 too. A setting set inside a function the statement calls is not seen.
 
 **Fixed timings, not settings.** The driver's connect times out after 30 s (connect to ready, with
-keep-alive on). A whole login, setup included, is abandoned after 35 s. The reset, the setup and the
-per-session settings applied at lend each have 10 s. A session that misses any of these is destroyed
-and its slot freed.
+keep-alive on). A whole login, setup included, is abandoned after 35 s. A caller whose wait
+(`sessions.waitMs`, or its own deadline) ends first is answered at that wait; one still waiting at
+35 s is answered then. Either way it is told the connection did not finish logging in
+(`CONNECTION_FAILED`, retried as transient). The reset, the setup and the per-session settings
+applied at lend each have 10 s. A session that misses any of these is destroyed and its slot freed.
 
 **Per-session settings at lend time.** The settings that differ by pool and by catalog connection
 ([§7](#7-per-session-protection-and-timeouts)) are applied when a session is lent and reset when it
@@ -334,7 +349,6 @@ carries `pool`:
 | `connection` | the connection's own name |
 | `class` | `query` or `build`: the pool it asked. A catalog read's is `query` |
 | `catalogConnection` | `true`, present only for a catalog read: refused by the connection's catalog connection |
-| `lane` | kept for the deprecation window beside `class`: `query`, `build`, or `metadata` for a catalog read |
 | `cap` | that pool's size in force (lowered while the breaker holds it down); for a connection test, the login burst |
 | `inUse`, `waiting` | the pool's sessions in use and callers waiting |
 | `waitedMs` | how long this caller waited |
@@ -349,9 +363,6 @@ carries `pool`:
 | `breaker` | the breaker is cooling down, and only a new login could serve it |
 | `login_rate` | the login token bucket is empty |
 | `total` | `sessions.total` is full |
-
-`lane` and `statements` stay listed in the enum for the deprecation window and are never sent; they
-are removed in a later release.
 
 A build or extract the broker refused records the same on its `SourceFailure`: `code:
 "connection_pool_exhausted"`, `retryAfterSeconds` and `pool`, with `retryable: true`. The v1 API's
@@ -404,8 +415,19 @@ Each session gets limits set when it is lent and reset when it comes back (§3):
 - on a catalog lend, `lock_timeout` 5 s and `default_transaction_read_only` (§4);
 - on every lend, `idle_in_transaction_session_timeout` 60 s, so a session a client abandoned
   mid-transaction is ended by the database;
+- on a build lend, `client_connection_check_interval` 10 s: while a build statement runs, the
+  database checks every 10 s whether its client's connection is gone, and cancels the statement
+  once it finds it so, rather than let it run on as an orphan. That catches a loss the database's
+  host can detect: the operating system reports the socket closed, which it does when Publisher's
+  process dies (a SIGKILL, a crash) on a host that is still up. A node or network that disappears
+  without closing the connection is noticed only once TCP keepalives fail (the server's
+  `tcp_keepalives_*` settings), so the cancel can come much later than 10 s. Postgres 14 and later; a database that refuses it (an older release,
+  a Postgres-compatible engine without it, a platform that cannot detect a closed socket) builds
+  without it and is not asked again. Query and catalog lends do not set it;
 - on every lend, `application_name` naming the class and path (`malloy-publisher/query/...`,
-  `malloy-publisher/catalog/collation`, say).
+  `malloy-publisher/catalog/collation`, say). A build's path names its run
+  (`malloy-publisher/build/build/<run id>`, `malloy-publisher/build/extract/<run id>`), so a
+  statement a dead process left running can be found in `pg_stat_activity` by its run.
 
 **Statement timeouts.** A connection's own `statementTimeoutMilliseconds` still applies to every
 pool: when it is lower, it wins. Every one of these, setting or connection field, is capped at
@@ -585,10 +607,6 @@ with a long-lived attach is listed too, with its reservation and any refusal. Tw
 database are two entries; no credentials appear. A draft connection's throwaway catalog connection
 is not listed.
 
-**`/status.databases`** is still served for the deprecation window, now one entry per connection, its
-catalog connection's sessions counted in, with `cap` and `capEffective` the sums of its pools. It is
-deprecated: read `connections`.
-
 **The `pool` body** on `503 CONNECTION_POOL_EXHAUSTED` is in §5.
 
 **Metrics.** The instrument names are unchanged:
@@ -602,8 +620,7 @@ deprecated: read `connections`.
 
 The `connection` label is the connection's own name. The labels `class` (`query` or `build`) and
 `catalog` (`true` or `false`) say which pool, matching the body, where a catalog read is the `query`
-class on a catalog connection. `lane` is kept beside them for the deprecation window; a dashboard
-filtering `lane="metadata"` moves to `catalog="true"`. `publisher_db_sessions_cap_effective` is per
+class on a catalog connection. `publisher_db_sessions_cap_effective` is per
 pool (labels `connection`, `class`, `catalog`); `publisher_db_sessions_open` has `connection` and
 `catalog`. The metrics carry no environment label.
 

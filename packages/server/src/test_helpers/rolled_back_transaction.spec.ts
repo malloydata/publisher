@@ -60,7 +60,7 @@ describe("withRolledBackTransaction", () => {
  * A ratchet on bare BEGINs in specs and test helpers: a spec that BEGINs on a
  * connection it opened and closes it without ending the transaction aborts
  * the test process on DuckDB 1.5.x once a Postgres-backed catalog's session
- * dies (src/service/duckdb_open_transaction.ts), and a LATER spec in that
+ * dies (src/service/duckdb/duckdb_open_transaction.ts), and a LATER spec in that
  * process is the one that fails. New code uses withRolledBackTransaction.
  * Each count may only go down; lower it here when a file sheds one. A BEGIN
  * passed as the first of several statements counts too.
@@ -76,9 +76,9 @@ const KNOWN: Record<string, number> = {
    "src/test_helpers/fatal_session_fixture.ts": 2,
    "src/test_helpers/open_transaction_close_fixture.ts": 1,
    // Older specs: adopt withRolledBackTransaction when touched.
-   "src/service/catalog_admin.spec.ts": 1,
-   "src/service/connection.spec.ts": 1,
-   "src/service/duckdb_hard_close.spec.ts": 1,
+   "src/service/admin/catalog_admin.spec.ts": 1,
+   "src/service/connections/connection.spec.ts": 1,
+   "src/service/duckdb/duckdb_hard_close.spec.ts": 1,
    "src/service/extracts/extract_malloy_sql.spec.ts": 1,
    "src/service/materialization/run/extract_build.spec.ts": 3,
    "src/service/materialization/run/reclaim_extract_generations.spec.ts": 1,
@@ -87,7 +87,6 @@ const KNOWN: Record<string, number> = {
    // driver's reset to roll back: a node-postgres session, not DuckDB.
    "src/service/sessions/postgres_sessions.spec.ts": 2,
    "src/service/extracts/describe_extract_postgres.spec.ts": 1,
-   "src/service/extracts/storage_rewrite_binding.spec.ts": 2,
    "src/service/materialization/domain/extract_snapshots.spec.ts": 1,
    "src/service/materialization/run/destination_session_lockdown.spec.ts": 2,
    "tests/integration/admin_catalogs/ducklake_commit_conflict.integration.spec.ts": 4,

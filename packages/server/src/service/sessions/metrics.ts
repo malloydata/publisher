@@ -6,8 +6,7 @@
  * series is labelled by `connection`, the connection's own name (never its
  * host), and by `catalog` (`true` for its catalog connection's sessions);
  * where it differs by pool, by `class` (`query` or `build`; a catalog read's
- * is `query`) and, kept for the deprecation window, `lane` (`metadata` for a
- * catalog read). Every other label is a closed code.
+ * is `query`). Every other label is a closed code.
  */
 
 import {
@@ -18,7 +17,6 @@ import {
 } from "../../telemetry";
 import { errorCodeOf } from "../../error_code";
 import { logger } from "../../logger";
-import type { Lane } from "./scope";
 
 /** A connection's pool: its `query` or its `build`. */
 export type PoolClassLabel = "query" | "build";
@@ -28,8 +26,6 @@ export type ExhaustionCause =
    | "queue_full"
    | "cap"
    | "breaker"
-   | "lane"
-   | "statements"
    | "login_rate"
    | "total";
 
@@ -47,7 +43,7 @@ export type CloseReason =
 
 const waitSeconds = lazyHistogram(
    "publisher_db_session_wait_seconds",
-   "How long a statement waited for a database session, served or not. Labels: connection, lane, class, catalog.",
+   "How long a statement waited for a database session, served or not. Labels: connection, class, catalog.",
    {
       unit: "s",
       buckets: [0.001, 0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30],
@@ -56,7 +52,7 @@ const waitSeconds = lazyHistogram(
 
 const exhausted = lazyCounter(
    "publisher_db_sessions_exhausted_total",
-   "Statements answered 503 CONNECTION_POOL_EXHAUSTED because no session of their connection's pool came free. Labels: connection, lane, class ('query'|'build'), catalog ('true'|'false'), cause ('queue_full'|'cap'|'breaker'|'login_rate'|'total').",
+   "Statements answered 503 CONNECTION_POOL_EXHAUSTED because no session of their connection's pool came free. Labels: connection, class ('query'|'build'), catalog ('true'|'false'), cause ('queue_full'|'cap'|'breaker'|'login_rate'|'total').",
 );
 
 const logins = lazyCounter(
@@ -71,14 +67,12 @@ const closed = lazyCounter(
 
 export function recordSessionWait(
    connection: string,
-   lane: Lane,
+   cls: PoolClassLabel,
+   catalog: boolean,
    ms: number,
-   cls: PoolClassLabel = lane === "build" ? "build" : "query",
-   catalog = lane === "metadata",
 ): void {
    waitSeconds().record(ms / 1000, {
       connection,
-      lane,
       class: cls,
       catalog: String(catalog),
    });
@@ -86,14 +80,12 @@ export function recordSessionWait(
 
 export function recordSessionExhausted(
    connection: string,
-   lane: Lane,
+   cls: PoolClassLabel,
+   catalog: boolean,
    cause: ExhaustionCause,
-   cls: PoolClassLabel = lane === "build" ? "build" : "query",
-   catalog = lane === "metadata",
 ): void {
    exhausted().add(1, {
       connection,
-      lane,
       class: cls,
       catalog: String(catalog),
       cause,
@@ -117,8 +109,6 @@ export function recordSessionClosed(
 /** One pool's numbers at a scrape. */
 export interface PoolGaugeReading {
    class: PoolClassLabel;
-   /** Kept for the deprecation window: `metadata` for a catalog connection's pool. */
-   lane: Lane;
    inUse: number;
    waiting: number;
    /** Its size in force. */
@@ -151,9 +141,7 @@ export function mergedGaugeReadings(
       }
       merged.open += r.open;
       for (const pool of r.pools) {
-         const same = merged.pools.find(
-            (p) => p.class === pool.class && p.lane === pool.lane,
-         );
+         const same = merged.pools.find((p) => p.class === pool.class);
          if (!same) {
             merged.pools.push({ ...pool });
             continue;
@@ -177,13 +165,13 @@ const gauges = lazyInstrument(() => {
    });
    const inUse = meter.createObservableGauge("publisher_db_sessions_in_use", {
       description:
-         "Sessions of a connection's pool taken now: lent to a statement, logging in for one, or reserved by a DuckDB attach. Labels: connection, lane, class, catalog.",
+         "Sessions of a connection's pool taken now: lent to a statement, logging in for one, or reserved by a DuckDB attach. Labels: connection, class, catalog.",
    });
    const waiting = meter.createObservableGauge(
       "publisher_db_sessions_waiting",
       {
          description:
-            "Statements waiting for a session of a connection's pool. Labels: connection, lane, class, catalog.",
+            "Statements waiting for a session of a connection's pool. Labels: connection, class, catalog.",
       },
    );
    const cap = meter.createObservableGauge(
@@ -215,7 +203,6 @@ const gauges = lazyInstrument(() => {
             for (const pool of r.pools) {
                const labels = {
                   connection: r.connection,
-                  lane: pool.lane,
                   class: pool.class,
                   catalog,
                };

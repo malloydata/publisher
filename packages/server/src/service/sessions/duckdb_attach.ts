@@ -12,7 +12,7 @@
  */
 
 import { sessionBroker } from "./instance";
-import { pgConninfoParams } from "../postgres_conninfo";
+import { pgConninfoParams } from "../connections/postgres_conninfo";
 import { postgresDatabaseKey, postgresTarget } from "./postgres_sessions";
 import type { SessionDriver } from "./broker";
 import { currentSessionScope } from "./scope";

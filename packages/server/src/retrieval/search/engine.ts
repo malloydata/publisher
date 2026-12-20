@@ -38,7 +38,7 @@ import type {
    CatalogDatabase,
    EnvironmentPeek,
    PackageLookup,
-} from "../../service/environment_ports";
+} from "../../service/server_root/environment_ports";
 import { logger } from "../../logger";
 import { settings } from "../../settings";
 import { LlmMeter } from "../llm/llm_calls";
@@ -63,7 +63,7 @@ import {
    perSourceVectorProgressOf,
    kickPerSourceBuild,
 } from "../index/engine_state";
-import type { AccessIdentity } from "../../service/access_record";
+import type { AccessIdentity } from "../../service/governance/access_record";
 import type { PerSourceIndex } from "../index/index_build";
 import type { RetrievalRegistry } from "../registry";
 import { PER_SOURCE_RESULT_TTL_MS, type HeldResult } from "./held_results";
@@ -82,11 +82,8 @@ import { groupBySource, type Grouped } from "./group";
 import { rerank, rerankBounds, type Reranked } from "./rerank";
 import { format } from "./format";
 import { fieldOf } from "./fields";
-import {
-   recordGetContextBox,
-   type GetContextBox,
-} from "../../get_context_metrics";
-import { DEFAULT_LLM_TIMEOUT_MS } from "../defaults";
+import { recordGetContextBox, type GetContextBox } from "./get_context_metrics";
+import { DEFAULT_LLM_TIMEOUT_MS } from "../../settings/registry/retrieval_defaults";
 
 export type TraceMode = "none" | "summary" | "full";
 
@@ -358,6 +355,23 @@ export function hitsTrace(index: PerSourceIndex, hits: readonly Hits[]) {
          };
       }),
    }));
+}
+
+/**
+ * The full trace's `indexed` block: for each node search offered, once, the
+ * text its embedding was built from (`text`: a field's keyphrase,
+ * keyphrases.ts). Its keyword index reads its name and its whole doc, so no
+ * sentence of a doc goes unsearched.
+ */
+export function indexedTrace(index: PerSourceIndex, hits: readonly Hits[]) {
+   const keys = [
+      ...new Set(hits.flatMap((r) => r.candidates.map((c) => c.key))),
+   ];
+   return keys.flatMap((key) => {
+      const node = index.catalog.nodes.get(key);
+      if (!node) return [];
+      return [{ id: node.id, key, text: index.keyphrases.get(key) ?? "" }];
+   });
 }
 
 /** A box's row: timed from `started`, recorded in the histogram. */
@@ -745,6 +759,7 @@ function fullTrace(t: {
    const name = (s: string) => index.catalog.sources.get(s)?.name ?? s;
    return {
       search: hitsTrace(index, hits),
+      indexed: indexedTrace(index, hits),
       group: {
          kept: grouped.sources.map((g) => ({
             source: name(g.source),

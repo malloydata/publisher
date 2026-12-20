@@ -6,7 +6,7 @@ import { describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { buildEnvironmentMalloyConfig } from "../connection";
+import { buildEnvironmentMalloyConfig } from "../connections/connection";
 import { installSettings } from "../../test_helpers/settings_env";
 import { holdAttachReservation } from "./duckdb_attach";
 

@@ -2,10 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { DEFAULT_EMBEDDING_MIN_SIMILARITY } from "../../constants";
-import {
-   EMBEDDING_PROVIDER_NAMES,
-   PROVIDER_NAMES,
-} from "../../retrieval/llm/provider_names";
+import { EMBEDDING_PROVIDER_NAMES, PROVIDER_NAMES } from "./provider_names";
 import {
    DEFAULT_LLM_CONCURRENCY,
    DEFAULT_LLM_MAX_CALLS_PER_REQUEST,
@@ -13,7 +10,7 @@ import {
    DEFAULT_LLM_TIMEOUT_MS,
    DIMENSION_VALUE_DEFAULTS,
    EMBEDDING_BATCH_TIMEOUT_MS,
-} from "../../retrieval/defaults";
+} from "./retrieval_defaults";
 import { setting } from "../setting";
 import { boolean, integer, number, oneOf, string, structured } from "../types";
 

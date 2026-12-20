@@ -44,7 +44,7 @@ collision). `daily_with_avg` only `extend`s `daily` with a query-time field.
 
 source: orders is orders_pg.table('public.xpn_orders')
 
-#@ persist name="daily_tbl"
+#(materialize) name="daily_tbl"
 source: daily is orders -> {
   group_by: order_date
   aggregate:
@@ -52,7 +52,7 @@ source: daily is orders -> {
     num_orders is count()
 }
 
-#@ persist name="daily_with_avg_tbl"
+#(materialize) name="daily_with_avg_tbl"
 source: daily_with_avg is daily extend {
   dimension: avg_order_value is total_amount / num_orders
 }
@@ -60,7 +60,7 @@ source: daily_with_avg is daily extend {
 
 ## Publish
 
-Both declare `#@ persist` with distinct names, so two physical tables are
+Both declare `#(materialize)` with distinct names, so two physical tables are
 materialized, with the same rows.
 
 ## Query daily
@@ -123,6 +123,6 @@ WHERE table_name IN ('daily_tbl','daily_with_avg_tbl')
 > build target: since the persist flip (rule E1, `docs/persist-v2-native-design.md`
 > §3.3) an extension with no annotation of its own leaves the plan and reads its
 > base's table (see `extended-source-inherits-persist-database`). Still open: whether an *own*
-> `#@ persist` on an `extend` of a query-shaped source (this scenario) should be
+> `#(materialize)` on an `extend` of a query-shaped source (this scenario) should be
 > accepted at all. It is query-shaped, so it plans and builds its own table, but that
 > table holds the same relation as the base's.

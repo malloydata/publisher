@@ -18,7 +18,7 @@ import {
    enterLoadPhase,
    packageLoadSignal,
    withPackageLoadDeadline,
-} from "../service/package_load_deadline";
+} from "../service/core/package_load_deadline";
 import { installSettings } from "../test_helpers/settings_env";
 import { apiRoute } from "./json_route";
 

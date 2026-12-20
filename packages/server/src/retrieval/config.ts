@@ -22,7 +22,7 @@ import {
    DEFAULT_LLM_MAX_CALLS_PER_SYNC,
    DEFAULT_LLM_TIMEOUT_MS,
    DIMENSION_VALUE_DEFAULTS,
-} from "./defaults";
+} from "../settings/registry/retrieval_defaults";
 
 export {
    DEFAULT_LLM_CONCURRENCY,

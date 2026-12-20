@@ -27,9 +27,9 @@ import {
 } from "bun:test";
 import * as path from "path";
 import { logger } from "../../src/logger";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { parsePackageName } from "../../src/service/identity";
-import { Environment } from "../../src/service/environment";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { parsePackageName } from "../../src/service/core/identity";
+import { Environment } from "../../src/service/environment/environment";
 import { BuildCancelledError } from "../../src/service/materialization/domain/build_cancelled";
 import {
    MaterializationService,
@@ -37,7 +37,7 @@ import {
 } from "../../src/service/materialization/run/materialization_service";
 import type { ResourceRepository } from "../../src/storage/DatabaseInterface";
 import { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
-import { __setPackageLoadPoolForTests } from "../../src/package_load/package_load_pool";
+import { __setPackageLoadPoolForTests } from "../../src/service/package/load/package_load_pool";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
 import {
@@ -56,16 +56,16 @@ const PKG = "pkg";
 const modelOn = (connection: string) => {
    const slow = `${connection}.sql("""SELECT a.range % 10 AS k, count(*) AS n FROM range(300000000) a GROUP BY 1""")`;
    return `##! experimental.persistence
-#@ persist
+#(materialize)
 source: afast is ${connection}.sql("""SELECT 1 AS k UNION ALL SELECT 2""")
 
-#@ persist
+#(materialize)
 source: slow1 is ${slow}
 
-#@ persist
+#(materialize)
 source: slow2 is ${slow}
 
-#@ persist
+#(materialize)
 source: slow3 is ${slow}
 
 #@ -persist

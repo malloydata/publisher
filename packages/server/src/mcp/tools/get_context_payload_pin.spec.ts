@@ -43,7 +43,7 @@ import {
    _clearEmbeddingProviderForTests,
    _setEmbeddingProviderForTests,
 } from "../../retrieval/llm/embedding_provider";
-import type { EnvironmentStore } from "../../service/environment_store";
+import type { EnvironmentStore } from "../../service/server_root/environment_store";
 import { compilePerSourceFixture } from "../../test_helpers/per_source_fixture";
 import { perSourceValueFetcher } from "../../test_helpers/per_source_index_fixture";
 import {

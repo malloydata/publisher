@@ -7,12 +7,12 @@ import {
    VersionSlot,
    type NotLoadedCause,
    type VersionSlotEvent,
-} from "../version_slot";
+} from "../environment/version_slot";
 import {
    outsideAnyLoad,
    waitUnlessAborted,
    withPackageLoadDeadline,
-} from "../package_load_deadline";
+} from "../core/package_load_deadline";
 
 /**
  * A load that finished after its version was evicted. Its result was
@@ -28,7 +28,7 @@ export class VersionEvictedDuringLoadError extends Error {
    }
 }
 
-export type { NotLoadedCause } from "../version_slot";
+export type { NotLoadedCause } from "../environment/version_slot";
 
 /** An unload's cause, for {@link VersionCache.evict} and {@link VersionCache.detach}. */
 export type UnloadCause = Exclude<NotLoadedCause, { kind: "load_failed" }>;
@@ -138,6 +138,9 @@ export class VersionCache<T> {
     * Record that a load of the version made off the cache, from
     * `generation`, failed: why it is not loaded, as a failed load through
     * {@link get} records it, unless a copy is held or an evict overtook it.
+    * With a load through the cache in flight, that load speaks for the
+    * version: the failure is kept as the cause it reports while it runs, and
+    * leaves if it ends without speaking (an abort).
     */
    noteLoadFailed(
       packageName: string,
@@ -147,10 +150,18 @@ export class VersionCache<T> {
    ): void {
       const k = key(packageName, versionId);
       if (this.loaded.has(k)) return;
-      // A load through the cache started since speaks for the version itself.
-      if (this.loading.has(k)) return;
       if ((this.generations.get(k) ?? 0) !== generation) return;
       if (!(this.hooks.isVersionFault?.(error) ?? true)) return;
+      if (this.loading.has(k)) {
+         // Its phase is loading: `loaded` from registered is illegal, so
+         // the failure goes on the load in flight, never a phase of its own.
+         this.move(packageName, versionId, {
+            type: "loadFaultedBeside",
+            generation,
+            error,
+         });
+         return;
+      }
       // On the slot, as a load through the cache that failed moves it.
       this.move(packageName, versionId, { type: "beginLoad", generation });
       this.move(packageName, versionId, {

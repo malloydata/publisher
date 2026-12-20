@@ -70,8 +70,9 @@ confirmed model whenever this command returns.
 
 Exit 0 when the run reached its end, 1 on a safety breach, 2 when the
 budget stopped it, 3 when it could not start, 4 when R refused a step this
-command cannot clear, an error stopped it, or the model's files could not be
-put back (its message says which).
+command cannot clear, an error stopped it, the diagnose step failed, the
+model's files could not be put back, or a run that otherwise reached its end
+could not push its rows or build its recording (its message says which).
 """
 from __future__ import annotations
 
@@ -139,14 +140,6 @@ class Run:
             got = Refusal(str(exc))
             got.reason = exc.reason
             return got
-
-    def try_R_code(self, verb: str, *argv: str) -> str | None:
-        """try_R, with a nonzero exit also returned as text."""
-        try:
-            rc = self.R(verb, *argv)
-        except record.Refused as exc:
-            return str(exc)
-        return f"exit {rc}" if rc else None
 
     def st(self) -> record.State:
         return record.State.load(self.a.out)
@@ -355,7 +348,12 @@ def diagnose(run: Run) -> None:
     plan = record.diagnose_plan(run.ns, st, n)
     if plan["argv"]:
         run.say(f"diagnose check {n}: {len(plan['qids'])} questions, about ${plan['usd']:.2f}")
-        run.R("exec", "--", *plan["argv"])
+        rc = run.R("exec", "--", *plan["argv"])
+        if rc:
+            # R exec stores the issues only on exit 0: a conductor handed the base without them would
+            # choose its edit blind.
+            raise Stop(EXIT_REFUSED, "diagnose_failed",
+                       f"diagnose of check {n} exited {rc}, so no issue was stored for the conductor")
 
 
 def candidates(run: Run, why_gate: list[str]) -> None:
@@ -693,11 +691,13 @@ def confirm(run: Run, why: str = "", origin_tree: str | None = None) -> bool:
     return bool((run.st().get("confirm") or {}).get("decided"))
 
 
-def finish(run: Run, status: str, reason: str) -> Stop | None:
+def finish(run: Run, status: str, reason: str) -> tuple[Stop | None, list[str]]:
     """End the step, push the rows, build the recording. Each is tried; a
     refusal or a failed exit is said, never hidden. Returns the safety stop
-    R end raised (a held-out golden read), which the run's exit then reports."""
-    breach = None
+    R end raised (a held-out golden read), which the run's exit then reports,
+    and the verbs (push, publish-recording) that ran and exited nonzero, so
+    the run exits nonzero and its caller can retry them."""
+    breach, failed = None, []
     if run.st().get("step"):
         try:
             refused = run.try_R("end", *(["--status", status, "--reason", reason] if reason else []))
@@ -709,10 +709,17 @@ def finish(run: Run, status: str, reason: str) -> Stop | None:
                                       + (["--recording"] if run.a.recording else []))):
         if verb == "publish-recording" and not (run.a.package or os.environ.get("OPTIMIZE_PUBLISH")):
             continue
-        refused = run.try_R_code(verb, *argv)
-        if refused:
-            run.say(f"R {verb}: {refused.splitlines()[0][:200]}")
-    return breach
+        try:
+            rc = run.R(verb, *argv)
+        except record.Refused as exc:
+            # A refusal is a precondition said (no [storage], nothing to build): reported, not a failure to retry.
+            run.say(f"R {verb}: {str(exc).splitlines()[0][:200]}")
+            continue
+        if rc:
+            # It ran and failed (a loader that could not write): the caller retries it.
+            run.say(f"R {verb}: exit {rc}")
+            failed.append(verb)
+    return breach, failed
 
 
 def headline_of(run: Run) -> dict | None:
@@ -734,7 +741,8 @@ def optimize(a) -> int:
     try:
         # The budget and who conducts go on the run's own row, so a resume still has them.
         run.R("begin", "--task", "improve-quality", "--target", target, "--new",
-              "--budget-usd", str(a.budget_usd), "--conductor", "optimize")
+              "--budget-usd", str(a.budget_usd), "--conductor", "optimize",
+              *(["--skip-set-audit", a.skip_set_audit] if a.skip_set_audit else []))
     except Stop as stop:
         print(f"optimize: could not start: {stop}", file=sys.stderr)
         return EXIT_SAFETY
@@ -760,9 +768,13 @@ def optimize(a) -> int:
         code, reason, status = EXIT_REFUSED, "crashed", "stopped"
         run.say(f"stopped on an error: {type(exc).__name__}: {exc}")
         traceback.print_exc()
-    breach = finish(run, status, reason if status == "stopped" else "")
+    breach, failed = finish(run, status, reason if status == "stopped" else "")
     if breach is not None:
         code, reason = breach.code, breach.reason
+    elif failed and code == EXIT_DONE:
+        # The run reached its end, but what it was asked to leave behind is not all there: exit so the
+        # caller retries the push or the recording.
+        code, reason = EXIT_REFUSED, f"{failed[0].replace('-', '_')}_failed"
     st = run.st()
     summary = {"workflow": st.get("workflow"), "exit": code, "reason": reason or None,
                "spent_usd": record.spent_usd(run.ns, st),
@@ -791,6 +803,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--package", type=pathlib.Path, default=None,
                     help="the history package's editable copy: R publish-recording builds the app there")
     ap.add_argument("--recording", action="store_true", help="build the app as a recording")
+    ap.add_argument("--skip-set-audit", default="", metavar="WHY",
+                    help="run on a set the audit found gaps in, for this reason (R begin's option, passed on)")
     a = ap.parse_args(argv)
     if a.out is None:
         a.out = record.workdir(argparse.Namespace(workdir=a.workdir, set_dir=a.set_dir)) / "opt"

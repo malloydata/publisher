@@ -7,22 +7,21 @@
  *
  * Malloy imports are not transitive: `top.malloy` imports `mid.malloy`, which
  * imports `base.malloy`, the file that declares the stored source, so `top`
- * names only what `mid` declares over it. A query-shaped `#@ persist` source
- * in that position (`q is t -> { group_by: … }`) was never re-rooted in
- * `top`'s served copy: `top`'s compile holds it only as the unnamed base of
- * `mid`'s extension, and its re-root makes it table-backed, which Malloy
- * records no edge for, so the served compile no longer reached it from what
- * `top` names. The copy took that for a source nothing in the model reads and
- * left it as written, with no warning, so every query on it answered live
- * (the serve verdict's `not_rerooted`, "for no named reason").
+ * names only what `mid` declares over it. A query-shaped `#(materialize)`
+ * source in that position (`q is t -> { group_by: … }`) is held in `top`'s
+ * compile only as the unnamed base of `mid`'s extension, and its re-root
+ * makes it table-backed, which Malloy records no edge for. The served copy
+ * must still re-root it, not take it for a source nothing in the model reads
+ * and leave it as written with no warning (the serve verdict's
+ * `not_rerooted`, "for no named reason").
  *
  * Through a real package (plan, build, bind, the served copy's compile, the
- * router), on DuckDB: `#@ persist` and `#(materialize)`, through a direct
- * import and a transitive one, under gated entry points, and through a query
- * stage (`s is q -> { … }`), all served, equal to live. A namesake the entry
- * model declares itself, a source with its own gate reached transitively, a
- * failed `#(authorize)`, a column whose collation changed after the build and
- * a stale table still answer as live does.
+ * router), on DuckDB: query-shaped and table-backed `#(materialize)` sources,
+ * through a direct import and a transitive one, under gated entry points, and
+ * through a query stage (`s is q -> { … }`), all served, equal to live. A
+ * namesake the entry model declares itself, a source with its own gate
+ * reached transitively, a failed `#(authorize)`, a column whose collation
+ * changed after the build and a stale table still answer as live does.
  */
 
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -44,7 +43,7 @@ const DATA = {
 // import.
 const BASE = `##! experimental { persistence givens }
 given: REGION :: string
-#@ persist name="q_db" freshness.window="1h" freshness.fallback="live"
+#(materialize) name="q_db" freshness.window="1h" freshness.fallback="live"
 source: q_db is duckdb.table('deals.csv') -> {
   group_by: region
   aggregate: n is count()
@@ -54,18 +53,18 @@ source: m_q_db is duckdb.table('deals.csv') -> {
   group_by: region
   aggregate: n is count()
 }
-#@ persist name="qf_db"
+#(materialize) name="qf_db"
 source: qf_db is duckdb.table('deals.csv') -> {
   group_by: region
   aggregate: n is count()
 } extend { where: n > 1 }
 #(access_filter) region = $REGION
-#@ persist name="qg_db"
+#(materialize) name="qg_db"
 source: qg_db is duckdb.table('deals.csv') -> {
   group_by: region
   aggregate: n is count()
 }
-#@ persist name="qq_db"
+#(materialize) name="qq_db"
 source: qq_db is duckdb.table('deals.csv') -> {
   group_by: region
   aggregate: n is count()
@@ -136,8 +135,10 @@ function inDirect(query: string, givens?: Record<string, string>): Case {
 
 /** Served from a table, equal to live. */
 const SERVED: Record<string, Case> = {
-   "transitive, #@ persist, database": inTop(`run: v_q_db ${BY_REGION}`),
-   "transitive, #@ persist with its own where:, database": inTop(
+   "transitive, #(materialize) with a freshness window, database": inTop(
+      `run: v_q_db ${BY_REGION}`,
+   ),
+   "transitive, #(materialize) with its own where:, database": inTop(
       `run: v_qf_db ${BY_REGION}`,
    ),
    "transitive, #(materialize), database": inTop(`run: v_m_q_db ${BY_REGION}`),
@@ -158,12 +159,12 @@ const SERVED: Record<string, Case> = {
       `run: a_q_db ${BY_REGION}`,
       { ROLE: "admin" },
    ),
-   "one import, #@ persist, database": {
+   "one import, #(materialize), database": {
       model: "mid.malloy",
       query: `run: v_q_db ${BY_REGION}`,
    },
-   "direct, #@ persist, database": inDirect(`run: d_q_db ${BY_REGION}`),
-   "direct, #@ persist with its own where:, database": inDirect(
+   "direct, #(materialize), database": inDirect(`run: d_q_db ${BY_REGION}`),
+   "direct, #(materialize) with its own where:, database": inDirect(
       `run: d_qf_db ${BY_REGION}`,
    ),
    "direct, under an #(access_filter) entry point": inDirect(
@@ -198,7 +199,7 @@ const DECLINED: Record<string, Case> = {
 const SCOPED = inTop(
    "run: v_q_db -> { where: region = 'A'; aggregate: c is count() }",
 );
-const STALE = "transitive, #@ persist, database";
+const STALE = "transitive, #(materialize) with a freshness window, database";
 
 /** Where an answer came from, and its rows as text (or the error). */
 function answer(o: Outcome | undefined): { servedBy: string; rows: string } {

@@ -22,7 +22,7 @@ import {
    PER_SOURCE_FILES,
    PER_SOURCE_IMPORTS,
 } from "../../test_helpers/per_source_fixture";
-import { DEFAULT_PER_SOURCE_SETTINGS } from "../../service/package_retrieval_settings";
+import { DEFAULT_PER_SOURCE_SETTINGS } from "../../service/package/package_retrieval_settings";
 import { perSourceValueFetcher } from "../../test_helpers/per_source_index_fixture";
 import {
    callPayload,
@@ -54,10 +54,10 @@ import { deleteEngineRows, ENGINE_TABLES } from "../index/catalog_store";
 import type {
    EnvironmentPeek,
    PackageLookup,
-} from "../../service/environment_ports";
-import type { Environment } from "../../service/environment";
+} from "../../service/server_root/environment_ports";
+import type { Environment } from "../../service/environment/environment";
 import type { IndexValueFetcher } from "../index/values_index";
-import type { Package } from "../../service/package";
+import type { Package } from "../../service/package/package";
 import type { ChatModel, EmbeddingModel } from "../llm/types";
 import { syncVectors, type VectorRow } from "../index/vectors";
 
@@ -1744,7 +1744,7 @@ describe("a package's retrieval settings reach box 5", () => {
          });
       });
 
-   it("sends no chat call when the package sets retrieval.perSource.judge to false, and answers unjudged with no warning", async () => {
+   it("sends no chat call when the package sets retrieval.perSource.judge to false, and answers unjudged, warning only of the targets it cut", async () => {
       const chat = picksFirst();
       harness.registry.chat.override(chat.model);
       try {
@@ -1765,7 +1765,23 @@ describe("a package's retrieval settings reach box 5", () => {
             "unjudged",
          );
          expect(payload.sources.length).toBeGreaterThan(0);
-         expect(payload.warnings ?? []).toEqual([]);
+         for (const w of payload.warnings ?? []) {
+            expect(w).toStartWith(
+               "No ranking model checked these results, so only the top ",
+            );
+         }
+         // The full trace says what each offered node was searched by.
+         const indexed = payload.retrieval_trace_full.perSource
+            .indexed as Array<{ key: string; text: string }>;
+         const offered = new Set(
+            (
+               payload.retrieval_trace_full.perSource.search as Array<{
+                  candidates: Array<{ key: string }>;
+               }>
+            ).flatMap((t) => t.candidates.map((c) => c.key)),
+         );
+         expect(new Set(indexed.map((n) => n.key))).toEqual(offered);
+         for (const n of indexed) expect(n.text.length).toBeGreaterThan(0);
       } finally {
          harness.registry.chat.reset();
       }

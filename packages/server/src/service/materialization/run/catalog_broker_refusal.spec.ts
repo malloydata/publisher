@@ -13,7 +13,7 @@
 import { describe, expect, it } from "bun:test";
 import { ConnectionPoolExhaustedError } from "../../../errors";
 import { SessionBroker } from "../../sessions/broker";
-import { withPackageLoadDeadline } from "../../package_load_deadline";
+import { withPackageLoadDeadline } from "../../core/package_load_deadline";
 import { upstreamTableKey } from "../domain/upstream_schemas";
 import {
    readTableCollations,
@@ -159,7 +159,6 @@ describe("a collation read the broker turns away, then fails on its own", () => 
                   if (calls === 1) {
                      throw ConnectionPoolExhaustedError.forSessions({
                         connection: "pg",
-                        lane: "metadata",
                         class: "query",
                         catalogConnection: true,
                         cap: 3,
@@ -192,7 +191,6 @@ describe("a collation read the broker turns away, then fails on its own", () => 
                   if (calls === 1) {
                      throw ConnectionPoolExhaustedError.forSessions({
                         connection: "pg",
-                        lane: "metadata",
                         class: "query",
                         catalogConnection: true,
                         cap: 3,
@@ -235,7 +233,6 @@ describe("a catalog read whose other batches the broker turns away", () => {
                      Date.now = () => realNow() + 10_000;
                      throw ConnectionPoolExhaustedError.forSessions({
                         connection: "w",
-                        lane: "metadata",
                         class: "query",
                         catalogConnection: true,
                         cap: 3,

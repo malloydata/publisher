@@ -19,8 +19,8 @@ import {
 } from "../../test_helpers/materialization_test_fixtures";
 import { contractFor } from "../../test_helpers/contract_fixture";
 import { SourceRefusedError } from "../../errors";
-import type { Model } from "../model";
-import { ModelServing, type ModelServingHost } from "../model_serving";
+import type { Model } from "../package/model";
+import { ModelServing, type ModelServingHost } from "../query/model_serving";
 import { pin, refusingAt } from "./domain/binding";
 import { freshnessOf } from "./domain/freshness";
 import type {

@@ -513,6 +513,42 @@
                       "search_text": "order total"
                     }
                   ]
+                },
+                {
+                  "name": "store_order_total",
+                  "entity_type": "measure",
+                  "entity_id": "measure:orders:store_order_total",
+                  "description": "Order total of store orders only.",
+                  "data_type": "number",
+                  "matched_targets": [
+                    {
+                      "search_text": "order total"
+                    }
+                  ]
+                },
+                {
+                  "name": "web_order_total",
+                  "entity_type": "measure",
+                  "entity_id": "measure:orders:web_order_total",
+                  "description": "Order total of web orders only.",
+                  "data_type": "number",
+                  "matched_targets": [
+                    {
+                      "search_text": "order total"
+                    }
+                  ]
+                },
+                {
+                  "name": "order_count",
+                  "entity_type": "measure",
+                  "entity_id": "measure:orders:order_count",
+                  "description": "Number of orders.",
+                  "data_type": "number",
+                  "matched_targets": [
+                    {
+                      "search_text": "order total"
+                    }
+                  ]
                 }
               ]
             },
@@ -538,6 +574,128 @@
                 {
                   "search_text": "customer accounts"
                 }
+              ],
+              "entities": [
+                {
+                  "name": "avg_order_total",
+                  "entity_type": "measure",
+                  "entity_id": "measure:store_orders:avg_order_total",
+                  "description": "Average order total per order.",
+                  "data_type": "number",
+                  "matched_targets": [
+                    {
+                      "search_text": "order total"
+                    }
+                  ]
+                },
+                {
+                  "name": "discounted_order_total",
+                  "entity_type": "measure",
+                  "entity_id": "measure:store_orders:discounted_order_total",
+                  "description": "Order total of orders with a discount.",
+                  "data_type": "number",
+                  "matched_targets": [
+                    {
+                      "search_text": "order total"
+                    }
+                  ]
+                },
+                {
+                  "name": "max_order_total",
+                  "entity_type": "measure",
+                  "entity_id": "measure:store_orders:max_order_total",
+                  "description": "Largest order total.",
+                  "data_type": "number",
+                  "matched_targets": [
+                    {
+                      "search_text": "order total"
+                    }
+                  ]
+                },
+                {
+                  "name": "min_order_total",
+                  "entity_type": "measure",
+                  "entity_id": "measure:store_orders:min_order_total",
+                  "description": "Smallest order total.",
+                  "data_type": "number",
+                  "matched_targets": [
+                    {
+                      "search_text": "order total"
+                    }
+                  ]
+                },
+                {
+                  "name": "net_order_total",
+                  "entity_type": "measure",
+                  "entity_id": "measure:store_orders:net_order_total",
+                  "description": "Order total after discounts.",
+                  "data_type": "number",
+                  "matched_targets": [
+                    {
+                      "search_text": "order total"
+                    }
+                  ]
+                },
+                {
+                  "name": "order_discount_total",
+                  "entity_type": "measure",
+                  "entity_id": "measure:store_orders:order_discount_total",
+                  "description": "Discounts given on orders.",
+                  "data_type": "number",
+                  "matched_targets": [
+                    {
+                      "search_text": "order total"
+                    }
+                  ]
+                },
+                {
+                  "name": "order_total",
+                  "entity_type": "measure",
+                  "entity_id": "measure:store_orders:order_total",
+                  "description": "Sum of order totals, in US dollars.",
+                  "data_type": "number",
+                  "matched_targets": [
+                    {
+                      "search_text": "order total"
+                    }
+                  ]
+                },
+                {
+                  "name": "store_order_total",
+                  "entity_type": "measure",
+                  "entity_id": "measure:store_orders:store_order_total",
+                  "description": "Order total of store orders only.",
+                  "data_type": "number",
+                  "matched_targets": [
+                    {
+                      "search_text": "order total"
+                    }
+                  ]
+                },
+                {
+                  "name": "web_order_total",
+                  "entity_type": "measure",
+                  "entity_id": "measure:store_orders:web_order_total",
+                  "description": "Order total of web orders only.",
+                  "data_type": "number",
+                  "matched_targets": [
+                    {
+                      "search_text": "order total"
+                    }
+                  ]
+                },
+                {
+                  "name": "order_count",
+                  "entity_type": "measure",
+                  "entity_id": "measure:store_orders:order_count",
+                  "description": "Number of orders.",
+                  "data_type": "number",
+                  "matched_targets": [
+                    {
+                      "search_text": "order total"
+                    }
+                  ]
+                }
               ]
             },
             {
@@ -561,6 +719,116 @@
               "matched_targets": [
                 {
                   "search_text": "customer accounts"
+                }
+              ],
+              "entities": [
+                {
+                  "name": "avg_order_total",
+                  "entity_type": "measure",
+                  "entity_id": "measure:web_orders:avg_order_total",
+                  "description": "Average order total per order.",
+                  "data_type": "number",
+                  "matched_targets": [
+                    {
+                      "search_text": "order total"
+                    }
+                  ]
+                },
+                {
+                  "name": "discounted_order_total",
+                  "entity_type": "measure",
+                  "entity_id": "measure:web_orders:discounted_order_total",
+                  "description": "Order total of orders with a discount.",
+                  "data_type": "number",
+                  "matched_targets": [
+                    {
+                      "search_text": "order total"
+                    }
+                  ]
+                },
+                {
+                  "name": "max_order_total",
+                  "entity_type": "measure",
+                  "entity_id": "measure:web_orders:max_order_total",
+                  "description": "Largest order total.",
+                  "data_type": "number",
+                  "matched_targets": [
+                    {
+                      "search_text": "order total"
+                    }
+                  ]
+                },
+                {
+                  "name": "min_order_total",
+                  "entity_type": "measure",
+                  "entity_id": "measure:web_orders:min_order_total",
+                  "description": "Smallest order total.",
+                  "data_type": "number",
+                  "matched_targets": [
+                    {
+                      "search_text": "order total"
+                    }
+                  ]
+                },
+                {
+                  "name": "net_order_total",
+                  "entity_type": "measure",
+                  "entity_id": "measure:web_orders:net_order_total",
+                  "description": "Order total after discounts.",
+                  "data_type": "number",
+                  "matched_targets": [
+                    {
+                      "search_text": "order total"
+                    }
+                  ]
+                },
+                {
+                  "name": "order_total",
+                  "entity_type": "measure",
+                  "entity_id": "measure:web_orders:order_total",
+                  "description": "Sum of order totals, in US dollars.",
+                  "data_type": "number",
+                  "matched_targets": [
+                    {
+                      "search_text": "order total"
+                    }
+                  ]
+                },
+                {
+                  "name": "store_order_total",
+                  "entity_type": "measure",
+                  "entity_id": "measure:web_orders:store_order_total",
+                  "description": "Order total of store orders only.",
+                  "data_type": "number",
+                  "matched_targets": [
+                    {
+                      "search_text": "order total"
+                    }
+                  ]
+                },
+                {
+                  "name": "web_order_total",
+                  "entity_type": "measure",
+                  "entity_id": "measure:web_orders:web_order_total",
+                  "description": "Order total of web orders only.",
+                  "data_type": "number",
+                  "matched_targets": [
+                    {
+                      "search_text": "order total"
+                    }
+                  ]
+                },
+                {
+                  "name": "order_count",
+                  "entity_type": "measure",
+                  "entity_id": "measure:web_orders:order_count",
+                  "description": "Number of orders.",
+                  "data_type": "number",
+                  "matched_targets": [
+                    {
+                      "search_text": "order total"
+                    }
+                  ]
                 }
               ]
             },
@@ -684,7 +952,10 @@
                   "measure:orders:net_order_total",
                   "measure:orders:order_discount_total",
                   "measure:orders:order_shipping_total",
-                  "measure:orders:order_total"
+                  "measure:orders:order_total",
+                  "measure:orders:store_order_total",
+                  "measure:orders:web_order_total",
+                  "measure:orders:order_count"
                 ]
               }
             },
@@ -700,11 +971,24 @@
                 }
               ],
               "covers": [
-                0
+                0,
+                1
               ],
               "picks": {
                 "0": [
                   "source:store_orders:store_orders"
+                ],
+                "1": [
+                  "measure:store_orders:avg_order_total",
+                  "measure:store_orders:discounted_order_total",
+                  "measure:store_orders:max_order_total",
+                  "measure:store_orders:min_order_total",
+                  "measure:store_orders:net_order_total",
+                  "measure:store_orders:order_discount_total",
+                  "measure:store_orders:order_total",
+                  "measure:store_orders:store_order_total",
+                  "measure:store_orders:web_order_total",
+                  "measure:store_orders:order_count"
                 ]
               }
             },
@@ -720,11 +1004,23 @@
                 }
               ],
               "covers": [
-                0
+                0,
+                1
               ],
               "picks": {
                 "0": [
                   "source:web_orders:web_orders"
+                ],
+                "1": [
+                  "measure:web_orders:avg_order_total",
+                  "measure:web_orders:discounted_order_total",
+                  "measure:web_orders:max_order_total",
+                  "measure:web_orders:min_order_total",
+                  "measure:web_orders:net_order_total",
+                  "measure:web_orders:order_total",
+                  "measure:web_orders:store_order_total",
+                  "measure:web_orders:web_order_total",
+                  "measure:web_orders:order_count"
                 ]
               }
             },
@@ -828,8 +1124,8 @@
               "search_text": "order total",
               "clusters": [
                 true,
-                false,
-                false,
+                true,
+                true,
                 false,
                 false,
                 false,

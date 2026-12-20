@@ -8,7 +8,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import type { MaterializationScheduler } from "../../../src/service/materialization/run/materialization_scheduler";
 import { MaterializationService } from "../../../src/service/materialization/run/materialization_service";
-import { startMaterializationSchedulerFromEnv } from "../../../src/main_server";
+import { startMaterializationSchedulerFromEnv } from "../../../src/boot/main_server";
 import { bootMainServer } from "../../harness/main_server";
 import { withSettings } from "../../../src/test_helpers/settings_env";
 import { RestE2EEnv, startRestE2E } from "../../harness/rest_e2e";

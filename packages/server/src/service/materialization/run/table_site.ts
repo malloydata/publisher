@@ -13,7 +13,7 @@
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import { errorCodeOf } from "../../../error_code";
 import { logger } from "../../../logger";
-import type { ApiConnection } from "../../model";
+import type { ApiConnection } from "../../package/model";
 import {
    destinationSchemaOf,
    storageTablePath,

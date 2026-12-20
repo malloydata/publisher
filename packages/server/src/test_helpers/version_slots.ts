@@ -10,7 +10,7 @@
  * must not reserve a node under the registry's lock.
  */
 
-import { PackageRegistry } from "../service/package_node";
+import { PackageRegistry } from "../service/environment/package_node";
 import type { SlotLock } from "../service/versions/version_service";
 
 export function standaloneVersionSlots(): {

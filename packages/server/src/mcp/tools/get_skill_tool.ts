@@ -3,7 +3,7 @@
 
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod/v3";
-import type { PackageLookup } from "../../service/environment_ports";
+import type { PackageLookup } from "../../service/server_root/environment_ports";
 import { buildMalloyUri } from "../handler_utils";
 import { registerGuardedTool } from "../register_tool";
 import type { RequestExtra } from "../request_extra";
@@ -23,7 +23,10 @@ import {
 import { SKILL_MD } from "../../service/skills/skill_files";
 import { largest, wireChars } from "../reply_budget";
 import { jsonResource } from "../tool_response";
-import { parseEnvironmentName, parsePackageName } from "../../service/identity";
+import {
+   parseEnvironmentName,
+   parsePackageName,
+} from "../../service/core/identity";
 
 const GET_SKILL_DESCRIPTION = `Fetch a task guide, or list the guides available. Guides are concise procedural instructions for working with Malloy and this server: query patterns, chart and rendering tags, analysis pitfalls, how to build or review a model.
 

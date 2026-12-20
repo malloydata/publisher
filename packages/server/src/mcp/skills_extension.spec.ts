@@ -17,7 +17,7 @@ import { TOOL_RESULT_MAX_CHARS } from "../constants";
 import { PackageNotFoundError } from "../errors";
 import { logger } from "../logger";
 import { createMcpApp } from "../routes/mcp";
-import type { AccessRecord } from "../service/access_record";
+import type { AccessRecord } from "../service/governance/access_record";
 import {
    BUNDLED_SKILL_NAMES,
    advertisedSkills,

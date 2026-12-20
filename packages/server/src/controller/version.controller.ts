@@ -8,7 +8,7 @@ import {
    type ManifestRequest,
    versionManifestRequest,
    MANIFEST_LOCATION_FORMS,
-} from "./manifest_location";
+} from "../service/versions/manifest_location";
 import { components } from "../api";
 import {
    BadRequestError,
@@ -19,11 +19,11 @@ import {
 import type {
    ConfigFreezeReader,
    PackageLookup,
-} from "../service/environment_ports";
-import type { Package } from "../service/package";
+} from "../service/server_root/environment_ports";
+import type { Package } from "../service/package/package";
 import type { VersionService } from "../service/versions/version_service";
 import { toApiVersion } from "../storage/mappers/version";
-import { parseEnvironmentName } from "../service/identity";
+import { parseEnvironmentName } from "../service/core/identity";
 import { assertEnvironmentWritable } from "../service/logs/builtin_environment";
 
 type ApiPackageVersion = components["schemas"]["PackageVersion"];

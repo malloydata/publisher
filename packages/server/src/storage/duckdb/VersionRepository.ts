@@ -9,6 +9,7 @@ import {
 import {
    CapturedVersionContract,
    NewVersion,
+   OWES_DROPS_KEY,
    PromoteRule,
    Version,
    VersionOrigin,
@@ -17,6 +18,7 @@ import {
 import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import { revisionOf } from "../revision";
 import { newId } from "./rows";
+import { pruneOrphanTargets } from "./MaterializationTargetRepository";
 
 type Row = Record<string, unknown>;
 
@@ -47,9 +49,10 @@ export const RUNNING_VERSION_RUN =
 
 /**
  * The run records a publish of a version id clears (see commitPublish), as a
- * WHERE clause over `environment_id`, `package_name` and `version`.
+ * WHERE clause over `environment_id`, `package_name` and `version`. A run
+ * that still owes a table's drop ({@link OWES_DROPS_KEY}) is kept.
  */
-const CLEARED_BY_PUBLISH = `environment_id = ? AND package_name = ? AND version = ? AND ${VERSION_OWNED_RUN} AND NOT (${RUNNING_VERSION_RUN})`;
+const CLEARED_BY_PUBLISH = `environment_id = ? AND package_name = ? AND version = ? AND ${VERSION_OWNED_RUN} AND NOT (${RUNNING_VERSION_RUN}) AND coalesce(metadata->>'${OWES_DROPS_KEY}', '') <> 'true'`;
 
 /**
  * The `versions` registry: one row per published version, plus the package's
@@ -155,10 +158,10 @@ export class VersionRepository {
             row = await tx.get<Row>(
                // seq: the package's highest plus one (docs/publisher-v1.md,
                // Publish), in this transaction, under the package's lock.
-               `INSERT INTO versions (version_id, environment_id, package_name, dir_name, content_hash, source_location, manifest_path, host_owned, owner, archive_status, archived_at, promoted_at, demoted_at, description, git_commit_sha, git_ref, created_at, updated_at, seq, origin, parent_version, pinned)
+               `INSERT INTO versions (version_id, environment_id, package_name, dir_name, content_hash, source_location, manifest_path, host_owned, owner, archive_status, archived_at, promoted_at, demoted_at, description, git_commit_sha, git_ref, created_at, updated_at, seq, origin, parent_version, pinned, files)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'unarchive', NULL, ?, NULL, ?, NULL, ?, ?, ?,
                         (SELECT coalesce(max(seq), 0) + 1 FROM versions WHERE environment_id = ? AND package_name = ?),
-                        'publish', NULL, false)
+                        'publish', NULL, false, ?)
                 RETURNING *`,
                [
                   versionId,
@@ -179,6 +182,7 @@ export class VersionRepository {
                   now,
                   environmentId,
                   packageName,
+                  version.fileManifest ?? null,
                ],
             );
          } catch (err) {
@@ -192,15 +196,17 @@ export class VersionRepository {
          }
          // A version id deleted and published again starts with none of the
          // old one's own settled runs: their records go (what they owed was
-         // reclaimed before this publish loaded, see reclaimOwedBy; a table
-         // left is written over by a build of the new content), so the new
-         // version never lists or binds them, and no reclaim of the deleted
+         // reclaimed before this publish loaded, see reclaimOwedBy), so the
+         // new version never binds them, and no reclaim of the deleted
          // version runs against the new one. A run still going keeps its
-         // record (RUNNING_VERSION_RUN).
+         // record (RUNNING_VERSION_RUN), and so does one naming only a table
+         // that reclaim could not drop (OWES_DROPS_KEY), marked superseded:
+         // the version's next reclaim tries it again.
          await tx.run(
             `DELETE FROM materializations WHERE ${CLEARED_BY_PUBLISH}`,
             [environmentId, packageName, versionId],
          );
+         await pruneOrphanTargets(tx, environmentId);
          // Where the version's host keeps its contract, with the row: a
          // capture left for other content is forgotten with it.
          if (options.contractLocation !== undefined) {
@@ -500,6 +506,7 @@ export class VersionRepository {
             `DELETE FROM materializations ${byPackage} AND NOT (${OWED_RECLAIM_RUN}) AND NOT (${RUNNING_VERSION_RUN})`,
             key,
          );
+         await pruneOrphanTargets(tx, pkg.environment_id);
          const deleted = await tx.all<{ version_id: string }>(
             `DELETE FROM versions ${byPackage} RETURNING version_id`,
             key,
@@ -536,6 +543,29 @@ export class VersionRepository {
       );
       if (!row) throw versionNotFound(packageName, versionId);
       return mapRow(row);
+   }
+
+   /**
+    * Record the file manifest of a version that has none: a version
+    * published before it was kept, its files written to disk again. Never
+    * replaces one.
+    */
+   async setFiles(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+      fileManifest: string,
+   ): Promise<void> {
+      await this.db.run(
+         `UPDATE versions SET revision = coalesce(revision, 1) + 1, files = ?, updated_at = ? WHERE ${KEY} AND files IS NULL`,
+         [
+            fileManifest,
+            new Date().toISOString(),
+            environmentId,
+            packageName,
+            versionId,
+         ],
+      );
    }
 
    async setRestoreStatus(
@@ -667,6 +697,7 @@ function mapRow(row: Row): Version {
             ? String(row.owner).startsWith("host:")
             : row.host_owned == null && row.manifest_path != null),
       owner: text(row.owner),
+      fileManifest: text(row.files),
       restoreStatus: text(row.restore_status) as VersionRestoreStatus | null,
       // The column holds `archive` or `unarchive`.
       archived: row.archive_status === "archive",
@@ -705,6 +736,7 @@ async function deletePackageRows(
       `DELETE FROM materializations ${byPackage} AND NOT (${OWED_RECLAIM_RUN}) AND NOT (${RUNNING_VERSION_RUN})`,
       [environmentId, packageName],
    );
+   await pruneOrphanTargets(tx, environmentId);
    await tx.run("DELETE FROM packages WHERE environment_id = ? AND name = ?", [
       environmentId,
       packageName,

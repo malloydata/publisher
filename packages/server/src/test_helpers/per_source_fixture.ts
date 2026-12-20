@@ -29,7 +29,7 @@ import type { PackageIndex } from "../retrieval/model/types";
 import {
    DEFAULT_PACKAGE_RETRIEVAL,
    type PackageRetrievalSettings,
-} from "../service/package_retrieval_settings";
+} from "../service/package/package_retrieval_settings";
 import { getPackageIndex } from "../retrieval/model/package_entities";
 import {
    buildCatalog,

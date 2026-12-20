@@ -17,7 +17,7 @@ import type { PlannedExtract } from "../domain/extract_generation";
 import { checkExtractInstructions } from "../domain/extract_instructions";
 import type { ManifestEntry } from "../domain/types";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import * as connection from "../../connection";
+import * as connection from "../../connections/connection";
 import { tagCommitSql } from "../domain/extract_snapshots";
 import { type ExtractBuildContext } from "./extract_build";
 import { buildExtracts } from "../../../test_helpers/extract_builds";
@@ -136,8 +136,8 @@ async function build(
                ? base.physicalTableName
                : `${p.address}__g${generation}`,
             destination: "lake",
+            generation,
             extract: {
-               generation,
                ...(base
                   ? {
                        mode: "incremental" as const,
@@ -192,7 +192,8 @@ describe("an incremental commit's range replace", () => {
       expect(g2.entry).toMatchObject({
          physicalTableName: G1_TABLE,
          rowCount: 2,
-         extract: { generation: 2, base: { generation: 1 } },
+         generation: 2,
+         extract: { base: { generation: 1 } },
       });
       expect(g2.entry.extract?.watermark).toBe("2026-01-03 00:00:00");
       expect(reads[1]).toContain(

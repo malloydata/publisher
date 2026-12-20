@@ -16,7 +16,7 @@ import {
    UNVERSIONED_ENVIRONMENT,
 } from "../../../test_helpers/materialization_service_harness";
 import { makeMaterialization } from "../../../test_helpers/materialization_test_fixtures";
-import { SUPERSEDED_TABLES_KEY } from "../domain/serving_line";
+import { SUPERSEDED_TABLES_KEY, writeRecordsIn } from "../domain/serving_line";
 import type { BuildInstruction } from "../domain/types";
 import { INLINE_UNIQUENESS_KEY, uniquenessPassesIn } from "./inline_uniqueness";
 import { KeyedLock } from "../../locks";
@@ -141,6 +141,58 @@ describe("writers of another run's metadata", () => {
       const prev = store.rows.get("prev")!;
       expect(prev.metadata?.[SUPERSEDED_TABLES_KEY]).toEqual(["orders_t"]);
       expect(uniquenessPassesIn(prev.metadata)).toEqual({});
+      expect(store.rows.has("gone")).toBe(false);
+   });
+
+   it("a run-record delete forgetting passes never undoes a reseed a building run records meanwhile", async () => {
+      const ctx = createMocks();
+      const passes = {
+         passes: {
+            d: { joinedAddress: "address-J", joinedTable: "customers_t" },
+         },
+         checks: [],
+      };
+      const store = storeOver(ctx, [
+         makeMaterialization({
+            id: "gone",
+            status: "MANIFEST_FILE_READY",
+            completedAt: new Date("2026-01-02"),
+            metadata: { mode: "auto" },
+         }),
+         // A run still building, whose record carries passes.
+         makeMaterialization({
+            id: "building",
+            status: "PENDING",
+            metadata: { mode: "auto", [INLINE_UNIQUENESS_KEY]: passes },
+         }),
+      ]);
+
+      // The delete reads the runs, and is held before it writes them back.
+      const held = store.holdNextListing();
+      const deletion = ctx.service.deleteMaterialization(
+         "my-env",
+         "pkg",
+         "gone",
+      );
+      await held.reached;
+
+      // Meanwhile the building run records a reseed, without the table
+      // lock (it writes from inside its build).
+      const claims = (ctx.service as unknown as { claims: TableClaims }).claims;
+      const record = {
+         sourceEntityId: "addr",
+         physicalTableName: "orders_t",
+         connectionName: "duckdb",
+         generation: 3,
+      };
+      await claims.recordReseed("building", record);
+      held.release();
+      await deletion;
+
+      const building = store.rows.get("building")!;
+      expect(writeRecordsIn(building.metadata ?? null)).toEqual([
+         { ...record, rebuilt: true },
+      ]);
       expect(store.rows.has("gone")).toBe(false);
    });
 });

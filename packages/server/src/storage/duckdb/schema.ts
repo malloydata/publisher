@@ -3,10 +3,9 @@
 
 import { logger } from "../../logger";
 import { dimensionValueReads } from "../migrations/0017_dimension_value_reads";
-import { entityEmbeddingsFacet } from "../migrations/0011_entity_embeddings_facet";
 import { keyphrasesAndSummaries } from "../migrations/0012_keyphrases_and_summaries";
 import { retrievalCatalog } from "../migrations/0014_retrieval_catalog";
-import { fieldKeyphrases } from "../migrations/0030_field_keyphrases";
+import { fieldKeyphrases } from "../migrations/0034_field_keyphrases";
 import {
    declaredShape,
    isForeignLedger,
@@ -54,25 +53,6 @@ export async function createSourceSummariesTable(
    db: CatalogDriver,
 ): Promise<void> {
    await db.run(keyphrasesAndSummaries.statements[1]);
-}
-
-export async function createEntityKeyphrasesTable(
-   db: CatalogDriver,
-): Promise<void> {
-   await db.run(keyphrasesAndSummaries.statements[0]);
-}
-
-/** Also drops a pre-`facet` copy of the table, as migration 0011 does. */
-export async function createEntityEmbeddingsTable(
-   db: CatalogDriver,
-): Promise<void> {
-   await db.transaction(async (tx) => {
-      await entityEmbeddingsFacet.run!(tx, async () => {
-         for (const statement of entityEmbeddingsFacet.statements) {
-            await tx.run(statement);
-         }
-      });
-   });
 }
 
 export async function createCatalogTables(db: CatalogDriver): Promise<void> {

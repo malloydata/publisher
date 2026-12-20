@@ -28,7 +28,7 @@
 import type { ChatModel } from "../llm/types";
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import { logger } from "../../logger";
-import { publicMessage } from "../../service/http_retry";
+import { publicMessage } from "../../http_retry";
 import { LlmJsonError } from "../llm/json";
 import {
    runPooled,

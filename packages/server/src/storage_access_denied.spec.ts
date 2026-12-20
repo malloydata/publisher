@@ -11,11 +11,11 @@
  */
 
 import { QueryController } from "./controller/query.controller";
-import { QuerySlots } from "./query_concurrency";
+import { QuerySlots } from "./service/query/query_concurrency";
 import type {
    McpExposureReader,
    PackageLookup,
-} from "./service/environment_ports";
+} from "./service/server_root/environment_ports";
 import { QueryUseCase } from "./usecases/query";
 import type { Connection } from "@malloydata/malloy";
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
@@ -29,9 +29,9 @@ import {
 } from "./errors";
 import { logger } from "./logger";
 import { REDACTION_PASSES_FOR_TESTS } from "./redaction";
-import { outcomeOf } from "./service/access_record";
-import type { ConnectionAdmin } from "./service/environment_ports";
-import { mapRunError } from "./service/query_execution";
+import { outcomeOf } from "./service/governance/access_record";
+import type { ConnectionAdmin } from "./service/server_root/environment_ports";
+import { mapRunError } from "./service/query/query_execution";
 import { fakeOf } from "./test_helpers/store_fakes";
 
 const { redactSignedUrlParams, redactStorageUrls } = REDACTION_PASSES_FOR_TESTS;

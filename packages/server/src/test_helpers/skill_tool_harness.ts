@@ -4,7 +4,7 @@
 import { expect, spyOn } from "bun:test";
 import { TOOL_RESULT_MAX_CHARS } from "../constants";
 import * as replyBudget from "../mcp/reply_budget";
-import type { PackageLookup } from "../service/environment_ports";
+import type { PackageLookup } from "../service/server_root/environment_ports";
 import { fakeOf } from "./store_fakes";
 
 export type Result = {

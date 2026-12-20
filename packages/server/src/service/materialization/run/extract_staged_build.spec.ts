@@ -18,8 +18,8 @@ import * as os from "os";
 import * as path from "path";
 import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
 import { withQueryMetadataOn } from "../../../test_helpers/materialization_service_harness";
-import { recordConnectionType } from "../../connection_type";
-import { installDuckDBStatementGate } from "../../duckdb_statement_gate";
+import { recordConnectionType } from "../../connections/connection_type";
+import { installDuckDBStatementGate } from "../../duckdb/duckdb_statement_gate";
 import { describeExtractColumns } from "../../extracts/describe_extract";
 import type { PlannedExtract } from "../domain/extract_generation";
 import { checkExtractInstructions } from "../domain/extract_instructions";
@@ -119,8 +119,8 @@ async function build(
                ? base.physicalTableName
                : `${p.address}__g${generation}`,
             destination: "lake",
+            generation,
             extract: {
-               generation,
                ...(base
                   ? {
                        mode: "incremental" as const,

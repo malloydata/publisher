@@ -21,7 +21,7 @@ import { fakeOf } from "../../test_helpers/store_fakes";
 import type {
    EnvironmentPeek,
    PackageLookup,
-} from "../../service/environment_ports";
+} from "../../service/server_root/environment_ports";
 
 afterEach(() => {
    _setEmbeddingProviderForTests(null);

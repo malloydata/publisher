@@ -31,7 +31,7 @@ import {
 import {
    perSourceSettingsOf,
    type PerSourceSettings,
-} from "../../service/package_retrieval_settings";
+} from "../../service/package/package_retrieval_settings";
 import { skillsFor } from "./response";
 import { KINDS_BY_TARGET, type Target } from "./find";
 import {

@@ -617,7 +617,7 @@ class AfterAnEditInTheLoop(Checked):
     def test_an_edit_that_changes_no_field_asks_nobody_and_keeps_the_routes(self):
         res, st, edit, err = self.run_after([self.F], [self.F], ["count"])
         self.assertEqual((sorted(res["carried"]), res["ask"], self.calls), (["count", "rev"], [], []))
-        rid = st.rows("route", subject_id=edit.id)[0]["routes_id"]
+        rid = st.rows("routes", subject_id=edit.id)[0]["routes_id"]
         self.assertEqual([i["qid"] for i in st.routes(rid).items], ["count", "rev"])
         self.assertIn("golden routes on the edit: 2 carried over", err)
         self.assertNotIn("routes", self.state["candidates"]["1"])

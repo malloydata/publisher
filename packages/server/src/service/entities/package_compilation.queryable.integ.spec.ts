@@ -41,11 +41,14 @@
 import { afterEach, beforeEach, describe, test } from "bun:test";
 import assert from "node:assert";
 import path from "path";
-import { writeWorkspace, type Workspace } from "./test_support";
-import { packageCompilationService } from "./test_support";
-import { ConnectionLookup } from "./test_support";
-import { packageManagementService } from "./test_support";
-import type { PackageManifest } from "./test_support";
+import {
+   writeWorkspace,
+   type Workspace,
+} from "../../test_helpers/entities_support";
+import { packageCompilationService } from "../../test_helpers/entities_support";
+import { ConnectionLookup } from "../../test_helpers/entities_support";
+import { packageManagementService } from "../../test_helpers/entities_support";
+import type { PackageManifest } from "../../test_helpers/entities_support";
 
 const LEAF = `
 source: inventory_items is duckdb.table('inventory.csv') extend {

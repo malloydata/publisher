@@ -7,15 +7,15 @@
  * types, never a vendor.
  */
 
-import type { RetryPolicy } from "../../service/http_retry";
+import type { RetryPolicy } from "../../http_retry";
 
-import type { ProviderName } from "./provider_names";
+import type { ProviderName } from "../../settings/registry/provider_names";
 
 export {
    EMBEDDING_PROVIDER_NAMES,
    PROVIDER_NAMES,
    type ProviderName,
-} from "./provider_names";
+} from "../../settings/registry/provider_names";
 
 export interface ChatUsage {
    inputTokens?: number;

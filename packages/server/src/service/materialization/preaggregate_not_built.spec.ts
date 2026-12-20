@@ -5,7 +5,7 @@
  * A valid rollup a compile-time gate refuses alone (a read-only dialect, a
  * base scoped by a given, a shared table name, the `storage=` gate) is
  * reported as `rollup-not-built`, its message naming its base, its grain
- * and the gate's reason, while a refused `#@ persist` source is
+ * and the gate's reason, while a refused `#(materialize)` source is
  * `persist-not-built`. Each carries the record's reason. Which rollups are
  * refused does not change.
  */
@@ -173,7 +173,7 @@ describe("rollup-not-built", () => {
       );
    });
 
-   it("warns persist-not-built for a refused #@ persist source, with its reason, and no longer its 0.14 alias", () => {
+   it("warns persist-not-built for a refused #(materialize) source, with its reason, and no longer its 0.14 alias", () => {
       const warnings = holding(refusedPlan("persist")).persistRefusalWarnings();
       const expected = {
          severity: "warn" as const,

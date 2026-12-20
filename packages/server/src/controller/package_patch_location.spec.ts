@@ -17,9 +17,9 @@ import sinon from "sinon";
 
 import type { components } from "../api";
 import { InstalledFromLocationError, PackageVersionError } from "../errors";
-import { Environment } from "../service/environment";
-import type { PackageAdmin } from "../service/environment_ports";
-import { parsePackageName } from "../service/identity";
+import { Environment } from "../service/environment/environment";
+import type { PackageAdmin } from "../service/server_root/environment_ports";
+import { parsePackageName } from "../service/core/identity";
 import { fakeOf } from "../test_helpers/store_fakes";
 import { testRetrieval } from "../test_helpers/test_retrieval";
 import { PackageController } from "./package.controller";

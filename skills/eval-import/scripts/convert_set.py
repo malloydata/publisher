@@ -8,8 +8,8 @@ The go-forward shape (eval-answer reference/ledger-schema.md, `golden`): each
 golden states who has the authority over its answer, the definitions it rests
 on with where each comes from, and a rubric in parts; set.json's
 `conventions` are objects with an id, a meaning and who or which document
-attested them, and when. This is the one reader of the old shape, with
-eval-loop's convert_record.py for a run's record.
+attested them, and when. This is the one reader of the old shape; a run's
+record of an older shape is never converted (start a new record).
 
 It changes only what it can change without a judgement:
 

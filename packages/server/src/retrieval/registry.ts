@@ -16,8 +16,8 @@
  * a reload builds a new Package, so a stale entry drops out on its own.
  */
 
-import { QuerySlots } from "../query_concurrency";
-import type { Package } from "../service/package";
+import { QuerySlots } from "../service/query/query_concurrency";
+import type { Package } from "../service/package/package";
 import { SerialQueue } from "./index/embedding_sync_queue";
 import type { PerSourceState } from "./index/per_source_state";
 import { SchemaIndexCaches } from "./index/schema_index";

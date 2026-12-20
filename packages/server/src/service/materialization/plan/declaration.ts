@@ -12,37 +12,38 @@
  * serve and text read too.
  *
  * Read by plan, and by `service/extracts` (the extract scan and the
- * `storage=` rewrite): a table plan carries what it resolved.
+ * `storage=` refusal): a table plan carries what it resolved.
  *
  * The placement rule, for every route alike: a table builds in the
  * database tier, in the source's own warehouse; `name=` names it, written
  * beside the route's key (`#@ persist name="t"`). A key inside
  * `#@ persist { … }` is never read here: it fails the load. A `storage=`
  * refuses that source alone, never placing it: one that names a destination
- * is rewritten into an extract at load (docs/extracts.md, "Rewritten
- * `storage=` declarations") and so never reaches here, and one that names
- * nothing (empty, only whitespace, or not text), or one a load did not
- * rewrite, places nothing. A rollup reads only an empty one
- * ({@link emptyStorageOf}): its named `storage=` is the rewrite's to drop or
- * refuse.
+ * fails the load first (`storage-retired`, docs/extracts.md, "Retired
+ * `storage=` declarations"), and one that names nothing (empty, only
+ * whitespace, or not text) places nothing. A rollup reads only an empty one
+ * ({@link emptyStorageOf}): its named `storage=` fails the load first.
  *
  * Pure: reads only the annotations it is handed.
  */
 
 import type { AnnotationFields } from "../domain/types";
 import { Annotations, type DocumentLocation } from "@malloydata/malloy";
-import { payloadOfNote, routeOfNote } from "../../annotation_reader";
+import {
+   payloadOfNote,
+   routeOfNote,
+} from "../../core/annotations/annotation_reader";
 import {
    hasEnvReference,
    parseRouteTag,
    routeHasKey,
    writesPath,
-} from "../../motly";
+} from "../../core/annotations/motly";
 import { Tag } from "@malloydata/malloy-tag";
 import {
    noteAttribution,
    type NotedSourceDef,
-} from "../../governance/ir/declared_notes";
+} from "../../model/ir/declared_notes";
 
 export type RouteTag = ReturnType<typeof parseRouteTag>["tag"];
 

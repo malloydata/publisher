@@ -8,12 +8,12 @@
  * column's source left as written, pair tables dropped, the bind guard), and
  * the problems those leave. Driven by `ServedCopyServe.compile`
  * (served_copy_serve.ts); the load worker's side is
- * package_load/served_copy_compile.ts.
+ * service/package/load/served_copy_compile.ts.
  */
 
-import { proveReroot } from "../../filter_binding_guard";
-import type { GraftRuntime } from "../../gate_classification";
-import { joinedDefinitionOf } from "../../governance/ir/source_graph";
+import { proveReroot } from "../../governance/filter_binding_guard";
+import type { GraftRuntime } from "../../governance/gate_classification";
+import { joinedDefinitionOf } from "../../model/ir/source_graph";
 import type { Binding } from "../domain/binding";
 import { givenReadingFilterTerms } from "../plan/persist_dynamic_terms";
 import { SourceMap } from "../text/source_map";

@@ -8,6 +8,14 @@ import {
    newestServingEntries,
    ownedVersionOf,
    SUPERSEDED_TABLES_KEY,
+   withForgottenGenerations,
+   withWriteRecord,
+   withWriteTargets,
+   WRITES_KEY,
+   writeRecordsIn,
+   writeTargetsIn,
+   writtenGenerationsIn,
+   generationsRecordedBy,
 } from "./serving_line";
 import { runStoreBindingResolverFor } from "../run/run_history";
 
@@ -329,5 +337,166 @@ describe("newestIncrementalEntries", () => {
       expect(
          newestIncrementalEntries([old, newer], {}).x?.physicalTableName,
       ).toBe("t_x");
+   });
+});
+
+describe("a run's write records", () => {
+   const target = (table: string, generation?: number) => ({
+      sourceEntityId: `eid-${table}`,
+      physicalTableName: table,
+      connectionName: "duckdb",
+      ...(generation !== undefined ? { generation } : {}),
+   });
+
+   it("keeps a run's rebuilds when its targets are written, and its targets when a rebuild is", () => {
+      const rebuilt = { ...target("a", 3), rebuilt: true as const };
+      let metadata: Record<string, unknown> = withWriteTargets(
+         { mode: "auto" },
+         [target("a", 3), target("b", 1)],
+      );
+      metadata = withWriteRecord(metadata, rebuilt);
+      expect(writeTargetsIn(metadata)).toEqual([
+         target("a", 3),
+         target("b", 1),
+      ]);
+      // A reclaim that dropped `b` rewrites the targets alone.
+      metadata = withWriteTargets(metadata, [target("a", 3)]);
+      expect(writeRecordsIn(metadata)).toEqual([target("a", 3), rebuilt]);
+      expect(withWriteTargets({ mode: "auto" }, [])).toEqual({
+         mode: "auto",
+      });
+      expect(metadata.mode).toBe("auto");
+   });
+
+   it("reads the targets an earlier release recorded, and folds them in on the next write", () => {
+      const legacy = {
+         writesTargets: [target("a")],
+         reseededTables: [{ table: "a", at: "2026-01-01T00:00:00.000Z" }],
+      };
+      expect(writeTargetsIn(legacy)).toEqual([target("a")]);
+      const written = withWriteRecord(legacy, {
+         ...target("a", 2),
+         rebuilt: true,
+      });
+      // Its reseed is still read as it was recorded (rebuiltSince).
+      expect(Object.keys(written).sort()).toEqual([
+         "reseededTables",
+         WRITES_KEY,
+      ]);
+      expect(writeTargetsIn(written)).toEqual([target("a")]);
+   });
+
+   it("drops a record that is not one", () => {
+      expect(
+         writeRecordsIn({
+            [WRITES_KEY]: [
+               target("a", 1),
+               { physicalTableName: "x" },
+               { ...target("b"), generation: 0 },
+               { ...target("c"), rebuilt: "yes" },
+            ],
+         }),
+      ).toEqual([target("a", 1)]);
+   });
+});
+
+describe("the generations a run wrote", () => {
+   const written = {
+      sourceEntityId: "a",
+      physicalTableName: "t_a",
+      connectionName: "duckdb",
+      generation: 3,
+   };
+   const ungenerated = {
+      sourceEntityId: "b",
+      physicalTableName: "t_b",
+      connectionName: "duckdb",
+   };
+
+   it("outlive a target a reclaim dropped and forgot", () => {
+      const before = withWriteTargets(null, [written, ungenerated]);
+      const after = withWriteTargets(
+         withForgottenGenerations(before, [written, ungenerated]),
+         [],
+      );
+      expect(writeRecordsIn(after)).toEqual([]);
+      expect(writtenGenerationsIn(after)).toEqual([
+         { address: "a", generation: 3 },
+      ]);
+      // A later write of the targets keeps them.
+      expect(
+         writtenGenerationsIn(withWriteTargets(after, [ungenerated])),
+      ).toEqual([{ address: "a", generation: 3 }]);
+   });
+
+   it("ignore a malformed kept generation", () => {
+      expect(
+         writtenGenerationsIn({
+            forgottenGenerations: [
+               { address: "a", generation: 0 },
+               { address: 1, generation: 2 },
+               "x",
+            ],
+         }),
+      ).toEqual([]);
+   });
+});
+
+describe("the generations a run recorded", () => {
+   it("include those its manifest names, at the address each was built at", () => {
+      const metadata = withWriteTargets(null, [
+         {
+            sourceEntityId: "a",
+            physicalTableName: "t_a",
+            connectionName: "duckdb",
+            generation: 4,
+         },
+      ]);
+      expect(
+         generationsRecordedBy({
+            metadata,
+            manifest: {
+               entries: {
+                  b: {
+                     sourceName: "b",
+                     physicalTableName: "t_b",
+                     builtAddress: "b",
+                     generation: 2,
+                  },
+                  // Built at another address than it is filed under.
+                  c: {
+                     sourceName: "c",
+                     physicalTableName: "t_c",
+                     builtAddress: "c0",
+                     generation: 3,
+                  },
+                  // An extract counts at its own address.
+                  x: {
+                     sourceName: "x",
+                     physicalTableName: "t_x",
+                     builtAddress: "x",
+                     extract: { address: "x0" },
+                     generation: 6,
+                  },
+                  // Names no address, or no generation: counted nowhere.
+                  d: {
+                     sourceName: "d",
+                     physicalTableName: "t_d",
+                     generation: 5,
+                  },
+                  e: {
+                     sourceName: "e",
+                     physicalTableName: "t_e",
+                     builtAddress: "e",
+                  },
+               },
+            } as never,
+         }),
+      ).toEqual([
+         { address: "a", generation: 4 },
+         { address: "b", generation: 2 },
+         { address: "c0", generation: 3 },
+         { address: "x0", generation: 6 },
+      ]);
    });
 });

@@ -3,7 +3,7 @@
 
 /**
  * End to end, through the real package and environment: a database-tier
- * `#@ persist` and `#(materialize)` table storing `day`, `week`, `month`,
+ * `#(materialize)` and `#(materialize)` table storing `day`, `week`, `month`,
  * `quarter` and `year` truncations of a date (and of a timestamp) holds each
  * as the warehouse returned it, often a timestamp where Malloy declares a
  * `date`. That is the type its build wrote, so the bind's column read is no
@@ -30,12 +30,12 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { resetMaterializationTelemetryForTesting } from "../../src/materialization_metrics";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { Environment } from "../../src/service/environment/environment";
+import { parsePackageName } from "../../src/service/core/identity";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
-import { QueryPrivileges } from "../../src/service/model_query_request";
-import type { Package } from "../../src/service/package";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
+import type { Package } from "../../src/service/package/package";
 import type {
    Materialization,
    ResourceRepository,

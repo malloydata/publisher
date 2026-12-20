@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { MalloyError } from "@malloydata/malloy";
-import { markDuckDBSpillRefusal } from "../../duckdb_spill";
+import { markDuckDBSpillRefusal } from "../../duckdb/duckdb_spill";
 import { describe, expect, it } from "bun:test";
 import * as os from "os";
 import * as path from "path";
@@ -522,7 +522,6 @@ describe("the run-level answer", () => {
    it("reads a run's wrapped session-broker refusal as retryable", () => {
       const refusal = ConnectionPoolExhaustedError.forSessions({
          connection: "pg",
-         lane: "build",
          class: "build",
          cap: 5,
          inUse: 5,

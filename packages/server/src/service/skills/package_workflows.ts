@@ -1,7 +1,6 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { createHash } from "crypto";
 import fs from "fs";
 import * as path from "path";
 import type { SkillCatalogEntry } from "./build_skills_bundle";
@@ -41,13 +40,14 @@ import {
    shasOf,
    UNREADABLE_DECLARATION,
    type ManifestDeclaration,
-} from "../package_revision";
+} from "../core/package_revision";
 import {
    confinedPackagePathSync,
    ImportOutsidePackageError,
 } from "../../utils";
 import { pathToFileURL } from "url";
 import { callerVisibleText } from "../../package_relative_text";
+import { sha256Hex } from "../address/digest";
 
 /** A package's root `skills/` folder, which is read only when a declared skill set is at or under it. */
 const PACKAGE_SKILLS_DIR = "skills";
@@ -70,8 +70,7 @@ function insidePackage(packageRoot: string, p: string): string | undefined {
    }
 }
 
-const sha256 = (data: string | Buffer) =>
-   createHash("sha256").update(data).digest("hex");
+const sha256 = (data: string | Buffer) => sha256Hex(data);
 
 type PackageWarning = components["schemas"]["PackageWarning"];
 type SkillSetFile = components["schemas"]["SkillSetFile"];
@@ -1802,6 +1801,7 @@ function readSkillSet(
    }
 
    // Every served file is in the catalog with its as-written sha, inline or listed.
+   // A documented preimage (docs/packages.md), kept: no scheme tag.
    const digest =
       SHA_PREFIX +
       canonicalSha({
@@ -2560,6 +2560,7 @@ function walkPackageWorkflows(
          },
          sets,
          shadowing,
+         // A documented preimage (docs/packages.md), kept: no scheme tag.
          definitionSha:
             SHA_PREFIX +
             canonicalSha({

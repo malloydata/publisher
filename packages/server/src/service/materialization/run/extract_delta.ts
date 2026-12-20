@@ -14,7 +14,7 @@
  */
 
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
-import { quoteIdentifier } from "../../quoting";
+import { quoteIdentifier } from "../../core/quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import { duckdbString } from "../domain/duckdb_sql";
 import type {
@@ -351,7 +351,6 @@ export async function commitDelta(
          planned.address,
          order.generation,
          writer,
-         planned.decision,
          await boundaryOf(session, target, w),
       );
       claimed = true;

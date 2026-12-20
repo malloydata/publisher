@@ -24,19 +24,19 @@ import {
    setDefaultTimeout,
 } from "bun:test";
 import type { components } from "../../../src/api";
-import { recordConnectionType } from "../../../src/service/connection_type";
+import { recordConnectionType } from "../../../src/service/connections/connection_type";
 import { describeExtractColumns } from "../../../src/service/extracts/describe_extract";
 import {
    trinoQuery,
    trinoSessionOf,
-} from "../../../src/service/extracts/trino_session";
+} from "../../../src/service/connections/types/trino_session";
 import type { PlannedExtract } from "../../../src/service/materialization/domain/extract_generation";
 import { checkExtractInstructions } from "../../../src/service/materialization/domain/extract_instructions";
 import type { ManifestEntry } from "../../../src/service/materialization/domain/types";
 import { type ExtractBuildContext } from "../../../src/service/materialization/run/extract_build";
 import { buildExtracts } from "../../../src/test_helpers/extract_builds";
-import { escapeSQL } from "../../../src/service/duckdb_session_setup";
-import { pgConninfoPair } from "../../../src/service/postgres_conninfo";
+import { escapeSQL } from "../../../src/service/duckdb/duckdb_session_setup";
+import { pgConninfoPair } from "../../../src/service/connections/postgres_conninfo";
 import { tempDir } from "../../harness/spawn_server";
 
 setDefaultTimeout(180_000);
@@ -162,8 +162,8 @@ describe.skipIf(!trinoUrl || !pgUrl)("extract builds from Trino", () => {
                   ? base.physicalTableName
                   : `${p.address}__g${generation}`,
                destination: "credible",
+               generation,
                extract: {
-                  generation,
                   ...(base
                      ? {
                           mode: "incremental" as const,

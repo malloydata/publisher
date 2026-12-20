@@ -10,6 +10,7 @@ import * as fs from "fs/promises";
 import os from "os";
 import path from "path";
 import { pathToFileURL } from "url";
+import { ManifestBindFailedError } from "../../../errors";
 import { logger } from "../../../logger";
 import { ManifestEntry } from "../domain/types";
 import {
@@ -117,7 +118,7 @@ describe("fetchManifestEntries", () => {
       const dataAsOf = "2026-07-07T00:00:00.000Z";
       for (const sent of [
          { freshnessWindowSeconds: 3600, freshnessFallback: "refuse" },
-         { freshnessWindowSeconds: 3600, freshnessFallback: "stale_ok" },
+         { freshnessWindowSeconds: 3600, freshnessFallback: "refuse" },
          { freshnessFallback: "fail" },
          { freshnessFallback: "bogus" },
          { freshnessWindowSeconds: 0 },
@@ -332,6 +333,28 @@ describe("fetchManifestEntries", () => {
 });
 
 describe("splitManifestEntries", () => {
+   it("binds a stored entry with the generation that last wrote its table, and one written before generations without", () => {
+      const split = splitManifestEntries(
+         {
+            current: {
+               sourceEntityId: "current",
+               physicalTableName: "orders_current",
+               connectionName: "wh",
+               builtAddress: "current",
+               generation: 4,
+            },
+            older: {
+               sourceEntityId: "older",
+               physicalTableName: "orders_older",
+               connectionName: "wh",
+            },
+         },
+         "test",
+      );
+      expect(split.tableNameManifest.current?.generation).toBe(4);
+      expect("generation" in split.tableNameManifest.older!).toBe(false);
+   });
+
    it("skips an entry with no table name rather than serving it", () => {
       // The split reads `physicalTableName` to decide an entry is servable, so a
       // malformed entry that carries no name must be dropped rather than bound to
@@ -614,6 +637,48 @@ describe("readLocationBounded on a gs:// location", () => {
          expect((error as { code?: unknown }).code).toBe(404);
       } finally {
          request.mockRestore();
+      }
+   });
+});
+
+describe("a location named in a read's or a bind's error", () => {
+   const SECRETS = ["SECRET1", "SECRET2", "SECRET3"];
+   const LOCATION = "gs://u:SECRET1@bucket/c.json?key=SECRET2#SECRET3";
+
+   it("is named without its userinfo, query or fragment when the read times out", async () => {
+      const { GoogleAuth } = await import("google-auth-library");
+      const { PassThrough } = await import("stream");
+      const request = spyOn(GoogleAuth.prototype, "request").mockImplementation(
+         (async () => ({ data: new PassThrough(), status: 200 })) as never,
+      );
+      try {
+         const error = (await readLocationBounded(LOCATION, {
+            maxBytes: 1024,
+            timeoutMs: 1,
+         }).catch((e: unknown) => e)) as Error;
+         expect(error.message).toContain("Timed out");
+         expect(error.message).toContain("gs://bucket/c.json");
+         for (const secret of SECRETS) {
+            expect(error.message).not.toContain(secret);
+         }
+      } finally {
+         request.mockRestore();
+      }
+   });
+
+   it("is named without its credential by a malformed manifest location, the cause a bind refusal quotes", async () => {
+      for (const location of [
+         "gs://u:SECRET1@bucket/",
+         "s3://u:SECRET1@bucket?key=SECRET2",
+      ]) {
+         const error = (await fetchManifestEntries(location).catch(
+            (e: unknown) => e,
+         )) as Error;
+         const quoted = new ManifestBindFailedError(location, error, false);
+         expect(error.message).toContain("Malformed manifest URI");
+         for (const secret of SECRETS) {
+            expect(`${error.message} ${quoted.message}`).not.toContain(secret);
+         }
       }
    });
 });

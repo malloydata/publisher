@@ -20,10 +20,10 @@ import {
    VersionFilesMissingError,
 } from "../errors";
 import { logger, redactSensitive } from "../logger";
-import { Environment } from "../service/environment";
-import type { PackageAdmin } from "../service/environment_ports";
-import { EnvironmentStore } from "../service/environment_store";
-import { parsePackageName, VersionRef } from "../service/identity";
+import { Environment } from "../service/environment/environment";
+import type { PackageAdmin } from "../service/server_root/environment_ports";
+import { EnvironmentStore } from "../service/server_root/environment_store";
+import { parsePackageName, VersionRef } from "../service/core/identity";
 import type { ResourceRepository } from "../storage/DatabaseInterface";
 import { DuckDBConnection } from "../storage/duckdb/DuckDBConnection";
 import { MANIFEST_HTTPS_FOR_TESTS } from "../service/materialization/run/manifest_loader";

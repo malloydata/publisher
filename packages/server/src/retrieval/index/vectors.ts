@@ -29,11 +29,11 @@ import {
    prepareEmbeddingInput,
 } from "../llm/embedding_provider";
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
-import { createHash } from "crypto";
+import { sha256Hex } from "../../service/address/digest";
 
 /** Hex sha256 of a text: the content hash of an embedded row, and of a keyphrase's inputs. */
 export function sha256(text: string): string {
-   return createHash("sha256").update(text).digest("hex");
+   return sha256Hex(text);
 }
 
 export interface VectorRow {

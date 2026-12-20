@@ -377,8 +377,13 @@ describe("value index build with stored reads", () => {
          clock += 100;
          return { values: [], truncated: false };
       };
+      // The build's clock is this one alone, frozen between reads: real time
+      // spent around the reads (the store's own queries) would otherwise
+      // count against the budget, and a slow host spends it before the
+      // second read.
       const realNow = Date.now;
-      Date.now = () => realNow() + clock;
+      const start = realNow();
+      Date.now = () => start + clock;
       try {
          asked.length = 0;
          const first = await build(db, slow, {

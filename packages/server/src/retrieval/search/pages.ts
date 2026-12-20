@@ -26,11 +26,11 @@
  * reload or a rebuild never serves a held result from before it.
  */
 
-import { createHash } from "node:crypto";
 import { truncateDoc } from "../model/package_entities";
 import { type ResolvedRequest } from "../model/types";
 import { type SourceCard } from "./response";
 import type { HeldResult } from "./held_results";
+import { canonicalJson, sha256Hex } from "../../service/address/digest";
 
 /** Room kept for the rest of the payload (clusters, warnings) beside the cards. */
 export const PER_SOURCE_RESERVE_CHARS = 1_000;
@@ -215,21 +215,7 @@ export function resultKey(request: ResolvedRequest): string {
       // The question is read by the ranking step, so it can change the result.
       userPrompt: request.userPrompt ?? null,
    };
-   return createHash("sha256").update(canonicalJson(normal)).digest("hex");
-}
-
-/** JSON with every object's keys sorted, so equal values hash equal. */
-export function canonicalJson(value: unknown): string {
-   if (Array.isArray(value)) {
-      return `[${value.map((v) => canonicalJson(v)).join(",")}]`;
-   }
-   if (value && typeof value === "object") {
-      const entries = Object.entries(value as Record<string, unknown>)
-         .filter(([, v]) => v !== undefined)
-         .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-      return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(",")}}`;
-   }
-   return JSON.stringify(value) ?? "null";
+   return sha256Hex(canonicalJson(normal));
 }
 
 /**

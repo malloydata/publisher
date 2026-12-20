@@ -19,7 +19,7 @@
  * resolves the plan, once per file it serves.
  */
 
-import { compileFactsNow } from "../compile_facts";
+import { compileFactsNow } from "../model/compile_facts";
 import { pathToFileURL } from "node:url";
 import {
    type InfoConnection,
@@ -44,7 +44,7 @@ import {
    type DimIndexFingerprintInputs,
 } from "./dim_index_entity_id";
 import type { RecordedBuildIds } from "../materialization/domain/index_upstreams";
-import { preparedQueryView } from "../governance/ir/prepared_query";
+import { preparedQueryView } from "../model/ir/prepared_query";
 import {
    type PersistDigests,
    persistDigests,

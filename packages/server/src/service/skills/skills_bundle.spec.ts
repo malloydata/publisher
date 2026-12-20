@@ -7,7 +7,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { registerGetSkillTool } from "../../mcp/tools/get_skill_tool";
 import { fakeOf } from "../../test_helpers/store_fakes";
-import type { PackageLookup } from "../environment_ports";
+import type { PackageLookup } from "../server_root/environment_ports";
 import { buildSkills, type BundledSkill } from "./build_skills_bundle";
 import { skillFiles } from "./skill_files";
 import bundle from "./skills_bundle.json";

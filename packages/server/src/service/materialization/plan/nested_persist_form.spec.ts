@@ -4,24 +4,22 @@
 /**
  * A key inside `#@ persist { … }` is never read as a declaration: the load
  * fails. On a source it is an old key form (`annotation-old-key-form`,
- * old_key_forms.ts); on a view or a named query `persistKeysRetiredFindings`
+ * old_key_forms.ts), beside the positive `#@ persist` itself
+ * (`persist-retired`); on a view or a named query `persistKeysRetiredFindings`
  * reads it, the one place: a Publisher key there is `persist-retired-key`,
  * with the `#(materialize)` rewrite, a retired key `persist-retired-key`
  * and any other `persist-unknown-key`. A `storage=` inside it on a source is
- * the one form honoured: the storage rewrite turns it into an extract
- * (extracts/storage_rewrite.ts), here over no configured destination.
+ * the retired `storage=` declaration, which fails the load as
+ * `storage-retired` (extracts/storage_rewrite.ts).
  *
- * Each row is a whole package load, and its distinct codes. Where these
- * changed when the nested form got its one reader, a load that failed lists
- * fewer findings (a nested unknown key on a source is no longer also
- * `persist-unknown-key`), never a new code, and never a load that passes.
+ * Each row is a whole package load, and its distinct codes.
  */
 
 import { describe, expect, it } from "bun:test";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
-import { Environment } from "../../environment";
+import { Environment } from "../../environment/environment";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
 
 const RAW = `source: raw is duckdb.sql("select 1 as id, 'a' as c")
@@ -76,22 +74,50 @@ async function load(text: string): Promise<string[]> {
 }
 
 const CASES: [string, string, string[]][] = [
-   ["source", 'name="x"', ["annotation-old-key-form"]],
-   ["source", 'refresh="full"', ["annotation-old-key-form"]],
-   ["source", 'storage="lake"', ["extract-destination-unconfigured"]],
-   ["source", 'freshness.window="1d"', ["annotation-old-key-form"]],
-   ["source", 'freshness { bogus="1" }', ["annotation-old-key-form"]],
-   ["source", 'freshness.window="soon"', ["annotation-old-key-form"]],
-   ["source", 'nmae="x"', ["annotation-old-key-form"]],
-   ["source", 'partition="day"', ["annotation-old-key-form"]],
-   ["source", 'queryMetadata.team="ops"', ["annotation-old-key-form"]],
-   ["source", 'query_metadata.team="ops"', ["annotation-old-key-form"]],
-   ["source", 'merge_key="id"', ["annotation-old-key-form"]],
-   ["source", 'name="x" nmae="y"', ["annotation-old-key-form"]],
+   ["source", 'name="x"', ["annotation-old-key-form", "persist-retired"]],
+   ["source", 'refresh="full"', ["annotation-old-key-form", "persist-retired"]],
+   ["source", 'storage="lake"', ["storage-retired"]],
+   [
+      "source",
+      'freshness.window="1d"',
+      ["annotation-old-key-form", "persist-retired"],
+   ],
+   [
+      "source",
+      'freshness { bogus="1" }',
+      ["annotation-old-key-form", "persist-retired"],
+   ],
+   [
+      "source",
+      'freshness.window="soon"',
+      ["annotation-old-key-form", "persist-retired"],
+   ],
+   ["source", 'nmae="x"', ["annotation-old-key-form", "persist-retired"]],
+   [
+      "source",
+      'partition="day"',
+      ["annotation-old-key-form", "persist-retired"],
+   ],
+   [
+      "source",
+      'queryMetadata.team="ops"',
+      ["annotation-old-key-form", "persist-retired"],
+   ],
+   [
+      "source",
+      'query_metadata.team="ops"',
+      ["annotation-old-key-form", "persist-retired"],
+   ],
+   ["source", 'merge_key="id"', ["annotation-old-key-form", "persist-retired"]],
+   [
+      "source",
+      'name="x" nmae="y"',
+      ["annotation-old-key-form", "persist-retired"],
+   ],
    [
       "source",
       'freshness { window="1d" fallback="live" }',
-      ["annotation-old-key-form"],
+      ["annotation-old-key-form", "persist-retired"],
    ],
    ["view", 'name="x"', ["persist-retired-key"]],
    ["view", 'refresh="full"', ["persist-retired-key"]],

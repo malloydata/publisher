@@ -3,7 +3,7 @@
 
 /**
  * The source identity ratchet. A sourceID (`name@url`) is read, built and
- * compared only through `service/source_identity.ts`; every other place that
+ * compared only through `service/core/source_identity.ts`; every other place that
  * splits a string on `@` or builds one around an `@` is counted here, per
  * file, and the counts may only shrink.
  *
@@ -29,7 +29,7 @@ import * as path from "path";
 import * as ts from "typescript";
 
 const SRC = __dirname;
-const OWNER = "service/source_identity.ts";
+const OWNER = "service/core/source_identity.ts";
 
 /**
  * The sites in each file today. A file not listed has none. None of these is
@@ -38,19 +38,18 @@ const OWNER = "service/source_identity.ts";
  */
 const ALLOWED: Record<string, number> = {
    "retrieval/search/engine.ts": 1,
-   "service/connection.ts": 1,
+   "service/connections/connection.ts": 1,
    // One fewer: its per-version maps' keys moved onto VersionSlot (SD-P3).
-   "service/environment.ts": 2,
-   "service/filter_binding_guard.ts": 1,
-   "service/materialization/binding_lifecycle.ts": 1,
+   "service/environment/environment.ts": 2,
+   "service/governance/filter_binding_guard.ts": 1,
    "service/materialization/plan/rollup_plan.ts": 1,
-   "service/materialization/run/materialization_scheduler.ts": 2,
+   "service/materialization/run/materialization_scheduler.ts": 1,
    "service/materialization/run/reclaimer.ts": 3,
    // A version slot's lock key (`package@version`), not a sourceID: moved
    // here from version_service.ts's two lock-map keys (SD-Q14); and the
    // unversioned slot's (`package@`, SD-P3).
-   "service/package_node.ts": 2,
-   "service/postgres_conninfo.ts": 2,
+   "service/connections/postgres_conninfo.ts": 2,
+   "service/environment/package_node.ts": 2,
    "service/versions/version_cache.ts": 5,
    "service/versions/version_service.ts": 8,
    "settings/reference.ts": 1,
@@ -129,7 +128,7 @@ describe("source identity ratchet", () => {
             ([file, n]) =>
                `${file}: ${n} (allowed ${ALLOWED[file] ?? 0}). Read a ` +
                `sourceID with parseSourceID and build one with mkSourceID ` +
-               `(service/source_identity.ts).`,
+               `(service/core/source_identity.ts).`,
          );
       expect(grew).toEqual([]);
    });

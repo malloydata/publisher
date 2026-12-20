@@ -334,11 +334,11 @@ for the estimating skill's own queries, does not apply to it.
 
 ### 6. Watch mode
 
-Simulation runs in watch mode's recompile, only for packages `--watch-env` mounts in place
+Simulation runs in watch mode's recompile, only for packages `--watch-env` serves from their source
 (`watchEnvironments`, `server/settings/registry/launch.ts`); a published version plans as today, and
 the author never publishes locally. A save that compiles re-runs plan, simulated build and rebind; one
 that fails keeps the previous simulation and marks the package `stale: true`. A package published
-before watch mode needs `--watch-env <env> --init` once (AGENTS.md section 6); a scaffolded
+before watch mode is served from its source on the next `--watch-env` boot (AGENTS.md section 6); a scaffolded
 `npm start` is already in watch mode. Only the first watched environment recompiles on a save, so a
 second one is simulated at load and on `reload_package` only.
 
@@ -382,8 +382,7 @@ the `Reclaimer` (`mat/run/reclaimer.ts`) drops tables at startup and on delete. 
   version-deleted hook for each version it removes), and an environment delete (whose cascade drops
   its packages' rows) answer 409 `SIMULATION_ACTIVE`, since the reclaimer is skipped and its debt
   would be orphaned;
-- a runtime watch-mode change (`PUT` and `DELETE /watch-mode` on the admin API, and the deprecated
-  `…/watch-mode/start` and `…/watch-mode/stop` on the main API) answers 409 `SIMULATION_ACTIVE`,
+- a runtime watch-mode change (`PUT` and `DELETE /watch-mode` on the admin API) answers 409 `SIMULATION_ACTIVE`,
   since the watched set is fixed at startup;
 - a manifest binding (`PATCH …/packages/{pkg}`, and `PUT …/versions/{v}/manifest`, which exists
   today) answers 409 `SIMULATION_ACTIVE`;

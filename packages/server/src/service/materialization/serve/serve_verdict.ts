@@ -18,6 +18,7 @@
  */
 
 import { refusesPastBound } from "../domain/freshness";
+import { heldRefused } from "../domain/never_live";
 import type { components } from "../../../api";
 import { SQL_EMBED_FIX } from "../domain/source_decline";
 import type { Tier } from "../domain/vocabulary";
@@ -259,10 +260,12 @@ export interface ServeVerdict {
    /**
     * With `contract_missing` or `incompatible`: the table generation the
     * verdict judged, so a consumer drops a verdict about a table it has
-    * since replaced: its `physicalTableName`, and the `builtAt` its entry
-    * carried (absent when the entry carried none).
+    * since replaced: its `physicalTableName`, the `generation` its entry
+    * named (the build judged, counted at its address: what a consumer
+    * compares), and the `builtAt` it carried, when that build finished
+    * (each absent when the entry carried none).
     */
-   table?: { physicalTableName: string; builtAt?: string };
+   table?: { physicalTableName: string; generation?: number; builtAt?: string };
    /** With `incompatible`: what changed, and the columns it changed. */
    incompatibility?: { code: string; columns: string[] };
    /** What the verdict means for this source, in a sentence. */
@@ -300,6 +303,7 @@ export interface ReadThroughBase {
 export interface ContractVerdict {
    reason: "contract_missing" | "incompatible";
    physicalTableName: string;
+   generation?: number;
    builtAt?: string;
    incompatibility?: { code: string; columns: string[] };
 }
@@ -403,24 +407,12 @@ export interface ServeVerdictFacts {
  * The mechanism that declared a stored source ({@link ServeVerdict.origin}),
  * read off the plan: never off its name alone.
  */
-function originOf(
-   sourceID: string,
-   rollup: boolean,
-   facts: Pick<ServeVerdictFacts, "materialize" | "declaredMaterialize">,
-): ServeVerdict["origin"] {
+function originOf(sourceID: string, rollup: boolean): ServeVerdict["origin"] {
    if (rollup) return "rollup";
    if (isPersistedResultSourceID(sourceID)) {
       return isPersistedQuerySourceID(sourceID) ? "query" : "view";
    }
-   // A planned `#(materialize)` source has a plan; a refused one has only
-   // its declaration.
-   if (
-      facts.materialize(sourceID) !== undefined ||
-      facts.declaredMaterialize?.(sourceID) === true
-   ) {
-      return "materialize";
-   }
-   return "persist";
+   return "materialize";
 }
 
 /**
@@ -439,7 +431,7 @@ export function computeServeVerdicts(facts: ServeVerdictFacts): ServeVerdict[] {
       // A rollup's refusal may sit beside its own plan entry, which already
       // has a verdict.
       if (sourceID in sources) continue;
-      const origin = originOf(sourceID, isRollupOrigin(refused.origin), facts);
+      const origin = originOf(sourceID, isRollupOrigin(refused.origin));
       if (refused.reason === "extract_reader_stored") {
          out.push({
             sourceName: refused.name,
@@ -454,7 +446,11 @@ export function computeServeVerdicts(facts: ServeVerdictFacts): ServeVerdict[] {
          });
          continue;
       }
-      const base = facts.readThroughBase?.(sourceID);
+      // A held refusal refuses its queries before any served copy reads
+      // them, so it names no read-through base (the binding lifecycle holds
+      // it whether or not one exists).
+      const held = heldRefused(refused);
+      const base = held ? undefined : facts.readThroughBase?.(sourceID);
       out.push({
          sourceName: refused.name,
          sourceID,
@@ -463,9 +459,13 @@ export function computeServeVerdicts(facts: ServeVerdictFacts): ServeVerdict[] {
          tier: "database",
          verdict: "live",
          reason: "refused",
-         message: refusedMessage(refused.message, base?.sourceName),
+         message: held
+            ? `Refused (409 SOURCE_REFUSED, load-table-unbuilt): ${refused.message}`
+            : refusedMessage(refused.message, base?.sourceName),
          fixes: [
-            "Remove what the refusal names, or drop the annotation if the source is not meant to be materialized.",
+            held
+               ? "Reload the package, or refresh its plan, once what the refusal names is cleared; or drop the annotation if the source is not meant to be materialized."
+               : "Remove what the refusal names, or drop the annotation if the source is not meant to be materialized.",
          ],
          ...(base ? { readsThrough: base } : {}),
       });
@@ -589,9 +589,7 @@ function verdictSubjectOf(
    source: PersistSourcePlan,
    facts: ServeVerdictFacts,
 ): VerdictSubject {
-   const origin = originOf(sourceID, isRollupOrigin(source.origin), {
-      materialize: facts.materialize,
-   });
+   const origin = originOf(sourceID, isRollupOrigin(source.origin));
    // A rollup, persisted view or persisted query is read through its own
    // leg; everything else through the served copy.
    const servedCopy =
@@ -676,6 +674,9 @@ function contractLiveVerdict(s: VerdictSubject): ServeVerdict | undefined {
    if (!judged) return undefined;
    const table = {
       physicalTableName: judged.physicalTableName,
+      ...(judged.generation !== undefined
+         ? { generation: judged.generation }
+         : {}),
       ...(judged.builtAt ? { builtAt: judged.builtAt } : {}),
    };
    return judged.reason === "contract_missing"

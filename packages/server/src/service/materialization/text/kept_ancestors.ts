@@ -25,11 +25,19 @@
  * Pure.
  */
 
-import { fieldNameOf, fieldNames, fieldsOf } from "../../governance/ir/fields";
-import { mkSourceID, parseSourceID } from "../../source_identity";
-import { declarationSpans, declaredBaseName } from "./declaration_text";
-import { lexAll, statementStarts, type Token } from "../../malloy_lexer_core";
-import { doubleQuotedString, identifier } from "../../malloy_text";
+import { fieldNameOf, fieldNames, fieldsOf } from "../../model/ir/fields";
+import { mkSourceID, parseSourceID } from "../../core/source_identity";
+import {
+   declarationSpans,
+   declaredBaseName,
+   declaredStageBaseName,
+} from "./declaration_text";
+import {
+   lexAll,
+   statementStarts,
+   type Token,
+} from "../../core/malloy_lexer_core";
+import { doubleQuotedString, identifier } from "../../core/malloy_text";
 import { offsetOf } from "./malloy_lexer";
 import { detachedNode, type SourceMap, type SourceNode } from "./source_map";
 import {
@@ -235,6 +243,30 @@ export function keptAncestorChainOrDeclared(
       tail = base;
    }
    return out;
+}
+
+/**
+ * The source a declaration names as its whole base in its own text
+ * (`<name> is <base> extend { … } -> { … }`), by its file's scope: the base
+ * of a query stage over an inline extension, which the compiled stage
+ * records no edge for. Undefined when the text does not name one, or the
+ * package declares no such source.
+ */
+export function declaredStageBase(
+   map: SourceMap,
+   def: unknown,
+   url: string,
+   fileText: (url: string) => string | undefined,
+   elsewhere?: DeclarationLookup,
+): string | undefined {
+   const text = fileText(url);
+   const range = locatedIn(def, url);
+   if (text === undefined || !range) return undefined;
+   const name = declaredStageBaseName(text, range);
+   if (name === undefined) return undefined;
+   return declaredBaseID(name, url, text, fileText, (id) =>
+      nodeIn(map, id, elsewhere),
+   );
 }
 
 /** A table-backed source's compiled shape, as the declared-base check reads it. */

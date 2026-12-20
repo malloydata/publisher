@@ -69,19 +69,19 @@ import { join } from "node:path";
 import {
    attachDuckLakeReadWrite,
    buildEnvironmentMalloyConfig,
-} from "../service/connection";
+} from "../service/connections/connection";
 import {
    abandonedDuckDBInstanceCount,
    deadInstanceClosed,
    isInvalidatedDuckDBConnection,
-} from "../service/duckdb_hard_close";
+} from "../service/duckdb/duckdb_hard_close";
 import {
    heldDownConnections,
    withDuckDBIsolationScope,
-} from "../service/duckdb_instance_sharing";
+} from "../service/duckdb/duckdb_instance_sharing";
 import { isStoreUnrecoverable } from "../liveness";
 import { threadCount } from "./thread_count";
-import { runAsInternalStatement } from "../service/duckdb_lockdown";
+import { runAsInternalStatement } from "../service/duckdb/duckdb_lockdown";
 import {
    createIsolatedBuildSession,
    inTransaction,

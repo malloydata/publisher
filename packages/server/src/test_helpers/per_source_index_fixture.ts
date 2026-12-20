@@ -7,7 +7,7 @@
  * stand-in warehouse for the two `#(index)` dimensions.
  */
 
-import { DEFAULT_PER_SOURCE_SETTINGS } from "../service/package_retrieval_settings";
+import { DEFAULT_PER_SOURCE_SETTINGS } from "../service/package/package_retrieval_settings";
 import { createCatalogTables } from "../storage/duckdb/schema";
 import {
    buildPerSourceIndex,

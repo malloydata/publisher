@@ -16,7 +16,7 @@ import {
    defaultOpenAiBaseUrl,
    OpenAiCompatibleChat,
 } from "./openai_compatible";
-import { HttpRequestError, type RetryPolicy } from "../../service/http_retry";
+import { HttpRequestError, type RetryPolicy } from "../../http_retry";
 import {
    EMBEDDING_PROVIDER_NAMES,
    type ChatModel,

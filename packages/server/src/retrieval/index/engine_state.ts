@@ -47,9 +47,9 @@ import type {
    CatalogDatabase,
    EnvironmentPeek,
    PackageLookup,
-} from "../../service/environment_ports";
-import type { Package } from "../../service/package";
-import { perSourceSettingsOf } from "../../service/package_retrieval_settings";
+} from "../../service/server_root/environment_ports";
+import type { Package } from "../../service/package/package";
+import { perSourceSettingsOf } from "../../service/package/package_retrieval_settings";
 import { getDimensionValueSettings } from "../config";
 import { logger } from "../../logger";
 import { PROVIDER_FAILURE_COOLDOWN_MS } from "../shared";

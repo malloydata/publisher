@@ -12,11 +12,11 @@ import {
    GET_SKILL_ENVELOPE_RESERVE_CHARS,
 } from "../../constants";
 import { expectWarning } from "../../test_helpers/expect_warning";
-import * as revision from "../package_revision";
+import * as revision from "../core/package_revision";
 import {
    boundedDeclaration,
    MANIFEST_DECLARATION_MAX_BYTES,
-} from "../package_revision";
+} from "../core/package_revision";
 import { advertisedSkills, skillSetView } from "./package_skills";
 import {
    ASSET_MAX_ENTRIES,

@@ -500,9 +500,9 @@ describe("dropping a destination's table: an incremental generation", () => {
       const g4 = entryOf(DEST_TABLE, {
          storageDestinationName: DEST,
          // The next generation, which extends g3 in g3's own table.
+         generation: 4,
          extract: {
             address: "orders__x0123456789abcdef",
-            generation: 4,
             base: { generation: 3 },
          },
       } as Partial<ManifestEntry>);

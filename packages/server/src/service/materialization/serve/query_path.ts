@@ -30,14 +30,14 @@
  */
 
 import { verdictReasonFacts } from "./serve_verdict";
-import { fieldAt } from "../../governance/ir/fields";
-import { parseSourceID } from "../../source_identity";
-import { recordedTimezoneOf } from "../../governance/ir/compiled_model";
+import { fieldAt } from "../../model/ir/fields";
+import { parseSourceID } from "../../core/source_identity";
+import { recordedTimezoneOf } from "../../model/ir/compiled_model";
 import type { components } from "../../../api";
-import type { ConsideredVariant } from "../../query_router";
+import type { ConsideredVariant } from "../../query/query_router";
 import type { FreshnessManifest } from "../domain/types";
 import type { TableOrigin } from "../domain/table_plans";
-import { forEachFieldPath } from "../../governance/ir/array_query";
+import { forEachFieldPath } from "../../model/ir/array_query";
 import { declineOfCode } from "../domain/leg_decline";
 
 export type ApiQueryPath = components["schemas"]["QueryPath"];
@@ -320,6 +320,11 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
       storageAnswered,
    );
    const { considered, skipped, markUsed, skip } = tally;
+   // A table the served copy read (its decision names the table) is built,
+   // whatever the catalog this report reads says: it is never NOT_BUILT.
+   const servedCopyRead = (t: TableState) =>
+      t.tableId !== undefined &&
+      storageDecision?.tableIds?.includes(t.tableId) === true;
 
    // Database `#@ persist`: Malloy substitutes the bound table into whatever
    // runnable answered, unless a stored variant replaced the source.
@@ -330,7 +335,13 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
       // table did not answer, and is named rather than dropped.
       let gateNamed = false;
       for (const t of tables) {
-         if (t.kind !== "materialized" || t.unbuilt || t.binding) continue;
+         if (
+            t.kind !== "materialized" ||
+            (t.unbuilt && !servedCopyRead(t)) ||
+            t.binding
+         ) {
+            continue;
+         }
          if (t.stale) {
             skip(t, "STALE");
          } else if (!answered && readByRun(input, t)) {
@@ -384,7 +395,9 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
       }
    }
 
-   for (const t of tables) if (t.unbuilt) skip(t, "NOT_BUILT");
+   for (const t of tables) {
+      if (t.unbuilt && !servedCopyRead(t)) skip(t, "NOT_BUILT");
+   }
 
    // Stale is a fact of every table the answer read, not only the one
    // `servedBy` names: a joined side, or a second `%{}` embed.
