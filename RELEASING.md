@@ -23,8 +23,8 @@ The short version:
   where its entry goes in the notes.
 - **A changeset is optional.** It is a small file in `.changeset/` that gives a change a narrative
   release note. Without one, the change is listed by its PR title.
-- **The release gates run on `main` as it moves** (the whole suite on macOS and Windows, and the
-  main-thread check), one run at a time on the newest commit, and mark each commit they test with
+- **The release gates run on `main` as it moves** (the whole suite on macOS and Windows, the
+  main-thread check and the upgrade test), one run at a time on the newest commit, and mark each commit they test with
   the result. On its schedule, today once a day, the release takes the newest commit since the last
   release whose marks pass, tags it, and publishes `latest`, the Docker image and the GitHub Release from it. A commit
   that fails a gate is passed over; nothing on the merge path waits for a gate.
@@ -238,7 +238,8 @@ changes nothing about what ships.
                                  │       one version; mark publisher/canary; comment on its PRs
                                  │
                                  └──▶ gates, one run at a time ──▶ mark publisher/cross-platform,
-                                      on the newest commit         publisher/main-thread
+                                      on the newest commit         publisher/main-thread,
+                                                                   publisher/upgrade
                                          │
                                          ▼
                      on the schedule: newest commit since the last release whose marks pass
@@ -262,15 +263,17 @@ PRs reach `main` through a merge queue, which may land several PRs in one push. 
    under the same version, then marks the commit `publisher/canary`. Each shipping PR since the last
    canary gets the version it published, or the failure and its run link.
 2. **As `main` moves**, the gates run on it: the whole test suite on macOS and Windows (pull
-   requests run it on Linux only) and the main-thread regression check against the anchor release.
-   Each marks the commit it tested with a commit status, `publisher/cross-platform` and
-   `publisher/main-thread`, success or failure. A gate passes only when its own jobs ran and passed:
+   requests run it on Linux only), the main-thread regression check against the anchor release, and
+   the upgrade test, in which the last release (npm's `latest`) builds stored tables and the
+   commit's build must keep serving them from the same server root (`hammer/upgrade/run.ts`).
+   Each marks the commit it tested with a commit status, `publisher/cross-platform`,
+   `publisher/main-thread` and `publisher/upgrade`, success or failure. A gate passes only when its own jobs ran and passed:
    macOS and Windows both, not just a green run. A run takes about 20 minutes, so only one runs at a
    time: a push that arrives meanwhile waits, a newer push takes its place, and when the run ends
    the next one tests the newest commit, which holds every change since. A push that ships nothing
    starts no run, and `main` never waits for one.
-3. **On its schedule, the release takes the newest commit since the last release that carries both
-   marks as successes.** The schedule is the cron in `release.yml`, today once a day at 07:21 UTC:
+3. **On its schedule, the release takes the newest commit since the last release that carries all
+   three marks as successes.** The schedule is the cron in `release.yml`, today once a day at 07:21 UTC:
    off the hour, since GitHub delays scheduled runs most at the top of the hour.
    Nothing else depends on it, so releasing more often is a change to that one line. It lists every
    PR between the last published release and that commit. A PR with a changeset is described by it; a
@@ -515,13 +518,15 @@ before the gates pass releases the newest earlier commit that passed, without th
 cannot pass for reasons that are not the code, an admin can skip them ("A gate keeps failing", below). If the workflow itself is what is broken, fix it with a PR the same way: there is no path around it, since
 a version published by hand carries no tag or record, and the next release would choose it again.
 
-**What about the nightly stress and upgrade tests?**
+**What about the nightly stress and mixed-version tests?**
 They run on `main` every night and report a failure as any scheduled run does, but they gate no
-release: a release takes the newest commit that passed the release gates (macOS and Windows, and the
-main-thread check). Making the upgrade test a gate is planned
-([#2223](https://github.com/malloydata/publisher/issues/2223)); the stress test stays
-informational, since one flaky night should not hold a release. The main-thread check has no skip
-switch, on purpose: while it fails, the release takes the newest commit that passed it.
+release: a release takes the newest commit that passed the release gates (macOS and Windows, the
+main-thread check and the upgrade test). The stress test stays informational, since one flaky night
+should not hold a release. The upgrade test used to run nightly too; it is a gate since
+[#2223](https://github.com/malloydata/publisher/issues/2223), and a commit marked before then lacks
+`publisher/upgrade`, so it cannot release. Neither the main-thread check nor the upgrade test has a skip switch of its own, on purpose: while
+one fails, the release takes the newest commit that passed it (an admin's `skip_gates` skips every
+gate at once; see "A gate keeps failing", below).
 
 **A release is bad.**
 Move `latest` back, then fix forward. Run the `Release` workflow with the task `set-latest` and the
@@ -537,8 +542,9 @@ Docker Hub under its own number, and the image's tag for a bad minor line (`0.20
 of what shipped.
 
 **A gate keeps failing for reasons that are not the code.**
-Re-run the gate run; the newest mark on a commit wins. A run takes seven hosted runners, two of them
-macOS, whose capacity is the scarcer: a macOS job that waits too long for one is cancelled ("The job
+Re-run the gate run; the newest mark on a commit wins. A run takes twelve hosted runners (nine test jobs:
+seven macOS and Windows jobs, the main-thread check and the upgrade test; and three small Linux
+jobs), two of them macOS, whose capacity is the scarcer: a macOS job that waits too long for one is cancelled ("The job
 was not acquired by Runner of type hosted"), which fails the run. A runner outage on macOS or Windows
 holds releases until it ends. If a fix cannot wait, a repository admin can release past the gates: run the
 `Release` workflow with the task `release` and `skip_gates` checked. It releases `main`'s newest

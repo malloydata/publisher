@@ -3,8 +3,8 @@
 
 // The upgrade test's report (hammer/upgrade/run.ts writes it as
 // upgrade-report.json) and its Markdown rendering for a CI job summary
-// (hammer/upgrade/summary.ts). Read by tooling that posts a nightly result, so
-// the shape is versioned and only grows.
+// (hammer/upgrade/summary.ts). Read by tooling that posts a gate or nightly
+// result, so the shape is versioned and only grows.
 
 export interface UpgradeCheck {
    phase: string;
