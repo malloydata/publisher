@@ -281,11 +281,18 @@
       ],
       "inputs": {},
       "doneCheck": "window passed with no objection; hold lifted; 0.28.1 on npm and Docker; hold set again if another patch is queued",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "tag": "v0.28.1",
+        "commit": "8a4801c30f",
+        "run": "50625254422"
+      },
+      "evidence": [
+        "maintainer lifted hold-release early (2026-12-20 12:29 UTC); release run 50625254422 green; npm latest=0.28.1; GitHub release v0.28.1",
+        "hold-release set again: 0.28.2 queued"
+      ]
     },
     {
       "id": "confirm",
