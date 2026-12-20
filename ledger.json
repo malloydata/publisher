@@ -213,9 +213,14 @@
       "doneCheck": "squash-merged at the reviewed head; main moved",
       "claimedBy": null,
       "leaseUntil": null,
-      "status": "pending",
-      "outputs": {},
-      "evidence": []
+      "status": "done",
+      "outputs": {
+        "pr": 2904,
+        "commit": "23b867a3d2"
+      },
+      "evidence": [
+        "squash-merged 21:24 at approved head 261daa67de (fix + folded #2906 spec entry) after all required checks passed"
+      ]
     },
     {
       "id": "gates-on-main",
