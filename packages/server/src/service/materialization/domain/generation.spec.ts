@@ -79,11 +79,9 @@ describe("one generation rule for stored tables and extracts", () => {
    it("holds every instruction's generation to one check", () => {
       expect(instructionGeneration({ generation: 2 }, true)).toEqual({
          generation: 2,
-         viaAlias: false,
       });
       expect(instructionGeneration({}, false)).toEqual({
          generation: undefined,
-         viaAlias: false,
       });
       expect(instructionGeneration({}, true)).toEqual({
          problem: expect.stringContaining("carry no generation"),

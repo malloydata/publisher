@@ -87,7 +87,6 @@ const KNOWN: Record<string, number> = {
    // driver's reset to roll back: a node-postgres session, not DuckDB.
    "src/service/sessions/postgres_sessions.spec.ts": 2,
    "src/service/extracts/describe_extract_postgres.spec.ts": 1,
-   "src/service/extracts/storage_rewrite_binding.spec.ts": 2,
    "src/service/materialization/domain/extract_snapshots.spec.ts": 1,
    "src/service/materialization/run/destination_session_lockdown.spec.ts": 2,
    "tests/integration/admin_catalogs/ducklake_commit_conflict.integration.spec.ts": 4,

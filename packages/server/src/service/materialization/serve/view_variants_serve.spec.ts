@@ -26,9 +26,9 @@ source: orders is duckdb.sql("""
   select * from (values (1, 'east', 10.0), (2, 'west', 20.0)) as t(id, region, amount)
 """) extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: by_region is { group_by: region; aggregate: total; order_by: region }
-  #@ persist
+  #(materialize)
   view: grand is { aggregate: total }
   view: plain is { group_by: region }
 }

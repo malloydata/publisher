@@ -522,7 +522,6 @@ describe("the run-level answer", () => {
    it("reads a run's wrapped session-broker refusal as retryable", () => {
       const refusal = ConnectionPoolExhaustedError.forSessions({
          connection: "pg",
-         lane: "build",
          class: "build",
          cap: 5,
          inUse: 5,

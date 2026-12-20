@@ -116,8 +116,8 @@ describe("a gate field read through a join, on a stored table", () => {
          expect(warnings()[0].message).toContain("`org2`");
       });
 
-      it("on a v1 #@ persist whose query computes the gate field through a join", async () => {
-         await load(queryShaped('#@ persist name="t"'));
+      it("on a v1 #(materialize) whose query computes the gate field through a join", async () => {
+         await load(queryShaped('#(materialize) name="t"'));
          expect(kept()).toHaveLength(1);
          expect(warnings()).toHaveLength(1);
          expect(warnings()[0].message).toContain("`org`");
@@ -180,9 +180,9 @@ source: orders is ${ORDERS} extend {
          expect(warnings()).toEqual([]);
       });
 
-      it("for a v1 #@ persist on a table-shaped source, whose gate dimension reads its join at read", async () => {
-         await load(model('#@ persist name="t"'));
-         // `#@ persist` is `#(materialize)`'s synonym: the table does not
+      it("for a v1 #(materialize) on a table-shaped source, whose gate dimension reads its join at read", async () => {
+         await load(model('#(materialize) name="t"'));
+         // `#(materialize)` is `#(materialize)`'s synonym: the table does not
          // inline the join, so the gate dimension reads it live at every
          // query, as for `#(materialize)` above; nothing to warn of.
          expect(kept()).toHaveLength(1);

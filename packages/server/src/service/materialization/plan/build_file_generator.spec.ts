@@ -1244,14 +1244,14 @@ source: orders is orders_raw extend {
       "carries freshness onto the generated source, where the plan reads it",
       async () => {
          const c = await compiled(`${BASE}
-#(materialize) freshness.window="24h" freshness.fallback="stale_ok"
+#(materialize) freshness.window="24h" freshness.fallback="refuse"
 source: orders is orders_raw
 `);
          const [p] = generatedPlans(c);
          expect(p.persist).toEqual({
             name: "orders",
             "freshness.window": "24h",
-            "freshness.fallback": "stale_ok",
+            "freshness.fallback": "refuse",
          });
          const outcome = derivePackagePlan(c, null);
          const wire = Object.values(outcome.plan?.sources ?? {}).find(

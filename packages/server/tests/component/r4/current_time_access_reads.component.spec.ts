@@ -44,7 +44,7 @@ function files(moving: string): Record<string, string> {
       "data/docs.csv": `id,org\n10,1\n20,1\n30,1\n`,
       "grants_lib.malloy": `
 source: g_imp_raw is duckdb.sql("SELECT * FROM read_csv_auto('data/grants.csv')")
-#@ persist name="g_imp"
+#(materialize) name="g_imp"
 source: g_imp is g_imp_raw -> { where: expires_at > now; select: doc_id, user_id }
 `,
       "m.malloy": `##! experimental { givens composite_sources }
@@ -81,28 +81,28 @@ ${[
    .join("\n")}
 
 // S1 control: grant table joined by a STORED gated source (should be refused)
-#@ persist name="g_s1"
+#(materialize) name="g_s1"
 source: g_s1 is graw_s1 -> { where: expires_at > now; select: doc_id, user_id }
 #(access_filter) g.user_id = $USER
-#@ persist name="d_s1"
+#(materialize) name="d_s1"
 source: d_s1 is draw_s1 -> { select: id } extend { join_one: g is g_s1 on g.doc_id = id }
 
 // S2: grant table joined by an UNSTORED gated source (documented limitation)
-#@ persist name="g_s2"
+#(materialize) name="g_s2"
 source: g_s2 is graw_s2 -> { where: expires_at > now; select: doc_id, user_id }
 #(access_filter) g.user_id = $USER
 source: d_s2 is draw_s2 extend { join_one: g is g_s2 on g.doc_id = id }
 
 // S3: stored gated source joins the grant table under another name (an extend alias)
-#@ persist name="g_s3"
+#(materialize) name="g_s3"
 source: g_s3 is graw_s3 -> { where: expires_at > now; select: doc_id, user_id }
 source: g_s3_alias is g_s3 extend {}
 #(access_filter) g.user_id = $USER
-#@ persist name="d_s3"
+#(materialize) name="d_s3"
 source: d_s3 is draw_s3 -> { select: id } extend { join_one: g is g_s3_alias on g.doc_id = id }
 
 // S4: unstored gated source EXTENDS a stored relation whose build applied the grant expiry
-#@ persist name="vis_s4"
+#(materialize) name="vis_s4"
 source: vis_s4 is draw_s4 extend { join_one: g is graw_s4 on g.doc_id = id } -> {
   where: g.expires_at > now
   select: id, user_id is g.user_id
@@ -111,17 +111,17 @@ source: vis_s4 is draw_s4 extend { join_one: g is graw_s4 on g.doc_id = id } -> 
 source: d_s4 is vis_s4 extend {}
 
 // S5: STORED gated source extends that stored relation (gated one refused; is its live read frozen?)
-#@ persist name="vis_s5"
+#(materialize) name="vis_s5"
 source: vis_s5 is draw_s5 extend { join_one: g is graw_s5 on g.doc_id = id } -> {
   where: g.expires_at > now
   select: id, user_id is g.user_id
 }
 #(access_filter) user_id = $USER
-#@ persist name="d_s5"
+#(materialize) name="d_s5"
 source: d_s5 is vis_s5 extend {}
 
 // S6: given-scoped (ungated) consumer reads visibility from a frozen grant table via a dimension
-#@ persist name="g_s6"
+#(materialize) name="g_s6"
 source: g_s6 is graw_s6 -> { where: expires_at > now; select: doc_id, user_id }
 source: d_s6 is draw_s6 extend {
   where: org = $ORG
@@ -131,24 +131,24 @@ source: d_s6 is draw_s6 extend {
 
 // S7: grant table imported from another model, joined by a stored gated source
 #(access_filter) g.user_id = $USER
-#@ persist name="d_s7"
+#(materialize) name="d_s7"
 source: d_s7 is draw_s7 -> { select: id } extend { join_one: g is g_imp on g.doc_id = id }
 
 // S8: relative filter string grant, unstored gated joiner
-#@ persist name="g_s8"
+#(materialize) name="g_s8"
 source: g_s8 is graw_s8 -> { where: expires_at ~ f'after now'; select: doc_id, user_id }
 #(access_filter) g.user_id = $USER
 source: d_s8 is draw_s8 extend { join_one: g is g_s8 on g.doc_id = id }
 
 // S9: gated joiner via a join chain: gated -> mid (unstored, ungated) -> stored grant table
-#@ persist name="g_s9"
+#(materialize) name="g_s9"
 source: g_s9 is graw_s9 -> { where: expires_at > now; select: doc_id, user_id }
 source: mid_s9 is draw_s9 extend { join_one: g is g_s9 on g.doc_id = id }
 #(access_filter) m.g.user_id = $USER
-#@ persist name="d_s9"
+#(materialize) name="d_s9"
 source: d_s9 is draw_s9 -> { select: id } extend { join_one: m is mid_s9 on m.id = id }
 // S10: gated #(materialize) over an as-of-build stored relation
-#@ persist name="vis_s10"
+#(materialize) name="vis_s10"
 source: vis_s10 is draw_t1 extend { join_one: g is graw_t1 on g.doc_id = id } -> {
   where: g.expires_at > now
   select: id, user_id is g.user_id
@@ -158,7 +158,7 @@ source: vis_s10 is draw_t1 extend { join_one: g is graw_t1 on g.doc_id = id } ->
 source: d_s10 is vis_s10 extend { measure: n is count() }
 
 // S11: unstored gated query-derivation (->) of an as-of-build stored relation
-#@ persist name="vis_s11"
+#(materialize) name="vis_s11"
 source: vis_s11 is draw_t2 extend { join_one: g is graw_t2 on g.doc_id = id } -> {
   where: g.expires_at > now
   select: id, user_id is g.user_id
@@ -167,18 +167,18 @@ source: vis_s11 is draw_t2 extend { join_one: g is graw_t2 on g.doc_id = id } ->
 source: d_s11 is vis_s11 -> { select: * }
 
 // S12: persisted named query over the S5 gated extension
-#@ persist name="vis_s12"
+#(materialize) name="vis_s12"
 source: vis_s12 is draw_t3 extend { join_one: g is graw_t3 on g.doc_id = id } -> {
   where: g.expires_at > now
   select: id, user_id is g.user_id
 }
 #(access_filter) user_id = $USER
 source: d_s12 is vis_s12 extend { measure: n is count() }
-#@ persist
+#(materialize)
 query: q_s12 is d_s12 -> { group_by: id }
 
 // S13: gated source joins the as-of-build relation (visibility via a join, not an extend), gated joiner unstored
-#@ persist name="vis_s13"
+#(materialize) name="vis_s13"
 source: vis_s13 is draw_t4 extend { join_one: g is graw_t4 on g.doc_id = id } -> {
   where: g.expires_at > now
   select: id, user_id is g.user_id
@@ -187,7 +187,7 @@ source: vis_s13 is draw_t4 extend { join_one: g is graw_t4 on g.doc_id = id } ->
 source: d_s13 is draw_t5 extend { join_one: v is vis_s13 on v.id = id }
 
 // S14: gated persisted view on an extension of the as-of-build relation
-#@ persist name="vis_s14"
+#(materialize) name="vis_s14"
 source: vis_s14 is draw_t6 extend { join_one: g is graw_t6 on g.doc_id = id } -> {
   where: g.expires_at > now
   select: id, user_id is g.user_id
@@ -195,12 +195,12 @@ source: vis_s14 is draw_t6 extend { join_one: g is graw_t6 on g.doc_id = id } ->
 #(access_filter) user_id = $USER
 source: d_s14 is vis_s14 extend {
   measure: n is count()
-  #@ persist
+  #(materialize)
   view: by_id is { group_by: id; aggregate: n }
 }
 
 // S15: a composite over the as-of-build relation, scoped by a given
-#@ persist name="vis_s15"
+#(materialize) name="vis_s15"
 source: vis_s15 is draw_t7 extend { join_one: g is graw_t7 on g.doc_id = id } -> {
   where: g.expires_at > now
   select: id, user_id is g.user_id
@@ -209,7 +209,7 @@ source: c_s15 is compose(vis_s15 extend { dimension: k is 1 }, vis_s15)
 source: d_s15 is c_s15 extend { where: user_id = $USER }
 
 // A3: a model query reads a given over it.
-#@ persist name="vis_a3"
+#(materialize) name="vis_a3"
 source: vis_a3 is draw_t8 extend { join_one: g is graw_t8 on g.doc_id = id } -> {
   where: g.expires_at > now
   select: id, user_id is g.user_id
@@ -217,7 +217,7 @@ source: vis_a3 is draw_t8 extend { join_one: g is graw_t8 on g.doc_id = id } -> 
 query: q_a3 is vis_a3 -> { where: user_id = $USER; group_by: id; order_by: id }
 
 // A4: a gated extension of a plain alias of it.
-#@ persist name="vis_a4"
+#(materialize) name="vis_a4"
 source: vis_a4 is draw_t9 extend { join_one: g is graw_t9 on g.doc_id = id } -> {
   where: g.expires_at > now
   select: id, user_id is g.user_id
@@ -227,7 +227,7 @@ source: vis_a4_alias is vis_a4
 source: d_a4 is vis_a4_alias extend {}
 
 // A7: a model query refines a view of it with a given.
-#@ persist name="vis_a7"
+#(materialize) name="vis_a7"
 source: vis_a7 is draw_t10 extend { join_one: g is graw_t10 on g.doc_id = id } -> {
   where: g.expires_at > now
   select: id, user_id is g.user_id
@@ -237,7 +237,7 @@ query: q_a7 is vis_a7v -> by_id + { where: user_id = $USER }
 
 // A9: no access decision of the model reads it, so it is stored as of its
 // build; the caller's own query joins it and filters by a given.
-#@ persist name="vis_a9"
+#(materialize) name="vis_a9"
 source: vis_a9 is draw_t11 extend { join_one: g is graw_t11 on g.doc_id = id } -> {
   where: g.expires_at > now
   select: id, user_id is g.user_id

@@ -10,7 +10,7 @@
  * stays Publisher's.
  * `namespace=`, the older spelling of the container, is retired: it fails
  * the load, naming the `name=` to write. A rollup with no placement of its
- * own inherits its base's database `name=` container, from `#@ persist` or
+ * own inherits its base's database `name=` container, from `#(materialize)` or
  * `#(materialize)`. A rollup's table never takes its base's table, whatever the
  * two `name=`s say (#1794's distinct-name rules).
  */
@@ -227,8 +227,8 @@ describe("a rollup's name= leaf with no container", () => {
 describe("a rollup with no placement of its own takes its base's name= container", () => {
    for (const [label, declaration] of [
       [
-         "#@ persist",
-         '##! experimental.persistence\n#@ persist name="analytics.orders_t"',
+         "#(materialize)",
+         '##! experimental.persistence\n#(materialize) name="analytics.orders_t"',
       ],
       ["#(materialize)", '#(materialize) name="analytics.orders_t"'],
    ] as const) {

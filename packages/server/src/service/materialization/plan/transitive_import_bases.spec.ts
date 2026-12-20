@@ -6,7 +6,7 @@
  * only through another file's refinement (`m` imports `ord2` from `b`, whose
  * `ord2` extends `orders` from `a`) is refused (`upstream_table_unusable`)
  * and answered live, however many files are between, under either spelling
- * of the base (`#@ persist` or `#(materialize)`): its build re-roots only the
+ * of the base (`#(materialize)` or `#(materialize)`): its build re-roots only the
  * files its own model imports, so it cannot read that table, and it never
  * recomputes the base from raw.
  */
@@ -17,7 +17,7 @@ import { derivePackagePlan } from "./build_plan";
 
 const packages = planPackages();
 
-const SPELLINGS = ["#@ persist", "#(materialize)"];
+const SPELLINGS = ["#(materialize)", "#(materialize)"];
 
 const THROUGH = "only through another file's import";
 

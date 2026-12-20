@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * An incremental `#@ persist` source whose upstream column is widened after
+ * An incremental `#(materialize)` source whose upstream column is widened after
  * its table was built, its table in a Postgres warehouse.
  *
  * Malloy reads an INTEGER and a BIGINT, a REAL and a DOUBLE PRECISION, all

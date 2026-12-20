@@ -15,7 +15,7 @@ reads in place of the base. Two promises follow, and they hold independently.
 
 **A rollup is created in the namespace it was given.** The container of `name=` on the
 annotation names it; absent that, the rollup inherits the namespace of its base's own
-`#@ persist name=`, because a rollup of X belongs beside X. The leaf starts the
+`#(materialize) name=`, because a rollup of X belongs beside X. The leaf starts the
 table's name, and the rest stays derived, so the resolver and the content address can
 rely on it. Both routes are exercised here, on one source, because a grain
 is a table: two grains can be created in two places, and each must take the namespace
@@ -56,7 +56,7 @@ CREATE SCHEMA IF NOT EXISTS analytics; CREATE SCHEMA IF NOT EXISTS rollups;
 
 source: pa_orders is orders_pg.table('public.pa_orders')
 
-#@ persist name="analytics.pa_orders_tbl"
+#(materialize) name="analytics.pa_orders_tbl"
 source: orders is pa_orders -> {
   select: order_id, category, region, amount
 } extend {
@@ -168,10 +168,10 @@ Expect:
 ## Note
 
 Both promises were broken at once before this scenario existed. The synthesized rollup
-carried a bare `#@ persist`, so the build self-assigned an unqualified name: harmless on
+carried a bare `#(materialize)`, so the build self-assigned an unqualified name: harmless on
 DuckDB and Postgres, which put it in the default schema, and fatal on BigQuery, which
 rejects an unqualified `CREATE` outright — pre-aggregation could not build there at all.
-Nothing in the rollup annotation or `#@ persist` offered a way to supply a dataset, which is
+Nothing in the rollup annotation or `#(materialize)` offered a way to supply a dataset, which is
 what the container of a rollup's `name=` now does.
 
 The placement half runs in the source warehouse, where a synthesized rollup is

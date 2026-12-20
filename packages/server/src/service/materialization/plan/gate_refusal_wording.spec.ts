@@ -7,7 +7,7 @@
  * refusal whose `reason` is `access_filter` never calls the gate an
  * `#(authorize)` one, and one whose reason is `authorize` never calls it an
  * `#(access_filter)` one. Each mechanism that refuses for a gate is driven
- * through `Package.create`: a `#@ persist` source joining a gated source, a
+ * through `Package.create`: a `#(materialize)` source joining a gated source, a
  * persisted view and a persisted query over one, and a rollup over a base
  * that inherits its gate.
  */
@@ -57,14 +57,14 @@ source: via_join is trips -> { group_by: s.region; aggregate: c is count() }
 source: via_lock is locked_trips -> { group_by: l.region; aggregate: c is count() }
 
 source: gated_viewed is gated_stations extend {
-  #@ persist
+  #(materialize)
   view: top is { group_by: category; aggregate: n is count(); limit: 1 }
 }
 
-#@ persist
+#(materialize)
 query: by_category is gated_stations -> { group_by: category }
 
-#@ persist
+#(materialize)
 query: by_lock is locked_stations -> { group_by: category }
 
 source: inherits is gated_stations extend {
@@ -73,7 +73,7 @@ source: inherits is gated_stations extend {
 }
 
 source: locked_viewed is locked_stations extend {
-  #@ persist
+  #(materialize)
   view: top is { group_by: category; aggregate: n is count(); limit: 1 }
 }
 
@@ -88,7 +88,7 @@ source: lock_joins_lock is ${ROWS} extend {
 #(authorize) $ROLE = 'analyst'
 source: both_gated is gated_stations extend {}
 
-#@ persist
+#(materialize)
 query: by_both is both_gated -> { group_by: category }
 `;
 

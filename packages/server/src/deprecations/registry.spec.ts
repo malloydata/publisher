@@ -339,8 +339,8 @@ describe("a guard's generic refusal", () => {
    });
 
    it("is refused for a row that is not a guard", () => {
-      expect(() => guardRefusal("persist-directive")).toThrow(
-         "The register has no guard persist-directive",
+      expect(() => guardRefusal("filter-annotation")).toThrow(
+         "The register has no guard filter-annotation",
       );
    });
 });

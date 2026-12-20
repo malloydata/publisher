@@ -17,7 +17,7 @@ type: order__served is {
 
 import "raw.malloy"
 
-#@ persist name="order"
+#(materialize) name="order"
 source: `order` is duckdb.virtual('42e6fd01a7132d5e4e00c3787286f32d714011ffbc815ef2fc8030849a851094')::order__served extend {
   private rename:
     order__stored is order
@@ -26,5 +26,5 @@ source: `order` is duckdb.virtual('42e6fd01a7132d5e4e00c3787286f32d714011ffbc815
   measure: `group` is amt.sum()
 }
 
-#@ persist name="month"
+#(materialize) name="month"
 source: `month` is duckdb.virtual('bd9f274664239c6c275f76053cc6830cd5fbd0e80794638fdc8319f3f85e15a4')::month__served

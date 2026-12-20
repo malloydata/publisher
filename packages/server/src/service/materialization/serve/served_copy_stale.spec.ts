@@ -219,17 +219,9 @@ describe("staleDeclineFor", () => {
       }
    });
 
-   it('reads a #@ persist table ("persist" kind) as the served copy\'s own', async () => {
+   it('reads a #(materialize) table ("persist" kind) as the served copy\'s own', async () => {
       const { decline } = await judged(
          [binding({ source: "base", kind: "persist" })],
-         LAPSED,
-      );
-      expect(isStale(decline)).toBe(true);
-   });
-
-   it('expires the retired fallback="stale_ok" at the bound like any other', async () => {
-      const { decline } = await judged(
-         [binding({ source: "base", freshnessFallback: "stale_ok" })],
          LAPSED,
       );
       expect(isStale(decline)).toBe(true);
@@ -273,7 +265,7 @@ describe("readsLapsedAt", () => {
       expect(readsLapsedAt([max], at((WINDOW + 5) * 1000 + 1))).toBe(true);
    });
 
-   it("never lapses with no window; lapses at once with no anchor or an unreadable one; the retired stale_ok lapses at the bound", () => {
+   it("never lapses with no window; lapses at once with no anchor or an unreadable one; refuse lapses at the bound", () => {
       const late = at(10 * 365 * 24 * 3600 * 1000);
       expect(
          readsLapsedAt([b({ freshnessWindowSeconds: undefined })], late),
@@ -285,7 +277,7 @@ describe("readsLapsedAt", () => {
       ]) {
          expect(readsLapsedAt([unanchored], at(0))).toBe(true);
       }
-      expect(readsLapsedAt([b({ freshnessFallback: "stale_ok" })], late)).toBe(
+      expect(readsLapsedAt([b({ freshnessFallback: "refuse" })], late)).toBe(
          true,
       );
    });
