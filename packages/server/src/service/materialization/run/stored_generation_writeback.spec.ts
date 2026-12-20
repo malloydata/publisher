@@ -214,9 +214,12 @@ describe("a stored table's instruction generation", () => {
       expect(base.status).toBe("MANIFEST_FILE_READY");
       const daily = entryNamed(base, "daily");
       const rollupAddress = await addressOf("rollup");
+      // Each its own build (its own generation): a re-sent generation of
+      // the same build would answer "already built" (already_built.ts).
       const overReference = async (
          table: string,
          reference: ManifestReference,
+         generation: number,
       ) => {
          const created = await service.createMaterialization(ENV, "pa", {
             buildInstructions: [
@@ -225,7 +228,7 @@ describe("a stored table's instruction generation", () => {
                   physicalTableName: table,
                   materializedTableId: `mt-${table}`,
                   realization: "COPY",
-                  generation: 1,
+                  generation,
                },
             ],
             referenceManifest: [reference],
@@ -242,11 +245,15 @@ describe("a stored table's instruction generation", () => {
          dataAsOf: daily.dataAsOf,
          contract: daily.contract,
       };
-      const plainRun = await overReference("sg_rollup_plain", reference);
-      const namedRun = await overReference("sg_rollup_plain", {
-         ...reference,
-         generation: daily.generation,
-      });
+      const plainRun = await overReference("sg_rollup_plain", reference, 1);
+      const namedRun = await overReference(
+         "sg_rollup_plain",
+         {
+            ...reference,
+            generation: daily.generation,
+         },
+         2,
+      );
       expect([plainRun.status, namedRun.status]).toEqual([
          "MANIFEST_FILE_READY",
          "MANIFEST_FILE_READY",
@@ -255,8 +262,17 @@ describe("a stored table's instruction generation", () => {
       // for the build of it its builtFrom names.
       const plainRollup = entryNamed(plainRun, "rollup");
       const namedRollup = entryNamed(namedRun, "rollup");
-      const { builtFrom: namedFrom, ...namedRest } = stable(namedRollup);
-      const { builtFrom: plainFrom, ...plainRest } = stable(plainRollup);
+      const {
+         builtFrom: namedFrom,
+         generation: namedGeneration,
+         ...namedRest
+      } = stable(namedRollup);
+      const {
+         builtFrom: plainFrom,
+         generation: plainGeneration,
+         ...plainRest
+      } = stable(plainRollup);
+      expect([plainGeneration, namedGeneration]).toEqual([1, 2]);
       expect(namedRest).toEqual(plainRest);
       expect(namedFrom).toEqual([
          { ...(plainFrom as object[])[0], generation: 5 },
