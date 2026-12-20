@@ -1,6 +1,6 @@
 {
   "release": "0.28.2",
-  "plan": "this ledger (patch plan; plan review needed: two named exceptions touch public API shape and a security property)",
+  "plan": "this ledger (patch plan; no named exceptions, no plan review). Maintainer, 2026-12-20: #2807 and #2817 moved to 0.29.0; 0.28.2 = #2820 (#2784), #2795, #2789 last; the distillation pass follows as 0.28.3",
   "previous": "0.28.1",
   "patchGates": "API spec unchanged; no error code, reason value, message text or default changes; consumer plan-diff clean",
   "caps": {
@@ -12,91 +12,7 @@
     "crossPlatformMinutes": 0,
     "toolCalls": 0
   },
-  "namedExceptions": [
-    {
-      "issue": 2783,
-      "pr": 2807,
-      "what": "the fence: additive and off unless the host opts in",
-      "approvedBy": "maintainer, 2026-12-19",
-      "adds": [
-        "request field buildInstructions.fence",
-        "422 reason FENCE_STALE",
-        "SourceFailure.code fence_stale",
-        "metadata.fence echo",
-        "DuckLake commit tag key fence",
-        "publisher_fences table in the written table's schema (Postgres, DuckDB)",
-        "nullable host_fence column, migration 0033 (rollback-safe, stays NULL unless fenced)",
-        "warn log: unfenced run over an address a fenced run wrote",
-        "no new settings or defaults"
-      ],
-      "consumerRow": "pending: the consumer confirms it tolerates the addition"
-    },
-    {
-      "issue": 2814,
-      "pr": null,
-      "what": "listener authentication: additive and off unless auth.bearerTokens is set; amends v1 decision A43",
-      "approvedBy": "maintainer, 2026-12-19",
-      "adds": "pending: the fix agent lists every setting, header, code and spec change",
-      "consumerRow": "pending: the consumer confirms it tolerates the addition"
-    }
-  ],
   "steps": [
-    {
-      "id": "plan-review",
-      "dependsOn": [],
-      "inputs": {},
-      "doneCheck": "maintainer approves the two named exceptions with their adds lists and consumer rows",
-      "status": "pending",
-      "claimedBy": null,
-      "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
-    },
-    {
-      "id": "fix-2783",
-      "dependsOn": [
-        "0.28.1/release"
-      ],
-      "inputs": {
-        "issue": 2783,
-        "pr": 2807,
-        "title": "The fence (SD-D3), opt-in"
-      },
-      "regressionTest": "fence spec: a stale epoch is refused at claim, in-place write and create when the host opts in; nothing changes when it does not",
-      "rolloutCheck": "no fence refusals in a deployment that has not opted in",
-      "doneCheck": "test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset",
-      "status": "claimed",
-      "claimedBy": "coordinator",
-      "leaseUntil": "2026-12-20T06:10:00Z",
-      "outputs": {
-        "pr": 2807,
-        "head": "36c4169795f407c65885d4b55df8fb6472bc6bab"
-      },
-      "evidence": [
-        "test-first: fence specs cannot load on main (new module); 30 pass with PR incl. Postgres",
-        "review: no blockers; fixes applied",
-        "CI pending"
-      ]
-    },
-    {
-      "id": "fix-2814",
-      "dependsOn": [
-        "0.28.1/release"
-      ],
-      "inputs": {
-        "issue": 2814,
-        "pr": null,
-        "title": "Opt-in listener authentication"
-      },
-      "regressionTest": "auth spec: with tokens unset nothing changes; with tokens set, a request without one answers 401",
-      "rolloutCheck": "no 401s in a deployment that has not set tokens",
-      "doneCheck": "test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset",
-      "status": "pending",
-      "claimedBy": null,
-      "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
-    },
     {
       "id": "fix-2784",
       "dependsOn": [
@@ -104,44 +20,56 @@
       ],
       "inputs": {
         "issue": 2784,
-        "pr": null,
-        "title": "C4 follow-through: the standalone generation minter reads the run's write records"
+        "pr": 2820,
+        "title": "A swept run's reclaim keeps each table's generation; the standalone minter reads the run's write records"
       },
-      "regressionTest": "minter spec: generations follow the run's write records",
-      "rolloutCheck": "none beyond CI",
+      "regressionTest": "generation minter spec: a reclaimed swept run never re-mints a table's generation",
+      "rolloutCheck": "no duplicate generation for one address after deploy",
       "doneCheck": "test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 2820
+      },
+      "evidence": [
+        "full and delta reviews approve; CI 42 pass at head 0ccf87828a"
+      ]
+    },
+    {
+      "id": "fix-2795",
+      "dependsOn": [
+        "0.28.1/release"
+      ],
+      "inputs": {
+        "issue": 2795,
+        "pr": null,
+        "title": "BigQuery rows in the warehouse conformance check"
+      },
+      "regressionTest": "warehouse-conformance BigQuery leg runs and its rows match the served answers",
+      "rolloutCheck": "CI only: the nightly conformance run's BigQuery leg is green",
+      "doneCheck": "BigQuery leg runs against the scratch dataset; rows and expectations pass; review passed; CI green",
       "status": "pending",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "blocked: needs WAREHOUSE_CONFORMANCE_BQ_DATASET (a dataset the BQ_PRESTO_TRINO_KEY account can write) or bigquery.datasets.create on that project; a person makes the grant"
+      ]
     },
     {
-      "id": "merge-2783",
+      "id": "fix-2789",
       "dependsOn": [
-        "fix-2783",
-        "plan-review"
+        "0.28.1/release"
       ],
       "inputs": {
-        "pr": 2807
+        "issue": 2789,
+        "pr": null,
+        "title": "Server reorganisation: the held file moves and splits"
       },
-      "doneCheck": "squash-merged at the reviewed head; main moved; issue In release",
-      "status": "pending",
-      "claimedBy": null,
-      "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
-    },
-    {
-      "id": "merge-2814",
-      "dependsOn": [
-        "fix-2814",
-        "merge-2783"
-      ],
-      "inputs": {
-        "pr": null
-      },
-      "doneCheck": "squash-merged at the reviewed head; main moved; issue In release",
+      "regressionTest": "the whole suite and the layer rules pass unchanged after the moves",
+      "rolloutCheck": "behaviour-preserving: no new error or log signature after deploy",
+      "doneCheck": "reorg script applied; full suite and layer rules green; review passed; no API, message or default change",
       "status": "pending",
       "claimedBy": null,
       "leaseUntil": null,
@@ -151,11 +79,10 @@
     {
       "id": "merge-2784",
       "dependsOn": [
-        "fix-2784",
-        "merge-2814"
+        "fix-2784"
       ],
       "inputs": {
-        "pr": null
+        "pr": 2820
       },
       "doneCheck": "squash-merged at the reviewed head; main moved; issue In release",
       "status": "pending",
@@ -165,9 +92,43 @@
       "evidence": []
     },
     {
+      "id": "merge-2795",
+      "dependsOn": [
+        "fix-2795"
+      ],
+      "inputs": {
+        "pr": null
+      },
+      "doneCheck": "squash-merged at the reviewed head; main moved",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "merge-2789",
+      "dependsOn": [
+        "fix-2789",
+        "merge-2784",
+        "merge-2795"
+      ],
+      "inputs": {
+        "pr": null
+      },
+      "doneCheck": "squash-merged at the reviewed head, last; main moved",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
       "id": "gates-on-main",
       "dependsOn": [
-        "merge-2784"
+        "merge-2784",
+        "merge-2795",
+        "merge-2789"
       ],
       "inputs": {},
       "doneCheck": "release gate marks on main's head (upgrade, main-thread; cross-platform where a fix is platform-sensitive)",
@@ -217,6 +178,18 @@
       "leaseUntil": null,
       "outputs": {},
       "evidence": []
+    }
+  ],
+  "routedOut": [
+    {
+      "to": "0.29.0",
+      "issue": 2783,
+      "why": "the host fence: no consumer before 0.29.0, and in a minor it needs no named exception (maintainer, 2026-12-20)"
+    },
+    {
+      "to": "0.29.0",
+      "issue": 2814,
+      "why": "listener authentication: the consumer wires it after its NetworkPolicy, against 0.29.0 (maintainer, 2026-12-20)"
     }
   ]
 }
