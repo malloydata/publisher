@@ -41,6 +41,14 @@ use GitHub pull requests for this purpose. Consult
 information on using pull requests. [REVIEW.md](REVIEW.md) is what a review checks,
 for reviewers and for CodeRabbit, which reviews each pull request once it is ready.
 
+A draft pull request runs a quick CI tier: typecheck, lint and formatting, the
+docs checks and the server unit tests. The component, integration, Playwright,
+runtime, Docker, connection, image-scan and store-migration suites wait until
+you mark it ready for review, which starts the full run; every push after that
+runs it again. So keep a pull request a draft until its own review is done, and
+mark it ready when you want the full tier. A draft cannot merge, and the merge
+queue never relies on a draft run.
+
 ## Pull Request Titles and Release Notes
 
 Give your pull request a [conventional commit](https://www.conventionalcommits.org)
