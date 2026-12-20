@@ -505,3 +505,48 @@ describe("an extract's freshness.max under the package schedule", () => {
       expect(finding?.message).toContain("1w");
    });
 });
+
+describe("a policy PATCH judges an extract's own freshness.max under the window it proposes", () => {
+   // #2785: the extract scan holds a freshness.max to the package default
+   // window from publisher.json on disk, and a PATCH does not re-run it.
+   const takesPackageWindow = (name: string): PlannedExtract =>
+      ({
+         ...extract(name),
+         freshnessWindow: "1h",
+         freshnessWindowSeconds: 3600,
+         freshnessMaxSeconds: 3 * 3600,
+         packageWindowMax: {
+            subject: `#(extract) on ${name}_extract`,
+            max: "3h",
+         },
+      }) as PlannedExtract;
+   const ownWindow = (name: string): PlannedExtract =>
+      ({
+         ...extract(name),
+         freshnessWindow: "2h",
+         freshnessWindowSeconds: 2 * 3600,
+         freshnessMaxSeconds: 3 * 3600,
+      }) as PlannedExtract;
+
+   it("refuses a package window raised above an extract's max, and not one whose own window holds", async () => {
+      const metadata = {
+         materialization: { freshness: { window: "1h" } },
+      };
+      const m = facade(undefined, metadata);
+      await m.plan.refreshExtractPlan(async () => [
+         takesPackageWindow("orders"),
+         ownWindow("geo"),
+      ]);
+      expect(m.formatFreshnessGateText()).toBe("");
+      // The PATCH's metadata, which the plan was not derived under.
+      metadata.materialization = { freshness: { window: "6h" } };
+      expect(m.formatFreshnessGateText().split("\n")).toEqual([
+         'a.malloy: #(extract) on orders_extract: freshness.max="3h" is shorter than the package default window (freshness.window="6h") in publisher.json it takes: the extract would fail before it is ever stale. Raise its freshness.max to at least 6h. [freshness-max-below-window]',
+      ]);
+      // A window at or under the max, or none, is accepted.
+      metadata.materialization = { freshness: { window: "3h" } };
+      expect(m.formatFreshnessGateText()).toBe("");
+      metadata.materialization = {} as never;
+      expect(m.formatFreshnessGateText()).toBe("");
+   });
+});

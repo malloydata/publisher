@@ -66,9 +66,11 @@ import { QUERY_METADATA_INVALID_CODE } from "../materialization/domain/query_met
 import { parseMalloynb } from "../deprecated/malloynb";
 import { CANONICAL_AUTHORIZE_ROUTES } from "../authorize_routes";
 import {
+   extractMaxBelowPackageWindowMessage,
    FRESHNESS_WINDOW_PROBLEM,
    freshnessWindowSeconds,
 } from "../materialization/domain/freshness";
+import type { ExtractPackageWindowMax } from "../materialization/domain/extract_generation";
 import { identifier, stringLiteral } from "../malloy_text";
 import type { QueryMetadata } from "../query_metadata";
 import { readQueryMetadataGroup } from "../materialization/domain/query_metadata_group";
@@ -152,6 +154,13 @@ export interface ExtractDeclaration {
    freshnessWindow?: string;
    /** `freshness.max=`, from the tag only. */
    freshnessMax?: string;
+   /**
+    * A `freshness.max=` with no `freshness.window=` of its own: it is held
+    * to the package default window, which a policy PATCH may change after
+    * this scan (freshness_checks.ts, `extractMaxBelowPackageWindow`).
+    * `subject` names the declaration as its finding does.
+    */
+   packageWindowMax?: ExtractPackageWindowMax;
    /**
     * Why it is refused as caller-dependent (`extract-caller-dependent`'s
     * message): its query, or something upstream of it, reads a given or
@@ -2629,7 +2638,10 @@ function declarationsOf(
             declarationFinding(
                "freshness-max-below-window",
                q,
-               `freshness.max="${declared.freshnessMax}" is shorter than the package default window (freshness.window="${window}") in publisher.json it takes: the extract would fail before it is ever stale. Raise its freshness.max to at least ${window}`,
+               extractMaxBelowPackageWindowMessage(
+                  declared.freshnessMax!,
+                  window!,
+               ),
                { connection: declared.connection, table: declared.target },
             );
             continue;
@@ -2714,6 +2726,15 @@ function declarationsOf(
             ...(target.viewName ? { viewName: target.viewName } : {}),
             ...declared,
             ...(window !== undefined ? { freshnessWindow: window } : {}),
+            ...(declared.freshnessMax !== undefined &&
+            declared.freshnessWindow === undefined
+               ? {
+                    packageWindowMax: {
+                       subject: `#(extract) on ${q}`,
+                       max: declared.freshnessMax,
+                    },
+                 }
+               : {}),
             exactCompare,
             queryText,
             compileQueryName:
