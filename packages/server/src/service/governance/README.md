@@ -19,7 +19,7 @@ the givens
 ## The model
 
 **`QueryGovernor`** (`query_governor.ts`) is the authorization half of a
-`Model`. Each `Model` constructs one (`service/model.ts`) over a
+`Model`. Each `Model` constructs one (`service/package/model.ts`) over a
 `GovernorHost`, the model's compiled state and its query-boundary answers, read
 live. It never imports `model.ts` (rule R3). It holds caches derived from the
 compiled model (entry-point gates by source, the gate-given names) and no
@@ -102,7 +102,7 @@ the caller holds.
   would close by moving them together.
 - **Rule R9:** `governance/` imports nothing of materialization but
   `materialization/domain/`.
-- **Depended on by:** `service/model.ts` (constructs the governor),
+- **Depended on by:** `service/package/model.ts` (constructs the governor),
   `model_serving.ts`, `query_execution.ts`, `compile_source.ts`,
   `build_statement.ts`, `model_info.ts`, `report_manifest.ts`,
   `join_bypass.ts`, `sql_embed_gates.ts`, `retrieval/model/package_entities.ts`,

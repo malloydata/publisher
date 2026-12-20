@@ -11,7 +11,7 @@
 import { describe, expect, it } from "bun:test";
 import * as path from "path";
 import { pathToFileURL } from "url";
-import type { PackageAnnotationFinding } from "../../annotation_reader";
+import type { PackageAnnotationFinding } from "../../core/annotations/annotation_reader";
 import type { BuildPlan } from "../domain/types";
 import { persistRefusalWarnings } from "../package_warnings";
 import { projectRefusals } from "./build_plan";

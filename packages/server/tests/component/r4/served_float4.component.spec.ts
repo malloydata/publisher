@@ -30,17 +30,17 @@ import {
    setDefaultTimeout,
 } from "bun:test";
 import * as path from "path";
-import { unrecordedAudit } from "../../../src/service/access_record";
-import { Environment } from "../../../src/service/environment";
-import { parsePackageName } from "../../../src/service/identity";
+import { unrecordedAudit } from "../../../src/service/governance/access_record";
+import { Environment } from "../../../src/service/environment/environment";
+import { parsePackageName } from "../../../src/service/core/identity";
 import type { MaterializationService } from "../../../src/service/materialization/run/materialization_service";
-import { QueryPrivileges } from "../../../src/service/model_query_request";
+import { QueryPrivileges } from "../../../src/service/query/model_query_request";
 import type {
    Materialization,
    ResourceRepository,
 } from "../../../src/storage/DatabaseInterface";
 import type { DuckDBConnection } from "../../../src/storage/duckdb/DuckDBConnection";
-import { float4AsLive } from "../../../src/service/materialization/domain/live_float4";
+import { float4AsLive } from "../../../src/service/query/live_float4";
 import { freshLoadPool } from "../../../src/test_helpers/conformance/package_runner";
 import { serviceOverEnvironment } from "../../../src/test_helpers/materialization_service_harness";
 import { installSettings } from "../../../src/test_helpers/settings_env";

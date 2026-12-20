@@ -13,7 +13,7 @@
  * columns of it read:
  *
  * - every column some field, filter, join, key or view of the source reaches,
- *   as a build of it stores every field (governance/ir/column_reads.ts);
+ *   as a build of it stores every field (model/ir/column_reads.ts);
  * - `all` where the walk cannot attribute a read to columns (raw SQL, a
  *   `%{}` embed, a field that reaches itself): the fold then covers every
  *   column of that input;
@@ -29,7 +29,7 @@
 export type ReadKind = "table" | "virtual" | "sql";
 
 /**
- * The IR walk that finds a source's reads (governance/ir/column_reads.ts's
+ * The IR walk that finds a source's reads (model/ir/column_reads.ts's
  * `ColumnReads`), passed in by the caller so this module imports nothing
  * above it.
  */

@@ -16,7 +16,7 @@
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as path from "path";
-import { __setPackageLoadPoolForTests } from "../../../package_load/package_load_pool";
+import { __setPackageLoadPoolForTests } from "../../package/load/package_load_pool";
 import { DuckDBConnection } from "../../../storage/duckdb/DuckDBConnection";
 import { installSettings } from "../../../test_helpers/settings_env";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
@@ -26,13 +26,13 @@ import {
 } from "../../../test_helpers/temp_storage";
 import type { ResourceRepository } from "../../../storage/DatabaseInterface";
 import { serviceOverEnvironment } from "../../../test_helpers/materialization_service_harness";
-import { unrecordedAudit } from "../../access_record";
+import { unrecordedAudit } from "../../governance/access_record";
 import { BuildPlanRefreshingError } from "../../../errors";
-import { Environment } from "../../environment";
+import { Environment } from "../../environment/environment";
 import { BUILD_PLAN_REFRESH_WAIT_MS } from "../plan_lifecycle";
-import { parsePackageName } from "../../identity";
-import { QueryPrivileges } from "../../model_query_request";
-import type { Package } from "../../package";
+import { parsePackageName } from "../../core/identity";
+import { QueryPrivileges } from "../../query/model_query_request";
+import type { Package } from "../../package/package";
 
 const ENV = "e1";
 const PKG = "pc";

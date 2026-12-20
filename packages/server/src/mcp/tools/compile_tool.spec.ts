@@ -3,8 +3,8 @@
 
 import { describe, expect, it } from "bun:test";
 import { formatDiagnosticsText, registerCompileTool } from "./compile_tool";
-import { QuerySlots } from "../../query_concurrency";
-import type { EnvironmentStore } from "../../service/environment_store";
+import { QuerySlots } from "../../service/query/query_concurrency";
+import type { EnvironmentStore } from "../../service/server_root/environment_store";
 import {
    EnvironmentNotFoundError,
    PackageNotFoundError,

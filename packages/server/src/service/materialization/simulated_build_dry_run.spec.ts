@@ -14,8 +14,8 @@ import { BigQueryConnection } from "@malloydata/db-bigquery";
 import type { Connection } from "@malloydata/malloy";
 import { describe, expect, it } from "bun:test";
 import recordedDryRuns from "../../test_helpers/bigquery_dry_run_fixtures.json";
-import { recordConnectionType } from "../connection_type";
-import { PUBLISHER } from "../dialects/publisher";
+import { recordConnectionType } from "../connections/connection_type";
+import { PUBLISHER } from "../connections/types/publisher";
 import { DRY_RUN_CANARY_SQL } from "./serve/collation/bigquery";
 import {
    dryRunCollations,

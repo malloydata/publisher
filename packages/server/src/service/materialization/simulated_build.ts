@@ -30,9 +30,9 @@ import type { components } from "../../api";
 import { errorCodeOf } from "../../error_code";
 import { withoutMetrics } from "../../telemetry";
 import { SERVER_VERSION } from "../../version";
-import { exploreOf, outputColumnsOf } from "../governance/ir/compiled_model";
-import { TablePath } from "../quoting";
-import { parseSourceID } from "../source_identity";
+import { exploreOf, outputColumnsOf } from "../model/ir/compiled_model";
+import { TablePath } from "../core/quoting";
+import { parseSourceID } from "../core/source_identity";
 import {
    BINARY_COLLATION,
    type Collation,
@@ -57,8 +57,8 @@ import {
    type TargetContainerReading,
 } from "./domain/target_containers";
 import { readTargetContainer } from "./run/target_container_read";
-import { connectionConfigOf } from "../connection_type";
-import { PUBLISHER } from "../dialects/publisher";
+import { connectionConfigOf } from "../connections/connection_type";
+import { PUBLISHER } from "../connections/types/publisher";
 import { BigQueryCatalog, columnKey } from "./serve/collation/bigquery";
 import { catalogIO } from "./serve/collation/catalog_io";
 import { readsDescribedNativeTypes } from "./run/warehouse_sql";

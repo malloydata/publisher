@@ -57,10 +57,18 @@ import {
    describeTurnedAwayByBroker,
    markTurnedAwayAs,
 } from "./describe_turned_away";
-import { compileFacts, compileFactsNow, readMetadata } from "../compile_facts";
-import { buildPrepared, buildSQL, declaredBuild } from "../build_statement";
+import {
+   compileFacts,
+   compileFactsNow,
+   readMetadata,
+} from "../model/compile_facts";
+import {
+   buildPrepared,
+   buildSQL,
+   declaredBuild,
+} from "../governance/build_statement";
 import { readSqlOn, readTablesOn } from "../inputs/uncached_schema_read";
-import { mkSourceID } from "../source_identity";
+import { mkSourceID } from "../core/source_identity";
 import { runBounded } from "../materialization/domain/bounded_pool";
 import {
    Annotations,
@@ -90,7 +98,7 @@ import { AsyncLocalStorage } from "async_hooks";
 import {
    createEventLoopYielder,
    type EventLoopYielder,
-} from "../event_loop_yield";
+} from "../core/event_loop_yield";
 import {
    pinnedExtractEntries,
    pinnedExtractInstant,
@@ -134,9 +142,9 @@ import {
    publisherSchemasOf,
    recordExtractBoundConnection,
    type BoundCatalogScope,
-} from "../connection_type";
-import { withheldFatalMessage } from "../duckdb_fatal";
-import { runInternalSQL } from "../duckdb_lockdown";
+} from "../connections/connection_type";
+import { withheldFatalMessage } from "../../duckdb_fatal";
+import { runInternalSQL } from "../duckdb/duckdb_lockdown";
 import {
    type BoundReads,
    boundCatalogReads,
@@ -146,7 +154,7 @@ import {
    managedTablePathRefusal,
    moveTableReferences,
    type TableMove,
-} from "../managed_catalog_scope";
+} from "../connections/managed_catalog_scope";
 import {
    type DestinationMove,
    destinationTablePath,
@@ -186,7 +194,7 @@ import {
 import { capabilitiesOf } from "../materialization/domain/dialect";
 import { onSameCatalog } from "../materialization/domain/same_catalog_build";
 import { destinationSchemaOf } from "../materialization/domain/storage_table_path";
-import { managedTablesReadableOn } from "../same_catalog_tables";
+import { managedTablesReadableOn } from "../connections/same_catalog_tables";
 import {
    malloyTypePredictor,
    type CompiledExtractQuery,
@@ -200,13 +208,13 @@ import {
    type ExtractRerooter,
 } from "./extract_rerooter";
 import { connectionIdentityOf } from "./extract_connection_identity";
-import { extractColumnShapes } from "../governance/ir/extract_query_shape";
+import { extractColumnShapes } from "../model/ir/extract_query_shape";
 import {
    type GeneratedDescription,
    type StorageRewriteContext,
 } from "./storage_rewrite";
-import { sourceRootOf, type SourceRoot } from "../governance/ir/source_root";
-import { identifier, noteSource } from "../malloy_text";
+import { sourceRootOf, type SourceRoot } from "../model/ir/source_root";
+import { identifier, noteSource } from "../core/malloy_text";
 import {
    readSnapshotTag,
    SNAPSHOT_AUTHOR,
@@ -236,9 +244,9 @@ import {
    LOAD_DESCRIBE_CONCURRENCY,
    WHAT_IF_DESCRIBE_TIMEOUT_MS,
 } from "./describe_timeout";
-import { viewReadsOf } from "../governance/ir/extract_view_reads";
-import { runTargetSourceOf } from "../governance/ir/prepared_query";
-import { modelDefOf } from "../governance/ir/compiled_model";
+import { viewReadsOf } from "../model/ir/extract_view_reads";
+import { runTargetSourceOf } from "../model/ir/prepared_query";
+import { modelDefOf } from "../model/ir/compiled_model";
 import {
    EXTRACT_DECLARATIONS_HEADER,
    boundExtractFiles,
@@ -259,10 +267,10 @@ import {
    attachesToOf,
    publisherRouteOf,
    PUBLISHER_ROUTES,
-} from "../annotation_reader";
+} from "../core/annotations/annotation_reader";
 import { liveCallOf, type LiveCall } from "./extract_result_metadata";
-import { runSQLBounded } from "../bounded_sql";
-import { quoteIdentifier, sqlString, TablePath } from "../quoting";
+import { runSQLBounded } from "../core/bounded_sql";
+import { quoteIdentifier, sqlString, TablePath } from "../core/quoting";
 import {
    canonicalJson,
    sha256Hex,
@@ -5213,7 +5221,7 @@ export class ExtractBinder {
    /** The extract query compiled on its own, from its declaration's text. */
    /**
     * The views an extract's compiled query reaches, by declaring source and
-    * file (governance/ir/extract_view_reads.ts); none when its model cannot be read here.
+    * file (model/ir/extract_view_reads.ts); none when its model cannot be read here.
     */
    private async viewReadsOf(
       d: ExtractDeclaration,

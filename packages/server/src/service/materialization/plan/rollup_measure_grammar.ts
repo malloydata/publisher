@@ -49,14 +49,14 @@
  * compiler internals. So the text is parsed, with the shared materialization
  * lexer (`malloy_lexer.ts`). The compiler stays the authority on what a
  * measure aggregates: the planner compares the leaves found here with the
- * compiled expression's aggregates (`governance/ir/measure_aggregates.ts`)
+ * compiled expression's aggregates (`model/ir/measure_aggregates.ts`)
  * and stores nothing on any disagreement. Where the text is outside what is
  * read here, the measure is `unreadable` (served live), never refused at
  * publish; only a reading that is certain (`avg`, `count(upper(x))`, `all`) is
  * `not_mergeable`.
  */
 
-import { lexAll, type Token as LexToken } from "../../malloy_lexer_core";
+import { lexAll, type Token as LexToken } from "../../core/malloy_lexer_core";
 import type {
    AggregateLeaf,
    MeasureExpr,

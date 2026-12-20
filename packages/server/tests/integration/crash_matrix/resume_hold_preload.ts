@@ -4,7 +4,7 @@
 /**
  * Test-only crash holds for crash_matrix_resume.integration.spec.ts, preloaded
  * into a server process the spec starts from source (`bun --preload <this>
- * src/server.ts`), as crash_matrix/hold_preload.ts is for the main matrix.
+ * src/boot/server.ts`), as crash_matrix/hold_preload.ts is for the main matrix.
  * Production code is untouched.
  *
  * `CRASH_HOLD_AT` names one point. Once `<CRASH_ARM_FILE>` exists, the first

@@ -9,7 +9,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { PackageLoadTimeoutError } from "../../errors";
 import { installSettings } from "../../test_helpers/settings_env";
-import { withPackageLoadDeadline } from "../package_load_deadline";
+import { withPackageLoadDeadline } from "../core/package_load_deadline";
 import { VersionService } from "./version_service";
 import { standaloneVersionSlots } from "../../test_helpers/version_slots";
 

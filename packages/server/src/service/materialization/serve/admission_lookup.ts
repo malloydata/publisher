@@ -31,8 +31,8 @@ import type { ModelDef, QueryMaterializer } from "@malloydata/malloy";
 import {
    readPreparedQuery,
    resolveStructRefSource,
-} from "../../governance/ir/prepared_query";
-import { queryTableReads } from "../../governance/ir/source_reads";
+} from "../../model/ir/prepared_query";
+import { queryTableReads } from "../../model/ir/source_reads";
 import type { Snapshot } from "../domain/binding";
 import {
    BINARY_COLLATION,

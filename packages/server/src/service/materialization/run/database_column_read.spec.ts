@@ -12,7 +12,7 @@ import {
    observedDatabaseColumns,
    readTableColumns,
 } from "./database_column_read";
-import { recordConnectionType } from "../../connection_type";
+import { recordConnectionType } from "../../connections/connection_type";
 
 /**
  * The bind's column read alone: {@link observedDatabaseColumns} reads each

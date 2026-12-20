@@ -58,7 +58,7 @@ import {
    withSessionWaitDeadline,
    withStatementDeadline,
 } from "../../sessions/scope";
-import { packageLoadDeadlineEpochMs } from "../../package_load_deadline";
+import { packageLoadDeadlineEpochMs } from "../../core/package_load_deadline";
 
 /**
  * How long a `DESCRIBE` or a catalog read may take before it reads as

@@ -39,9 +39,9 @@ import {
    MaterializedTableDropRefusedError,
    TableNotFoundError,
 } from "../../src/errors";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { Environment } from "../../src/service/environment/environment";
+import { parsePackageName } from "../../src/service/core/identity";
 import type { MaterializationService } from "../../src/service/materialization/run/materialization_service";
 import { backupSuffix } from "../../src/service/materialization/run/build_table_names";
 import { ownedTableComment } from "../../src/service/materialization/run/table_ownership";

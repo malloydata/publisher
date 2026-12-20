@@ -48,7 +48,7 @@ import {
 import { CronEvaluator } from "./cron_evaluator";
 import type { MaterializationEnvironment, MaterializationHost } from "../host";
 import type { MaterializationService } from "./materialization_service";
-import { VersionRef } from "../../identity";
+import { VersionRef } from "../../core/identity";
 import {
    RUN_INTERRUPTED_CODE,
    type Version,

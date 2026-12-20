@@ -139,7 +139,7 @@ jobs:
           run=true
           if [ "$GITHUB_EVENT_NAME" = pull_request ] || [ "$GITHUB_EVENT_NAME" = merge_group ]; then
             if files=$(git diff --name-only HEAD^1 HEAD); then
-              if ! grep -Eq '^(skills/dlt-sync/|docs/dlt-child-protocol\.yaml|packages/server/src/(service/(catalog_admin|connection|connection_public_view|connection_config|connection_type|managed_catalog_scope|single_select)\.ts|service/dialects/ducklake|service/materialization/run/|controller/connection\.controller\.ts|routes/(admin|api)\.ts))' <<<"$files"; then
+              if ! grep -Eq '^(skills/dlt-sync/|docs/dlt-child-protocol\.yaml|packages/server/src/(service/admin/|service/connections/(connection|connection_public_view|connection_config|connection_type|managed_catalog_scope)\.ts|service/duckdb/single_select\.ts|service/connections/types/ducklake|service/materialization/run/|controller/connection\.controller\.ts|routes/(admin|api)\.ts))' <<<"$files"; then
                 run=false
               fi
             fi

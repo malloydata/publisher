@@ -14,7 +14,7 @@
  * Call {@link closeCorpus} from the spec's `afterAll`.
  */
 
-import { routeOfNote } from "../service/annotation_reader";
+import { routeOfNote } from "../service/core/annotations/annotation_reader";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import * as fs from "fs";
 import * as os from "os";

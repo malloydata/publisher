@@ -17,14 +17,14 @@ import { logger } from "../logger";
 import { safeJoinUnderRoot, stepsOutside } from "../path_safety";
 import { confinedPackagePath } from "../utils";
 import { pathToFileURL } from "url";
-import type { PackageLookup } from "../service/environment_ports";
-import { versionRefOf } from "../route_params";
+import type { PackageLookup } from "../service/server_root/environment_ports";
+import { versionRefOf } from "./route_params";
 import { apiRoute } from "./json_route";
 import {
    parseEnvironmentName,
    parsePackageName,
    VersionRef,
-} from "../service/identity";
+} from "../service/core/identity";
 
 /** The data-app listing route, relative to the API prefix (api-doc.yaml pins it). */
 export const DATA_APPS_ROUTE =

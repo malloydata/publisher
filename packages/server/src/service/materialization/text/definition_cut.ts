@@ -19,7 +19,7 @@ import {
    statementHead,
    statementStarts,
    type Token,
-} from "../../malloy_lexer_core";
+} from "../../core/malloy_lexer_core";
 import { isName } from "./malloy_lexer";
 
 /** The statements a definition can be left out of. */

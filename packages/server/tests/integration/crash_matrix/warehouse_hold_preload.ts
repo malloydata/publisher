@@ -5,7 +5,7 @@
  * Test-only crash holds for crash_matrix_warehouse.integration.spec.ts, the
  * crash matrix's rows on a real BigQuery or Snowflake. Preloaded into a
  * server process the spec starts from source (`bun --preload <this>
- * src/server.ts`), as crash_matrix/hold_preload.ts is for the DuckDB
+ * src/boot/server.ts`), as crash_matrix/hold_preload.ts is for the DuckDB
  * matrix. Production code is untouched.
  *
  * The seam is the warehouse driver's `runSQL` (BigQuery's and Snowflake's

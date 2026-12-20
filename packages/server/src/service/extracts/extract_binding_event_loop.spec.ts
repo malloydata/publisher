@@ -18,13 +18,16 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { pathToFileURL } from "url";
-import { managedSchemas, recordConnectionType } from "../connection_type";
-import { recordManagedScope } from "../dialects/ducklake_catalog";
+import {
+   managedSchemas,
+   recordConnectionType,
+} from "../connections/connection_type";
+import { recordManagedScope } from "../connections/types/ducklake_catalog";
 import { snapshotsChangingTables } from "../materialization/run/extract_catalog";
 import { UnconfiguredConnectionError } from "../../errors";
-import { buildSQL, declaredBuild } from "../build_statement";
-import { identifier } from "../malloy_text";
-import { setEventLoopYieldBudgetMsForTesting } from "../event_loop_yield";
+import { buildSQL, declaredBuild } from "../governance/build_statement";
+import { identifier } from "../core/malloy_text";
+import { setEventLoopYieldBudgetMsForTesting } from "../core/event_loop_yield";
 import { ExtractBinder, type ExtractEnvironment } from "./extract_binding";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "extract-event-loop-"));

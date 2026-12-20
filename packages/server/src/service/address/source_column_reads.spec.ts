@@ -14,8 +14,8 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { testFileURL } from "../../test_helpers/test_file_url";
-import { ColumnReads } from "../governance/ir/column_reads";
-import { modelDefOf } from "../governance/ir/compiled_model";
+import { ColumnReads } from "../model/ir/column_reads";
+import { modelDefOf } from "../model/ir/compiled_model";
 import { sourceColumnReads } from "./source_column_reads";
 
 const ROOT = testFileURL("source-reads") + "/";

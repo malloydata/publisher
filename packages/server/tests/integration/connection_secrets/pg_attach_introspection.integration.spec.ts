@@ -16,7 +16,7 @@ import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { Client } from "pg";
-import { attachDuckLakeReadWrite } from "../../../src/service/connection";
+import { attachDuckLakeReadWrite } from "../../../src/service/connections/connection";
 import {
    spawnServer,
    type SpawnedServer,

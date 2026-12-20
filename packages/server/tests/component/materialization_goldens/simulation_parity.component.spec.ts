@@ -20,9 +20,9 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { __setPackageLoadPoolForTests } from "../../../src/package_load/package_load_pool";
-import { Environment } from "../../../src/service/environment";
-import { parsePackageName } from "../../../src/service/identity";
+import { __setPackageLoadPoolForTests } from "../../../src/service/package/load/package_load_pool";
+import { Environment } from "../../../src/service/environment/environment";
+import { parsePackageName } from "../../../src/service/core/identity";
 import {
    SimulationCache,
    simulateBuild,

@@ -43,7 +43,7 @@ const CATALOG_SQL_HELPERS: Record<string, readonly string[]> = {
       "PG_DEFAULT_COLLATION_FROM",
    ],
    // The dialect port: every dialect's catalog SQL is reached through it.
-   "service/dialects/sql/index.ts": ["sqlOf"],
+   "service/materialization/run/sql/index.ts": ["sqlOf"],
 };
 
 /**
@@ -79,7 +79,10 @@ const CATALOG_READ_FUNCTIONS: Record<string, readonly string[]> = {
       "tableExistsAt",
    ],
    "service/extracts/describe_extract.ts": ["describeExtractColumns"],
-   "service/db_utils.ts": ["getSchemasForConnection", "listTablesForSchema"],
+   "service/connections/db_utils.ts": [
+      "getSchemasForConnection",
+      "listTablesForSchema",
+   ],
 };
 
 const ROUTE = "route: runs on the connection's catalog connection";
@@ -93,9 +96,9 @@ const ROUTE = "route: runs on the connection's catalog connection";
  */
 const INVENTORY: Record<string, string> = {
    // Route.
-   "service/connection.ts": `${ROUTE} (schema reads, .sql() schema reads through getClient(), connection tests)`,
-   "service/dialects/postgres.ts": `${ROUTE} (schema search and catalog listing, called from db_utils under inMetadataLane); its attached-database test runs in DuckDB`,
-   "service/dialects/sqlserver.ts": `${ROUTE} (schema search and catalog listing, called from db_utils under inMetadataLane)`,
+   "service/connections/connection.ts": `${ROUTE} (schema reads, .sql() schema reads through getClient(), connection tests)`,
+   "service/connections/types/postgres.ts": `${ROUTE} (schema search and catalog listing, called from db_utils under inMetadataLane); its attached-database test runs in DuckDB`,
+   "service/connections/types/sqlserver.ts": `${ROUTE} (schema search and catalog listing, called from db_utils under inMetadataLane)`,
    "service/extracts/postgres_describe.ts": `${ROUTE} (an extract's origin describe, under inMetadataLane in describe_extract.ts)`,
    "service/extracts/sqlserver_describe.ts": `${ROUTE} (an extract's origin describe, under inMetadataLane in describe_extract.ts)`,
    "service/materialization/run/incremental_apply.ts": `${ROUTE} (information_schema probes of committed state, a statement per lease, with the build's deadline through its scope)`,
@@ -111,11 +114,11 @@ const INVENTORY: Record<string, string> = {
    "service/materialization/serve/source_capability.ts": `${ROUTE} (collation probes, through catalog_io under the metadata lane)`,
    // Route, through a catalog read function that routes itself.
    "controller/connection.controller.ts": `${ROUTE} (an extract origin's describe, through describeExtractColumns)`,
-   "service/environment.ts": `${ROUTE} (an extract origin's describe, through describeExtractColumns)`,
-   "service/package.ts": `${ROUTE} (an extract origin's describe, through describeExtractColumns)`,
+   "service/environment/environment.ts": `${ROUTE} (an extract origin's describe, through describeExtractColumns)`,
+   "service/package/package.ts": `${ROUTE} (an extract origin's describe, through describeExtractColumns)`,
    "service/materialization/binding_lifecycle.ts": `${ROUTE} (a bind's column reads, through observedDatabaseColumns)`,
    "service/materialization/index.ts": `${ROUTE} (re-exports readUpstreamSchemas, which routes)`,
-   "service/compile_source.ts": `${ROUTE} (hands the load pool readUpstreamSchemas and readTargetContainers, through the materialization facade; each routes itself)`,
+   "service/compile/compile_source.ts": `${ROUTE} (hands the load pool readUpstreamSchemas and readTargetContainers, through the materialization facade; each routes itself)`,
    "service/materialization/run/column_contract_capture.ts": `${ROUTE} (a built table's columns and collations, through readOneTable)`,
    "service/materialization/run/database_build_strategy.ts": `${ROUTE} (the native-type capture, through capturedNativeSchema)`,
    "service/materialization/run/incremental_build.ts": `${ROUTE} (the native-type capture, through capturedNativeSchema)`,
@@ -130,17 +133,17 @@ const INVENTORY: Record<string, string> = {
       "stay: builds catalog SQL and runs none; each caller has its own verdict",
    "service/materialization/domain/collation.ts":
       "stay: builds catalog SQL and runs none; each caller has its own verdict",
-   "service/dialects/sql/port.ts":
+   "service/materialization/run/sql/port.ts":
       "stay: the dialect port; builds catalog SQL and runs none; each caller has its own verdict",
-   "service/dialects/sql/bigquery.ts":
+   "service/materialization/run/sql/bigquery.ts":
       "stay: builds catalog SQL and runs none; each caller has its own verdict",
-   "service/dialects/sql/mysql.ts":
+   "service/materialization/run/sql/mysql.ts":
       "stay: builds catalog SQL and runs none; each caller has its own verdict",
-   "service/dialects/sql/postgres.ts":
+   "service/materialization/run/sql/postgres.ts":
       "stay: builds catalog SQL and runs none; each caller has its own verdict",
-   "service/dialects/sql/snowflake.ts":
+   "service/materialization/run/sql/snowflake.ts":
       "stay: builds catalog SQL and runs none; each caller has its own verdict",
-   "service/dialects/sql/sqlserver.ts":
+   "service/materialization/run/sql/sqlserver.ts":
       "stay: builds catalog SQL and runs none; each caller has its own verdict",
    "service/extracts/extract_binding.ts":
       "unbrokered: an extract destination's DuckLake catalog, on its DuckDB session",
@@ -158,20 +161,20 @@ const INVENTORY: Record<string, string> = {
       "unbrokered: collation batches read on the build's isolated DuckDB session",
    "service/materialization/run/ducklake_metadata.ts":
       "unbrokered: DuckLake metadata on its DuckDB session",
-   "service/same_catalog_tables.ts":
+   "service/connections/same_catalog_tables.ts":
       "unbrokered: the DuckLake current-snapshot listing, on DuckDB",
-   "service/catalog_admin.ts":
+   "service/admin/catalog_admin.ts":
       "unbrokered: the admin API's catalog database, on its own client (database-sessions.md §9)",
-   "service/duckdb_introspection.ts": "unbrokered: DuckDB",
-   "service/duckdb_lockdown.ts": "unbrokered: DuckDB",
-   "service/dialects/duckdb.ts": "unbrokered: DuckDB",
-   "service/dialects/ducklake.ts": "unbrokered: DuckLake on DuckDB",
-   "service/dialects/motherduck.ts": "unbrokered: MotherDuck",
-   "service/dialects/databricks.ts": "unbrokered: Databricks",
-   "service/dialects/mysql.ts": "unbrokered: MySQL",
-   "service/dialects/snowflake.ts": "unbrokered: Snowflake",
-   "service/dialects/trino.ts": "unbrokered: Trino",
-   "service/dialects/types.ts":
+   "service/duckdb/duckdb_introspection.ts": "unbrokered: DuckDB",
+   "service/duckdb/duckdb_lockdown.ts": "unbrokered: DuckDB",
+   "service/connections/types/duckdb.ts": "unbrokered: DuckDB",
+   "service/connections/types/ducklake.ts": "unbrokered: DuckLake on DuckDB",
+   "service/connections/types/motherduck.ts": "unbrokered: MotherDuck",
+   "service/connections/types/databricks.ts": "unbrokered: Databricks",
+   "service/connections/types/mysql.ts": "unbrokered: MySQL",
+   "service/connections/types/snowflake.ts": "unbrokered: Snowflake",
+   "service/connections/types/trino.ts": "unbrokered: Trino",
+   "service/connections/types/types.ts":
       "stay: names catalog schemas a dialect reserves; runs no SQL",
    "service/extracts/mysql_describe.ts": "unbrokered: MySQL",
    "service/extracts/snowflake_describe.ts": "unbrokered: Snowflake",
@@ -179,7 +182,7 @@ const INVENTORY: Record<string, string> = {
       "unbrokered: Snowflake",
    "service/materialization/serve/collation/bigquery.ts":
       "unbrokered: BigQuery",
-   "service/reserved_catalog_names.ts":
+   "service/core/reserved_catalog_names.ts":
       "stay: a list of reserved catalog names; runs no SQL",
    "retrieval/index/row_diff.ts":
       "unbrokered: the retrieval index's own DuckDB store",
@@ -413,12 +416,11 @@ describe("the catalog-read inventory (k)", () => {
 
    it("catches a new direct importer of the dialect port with no verdict", () => {
       const file = "service/materialization/run/new_reader.ts";
-      const module = "service/dialects/sql/index.ts";
-      // `../../dialects/sql` resolves to the directory's index.
-      const names = importsOf(
-         file,
-         'import { sqlOf } from "../../dialects/sql";',
-      ).get(module);
+      const module = "service/materialization/run/sql/index.ts";
+      // `./sql` resolves to the directory's index.
+      const names = importsOf(file, 'import { sqlOf } from "./sql";').get(
+         module,
+      );
       expect(CATALOG_SQL_HELPERS[module]?.some((h) => names?.has(h))).toBe(
          true,
       );

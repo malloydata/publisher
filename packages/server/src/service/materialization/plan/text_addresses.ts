@@ -26,8 +26,8 @@ import {
    upstreamFold,
    type UpstreamColumns,
 } from "../../address/stored_address";
-import { ColumnReads } from "../../governance/ir/column_reads";
-import { parseSourceID } from "../../source_identity";
+import { ColumnReads } from "../../model/ir/column_reads";
+import { parseSourceID } from "../../core/source_identity";
 import { SourceMap } from "../text/source_map";
 import type {
    PackageFileData,

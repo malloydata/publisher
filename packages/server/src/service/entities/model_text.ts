@@ -15,7 +15,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { fileURLToPath, pathToFileURL } from "url";
 import { logger } from "../../logger";
 import { readPackageURLSync } from "../../utils";
-import { lexAll, statementStarts, type Token } from "../malloy_lexer_core";
+import { lexAll, statementStarts, type Token } from "../core/malloy_lexer_core";
 
 const modelLines = new AsyncLocalStorage<{
    lines: Map<string, string[]>;

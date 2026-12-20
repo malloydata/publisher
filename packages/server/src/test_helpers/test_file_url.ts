@@ -21,7 +21,7 @@
 
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
-import { mkSourceID } from "../service/source_identity";
+import { mkSourceID } from "../service/core/source_identity";
 
 /**
  * The absolute path `segments` name under the filesystem root (the current

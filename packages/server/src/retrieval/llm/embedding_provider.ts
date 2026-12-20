@@ -7,7 +7,7 @@ import {
    HttpRequestError,
    RetryPolicy,
    withRetry,
-} from "../../service/http_retry";
+} from "../../http_retry";
 import { loadedRetrievalConfig } from "../config";
 import { credentialStatus, type CredentialStatus } from "./credential_file";
 import { EMBEDDING_BATCH_TIMEOUT_MS } from "./embedding_http";

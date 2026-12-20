@@ -22,7 +22,7 @@ import {
 import { API_PREFIX, buildRouteApp } from "../test_helpers/route_app";
 import { installSettings } from "../test_helpers/settings_env";
 import { fakeOf } from "../test_helpers/store_fakes";
-import type { ConnectionAdmin } from "../service/environment_ports";
+import type { ConnectionAdmin } from "../service/server_root/environment_ports";
 
 describe("PUT …/models/{path} (report write)", () => {
    it("answers 403 under frozenConfig", async () => {

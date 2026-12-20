@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "bun:test";
 import { sqlString } from "./warehouse_sql";
-import { sqlOf } from "../../dialects/sql";
+import { sqlOf } from "./sql";
 
 import { parseOwnedTableComment } from "./table_mark_sql";
 

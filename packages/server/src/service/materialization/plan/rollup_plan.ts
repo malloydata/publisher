@@ -31,7 +31,7 @@
  *   it is imported.
  * - **Qualifying measures.** The measure grammar (rollup_measure_grammar.ts)
  *   over the measure's own text, checked against the compiled expression
- *   (governance/ir/measure_aggregates.ts): the leaves must be exactly the
+ *   (model/ir/measure_aggregates.ts): the leaves must be exactly the
  *   aggregates the compiler computes, or the measure is not stored. The text
  *   is read because the build re-emits each leaf as Malloy text, which the
  *   compiled IR cannot give back. A join-level aggregate is stored only when
@@ -71,17 +71,17 @@
  * on the serve side.
  *
  * Pure apart from the IR reads, which go through the source map (its join
- * readers are `governance/ir/source_graph.ts`'s single walk).
+ * readers are `model/ir/source_graph.ts`'s single walk).
  */
 
-import { mkSourceID, parseSourceID } from "../../source_identity";
+import { mkSourceID, parseSourceID } from "../../core/source_identity";
 import { refusalKey, type RollupRefusal } from "./refusal";
 import { keyCheckPipeline } from "../text/key_check_text";
 import {
    primaryKeyOf,
    recordedTimezoneOf,
    timezoneOf,
-} from "../../governance/ir/compiled_model";
+} from "../../model/ir/compiled_model";
 import type { ModelDef, SourceDef } from "@malloydata/malloy";
 import { tableKeepsGates } from "../domain/gate_policy";
 import {
@@ -92,21 +92,24 @@ import {
 } from "../domain/gate_refusal";
 import { byReadCost } from "../domain/read_cost";
 import { basePersistNamespace } from "./rollup_base";
-import { rowFilterOnComposite } from "../../composite_row_filter";
-import { collectEntryPointGates } from "../../gate_classification";
-import { rowFilterFieldsRedefined } from "../../filter_binding_guard";
-import { ownLevelNotes, type AnnotationNote } from "../../annotations";
+import { rowFilterOnComposite } from "../../governance/composite_row_filter";
+import { collectEntryPointGates } from "../../governance/gate_classification";
+import { rowFilterFieldsRedefined } from "../../governance/filter_binding_guard";
+import {
+   ownLevelNotes,
+   type AnnotationNote,
+} from "../../core/annotations/annotations";
 import {
    declaredFieldNotes,
    declaredNotes,
    type NotedSourceDef,
    type SourceScope,
-} from "../../governance/ir/declared_notes";
+} from "../../model/ir/declared_notes";
 import {
    AUTHORIZE_ROUTE,
    canonicalAuthorizeRoute,
-} from "../../authorize_routes";
-import { stripMalloyCommentsAndLiterals } from "../../malloy_lexer_core";
+} from "../../governance/authorize_routes";
+import { stripMalloyCommentsAndLiterals } from "../../core/malloy_lexer_core";
 import {
    ROLLUP_INVALID_CODE,
    ROLLUP_RETIRED_KEY_CODE,
@@ -116,7 +119,7 @@ import {
    unreadRouteKeys,
    writesPath,
    type RefusalKey,
-} from "../../annotation_reader";
+} from "../../core/annotations/annotation_reader";
 import type { RefusedReason } from "../domain/types";
 import {
    boundInvocationReason,
@@ -133,7 +136,7 @@ import {
    mergeRollupFreshness,
    readFreshnessGroup,
 } from "./freshness_declaration";
-import { malloyIdentifiers } from "../../query_text";
+import { malloyIdentifiers } from "../../core/query_text";
 import {
    classifyWhereTerms,
    currentTimeFields,
@@ -146,7 +149,7 @@ import { readRollupContainer } from "./rollup_container";
 import {
    measureAggregates,
    type MeasureAggregate,
-} from "../../governance/ir/measure_aggregates";
+} from "../../model/ir/measure_aggregates";
 import {
    decomposeMeasure,
    isMeasureRefusal,
@@ -177,7 +180,7 @@ import type { SourceMap, SourceNode } from "../text/source_map";
 import {
    filterJoinReads,
    joinedSourceReads,
-} from "../../governance/ir/source_graph";
+} from "../../model/ir/source_graph";
 import { fieldNotes } from "../text/field_notes";
 import { grainColumnOf, grainPathOf } from "../domain/rollup_grain";
 import { sha256Hex, short } from "../../address/digest";

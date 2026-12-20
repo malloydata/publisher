@@ -16,7 +16,7 @@ import {
    okWorkerPlan,
 } from "../../test_helpers/materialization_test_fixtures";
 import { contractFor } from "../../test_helpers/contract_fixture";
-import type { Model } from "../model";
+import type { Model } from "../package/model";
 import type {
    BuildPlan,
    FreshnessManifest,

@@ -18,7 +18,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
-import { Environment } from "../../src/service/environment";
+import { Environment } from "../../src/service/environment/environment";
 import { PUBLISHER_RUN_PROPERTY as RUN_PROPERTY } from "../../src/service/materialization/run/build_query_tag";
 import {
    createScratch,
@@ -134,7 +134,7 @@ class Server {
       this.log = "";
       this.heldLines.clear();
       this.stderrTail = "";
-      this.proc = spawn("bun", ["--preload", PRELOAD, "src/server.ts"], {
+      this.proc = spawn("bun", ["--preload", PRELOAD, "src/boot/server.ts"], {
          cwd: SERVER_DIR,
          env: childEnv({
             ...this.env,

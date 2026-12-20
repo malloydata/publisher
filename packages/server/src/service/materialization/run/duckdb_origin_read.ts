@@ -21,13 +21,13 @@
  */
 
 import type { components } from "../../../api";
-import { type DuckdbType, parseDuckdbType } from "../../extracts/duckdb_type";
+import { type DuckdbType, parseDuckdbType } from "../domain/duckdb_type";
 import {
    castHead,
    type ExtractDescribedColumn,
 } from "../../extracts/extract_types";
-import { identifier } from "../../malloy_text";
-import { duckdbLiteral, quoteIdentifier } from "../../quoting";
+import { identifier } from "../../core/malloy_text";
+import { duckdbLiteral, quoteIdentifier } from "../../core/quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import type { PlannedExtract } from "../domain/extract_generation";
 import { subselectFor } from "../subselect";

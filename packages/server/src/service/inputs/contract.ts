@@ -22,7 +22,7 @@
  */
 
 import type { VersionFiles } from "../versions/package_content_hash";
-import { escapeControl, identifier, stringLiteral } from "../malloy_text";
+import { escapeControl, identifier, stringLiteral } from "../core/malloy_text";
 import {
    columnShape,
    declaredFieldsRefusal,
@@ -34,7 +34,7 @@ import {
    readKey,
    type InputKind,
    type InputRead,
-} from "../governance/ir/column_reads";
+} from "../model/ir/column_reads";
 import type { InputVerdict } from "./verdict";
 import { columnNamed } from "../materialization/domain/column_diff";
 import { canonicalJson } from "../address/digest";

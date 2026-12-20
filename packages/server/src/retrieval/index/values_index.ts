@@ -56,8 +56,8 @@ import type { GivenValue } from "@malloydata/malloy";
 import { readDueAt, type ValueRefresh } from "./value_refresh";
 import { QueryTimeoutError, ServiceUnavailableError } from "../../errors";
 import { logger } from "../../logger";
-import type { PackageLookup } from "../../service/environment_ports";
-import { parseEnvironmentName } from "../../service/identity";
+import type { PackageLookup } from "../../service/server_root/environment_ports";
+import { parseEnvironmentName } from "../../service/core/identity";
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import {
    editDistance,
@@ -75,7 +75,7 @@ import { fieldPathOf } from "../model/package_entities";
 import type { DocParts } from "./doc_parts";
 import { dot } from "./vectors";
 import { type DesiredRow, type RowDiffSpec, writeRowDiff } from "./row_diff";
-import { withPackageSandboxUse } from "../../service/package_sandbox_use";
+import { withPackageSandboxUse } from "../../service/duckdb/package_sandbox_use";
 import { canonicalJson, sha256Hex } from "../../service/address/digest";
 
 /** One stored value of one dimension. */

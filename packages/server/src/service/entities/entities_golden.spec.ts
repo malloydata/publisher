@@ -30,7 +30,7 @@
 
 import { expect, test } from "bun:test";
 import { GOLDEN_PACKAGES } from "./__fixtures__/golden_packages";
-import { compileFixture } from "./test_support";
+import { compileFixture } from "../../test_helpers/entities_support";
 import { toApiEntities } from "./to_api";
 
 type ApiModelEntities = ReturnType<typeof toApiEntities>[number];

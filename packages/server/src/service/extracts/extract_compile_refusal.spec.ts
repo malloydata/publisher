@@ -12,7 +12,7 @@ import os from "os";
 import path from "path";
 import { internalErrorToHttpError } from "../../errors";
 import { writePackageFiles } from "../../test_helpers/temp_package";
-import { Environment } from "../environment";
+import { Environment } from "../environment/environment";
 import {
    ExtractBinder,
    ExtractRerootTextChangedError,

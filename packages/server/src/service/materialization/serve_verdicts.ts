@@ -12,7 +12,7 @@
  * named reason (`not_rerooted`).
  */
 
-import { sourceIDNamed } from "../source_identity";
+import { sourceIDNamed } from "../core/source_identity";
 import { isRollupOrigin, originOf } from "./domain/table_plans";
 import { isSourceDef, type SourceDef } from "@malloydata/malloy";
 import { logger } from "../../logger";
@@ -21,10 +21,10 @@ import {
    recordServeVerdictsDuration,
 } from "../../materialization_metrics";
 import { errorCodeOf } from "../../error_code";
-import type { Model } from "../model";
+import type { Model } from "../package/model";
 import type { Version } from "../../storage/DatabaseInterface";
-import { collectEntryPointGates } from "../gate_classification";
-import { structsReachedFrom } from "../governance/ir/source_graph";
+import { collectEntryPointGates } from "../governance/gate_classification";
+import { structsReachedFrom } from "../model/ir/source_graph";
 import { keepsGatesWhenReadExact } from "./domain/admission";
 import type { TableRead } from "./domain/gate_policy";
 import { pin, type Snapshot } from "./domain/binding";
@@ -56,7 +56,10 @@ import type { ServedCopyProblem } from "./serve/served_copy_types";
 import { byActionability } from "./domain/source_decline";
 import { previewNativeSchema } from "./stored_column_types";
 import { reachableSourceIDs, SourceMap } from "./text/source_map";
-import { ownLevelNotes, type AnnotationsDef } from "../annotations";
+import {
+   ownLevelNotes,
+   type AnnotationsDef,
+} from "../core/annotations/annotations";
 import { materializeNotes } from "./plan/declaration";
 
 /** Whether a compiled source's own statement carries `#(materialize)` or its `#@ persist` synonym. */

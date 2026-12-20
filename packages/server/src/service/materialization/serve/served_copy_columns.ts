@@ -10,18 +10,15 @@
  * author's compiled sources and the binding; nothing here compiles.
  */
 
-import { activeName, fieldNameOf } from "../../governance/ir/fields";
+import { activeName, fieldNameOf } from "../../model/ir/fields";
 import type { Reroot } from "./served_copy";
 import {
    readSourceClassifications,
    type FieldClassification,
    type IrField,
-} from "../../classification";
-import {
-   hiddenAccess,
-   queryTimezoneOf,
-} from "../../governance/ir/compiled_model";
-import { annotationValue } from "../../malloy_text";
+} from "../../governance/classification";
+import { hiddenAccess, queryTimezoneOf } from "../../model/ir/compiled_model";
+import { annotationValue } from "../../core/malloy_text";
 import type { Binding } from "../domain/binding";
 import type { MaterializePlan } from "../domain/table_plans";
 import { storesOwnOutput } from "../domain/identity_build";

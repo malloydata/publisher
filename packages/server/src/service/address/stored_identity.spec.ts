@@ -7,7 +7,10 @@ import { dirname, resolve } from "path";
 import type { components } from "../../api";
 import { PostgresConnection } from "@malloydata/db-postgres";
 import PgConnectionParameters from "pg/lib/connection-parameters";
-import { driverDigestOf, secretFreeDigest } from "../secret_free_digest";
+import {
+   driverDigestOf,
+   secretFreeDigest,
+} from "../connections/secret_free_digest";
 import {
    DIGEST_IDENTITY_PREFIX,
    storedIdentity,

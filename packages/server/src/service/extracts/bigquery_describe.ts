@@ -28,8 +28,8 @@ import type { Connection } from "@malloydata/malloy";
 import type {
    BigQueryTableField,
    BigQueryTableResource,
-} from "../bigquery_table_get";
-import type { ExtractDescribeColumn } from "../governance/ir/extract_query_shape";
+} from "../connections/bigquery_table_get";
+import type { ExtractDescribeColumn } from "../model/ir/extract_query_shape";
 import {
    canaryPassed,
    catalogIO,
@@ -37,7 +37,7 @@ import {
    dryRunResult,
 } from "../materialization";
 import { bigqueryNamesNoCollation } from "../materialization/domain/collation";
-import { TablePath } from "../quoting";
+import { TablePath } from "../core/quoting";
 import {
    type DescribeDeadline,
    DescribeTimeoutError,

@@ -13,7 +13,7 @@ import type {
    JsonChatRequest,
    JsonChatResult,
 } from "./types";
-import { DEFAULT_RETRY, type RetryPolicy } from "../../service/http_retry";
+import { DEFAULT_RETRY, type RetryPolicy } from "../../http_retry";
 
 /**
  * How a chat call made while a person waits retries: once, after at most a

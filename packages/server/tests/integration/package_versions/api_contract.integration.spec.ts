@@ -27,7 +27,7 @@ import path from "path";
 import { RestE2EEnv, startRestE2E } from "../../harness/rest_e2e";
 import { installVariables } from "../../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../../src/test_helpers/temp_package";
-import { parseEnvironmentName } from "../../../src/service/identity";
+import { parseEnvironmentName } from "../../../src/service/core/identity";
 
 const ENV_NAME = "versions-api-contract-env";
 const PROMOTION = "PUBLISHER_VERSION_PROMOTION";

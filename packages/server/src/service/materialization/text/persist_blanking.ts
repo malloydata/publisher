@@ -22,10 +22,10 @@
  * Pure: the caller hands it the file reader.
  */
 
-import { routeOfNote } from "../../annotation_reader";
-import { overlayKey } from "../../overlay_key";
+import { routeOfNote } from "../../core/annotations/annotation_reader";
+import { overlayKey } from "../../core/overlay_key";
 import { ParseUtil } from "@malloydata/malloy-tag";
-import { lexAll } from "../../malloy_lexer_core";
+import { lexAll } from "../../core/malloy_lexer_core";
 import { offsetOf } from "./malloy_lexer";
 import { SourceMap } from "./source_map";
 

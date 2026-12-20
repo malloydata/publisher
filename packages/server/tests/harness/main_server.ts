@@ -5,7 +5,7 @@ import {
    type BuiltApp,
    type RunningServers,
    startMainServer,
-} from "../../src/main_server";
+} from "../../src/boot/main_server";
 import { Settings } from "../../src/settings";
 
 let booted: Promise<{ app: BuiltApp; servers: RunningServers }> | undefined;

@@ -18,14 +18,14 @@ import {
    isGeneration,
    sameBuild,
 } from "../domain/generation";
-import { parseSourceID } from "../../source_identity";
+import { parseSourceID } from "../../core/source_identity";
 import { contractDigest } from "../../address/contract_digest";
 import {
    parseContract,
    contractKeyName,
    servableContract,
 } from "../domain/column_contract";
-import { PACKAGE_SANDBOX_CONNECTION } from "../../connection_config";
+import { PACKAGE_SANDBOX_CONNECTION } from "../../connections/connection_config";
 import { pastDeclaredWindow } from "./freshness_stamp";
 import type { PersistSource } from "@malloydata/malloy";
 import * as path from "path";

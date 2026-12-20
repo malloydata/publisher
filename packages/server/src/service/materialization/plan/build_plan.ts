@@ -19,12 +19,12 @@
  *
  * Compiles, never runs: on the load worker its connection refuses SQL, and
  * `derivePackagePlan` reads connection digests, never live connections.
- * It imports nothing from `service/model.ts`, so the load worker can run it.
+ * It imports nothing from `service/package/model.ts`, so the load worker can run it.
  */
 
 import { STORED_ADDRESS_SCHEME } from "../../address/stored_address";
-import { buildTargetsOf } from "../../build_statement";
-import { parseSourceID } from "../../source_identity";
+import { buildTargetsOf } from "../../governance/build_statement";
+import { parseSourceID } from "../../core/source_identity";
 import type { ExtractReaderStoredSource } from "../domain/plan_input";
 import { namesExtractAddress } from "../domain/extract_generation";
 import { refusalKey } from "./refusal";
@@ -38,7 +38,7 @@ import {
    modelDefOfModel,
    plannedModelDefOf,
    sourceDefOf,
-} from "../../governance/ir/compiled_model";
+} from "../../model/ir/compiled_model";
 import type {
    Connection as MalloyConnection,
    DocumentLocation,
@@ -64,7 +64,7 @@ import {
    incrementalUnbuildableReason,
 } from "./incremental_policy";
 import { nearMissGateLines } from "./load_gate_text";
-import { modelAnnotationFindings } from "../../model_annotation_findings";
+import { modelAnnotationFindings } from "../../model/model_annotation_findings";
 import { QUERY_METADATA_INVALID_CODE } from "../domain/query_metadata_group";
 import {
    MATERIALIZE_INVALID_CODE,
@@ -74,10 +74,13 @@ import {
    persistRetired,
    routeDeletesKey,
    routeGroup,
-} from "../../annotation_reader";
+} from "../../core/annotations/annotation_reader";
 import { readNotesIfAny, tableOwnerOf } from "./declaration";
 import type { AnnotationFields } from "../domain/types";
-import { ownLevelNotes, ownModelNoteObjects } from "../../annotations";
+import {
+   ownLevelNotes,
+   ownModelNoteObjects,
+} from "../../core/annotations/annotations";
 import { persistNameProblems } from "./persist_annotation_validation";
 import { isSourceDef } from "@malloydata/malloy";
 import { components } from "../../../api";
@@ -89,8 +92,8 @@ import {
    resolveGateShape,
    type GateClassificationDeps,
    type GraftScope,
-} from "../../gate_classification";
-import { malloyGivenToApi, type MalloyGiven } from "../../given";
+} from "../../governance/gate_classification";
+import { malloyGivenToApi, type MalloyGiven } from "../../governance/given";
 import { resolveIncrementalDeclaration } from "./incremental_declaration";
 import type { IncrementalDeclaration } from "../domain/incremental";
 import { isAuthorizeAttributedToEntryPoint } from "./materialization_eligibility";
@@ -174,7 +177,7 @@ import { pairLeafCheckFailure } from "../domain/column_contract";
 import { SourceMap } from "../text/source_map";
 import { baseChainOf, freshnessFactsOf } from "./freshness_facts";
 import { FRESHNESS_KEY_UNKNOWN_CODE } from "./freshness_checks";
-import { overlayKey } from "../../overlay_key";
+import { overlayKey } from "../../core/overlay_key";
 import { deletingWindowsOf } from "./rolling_window";
 import {
    storedMaterializeUpstreams,
@@ -196,12 +199,12 @@ import {
    resolveConnectionTypes,
    resolveRemoteConnectionTypes,
    resolveManagedConnections,
-} from "../../connection_type";
-import { sourceReads } from "../../governance/ir/source_reads";
+} from "../../connections/connection_type";
+import { sourceReads } from "../../model/ir/source_reads";
 import {
    declaredNotes,
    type NotedSourceDef,
-} from "../../governance/ir/declared_notes";
+} from "../../model/ir/declared_notes";
 import { collectAccessReads } from "./access_closure";
 import {
    admitGivenPositions,

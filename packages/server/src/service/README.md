@@ -92,7 +92,7 @@ top-level files: `authorize*.ts`, `gate_*.ts`, `filter_binding_guard.ts`, `calle
 | --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | `package_node.ts`, `version_slot.ts`                | built, as top-level files                                                                                                                    |
 | `plan_refresh_queue.ts` (`PlanRefreshQueue`)        | built, top-level; `Environment` holds one                                                                                                    |
-| `binding/` (`BindingCoordinator`, `BindingSources`) | built as `service/binding/`; the bind sites that call it are still mostly `Environment` methods                                              |
+| `binding/` (`BindingCoordinator`, `BindingSources`) | built as `service/environment/binding/`; the bind sites that call it are still mostly `Environment` methods                                              |
 | `connection_set.ts` (`ConnectionSet`)               | not built: `apiConnections`, `destinations`, both Malloy configs, `connectionGeneration` and the `connections` lock are `Environment` fields |
 | `inputs_coordinator.ts`                             | not built: `recheckVersion` and the refused-recheck timers are `Environment` methods                                                         |
 | `package_workspace.ts`                              | not built: staging, swap, rollback and model-file writes are `Environment` methods                                                           |
@@ -117,9 +117,9 @@ other nest; nothing of it runs in production. The Postgres advisory locks (`admi
 
 | Directory                                         | Holds                                                                 |
 | ------------------------------------------------- | --------------------------------------------------------------------- |
-| [`binding/`](./binding/README.md)                 | the one writer of what a loaded copy serves, and its bind policy      |
+| [`binding/`](./environment/binding/README.md)                 | the one writer of what a loaded copy serves, and its bind policy      |
 | [`deprecated/`](./deprecated/README.md)           | retired formats still read (`.malloynb`, `explores`)                  |
-| [`dialects/`](./dialects/README.md)               | the connection-type registry, one module per type                     |
+| [`dialects/`](./connections/types/README.md)               | the connection-type registry, one module per type                     |
 | [`entities/`](./entities/README.md)               | what a compiled model file exposes, for discovery                     |
 | [`extracts/`](./extracts/README.md)               | `#(extract)`: describing origins, binding readers                     |
 | [`governance/`](./governance/README.md)           | gates, givens, the query governor, the compiled-IR readers (`ir/`)    |

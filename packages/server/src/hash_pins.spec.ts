@@ -17,7 +17,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { contentHashOf } from "./controller/report.controller";
-import { fileTextDigests } from "./package_load/job_files";
+import { fileTextDigests } from "./service/package/load/job_files";
 import { schemaFingerprint } from "./retrieval/index/schema_index";
 import { sourceSummaryInputHash } from "./retrieval/index/source_summaries";
 import { sha256 as llmCacheSha256 } from "./retrieval/llm/llm_cache";
@@ -25,11 +25,14 @@ import { sourceSummaryPromptHash } from "./retrieval/llm/prompts/source_summary"
 import { readDefinitionOf } from "./retrieval/model/catalog";
 import type { ResolvedRequest } from "./retrieval/model/types";
 import { resultKey } from "./retrieval/search/pages";
-import { localPackageFingerprint } from "./service/configured_publish_retry";
-import { attachmentDigest, azureSecretName } from "./service/connection";
-import { setupIdentity } from "./service/duckdb_lockdown";
+import { localPackageFingerprint } from "./service/package/configured_publish_retry";
+import {
+   attachmentDigest,
+   azureSecretName,
+} from "./service/connections/connection";
+import { setupIdentity } from "./service/duckdb/duckdb_lockdown";
 import { computeSqlFingerprint } from "./service/entities/dim_index_entity_id";
-import { manifestBindKey } from "./service/environment";
+import { manifestBindKey } from "./service/environment/environment";
 import { extractTextDigest } from "./service/extracts/extract_scan";
 import { generatedTableName } from "./service/extracts/storage_rewrite";
 import { sameContractInputs } from "./service/inputs/contract";
@@ -43,9 +46,9 @@ import {
    boundedDeclaration,
    canonicalSha,
    computeSourceContentSha,
-} from "./service/package_revision";
-import { pgAttachSecretName } from "./service/postgres_conninfo";
-import { workloadShapeOf } from "./service/workload_shape";
+} from "./service/core/package_revision";
+import { pgAttachSecretName } from "./service/connections/postgres_conninfo";
+import { workloadShapeOf } from "./service/governance/workload_shape";
 import { testFileURL } from "./test_helpers/test_file_url";
 import type { ModelDef } from "@malloydata/malloy";
 

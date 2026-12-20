@@ -25,7 +25,7 @@ There is one implementation per scheme:
 | `GitPackageSource`          | GitHub (`github_url.ts` host rule) | shallow clone, then hoist the package subdirectory; a query in the URL is refused, userinfo stripped |
 | `GcsPackageSource`          | `gs://`                            | list the folder prefix, download at most 8 objects at a time, or a `.zip`                            |
 | `S3PackageSource`           | `s3://`                            | the same as GCS, over the S3 client                                                                  |
-| `AzureBlobPackageSource`    | Azure Blob `.zip`                  | through `service/azure_blob.ts`                                                                      |
+| `AzureBlobPackageSource`    | Azure Blob `.zip`                  | through `service/package_sources/azure_blob.ts`                                                                      |
 | `HttpsArchivePackageSource` | https `.zip`                       | through the guarded fetch                                                                            |
 | `LocalPackageSource`        | absolute or relative path          | copy a directory (links kept verbatim) or extract a `.zip` straight into the target                  |
 
@@ -36,7 +36,7 @@ name, and returns `undefined` for a location no source claims.
 `fetchForPublish` (a publish) clones only a GitHub location, reads only an
 absolute path as local, and refuses anything else with 400. A publish's caller
 passes a staging folder, so a long download holds no lock. The environment
-store (`service/environment_store.ts`) owns the one instance.
+store (`service/server_root/environment_store.ts`) owns the one instance.
 
 **Failure classes.** Every transport failure goes through `asFetchFailure`
 (`types.ts`). It becomes `PackageFetchFailedError` (424 when the location
@@ -77,14 +77,14 @@ collide there. Cancellation is one `AbortSignal` throughout (`unlessAborted`,
 ## Seams
 
 - **Depends on:** `errors.ts`, `error_code.ts`, `logger.ts`, `path_safety.ts`,
-  `redaction.ts`, `settings/external.ts`, and `service/azure_blob.ts`,
-  `service/google_credentials.ts` and `service/db_utils.ts`. It imports nothing from
+  `redaction.ts`, `settings/external.ts`, and `service/package_sources/azure_blob.ts`,
+  `service/connections/google_credentials.ts` and `service/connections/db_utils.ts`. It imports nothing from
   `environment.ts` or any aggregate.
-- **Depended on by:** `service/environment_store.ts` (owns `PackageSources`,
-  calls both selections), `service/environment.ts`,
-  `service/environment_ports.ts`, `service/versions/version_service.ts` and
-  `version_store.ts`, `controller/package.controller.ts`, `service/package.ts`
-  (`github_url.ts`), and `package_load/package_load_pool.ts` (types).
+- **Depended on by:** `service/server_root/environment_store.ts` (owns `PackageSources`,
+  calls both selections), `service/environment/environment.ts`,
+  `service/server_root/environment_ports.ts`, `service/versions/version_service.ts` and
+  `version_store.ts`, `controller/package.controller.ts`, `service/package/package.ts`
+  (`github_url.ts`), and `service/package/load/package_load_pool.ts` (types).
 - **The guarded fetch reaches past packages:** `materialization/run/manifest_loader.ts`,
   `materialization/package_materialization.ts` and `inputs/contract_location.ts`
   read build manifests and contracts through `https_fetch.ts`. It is the

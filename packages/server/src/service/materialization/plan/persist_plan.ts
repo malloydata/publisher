@@ -12,7 +12,7 @@
  * Pure: it reads a compiled model's contents.
  */
 
-import { parseSourceID } from "../../source_identity";
+import { parseSourceID } from "../../core/source_identity";
 import { Annotations } from "@malloydata/malloy";
 import type { Tag } from "@malloydata/malloy-tag";
 import {
@@ -24,8 +24,8 @@ import {
    routeDeletesKey,
    routeOfNote,
    type PackageAnnotationFinding,
-} from "../../annotation_reader";
-import { declaredNotes } from "../../governance/ir/declared_notes";
+} from "../../core/annotations/annotation_reader";
+import { declaredNotes } from "../../model/ir/declared_notes";
 import { refusalKey } from "./refusal";
 import {
    materializeNotes,

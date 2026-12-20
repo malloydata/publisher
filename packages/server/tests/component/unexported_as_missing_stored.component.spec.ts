@@ -17,10 +17,10 @@ import {
    type LoadedFixture,
    loadFixture,
 } from "../../src/test_helpers/conformance/package_runner";
-import { unrecordedAudit } from "../../src/service/access_record";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
 import { internalErrorToHttpError } from "../../src/errors";
-import { QueryPrivileges } from "../../src/service/model_query_request";
-import { setSurfaceViewsOffForSpec } from "../../src/service/surface_view";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
+import { setSurfaceViewsOffForSpec } from "../../src/service/governance/surface_view";
 
 const INDEX = `##! experimental { persistence givens }
 given: GROUPS :: string[]

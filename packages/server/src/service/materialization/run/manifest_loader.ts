@@ -14,14 +14,14 @@
  */
 
 import { boundNativeSchemaOf, boundSchemaOf } from "../stored_column_types";
-import { TablePath } from "../../quoting";
+import { TablePath } from "../../core/quoting";
 import { GetObjectCommand, S3 } from "@aws-sdk/client-s3";
 import { Storage } from "@google-cloud/storage";
 import {
    azureBlobObjectStream,
    isAzureBlobURL,
    isAzureIdentityURL,
-} from "../../azure_blob";
+} from "../../package_sources/azure_blob";
 import { constants as fsConstants } from "fs";
 import * as fs from "fs/promises";
 import { fileURLToPath } from "url";

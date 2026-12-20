@@ -84,9 +84,12 @@
  * `persisted_view_compile.ts`.
  */
 
-import { mkSourceID, parseSourceID } from "../../source_identity";
+import { mkSourceID, parseSourceID } from "../../core/source_identity";
 import { refusalKey, type QueryRefusal, type ViewRefusal } from "./refusal";
-import { type AnnotationNote, type AnnotationsDef } from "../../annotations";
+import {
+   type AnnotationNote,
+   type AnnotationsDef,
+} from "../../core/annotations/annotations";
 import {
    byCodepoint,
    PERSIST_VIEW_INVALID_CODE,
@@ -96,13 +99,13 @@ import {
    readRouteTag,
    routeOfNote,
    type RefusalKey,
-} from "../../annotation_reader";
+} from "../../core/annotations/annotation_reader";
 import type { RefusedReason } from "../domain/types";
 import {
    declaredFieldNotes,
    type NotedSourceDef,
    type SourceScope,
-} from "../../governance/ir/declared_notes";
+} from "../../model/ir/declared_notes";
 import { Annotations, type DocumentLocation } from "@malloydata/malloy";
 import { persistNoteAt, placementOf, readNotesIfAny } from "./declaration";
 import { persistDeclarationProblems } from "./persist_annotation_validation";

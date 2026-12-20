@@ -9,7 +9,7 @@
 
 import { describe, expect, it } from "bun:test";
 import type { ModelDef } from "@malloydata/malloy";
-import { setEventLoopYieldBudgetMsForTesting } from "../../event_loop_yield";
+import { setEventLoopYieldBudgetMsForTesting } from "../../core/event_loop_yield";
 import { makeSnapshot } from "../domain/binding";
 import { gateReadsOfSource } from "../reads/gate_reads";
 import {

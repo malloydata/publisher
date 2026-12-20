@@ -23,17 +23,17 @@ import type {
 import {
    ACCESS_FILTER_ROUTE,
    canonicalAuthorizeRoute,
-} from "../../authorize_routes";
+} from "../../governance/authorize_routes";
 import {
    collectEntryPointGates,
    type GateEntry,
-} from "../../gate_classification";
+} from "../../governance/gate_classification";
 import {
    readPreparedQuery,
    resolveStructRefSource,
-} from "../../governance/ir/prepared_query";
-import { stripMalloyCommentsAndLiterals } from "../../malloy_lexer_core";
-import { malloyIdentifiers } from "../../query_text";
+} from "../../model/ir/prepared_query";
+import { stripMalloyCommentsAndLiterals } from "../../core/malloy_lexer_core";
+import { malloyIdentifiers } from "../../core/query_text";
 
 import type { GateReads } from "./gate_reads_types";
 import { GATE_POLICY, ReadWalk } from "./read_walk";
@@ -68,7 +68,7 @@ function gatePaths(exprs: readonly string[]): {
 } {
    // MALLOY-GAP(unfiled): Explore.compileCondition (the condition's field
    // usage). Kept here, not on the gate record (governance/gate.ts), since
-   // this layer imports no governance module but governance/ir.
+   // this layer imports no governance module but model/ir.
    const paths: string[][] = [];
    let unresolved = false;
    for (const expr of exprs) {
