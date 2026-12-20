@@ -29,7 +29,7 @@ import type { Connection } from "@malloydata/malloy";
 import type { ExtractDescribeColumn } from "../model/ir/extract_query_shape";
 import { connectionTypeOf } from "../connections/connection_type";
 import { sessionBrokerRefusal } from "../../errors";
-import { packageLoadDeadlineEpochMs } from "../core/package_load_deadline";
+import { packageLoadDeadlineEpochMs } from "../sessions/package_load_deadline";
 import { markTurnedAway } from "./describe_turned_away";
 import {
    BIGQUERY_CAST_TYPES,

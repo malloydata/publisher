@@ -75,11 +75,11 @@ import { parseAuthorizeAnnotation } from "./authorize";
 import { ACCESS_FILTER_ROUTE } from "./authorize_routes";
 import { sameNotePosition } from "../core/annotations/annotations";
 import { hiddenAccess } from "../model/ir/compiled_model";
-import type { InheritedFilterReason } from "./inherited_filter_reasons";
+import type { InheritedFilterReason } from "../../inherited_filter_reasons";
 export {
    INHERITED_FILTER_REASONS,
    type InheritedFilterReason,
-} from "./inherited_filter_reasons";
+} from "../../inherited_filter_reasons";
 
 /**
  * The next struct back in a derivation chain, trying the same links the gate

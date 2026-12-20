@@ -51,7 +51,7 @@ import {
    throwIfLoadAborted,
    waitUnlessAborted,
    withPackageLoadDeadline,
-} from "../core/package_load_deadline";
+} from "../sessions/package_load_deadline";
 import type { ExtractReaderStoredSource } from "../materialization/domain/plan_input";
 import {
    ALL_PEERS,

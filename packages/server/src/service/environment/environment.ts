@@ -288,7 +288,7 @@ import {
    throwIfLoadAborted,
    waitUnlessAborted,
    withPackageLoadDeadline,
-} from "../core/package_load_deadline";
+} from "../sessions/package_load_deadline";
 import { Lock, locks } from "../locks";
 import {
    ownedVersionOf,

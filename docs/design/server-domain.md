@@ -521,7 +521,7 @@ Status: the ranks, names and the acquisition point are decided (SD-K-D1, SD-B1) 
 (`held.ts`), every ranked lock is a field of the object it protects, and lint rule R19 lets only `service/locks/`
 import a mutex. Of the acquisition point, only `locks.detach` is used in production code; `locks.with`,
 `locks.within` and `locks.root` exist in `service/locks/index.ts` but nothing outside it calls them, and a lock is
-taken through its own `Lock` field. `duckdbInstance` (93) is not in `LOCK_RANKS`. The "Today"
+taken through its own `Lock` field. `duckdbInstance` (93) is in `LOCK_RANKS` like the others. The "Today"
 column of §2.1 is what was on `main` after 0.26.1's #2632, before SD-P2a: the locks are maps keyed by name, held in the order
 environment (SD-L0) → connections (SD-L1) → package (SD-L2) → version (SD-L3) → version files (SD-L3′), then the package's table lock
 (SD-L4) and the owned-name lock (SD-L5). On `main` that order is written in comments (`environment.ts`, at
@@ -895,12 +895,12 @@ owners and the metric at zero for one release; **SD-H5** the retire handshake, c
 
 **SD-P1, on `main` (#2668).** Behaviour-neutral. The files named below exist on `main`. The maintainer's decisions of 2026-12-16 (SD-Q1–SD-Q5) narrowed it to the registries and the package attribute:
 
-- **Keys** (`service/registry_keys.ts`, a leaf): `EnvironmentKey` and `PackageKey`, branded strings made only by
+- **Keys** (`service/core/registry_keys.ts`, a leaf): `EnvironmentKey` and `PackageKey`, branded strings made only by
   `environmentKeyOf` and `packageKeyOf`. Both keep the name as spelled (SD-Q1, SD-Q2). `EnvironmentStore.environments` is
   a `Map<EnvironmentKey, Environment>` and `Environment.packages` (the unversioned copies) a
   `Map<PackageKey, Package>`, so a read or write that skips the codec does not type-check. SD-L0, SD-L2, SD-L3 and SD-L3′ keep
   their folded keys (SD-F8, SD-F12); the hashed names keep the spelled name.
-- **The package registry** (`service/package_node.ts`): `Environment.packageNodes`, a `PackageRegistry` of
+- **The package registry** (`service/environment/package_node.ts`): `Environment.packageNodes`, a `PackageRegistry` of
   `PackageNode`s (`key`, display `name`, `life`, `scope`), read through `Environment.packageNode(name)`. A package
   has a node exactly while `PackageLifecycle` has it registered: `Environment.transition`, the one writer of the
   lifecycle, ensures or removes the node after each event, and closing the environment removes them all. A removed
@@ -1377,7 +1377,7 @@ Top to bottom:
     metrics files, …)
 
 **Open questions for the review.** (a) _Decided (SD-Q8):_ the model layer is `service/model/`. It sits beside
-today's flat `service/model.ts`, an orchestrator, which resolves first for `./model`; that file needs a new name or an
+today's flat `service/package/model.ts`, an orchestrator, which resolves first for `./model`; that file needs a new name or an
 explicit `./model/index` in the move. (b) Some model files still import subdomains (`compile_facts` → `entities/`,
 `extracts/`; `model_runtime` → `deprecated/`, `extracts/`; `access_record` → `logs/`): they would be allowlist entries,
 listed, not cut. (c) Some root leaves import upward (`errors.ts` → `service/inputs/binding_check`,

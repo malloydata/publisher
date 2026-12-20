@@ -1775,3 +1775,25 @@ async function describeTable(
    }
    return columns;
 }
+
+/**
+ * A create another transaction won, in DuckDB's and DuckLake's own words: the bind-time
+ * "Catalog Error: ... already exists" in one session, DuckLake's commit-time conflict across
+ * sessions. Anchored on the wording, since a name or a cell a message quotes may hold "created"
+ * or "already exists".
+ */
+export const lostCreateRace = (
+   error: unknown,
+   kind: "table" | "schema" = "table",
+) => {
+   const message = errMessage(error);
+   return kind === "table"
+      ? /^Catalog Error: Table with name .* already exists/.test(message) ||
+           /Transaction conflict - attempting to create \w+ .* - but this \w+ has been created by another transaction already/.test(
+              message,
+           )
+      : /^Catalog Error: Schema with name .* already exists/.test(message) ||
+           /Transaction conflict - attempting to create schema with name .* - but another transaction has created a schema with this name already/.test(
+              message,
+           );
+};

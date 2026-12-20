@@ -18,7 +18,7 @@
  */
 
 import { assertTestSeam } from "../../test_seam";
-import { outsideAnyLoad } from "../core/package_load_deadline";
+import { outsideAnyLoad } from "../sessions/package_load_deadline";
 export interface TransientRetryPolicy {
    firstDelayMs: number;
    maxDelayMs: number;

@@ -17,10 +17,7 @@ import {
    assertSafePackageName,
    assertSafeRelativeModelPath,
 } from "../../path_safety";
-import {
-   LATEST_VERSION_ALIAS,
-   requestedVersionId,
-} from "../versions/version_service";
+import { LATEST_VERSION_ALIAS, requestedVersionId } from "./version_id";
 
 declare const brand: unique symbol;
 type Brand<T, B extends string> = T & { readonly [brand]: B };

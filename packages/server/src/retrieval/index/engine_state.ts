@@ -50,7 +50,7 @@ import type {
 } from "../../service/server_root/environment_ports";
 import type { Package } from "../../service/package/package";
 import { fcjSettingsOf } from "../../service/package/package_retrieval_settings";
-import { getDimensionValueSettings } from "../config";
+import { getDimensionValueSettings } from "../../settings/retrieval_config";
 import { logger } from "../../logger";
 import { PROVIDER_FAILURE_COOLDOWN_MS } from "../shared";
 import type { RetrievalRegistry } from "../registry";

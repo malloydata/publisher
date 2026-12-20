@@ -25,7 +25,7 @@ import { restoredSpies } from "../../test_helpers/restored_spies";
 import {
    runExclusiveUnlessAborted,
    withPackageLoadDeadline,
-} from "../core/package_load_deadline";
+} from "../sessions/package_load_deadline";
 import { standaloneVersionSlots } from "../../test_helpers/version_slots";
 
 const spied = restoredSpies();

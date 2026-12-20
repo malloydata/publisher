@@ -36,7 +36,10 @@ import {
 import { ServiceUnavailableError } from "../../errors";
 import { pollFor, pollUntil } from "../../test_helpers/poll";
 import { PROVIDER_FAILURE_COOLDOWN_MS } from "../shared";
-import { loadedRetrievalConfig, setRetrievalConfig } from "../config";
+import {
+   loadedRetrievalConfig,
+   setRetrievalConfig,
+} from "../../settings/retrieval_config";
 import { inScope } from "./authorize";
 import { unresolvedWarnings } from "./engine";
 import { getPackageEmbeddingStatus } from "../index/package_embedding";

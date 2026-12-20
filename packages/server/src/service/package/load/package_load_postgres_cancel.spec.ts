@@ -17,7 +17,7 @@ import * as fs from "fs";
 import { Client } from "pg";
 import { PackageLoadTimeoutError } from "../../../errors";
 import { EnvironmentPooledPostgresConnection } from "../../connections/connection";
-import { withPackageLoadDeadline } from "../../core/package_load_deadline";
+import { withPackageLoadDeadline } from "../../sessions/package_load_deadline";
 import { installSettings } from "../../../test_helpers/settings_env";
 import { writeTempPackage } from "../../../test_helpers/temp_package";
 import { PackageLoadPool } from "./package_load_pool";

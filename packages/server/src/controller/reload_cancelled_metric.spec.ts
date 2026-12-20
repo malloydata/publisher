@@ -16,7 +16,7 @@ import { Package } from "../service/package/package";
 import {
    packageLoadSignal,
    withPackageLoadDeadline,
-} from "../service/core/package_load_deadline";
+} from "../service/sessions/package_load_deadline";
 import { resetInstrumentsForTesting } from "../telemetry";
 import { installSettings } from "../test_helpers/settings_env";
 import {
