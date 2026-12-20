@@ -223,6 +223,18 @@ When it skips:
   passes.
 - `Release` and `DCO` are untouched: they run on every change.
 
+**A draft pull request runs a quick tier.** While `github.event.pull_request.draft` is true, only
+`Test gate`, `Docs checks`, `Typecheck`, `Lint and check formatting` and the two server unit shards
+test; `Release`, `DCO` and the Trivy source scans run as always. Every other test job is skipped by
+its `if:`: `npx test` and `bun-direct test` come from `runtime_test_skipped`, `cross-platform-tests.yml`
+takes `unit_only: true` (its gate then requires only the unit shards), and the Playwright gate passes
+without shards. The connection, image-scan, store-migration and skills-npm jobs skip too. Each of these
+workflows lists `ready_for_review` in its `pull_request` types, so marking the PR ready starts the full
+run on the same head; its check runs replace the draft run's. The queue never reuses a draft run because
+named jobs a draft skips (`Docker smoke test`, `dlt child contract`, the Linux groups, the Playwright
+shards) are not `success` there, so keep such a job in each `checks:` list. A `cross-platform` label still
+runs macOS and Windows on a draft. A heavy new `pull_request` workflow follows the same pattern.
+
 One step of `npx test`, the dlt-sync lifecycle against this build, is scoped by the gate job's `dlt_live`
 output: it runs when the diff reaches `skills/dlt-sync/` or the admin load, connection read and `sqlQuery`
 code it drives (the pattern is in `test_gate`), and on a push or a diff the gate cannot read. A `paths:` filter
