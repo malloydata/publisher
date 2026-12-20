@@ -5,8 +5,8 @@ SPDX-License-Identifier: MIT
 
 # Ingest: dlt streams into one table each
 
-> **Status: partly shipped.** The `dlt-sync` skill ships (`check`, `run`, `reset`) with its child protocol contract,
-> `docs/dlt-child-protocol.yaml` (#2685). D2's admin fixes (#2459, 0.25.0) and D1's `role` setting (#2583, 0.26.3)
+> **Status: partly shipped.** The `dlt-sync` skill ships (`check`, `run`, `reset`, #2685), with its child protocol
+> contract, `docs/dlt-child-protocol.yaml`. D2's admin fixes (#2459, 0.25.0) and D1's `role` setting (#2583, 0.26.3)
 > ship. The environment's `syncs` field ships in 0.27.3 (#2687): its record, its write rules and its schema.
 > Publisher's side of the hosted child ships as well: the `sync.command`, `sync.workDir`, `sync.sourcesDir` and `sync.stagingMaxBytes`
 > settings, the child's transport and relay, and the `-dlt` image that carries it. Nothing builds a stream through the
@@ -177,7 +177,11 @@ and an admin load of one table never interleave, writing a `pipeline` member int
 author. A `cursor` stream merges by key with its cursor, over every checked range in order; a `none` stream replaces.
 The row allowance is `max(100, floor(rows before / 5))`, or the run's `maxDroppedRows`. A keyed replace passes it as
 the load's own `maxDeletedRows`, which counts keys that leave and an edit as replaced; a keyless replace takes the
-builder's net-shrink check, rows before less rows staged, and passes no delete limit (Appendix K). A reseed is a
+builder's net-shrink check, rows before less rows staged, and then sends the whole table as its limit, since an absent
+limit is 0 and Publisher counts an edited row of a keyless table as one deleted and one inserted (Appendix K). A pull
+that stages no rows follows the same allowance: a merge loads nothing, and a replace over the allowance is refused,
+while one within it empties the table, by a load of one object of no rows typed as the table, so a source that now returns
+nothing leaves nothing. An empty replace of an empty table loads nothing. A reseed is a
 guarded replace from a full pull, and a pipeline reseeds only when `sourceNames` or its own instruction names it.
 
 **Never a partial range.** The first failed range ends its stream; a merge commits the checked ranges before it, and a
@@ -245,11 +249,11 @@ when a manifest names the next snapshot.*
 This delivery makes Publisher's `skills/dlt-sync/` the external-run path. It adds `check` and
 the child's core, and its `run` driver becomes a writer of the builder's table through the builder's primitive
 (Appendix B): it reads progress from the table, keeps no state of its own, and sends one admin load per range under an
-`Idempotency-Key`, with no server change on 0.25.2, so it does not check that its serving connection reads the catalog it writes, nor that no other writer loads a table between its count and its load: one `run` per sync at a time. The skill writes only while the
+`Idempotency-Key`, with no server change, so it cannot make the table's count and its load one step: the skill holds a lock per sync on its own machine, so one `run` of a sync at a time, and a writer outside it can still load a table between the count and the load. `run` checks once that its serving connection reads the catalog it writes. The skill writes only while the
 environment has no sync of that name: configuring the sync hands the table to the builder, and admin writes are then
 refused. `run` is the permanent external-run path for a source you own; a configured sync takes over only a built-in
 or an operator-installed source. So the guard, the row cap and the progress rules live in two places by design, the
-builder's and the skill's, and the parity case in `dlt_publisher_live_test.py` is the drift check between them. A sync's `settings`, through the RunInput, are the one non-secret configuration of a configured sync: a source's own `.dlt/` is never read in child mode, though `check` and `run` read it. A package reads the skill's table as `lake.table('<sync>.<stream>')::T` (the skill's `run` builds the table before the model is published, which that read needs); adopting it is a one-word edit,
+builder's and the skill's. The skill's side is the one that moves: the replace guard, the allowance and the net-shrink check, goes into the admin load, which evaluates it in the load's own transaction, so a replace is guarded where the rows are counted, a concurrent writer cannot slip between the count and the load, and the two paths share one implementation; until then `dlt_publisher_live_test.py` runs the skill's lifecycle, the emptied replace included, against each build. A sync's `settings`, through the RunInput, are the one non-secret configuration of a configured sync: a source's own `.dlt/` is never read in child mode, though `check` and `run` read it. A package reads the skill's table as `lake.table('<sync>.<stream>')::T` (the skill's `run` builds the table before the model is published, which that read needs); adopting it is a one-word edit,
 `table` to `virtual`, plus the note.
 
 ## 7. Execution and security
@@ -330,7 +334,7 @@ pipelines](external-pipelines.md#7-open-decisions) Decisions 2 and 4 are in Appe
 | D6 | The table | §3: one stable `<sync>.<stream>` per stream; a generation is the builder's counter in its commit's load record, pinned by the top-level `snapshot`; reclaim is snapshot expiry, never a dropped table |
 | D7 | Contract fields | The pipeline origin kind with `runner: dlt`, its fields under `dlt`, `generation` and `snapshot` top-level on the manifest, no `sql`; its fallback resolves to `refuse`, fixed, as an extract's does (freshness Decision 6), so `neverLive` derives from it ([materialization architecture](materialization-architecture.md#removed), Divergence 2) |
 | D8 | The commit rule | §4: one load per stream per run; never a partial range; nothing further on cancel |
-| D9 | The row-drop guard | One allowance, `max(100, floor(rows before / 5))`, overridden per run by `maxDroppedRows`: a keyed replace passes it as the load's `maxDeletedRows`; a keyless one takes the builder's net-shrink check |
+| D9 | The row-drop guard | One allowance, `max(100, floor(rows before / 5))`, overridden per run by `maxDroppedRows`: a keyed replace passes it as the load's `maxDeletedRows`; a keyless one takes the builder's net-shrink check and sends the whole table as its limit; an empty pull over the allowance is refused, and within it empties the table |
 | D10 | Reader pinning | The per-statement rename to `AT (VERSION => n)`, until binding unification's P2 |
 | D11 | Runs and records | A plan entry of its package's run; a host records the manifest entry, with no second write path |
 | D12 | Stop and cadence | §5: `retryable: false` stops a scheduler, kind-neutral (proposed). Standalone the stop lives in the scheduler's memory, keyed (environment, package, source), never the handle, and clears on a push or config change to `syncs` or its secrets, a new package version, or a run naming the source; a restart forgets it, at the cost of one more failing attempt. A host derives it the same way, from the manifests it receives. The scheduler's run omits a stopped source through `sourceNames`, in a schedule-mode fire and in a window run another table started. Cadence follows freshness's modes like any table |
@@ -349,9 +353,9 @@ is the commit's `extra_info`, so it leaves with its snapshot, and this read repl
   <sync>.<stream>` through the serving `sqlQuery` route, with the builder's cap rule. Not the admin table read's
   `rowCount`, which is an estimate after a delete, and not a load's `cursorMax`, which covers only the rows that load
   kept. `sqlQuery` answered a timestamp as text, not ISO, on 0.25.2, and a load answers ISO; the driver reads both.
-- **Commit:** one `POST …/tables/{stream}/loads` per range, oldest first: a merge by key with its cursor, or one replace under the builder's split, a keyed replace's `maxDeletedRows` from the same allowance, a keyless one checked by net shrink first. The key is `Idempotency-Key: <run>:<stream>:r<i>`,
+- **Commit:** one `POST …/tables/{stream}/loads` per range, oldest first: a merge by key with its cursor, or one replace under the builder's split, a keyed replace's `maxDeletedRows` from the same allowance, a keyless one checked by net shrink first and then sent with the whole table as its limit, an empty extract over the allowance refused and within it a load of one object of no rows (§4). The key is `Idempotency-Key: <run>:<stream>:r<i>`,
   resent once on a 5xx or a lost reply.
-- **State:** none of its own. One writer per table is the server's lock (`LOAD_BUSY`). A failed range ends its stream;
+- **State:** none of its own, apart from a lock file per sync in the sync's staging directory, taken without waiting for the whole run: a second `run` of the sync is refused at once. The server's table lock (`LOAD_BUSY`) orders only loads that overlap. A failed range ends its stream;
   the next run resumes at `max(cursor)`. A snapshot expiry changes nothing the driver reads.
 - **Network:** `check` runs under `public`; `run` under `any`, with the metadata floor, since it reaches Publisher on
   loopback.
@@ -484,7 +488,7 @@ A `cursor` stream needs a key, since only the keyed merge absorbs the lag's over
 
 **What every pipeline child shares is [external pipelines](external-pipelines.md#2-the-child-contract)':** transport,
 framing, secrets, identity, cancel, no free text, exit, redaction and where a child runs. This appendix holds only
-what is dlt's own. `sync.command` set on Windows refuses startup.
+what is dlt's own, and [`dlt-child-protocol.yaml`](dlt-child-protocol.yaml) is the contract. `sync.command` set on Windows refuses startup.
 
 **One child at a time per Publisher process,** standalone and hosted alike, by one gate in `runChild`
 (`child_transport.ts`), whichever run or package asks. A child, the handling of each of its events (a staged object is
@@ -508,7 +512,7 @@ no run has a time limit.
 
 | Event `type` (names pending, [Decision 3](external-pipelines.md#7-open-decisions)) | Fields | Meaning |
 |---|---|---|
-| `started` | `protocol` | the version check: another version is `ingest-child-protocol-mismatch`, retryable |
+| `started` | `version` | the version check: another version than the host's is `ingest-child-protocol-mismatch`, retryable |
 | `planned` | `stream`, `mode`, `cursor`, `key`, `ranges[{range, from, to}]` | the stream's plan, a pure function of the request |
 | `range_complete` | `stream`, `range`, `from`, `to`, `objects[{path, rows, bytes}]` | the range is staged as Parquet |
 | `stream_failed` | `stream`, `range`, `code` | the stream ends: `config-rejected`, `credential-rejected`, `source-error`, `stream-unknown`, `stream-too-large`, `staging-full`, `type-mismatch`, each mapped to its `ingest-*` code, an unknown one to `ingest-source-error`. The child's codes are a new family under [annotation rules §2](annotation-rules.md#2-casing), so kebab-case |
@@ -541,13 +545,13 @@ no run has a time limit.
 - **The network guard.** Under `public` the child connects only to a public address, every IPv6 form that carries an
   IPv4 address judged by that address, resolved once and re-checked on each redirect. Under either network it refuses
   link-local and cloud metadata addresses. It covers Python sockets, not a native driver's own.
-- A staged object that is not a regular file with exactly one link (`lstat`, `st_nlink == 1`) fails its range,
-  `ingest-path-outside-staging`, so a child cannot hard-link a Publisher-owned file into staging; an object owned by
-  Publisher's user can then come only from a child running as that user. For each object whose owner is not
-  Publisher's user, a fact read from the file with no setting, the host copies each completed object into a directory that user cannot
-  write, removes the original, and both the type check and the commit read only the copy: a copy, not a move, since
-  the child can keep a writable descriptor. The copy counts against `sync.stagingMaxBytes`, so the peak is the budget
-  plus one object in flight. A standalone child run as Publisher's own user is confined by nothing
+- The host moves each completed object out of `staging.dir` into a directory the child cannot reach, by a rename, and
+  both the type check and the commit read only the moved file. It then refuses an object that is not a regular file or
+  has other links (`st_nlink != 1`), failing its range `ingest-path-outside-staging`, so a child cannot hard-link a
+  Publisher-owned file into staging; an object owned by Publisher's user can then come only from a child running as
+  that user. For an object whose owner is not Publisher's user, a fact read from the file with no setting, the host
+  copies it instead and removes the original, since that child can keep a writable descriptor to a renamed file.
+  The copy counts against `sync.stagingMaxBytes`, so the peak is the budget plus one object in flight. A standalone child run as Publisher's own user is confined by nothing
   ([external pipelines §2](external-pipelines.md#2-the-child-contract), Identity), so the copy is no guarantee there.
   An object outside `staging.dir` fails its range, `ingest-path-outside-staging`.
 
@@ -573,7 +577,8 @@ no run has a time limit.
 | the sync's schema missing at build (defensive, since the load checks the landing) | `ingest-landing-missing`, cleared by a `syncs` change | false |
 | the sync's record could not be read | `ingest-sync-unreadable` | true |
 | staging past `sync.stagingMaxBytes` | `ingest-staging-full` | true |
-| the command missing (`ingest-child-not-configured`) or the child speaking another protocol version (`ingest-child-protocol-mismatch`); the child exits without `finished` | each retryable: a fault of the process, not the source, and fixing it is no event the stop rule sees; `ingest-child-lost`, retryable | true; true |
+| the command missing; its first line not a known event; the child exits without `finished` | `ingest-child-not-configured`, a fault of the process, not the source; `ingest-child-unavailable`; `ingest-child-lost` | true |
+| a `started` that names another version than the host's | `ingest-child-protocol-mismatch`, a fault of the process, not the source, and fixing it is no event the stop rule sees | true |
 | a line that is not a known event | `pipeline-protocol-error` | true |
 | an API error | `ingest-source-error` | true |
 | another write changed the table (`LOAD_CONFLICT`) | `ingest-build-conflict` | true |
@@ -672,7 +677,8 @@ Ingest-only behavior, each with its reason.
 |---|---|
 | The sync names its owner | Main decides ownership by the marks on its tables; one record read by every replica gives both modes one rule |
 | The run's `maxDroppedRows` override | An operator's intended shrink, past the default row-drop allowance |
-| The net-shrink guard on a keyless replace | A keyless replace's multiset compare counts each edit as a delete and an insert |
+| The net-shrink guard on a keyless replace, with the whole table as its limit | A keyless replace's multiset compare counts each edit as a delete and an insert, and an absent limit is 0 |
+| An empty pull empties a replace table within the allowance | The source's answer is nothing, and the allowance is what an operator accepts as a shrink; over it is a refusal |
 | A generation is the builder's, not the instruction's | An extract's generation is the instruction's; a table that cannot be rebuilt has only the lake's next number (E2) |
 | Adopting an unmarked table | A skill-made table becomes the declaring package's with no copy |
 | One load per stream per run | The commit is the load primitive, so a stream's checked ranges commit together, in cursor order |

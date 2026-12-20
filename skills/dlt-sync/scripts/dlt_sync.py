@@ -21,6 +21,7 @@ import argparse
 import base64
 import contextlib
 import errno
+import fcntl
 import http.client
 import importlib.util
 import inspect
@@ -49,6 +50,9 @@ from typing import Any, BinaryIO, Callable, Iterable, Iterator, Mapping, Sequenc
 UTC = timezone.utc
 
 RERUN_FIX = "fix the error above in the source, or run again if it was transient"
+OS_FIX = "check the staging directory's permissions and free space, then run again"
+DISK_ERRNOS = frozenset({errno.ENOSPC, errno.EDQUOT, errno.EROFS, errno.EIO})
+PATH_ERRNOS = frozenset({errno.EACCES, errno.EPERM})  # a disk's only when the error names a file: a socket's has none
 # The builder's rules: pins, destination, env, limits; references/contract.md states them.
 PINS = {"dlt": "1.33.0", "pyarrow": "26.0.1"}
 MIN_PYARROW_MAJOR = 19  # pa.json_ arrives in pyarrow 19
@@ -88,7 +92,7 @@ LOOKBACK = timedelta(hours=1)
 FLOOR = datetime(2000, 1, 1, tzinfo=UTC)
 IDENTIFIER = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
 IDENTIFIER_TEXT = "lowercase letters, digits and underscores, at most 63"
-RESERVED_COLUMNS = ("file_row_number", "rowid")  # what Publisher's keyed merge calls a staged row (incremental_apply.ts), as admin loads refuse them
+RESERVED_COLUMNS = ("file_row_number", "rowid")  # what Publisher's keyed merge calls a staged row (storage_table_load.ts RESERVED_NAMES), which admin loads refuse
 RESERVED_COLUMN_PREFIX = "__publisher_"
 INTEGER_TEXT = re.compile(r"[+-]?[0-9]+")
 HEX_TEXT = re.compile(r"0x[0-9a-fA-F]+")
@@ -279,8 +283,11 @@ PUBLIC_REFUSAL = (
     "A self-hosted Publisher runs the child with `network: any`"
 )
 FLOOR_REFUSAL = "{host} is a link-local or cloud metadata address, which the child never reaches"
-# The floor under every network: the address floor of Publisher's package fetch (planned).
-METADATA_RANGES = ("169.254.0.0/16", "100.100.100.200/32", "fe80::/10", "fd00:ec2::254/128", "fd00:ec2::23/128", "fd20:ce::254/128")
+# The floor under every network: the address floor of Publisher's package fetch (https_fetch.ts METADATA_RANGES, which a test holds this to).
+METADATA_RANGES = (
+    "169.254.0.0/16", "100.100.100.200/32", "fe80::/10", "fd00:ec2::254/128", "fd00:ec2::23/128", "fd20:ce::254/128",
+    "168.63.129.16/32", "192.0.0.192/32", "64:ff9b:1::/48",
+)
 METADATA_HOSTS = ("metadata.google.internal",)
 CREDENTIAL_ERROR_NAMES = re.compile(r"unauthori[sz]ed|authenticationerror|invalidcredential", re.IGNORECASE)
 PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
@@ -755,15 +762,6 @@ class Budget:
 CHILD_HOME: str | None = None  # `sync`'s fresh directory: dlt's project directory, as it is HOME and the working directory, so no `.dlt/` of an operator's is read
 
 
-STAGING_BUDGET: Budget | None = None  # the running child's, for the check a built-in makes while it downloads
-
-
-def check_staging() -> None:
-    """Fails the stream `staging-full` when staging, scratch included, is past `staging.maxBytes`; a built-in calls it as a download grows."""
-    if STAGING_BUDGET:
-        STAGING_BUDGET.check()
-
-
 @dataclass(frozen=True)
 class ChildStream:
     name: str
@@ -772,6 +770,7 @@ class ChildStream:
     boundary: Any
     interval: Mapping[str, Any] | None
     partial: bool = False  # `columns` types some fields and the rest pass as their values come (`run --type`), rather than being all of them
+    stored: tuple[str, ...] = ()  # the columns the table already holds (`run`), which count toward the column cap with the range's
 
 
 @dataclass(frozen=True)
@@ -904,7 +903,8 @@ def die_with_parent() -> None:
 def cancel_run(wire: Wire, cleanup: Callable[[], None]) -> None:
     """Leaves between two events: empties dlt's working directory and reports `cancelled` if the host still reads (the host removes staging)."""
     with wire.lock:
-        cleanup()
+        with contextlib.suppress(Exception):  # a cleanup that fails must not cost the `cancelled` line
+            cleanup()
         if not wire.ended:
             with contextlib.suppress(OSError, ValueError):
                 wire.out.write(json.dumps({"type": "finished", "outcome": "cancelled"}, separators=(",", ":")) + "\n")
@@ -1422,11 +1422,7 @@ def extract_stream(
     pipeline.config.enable_runtime_trace = False  # trace.pickle records the config values dlt resolved, group-readable, and a source may hold a secret in one
 
     def discard() -> None:
-        if budget:
-            discard_staged(sink.files, budget)
-            return
-        for staged in sink.files:
-            staged.path.unlink(missing_ok=True)
+        discard_staged([staged.path for staged in sink.files], budget, "the pull failed")
 
     try:
         hints = None if declared is None else {name: {**TYPE_HINTS[kind], "nullable": True} for name, kind in declared.items()}
@@ -1614,7 +1610,7 @@ def stream_plan(run: ChildRun, stream: ChildStream, found: Pullable) -> tuple[st
             if column not in stream.columns:
                 raise Refusal(f"{column} is not among the declared fields of {stream.name}", "declare it in the source's type", "type-mismatch")
     if stream.columns:
-        check_columns(stream.columns, (), replace(spec, cursor=None))  # the rules `check_range` applies to what a pull staged, on what the type declares
+        check_columns(stream.columns, stream.stored, replace(spec, cursor=None))  # the rules `check_range` applies to what a pull staged, on what the type declares
     if spec.mode == "replace":
         return None, [(to_bound(FLOOR, "timestamp"), to_bound(run.as_of, "timestamp"))]
     declared = stream.columns[spec.cursor] if typed else stream.columns.get(spec.cursor) or stream.cursor_type
@@ -1627,27 +1623,41 @@ def stream_plan(run: ChildRun, stream: ChildStream, found: Pullable) -> tuple[st
     return cursor_type, plan_ranges(stream.boundary, stream.interval, run.as_of, cursor_type, lag, FLOOR)
 
 
-def discard_staged(files: Iterable[Staged], budget: Budget) -> None:
-    for staged in files:
+def discard_staged(paths: Iterable[Path], budget: Budget | None, why: str) -> None:
+    """Delete staged files and release their bytes; one that will not go is a warning and stays counted, since the run is past caring."""
+    for path in paths:
         held = 0
-        with contextlib.suppress(OSError):  # a file already gone holds nothing
-            held = budget.size_of(staged.path)
-        staged.path.unlink(missing_ok=True)
-        budget.release(held)  # only after the unlink: a file still on disk is still counted
+        if budget:
+            with contextlib.suppress(OSError):  # a file already gone holds nothing
+                held = budget.size_of(path)
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as error:
+            warn(f"{why}, but {path} could not be removed: {error}")
+            continue
+        if budget:
+            budget.release(held)  # only after the unlink: a file still on disk is still counted
 
 
-def check_range(run: ChildRun, spec: Spec, files: Sequence[Staged]) -> list[dict[str, Any]]:
+def check_range(run: ChildRun, stream: ChildStream, spec: Spec, files: Sequence[Staged]) -> list[dict[str, Any]]:
     """The range's rules on its staged files, and its `objects`; every path is checked by realpath against staging.dir/out."""
     columns: dict[str, str] = {}
     for staged in files:
         for name, kind in staged.columns.items():
             columns.setdefault(name, kind)
     # The cursor's declared type, not its Arrow type, is checked by the host: a date cursor is staged as a date.
-    check_columns(columns, (), replace(spec, cursor=None))
+    check_columns(columns, stream.stored, replace(spec, cursor=None))
     for staged in files:
         if not inside(staged.path, run.out_dir):
             raise Refusal("a staged file lies outside staging.dir/out")
     return [{"path": str(staged.path), "rows": staged.rows, "bytes": staged.path.stat().st_size} for staged in files]
+
+
+def disk_fix(error: BaseException) -> str | None:
+    """The staging directory's fix for a disk error; a refused address and a network error carry their own message."""
+    if not isinstance(error, OSError) or isinstance(error, NonPublicAddress):
+        return None
+    return OS_FIX if error.errno in DISK_ERRNOS or (error.errno in PATH_ERRNOS and error.filename is not None) else None
 
 
 def run_stream(run: ChildRun, stream: ChildStream, found: Pullable | BaseException | None, wire: Wire, pull: Pull, budget: Budget) -> None:
@@ -1663,6 +1673,8 @@ def run_stream(run: ChildRun, stream: ChildStream, found: Pullable | BaseExcepti
         spec = found.spec
         if found.check:
             found.check()  # before the plan, so a refused setting fails the stream before any pull
+        if hints := declared_type_hints(found.facts.table):
+            warn(f"stream {stream.name}: the column type hints on {', '.join(hints)} are ignored; a column's type is the one the run declares, else inferred from the values")
         wire.emit(
             "planned",
             stream=stream.name,
@@ -1676,13 +1688,13 @@ def run_stream(run: ChildRun, stream: ChildStream, found: Pullable | BaseExcepti
         for index, (low, high) in enumerate(ranges):
             window = None if cursor_type is None else (window_value(low, cursor_type, first=index == 0), window_value(high, cursor_type))
             staged = pull(found, window, f"{stream.name}.r{index}")
-            objects = check_range(run, spec, staged)
+            objects = check_range(run, stream, spec, staged)
             wire.emit("range_complete", stream=stream.name, range=index, **{"from": low, "to": high}, objects=objects)
             staged = []
     except Exception as error:  # noqa: BLE001 - the code is classified from the cause chain, never from its text
         if not wire.keeps_failed:
-            discard_staged(staged, budget)
-        fix = getattr(error, "fix", None)
+            discard_staged([f.path for f in staged], budget, "the stream failed")
+        fix = getattr(error, "fix", None) or disk_fix(error)
         say(f"stream {stream.name}: {type(error).__name__}: {error}" + (f" (fix: {fix})" if fix else ""), run)
         wire.stream_failed(stream.name, index, child_code(error))
 
@@ -1734,7 +1746,7 @@ def check_window(start: str | None, end: str | None, now: datetime) -> tuple[dat
     """The span `--start` and `--end` name, each as `parse_bound` reads it, else the span a first run reads: the floor to now."""
     low, high = (FLOOR if start is None else parse_bound(start)), (now if end is None else parse_bound(end))
     if low >= high:
-        raise Refusal(f"--start {start} is not before --end {end}", "give a --start earlier than --end")
+        raise Refusal(f"the window starts at {low.isoformat()}, which is not before its end {high.isoformat()}", "give a --start earlier than --end")
     return low, high
 
 
@@ -1761,6 +1773,11 @@ def malloy_type(arrow_type: str) -> str:
     return "number" if re.match(r"u?int|float|double|halffloat|decimal", arrow_type) else "string"
 
 
+def declared_type_hints(table: Mapping[str, Any]) -> list[str]:
+    """Columns the author gave a type: the bare resource ignores the hint, so the type is inferred instead."""
+    return [column for column, hints in table.get("columns", {}).items() if "data_type" in hints]
+
+
 def renamed_fields(fields: Iterable[str], normalize: Callable[[str], str]) -> dict[str, str]:
     return {field_name: normalize(field_name) for field_name in fields if normalize(field_name) != field_name}
 
@@ -1784,7 +1801,7 @@ def infer_types(found: Pullable, window: tuple[datetime, datetime], workdir: Pat
     for staged in files:
         for name, arrow_type in staged.columns.items():
             columns.setdefault(name, malloy_type(arrow_type))
-    discard_staged(files, budget)
+    discard_staged([staged.path for staged in files], budget, "the probe is done")
     return columns, seen
 
 
@@ -1864,7 +1881,6 @@ def check_command(args: argparse.Namespace) -> int:
     """What `sync` does with a source, in a temporary staging directory and with no Publisher: plan, stage and type-check each stream, load nothing.
 
     A stream's types are inferred from the values it yields, and `--type` overrides a column's."""
-    global STAGING_BUDGET
     start = start_command(args)
     workdir, window, given = start.workdir, start.window, start.given
     try:
@@ -1874,7 +1890,6 @@ def check_command(args: argparse.Namespace) -> int:
         found, _ = open_author_source(run, start.source, start.sources_dir, collect_secrets())  # a source reads its settings from dlt's config, so there are none to give its settings check
         opened = plan_streams(found, args, given, normalize, "check")
         budget = Budget(run.max_bytes, scratch=workdir / "scratch", local=True)
-        STAGING_BUDGET = budget
         streams = []
         for name, planned in opened.items():
             columns: dict[str, str] = {}
@@ -1898,7 +1913,6 @@ def check_command(args: argparse.Namespace) -> int:
         run_sync(run, report, opened, make_pull(run, workdir / "scratch", budget), budget)
         return 1 if report.failures else 0
     finally:
-        STAGING_BUDGET = None
         shutil.rmtree(workdir, ignore_errors=True)
 
 
@@ -1910,6 +1924,7 @@ DEFAULT_CATALOG = "dlt_sync"
 DEFAULT_ENVIRONMENT = "dlt-sync"
 DEFAULT_CONNECTION = "lake"
 STAGING_DIR = "dlt-sync-staging"  # a hyphen, so no schema (which DuckLake keeps at <dataPath>/<schema>/) can have this name
+RUN_LOCK = ".run.lock"
 READ_TIMEOUT = 60
 LOAD_TIMEOUT = 660  # above Publisher's 600 s admin.requestTimeoutMs, whose doc says the caller's timeout stays above it
 GUARD_FLOOR = 100
@@ -1996,6 +2011,27 @@ EMPTY_INTEGERS = {"TINYINT": "int8", "SMALLINT": "int16", "INTEGER": "int32", "B
 EMPTY_KINDS = {"VARCHAR": "string", "DOUBLE": "number", "BOOLEAN": "boolean", "DATE": "date", "TIMESTAMP": "timestamp", "TIMESTAMP WITH TIME ZONE": "timestamptz", "JSON": "json"}
 
 
+DECIMAL_COLUMN = re.compile(r"DECIMAL(?:\((\d+),\s*(\d+)\))?", re.IGNORECASE)
+
+
+def empty_arrow_type(pa: Any, duck_type: str) -> Any:
+    """The Arrow type a table column of DuckDB type `duck_type` is staged as, or None when a run stages no such column."""
+    name = duck_type.strip().upper()
+    if name in EMPTY_INTEGERS:
+        return getattr(pa, EMPTY_INTEGERS[name])()
+    if name == "BLOB":
+        return pa.binary()
+    if name == "TIME":
+        return pa.time64("us")
+    decimal = DECIMAL_COLUMN.fullmatch(name)
+    if decimal:
+        return pa.decimal128(int(decimal.group(1) or 18), int(decimal.group(2) or 3))  # DuckDB's bare DECIMAL is (18,3)
+    kind = EMPTY_KINDS.get(name)
+    if kind is None:
+        return None
+    return pa.json_() if kind == "json" else ARROW_TYPES[kind](pa)
+
+
 def write_empty_object(path: Path, columns: Mapping[str, str]) -> None:
     """A Parquet file of no rows typed as the table is, which a replace loads to empty it."""
     import pyarrow as pa
@@ -2003,13 +2039,10 @@ def write_empty_object(path: Path, columns: Mapping[str, str]) -> None:
 
     fields = []
     for name, duck_type in columns.items():
-        if duck_type.upper() in EMPTY_INTEGERS:
-            fields.append(pa.field(name, getattr(pa, EMPTY_INTEGERS[duck_type.upper()])()))
-            continue
-        kind = EMPTY_KINDS.get(duck_type.upper())
-        if kind is None:
-            raise Refusal(f"column {name} is {duck_type}, which an empty extract cannot be typed as", "the table holds a type this tool did not stage; empty it in Publisher, or `reset` the sync")
-        fields.append(pa.field(name, pa.json_() if kind == "json" else ARROW_TYPES[kind](pa)))
+        arrow_type = empty_arrow_type(pa, duck_type)
+        if arrow_type is None:
+            raise Refusal(f"column {name} is {duck_type}, which an empty extract cannot be typed as", "empty the table in Publisher, or `reset` the sync")
+        fields.append(pa.field(name, arrow_type))
     pq.write_table(pa.schema(fields).empty_table(), path)
 
 
@@ -2103,6 +2136,7 @@ class TableState:
     kind: str | None  # the cursor column's type as the table holds it
     boundary: int | str | None  # the newest cursor value, as `plan_ranges` takes a boundary
     exists: bool = True  # the table is there to be read; a replace re-reads its count only then
+    columns: tuple[str, ...] = ()  # the table's column names
 
 
 NO_TABLE = TableState(0, None, None, False)
@@ -2121,6 +2155,31 @@ def staging_dir(data_path: str, sync: str, run: str | None = None) -> Path:
     """Where a sync's staged files live, for `run` and `reset` alike."""
     root = Path(data_path) / STAGING_DIR / sync
     return root / run if run else root
+
+
+def refuse_linked_staging(directory: Path, data_path: str, sync: str) -> None:
+    """A link at the staging root or its parent would send the lock, a run's files and a reset's deletions into another directory."""
+    expected = Path(data_path).resolve() / STAGING_DIR / sync
+    fix = f"replace it with a plain directory, or remove it ({expected} is where staging lives)"
+    for path in (directory.parent, directory):
+        if path.is_symlink():
+            raise Refusal(f"{path} is a link", fix)
+    if directory.resolve() != expected:
+        raise Refusal(f"{directory} leads outside the catalog's data path", fix)
+
+
+def lock_sync(data_path: str, sync: str, again: str = "run again") -> BinaryIO:
+    """Take the sync's run lock without waiting; the lock goes with the returned file, so the caller holds it until the run or reset ends."""
+    directory = staging_dir(data_path, sync)
+    refuse_linked_staging(directory, data_path, sync)
+    directory.mkdir(parents=True, exist_ok=True)
+    handle = open(directory / RUN_LOCK, "wb")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        handle.close()
+        raise Refusal(f"another run of sync {sync} is in progress", f"wait for it to finish, then {again} (the lock is {directory / RUN_LOCK})") from None
+    return handle
 
 
 def fix_for(error: ApiError) -> str | None:
@@ -2166,7 +2225,7 @@ def fix_for(error: ApiError) -> str | None:
     if error.reason == "LOAD_CONFLICT":
         return "another request changed the table while this load ran, and nothing was written: run again"
     if error.reason == "SCHEMA_IS_DESTINATION":
-        return "a storage destination builds into this schema: use another sync name or catalog"
+        return "a storage destination builds into this schema, or a sync an environment on this server declares lands in it: use another sync name or catalog"
     if error.reason == "TABLE_OWNED_ELSEWHERE":
         return "a materialization build owns this table: use another sync name, or `reset` the sync only if the build's table is meant to go"
     if error.reason == "SIMULATION_ACTIVE":
@@ -2282,6 +2341,22 @@ def read_progress(api: Admin, environment: str, connection: str, sql: str) -> tu
     return row.get("cursor_max"), int(row["n"])
 
 
+def check_same_lake(api: Admin, environment: str, connection: str, catalog: str) -> None:
+    """Refuses unless the connection the progress is read through is a ducklake over the catalog the loads write: a catalog is named by its `metadataSchema`, which the admin API sets to the catalog's name.
+
+    Another lake's table of the same name would otherwise give the wrong boundary and count, and a merge would skip rows. The Postgres database is not compared: the admin `Catalog` read never names it."""
+    fix = f"serve environment {environment!r} with a ducklake connection {connection!r} whose catalog.metadataSchema is {catalog!r}, or pass --environment, --connection and --catalog that agree"
+    try:
+        found = api.get(f"/environments/{_segment(environment)}/connections/{_segment(connection)}")
+    except ApiError as error:
+        raise Refusal(f"Publisher's serving API refused the read of connection {connection!r} in environment {environment!r}: {error}", fix) from None
+    ducklake = found.get("ducklakeConnection") if isinstance(found, dict) else None
+    schema = ((ducklake or {}).get("catalog") or {}).get("metadataSchema")
+    if schema != catalog:
+        what = "is not a ducklake connection" if not ducklake else f"reads the catalog {schema!r}" if schema else "reads the default catalog"
+        raise Refusal(f"connection {connection!r} in environment {environment!r} {what}, not the catalog {catalog!r} that `run` writes", fix)
+
+
 def table_state(admin: Admin, api: Admin, args: argparse.Namespace, sync: str, spec: Spec, now: datetime) -> TableState:
     """What the table holds, read from the table itself: it keeps no state beside it, and a snapshot expiry changes none of it."""
     columns = read_table(admin, args.catalog, sync, spec.stream)
@@ -2297,9 +2372,9 @@ def table_state(admin: Admin, api: Admin, args: argparse.Namespace, sync: str, s
             )
     top, rows = read_progress(api, args.environment, args.connection, progress_sql(args.connection, sync, spec.stream, spec.cursor, kind, now))
     if top is None or kind is None:
-        return TableState(rows, kind, None)
+        return TableState(rows, kind, None, columns=tuple(columns))
     newest = cursor_instant(top, kind)
-    return TableState(rows, kind, int(newest.timestamp()) if kind == "number" else to_bound(newest, kind))
+    return TableState(rows, kind, int(newest.timestamp()) if kind == "number" else to_bound(newest, kind), columns=tuple(columns))
 
 
 def ensure_catalog(admin: Admin, catalog: str) -> str:
@@ -2328,12 +2403,12 @@ def endpoint_addresses(*urls: str) -> frozenset[tuple[str, int]]:
     """The (address, port) pairs the given Publisher URLs resolve to, which `--network public` lets the run reach."""
     found: set[tuple[str, int]] = set()
     for url in urls:
-        parts = urllib.parse.urlsplit(url)
-        port = parts.port or (443 if parts.scheme == "https" else 80)
         try:
+            parts = urllib.parse.urlsplit(url)
+            port = parts.port or (443 if parts.scheme == "https" else 80)
             for *_, sockaddr in socket.getaddrinfo(parts.hostname, port, type=socket.SOCK_STREAM):
                 found.add((sockaddr[0].split("%")[0], port))
-        except (socket.gaierror, UnicodeError, TypeError):
+        except (socket.gaierror, UnicodeError, TypeError, ValueError):  # ValueError: a port that is not a number
             raise Refusal(f"{url!r} does not resolve to an address", "check --admin and --api") from None
     return frozenset(found)
 
@@ -2432,6 +2507,7 @@ class RunEvents(Wire):
         rows = sum(entry["rows"] for entry in objects)
         print(f"  range {index} {done['from']} to {done['to']}: {rows} rows in {len(objects)} file(s)")
         max_deleted: int | None = None
+        emptied = False
         if plan["mode"] == "replace":
             before = state.rows
             if state.exists:  # the count just before the load, not the one from the start of the run: the table may have changed during the pull
@@ -2446,13 +2522,15 @@ class RunEvents(Wire):
                 print(f"  {outcome.note}")
                 self.remove(objects)
                 columns = read_table(self.admin, self.args.catalog, self.sync, stream)
-                if columns is None:  # gone since the count
+                if columns is None:
+                    print("  the table is gone since the count, so there is nothing to empty")
                     return
                 empty = self.stage_root / f"{stream}.r{index}.empty.parquet"
                 write_empty_object(empty, columns)
                 if self.budget:
                     self.budget.reserve(self.budget.size_of(empty))  # `remove` releases it after the load
                 objects = [{"path": str(empty), "rows": 0, "bytes": empty.stat().st_size}]
+                emptied = True
         elif not rows:
             print("  no rows in the range: nothing to load")
             self.remove(objects)
@@ -2461,27 +2539,18 @@ class RunEvents(Wire):
         body = load_body(plan["mode"], plan["key"] or (), plan["cursor"], [entry["path"] for entry in objects], message, max_deleted)
         try:
             status, load = self.admin.load(f"{table_path(self.args.catalog, self.sync, stream)}/loads", body, idempotency_key(self.run, stream, index))
-        except ApiError as error:
-            self.refused[stream] = error.reason or f"HTTP {error.status}"
+        except Exception as error:
+            if isinstance(error, ApiError):
+                self.refused[stream] = error.reason or f"HTTP {error.status}"
+            if emptied:
+                self.remove(objects)  # ours alone, with nothing in it to inspect, and its bytes are reserved
             raise
         report_load(status, load, self.said)
         self.remove(objects)
 
     def remove(self, objects: Iterable[Mapping[str, Any]]) -> None:
-        """Delete the staged files of a committed or skipped range; one that will not go is a warning, since the load is done."""
-        for entry in objects:
-            path = Path(entry["path"])
-            held = 0
-            if self.budget:
-                with contextlib.suppress(OSError):  # a file already gone holds nothing
-                    held = self.budget.size_of(path)
-            try:
-                path.unlink(missing_ok=True)
-            except OSError as error:
-                warn(f"the load committed, but {path} could not be removed: {error}")
-                continue  # still on disk, so still counted
-            if self.budget:
-                self.budget.release(held)
+        """Delete the staged files of a range that is finished: committed, skipped, or emptied."""
+        discard_staged((Path(entry["path"]) for entry in objects), self.budget, "they are no longer needed")
 
     def stream_ended(self, failure: Mapping[str, Any]) -> None:
         stream, index = failure["stream"], failure["range"]
@@ -2504,9 +2573,9 @@ def run_command(args: argparse.Namespace) -> int:
     """Pull a source in this process, as `check` does, and commit each range of each stream to Publisher by an admin load.
 
     Progress is read from each table before its pull, so the run keeps no state of its own."""
-    global STAGING_BUDGET
     start = start_command(args)
     now, given, source, sources_dir = start.now, start.given, start.source, start.sources_dir
+    lock = None
     admin = Admin(args.admin)
     api = Admin(args.api, "serving API", "start Publisher (`npx @malloy-publisher/server@latest --config publisher.config.json`), or pass --api")
     try:
@@ -2523,7 +2592,9 @@ def run_command(args: argparse.Namespace) -> int:
         opened = plan_streams(found, args, given, normalize, "run")
 
         run_id = uuid.uuid4().hex
+        check_same_lake(api, args.environment, args.connection, args.catalog)  # before anything is written, a new catalog included
         data_path = ensure_catalog(admin, args.catalog)
+        lock = lock_sync(data_path, sync)
         admin.call("PUT", f"/catalogs/{_segment(args.catalog)}/schemas/{_segment(sync)}")
         staging_base = staging_dir(data_path, sync, run_id)
         stage_root = staging_base / "out"
@@ -2543,10 +2614,9 @@ def run_command(args: argparse.Namespace) -> int:
                 # A number cursor's `--type` only picks the window's unit: the column stays the integer it comes, which Publisher's merge needs.
                 columns = {column: type_ for column, type_ in columns.items() if not (column == planned.spec.cursor and type_ == "number")}
             states[name] = state
-            streams.append(ChildStream(name, columns, kind, state.boundary, start.interval, partial=bool(columns)))  # `--type` types the columns it names and leaves the rest as they come
+            streams.append(ChildStream(name, columns, kind, state.boundary, start.interval, partial=bool(columns), stored=state.columns))  # `--type` types the columns it names and leaves the rest as they come
         run = ChildRun(now, args.network, False, source, {}, secrets, sources_dir, str(staging_base), RUN_MAX_BYTES, tuple(streams))
         budget = Budget(RUN_MAX_BYTES, scratch=start.workdir / "scratch", local=True)
-        STAGING_BUDGET = budget
         events = RunEvents(admin, api, args, sync, run_id, stage_root, states, budget)
         run_sync(run, events, opened, make_pull(run, start.workdir / "scratch", budget), budget)
         with contextlib.suppress(OSError):
@@ -2554,8 +2624,9 @@ def run_command(args: argparse.Namespace) -> int:
             staging_base.rmdir()
         return 1 if events.failures else 0
     finally:
-        STAGING_BUDGET = None
         shutil.rmtree(start.workdir, ignore_errors=True)
+        if lock:
+            lock.close()
 
 
 def reset_command(args: argparse.Namespace) -> int:
@@ -2563,17 +2634,31 @@ def reset_command(args: argparse.Namespace) -> int:
     admin = Admin(args.admin)
     catalog = f"/catalogs/{_segment(args.catalog)}"
     recorded = admin.get(catalog)["dataPath"]  # read first, so a lost reply here cannot fail a drop that succeeded
-    admin.call("DELETE", f"{catalog}/schemas/{_segment(args.sync)}")
-    with contextlib.suppress(Refusal):  # a catalog on remote storage has no staging directory here
-        staging = staging_dir(local_data_path(recorded), args.sync)
-        try:
-            shutil.rmtree(staging)
-        except FileNotFoundError:
-            pass  # nothing was kept
-        except OSError as error:
-            warn(f"could not remove the staged files in {staging}: {error}")
+    try:
+        data_path = local_data_path(recorded)
+    except Refusal:
+        data_path = None  # a catalog on remote storage has no staging directory here, and no run lock
+    lock = lock_sync(data_path, args.sync, "reset again") if data_path else None  # before the drop: a live run holds it
+    try:
+        admin.call("DELETE", f"{catalog}/schemas/{_segment(args.sync)}")
+        if data_path:
+            clear_staging(staging_dir(data_path, args.sync))
+    finally:
+        if lock:
+            lock.close()
     print(f"dropped sync {args.sync}: its tables are gone; the next run starts from scratch")
     return 0
+
+
+def clear_staging(staging: Path) -> None:
+    """Remove a sync's staged runs but never its `.run.lock`: deleting it would let a run that holds the old file and a new one hold two locks."""
+    for entry in staging.iterdir():
+        if entry.name == RUN_LOCK:
+            continue
+        try:
+            shutil.rmtree(entry) if entry.is_dir() and not entry.is_symlink() else entry.unlink()
+        except OSError as error:
+            warn(f"could not remove the staged files in {entry}: {error}")
 
 
 def claim_stdout() -> TextIO:
@@ -2586,7 +2671,7 @@ def claim_stdout() -> TextIO:
 
 def child_main(stdin: BinaryIO, stdout: TextIO) -> int:
     """Publisher's child (docs/dlt-child-protocol.yaml): the protocol line, one RunInput line in, events out, then `done` or `failed`."""
-    global STAGING_BUDGET, CHILD_HOME
+    global CHILD_HOME
     os.umask(0o002)  # first: the host removes staging as the child's group, so what is created here must be group-writable
     die_with_parent()
     wire = Wire(stdout)
@@ -2638,7 +2723,6 @@ def child_main(stdin: BinaryIO, stdout: TextIO) -> int:
         for message in check_pins(*versions()):
             warn(message)
         budget = Budget(run.max_bytes, scratch=workdir)
-        STAGING_BUDGET = budget
         run_sync(run, wire, open_source(run, snake_case()), make_pull(run, workdir, budget), budget)
         return 0
     except Exception as error:  # noqa: BLE001 - the run cannot go on; the code says why, the text stays on stderr
@@ -2646,7 +2730,6 @@ def child_main(stdin: BinaryIO, stdout: TextIO) -> int:
         wire.failed(child_code(error))
         return 1
     finally:
-        STAGING_BUDGET = None
         clean()
         CHILD_HOME = None
 

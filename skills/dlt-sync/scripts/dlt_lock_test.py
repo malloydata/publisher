@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""The -dlt image installs `requirements.lock.txt`; this fails when it drifts from the PEP 723 pins in dlt_sync.py's header
-or from `dlt_sync.py.lock`, which `uv export` reads. Standard library only.
+"""The -dlt image installs `requirements.lock.txt`, which is `uv export` of `dlt_sync.py.lock`, the one lock the skill ships; this
+fails when it drifts from the PEP 723 pins in dlt_sync.py's header or from that export. Standard library only, and `uv` for the export.
 
     python3 -m unittest dlt_lock_test
 """
 import re
+import shutil
+import subprocess
 import tomllib
 import unittest
 from pathlib import Path
@@ -56,6 +58,14 @@ class LockTest(unittest.TestCase):
         }
         # Both directions, name by name: a package only one side has, or a version or hash set that differs, is drift.
         self.assertEqual(locked_requirements(), from_uv, f"requirements.lock.txt and the uv lock differ; run: {REGEN}")
+
+    @unittest.skipUnless(shutil.which("uv"), "uv is not installed")
+    def test_the_requirements_are_the_uv_export_of_the_lock_the_skill_ships(self):
+        exported = subprocess.run(
+            ["uv", "export", "--script", str(SCRIPTS / "dlt_sync.py"), "--frozen", "--format", "requirements-txt", "--no-header"],
+            capture_output=True, text=True, check=True,
+        ).stdout
+        self.assertEqual(REQUIREMENTS.read_text().split("\n", 1)[1], exported, f"requirements.lock.txt is not the lock's export; run: {REGEN}")
 
 
 if __name__ == "__main__":

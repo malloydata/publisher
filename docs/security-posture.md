@@ -692,6 +692,13 @@ What it does not cover, so a multi-tenant deployment still has to:
   prefixes that credential can read. Isolating orgs inside one bucket requires credentials the host
   scopes per org (a GCS Credential Access Boundary, AWS STS session policies, or a bucket per org),
   so the credential itself cannot read another org's prefix.
+- **A remote path's `.` and `..` segments.** DuckDB's allowlist and a secret's scope compare a
+  remote path's text, and the object store resolves `.` and `..` after, so `…/dir/../other/` passes
+  a check for `…/dir/`. On a locked instance Publisher refuses a statement whose literal remote path
+  has such a segment, percent-encoded or not, and refuses a configured location or secret scope
+  with one. That is defence in depth: a path built at run time (concatenation, `chr(46)`,
+  `replace()`) is not a literal and still reaches DuckDB. The boundary for a remote read is the
+  credential's own scope: the SAS's container or path, the IAM policy, the role assignment.
 - **Network reach through a database extension.** An instance whose own setup loads a database
   extension (the Postgres catalog of a DuckLake connection, an attached Postgres, BigQuery or
   Snowflake database) keeps that extension's own client, which DuckDB's external-access setting does

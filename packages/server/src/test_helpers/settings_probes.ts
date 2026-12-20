@@ -39,6 +39,7 @@ import {
    getQueryMetadataMode,
    getQueryTimeoutMs,
    getRetrievalConfig,
+   runShutdownWaits,
    getAzureCredentialChainPolicy,
    getS3CredentialChainPolicy,
    getServerApiSettings,
@@ -278,6 +279,8 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       settings.get("shutdown.drainDurationSeconds"),
    "shutdown.gracefulCloseTimeoutSeconds": () =>
       settings.get("shutdown.gracefulCloseTimeoutSeconds"),
+   "shutdown.runDrainSeconds": () => runShutdownWaits().drainMs,
+   "shutdown.runCancelSeconds": () => runShutdownWaits().cancelMs,
 
    "retrieval.embedding.apiKey": (context) =>
       embedding(context)?.apiKey ?? null,

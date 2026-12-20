@@ -3395,6 +3395,7 @@ export class EnvironmentStore
       }
       // Absent, not empty, while no brokered connection is held. `databases`
       // stays for the deprecation window, now one entry per connection.
+      // deprecation:status-databases
       const databases = sessionBroker().status();
       if (databases.length > 0) {
          status.databases = databases;

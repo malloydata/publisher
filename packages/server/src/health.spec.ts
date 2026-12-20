@@ -569,6 +569,45 @@ describe("SIGTERM: drain, then refuse, then shut down", () => {
    });
 });
 
+describe("a shutdown waits for what its begin hooks started", () => {
+   const idle = () => ({ listening: false }) as unknown as Server;
+
+   it("closes the store only once a begin hook's work (the runs it interrupted) has settled", async () => {
+      const health = await freshHealth();
+      let finish!: () => void;
+      health.onShutdownBegin(
+         () =>
+            new Promise<void>((resolve) => {
+               finish = () => {
+                  calls.push("runs settled");
+                  resolve();
+               };
+            }),
+      );
+      // A hook whose work rejects is logged and waited for no further.
+      health.onShutdownBegin(() => Promise.reject(new Error("hook failed")));
+      const shutdown = health.drainAndShutdown(idle(), idle(), 0, 0, [], {
+         close: async () => {
+            calls.push("store");
+         },
+      });
+      await new Promise((r) => setTimeout(r, 30));
+      expect(calls).not.toContain("store");
+      finish();
+      await shutdown;
+
+      expect(calls.indexOf("runs settled")).toBeGreaterThanOrEqual(0);
+      expect(calls.indexOf("runs settled")).toBeLessThan(
+         calls.indexOf("store"),
+      );
+      expect(logger.error).toHaveBeenCalledWith(
+         "A shutdown-begin hook failed",
+         expect.anything(),
+      );
+      expect(calls.at(-1)).toBe("exit:0");
+   });
+});
+
 // Regression: winston printed "Attempt to write logs with no transports" for
 // the "Waiting N seconds..." line because the logger was closed before it.
 describe("performGracefulShutdownAfterDrain", () => {

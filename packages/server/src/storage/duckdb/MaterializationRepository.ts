@@ -3,6 +3,7 @@
 
 import {
    BuildManifestResult,
+   INTERRUPTED_RUN_METADATA,
    Materialization,
    MaterializationListOptions,
    MaterializationStatus,
@@ -366,14 +367,28 @@ export class MaterializationRepository {
       if (ids.length === 0) return [];
       const placeholders = ACTIVE_RUN_STATUSES.map(() => "?").join(", ");
       const iso = new Date().toISOString();
+      // Each keeps its metadata and gains the interrupted code and
+      // `errorRetryable: true`, in the same statement.
+      const mergeMetadata =
+         this.db.dialect === "postgres"
+            ? "(coalesce(metadata::jsonb, '{}'::jsonb) || ?::jsonb)::json"
+            : "json_merge_patch(coalesce(metadata, '{}'::JSON), ?::JSON)";
       const rows = await this.db.all<Row>(
          `UPDATE materializations
              SET status = 'FAILED', active_key = NULL, error = ?, completed_at = ?, updated_at = ?,
+                 metadata = ${mergeMetadata},
                  revision = coalesce(revision, 1) + 1
            WHERE id IN (${ids.map(() => "?").join(", ")})
              AND status IN (${placeholders})
            RETURNING *`,
-         [error, iso, iso, ...ids, ...ACTIVE_RUN_STATUSES],
+         [
+            error,
+            iso,
+            iso,
+            JSON.stringify(INTERRUPTED_RUN_METADATA),
+            ...ids,
+            ...ACTIVE_RUN_STATUSES,
+         ],
       );
       return rows.map(mapRow);
    }

@@ -43,6 +43,7 @@ describe("the ranks", () => {
          ["tableSet", 50],
          ["tableName", 60],
          ["themeStore", 85],
+         ["duckdbInstance", 93],
          ["storeConn", 95],
          ["statementGate", 96],
       ]);

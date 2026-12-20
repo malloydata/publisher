@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""`dlt_sync.py run` against a released Publisher, end to end: the setup SKILL.md gives, then the lifecycle a user goes through.
+"""`dlt_sync.py run` against a real Publisher, end to end: the setup SKILL.md gives, then the lifecycle a user goes through.
 
-It starts `npx @malloy-publisher/server@<version>` (Node 24 or newer) over a Postgres catalog database, so it runs only where
-DLT_LIVE_PUBLISHER names the version; CI sets it and a Postgres service (the `skills_dlt_live` job). Locally:
+DLT_LIVE_PUBLISHER says which Publisher: a released version (it starts `npx @malloy-publisher/server@<version>`) or the path of a
+built `packages/server/dist/server.mjs` (it starts that with `node`). Either needs Node 24 or newer and a Postgres catalog database,
+so the test runs only where the variable is set; CI sets it to this tree's build, with a Postgres service, in the `runtime_test` job. Locally:
 
     docker run -d --name dlt-sync-pg -p 127.0.0.1:5433:5432 -e POSTGRES_PASSWORD=dev postgres:16
-    DLT_LIVE_PUBLISHER=0.25.2 uv run --with-requirements ../requirements.lock.txt python -m unittest dlt_publisher_live_test
+    DLT_LIVE_PUBLISHER=0.26.3 uv run --with-requirements ../requirements.lock.txt python -m unittest dlt_publisher_live_test
 
 DLT_LIVE_PG_PORT (5433), DLT_LIVE_PG_HOST (127.0.0.1), DLT_LIVE_PG_USER (postgres) and DLT_LIVE_PG_PASSWORD (dev) say where the database is.
 """
@@ -24,11 +25,12 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-VERSION = os.environ.get("DLT_LIVE_PUBLISHER")
+PUBLISHER = os.environ.get("DLT_LIVE_PUBLISHER")
 SCRIPTS = Path(__file__).resolve().parent
 ASSETS = SCRIPTS.parent / "assets"
 EXAMPLE = ASSETS / "example_source.py"
 READY_SECONDS = 300  # a first `npx` downloads the server
+STEP_SECONDS = 600  # one `run` or `reset`, so a hung child fails the test instead of the job's time limit
 
 MODEL = """##! experimental.virtual_source
 type: OrdersT is { id :: number, customer :: string, status :: string, total :: number, updated_at :: timestamptz }
@@ -41,6 +43,13 @@ source: orders is lake.table('shop.orders')::OrdersT extend {
 TYPE_CHANGE = EXAMPLE.read_text().replace('"total": 10.5 + i,', '"total": str(10.5 + i),')
 
 
+def server_command():
+    """A built server's path runs under node; anything else is a released version."""
+    if Path(PUBLISHER).is_file():
+        return ["node", PUBLISHER]
+    return ["npx", "--yes", f"@malloy-publisher/server@{PUBLISHER}"]
+
+
 def free_port():
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -48,14 +57,14 @@ def free_port():
 
 
 class Server:
-    """The released server, started the way SKILL.md starts it, until it prints PUBLISHER_READY or fails."""
+    """The server, started the way SKILL.md starts it, until it prints PUBLISHER_READY or fails."""
 
     def __init__(self, workspace, env):
         self.lines = []
         self.outcome = None
         self.settled = threading.Event()
         self.process = subprocess.Popen(
-            ["npx", "--yes", f"@malloy-publisher/server@{VERSION}", "--config", "publisher.config.json", "--watch-env", "dlt-sync", "--host", "127.0.0.1", "--port", str(env["port"]), "--mcp-port", str(free_port())],
+            [*server_command(), "--config", "publisher.config.json", "--watch-env", "dlt-sync", "--host", "127.0.0.1", "--port", str(env["port"]), "--mcp-port", str(free_port())],
             cwd=workspace,
             env={**os.environ, "PUBLISHER_ADMIN_PORT": str(env["admin"]), "PUBLISHER_ADMIN_HOST": "127.0.0.1", "PUBLISHER_ADMIN_CATALOG_DATABASE": env["database"]},
             stdout=subprocess.PIPE,
@@ -91,7 +100,7 @@ class Server:
                 self.process.wait()
 
 
-@unittest.skipUnless(VERSION, "DLT_LIVE_PUBLISHER names the released Publisher to run against")
+@unittest.skipUnless(PUBLISHER, "DLT_LIVE_PUBLISHER names the Publisher to run against: a released version, or the path of a built dist/server.mjs")
 class LiveRunTests(unittest.TestCase):
     """One lifecycle in order, each step building on the one before: the tables are created before the model names them."""
 
@@ -129,6 +138,7 @@ class LiveRunTests(unittest.TestCase):
                 ["psql", "-h", pg["host"], "-p", str(pg["port"]), "-U", pg["user"], "-d", "postgres", "-c", f'DROP SCHEMA IF EXISTS "{cls.catalog}" CASCADE'],
                 env={**os.environ, "PGPASSWORD": pg["password"]},
                 capture_output=True,
+                timeout=60,
             )
 
     def cli(self, source=None, *args, **env):
@@ -138,6 +148,7 @@ class LiveRunTests(unittest.TestCase):
             capture_output=True,
             text=True,
             cwd=str(self.tmp),
+            timeout=STEP_SECONDS,
         )
         return done.returncode, done.stdout, done.stderr
 
@@ -202,13 +213,13 @@ class LiveRunTests(unittest.TestCase):
         self.assertIn("staged files kept in", err)
         self.assertEqual(self.count("orders"), 14)
 
-        # 7. A source that now returns nothing empties a replace table within the row allowance, as the builder's replace does (docs/ingest-design.md, Appendix F: the skill and the builder are one rule).
+        # 7. A source that now returns nothing empties a replace table within the row allowance, by the rule docs/ingest-design.md §4 gives the hosted builder as well.
         out = self.ok(SOURCES__SHOP__PRODUCT_COUNT="0", SOURCES__SHOP__ORDER_COUNT="14")
         self.assertEqual(self.count("products"), 0, out)
         self.assertEqual(self.count("orders"), 14)
 
         # 8. `reset` drops the sync's tables.
-        done = subprocess.run([sys.executable, str(SCRIPTS / "dlt_sync.py"), "reset", "shop", "--admin", self.admin, "--catalog", self.catalog], env={**os.environ, "HOME": str(self.home)}, capture_output=True, text=True)
+        done = subprocess.run([sys.executable, str(SCRIPTS / "dlt_sync.py"), "reset", "shop", "--admin", self.admin, "--catalog", self.catalog], env={**os.environ, "HOME": str(self.home)}, capture_output=True, text=True, timeout=STEP_SECONDS)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.send("GET", f"{self.admin}/catalogs/{self.catalog}/schemas/shop/tables/orders").get("code"), 404)
 

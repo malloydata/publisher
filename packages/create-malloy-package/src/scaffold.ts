@@ -1969,6 +1969,8 @@ export const SERVER_VALUE_FLAGS = new Set([
    "--logging-level",
    "--shutdown-drain-duration-seconds",
    "--shutdown_drain_duration_seconds",
+   "--shutdown-run-drain-seconds",
+   "--shutdown-run-cancel-seconds",
    "--shutdown-graceful-close-timeout-seconds",
    "--shutdown_graceful_close_timeout_seconds",
    "--retrieval-embedding-model",

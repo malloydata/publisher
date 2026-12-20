@@ -57,6 +57,7 @@ class FakePublisher:
         self.sql = []
         self.listing = []  # what `GET .../loads` lists, newest first
         self.sql_status = 200
+        self.connection = {"name": "lake", "type": "ducklake", "ducklakeConnection": {"catalog": {"metadataSchema": "dlt_sync"}}}  # what the serving API's connection read answers
         self.rows_in_objects = None  # reads the objects at the moment of the load, when set
         self.columns_in_objects = None  # their columns, as {name: [values]}, when set
         outer = self
@@ -109,6 +110,11 @@ class FakePublisher:
             if table is None:
                 return 404, {"reason": "TABLE_NOT_FOUND", "message": "no such table"}
             return 200, {"schema": sync, "name": stream, "partitionedBy": [], "rowCount": table["rows"] + 3, "columns": [{"name": n, "type": t} for n, t in table["columns"].items()]}
+        found = re.fullmatch(r"/api/v0/environments/([\w-]+)/connections/(\w+)", path)
+        if found:
+            if self.connection is None:
+                return 404, {"reason": "CONNECTION_NOT_FOUND", "message": "no such connection"}
+            return 200, self.connection
         found = re.fullmatch(r"/api/v0/environments/([\w-]+)/connections/(\w+)/sqlQuery", path)
         if found:
             self.sql.append(body["sqlStatement"])
@@ -305,6 +311,33 @@ class BoundaryTests(RunTestCase):
         self.assertEqual(events.failures, 0)
 
 
+class LakeIdentityTests(RunTestCase):
+    def check(self):
+        dlt_sync.check_same_lake(self.admin(), "dlt-sync", "lake", "dlt_sync")
+
+    def test_a_connection_over_the_catalog_run_writes_passes(self):
+        self.check()
+        self.assertEqual([path for _, path, _, _ in self.publisher.requests], ["/api/v0/environments/dlt-sync/connections/lake"])
+
+    def test_a_connection_over_another_catalog_is_refused_with_how_to_fix_it(self):
+        self.publisher.connection["ducklakeConnection"]["catalog"]["metadataSchema"] = "other_lake"
+        with self.assertRaises(Refusal) as refused:
+            self.check()
+        self.assertIn("reads the catalog 'other_lake', not the catalog 'dlt_sync'", str(refused.exception))
+        self.assertIn("catalog.metadataSchema is 'dlt_sync'", refused.exception.fix)
+
+    def test_a_connection_with_no_metadata_schema_a_non_ducklake_one_and_a_missing_one_are_refused(self):
+        del self.publisher.connection["ducklakeConnection"]["catalog"]["metadataSchema"]
+        with self.assertRaisesRegex(Refusal, "reads the default catalog"):
+            self.check()
+        self.publisher.connection = {"name": "lake", "type": "duckdb"}
+        with self.assertRaisesRegex(Refusal, "is not a ducklake connection"):
+            self.check()
+        self.publisher.connection = None
+        with self.assertRaisesRegex(Refusal, "refused the read of connection 'lake'"):
+            self.check()
+
+
 class CommitTests(RunTestCase):
     def test_each_range_is_one_load_under_a_key_of_the_run_the_stream_and_the_range(self):
         events, out, _ = self.drive([self.merge_stream()], {"orders": FakeSource.found()})
@@ -469,15 +502,15 @@ class CommitTests(RunTestCase):
         events.remove([{"path": str(path)}])
         self.assertEqual(budget.used, 0)
 
-    def test_a_discarded_file_that_will_not_go_keeps_its_bytes_reserved(self):
+    def test_a_discarded_file_that_will_not_go_is_a_warning_and_keeps_its_bytes_reserved(self):
         budget = dlt_sync.Budget(10**9, used=100, size_of=lambda path: 100)
         path = Path(self.root, "staged.parquet")
         path.write_bytes(b"x")
-        staged = [dlt_sync.Staged(path, 1, {})]
-        with unittest.mock.patch.object(Path, "unlink", side_effect=PermissionError("denied")), self.assertRaises(PermissionError):
-            dlt_sync.discard_staged(staged, budget)
+        with unittest.mock.patch.object(Path, "unlink", side_effect=PermissionError("denied")), contextlib.redirect_stderr(io.StringIO()) as err:
+            dlt_sync.discard_staged([path], budget, "the stream failed")  # a failed stream still reports its failure
+        self.assertIn("the stream failed, but", err.getvalue())
         self.assertEqual(budget.used, 100)
-        dlt_sync.discard_staged(staged, budget)
+        dlt_sync.discard_staged([path], budget, "the stream failed")
         self.assertEqual(budget.used, 0)
 
     @unittest.skipUnless(DLT_AT_PINS, "needs dlt and pyarrow at their pins")
@@ -506,6 +539,37 @@ class CommitTests(RunTestCase):
             objects[0][1],
             {"sku": "string", "big": "int64", "mid": "int32", "small": "int16", "tiny": "int8", "ubig": "uint64", "umid": "uint32", "usmall": "uint16", "utiny": "uint8"},
         )
+
+    @unittest.skipUnless(DLT_AT_PINS, "needs dlt and pyarrow at their pins")
+    def test_an_empty_replace_keeps_the_decimal_binary_and_time_columns_a_run_stages(self):
+        def pull(found, window, label):
+            return self.fake_source.pull(found, window, label, rows=0)
+
+        stream = dlt_sync.ChildStream("products", {}, None, None, None)
+        columns = {"sku": "VARCHAR", "price": "DECIMAL(18,3)", "wide": "DECIMAL(38,9)", "bare": "DECIMAL", "raw": "BLOB", "at": "TIME"}
+        self.publisher.tables[("shop", "products")] = {"columns": columns, "rows": 5, "cursor_max": None}
+        self.publisher.columns_in_objects = []
+        events, _, err = self.drive([stream], {"products": FakeSource.found("replace", ("sku",), None, stream="products")}, states={"products": dlt_sync.TableState(5, None, None)}, pull=pull)
+        self.assertEqual(events.failures, 0, err)
+        (_, objects), = self.publisher.columns_in_objects
+        self.assertEqual(objects[0][1], {"sku": "string", "price": "decimal128(18, 3)", "wide": "decimal128(38, 9)", "bare": "decimal128(18, 3)", "raw": "binary", "at": "time64[us]"})
+
+    @unittest.skipUnless(DLT_AT_PINS, "needs dlt and pyarrow at their pins")
+    def test_an_empty_replace_whose_load_is_refused_releases_the_empty_objects_bytes(self):
+        budget = dlt_sync.Budget(10**9)
+
+        def pull(found, window, label):
+            files = self.fake_source.pull(found, window, label, rows=0)
+            for staged in files:
+                budget.reserve(budget.size_of(staged.path))
+            return files
+
+        self.publisher.refuse[("products", 0)] = (422, {"reason": "LOAD_DELETE_LIMIT_EXCEEDED", "message": "too many", "detail": {}})
+        stream = dlt_sync.ChildStream("products", {}, None, None, None)
+        self.publisher.tables[("shop", "products")] = {"columns": {"sku": "VARCHAR"}, "rows": 5, "cursor_max": None}
+        events, _, _ = self.drive([stream], {"products": FakeSource.found("replace", ("sku",), None, stream="products")}, states={"products": dlt_sync.TableState(5, None, None)}, pull=pull, budget=budget)
+        self.assertEqual((events.failures, budget.used), (1, 0))
+        self.assertEqual(os.listdir(os.path.join(self.root, "staging", "out")), [])
 
     @unittest.skipUnless(DLT_AT_PINS, "needs dlt and pyarrow at their pins")
     def test_an_empty_replace_of_a_column_this_tool_did_not_stage_is_refused_with_the_fix(self):
@@ -612,6 +676,8 @@ class GuardExemptionTests(unittest.TestCase):
         self.assertEqual(dlt_sync.endpoint_addresses("https://127.0.0.1/x"), {("127.0.0.1", 443)})
         with self.assertRaises(Refusal):
             dlt_sync.endpoint_addresses("http://does-not-resolve.invalid/x")
+        with self.assertRaises(Refusal):
+            dlt_sync.endpoint_addresses("http://127.0.0.1:not-a-port/x")
 
     def test_apply_network_passes_the_allowance_on_only_when_there_is_one(self):
         with unittest.mock.patch.object(dlt_sync, "install_socket_guard") as guard, unittest.mock.patch.dict(os.environ):
@@ -882,7 +948,7 @@ class RunCommandTests(unittest.TestCase):
         self.assertTrue(all(sync == "shop" for sync, *_ in self.publisher.loads))
         self.assertEqual(self.publisher.sql, [])  # nothing to read before the tables exist
         staged = self.lake / dlt_sync.STAGING_DIR / "shop"
-        self.assertEqual([p for p in staged.rglob("*") if p.is_file()], [])
+        self.assertEqual([p.name for p in staged.rglob("*") if p.is_file()], [dlt_sync.RUN_LOCK])  # the lock stays: removing it would let two runs hold one
 
         self.publisher.tables[("shop", "orders")] = {"columns": {"id": "BIGINT", "updated_at": "TIMESTAMP WITH TIME ZONE"}, "rows": 10, "cursor_max": "2025-01-01 09:00:00+00"}
         self.publisher.tables[("shop", "products")]["columns"] = {"sku": "VARCHAR"}
@@ -895,11 +961,42 @@ class RunCommandTests(unittest.TestCase):
         self.assertEqual(len(self.publisher.sql), 3)  # each stream's boundary and count at the start, and the replace's count again before its load
         self.assertIn('FROM "lake"."shop"."orders"', self.publisher.sql[0])
 
-    def test_the_callers_own_source_settings_do_not_reach_the_source(self):
+    def test_the_harness_drops_the_callers_own_source_settings_before_it_starts_the_cli(self):
+        # `inherited_env` is under test here, not the product: `run` reads a caller's SOURCES__ variables, as the test above passes one.
         with unittest.mock.patch.dict(os.environ, {"SOURCES__SHOP__ORDER_COUNT": "13"}):
             code, out, err = self.run_cli()
         self.assertEqual(code, 0, out + err)
         self.assertEqual([rows for stream, rows in self.publisher.rows_in_objects if stream == "orders"], [[(True, 10)]])
+
+    def test_a_connection_over_another_catalog_stops_the_run_before_anything_is_written(self):
+        self.publisher.connection["ducklakeConnection"]["catalog"]["metadataSchema"] = "other_lake"
+        code, out, err = self.run_cli()
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("reads the catalog 'other_lake'", err)
+        self.assertIn("fix: serve environment", err)
+        self.assertEqual([(r[0], r[1]) for r in self.publisher.requests], [("GET", "/api/v0/environments/dlt-sync/connections/lake")])  # not even the catalog is read, let alone created
+        self.assertFalse(self.lake.exists())
+
+    def test_a_second_run_of_a_sync_is_refused_at_once_while_the_first_holds_its_lock(self):
+        first = dlt_sync.lock_sync(self.publisher.data_path, "shop")
+        try:
+            code, out, err = self.run_cli()
+            self.assertEqual(code, 1, out + err)
+            self.assertIn("error: another run of sync shop is in progress", err)
+            self.assertIn("fix: wait for it to finish, then run again", err)
+            self.assertEqual([r for r in self.publisher.requests if r[0] in ("PUT", "DELETE")] + self.publisher.loads, [])
+        finally:
+            first.close()
+        code, out, err = self.run_cli()
+        self.assertEqual(code, 0, out + err)  # the lock goes with the run that held it
+
+    def test_a_table_already_at_the_column_cap_refuses_a_run_that_adds_a_column(self):
+        columns = {"id": "BIGINT", "updated_at": "TIMESTAMP WITH TIME ZONE", **{f"extra_{i}": "VARCHAR" for i in range(dlt_sync.MAX_COLUMNS - 2)}}
+        self.publisher.tables[("shop", "orders")] = {"columns": columns, "rows": 10, "cursor_max": "2025-01-01 09:00:00+00"}
+        code, out, err = self.run_cli("--streams", "orders")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn(f"stream orders would have {dlt_sync.MAX_COLUMNS + 4} columns, over the limit of {dlt_sync.MAX_COLUMNS}", err + out)
+        self.assertEqual(self.publisher.loads, [])
 
     def test_an_end_alone_resumes_from_the_table_rather_than_from_the_floor(self):
         self.publisher.tables[("shop", "orders")] = {"columns": {"id": "BIGINT", "updated_at": "TIMESTAMP WITH TIME ZONE"}, "rows": 10, "cursor_max": "2025-01-01 09:00:00+00"}

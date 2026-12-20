@@ -1,4 +1,3 @@
 *_test.py
 source_mocks/
 requirements.lock.txt
-dlt_sync.py.lock

@@ -46,6 +46,9 @@ afterEach(async () => {
 async function openStore(
    env: Record<string, string> = {},
 ): Promise<EnvironmentStore> {
+   // One store at a time on the root: a second one opened over a store
+   // still holding publisher.db cannot open it on Windows.
+   await closeStore();
    restoreSettings?.();
    restoreSettings = installSettings({
       cwd: path.join(root, "server"),
@@ -69,7 +72,6 @@ async function closeStore() {
 }
 
 async function restart(): Promise<EnvironmentStore> {
-   await closeStore();
    return openStore();
 }
 

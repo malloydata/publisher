@@ -164,6 +164,34 @@ export function laneSettingsSQL(
    return parts.join("; ");
 }
 
+/**
+ * How often a build session's backend checks, while a statement runs, that
+ * Publisher is still connected (`client_connection_check_interval`,
+ * Postgres 14 and later). A process that dies mid-build leaves its
+ * statement running until it next writes to the socket, which a long CTAS
+ * may never do; with the check, the backend cancels it within this long.
+ */
+export const BUILD_CLIENT_CHECK_INTERVAL_MS = 10_000;
+
+/**
+ * The statement that sets {@link BUILD_CLIENT_CHECK_INTERVAL_MS} on a
+ * session lent to the `build` lane. Its own round trip, after the lane's
+ * settings: an older Postgres refuses the parameter, and a platform that
+ * cannot detect a closed socket refuses a value other than 0, either of
+ * which would fail every setting sent with it.
+ */
+export const BUILD_CLIENT_CHECK_SQL = `SET client_connection_check_interval = ${BUILD_CLIENT_CHECK_INTERVAL_MS}`;
+
+/**
+ * Whether `error`, from {@link BUILD_CLIENT_CHECK_SQL}, says the database
+ * will never take it: an unknown parameter (before Postgres 14, or a
+ * Postgres-compatible database without it) or a value its platform refuses.
+ */
+function refusesClientCheck(error: unknown): boolean {
+   const code = (error as { code?: unknown } | undefined)?.code;
+   return code === "42704" || code === "22023";
+}
+
 /** Whether `error`, from a login, is the database or a pooler refusing for lack of connections. */
 export function isRefusedLogin(error: unknown): boolean {
    const e = error as { code?: unknown; message?: unknown } | undefined;
@@ -255,6 +283,9 @@ export function sendCancel(client: Client): Promise<void> {
 export function postgresSessionDriver(
    spec: PostgresSessionSpec,
 ): SessionDriver<PgSession> {
+   // Once the database has refused the build lane's client check, it is not
+   // asked again: the answer is the server's, not the session's.
+   let clientCheckRefused = false;
    return {
       async open() {
          const client = new Client({
@@ -312,6 +343,28 @@ export function postgresSessionDriver(
             throw markSessionSetupFailure(err);
          });
          session.laneSettings = sql;
+         // A build session only: its statement ends when Publisher's process
+         // does, rather than running on as an orphan. Best-effort: a
+         // database that refuses it builds without it.
+         if (lane === "build" && !clientCheckRefused) {
+            await session.client
+               .query(BUILD_CLIENT_CHECK_SQL)
+               .catch((err: unknown) => {
+                  if (refusesClientCheck(err)) {
+                     clientCheckRefused = true;
+                     return;
+                  }
+                  // The session itself failed (the connection's own error, a
+                  // terminated backend, class 08 or 57P, which arrives
+                  // before the client's own `error` and `end`): the lend
+                  // fails as the lane settings' would, so the broker
+                  // replaces the session rather than lend a dead one. Any
+                  // other database answer leaves the session usable.
+                  if (session.closed || brokeSession(session, err)) {
+                     throw markSessionSetupFailure(err);
+                  }
+               });
+         }
       },
       cancel: (session) => sendCancel(session.client),
       close(session) {

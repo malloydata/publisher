@@ -2977,6 +2977,43 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS"),
       },
    ],
+   // In milliseconds: what the shutdown waits.
+   "shutdown.runDrainSeconds": [
+      { name: "unset waits for no run to finish", expect: value(0) },
+      {
+         name: "PUBLISHER_SHUTDOWN_RUN_DRAIN_SECONDS",
+         env: { PUBLISHER_SHUTDOWN_RUN_DRAIN_SECONDS: "30" },
+         expect: value(30_000),
+      },
+      {
+         name: "--shutdown-run-drain-seconds",
+         argv: ["--shutdown-run-drain-seconds", "45"],
+         expect: value(45_000),
+      },
+      {
+         name: "negative fails",
+         env: { PUBLISHER_SHUTDOWN_RUN_DRAIN_SECONDS: "-1" },
+         expect: fails("PUBLISHER_SHUTDOWN_RUN_DRAIN_SECONDS"),
+      },
+   ],
+   "shutdown.runCancelSeconds": [
+      { name: "unset waits 10 s for runs to unwind", expect: value(10_000) },
+      {
+         name: "PUBLISHER_SHUTDOWN_RUN_CANCEL_SECONDS",
+         env: { PUBLISHER_SHUTDOWN_RUN_CANCEL_SECONDS: "0" },
+         expect: value(0),
+      },
+      {
+         name: "--shutdown-run-cancel-seconds",
+         argv: ["--shutdown-run-cancel-seconds", "20"],
+         expect: value(20_000),
+      },
+      {
+         name: "not a number fails",
+         env: { PUBLISHER_SHUTDOWN_RUN_CANCEL_SECONDS: "abc" },
+         expect: fails("PUBLISHER_SHUTDOWN_RUN_CANCEL_SECONDS"),
+      },
+   ],
 
    // ── retrieval ─────────────────────────────────────────────────────────
    "retrieval.embedding.apiKey": [

@@ -40,6 +40,12 @@ export const LOCK_RANKS = {
    tableName: 60,
    /** SD-L8: the theme store's cache and rows. */
    themeStore: 85,
+   /**
+    * SD-L9: one DuckDB instance's exclusive steps (a lockdown, a DuckLake
+    * attach, a memory release); reentrant by context. Its steps run
+    * statements, so it is taken before their `statementGate`.
+    */
+   duckdbInstance: 93,
    /** SD-L6: the store's own connection (DuckDB's or Postgres'); a leaf. */
    storeConn: 95,
    /** SD-L7: a DuckDB connection's statements; a leaf, reentrant by context. */

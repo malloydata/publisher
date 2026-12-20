@@ -312,20 +312,6 @@ def tempdir():
     return where
 '''
 
-VMPROBE = '''
-import dlt
-
-
-@dlt.source(name="vmprobe")
-def vmprobe():
-    @dlt.resource(name="probe", write_disposition="replace")
-    def probe():
-        with open("/proc/self/status") as status:
-            yield {"vm": next(int(line.split()[1]) * 1024 for line in status if line.startswith("VmSize:"))}
-
-    return probe
-'''
-
 SCHEMAS = {}
 
 
@@ -420,7 +406,7 @@ class ChildContractTests(unittest.TestCase):
             directory.mkdir()
         for directory in (self.staging, self.out, self.staging / "dlt"):
             directory.chmod(0o775)  # the host makes staging group-writable whatever its own umask
-        for name, text in (("shop", SHOP), ("reach", REACH), ("boom", BOOM), ("chatty", CHATTY), ("typed", TYPED), ("dated", DATED), ("vault", VAULT), ("stuck", STUCK), ("nested", NESTED), ("bulky", BULKY), ("kinds", KINDS), ("keyless", KEYLESS), ("tempdir", TEMPDIR), ("vmprobe", VMPROBE)):
+        for name, text in (("shop", SHOP), ("reach", REACH), ("boom", BOOM), ("chatty", CHATTY), ("typed", TYPED), ("dated", DATED), ("vault", VAULT), ("stuck", STUCK), ("nested", NESTED), ("bulky", BULKY), ("kinds", KINDS), ("keyless", KEYLESS), ("tempdir", TEMPDIR)):
             (self.sources / f"{name}.py").write_text(text)
         self.child_env = {}  # what a test adds to the child's allowlisted environment
 
@@ -535,8 +521,8 @@ class ChildContractTests(unittest.TestCase):
 
     def run_to_end(self, run, home=None):
         child = self.start(run, home)
+        child.stdin.close()  # the host closes it right after the request, so a child that took end of input for a cancel would end `cancelled`
         events = self.events(child)
-        child.stdin.close()  # the host closes it right after the request; the child leaves on its own at `finished`
         child.wait(30)
         return events, child.stderr_text()
 
@@ -839,6 +825,11 @@ class ChildContractTests(unittest.TestCase):
         self.assertTrue(home.name.startswith("dlt-home-"))
         self.assertFalse(home.exists(), "the child removes its HOME when it leaves")
 
+    def test_end_of_input_right_after_the_request_is_not_a_cancel(self):
+        events, _ = self.run_to_end(self.run_input(streams=[self.stream()]))
+        self.assertEqual(events[-1], {"type": "finished", "outcome": "done"})
+        self.assertTrue(self.objects(events), "the range was pulled and staged, not cut short")
+
     def test_the_child_exits_cleanly_while_the_host_still_holds_its_input_open(self):
         child = self.start(self.run_input(planOnly=True))
         events = self.events(child)
@@ -866,8 +857,7 @@ class ChildContractTests(unittest.TestCase):
         events = self.events(child, until=("planned",))
         self.assertEqual(events[-1]["type"], "planned")
         self.await_pull(child, fifo)  # mid-pull and idle: a source still writing could recreate scratch as it is removed, which the host's own removal covers
-        child.stdin.close()
-        self.assertIsNone(child.poll(), "end of input is not a cancel")
+        child.stdin.close()  # as the host does, right after the request
         child.send_signal(signal.SIGTERM)  # as the host does: to the child's pid, not its group
         events = self.events(child, until=("finished",))
         self.assertEqual(events[-1], {"type": "finished", "outcome": "cancelled"})

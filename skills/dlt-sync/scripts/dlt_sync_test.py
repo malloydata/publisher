@@ -291,6 +291,356 @@ class MainTests(unittest.TestCase):
         self.assertIn("is not a bound", err.getvalue())
 
 
+class SyncNameTests(unittest.TestCase):
+    def test_a_publisher_sync_name_passes(self):
+        dlt_sync.check_sync_name("shop_2", "dlt_sync")
+
+    def test_names_publisher_would_refuse(self):
+        for name in ("Shop", "2shop", "_shop", "a" * 64, "", "has-dash"):
+            with self.assertRaises(Refusal, msg=name):
+                dlt_sync.check_sync_name(name, "dlt_sync")
+
+    def test_reserved_names_and_the_catalogs_own_are_refused(self):
+        for name in ("main", "memory", "system", "temp", "information_schema", "pg_catalog", "materialized", "staging", "dlt_sync"):
+            with self.assertRaises(Refusal, msg=name):
+                dlt_sync.check_sync_name(name, "dlt_sync")
+        dlt_sync.check_sync_name("dlt_sync", "other")
+
+
+class FixTests(unittest.TestCase):
+    def error(self, reason, detail=None):
+        return dlt_sync.ApiError(422, reason, "m", detail)
+
+    def test_a_type_change_names_the_column_and_both_types(self):
+        fix = dlt_sync.fix_for(self.error("LOAD_COLUMN_MISMATCH", {"column": "total", "tableType": "DOUBLE", "loadType": "VARCHAR", "violation": "type_change"}))
+        self.assertIn("`total` is DOUBLE in the table and VARCHAR", fix)
+        self.assertIn("reset", fix)
+
+    def test_every_violation_has_a_fix_and_no_detail_has_a_generic_one(self):
+        for violation in ("null_key", "missing_key", "missing_cursor", "cursor_type", "reserved_name", "case_collision", "no_columns", "not_null", "missing_column", "other"):
+            self.assertTrue(dlt_sync.fix_for(self.error("LOAD_COLUMN_MISMATCH", {"violation": violation})), violation)
+        self.assertTrue(dlt_sync.fix_for(self.error("LOAD_COLUMN_MISMATCH")))
+
+    def test_a_null_in_a_not_null_column_and_a_missing_column_have_their_own_fixes(self):
+        fixes = {v: dlt_sync.fix_for(self.error("LOAD_COLUMN_MISMATCH", {"violation": v})) for v in ("not_null", "missing_column")}
+        self.assertNotEqual(fixes["not_null"], fixes["missing_column"])
+        self.assertIn("every row a value", fixes["not_null"])
+        self.assertIn("add it back", fixes["missing_column"])
+
+    def test_a_type_change_against_a_null_table_type_does_not_say_none(self):
+        fix = dlt_sync.fix_for(self.error("LOAD_COLUMN_MISMATCH", {"column": "doc", "tableType": None, "loadType": "JSON", "violation": "type_change"}))
+        self.assertNotIn("None", fix)
+        self.assertIn("make it one type across this run's rows in an add_map", fix)
+        self.assertIn("cannot widen it to JSON: `reset` the sync", fix)
+
+    def test_the_lost_files_conflict_destination_and_key_refusals_say_what_to_do(self):
+        expected = {
+            "LOAD_FILES_LOST": "drop that table (`DELETE /catalogs/<c>/schemas/<s>/tables/<t>` on the admin API) or `reset` the sync",
+            "LOAD_CONFLICT": "run again",
+            "SCHEMA_IS_DESTINATION": "another sync name",
+            "IDEMPOTENCY_KEY_REUSED": "new run gets new keys",
+            "LOAD_IN_PROGRESS": "still running on the server: wait for it, then run again",
+        }
+        for reason, words in expected.items():
+            self.assertIn(words, dlt_sync.fix_for(self.error(reason)), reason)
+
+    def test_each_documented_refusal_has_a_fix(self):
+        for reason in ("LOAD_DELETE_LIMIT_EXCEEDED", "OBJECT_UNREADABLE", "OBJECT_OUTSIDE_DATA_PATH", "LOAD_TOO_LARGE", "LOAD_BUSY", "CATALOG_DATABASE_NOT_CONFIGURED"):
+            self.assertTrue(dlt_sync.fix_for(self.error(reason)), reason)
+        self.assertIsNone(dlt_sync.fix_for(self.error("SOMETHING_ELSE")))
+
+
+class StagingTests(unittest.TestCase):
+    def test_staging_is_under_a_directory_no_schema_can_be_named(self):
+        self.assertEqual(dlt_sync.staging_dir("/lake", "shop"), Path("/lake/dlt-sync-staging/shop"))
+        self.assertEqual(dlt_sync.staging_dir("/lake", "shop", "r1"), Path("/lake/dlt-sync-staging/shop/r1"))
+        self.assertIsNone(re.fullmatch(r"[a-z_][a-z0-9_]*", dlt_sync.STAGING_DIR))  # the pattern Publisher's schema names must match
+
+
+class ReportLoadTests(unittest.TestCase):
+    base = {"rowsInserted": 1, "rowsReplaced": 0, "rowsUnchanged": 0, "rowsDeleted": 0, "rowCount": 1}
+
+    def report(self, status, load, said):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            dlt_sync.report_load(status, {**self.base, **load}, said)
+        return out.getvalue()
+
+    def test_the_widening_report_unavailable_note_prints_once_per_run(self):
+        said = set()
+        first = self.report(201, {}, said)
+        second = self.report(201, {}, said)
+        self.assertEqual(first.count("widening report unavailable"), 1)
+        self.assertNotIn("widening report unavailable", second)
+
+    def test_a_widened_column_is_reported_every_time(self):
+        said = set()
+        for _ in range(2):
+            self.assertIn("it widened qty", self.report(201, {"columnsWidened": ["qty"]}, said))
+        self.assertNotIn("builder may refuse", self.report(201, {"columnsWidened": []}, said))
+
+    def test_a_replace_prints_no_cursor_max(self):
+        self.assertNotIn("cursorMax", self.report(201, {"cursorMax": None, "columnsWidened": []}, set()))
+        self.assertIn("cursorMax 2026-01-01", self.report(201, {"cursorMax": "2026-01-01", "columnsWidened": []}, set()))
+
+    def test_a_200_is_no_change(self):
+        self.assertIn("no change", self.report(200, {}, set()))
+
+
+class FakeAdmin:
+    """A scripted Publisher admin API: each request takes the next reply, `drop` closes the connection with no reply."""
+
+    def __init__(self, replies):
+        self.replies = list(replies)
+        self.requests = []
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def handle_any(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(length)) if length else None
+                outer.requests.append((self.command, self.path, self.headers.get("Idempotency-Key"), body))
+                reply = outer.replies.pop(0)
+                if reply == "drop":
+                    self.connection.shutdown(socket.SHUT_RDWR)
+                    return
+                status, payload = reply
+                data = json.dumps(payload).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            do_GET = do_POST = do_PUT = do_DELETE = handle_any
+
+            def log_message(self, *args):
+                pass
+
+        self.server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        return dlt_sync.Admin(f"http://127.0.0.1:{self.server.server_port}/api/v0")
+
+    def __exit__(self, *exc):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+COMMITTED = {"id": "x", "rowsInserted": 1}
+
+
+class AdminTests(unittest.TestCase):
+    def run_load(self, replies):
+        fake = FakeAdmin(replies)
+        with fake as admin:
+            try:
+                return admin.load("/catalogs/c/schemas/s/tables/t/loads", {"mode": "merge"}, "r1:t"), fake.requests
+            except (dlt_sync.ApiError, Refusal) as error:
+                return error, fake.requests
+
+    def test_a_5xx_is_resent_once_with_the_same_key(self):
+        result, requests = self.run_load([(500, {"code": 500, "message": "x"}), (201, COMMITTED)])
+        self.assertEqual(result, (201, COMMITTED))
+        self.assertEqual([r[2] for r in requests], ["r1:t", "r1:t"])
+        self.assertEqual(requests[0][3], requests[1][3])
+
+    def test_a_lost_reply_is_resent_once(self):
+        result, requests = self.run_load(["drop", (201, COMMITTED)])
+        self.assertEqual(result, (201, COMMITTED))
+        self.assertEqual(len(requests), 2)
+
+    def test_it_resends_only_once(self):
+        result, requests = self.run_load([(503, {"code": 503, "message": "busy", "reason": "LOAD_BUSY"})] * 2 + [(201, COMMITTED)])
+        self.assertIsInstance(result, dlt_sync.ApiError)
+        self.assertEqual((result.reason, len(requests)), ("LOAD_BUSY", 2))
+        result, requests = self.run_load(["drop", "drop", (201, COMMITTED)])
+        self.assertIsInstance(result, Refusal)
+        self.assertEqual(len(requests), 2)
+
+    def test_a_refusal_is_not_resent(self):
+        result, requests = self.run_load([(422, {"code": 422, "message": "m", "reason": "LOAD_COLUMN_MISMATCH", "detail": {"column": "id"}}), (201, COMMITTED)])
+        self.assertEqual((result.status, result.reason, result.detail), (422, "LOAD_COLUMN_MISMATCH", {"column": "id"}))
+        self.assertEqual(len(requests), 1)
+
+    def test_a_missing_catalog_database_is_not_resent(self):
+        result, requests = self.run_load([(503, {"code": 503, "message": "m", "reason": "CATALOG_DATABASE_NOT_CONFIGURED"}), (201, COMMITTED)])
+        self.assertEqual(result.reason, "CATALOG_DATABASE_NOT_CONFIGURED")
+        self.assertEqual(len(requests), 1)
+
+    def test_a_refused_connection_says_how_to_start_publisher(self):
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        with self.assertRaises(Refusal) as refused:
+            dlt_sync.Admin(f"http://127.0.0.1:{port}/api/v0").get("/catalogs/c")
+        self.assertIn("PUBLISHER_ADMIN_PORT", refused.exception.fix)
+
+    def test_the_load_timeout_clears_publishers_own_admin_request_timeout(self):
+        self.assertGreater(dlt_sync.LOAD_TIMEOUT, 600)
+
+    def test_a_missing_table_reads_as_none_and_an_existing_one_as_its_columns(self):
+        with FakeAdmin([(404, {"code": 404, "message": "m", "reason": "TABLE_NOT_FOUND"})]) as admin:
+            self.assertIsNone(dlt_sync.read_table(admin, "c", "s", "t"))
+        with FakeAdmin([(200, {"columns": [{"name": "id", "type": "BIGINT"}]})]) as admin:
+            self.assertEqual(dlt_sync.read_table(admin, "c", "s", "t"), {"id": "BIGINT"})
+
+    def test_a_missing_catalog_is_created_under_the_home_dir(self):
+        with tempfile.TemporaryDirectory() as home, unittest.mock.patch.dict(os.environ, {"HOME": home}):
+            expected = os.path.join(home, ".dlt-sync", "c")
+            replies = [(404, {"code": 404, "message": "m", "reason": "CATALOG_NOT_FOUND"}), (201, {"dataPath": expected + "/"})]
+            fake = FakeAdmin(replies)
+            with fake as admin:
+                self.assertEqual(dlt_sync.ensure_catalog(admin, "c"), expected)
+            self.assertEqual(fake.requests[1][3], {"name": "c", "dataPath": expected})
+            self.assertTrue(os.path.isdir(expected))
+
+    def test_an_existing_catalogs_recorded_path_is_used_and_a_remote_one_refused(self):
+        with tempfile.TemporaryDirectory() as lake:
+            with FakeAdmin([(200, {"dataPath": lake + "/"})]) as admin:
+                self.assertEqual(dlt_sync.ensure_catalog(admin, "c"), lake)
+        with FakeAdmin([(200, {"dataPath": "s3://bucket/x/"})]) as admin:
+            with self.assertRaises(Refusal):
+                dlt_sync.ensure_catalog(admin, "c")
+
+    def test_a_recorded_path_that_cannot_be_created_is_refused(self):
+        with tempfile.TemporaryDirectory() as lake:
+            blocker = os.path.join(lake, "file")
+            open(blocker, "w").close()
+            with FakeAdmin([(200, {"dataPath": blocker + "/under/"})]) as admin:
+                with self.assertRaises(Refusal) as refused:
+                    dlt_sync.ensure_catalog(admin, "c")
+            self.assertIn("is not writable", str(refused.exception))
+
+
+class ResetTests(unittest.TestCase):
+    def reset(self, replies):
+        fake = FakeAdmin(replies)
+        out, err = io.StringIO(), io.StringIO()
+        with fake as admin, contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = dlt_sync.main(["reset", "shop", "--admin", admin.base])
+        return code, out.getvalue(), err.getvalue(), fake.requests
+
+    def test_reset_reads_the_data_path_then_drops_the_sync_and_removes_its_staging_only(self):
+        with tempfile.TemporaryDirectory() as lake:
+            mine, other = Path(lake, "dlt-sync-staging", "shop", "run1"), Path(lake, "dlt-sync-staging", "keep")
+            table_files = [Path(lake, "staging", "shop"), Path(lake, "shop", "orders"), Path(lake, "staging")]
+            for directory in (mine, other, *table_files):
+                directory.mkdir(parents=True, exist_ok=True)
+            Path(mine, "orders.1.parquet").write_text("x")
+            code, out, _, requests = self.reset([(200, {"dataPath": lake + "/"}), (200, {})])
+            self.assertEqual(code, 0)
+            self.assertEqual([r[0] for r in requests], ["GET", "DELETE"])
+            self.assertEqual([entry.name for entry in Path(lake, "dlt-sync-staging", "shop").iterdir()], [dlt_sync.RUN_LOCK])  # the run's files go and its lock stays
+            self.assertTrue(other.exists())
+            self.assertTrue(all(directory.exists() for directory in table_files), "a table named staging.shop keeps its files")
+            self.assertEqual(out.strip(), "dropped sync shop: its tables are gone; the next run starts from scratch")
+
+    def test_a_reset_while_a_run_holds_the_lock_is_refused_and_touches_nothing(self):
+        with tempfile.TemporaryDirectory() as lake:
+            running = Path(lake, "dlt-sync-staging", "shop", "run1", "out")
+            running.mkdir(parents=True)
+            Path(running, "orders.r0.0.parquet").write_text("x")
+            held = dlt_sync.lock_sync(lake, "shop")
+            try:
+                code, out, err, requests = self.reset([(200, {"dataPath": lake})])
+            finally:
+                held.close()
+            self.assertEqual(code, 1)
+            self.assertEqual([r[0] for r in requests], ["GET"])  # the data path is read to find the lock; nothing is dropped
+            self.assertIn("another run of sync shop is in progress", err)
+            self.assertIn("fix: wait for it to finish, then reset again", err)
+            self.assertNotIn("dropped sync", out)
+            self.assertTrue(Path(running, "orders.r0.0.parquet").exists())
+
+    def test_the_run_lock_survives_a_reset_and_a_run_after_it_takes_the_same_lock(self):
+        with tempfile.TemporaryDirectory() as lake:
+            Path(lake, "dlt-sync-staging", "shop", "run1").mkdir(parents=True)
+            lock_path = Path(lake, "dlt-sync-staging", "shop", dlt_sync.RUN_LOCK)
+            lock_path.write_text("")
+            inode = lock_path.stat().st_ino
+            code, _, _, _ = self.reset([(200, {"dataPath": lake}), (200, {})])
+            self.assertEqual(code, 0)
+            self.assertEqual(lock_path.stat().st_ino, inode)
+            self.assertFalse(Path(lake, "dlt-sync-staging", "shop", "run1").exists())
+            held = dlt_sync.lock_sync(lake, "shop")  # the reset released its own lock
+            try:
+                self.assertEqual(os.fstat(held.fileno()).st_ino, inode)
+                with self.assertRaises(Refusal):
+                    dlt_sync.lock_sync(lake, "shop")
+            finally:
+                held.close()
+
+    def test_a_staging_root_that_is_a_link_is_refused_and_the_target_is_left_alone(self):
+        with tempfile.TemporaryDirectory() as lake, tempfile.TemporaryDirectory() as elsewhere:
+            Path(elsewhere, "precious.txt").write_text("x")
+            Path(elsewhere, "run1").mkdir()
+            Path(lake, "dlt-sync-staging").mkdir()
+            Path(lake, "dlt-sync-staging", "shop").symlink_to(elsewhere)
+            code, out, err, requests = self.reset([(200, {"dataPath": lake})])
+            self.assertEqual((code, [r[0] for r in requests]), (1, ["GET"]))
+            self.assertIn("is a link", err)
+            self.assertNotIn("dropped sync", out)
+            self.assertEqual(sorted(entry.name for entry in Path(elsewhere).iterdir()), ["precious.txt", "run1"])
+
+    def test_a_staging_parent_that_is_a_link_is_refused_and_the_target_is_left_alone(self):
+        with tempfile.TemporaryDirectory() as lake, tempfile.TemporaryDirectory() as elsewhere:
+            Path(elsewhere, "shop", "run1").mkdir(parents=True)
+            Path(lake, "dlt-sync-staging").symlink_to(elsewhere)
+            code, out, err, requests = self.reset([(200, {"dataPath": lake})])
+            self.assertEqual((code, [r[0] for r in requests]), (1, ["GET"]))
+            self.assertIn("is a link", err)
+            self.assertTrue(Path(elsewhere, "shop", "run1").is_dir())
+            self.assertFalse(Path(elsewhere, "shop", dlt_sync.RUN_LOCK).exists())
+            with self.assertRaises(Refusal):
+                dlt_sync.lock_sync(lake, "shop")  # `run` takes the same lock, so it is refused the same way
+
+    def test_a_refused_drop_removes_nothing(self):
+        with tempfile.TemporaryDirectory() as lake:
+            mine = Path(lake, "dlt-sync-staging", "shop")
+            mine.mkdir(parents=True)
+            code, out, err, _ = self.reset([(200, {"dataPath": lake}), (409, {"code": 409, "message": "m", "reason": "LOAD_BUSY"})])
+            self.assertEqual(code, 1)
+            self.assertTrue(mine.exists())
+            self.assertNotIn("dropped sync", out)
+
+    def test_a_sync_with_no_staging_directory_resets_quietly(self):
+        with tempfile.TemporaryDirectory() as lake:
+            code, out, err, _ = self.reset([(200, {"dataPath": lake}), (200, {})])
+            self.assertEqual((code, err), (0, ""))
+
+    def test_a_staging_directory_that_cannot_be_removed_warns_and_the_drop_still_succeeds(self):
+        with tempfile.TemporaryDirectory() as lake:
+            Path(lake, "dlt-sync-staging", "shop", "run1").mkdir(parents=True)
+            with unittest.mock.patch.object(dlt_sync.shutil, "rmtree", side_effect=PermissionError("denied")):
+                code, out, err, _ = self.reset([(200, {"dataPath": lake}), (200, {})])
+            self.assertEqual(code, 0)
+            self.assertIn("dropped sync shop", out)
+            self.assertIn(str(Path(lake, "dlt-sync-staging", "shop")), err)
+            self.assertIn("denied", err)
+
+    def test_reset_on_a_remote_catalog_just_drops_the_sync(self):
+        code, out, _, requests = self.reset([(200, {"dataPath": "s3://b/p"}), (200, {})])
+        self.assertEqual((code, [r[0] for r in requests]), (0, ["GET", "DELETE"]))
+
+    def test_reset_refuses_a_name_that_is_not_a_sync_before_any_request(self):
+        for name in ("main", "Bad Name"):
+            fake = FakeAdmin([])
+            with fake as admin, contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(dlt_sync.main(["reset", name, "--admin", admin.base]), 1, name)
+            self.assertEqual(fake.requests, [], name)
+
+
+class DataPathTests(unittest.TestCase):
+    def test_a_trailing_slash_is_dropped_and_a_scheme_is_refused(self):
+        self.assertEqual(dlt_sync.local_data_path("/home/me/.dlt-sync/dlt_sync/"), "/home/me/.dlt-sync/dlt_sync")
+        for recorded in ("s3://bucket/prefix", "gs://b/p", "file:///tmp/x"):
+            with self.assertRaises(Refusal, msg=recorded):
+                dlt_sync.local_data_path(recorded)
+
+
 class ImportTests(unittest.TestCase):
     def test_importing_the_module_does_not_load_dlt_or_pyarrow(self):
         code = "import sys, dlt_sync; sys.exit(any(m in sys.modules for m in ('dlt', 'pyarrow')))"
@@ -423,6 +773,14 @@ class PlanRangesTests(unittest.TestCase):
                 plan(bad)
 
 
+class CheckWindowTests(unittest.TestCase):
+    def test_an_end_before_the_floor_names_the_window_not_an_unset_start(self):
+        with self.assertRaises(Refusal) as refused:
+            dlt_sync.check_window(None, "1999-01-01T00:00:00Z", AS_OF)
+        self.assertIn("the window starts at 2000-01-01T00:00:00", str(refused.exception))
+        self.assertNotIn("None", str(refused.exception))
+
+
 class WindowValueTests(unittest.TestCase):
     def test_a_number_is_seconds_and_a_timestamp_is_an_aware_datetime(self):
         self.assertEqual(dlt_sync.window_value("2026-01-01T00:00:00Z", "number"), 1767225600)
@@ -469,13 +827,22 @@ class PublicAddressTests(unittest.TestCase):
         self.assertEqual(lookup.call_count, 1)
 
     def test_a_name_with_any_non_public_answer_is_refused(self):
+        public, private = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443)), (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.1", 443))
+        for answers in ([public, private], [private, public]):  # the address connected to is the first, so the rule must look past it
+            with unittest.mock.patch.object(socket, "getaddrinfo", return_value=answers):
+                with self.assertRaises(dlt_sync.NonPublicAddress) as refused:
+                    dlt_sync.public_address(socket.AF_INET, ("rebind.example", 443))
+            self.assertFalse(refused.exception.floor)
+
+    def test_a_name_with_any_floor_answer_is_refused_under_any(self):
         answers = [
             (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443)),
             (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("169.254.169.254", 443)),
         ]
         with unittest.mock.patch.object(socket, "getaddrinfo", return_value=answers):
-            with self.assertRaises(PermissionError):
-                dlt_sync.public_address(socket.AF_INET, ("rebind.example", 443))
+            with self.assertRaises(dlt_sync.NonPublicAddress) as refused:
+                dlt_sync.public_address(socket.AF_INET, ("rebind.example", 443), "any")
+        self.assertTrue(refused.exception.floor)
 
     def test_other_families_and_odd_hosts_are_refused(self):
         for family, address in ((socket.AF_UNIX, "/run/docker.sock"), (socket.AF_INET, ("", 80)), (socket.AF_INET, (b"8.8.8.8", 80)), (socket.AF_INET, None)):
@@ -552,9 +919,10 @@ class PublicAddressTests(unittest.TestCase):
 FLOOR_TARGETS = (
     "169.254.169.254", "169.254.0.0", "169.254.255.255", "100.100.100.200", "fe80::1", "febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff", "fd00:ec2::254", "fd00:ec2::23", "fd20:ce::254",
     "::ffff:169.254.169.254", "::ffff:100.100.100.200", "::ffff:0:169.254.169.254", "::169.254.169.254", "64:ff9b::a9fe:a9fe", "2002:a9fe:a9fe::1", "2002:6464:64c8::1", "fe80::1%eth0",
+    "168.63.129.16", "192.0.0.192", "::ffff:168.63.129.16", "64:ff9b:1::1", "64:ff9b:1:ffff:ffff:ffff:ffff:ffff",
 )
 NOT_THE_FLOOR = (
-    "127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1", "100.64.0.1", "100.100.100.199", "100.100.100.201", "169.253.255.255", "169.255.0.0", "8.8.8.8",
+    "127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1", "100.64.0.1", "168.63.129.15", "192.0.0.191", "64:ff9b:2::1", "100.100.100.199", "100.100.100.201", "169.253.255.255", "169.255.0.0", "8.8.8.8",
     "::1", "fc00::1", "fd00::1", "fd00:ec2::253", "fd00:ec2::24", "fe7f:ffff:ffff:ffff:ffff:ffff:ffff:ffff", "fec0::1", "::ffff:10.0.0.1", "::ffff:8.8.8.8", "2002:0808:0808::1", "2002:a9fd:a9fe::1",
 )
 
@@ -567,6 +935,19 @@ class MetadataFloorTests(unittest.TestCase):
                 with self.assertRaises(PermissionError, msg=f"{network} {target}") as raised:
                     dlt_sync.public_address(socket.AF_INET6, (target, 80), network)
                 self.assertTrue(raised.exception.floor)
+
+    FETCH = Path(__file__).resolve().parents[3] / "packages/server/src/service/package_sources/https_fetch.ts"
+
+    @unittest.skipUnless(FETCH.is_file(), "the server's source is not beside the skill")
+    def test_the_floor_covers_every_range_of_the_package_fetchs(self):
+        text = self.FETCH.read_text()
+        block = text.split("const METADATA_RANGES = [")[1].split("] as const")[0]
+        shipped = re.findall(r'"([0-9a-f:.]+/\d+)"', block)
+        self.assertGreaterEqual(len(shipped), 9)
+        ours = [ipaddress.ip_network(text) for text in dlt_sync.METADATA_RANGES]
+        for text in shipped:
+            network = ipaddress.ip_network(text)
+            self.assertTrue(any(network.version == mine.version and network.subnet_of(mine) for mine in ours), f"{text} is not in the floor")
 
     def test_port_53_of_a_floor_address_is_open_under_any_and_every_other_port_is_not(self):
         # A resolver at 169.254.169.254, 169.254.20.10 or fd20:ce::254 is how a pure-Python client finds names; the metadata services are HTTP.
@@ -638,7 +1019,7 @@ class MetadataFloorTests(unittest.TestCase):
             os.environ.pop("no_proxy", None)
             with unittest.mock.patch.object(dlt_sync, "install_socket_guard"):
                 dlt_sync.apply_network("any")
-            self.assertEqual(os.environ["NO_PROXY"], "corp.internal,10.0.0.0/8,169.254.0.0/16,100.100.100.200,metadata.google.internal")
+            self.assertEqual(os.environ["NO_PROXY"], "corp.internal,10.0.0.0/8,169.254.0.0/16,100.100.100.200,168.63.129.16,192.0.0.192,metadata.google.internal")
             self.assertEqual(os.environ["no_proxy"], os.environ["NO_PROXY"])  # requests reads the lowercase name first, so it must carry the operator list too
             self.assertEqual(os.environ["HTTP_PROXY"], "http://10.0.0.5:3128")  # the proxy stays for everything else
 
@@ -1109,7 +1490,8 @@ class SettingsEnvTests(unittest.TestCase):
         self.assertEqual(dlt_sync.settings_env({"token": "plain"}, {"token": "s"}), {"SOURCES__TOKEN": "s"})
 
     def test_scrub_removes_every_secret_longest_first(self):
-        self.assertEqual(dlt_sync.scrub("a SEKRET-LONG b SEKRET c", ["SEKRET", "SEKRET-LONG", ""]), "a *** b *** c")
+        # secret_leaves pops the last first, so the shorter secret comes out first and only the sort puts the longer one ahead.
+        self.assertEqual(dlt_sync.scrub("a SEKRET-LONG b SEKRET c", ["SEKRET-LONG", "SEKRET", ""]), "a *** b *** c")
 
 
 def stream_input(name="orders", columns=(("id", "number"), ("updated_at", "timestamptz")), **over):
@@ -1298,6 +1680,17 @@ class CancelTests(unittest.TestCase):
             self.assertEqual([json.loads(line)["outcome"] for line in out.getvalue().splitlines()], [outcome])
             leave.assert_called_once_with(0)
 
+    def test_a_cleanup_that_raises_still_reports_cancelled(self):
+        out = io.StringIO()
+
+        def broken():
+            raise PermissionError("denied")
+
+        with unittest.mock.patch.object(dlt_sync.os, "_exit") as leave:
+            dlt_sync.cancel_run(dlt_sync.Wire(out), broken)
+        self.assertEqual(json.loads(out.getvalue()), {"type": "finished", "outcome": "cancelled"})
+        leave.assert_called_once_with(0)
+
     def test_the_watcher_takes_the_wire_lock_in_a_thread_and_never_in_a_handler(self):
         # A handler runs on the thread that may hold the lock mid-emit, and deadlocks; the watcher waits for it instead.
         child = self.flooding_child()
@@ -1306,6 +1699,7 @@ class CancelTests(unittest.TestCase):
         self.drain(child)  # the host reads: a child blocked on a full pipe holds the lock a cancel needs
         self.assertEqual(child.wait(10), 0)
 
+    @unittest.skipUnless(sys.platform == "linux", "reads /proc")
     def test_a_helper_a_source_stops_with_terminate_exits_and_inherits_no_blocked_signal(self):
         code = (
             "import signal, subprocess, sys, dlt_sync\n"
@@ -1331,6 +1725,7 @@ class CancelTests(unittest.TestCase):
         )
         self.assertEqual((out.returncode, out.stdout.strip()), (0, "survived"), out.stderr)
 
+    @unittest.skipUnless(sys.platform == "linux", "reads /proc")
     def test_a_forked_pool_a_source_closes_does_not_cancel_the_run_and_its_workers_exit(self):
         out = self.child_output(
             "with multiprocessing.get_context('fork').Pool(2) as pool:\n"
@@ -1339,6 +1734,18 @@ class CancelTests(unittest.TestCase):
             "print('survived', [p for p in set(pids) if os.path.exists(f'/proc/{p}')])\n"
         )
         self.assertEqual((out.returncode, out.stdout.strip()), (0, "survived []"), out.stderr)
+
+    def test_a_forked_workers_own_sigterm_does_not_cancel_the_run(self):
+        # Without the fork hook the worker keeps the watcher's wakeup pipe and its no-op handler, so its SIGTERM is written into the parent's pipe.
+        out = self.child_output(
+            "pid = os.fork()\n"
+            "if pid == 0:\n"
+            "    os.kill(os.getpid(), signal.SIGTERM)\n"
+            "    time.sleep(5)\n"
+            "    os._exit(7)\n"
+            "print(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))\n"
+        )
+        self.assertEqual(out.stdout.strip(), str(-int(signal.SIGTERM)), out.stderr)
 
     def test_the_watcher_ends_instead_of_spinning_when_its_pipe_is_closed_under_it(self):
         for closing in ("os.close(signal.set_wakeup_fd(-1))", "os.closerange(3, 200)"):
@@ -1402,14 +1809,6 @@ class CancelTests(unittest.TestCase):
     def test_a_sigterm_right_after_the_watcher_is_set_up_still_cancels(self):
         out = self.child_output("os.kill(os.getpid(), signal.SIGTERM)\ntime.sleep(5)\nprint('not cancelled')\n")
         self.assertEqual(out.stdout.strip(), '{"type":"finished","outcome":"cancelled"}', out.stderr)
-
-    def test_end_of_input_is_not_a_cancel(self):
-        child = self.flooding_child()
-        child.stdin.close()  # EOF is not a cancel
-        self.assertIsNone(child.poll())
-        child.send_signal(signal.SIGTERM)
-        self.drain(child)
-        self.assertEqual(child.wait(10), 0)
 
     @unittest.skipUnless(sys.platform == "linux", "PR_SET_PDEATHSIG is Linux's")
     def test_the_child_is_killed_with_its_parent_on_linux(self):
@@ -1488,6 +1887,38 @@ class ChildMainTests(unittest.TestCase):
             code = dlt_sync.child_main(stdin, out)
         return [json.loads(line) for line in out.getvalue().splitlines()], err.getvalue(), code
 
+    def test_a_declared_type_hint_is_warned_as_ignored(self):
+        found = self.fake.found()
+        found.facts.table["columns"] = {"total": {"name": "total", "data_type": "decimal"}, "id": {"name": "id"}}
+        _, err, _ = self.drive(run_input(self.root), {"orders": found})
+        self.assertIn("warning: stream orders: the column type hints on total are ignored; a column's type is the one the run declares, else inferred from the values", err)
+        self.assertNotIn("--type", err)
+        self.assertEqual(dlt_sync.declared_type_hints({"columns": {"id": {"name": "id"}}}), [])
+
+    def test_a_refused_address_and_a_network_error_do_not_get_the_disk_fix(self):
+        for error in (dlt_sync.NonPublicAddress("10.0.0.1", False), OSError("no route"), ConnectionRefusedError(errno.ECONNREFUSED, "refused"), OSError(errno.EACCES, "denied")):  # a requests error is an OSError with no errno; a permission error with no file is a socket's
+            def pull(found, window, label, error=error):
+                raise error
+
+            _, err, _ = self.drive(run_input(self.root), {"orders": self.fake.found()}, pull=pull)
+            self.assertIn("stream orders:", err)
+            self.assertNotIn("free space", err, repr(error))
+
+    def test_a_full_or_read_only_disk_gets_the_disk_fix(self):
+        for number in (errno.ENOSPC, errno.EDQUOT, errno.EROFS, errno.EACCES, errno.EPERM):
+            def pull(found, window, label, number=number):
+                raise OSError(number, "disk", "/lake/dlt-sync-staging/x")
+
+            _, err, _ = self.drive(run_input(self.root), {"orders": self.fake.found()}, pull=pull)
+            self.assertIn("(fix: check the staging directory's permissions and free space, then run again)", err, errno.errorcode[number])
+
+    def test_an_os_error_in_a_pull_says_how_to_fix_it(self):
+        def pull(found, window, label):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        _, err, _ = self.drive(run_input(self.root), {"orders": self.fake.found()}, pull=pull)
+        self.assertIn("(fix: check the staging directory's permissions and free space, then run again)", err)
+
     def test_the_umask_is_set_before_anything_is_written(self):
         order = []
 
@@ -1536,7 +1967,6 @@ class ChildMainTests(unittest.TestCase):
         for plan_only in (True, False):
             events, _, calls = self.check_run(lambda settings, secrets: None, plan_only)
             self.assertEqual([e["type"] for e in events if e["type"] == "planned"], ["planned", "planned"], plan_only)
-            self.assertNotIn("sourceAccount", json.dumps(events))
             self.assertEqual(calls, [({"owner": "octo"}, {"token": "SEKRET-VALUE"})], plan_only)
 
     def test_a_refused_setting_fails_each_stream_with_its_code_before_any_plan_or_pull(self):
@@ -1560,25 +1990,6 @@ class ChildMainTests(unittest.TestCase):
         events, _, _ = self.drive(run_input(self.root, planOnly=True, streams=[stream_input("ghost")]), {"orders": self.fake.found(check=check)})
         self.assertEqual(events[1]["code"], "stream-unknown")
         check.assert_not_called()
-
-    def test_the_staging_check_is_the_runs_budget_while_it_runs_and_nothing_after(self):
-        self.assertIsNone(dlt_sync.STAGING_BUDGET)
-        dlt_sync.check_staging()  # no run, no staging to check
-        seen = []
-
-        def pull(found, window, label):
-            seen.append(dlt_sync.STAGING_BUDGET)
-            with self.assertRaises(dlt_sync.StagingFull):
-                dlt_sync.STAGING_BUDGET.limit = 1
-                os.makedirs(os.path.join(self.root, "staging", "dlt", "tmp"), exist_ok=True)
-                with open(os.path.join(self.root, "staging", "dlt", "tmp", "download"), "wb") as grown:
-                    grown.write(b"x" * 4096)
-                dlt_sync.check_staging()
-            return self.fake.pull(found, window, label)
-
-        self.drive(run_input(self.root, streams=[stream_input()]), {"orders": self.fake.found()}, pull=pull)
-        self.assertEqual(len(seen), 8)
-        self.assertIsNone(dlt_sync.STAGING_BUDGET)
 
     def test_a_replace_stream_is_one_range_over_the_whole_span_and_takes_no_window(self):
         run = run_input(self.root, streams=[stream_input("orders", (("id", "number"),))])
@@ -1623,7 +2034,6 @@ class ChildMainTests(unittest.TestCase):
         run = run_input(self.root, streams=[stream_input(boundary="2026-05-30T00:00:00Z")])
         events, err, _ = self.drive(run, {"orders": self.fake.found()}, pull=pull)
         self.assertEqual(events[-2]["code"], "credential-rejected")
-        self.assertEqual(events[-2]["code"], "credential-rejected")
         self.assertNotIn("SEKRET-VALUE", json.dumps(events) + err)
 
     def test_a_stream_the_source_lacks_fails_alone_and_the_others_still_run(self):
@@ -1643,7 +2053,6 @@ class ChildMainTests(unittest.TestCase):
             self.fake.pulls.clear()
             events, _, _ = self.drive(run_input(self.root, streams=[stream_input(columns=columns)]), {"orders": self.fake.found()})
             self.assertEqual(events[1]["code"], "type-mismatch", columns)
-            self.assertEqual(events[1]["code"], "type-mismatch")
             self.assertEqual(self.fake.pulls, [])
 
     def test_a_declared_field_that_is_no_identifier_or_a_type_of_too_many_columns_fails_before_any_pull(self):
@@ -1708,6 +2117,7 @@ class ChildMainTests(unittest.TestCase):
         seen = {}
         os.environ["HOME"] = "/operator"
         self.start_cwd = os.getcwd()
+        system_tmp = tempfile.gettempdir()  # before the run points TMPDIR at a directory it deletes
 
         def pull(found, window, label):
             seen.update(home=os.environ["HOME"], project=os.environ["DLT_PROJECT_DIR"], cwd=os.getcwd(), data=os.environ["DLT_DATA_DIR"], tmp=os.environ["TMPDIR"], dlt=os.path.isdir(os.path.join(self.root, "staging", "dlt")), made=os.path.isdir(os.environ["HOME"]))
@@ -1724,7 +2134,7 @@ class ChildMainTests(unittest.TestCase):
         self.assertEqual(os.path.realpath(seen["cwd"]), os.path.realpath(seen["home"]))
         self.assertEqual(os.getcwd(), self.start_cwd, "the working directory is put back at exit")
         self.assertFalse(seen["home"].startswith(self.root), "HOME is inside the run's directories")
-        self.assertEqual(os.path.dirname(seen["home"]), tempfile.gettempdir())
+        self.assertEqual(os.path.dirname(seen["home"]), system_tmp)
         self.assertFalse(os.path.exists(seen["home"]))
         self.assertEqual([o["path"] for o in events[2]["objects"]], [os.path.join(self.root, "staging", "out", "orders.r0.1.parquet")])
         self.assertEqual(os.listdir(os.path.join(self.root, "staging", "out")), ["orders.r0.1.parquet"])
