@@ -16,8 +16,10 @@
  * between runs (clocks, durations, ids, paths, memory) and the listing of
  * each versioned package's versions.
  *
- * Regenerate after an intended change:
- *    UPDATE_GOLDEN=1 bun test src/service/core/domain_lifecycle_status_characterize.spec.ts
+ * A long-term golden, so it runs in the nightly suite, not on every pull
+ * request (test_helpers/nightly.ts). Run or regenerate it by hand:
+ *    PUBLISHER_TEST_NIGHTLY=true bun test src/service/core/domain_lifecycle_status_characterize.spec.ts
+ *    PUBLISHER_TEST_NIGHTLY=true UPDATE_GOLDEN=1 bun test src/service/core/domain_lifecycle_status_characterize.spec.ts
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -29,6 +31,7 @@ import {
    type DomainServer,
    GOOD_MODEL,
 } from "../../test_helpers/domain_harness";
+import { NIGHTLY } from "../../test_helpers/nightly";
 import { parsePackageName } from "./identity";
 
 const GOLDEN = path.join(
@@ -146,6 +149,7 @@ function manifestFile(): string {
 }
 
 beforeAll(async () => {
+   if (!NIGHTLY) return;
    server = await bootDomainServer(
       [
          { name: "dev", packages: ["a", "b"] },
@@ -264,22 +268,25 @@ afterAll(async () => {
    await server?.close();
 });
 
-describe("the lifecycle, as /status and the version listing answer it", () => {
-   it("matches the golden", () => {
-      if (process.env.UPDATE_GOLDEN) {
-         fs.mkdirSync(path.dirname(GOLDEN), { recursive: true });
-         fs.writeFileSync(GOLDEN, JSON.stringify(golden, null, 3) + "\n");
-      }
-      const expected = JSON.parse(fs.readFileSync(GOLDEN, "utf8")) as Record<
-         string,
-         unknown
-      >;
-      expect(Object.keys(golden)).toEqual(Object.keys(expected));
-      for (const name of Object.keys(expected)) {
-         expect({ step: name, ...(golden[name] as object) }).toEqual({
-            step: name,
-            ...(expected[name] as object),
-         });
-      }
-   });
-});
+describe.skipIf(!NIGHTLY)(
+   "the lifecycle, as /status and the version listing answer it",
+   () => {
+      it("matches the golden", () => {
+         if (process.env.UPDATE_GOLDEN) {
+            fs.mkdirSync(path.dirname(GOLDEN), { recursive: true });
+            fs.writeFileSync(GOLDEN, JSON.stringify(golden, null, 3) + "\n");
+         }
+         const expected = JSON.parse(fs.readFileSync(GOLDEN, "utf8")) as Record<
+            string,
+            unknown
+         >;
+         expect(Object.keys(golden)).toEqual(Object.keys(expected));
+         for (const name of Object.keys(expected)) {
+            expect({ step: name, ...(golden[name] as object) }).toEqual({
+               step: name,
+               ...(expected[name] as object),
+            });
+         }
+      });
+   },
+);
