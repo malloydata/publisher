@@ -35,15 +35,17 @@ Changes to the annotation surface and the API surface need the maintainer's revi
 [`.github/CODEOWNERS`](../.github/CODEOWNERS), which lists exactly those files.
 
 An agent merges with `node scripts/release/merge-when-green.mjs <pr>...`. It pins each PR's head,
-waits while any workflow run for that head is queued, running or waiting, then waits until every
-check the `main-2` ruleset requires has reported by name and passed or was skipped, and merges with
-`--squash --admin --match-head-commit`. A failed required check holds the PR and exits 1 naming it,
-with no rerun: a flake gets its `ci:flake` issue first. A GitHub outage is retried with backoff.
-`--base` names the target branch (default `main`); `--base release/<minor>` refuses until #2912's
-reviewer marker is on main. If a changed
-file matches a CODEOWNERS pattern it holds the PR until the code owner approved that same head, by a
-review on the commit or by a PR comment that starts with `Maintainer review` and contains
-`approved at head <first 10 characters of the sha>`. A new push makes an old approval void.
+waits while any run of a workflow that reports a required check is queued, running or waiting for
+that head, then waits until every check the base branch's rules require has reported by name and
+passed or was skipped, and merges with `--squash --admin --match-head-commit`. A failed required
+check holds the PR and exits 1 naming it, with no rerun: a flake gets its `ci:flake` issue first. A
+GitHub outage is retried with backoff. A required check that never reports, or a run queued longer
+than `--wait-timeout` minutes (default 90), exits 2 naming it. A PR found merged at a head other
+than the pin exits 1. If a changed file matches a CODEOWNERS pattern it holds the PR until the code
+owner approved that same head, by a review on the commit or by a PR comment whose first line is
+exactly `Maintainer review (YYYY-MM-DD): approved at head <first 10 characters of the sha>`. A new
+push makes an old approval void. `--base` names the target branch (default `main`);
+`--base release/<minor>` refuses until #2912's reviewer marker is on main.
 `--dry-run` prints the decisions only.
 
 ## Issues, labels and states
