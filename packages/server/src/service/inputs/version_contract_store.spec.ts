@@ -181,9 +181,9 @@ describe("a version's input contract, standalone", () => {
       // A row left for other content (a version deleted and published
       // again under its id): written past the store's version check.
       await db.run(
-         `UPDATE version_contracts SET content_hash = 'other-content', contract = ?, captured_at = CAST(? AS TIMESTAMP)
+         `UPDATE version_contracts SET content_hash = 'other-content', contract = ?
           WHERE environment_id = ? AND package_name = ? AND version_id = ?`,
-         [JSON.stringify(marked), marked.capturedAt, ENV_ID, PKG, "1.0.0"],
+         [JSON.stringify(marked), ENV_ID, PKG, "1.0.0"],
       );
       const restarted = await version(await newEnvironment(), "1.0.0");
       expect(restarted.capturedInputContract()).toBe(true);

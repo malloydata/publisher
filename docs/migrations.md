@@ -358,8 +358,8 @@ The embedded store's engine sets three limits worth knowing before writing the S
   the old table a release later, with a guarded drop.
 - A column follows the same two steps. In release N, stop reading and writing it and add it to
   `RETIRED_COLUMNS` (`src/storage/duckdb/schema_shape.ts`), so N's shape check accepts a store without it.
-  In N+1, drop it with a `compatibleWithPrior: true` migration (dropping and recreating any index on the
-  table first) and take it out of `RETIRED_COLUMNS`. N is then the oldest release N+1 can roll back to.
+  In N+1, drop it with a `compatibleWithPrior: true` migration (on DuckDB, dropping and recreating any
+  index on the table first) and take it out of `RETIRED_COLUMNS`. N is then the oldest release N+1 can roll back to.
   A retired column that is `NOT NULL` with no default must still be written while it exists, and must not
   be named once N+1 has dropped it: N asks the store whether it has the column before each insert
   (`retiredManifestPath` in `PackageRepository.ts`). Changing its default or nullability in N instead is
