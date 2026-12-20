@@ -230,8 +230,8 @@ export const RETIRED_TABLES: ReadonlySet<string> = new Set([
 
 /**
  * Every way `onDisk` falls short of `declared`, one line each: a declared
- * table or column it lacks (a retired table excepted, see RETIRED_TABLES), and a column whose type, nullability, default or
- * constraints differ. Empty when the store holds everything declared at the
+ * table or column it lacks (a retired table excepted, see RETIRED_TABLES),
+ * and a column whose type, nullability, default or constraints differ. Empty when the store holds everything declared at the
  * declared shape. What the store holds beyond that (a table or column a newer
  * release added, a relic no release reads) is not a difference: an older
  * release ignores what it does not know.

@@ -26,7 +26,8 @@ refusal means.
 5. Builds the schema the migrations declare in an empty in-memory database and compares the store with it:
    every declared table and column, with its type, nullability, default and constraints. A difference refuses
    the store: `PUBLISHER_STORE_SCHEMA_MISMATCH`, naming each one. What the store holds beyond the declaration
-   (a newer release's table or column, a relic no release reads) is left alone.
+   (a newer release's table or column, a relic no release reads) is left alone. A retired table (`RETIRED_TABLES`, see
+   [Dropping a table](#dropping-a-table)) the store lacks is not a difference.
 
 ```mermaid
 flowchart TD
@@ -330,8 +331,8 @@ release tags by `generate_schema_history.ts` there.
 
 ### Dropping a table
 
-A table an earlier migration creates stays declared by that migration forever, and every release's shape check
-refuses a store that lacks a table it declares. So a table cannot be dropped in the same release that stops
+A table an earlier migration creates stays declared by that migration forever, and the shape check of every
+release before 0.28.3 refuses a store that lacks a table it declares. So a table cannot be dropped in the same release that stops
 using it, not even by a migration marked `compatibleWithPrior: true`: the release before would refuse the store
 with `PUBLISHER_STORE_SCHEMA_MISMATCH`. Dropping one takes two releases:
 
@@ -339,7 +340,7 @@ with `PUBLISHER_STORE_SCHEMA_MISMATCH`. Dropping one takes two releases:
    needs no clean-up on delete), and add it to `RETIRED_TABLES` in `src/storage/duckdb/schema_shape.ts`. The
    shape check still checks a retired table that is present, and accepts a store that lacks one.
 2. In a release whose rollback floor holds step 1, drop it with a new migration (`DROP TABLE IF EXISTS`),
-   `compatibleWithPrior: true`.
+   `compatibleWithPrior: true`, and take it out of `RETIRED_TABLES`.
 
 `entity_embeddings`, `entity_keyphrases` and `incremental_ledger` are at step 1: 0033 (0.28.3) empties them,
 and 0.30.0 drops them ([#2844](https://github.com/malloydata/publisher/issues/2844)).

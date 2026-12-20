@@ -490,6 +490,15 @@ describe("the shape check", () => {
       }
       expect((await migrate(db)).applied).toEqual([]);
    });
+
+   it("still checks a retired table the store holds", async () => {
+      const db = await store();
+      await migrate(db);
+      // DuckDB will not drop a column of a table with an index: rebuild it short.
+      await db.run("DROP TABLE incremental_ledger");
+      await db.run("CREATE TABLE incremental_ledger (environment_id VARCHAR)");
+      await expect(migrate(db)).rejects.toThrow("incremental_ledger.");
+   });
 });
 
 describe("0033: the retired tables", () => {
