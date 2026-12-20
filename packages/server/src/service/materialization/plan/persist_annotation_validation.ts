@@ -17,9 +17,9 @@ import {
    codedLine,
    sigilLineOpens,
    PERSIST_INVALID_CODE,
-} from "../../annotation_reader";
+} from "../../core/annotations/annotation_reader";
 import type { Annotations } from "@malloydata/malloy";
-import { hasEnvReference, routeReadsEnv } from "../../motly";
+import { hasEnvReference, routeReadsEnv } from "../../core/annotations/motly";
 import { isPlainNamePath, tableNameProblem } from "../domain/table_name";
 import {
    EMPTY_STORAGE_REASON,

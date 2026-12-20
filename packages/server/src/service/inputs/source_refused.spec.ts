@@ -11,8 +11,8 @@ import { MalloyConfig } from "@malloydata/malloy";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import * as path from "path";
 import { AccessDeniedError, SourceRefusedError } from "../../errors";
-import { unrecordedAudit } from "../access_record";
-import { Package } from "../package";
+import { unrecordedAudit } from "../governance/access_record";
+import { Package } from "../package/package";
 import {
    usePackageLoadPool,
    writeTempPackage,

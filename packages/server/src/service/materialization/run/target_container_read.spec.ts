@@ -15,7 +15,7 @@ import {
 } from "../domain/target_containers";
 import { ConnectionPoolExhaustedError } from "../../../errors";
 import { SessionBroker } from "../../sessions/broker";
-import { backgroundWorkInFlight } from "../../background_work";
+import { backgroundWorkInFlight } from "../../core/background_work";
 import {
    readTargetContainer,
    readTargetContainerOrUnread,
@@ -468,7 +468,6 @@ describe("DuckDB: duckdb_schemas()", () => {
 describe("a build's container precheck", () => {
    const refused = ConnectionPoolExhaustedError.forSessions({
       connection: "pg",
-      lane: "metadata",
       class: "query",
       catalogConnection: true,
       cap: 5,

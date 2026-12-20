@@ -22,15 +22,15 @@ const seedSql = [
 ];
 
 const model = `##! experimental { persistence }
-#@ persist
+#(materialize)
 source: j is duckdb.table('ev') -> { where: region != 'x'; select: * }
 
-#@ persist
+#(materialize)
 source: p is duckdb.table('ev') -> { where: region != 'y'; select: * }
 
 source: c is p extend { measure: n is count() }
 
-#@ persist
+#(materialize)
 source: k is duckdb.table('ev') -> { select: id, amt } extend {
   join_one: j on id = j.id
   join_one: c on id = c.id
@@ -40,7 +40,11 @@ source: k is duckdb.table('ev') -> { select: id, amt } extend {
 describe("the served copy hands the row-scope check the sources it reads from a table", () => {
    let fixture: R4Fixture;
    beforeAll(async () => {
-      fixture = await buildScenario({ files: { "m.malloy": model }, seedSql });
+      fixture = await buildScenario({
+         files: { "m.malloy": model },
+         seedSql,
+         materialize: true,
+      });
    });
    afterAll(async () => {
       await disposeScenarios();

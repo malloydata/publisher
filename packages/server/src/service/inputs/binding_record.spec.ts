@@ -25,17 +25,17 @@ import {
    openTempStorage,
 } from "../../test_helpers/temp_storage";
 import { writePackageFiles } from "../../test_helpers/temp_package";
-import { Environment } from "../environment";
-import { parsePackageName, VersionRef } from "../identity";
-import { Package } from "../package";
+import { Environment } from "../environment/environment";
+import { parsePackageName, VersionRef } from "../core/identity";
+import { Package } from "../package/package";
 import {
    BUILT_TABLE_HANDLE_PREFIX,
    parseBindingRecord,
 } from "./binding_record";
 import type { LoadFinding } from "./binding_check";
 import * as refusal from "./refusal";
-import { unrecordedAudit } from "../access_record";
-import { QueryPrivileges } from "../model_query_request";
+import { unrecordedAudit } from "../governance/access_record";
+import { QueryPrivileges } from "../query/model_query_request";
 import {
    peekVersionSlot,
    versionSlotField,

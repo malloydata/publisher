@@ -1,0 +1,817 @@
+kind	phase	from	to
+file	1 the edge	admin_server.ts	boot/admin_server.ts
+file	3 model layer and core	api_resource.ts	service/core/api_resource.ts
+file	1 the edge	app_services.ts	routes/app_services.ts
+file	1 the edge	authorize_bypass_header.ts	routes/authorize_bypass_header.ts
+file	2 aggregates and request path	authorize_metrics.ts	service/governance/authorize_metrics.ts
+file	1 the edge	check.ts	boot/check.ts
+file	1 the edge	check_signals.ts	boot/check_signals.ts
+file	1 the edge	cli_args.ts	boot/cli_args.ts
+file	1 the edge	controller/manifest_location.ts	service/versions/manifest_location.ts
+file	2 aggregates and request path	controller/versioned_patch.ts	service/package/versioned_patch.ts
+file	3 model layer and core	data_styles.ts	service/model/data_styles.ts
+file	1 the edge	deprecated_usage_metrics.ts	deprecations/deprecated_usage_metrics.ts
+file	1 the edge	deprecation_notes.ts	deprecations/deprecation_notes.ts
+file	4 connections	ducklake_version.ts	service/connections/types/ducklake_version.ts
+file	1 the edge	filter_deprecation.ts	deprecations/filter_deprecation.ts
+file	1 the edge	frame_ancestors.ts	routes/frame_ancestors.ts
+file	1 the edge	get_context_metrics.ts	retrieval/search/get_context_metrics.ts
+file	2 aggregates and request path	health.ts	service/server_root/health.ts
+file	1 the edge	heap_check.ts	boot/heap_check.ts
+file	1 the edge	host_origin_guard.ts	routes/host_origin_guard.ts
+file	1 the edge	instrumentation.ts	boot/instrumentation.ts
+file	2 aggregates and request path	json_utils.ts	service/query/json_utils.ts
+file	1 the edge	legacy_package_name.ts	routes/legacy_package_name.ts
+file	1 the edge	listen.ts	boot/listen.ts
+file	1 the edge	llm_metrics.ts	retrieval/llm/llm_metrics.ts
+file	1 the edge	load_and_exit.ts	boot/load_and_exit.ts
+file	1 the edge	main_server.ts	boot/main_server.ts
+file	1 the edge	mcp_config.ts	boot/mcp_config.ts
+file	1 the edge	node_version_check.ts	boot/node_version_check.ts
+spec	2 aggregates and request path	package_load/answered_elsewhere.spec.ts	service/package/load/answered_elsewhere.spec.ts
+file	2 aggregates and request path	package_load/answered_elsewhere.ts	service/package/load/answered_elsewhere.ts
+spec	2 aggregates and request path	package_load/check_reads.spec.ts	service/package/load/check_reads.spec.ts
+file	2 aggregates and request path	package_load/check_reads.ts	service/package/load/check_reads.ts
+spec	2 aggregates and request path	package_load/diagnostic_names.spec.ts	service/package/load/diagnostic_names.spec.ts
+spec	2 aggregates and request path	package_load/diagnostic_read.spec.ts	service/package/load/diagnostic_read.spec.ts
+file	2 aggregates and request path	package_load/error_wire.ts	service/package/load/error_wire.ts
+spec	2 aggregates and request path	package_load/index_freshness_gate.spec.ts	service/package/load/index_freshness_gate.spec.ts
+spec	2 aggregates and request path	package_load/job_files.spec.ts	service/package/load/job_files.spec.ts
+file	2 aggregates and request path	package_load/job_files.ts	service/package/load/job_files.ts
+spec	2 aggregates and request path	package_load/job_readings.spec.ts	service/package/load/job_readings.spec.ts
+spec	2 aggregates and request path	package_load/load_refusal.spec.ts	service/package/load/load_refusal.spec.ts
+file	2 aggregates and request path	package_load/load_refusal.ts	service/package/load/load_refusal.ts
+spec	2 aggregates and request path	package_load/load_shapes.spec.ts	service/package/load/load_shapes.spec.ts
+file	2 aggregates and request path	package_load/notebook_cell_wire.ts	service/package/load/notebook_cell_wire.ts
+spec	2 aggregates and request path	package_load/package_load_pool.spec.ts	service/package/load/package_load_pool.spec.ts
+file	2 aggregates and request path	package_load/package_load_pool.ts	service/package/load/package_load_pool.ts
+spec	2 aggregates and request path	package_load/package_load_postgres_cancel.spec.ts	service/package/load/package_load_postgres_cancel.spec.ts
+file	2 aggregates and request path	package_load/package_load_worker.ts	service/package/load/package_load_worker.ts
+file	2 aggregates and request path	package_load/protocol.ts	service/package/load/protocol.ts
+spec	2 aggregates and request path	package_load/protocol_decode.spec.ts	service/package/load/protocol_decode.spec.ts
+file	2 aggregates and request path	package_load/protocol_decode.ts	service/package/load/protocol_decode.ts
+spec	2 aggregates and request path	package_load/queue_priority.spec.ts	service/package/load/queue_priority.spec.ts
+spec	2 aggregates and request path	package_load/rpc_wait_accountant.spec.ts	service/package/load/rpc_wait_accountant.spec.ts
+file	2 aggregates and request path	package_load/rpc_wait_accountant.ts	service/package/load/rpc_wait_accountant.ts
+spec	2 aggregates and request path	package_load/schema_cache.spec.ts	service/package/load/schema_cache.spec.ts
+file	2 aggregates and request path	package_load/schema_cache.ts	service/package/load/schema_cache.ts
+spec	2 aggregates and request path	package_load/schema_refetch.spec.ts	service/package/load/schema_refetch.spec.ts
+file	2 aggregates and request path	package_load/schema_refetch.ts	service/package/load/schema_refetch.ts
+file	2 aggregates and request path	package_load/served_content_sha.ts	service/package/load/served_content_sha.ts
+spec	2 aggregates and request path	package_load/served_copy_compile.spec.ts	service/package/load/served_copy_compile.spec.ts
+file	2 aggregates and request path	package_load/served_copy_compile.ts	service/package/load/served_copy_compile.ts
+spec	2 aggregates and request path	package_load/served_copy_extracts.spec.ts	service/package/load/served_copy_extracts.spec.ts
+fixture	2 aggregates and request path	package_load/test_fixtures/bad_result_worker.ts	service/package/load/test_fixtures/bad_result_worker.ts
+fixture	2 aggregates and request path	package_load/test_fixtures/failing_served_copy_worker.ts	service/package/load/test_fixtures/failing_served_copy_worker.ts
+fixture	2 aggregates and request path	package_load/test_fixtures/fails_first_start_marker.ts	service/package/load/test_fixtures/fails_first_start_marker.ts
+fixture	2 aggregates and request path	package_load/test_fixtures/fails_first_start_worker.ts	service/package/load/test_fixtures/fails_first_start_worker.ts
+fixture	2 aggregates and request path	package_load/test_fixtures/slow_ready_worker.ts	service/package/load/test_fixtures/slow_ready_worker.ts
+file	1 the edge	package_load/unreturned_plan_findings.ts	service/materialization/domain/unreturned_plan_findings.ts
+spec	2 aggregates and request path	package_load/upstream_broker_refusal.spec.ts	service/package/load/upstream_broker_refusal.spec.ts
+spec	2 aggregates and request path	package_load/worker_log.spec.ts	service/package/load/worker_log.spec.ts
+file	2 aggregates and request path	package_load/worker_log.ts	service/package/load/worker_log.ts
+file	2 aggregates and request path	package_state_metrics.ts	service/server_root/package_state_metrics.ts
+file	2 aggregates and request path	query_cap_metrics.ts	service/query/query_cap_metrics.ts
+file	2 aggregates and request path	query_concurrency.ts	service/query/query_concurrency.ts
+file	4 connections	query_metadata_metrics.ts	service/connections/query_metadata_metrics.ts
+file	2 aggregates and request path	query_request_timeout.ts	service/query/query_request_timeout.ts
+file	2 aggregates and request path	query_timeout.ts	service/query/query_timeout.ts
+file	1 the edge	rate_limit.ts	routes/rate_limit.ts
+file	2 aggregates and request path	report_metrics.ts	service/reports/report_metrics.ts
+file	1 the edge	retrieval/defaults.ts	settings/registry/retrieval_defaults.ts
+file	1 the edge	retrieval/llm/provider_names.ts	settings/registry/provider_names.ts
+file	1 the edge	retrieval/model/package_catalog.ts	mcp/package_catalog.ts
+file	1 the edge	route_params.ts	routes/route_params.ts
+file	1 the edge	server-old.ts	routes/server-old.ts
+file	1 the edge	server.ts	boot/server.ts
+file	1 the edge	server_apis.ts	boot/server_apis.ts
+file	2 aggregates and request path	service/access_record.ts	service/governance/access_record.ts
+file	3 model layer and core	service/annotation_facts.ts	service/core/annotations/annotation_facts.ts
+file	3 model layer and core	service/annotation_near_miss.ts	service/model/annotation_near_miss.ts
+file	3 model layer and core	service/annotation_placement.ts	service/core/annotations/annotation_placement.ts
+file	3 model layer and core	service/annotation_reader.ts	service/core/annotations/annotation_reader.ts
+file	3 model layer and core	service/annotation_reference.ts	service/core/annotations/annotation_reference.ts
+file	2 aggregates and request path	service/annotation_size.ts	service/compile/annotation_size.ts
+file	3 model layer and core	service/annotations.ts	service/core/annotations/annotations.ts
+file	3 model layer and core	service/author_sql_inventory.ts	service/model/author_sql_inventory.ts
+file	2 aggregates and request path	service/authorize.ts	service/governance/authorize.ts
+file	2 aggregates and request path	service/authorize_grammar.ts	service/governance/authorize_grammar.ts
+file	2 aggregates and request path	service/authorize_lock.ts	service/governance/authorize_lock.ts
+file	2 aggregates and request path	service/authorize_routes.ts	service/governance/authorize_routes.ts
+file	2 aggregates and request path	service/azure_blob.ts	service/package_sources/azure_blob.ts
+file	4 connections	service/azure_introspection.ts	service/connections/azure_introspection.ts
+file	3 model layer and core	service/background_work.ts	service/core/background_work.ts
+file	4 connections	service/bigquery_request_timeout.ts	service/connections/bigquery_request_timeout.ts
+file	4 connections	service/bigquery_table_get.ts	service/connections/bigquery_table_get.ts
+file	4 connections	service/bigquery_truncation.ts	service/connections/bigquery_truncation.ts
+spec	2 aggregates and request path	service/binding/bind_one_policy.spec.ts	service/environment/binding/bind_one_policy.spec.ts
+spec	2 aggregates and request path	service/binding/bind_policy.spec.ts	service/environment/binding/bind_policy.spec.ts
+file	2 aggregates and request path	service/binding/bind_policy.ts	service/environment/binding/bind_policy.ts
+file	2 aggregates and request path	service/binding/bindable.ts	service/environment/binding/bindable.ts
+file	2 aggregates and request path	service/binding/binding_coordinator.ts	service/environment/binding/binding_coordinator.ts
+file	2 aggregates and request path	service/binding/binding_sources.ts	service/environment/binding/binding_sources.ts
+file	3 model layer and core	service/bounded_sql.ts	service/core/bounded_sql.ts
+file	2 aggregates and request path	service/build_statement.ts	service/governance/build_statement.ts
+file	2 aggregates and request path	service/caller_joins.ts	service/governance/caller_joins.ts
+file	2 aggregates and request path	service/catalog_admin.ts	service/admin/catalog_admin.ts
+file	2 aggregates and request path	service/classification.ts	service/governance/classification.ts
+file	2 aggregates and request path	service/classification_findings.ts	service/governance/classification_findings.ts
+file	2 aggregates and request path	service/classification_report.ts	service/package/classification_report.ts
+file	2 aggregates and request path	service/classification_summary.ts	service/package/classification_summary.ts
+file	4 connections	service/cloud_storage_secret.ts	service/connections/cloud_storage_secret.ts
+file	3 model layer and core	service/column_note.ts	service/core/annotations/column_note.ts
+file	2 aggregates and request path	service/compile_document.ts	service/compile/compile_document.ts
+file	3 model layer and core	service/compile_facts.ts	service/model/compile_facts.ts
+file	2 aggregates and request path	service/compile_restriction.ts	service/compile/compile_restriction.ts
+file	2 aggregates and request path	service/compile_source.ts	service/compile/compile_source.ts
+file	2 aggregates and request path	service/composite_row_filter.ts	service/governance/composite_row_filter.ts
+file	2 aggregates and request path	service/configured_publish_retry.ts	service/package/configured_publish_retry.ts
+file	4 connections	service/connection.ts	service/connections/connection.ts
+file	4 connections	service/connection_config.ts	service/connections/connection_config.ts
+file	4 connections	service/connection_digest_peers.ts	service/connections/connection_digest_peers.ts
+file	4 connections	service/connection_public_view.ts	service/connections/connection_public_view.ts
+file	4 connections	service/connection_service.ts	usecases/connections.ts
+file	4 connections	service/connection_type.ts	service/connections/connection_type.ts
+file	4 connections	service/db_utils.ts	service/connections/db_utils.ts
+file	3 model layer and core	service/dbmeta_note.ts	service/core/annotations/dbmeta_note.ts
+file	3 model layer and core	service/deadline.ts	service/core/deadline.ts
+file	4 connections	service/destination_overlap.ts	service/connections/destination_overlap.ts
+file	4 connections	service/destination_session_pool.ts	service/duckdb/destination_session_pool.ts
+file	4 connections	service/destination_sessions.ts	service/duckdb/destination_sessions.ts
+spec	4 connections	service/dialects/attached_database_conservation.spec.ts	service/connections/types/attached_database_conservation.spec.ts
+file	4 connections	service/dialects/bigquery.ts	service/connections/types/bigquery.ts
+spec	4 connections	service/dialects/bigquery_discovery.spec.ts	service/connections/types/bigquery_discovery.spec.ts
+spec	4 connections	service/dialects/connection_dialects.spec.ts	service/connections/types/connection_dialects.spec.ts
+spec	4 connections	service/dialects/connection_routing_conservation.spec.ts	service/connections/types/connection_routing_conservation.spec.ts
+spec	4 connections	service/dialects/connection_setup_conservation.spec.ts	service/connections/types/connection_setup_conservation.spec.ts
+file	4 connections	service/dialects/databricks.ts	service/connections/types/databricks.ts
+spec	4 connections	service/dialects/destination_attach_conservation.spec.ts	service/connections/types/destination_attach_conservation.spec.ts
+file	4 connections	service/dialects/duckdb.ts	service/connections/types/duckdb.ts
+file	4 connections	service/dialects/ducklake.ts	service/connections/types/ducklake.ts
+file	4 connections	service/dialects/ducklake_catalog.ts	service/connections/types/ducklake_catalog.ts
+spec	4 connections	service/dialects/ducklake_inlining.spec.ts	service/connections/types/ducklake_inlining.spec.ts
+file	4 connections	service/dialects/ducklake_inlining.ts	service/connections/types/ducklake_inlining.ts
+file	4 connections	service/dialects/index.ts	service/connections/types/index.ts
+spec	4 connections	service/dialects/introspector_conservation.spec.ts	service/connections/types/introspector_conservation.spec.ts
+file	4 connections	service/dialects/motherduck.ts	service/connections/types/motherduck.ts
+file	4 connections	service/dialects/mysql.ts	service/connections/types/mysql.ts
+spec	4 connections	service/dialects/mysql_session_setup.spec.ts	service/connections/types/mysql_session_setup.spec.ts
+spec	4 connections	service/dialects/passthrough_conservation.spec.ts	service/connections/types/passthrough_conservation.spec.ts
+file	4 connections	service/dialects/postgres.ts	service/connections/types/postgres.ts
+spec	4 connections	service/dialects/prototype_keys.spec.ts	service/connections/types/prototype_keys.spec.ts
+file	4 connections	service/dialects/publisher.ts	service/connections/types/publisher.ts
+file	4 connections	service/dialects/snowflake.ts	service/connections/types/snowflake.ts
+file	4 connections	service/dialects/sql/bigquery.ts	service/materialization/run/sql/bigquery.ts
+file	4 connections	service/dialects/sql/databricks.ts	service/materialization/run/sql/databricks.ts
+file	4 connections	service/dialects/sql/duckdb.ts	service/materialization/run/sql/duckdb.ts
+file	4 connections	service/dialects/sql/index.ts	service/materialization/run/sql/index.ts
+file	4 connections	service/dialects/sql/mysql.ts	service/materialization/run/sql/mysql.ts
+file	4 connections	service/dialects/sql/port.ts	service/materialization/run/sql/port.ts
+file	4 connections	service/dialects/sql/postgres.ts	service/materialization/run/sql/postgres.ts
+file	4 connections	service/dialects/sql/snowflake.ts	service/materialization/run/sql/snowflake.ts
+file	4 connections	service/dialects/sql/sqlserver.ts	service/materialization/run/sql/sqlserver.ts
+file	4 connections	service/dialects/sql/trino.ts	service/materialization/run/sql/trino.ts
+file	4 connections	service/dialects/sqlserver.ts	service/connections/types/sqlserver.ts
+spec	4 connections	service/dialects/trino.spec.ts	service/connections/types/trino.spec.ts
+file	4 connections	service/dialects/trino.ts	service/connections/types/trino.ts
+file	4 connections	service/dialects/types.ts	service/connections/types/types.ts
+file	2 aggregates and request path	service/discovery_lock.ts	service/governance/discovery_lock.ts
+file	2 aggregates and request path	service/drill_metadata.ts	service/query/drill_metadata.ts
+file	1 the edge	service/duckdb_fatal.ts	duckdb_fatal.ts
+file	4 connections	service/duckdb_hard_close.ts	service/duckdb/duckdb_hard_close.ts
+file	4 connections	service/duckdb_instance_caps.ts	service/duckdb/duckdb_instance_caps.ts
+file	4 connections	service/duckdb_instance_memory.ts	service/duckdb/duckdb_instance_memory.ts
+file	4 connections	service/duckdb_instance_sharing.ts	service/duckdb/duckdb_instance_sharing.ts
+file	4 connections	service/duckdb_introspection.ts	service/duckdb/duckdb_introspection.ts
+file	4 connections	service/duckdb_lockdown.ts	service/duckdb/duckdb_lockdown.ts
+file	4 connections	service/duckdb_memory_budget.ts	service/duckdb/duckdb_memory_budget.ts
+file	4 connections	service/duckdb_memory_release.ts	service/duckdb/duckdb_memory_release.ts
+file	4 connections	service/duckdb_open_transaction.ts	service/duckdb/duckdb_open_transaction.ts
+file	4 connections	service/duckdb_session_setup.ts	service/duckdb/duckdb_session_setup.ts
+file	4 connections	service/duckdb_spill.ts	service/duckdb/duckdb_spill.ts
+file	4 connections	service/duckdb_statement_gate.ts	service/duckdb/duckdb_statement_gate.ts
+file	4 connections	service/ducklake_catalog_unavailable.ts	service/duckdb/ducklake_catalog_unavailable.ts
+file	3 model layer and core	service/durable_file.ts	service/core/durable_file.ts
+file	2 aggregates and request path	service/entities/access_gates.ts	service/governance/access_gates.ts
+file	2 aggregates and request path	service/entities/test_support.ts	test_helpers/entities_support.ts
+file	2 aggregates and request path	service/environment.ts	service/environment/environment.ts
+file	2 aggregates and request path	service/environment_node.ts	service/server_root/environment_node.ts
+file	2 aggregates and request path	service/environment_ports.ts	service/server_root/environment_ports.ts
+file	2 aggregates and request path	service/environment_store.ts	service/server_root/environment_store.ts
+file	3 model layer and core	service/event_loop_yield.ts	service/core/event_loop_yield.ts
+file	3 model layer and core	service/experimental_dialects.ts	service/model/experimental_dialects.ts
+file	4 connections	service/extracts/databricks_build_session.ts	service/materialization/run/databricks_build_session.ts
+file	4 connections	service/extracts/databricks_type.ts	service/materialization/domain/databricks_type.ts
+file	4 connections	service/extracts/duckdb_type.ts	service/materialization/domain/duckdb_type.ts
+file	4 connections	service/extracts/snowflake_session.ts	service/connections/types/snowflake_session.ts
+file	4 connections	service/extracts/staged_origin_read.ts	service/materialization/run/staged_origin_read.ts
+file	4 connections	service/extracts/staged_origin_refusal.ts	service/materialization/run/staged_origin_refusal.ts
+file	4 connections	service/extracts/trino_row_stream.ts	service/materialization/run/trino_row_stream.ts
+file	4 connections	service/extracts/trino_session.ts	service/connections/types/trino_session.ts
+file	4 connections	service/extracts/trino_type.ts	service/materialization/domain/trino_type.ts
+file	2 aggregates and request path	service/filter.ts	service/governance/filter.ts
+file	2 aggregates and request path	service/filter_binding_guard.ts	service/governance/filter_binding_guard.ts
+file	2 aggregates and request path	service/filter_note_warnings.ts	service/package/filter_note_warnings.ts
+file	2 aggregates and request path	service/gate_classification.ts	service/governance/gate_classification.ts
+file	2 aggregates and request path	service/gate_dimension.ts	service/governance/gate_dimension.ts
+file	2 aggregates and request path	service/gate_registry_walk.ts	service/governance/gate_registry_walk.ts
+file	4 connections	service/gcp_impersonation.ts	service/connections/gcp_impersonation.ts
+file	4 connections	service/gcs_s3_utils.ts	service/connections/gcs_s3_utils.ts
+file	2 aggregates and request path	service/given.ts	service/governance/given.ts
+file	2 aggregates and request path	service/given_type.ts	service/governance/given_type.ts
+file	4 connections	service/google_credentials.ts	service/connections/google_credentials.ts
+spec	3 model layer and core	service/governance/ir/array_query.spec.ts	service/model/ir/array_query.spec.ts
+file	3 model layer and core	service/governance/ir/array_query.ts	service/model/ir/array_query.ts
+spec	3 model layer and core	service/governance/ir/column_reads.spec.ts	service/model/ir/column_reads.spec.ts
+file	3 model layer and core	service/governance/ir/column_reads.ts	service/model/ir/column_reads.ts
+spec	3 model layer and core	service/governance/ir/compiled_model.spec.ts	service/model/ir/compiled_model.spec.ts
+file	3 model layer and core	service/governance/ir/compiled_model.ts	service/model/ir/compiled_model.ts
+spec	3 model layer and core	service/governance/ir/declared_notes.spec.ts	service/model/ir/declared_notes.spec.ts
+file	3 model layer and core	service/governance/ir/declared_notes.ts	service/model/ir/declared_notes.ts
+spec	3 model layer and core	service/governance/ir/extract_query_shape.spec.ts	service/model/ir/extract_query_shape.spec.ts
+file	3 model layer and core	service/governance/ir/extract_query_shape.ts	service/model/ir/extract_query_shape.ts
+spec	3 model layer and core	service/governance/ir/extract_view_reads.spec.ts	service/model/ir/extract_view_reads.spec.ts
+file	3 model layer and core	service/governance/ir/extract_view_reads.ts	service/model/ir/extract_view_reads.ts
+file	3 model layer and core	service/governance/ir/fields.ts	service/model/ir/fields.ts
+spec	3 model layer and core	service/governance/ir/joined_field_output.spec.ts	service/model/ir/joined_field_output.spec.ts
+file	3 model layer and core	service/governance/ir/joined_field_output.ts	service/model/ir/joined_field_output.ts
+spec	3 model layer and core	service/governance/ir/key_type.spec.ts	service/model/ir/key_type.spec.ts
+file	3 model layer and core	service/governance/ir/key_type.ts	service/model/ir/key_type.ts
+file	3 model layer and core	service/governance/ir/measure_aggregates.ts	service/model/ir/measure_aggregates.ts
+spec	3 model layer and core	service/governance/ir/pair_flat_query.spec.ts	service/model/ir/pair_flat_query.spec.ts
+file	3 model layer and core	service/governance/ir/pair_flat_query.ts	service/model/ir/pair_flat_query.ts
+spec	3 model layer and core	service/governance/ir/persist_source_columns.spec.ts	service/model/ir/persist_source_columns.spec.ts
+spec	3 model layer and core	service/governance/ir/prepared_query.spec.ts	service/model/ir/prepared_query.spec.ts
+file	3 model layer and core	service/governance/ir/prepared_query.ts	service/model/ir/prepared_query.ts
+spec	3 model layer and core	service/governance/ir/source_graph.spec.ts	service/model/ir/source_graph.spec.ts
+file	3 model layer and core	service/governance/ir/source_graph.ts	service/model/ir/source_graph.ts
+spec	3 model layer and core	service/governance/ir/source_reads.spec.ts	service/model/ir/source_reads.spec.ts
+file	3 model layer and core	service/governance/ir/source_reads.ts	service/model/ir/source_reads.ts
+spec	3 model layer and core	service/governance/ir/source_root.spec.ts	service/model/ir/source_root.spec.ts
+file	3 model layer and core	service/governance/ir/source_root.ts	service/model/ir/source_root.ts
+file	3 model layer and core	service/governance/ir/sql_embeds.ts	service/model/ir/sql_embeds.ts
+file	1 the edge	service/http_retry.ts	http_retry.ts
+file	3 model layer and core	service/identity.ts	service/core/identity.ts
+file	3 model layer and core	service/index_note.ts	service/core/annotations/index_note.ts
+file	2 aggregates and request path	service/index_query_guard.ts	service/query/index_query_guard.ts
+file	2 aggregates and request path	service/inherited_filter_reasons.ts	service/governance/inherited_filter_reasons.ts
+file	4 connections	service/introspection_helpers.ts	service/connections/introspection_helpers.ts
+file	4 connections	service/introspection_sql.ts	service/connections/introspection_sql.ts
+file	2 aggregates and request path	service/join_bypass.ts	service/package/join_bypass.ts
+file	3 model layer and core	service/lexer_corpus.ts	service/core/lexer_corpus.ts
+file	3 model layer and core	service/malloy_lexer_core.ts	service/core/malloy_lexer_core.ts
+file	3 model layer and core	service/malloy_text.ts	service/core/malloy_text.ts
+file	4 connections	service/managed_catalog_scope.ts	service/connections/managed_catalog_scope.ts
+file	2 aggregates and request path	service/materialization/domain/live_big_integers.ts	service/query/live_big_integers.ts
+file	2 aggregates and request path	service/materialization/domain/live_float4.ts	service/query/live_float4.ts
+file	2 aggregates and request path	service/materialization/run/storage_table_load.ts	service/admin/storage_table_load.ts
+file	2 aggregates and request path	service/model.ts	service/package/model.ts
+file	3 model layer and core	service/model_annotation_findings.ts	service/model/model_annotation_findings.ts
+file	3 model layer and core	service/model_info.ts	service/model/model_info.ts
+file	2 aggregates and request path	service/model_limits.ts	service/query/model_limits.ts
+file	3 model layer and core	service/model_load_checks.ts	service/model/model_load_checks.ts
+file	3 model layer and core	service/model_notebook_cell.ts	service/model/model_notebook_cell.ts
+file	3 model layer and core	service/model_policy.ts	service/model/model_policy.ts
+file	3 model layer and core	service/model_projection.ts	service/model/model_projection.ts
+file	2 aggregates and request path	service/model_query_compile.ts	service/query/model_query_compile.ts
+file	2 aggregates and request path	service/model_query_request.ts	service/query/model_query_request.ts
+file	3 model layer and core	service/model_runtime.ts	service/model/model_runtime.ts
+file	2 aggregates and request path	service/model_serving.ts	service/query/model_serving.ts
+file	3 model layer and core	service/motly.ts	service/core/annotations/motly.ts
+file	4 connections	service/mysql_session_guard.ts	service/connections/mysql_session_guard.ts
+file	3 model layer and core	service/notebook.ts	service/reports/notebook.ts
+file	3 model layer and core	service/notebook_lint.ts	service/reports/notebook_lint.ts
+file	3 model layer and core	service/old_key_forms.ts	service/core/annotations/old_key_forms.ts
+file	3 model layer and core	service/overlay_key.ts	service/core/overlay_key.ts
+file	2 aggregates and request path	service/package.ts	service/package/package.ts
+file	2 aggregates and request path	service/package_lifecycle.ts	service/package/package_lifecycle.ts
+file	3 model layer and core	service/package_load_deadline.ts	service/core/package_load_deadline.ts
+file	2 aggregates and request path	service/package_load_gates.ts	service/package/package_load_gates.ts
+file	3 model layer and core	service/package_manifest.ts	service/core/package_manifest.ts
+file	2 aggregates and request path	service/package_memory_governor.ts	service/package/package_memory_governor.ts
+file	2 aggregates and request path	service/package_node.ts	service/environment/package_node.ts
+file	2 aggregates and request path	service/package_patch.ts	service/package/package_patch.ts
+file	2 aggregates and request path	service/package_retrieval_settings.ts	service/package/package_retrieval_settings.ts
+file	3 model layer and core	service/package_revision.ts	service/core/package_revision.ts
+file	4 connections	service/package_sandbox_use.ts	service/duckdb/package_sandbox_use.ts
+file	3 model layer and core	service/physical_table_reads.ts	service/model/physical_table_reads.ts
+file	2 aggregates and request path	service/plan_refresh_queue.ts	service/environment/plan_refresh_queue.ts
+file	4 connections	service/postgres_conninfo.ts	service/connections/postgres_conninfo.ts
+file	3 model layer and core	service/probe_compiler.ts	service/model/probe_compiler.ts
+file	4 connections	service/proxy.ts	service/connections/proxy.ts
+file	2 aggregates and request path	service/publish_checks.ts	service/package/publish_checks.ts
+file	2 aggregates and request path	service/query_execution.ts	service/query/query_execution.ts
+file	4 connections	service/query_metadata.ts	service/connections/query_metadata.ts
+file	2 aggregates and request path	service/query_router.ts	service/query/query_router.ts
+file	2 aggregates and request path	service/query_serving.ts	service/query/query_serving.ts
+file	2 aggregates and request path	service/query_target.ts	service/query/query_target.ts
+file	3 model layer and core	service/query_text.ts	service/core/query_text.ts
+file	3 model layer and core	service/quoting.ts	service/core/quoting.ts
+file	2 aggregates and request path	service/raw_table_facts.ts	service/package/raw_table_facts.ts
+file	4 connections	service/record_column_type.ts	service/connections/record_column_type.ts
+file	3 model layer and core	service/registry_keys.ts	service/core/registry_keys.ts
+file	3 model layer and core	service/render_tag_findings_cache.ts	service/model/render_tag_findings_cache.ts
+file	3 model layer and core	service/render_tag_targets.ts	service/model/render_tag_targets.ts
+file	3 model layer and core	service/report.ts	service/reports/report.ts
+file	3 model layer and core	service/report_manifest.ts	service/reports/report_manifest.ts
+file	2 aggregates and request path	service/request_overlay.ts	service/compile/request_overlay.ts
+file	3 model layer and core	service/reserved_catalog_names.ts	service/core/reserved_catalog_names.ts
+file	2 aggregates and request path	service/resolve_environment.ts	service/materialization/run/resolve_environment.ts
+file	2 aggregates and request path	service/result_records.ts	service/query/result_records.ts
+file	3 model layer and core	service/retired_preaggregate.ts	service/core/annotations/retired_preaggregate.ts
+file	3 model layer and core	service/rollup_note.ts	service/core/annotations/rollup_note.ts
+file	2 aggregates and request path	service/run_model_query.ts	usecases/run_model_query.ts
+file	4 connections	service/same_catalog_tables.ts	service/connections/same_catalog_tables.ts
+file	4 connections	service/secret_free_digest.ts	service/connections/secret_free_digest.ts
+file	1 the edge	service/sessions/timeouts.ts	settings/registry/timeouts.ts
+file	3 model layer and core	service/simulation.ts	service/core/simulation.ts
+file	4 connections	service/single_select.ts	service/duckdb/single_select.ts
+file	4 connections	service/snowflake_connection.ts	service/connections/snowflake_connection.ts
+file	3 model layer and core	service/source_extraction.ts	service/model/source_extraction.ts
+file	1 the edge	service/source_identity.ts	service/core/source_identity.ts
+file	2 aggregates and request path	service/sql_embed_gates.ts	service/governance/sql_embed_gates.ts
+file	4 connections	service/sqlserver_connection.ts	service/connections/sqlserver_connection.ts
+file	4 connections	service/statement_cancel.ts	service/connections/statement_cancel.ts
+file	4 connections	service/statement_timing.ts	service/duckdb/statement_timing.ts
+file	4 connections	service/statement_usage.ts	service/connections/statement_usage.ts
+file	2 aggregates and request path	service/status_snapshot.ts	service/environment/status_snapshot.ts
+file	4 connections	service/storage_read.ts	service/duckdb/storage_read.ts
+file	2 aggregates and request path	service/store_rows_missing.ts	service/server_root/store_rows_missing.ts
+file	2 aggregates and request path	service/surface_view.ts	service/governance/surface_view.ts
+file	2 aggregates and request path	service/theme_store.ts	service/server_root/theme_store.ts
+file	2 aggregates and request path	service/transient_retry.ts	service/package/transient_retry.ts
+file	3 model layer and core	service/translator_error.ts	service/model/translator_error.ts
+file	3 model layer and core	service/unresolved_table_problem.ts	service/model/unresolved_table_problem.ts
+file	3 model layer and core	service/variant_copy.ts	service/core/variant_copy.ts
+file	2 aggregates and request path	service/version_slot.ts	service/environment/version_slot.ts
+file	3 model layer and core	service/view_call.ts	service/core/view_call.ts
+file	2 aggregates and request path	service/workload_shape.ts	service/governance/workload_shape.ts
+file	1 the edge	spa_fallback.ts	routes/spa_fallback.ts
+file	1 the edge	stream_helpers.ts	controller/stream_helpers.ts
+spec-cross		api_route_parity.spec.ts	routes/api_route_parity.spec.ts
+spec-named		authorize_bypass_header.spec.ts	routes/authorize_bypass_header.spec.ts
+spec-cross		authorize_bypass_wiring.spec.ts	routes/authorize_bypass_wiring.spec.ts
+spec-named		authorize_metrics.spec.ts	service/governance/authorize_metrics.spec.ts
+spec-cross		build_plan_indexes_contract.spec.ts	service/materialization/plan/build_plan_indexes_contract.spec.ts
+spec-cross		build_plan_omitted_sources_contract.spec.ts	service/materialization/plan/build_plan_omitted_sources_contract.spec.ts
+spec-named		check.spec.ts	boot/check.spec.ts
+spec-named		cli_args.spec.ts	boot/cli_args.spec.ts
+spec-cross		concurrency_gate.spec.ts	concurrency_gate.spec.ts
+spec-named		controller/manifest_location.spec.ts	service/versions/manifest_location.spec.ts
+spec-named		controller/versioned_patch.spec.ts	service/package/versioned_patch.spec.ts
+spec-cross		create_secret_redaction.spec.ts	create_secret_redaction.spec.ts
+spec-named		deprecated_usage_metrics.spec.ts	deprecations/deprecated_usage_metrics.spec.ts
+spec-named		ducklake_version.spec.ts	service/connections/types/ducklake_version.spec.ts
+spec-named		filter_deprecation.spec.ts	deprecations/filter_deprecation.spec.ts
+spec-named		frame_ancestors.spec.ts	routes/frame_ancestors.spec.ts
+spec-named		get_context_metrics.spec.ts	retrieval/search/get_context_metrics.spec.ts
+spec-named		health.spec.ts	service/server_root/health.spec.ts
+spec-named		heap_check.spec.ts	boot/heap_check.spec.ts
+spec-named		instrumentation_wiring.spec.ts	boot/instrumentation_wiring.spec.ts
+spec-named		json_utils.spec.ts	service/query/json_utils.spec.ts
+spec-cross		legacy_load_deadline.spec.ts	routes/legacy_load_deadline.spec.ts
+spec-named		legacy_package_name.spec.ts	routes/legacy_package_name.spec.ts
+spec-named		listen.spec.ts	boot/listen.spec.ts
+spec-named		llm_metrics.spec.ts	retrieval/llm/llm_metrics.spec.ts
+spec-cross		mark_rule_contract.spec.ts	service/materialization/domain/mark_rule_contract.spec.ts
+spec-named		mcp_config.spec.ts	boot/mcp_config.spec.ts
+spec-cross		mcp_exposure.spec.ts	mcp_exposure.spec.ts
+spec-cross		never_live_contract.spec.ts	service/materialization/domain/never_live_contract.spec.ts
+spec-named		node_version_check.spec.ts	boot/node_version_check.spec.ts
+spec-cross		package_load_phase_metrics.spec.ts	package_load_phase_metrics.spec.ts
+spec-named		package_state_metrics.spec.ts	service/server_root/package_state_metrics.spec.ts
+spec-named		query_cap_metrics.spec.ts	service/query/query_cap_metrics.spec.ts
+spec-named		query_concurrency.spec.ts	service/query/query_concurrency.spec.ts
+spec-named		query_request_timeout.spec.ts	service/query/query_request_timeout.spec.ts
+spec-named		query_timeout.spec.ts	service/query/query_timeout.spec.ts
+spec-named		rate_limit.spec.ts	routes/rate_limit.spec.ts
+spec-cross		redact_location.spec.ts	redact_location.spec.ts
+spec-named		report_metrics.spec.ts	service/reports/report_metrics.spec.ts
+spec-named		route_params.spec.ts	routes/route_params.spec.ts
+spec-named		server_apis.spec.ts	boot/server_apis.spec.ts
+spec-named		service/access_record.spec.ts	service/governance/access_record.spec.ts
+spec-named		service/access_record_goldens.spec.ts	service/governance/access_record_goldens.spec.ts
+spec-named		service/access_record_routes.spec.ts	service/governance/access_record_routes.spec.ts
+spec-named		service/annotation_facts.spec.ts	service/core/annotations/annotation_facts.spec.ts
+spec-cross		service/annotation_findings.spec.ts	service/package/annotation_findings.spec.ts
+spec-cross		service/annotation_findings_codes.spec.ts	service/package/annotation_findings_codes.spec.ts
+spec-cross		service/annotation_key_deletion.spec.ts	service/reports/annotation_key_deletion.spec.ts
+spec-named		service/annotation_near_miss.spec.ts	service/model/annotation_near_miss.spec.ts
+spec-named		service/annotation_near_miss_package.spec.ts	service/model/annotation_near_miss_package.spec.ts
+spec-cross		service/annotation_ownership.spec.ts	service/package/annotation_ownership.spec.ts
+spec-named		service/annotation_placement.spec.ts	service/core/annotations/annotation_placement.spec.ts
+spec-named		service/annotation_reader.spec.ts	service/core/annotations/annotation_reader.spec.ts
+spec-named		service/annotation_reference.spec.ts	service/core/annotations/annotation_reference.spec.ts
+spec-cross		service/annotation_route_enforcement.spec.ts	service/model/annotation_route_enforcement.spec.ts
+spec-named		service/annotation_size.spec.ts	service/compile/annotation_size.spec.ts
+spec-cross		service/annotation_statement_notes.spec.ts	service/model/annotation_statement_notes.spec.ts
+spec-named		service/annotations.spec.ts	service/core/annotations/annotations.spec.ts
+spec-cross		service/array_query_governance.spec.ts	service/query/array_query_governance.spec.ts
+spec-cross		service/artifact_tag_parity.spec.ts	service/reports/artifact_tag_parity.spec.ts
+spec-named		service/author_sql_inventory.spec.ts	service/model/author_sql_inventory.spec.ts
+spec-named		service/authorize.spec.ts	service/governance/authorize.spec.ts
+spec-cross		service/authorize_gate_walk.spec.ts	service/package/authorize_gate_walk.spec.ts
+spec-named		service/authorize_grammar.spec.ts	service/governance/authorize_grammar.spec.ts
+spec-named		service/authorize_lock.spec.ts	service/governance/authorize_lock.spec.ts
+spec-named		service/background_work.spec.ts	service/core/background_work.spec.ts
+spec-named		service/bigquery_request_timeout.spec.ts	service/connections/bigquery_request_timeout.spec.ts
+spec-named		service/bigquery_truncation.spec.ts	service/connections/bigquery_truncation.spec.ts
+spec-cross		service/bind_status_truth.spec.ts	service/package/bind_status_truth.spec.ts
+spec-cross		service/bound_manifest_identity.spec.ts	service/query/bound_manifest_identity.spec.ts
+spec-named		service/bounded_sql.spec.ts	service/core/bounded_sql.spec.ts
+spec-named		service/bounded_sql_writes_refused.spec.ts	service/core/bounded_sql_writes_refused.spec.ts
+spec-cross		service/build_plan.spec.ts	service/core/build_plan.spec.ts
+spec-cross		service/build_plan_connection_refresh.spec.ts	service/core/build_plan_connection_refresh.spec.ts
+spec-cross		service/build_targets_address_equality.spec.ts	service/materialization/plan/build_targets_address_equality.spec.ts
+spec-cross		service/build_targets_corpus.spec.ts	service/materialization/plan/build_targets_corpus.spec.ts
+spec-cross		service/build_targets_given_binding.spec.ts	service/connections/build_targets_given_binding.spec.ts
+spec-cross		service/built_address_bind_guard.spec.ts	service/query/built_address_bind_guard.spec.ts
+spec-cross		service/caller_annotation_guard.spec.ts	service/governance/caller_annotation_guard.spec.ts
+spec-named		service/caller_joins.spec.ts	service/governance/caller_joins.spec.ts
+spec-named		service/catalog_admin.spec.ts	service/admin/catalog_admin.spec.ts
+spec-named		service/classification.spec.ts	service/governance/classification.spec.ts
+spec-cross		service/classification_summary.spec.ts	service/package/classification_summary.spec.ts
+spec-cross		service/column_note_append.spec.ts	service/environment/column_note_append.spec.ts
+spec-cross		service/compile_dashboard_lint.spec.ts	service/environment/compile_dashboard_lint.spec.ts
+spec-named		service/compile_document.spec.ts	service/compile/compile_document.spec.ts
+spec-cross		service/compile_extract_declaration.spec.ts	service/environment/compile_extract_declaration.spec.ts
+spec-cross		service/compile_fatal_text.spec.ts	service/environment/compile_fatal_text.spec.ts
+spec-cross		service/compile_fragment_techniques.spec.ts	service/environment/compile_fragment_techniques.spec.ts
+spec-cross		service/compile_given_values.spec.ts	service/environment/compile_given_values.spec.ts
+spec-named		service/compile_restriction.spec.ts	service/compile/compile_restriction.spec.ts
+spec-cross		service/compile_scopes.spec.ts	service/environment/compile_scopes.spec.ts
+spec-named		service/configured_publish_retry.spec.ts	service/package/configured_publish_retry.spec.ts
+spec-named		service/connection.spec.ts	service/connections/connection.spec.ts
+spec-named		service/connection_config.spec.ts	service/connections/connection_config.spec.ts
+spec-cross		service/connection_delete_recreate.spec.ts	usecases/connection_delete_recreate.spec.ts
+spec-named		service/connection_digest_peers.spec.ts	service/connections/connection_digest_peers.spec.ts
+spec-named		service/connection_digest_readers.spec.ts	service/connections/connection_digest_readers.spec.ts
+spec-cross		service/connection_edit_lock.spec.ts	usecases/connection_edit_lock.spec.ts
+spec-named		service/connection_federation.spec.ts	service/connections/connection_federation.spec.ts
+spec-named		service/connection_fingerprint.spec.ts	service/connections/connection_fingerprint.spec.ts
+spec-named		service/connection_public_view.spec.ts	service/connections/connection_public_view.spec.ts
+spec-named		service/connection_service.spec.ts	usecases/connection_service.spec.ts
+spec-named		service/connection_type.spec.ts	service/connections/connection_type.spec.ts
+spec-named		service/connection_type_remote.spec.ts	service/connections/connection_type_remote.spec.ts
+spec-named		service/connection_write_call_log.spec.ts	service/connections/connection_write_call_log.spec.ts
+spec-cross		service/customer_gate_shapes.spec.ts	service/query/customer_gate_shapes.spec.ts
+spec-cross		service/dashboard_join_lint.spec.ts	service/package/dashboard_join_lint.spec.ts
+spec-named		service/db_utils.spec.ts	service/connections/db_utils.spec.ts
+spec-named		service/dbmeta_note.spec.ts	service/core/annotations/dbmeta_note.spec.ts
+spec-named		service/deadline.spec.ts	service/core/deadline.spec.ts
+spec-cross		service/delete_forgets_everything.spec.ts	service/package/delete_forgets_everything.spec.ts
+spec-cross		service/destination_duckdb_resources.spec.ts	service/duckdb/destination_duckdb_resources.spec.ts
+spec-named		service/destination_overlap.spec.ts	service/connections/destination_overlap.spec.ts
+spec-named		service/destination_session_pool.spec.ts	service/duckdb/destination_session_pool.spec.ts
+spec-named		service/destination_session_pool_ducklake.spec.ts	service/duckdb/destination_session_pool_ducklake.spec.ts
+spec-named		service/destination_sessions.spec.ts	service/duckdb/destination_sessions.spec.ts
+spec-named		service/discovery_lock.spec.ts	service/governance/discovery_lock.spec.ts
+spec-cross		service/domain_hashed_names_golden.spec.ts	service/extracts/domain_hashed_names_golden.spec.ts
+spec-cross		service/domain_lifecycle_status_characterize.spec.ts	service/core/domain_lifecycle_status_characterize.spec.ts
+spec-cross		service/domain_lock_trace_characterize.spec.ts	service/core/domain_lock_trace_characterize.spec.ts
+spec-cross		service/domain_registries_characterize.spec.ts	service/server_root/domain_registries_characterize.spec.ts
+spec-named		service/drill_metadata.spec.ts	service/query/drill_metadata.spec.ts
+spec-cross		service/drill_metadata_served.spec.ts	service/governance/drill_metadata_served.spec.ts
+spec-cross		service/duckdb_attached_system_schema.spec.ts	service/duckdb/duckdb_attached_system_schema.spec.ts
+spec-cross		service/duckdb_connection_parity.spec.ts	service/connections/duckdb_connection_parity.spec.ts
+spec-cross		service/duckdb_eviction.spec.ts	service/query/duckdb_eviction.spec.ts
+spec-named		service/duckdb_hard_close.spec.ts	service/duckdb/duckdb_hard_close.spec.ts
+spec-named		service/duckdb_instance_memory.spec.ts	service/duckdb/duckdb_instance_memory.spec.ts
+spec-named		service/duckdb_instance_sharing.spec.ts	service/duckdb/duckdb_instance_sharing.spec.ts
+spec-cross		service/duckdb_isolation_scope.spec.ts	service/connections/duckdb_isolation_scope.spec.ts
+spec-named		service/duckdb_lockdown.spec.ts	service/duckdb/duckdb_lockdown.spec.ts
+spec-named		service/duckdb_memory_budget.spec.ts	service/duckdb/duckdb_memory_budget.spec.ts
+spec-named		service/duckdb_memory_release.spec.ts	service/duckdb/duckdb_memory_release.spec.ts
+spec-cross		service/duckdb_pending_move_restart.spec.ts	usecases/duckdb_pending_move_restart.spec.ts
+spec-cross		service/duckdb_statement_cancel.spec.ts	service/duckdb/duckdb_statement_cancel.spec.ts
+spec-named		service/duckdb_statement_gate.spec.ts	service/duckdb/duckdb_statement_gate.spec.ts
+spec-cross		service/duckdb_stream_stall.spec.ts	service/duckdb/duckdb_stream_stall.spec.ts
+spec-cross		service/ducklake_attach_race.spec.ts	service/duckdb/ducklake_attach_race.spec.ts
+spec-cross		service/ducklake_attach_race_postgres.spec.ts	service/duckdb/ducklake_attach_race_postgres.spec.ts
+spec-cross		service/ducklake_attach_text.spec.ts	service/connections/ducklake_attach_text.spec.ts
+spec-cross		service/ducklake_catalog_sessions_postgres.spec.ts	service/connections/ducklake_catalog_sessions_postgres.spec.ts
+spec-cross		service/ducklake_data_path.spec.ts	service/connections/ducklake_data_path.spec.ts
+spec-cross		service/ducklake_first_attach.spec.ts	service/connections/types/ducklake_first_attach.spec.ts
+spec-cross		service/ducklake_in_memory.spec.ts	service/connections/ducklake_in_memory.spec.ts
+spec-cross		service/ducklake_init_race.spec.ts	service/connections/ducklake_init_race.spec.ts
+spec-cross		service/ducklake_inlining_postgres.spec.ts	service/connections/ducklake_inlining_postgres.spec.ts
+spec-cross		service/ducklake_lazy_attach.spec.ts	service/connections/ducklake_lazy_attach.spec.ts
+spec-cross		service/ducklake_managed_attach.spec.ts	service/connections/types/ducklake_managed_attach.spec.ts
+spec-cross		service/ducklake_row_group_bound.spec.ts	service/connections/types/ducklake_row_group_bound.spec.ts
+spec-cross		service/ducklake_secret_renewal.spec.ts	service/connections/ducklake_secret_renewal.spec.ts
+spec-cross		service/ducklake_table_path.spec.ts	service/connections/ducklake_table_path.spec.ts
+spec-cross		service/ducklake_target_file_size.spec.ts	service/connections/types/ducklake_target_file_size.spec.ts
+spec-named		service/entities/access_gates.spec.ts	service/governance/access_gates.spec.ts
+spec-named		service/environment_add_validate.spec.ts	service/environment/environment_add_validate.spec.ts
+spec-named		service/environment_admission.spec.ts	service/environment/environment_admission.spec.ts
+spec-named		service/environment_compile.spec.ts	service/environment/environment_compile.spec.ts
+spec-named		service/environment_connections_persist.spec.ts	service/environment/environment_connections_persist.spec.ts
+spec-named		service/environment_content_manifest.spec.ts	service/environment/environment_content_manifest.spec.ts
+spec-named		service/environment_create_release.spec.ts	service/environment/environment_create_release.spec.ts
+spec-named		service/environment_credentialed_manifest.spec.ts	service/environment/environment_credentialed_manifest.spec.ts
+spec-cross		service/environment_delete_fail_closed.spec.ts	service/server_root/environment_delete_fail_closed.spec.ts
+spec-cross		service/environment_delete_shared_folder.spec.ts	service/server_root/environment_delete_shared_folder.spec.ts
+spec-named		service/environment_install_no_manifest.spec.ts	service/environment/environment_install_no_manifest.spec.ts
+spec-named		service/environment_install_restore.spec.ts	service/environment/environment_install_restore.spec.ts
+spec-cross		service/environment_local_store_restore.spec.ts	service/server_root/environment_local_store_restore.spec.ts
+spec-named		service/environment_manifest_bind_retry.spec.ts	service/environment/environment_manifest_bind_retry.spec.ts
+spec-named		service/environment_manifest_bind_transient_read.spec.ts	service/environment/environment_manifest_bind_transient_read.spec.ts
+spec-named		service/environment_manifest_scope.spec.ts	service/environment/environment_manifest_scope.spec.ts
+spec-cross		service/environment_name_case.spec.ts	service/server_root/environment_name_case.spec.ts
+spec-named		service/environment_package_loaded_hook.spec.ts	service/environment/environment_package_loaded_hook.spec.ts
+spec-named		service/environment_simulation.spec.ts	service/environment/environment_simulation.spec.ts
+spec-named		service/environment_store.spec.ts	service/server_root/environment_store.spec.ts
+spec-named		service/environment_store_add_binding.spec.ts	service/server_root/environment_store_add_binding.spec.ts
+spec-named		service/environment_store_anchoring.spec.ts	service/server_root/environment_store_anchoring.spec.ts
+spec-named		service/environment_store_clone.spec.ts	service/server_root/environment_store_clone.spec.ts
+spec-named		service/environment_store_config_errors.spec.ts	service/server_root/environment_store_config_errors.spec.ts
+spec-named		service/environment_store_config_versions.spec.ts	service/server_root/environment_store_config_versions.spec.ts
+spec-named		service/environment_store_env_lock.spec.ts	service/server_root/environment_store_env_lock.spec.ts
+spec-named		service/environment_store_frozen_boot.spec.ts	service/server_root/environment_store_frozen_boot.spec.ts
+spec-named		service/environment_store_lazy_start.spec.ts	service/server_root/environment_store_lazy_start.spec.ts
+spec-named		service/environment_store_reload_lock.spec.ts	service/server_root/environment_store_reload_lock.spec.ts
+spec-named		service/environment_store_remote_publish_retry.spec.ts	service/server_root/environment_store_remote_publish_retry.spec.ts
+spec-named		service/environment_store_rows_missing.spec.ts	service/server_root/environment_store_rows_missing.spec.ts
+spec-named		service/environment_store_sync_lock.spec.ts	service/server_root/environment_store_sync_lock.spec.ts
+spec-named		service/environment_store_unconfigured.spec.ts	service/server_root/environment_store_unconfigured.spec.ts
+spec-named		service/environment_store_unusable.spec.ts	service/server_root/environment_store_unusable.spec.ts
+spec-cross		service/environment_store_unzip.spec.ts	service/package_sources/environment_store_unzip.spec.ts
+spec-named		service/environment_store_version_cleanup.spec.ts	service/server_root/environment_store_version_cleanup.spec.ts
+spec-cross		service/environment_update_target.spec.ts	service/server_root/environment_update_target.spec.ts
+spec-named		service/environment_versioned_manifest.spec.ts	service/environment/environment_versioned_manifest.spec.ts
+spec-named		service/environment_versions.spec.ts	service/environment/environment_versions.spec.ts
+spec-named		service/environment_write_model_file.spec.ts	service/environment/environment_write_model_file.spec.ts
+spec-named		service/event_loop_yield.spec.ts	service/core/event_loop_yield.spec.ts
+spec-cross		service/extension_fetch_policy.spec.ts	service/connections/extension_fetch_policy.spec.ts
+spec-cross		service/extract_finding_detail_paths.spec.ts	service/environment/extract_finding_detail_paths.spec.ts
+spec-cross		service/extract_findings_boot_publish.spec.ts	service/server_root/extract_findings_boot_publish.spec.ts
+spec-named		service/extracts/databricks_build_session.spec.ts	service/materialization/run/databricks_build_session.spec.ts
+spec-named		service/extracts/snowflake_session.spec.ts	service/connections/types/snowflake_session.spec.ts
+spec-named		service/extracts/staged_origin_read.spec.ts	service/materialization/run/staged_origin_read.spec.ts
+spec-named		service/extracts/trino_row_stream.spec.ts	service/materialization/run/trino_row_stream.spec.ts
+spec-named		service/extracts/trino_session.spec.ts	service/connections/types/trino_session.spec.ts
+spec-named		service/filter.spec.ts	service/governance/filter.spec.ts
+spec-named		service/filter_binding_guard.spec.ts	service/governance/filter_binding_guard.spec.ts
+spec-named		service/filter_binding_guard_reroot.spec.ts	service/governance/filter_binding_guard_reroot.spec.ts
+spec-named		service/filter_bypass.spec.ts	service/governance/filter_bypass.spec.ts
+spec-cross		service/filter_note_warnings.spec.ts	service/package/filter_note_warnings.spec.ts
+spec-named		service/filter_shipped_differential.spec.ts	service/governance/filter_shipped_differential.spec.ts
+spec-cross		service/freshness_v1_checks.spec.ts	service/environment/freshness_v1_checks.spec.ts
+spec-named		service/gate_dimension.spec.ts	service/governance/gate_dimension.spec.ts
+spec-cross		service/gate_proof_precedence.spec.ts	service/governance/gate_proof_precedence.spec.ts
+spec-named		service/gate_registry_walk.spec.ts	service/governance/gate_registry_walk.spec.ts
+spec-cross		service/gate_renamed_given.spec.ts	service/governance/gate_renamed_given.spec.ts
+spec-cross		service/gate_walk_differential.spec.ts	service/governance/gate_walk_differential.spec.ts
+spec-named		service/gcs_s3_utils.spec.ts	service/connections/gcs_s3_utils.spec.ts
+spec-named		service/given.spec.ts	service/governance/given.spec.ts
+spec-named		service/given_required.spec.ts	service/governance/given_required.spec.ts
+spec-named		service/given_type.spec.ts	service/governance/given_type.spec.ts
+spec-named		service/google_credentials.spec.ts	service/connections/google_credentials.spec.ts
+spec-named		service/http_retry.spec.ts	http_retry.spec.ts
+spec-named		service/identity.spec.ts	service/core/identity.spec.ts
+spec-cross		service/implicit_metadata_schema_postgres.spec.ts	service/environment/implicit_metadata_schema_postgres.spec.ts
+spec-cross		service/incremental_address_stability.spec.ts	service/materialization/run/incremental_address_stability.spec.ts
+spec-cross		service/incremental_compiler_contract.spec.ts	service/materialization/plan/incremental_compiler_contract.spec.ts
+spec-cross		service/incremental_dml_semantics.spec.ts	service/materialization/run/incremental_dml_semantics.spec.ts
+spec-named		service/index_note.spec.ts	service/core/annotations/index_note.spec.ts
+spec-cross		service/index_upstreams.spec.ts	service/connections/index_upstreams.spec.ts
+spec-cross		service/index_upstreams_golden.spec.ts	service/connections/index_upstreams_golden.spec.ts
+spec-cross		service/inherited_filter_reason.spec.ts	service/governance/inherited_filter_reason.spec.ts
+spec-cross		service/inline_extend_access_filter.spec.ts	service/governance/inline_extend_access_filter.spec.ts
+spec-named		service/introspection_sql.spec.ts	service/connections/introspection_sql.spec.ts
+spec-named		service/join_bypass.spec.ts	service/package/join_bypass.spec.ts
+spec-cross		service/legacy_format_warnings.spec.ts	service/package/legacy_format_warnings.spec.ts
+spec-cross		service/load_error_codes.spec.ts	service/server_root/load_error_codes.spec.ts
+spec-cross		service/load_error_fatal_text.spec.ts	service/server_root/load_error_fatal_text.spec.ts
+spec-cross		service/load_error_paths.spec.ts	service/core/load_error_paths.spec.ts
+spec-cross		service/malloy_annotation_invariants.spec.ts	service/governance/malloy_annotation_invariants.spec.ts
+spec-named		service/malloy_lexer_core.spec.ts	service/core/malloy_lexer_core.spec.ts
+spec-cross		service/malloy_lexer_differential.spec.ts	service/governance/malloy_lexer_differential.spec.ts
+spec-named		service/malloy_text.spec.ts	service/core/malloy_text.spec.ts
+spec-cross		service/malloynb_settings.spec.ts	service/package/malloynb_settings.spec.ts
+spec-named		service/managed_catalog_scope.spec.ts	service/connections/managed_catalog_scope.spec.ts
+spec-cross		service/managed_catalog_scope_postgres.spec.ts	service/connections/managed_catalog_scope_postgres.spec.ts
+spec-cross		service/manifest_bound_status.spec.ts	service/query/manifest_bound_status.spec.ts
+spec-cross		service/manifest_rebind_unchanged.spec.ts	service/environment/manifest_rebind_unchanged.spec.ts
+spec-named		service/materialization/domain/live_big_integers.spec.ts	service/query/live_big_integers.spec.ts
+spec-named		service/materialization/domain/live_float4.spec.ts	service/query/live_float4.spec.ts
+spec-named		service/materialization/run/storage_table_load.spec.ts	service/admin/storage_table_load.spec.ts
+spec-cross		service/materialization_load_policy.spec.ts	service/server_root/materialization_load_policy.spec.ts
+spec-cross		service/materialization_summary_package.spec.ts	service/connections/materialization_summary_package.spec.ts
+spec-cross		service/misplaced_join_note_identity.spec.ts	service/model/misplaced_join_note_identity.spec.ts
+spec-named		service/model.spec.ts	service/package/model.spec.ts
+spec-cross		service/model_admits_source.spec.ts	service/package/model_admits_source.spec.ts
+spec-named		service/model_annotation_findings.spec.ts	service/model/model_annotation_findings.spec.ts
+spec-cross		service/model_annotation_import_fold.spec.ts	service/model/model_annotation_import_fold.spec.ts
+spec-cross		service/model_annotations_differential.spec.ts	service/core/annotations/model_annotations_differential.spec.ts
+spec-named		service/model_capability_wait.spec.ts	service/package/model_capability_wait.spec.ts
+spec-named		service/model_def_text.spec.ts	service/package/model_def_text.spec.ts
+spec-named		service/model_info.spec.ts	service/model/model_info.spec.ts
+spec-named		service/model_info_persist.spec.ts	service/model/model_info_persist.spec.ts
+spec-named		service/model_limits.spec.ts	service/query/model_limits.spec.ts
+spec-named		service/model_load_parity.spec.ts	service/package/model_load_parity.spec.ts
+spec-named		service/model_policy.spec.ts	service/package/model_policy.spec.ts
+spec-named		service/model_projection.spec.ts	service/model/model_projection.spec.ts
+spec-named		service/model_query_model_reuse.spec.ts	service/package/model_query_model_reuse.spec.ts
+spec-named		service/model_report_facts_memo.spec.ts	service/package/model_report_facts_memo.spec.ts
+spec-named		service/model_runtime_written.spec.ts	service/model/model_runtime_written.spec.ts
+spec-named		service/model_served_copy_outcomes.spec.ts	service/package/model_served_copy_outcomes.spec.ts
+spec-named		service/model_served_copy_rebind.spec.ts	service/package/model_served_copy_rebind.spec.ts
+spec-named		service/model_serving.spec.ts	service/query/model_serving.spec.ts
+spec-named		service/model_serving_extract_refusals.spec.ts	service/query/model_serving_extract_refusals.spec.ts
+spec-named		service/model_serving_query_names.spec.ts	service/query/model_serving_query_names.spec.ts
+spec-named		service/model_storage_serve.spec.ts	service/package/model_storage_serve.spec.ts
+spec-named		service/model_storage_serve_givens.spec.ts	service/package/model_storage_serve_givens.spec.ts
+spec-named		service/model_storage_serve_joins.spec.ts	service/package/model_storage_serve_joins.spec.ts
+spec-named		service/model_storage_serve_lift_isolation.spec.ts	service/package/model_storage_serve_lift_isolation.spec.ts
+spec-named		service/motly_route_tag.spec.ts	service/core/annotations/motly_route_tag.spec.ts
+spec-named		service/motly_sdk_parity.spec.ts	service/core/annotations/motly_sdk_parity.spec.ts
+spec-cross		service/mysql_session_guard.spec.ts	service/connections/mysql_session_guard.spec.ts
+spec-cross		service/named_query_derivation.spec.ts	service/query/named_query_derivation.spec.ts
+spec-cross		service/nested_field_classes.spec.ts	service/query/nested_field_classes.spec.ts
+spec-cross		service/notebook_cell_carries.spec.ts	service/governance/notebook_cell_carries.spec.ts
+spec-cross		service/notebook_cell_governance.spec.ts	service/governance/notebook_cell_governance.spec.ts
+spec-cross		service/notebook_cells.spec.ts	service/governance/notebook_cells.spec.ts
+spec-cross		service/notebook_filter_deprecation_warning.spec.ts	service/package/notebook_filter_deprecation_warning.spec.ts
+spec-cross		service/notebook_format.spec.ts	service/package/notebook_format.spec.ts
+spec-cross		service/notebook_layout.spec.ts	service/governance/notebook_layout.spec.ts
+spec-named		service/notebook_lint.spec.ts	service/reports/notebook_lint.spec.ts
+spec-cross		service/notebook_query_info_memo.spec.ts	service/governance/notebook_query_info_memo.spec.ts
+spec-named		service/notebook_reader.spec.ts	service/reports/notebook_reader.spec.ts
+spec-cross		service/notebook_unhydrated_cell.spec.ts	service/package/notebook_unhydrated_cell.spec.ts
+spec-named		service/old_key_forms.spec.ts	service/core/annotations/old_key_forms.spec.ts
+spec-named		service/overlay_key.spec.ts	service/core/overlay_key.spec.ts
+spec-named		service/package.spec.ts	service/package/package.spec.ts
+spec-named		service/package_compile_once.spec.ts	service/package/package_compile_once.spec.ts
+spec-cross		service/package_delete_version_locks.spec.ts	service/environment/package_delete_version_locks.spec.ts
+spec-named		service/package_extract_query_metadata.spec.ts	service/package/package_extract_query_metadata.spec.ts
+spec-named		service/package_identity_main_thread.spec.ts	service/package/package_identity_main_thread.spec.ts
+spec-named		service/package_lifecycle.spec.ts	service/package/package_lifecycle.spec.ts
+spec-named		service/package_lifecycle_characterization.spec.ts	service/package/package_lifecycle_characterization.spec.ts
+spec-named		service/package_load_cancel.spec.ts	service/package/package_load_cancel.spec.ts
+spec-named		service/package_load_deadline.spec.ts	service/core/package_load_deadline.spec.ts
+spec-named		service/package_load_probe_cancel.spec.ts	service/package/package_load_probe_cancel.spec.ts
+spec-cross		service/package_load_setup_crash.spec.ts	service/server_root/package_load_setup_crash.spec.ts
+spec-named		service/package_load_status.spec.ts	service/package/package_load_status.spec.ts
+spec-cross		service/package_lock_case_fold.spec.ts	service/environment/package_lock_case_fold.spec.ts
+spec-named		service/package_manifest.spec.ts	service/core/package_manifest.spec.ts
+spec-named		service/package_memory_governor.spec.ts	service/package/package_memory_governor.spec.ts
+spec-cross		service/package_name_case.spec.ts	service/core/package_name_case.spec.ts
+spec-cross		service/package_patch_gates.spec.ts	service/package/package_patch_gates.spec.ts
+spec-named		service/package_quote_bound_tables.spec.ts	service/package/package_quote_bound_tables.spec.ts
+spec-named		service/package_quote_connection_guard.spec.ts	service/package/package_quote_connection_guard.spec.ts
+spec-cross		service/package_race.spec.ts	service/environment/package_race.spec.ts
+spec-named		service/package_rebind_gated.spec.ts	service/package/package_rebind_gated.spec.ts
+spec-named		service/package_rebind_unchanged.spec.ts	service/package/package_rebind_unchanged.spec.ts
+spec-named		service/package_recompile_keeps_model.spec.ts	service/package/package_recompile_keeps_model.spec.ts
+spec-cross		service/package_registry.spec.ts	service/environment/package_registry.spec.ts
+spec-named		service/package_reload_extract_adoption.spec.ts	service/package/package_reload_extract_adoption.spec.ts
+spec-cross		service/package_reload_safety.spec.ts	service/package/package_reload_safety.spec.ts
+spec-named		service/package_reload_window.spec.ts	service/package/package_reload_window.spec.ts
+spec-named		service/package_retrieval_settings.spec.ts	service/package/package_retrieval_settings.spec.ts
+spec-named		service/package_revision.spec.ts	service/core/package_revision.spec.ts
+spec-cross		service/package_rollback.spec.ts	service/environment/package_rollback.spec.ts
+spec-named		service/package_sandbox.spec.ts	service/package/package_sandbox.spec.ts
+spec-named		service/package_sandbox_use.spec.ts	service/duckdb/package_sandbox_use.spec.ts
+spec-cross		service/package_scope.spec.ts	package_scope.spec.ts
+spec-named		service/package_unbound_given.spec.ts	service/package/package_unbound_given.spec.ts
+spec-named		service/package_workflows.spec.ts	service/package/package_workflows.spec.ts
+spec-named		service/package_write_one_row.spec.ts	service/package/package_write_one_row.spec.ts
+spec-cross		service/passthrough_read.spec.ts	service/materialization/run/passthrough_read.spec.ts
+spec-cross		service/persist_bakes_contract.spec.ts	service/materialization/plan/persist_bakes_contract.spec.ts
+spec-cross		service/persistence_policy.spec.ts	service/environment/persistence_policy.spec.ts
+spec-cross		service/pg_attach_credentials_postgres.spec.ts	service/connections/pg_attach_credentials_postgres.spec.ts
+spec-cross		service/pg_attach_secret.spec.ts	service/connections/pg_attach_secret.spec.ts
+spec-cross		service/pg_client_config.spec.ts	service/connections/pg_client_config.spec.ts
+spec-named		service/physical_table_reads.spec.ts	service/model/physical_table_reads.spec.ts
+spec-cross		service/plain_given_gate.spec.ts	service/query/plain_given_gate.spec.ts
+spec-cross		service/plan_refresh_connection_edits.spec.ts	service/environment/plan_refresh_connection_edits.spec.ts
+spec-cross		service/plan_refresh_install.spec.ts	service/environment/plan_refresh_install.spec.ts
+spec-named		service/postgres_conninfo.spec.ts	service/connections/postgres_conninfo.spec.ts
+spec-cross		service/preaggregate_variants.spec.ts	service/package/preaggregate_variants.spec.ts
+spec-cross		service/preaggregation_gate.spec.ts	service/environment/preaggregation_gate.spec.ts
+spec-cross		service/preaggregation_grain_semantics.spec.ts	service/materialization/plan/preaggregation_grain_semantics.spec.ts
+spec-cross		service/preaggregation_seams.spec.ts	service/environment/preaggregation_seams.spec.ts
+spec-named		service/probe_compiler.spec.ts	service/model/probe_compiler.spec.ts
+spec-cross		service/query_ceiling.spec.ts	service/package/query_ceiling.spec.ts
+spec-cross		service/query_fatal_text.spec.ts	service/query/query_fatal_text.spec.ts
+spec-named		service/query_metadata.spec.ts	service/connections/query_metadata.spec.ts
+spec-cross		service/query_metadata_identity.spec.ts	service/environment/query_metadata_identity.spec.ts
+spec-cross		service/query_metadata_typed_model_source.spec.ts	service/model/query_metadata_typed_model_source.spec.ts
+spec-cross		service/query_path_chain.spec.ts	service/query/query_path_chain.spec.ts
+spec-cross		service/query_path_telemetry.spec.ts	service/query/query_path_telemetry.spec.ts
+spec-cross		service/query_resources_exhausted.spec.ts	service/query/query_resources_exhausted.spec.ts
+spec-named		service/query_router.spec.ts	service/query/query_router.spec.ts
+spec-named		service/query_serving.spec.ts	service/query/query_serving.spec.ts
+spec-named		service/query_serving_malloy.spec.ts	service/query/query_serving_malloy.spec.ts
+spec-named		service/query_target.spec.ts	service/query/query_target.spec.ts
+spec-named		service/query_text.spec.ts	service/core/query_text.spec.ts
+spec-named		service/query_text_accepts.spec.ts	service/core/query_text_accepts.spec.ts
+spec-named		service/query_text_calls.spec.ts	service/core/query_text_calls.spec.ts
+spec-named		service/quoting.spec.ts	service/core/quoting.spec.ts
+spec-named		service/quoting_catalog_path.spec.ts	service/core/quoting_catalog_path.spec.ts
+spec-named		service/quoting_identifier.spec.ts	service/core/quoting_identifier.spec.ts
+spec-named		service/quoting_injection.spec.ts	service/core/quoting_injection.spec.ts
+spec-named		service/quoting_sql_string.spec.ts	service/core/quoting_sql_string.spec.ts
+spec-cross		service/readme_write_out_of_space.spec.ts	service/server_root/readme_write_out_of_space.spec.ts
+spec-cross		service/recheck_join_stale.spec.ts	service/environment/recheck_join_stale.spec.ts
+spec-cross		service/record_columns.spec.ts	service/connections/record_columns.spec.ts
+spec-cross		service/reload_refetches_schemas.spec.ts	service/server_root/reload_refetches_schemas.spec.ts
+spec-named		service/render_tag_findings_cache.spec.ts	service/model/render_tag_findings_cache.spec.ts
+spec-named		service/render_tag_targets.spec.ts	service/model/render_tag_targets.spec.ts
+spec-named		service/report.spec.ts	service/reports/report.spec.ts
+spec-cross		service/report_discovery_drops.spec.ts	service/reports/report_discovery_drops.spec.ts
+spec-cross		service/report_discovery_telemetry.spec.ts	service/environment/report_discovery_telemetry.spec.ts
+spec-cross		service/report_given_order.spec.ts	service/package/report_given_order.spec.ts
+spec-named		service/report_layout_parity.spec.ts	service/reports/report_layout_parity.spec.ts
+spec-cross		service/report_listing_crlf.spec.ts	service/environment/report_listing_crlf.spec.ts
+spec-named		service/report_manifest.spec.ts	service/reports/report_manifest.spec.ts
+spec-named		service/report_root_index_case.spec.ts	service/reports/report_root_index_case.spec.ts
+spec-cross		service/report_tile_givens.spec.ts	service/reports/report_tile_givens.spec.ts
+spec-cross		service/report_tile_layout_findings.spec.ts	service/environment/report_tile_layout_findings.spec.ts
+spec-cross		service/report_tile_one_query.spec.ts	service/environment/report_tile_one_query.spec.ts
+spec-named		service/request_overlay.spec.ts	service/compile/request_overlay.spec.ts
+spec-named		service/reserved_catalog_names.spec.ts	service/core/reserved_catalog_names.spec.ts
+spec-cross		service/restricted_mode.spec.ts	service/governance/restricted_mode.spec.ts
+spec-cross		service/result_records.spec.ts	service/query/result_records.spec.ts
+spec-named		service/retired_preaggregate.spec.ts	service/core/annotations/retired_preaggregate.spec.ts
+spec-cross		service/rollup_freshness.spec.ts	service/query/rollup_freshness.spec.ts
+spec-cross		service/rollup_placement_key.spec.ts	service/core/annotations/rollup_placement_key.spec.ts
+spec-cross		service/route_class_differential.spec.ts	service/core/annotations/route_class_differential.spec.ts
+spec-cross		service/run_error_status.spec.ts	service/package/run_error_status.spec.ts
+spec-named		service/same_catalog_tables.spec.ts	service/connections/same_catalog_tables.spec.ts
+spec-named		service/secret_free_digest.spec.ts	service/connections/secret_free_digest.spec.ts
+spec-cross		service/serve_verdict_package.spec.ts	service/connections/serve_verdict_package.spec.ts
+spec-cross		service/session_resource_limits.spec.ts	service/duckdb/session_resource_limits.spec.ts
+spec-named		service/sessions/timeouts.spec.ts	settings/registry/timeouts.spec.ts
+spec-cross		service/shipped_clinical_records.spec.ts	service/query/shipped_clinical_records.spec.ts
+spec-cross		service/shipped_example_surface.spec.ts	service/governance/shipped_example_surface.spec.ts
+spec-named		service/simulation.spec.ts	service/core/simulation.spec.ts
+spec-cross		service/simulation_records.spec.ts	service/environment/simulation_records.spec.ts
+spec-cross		service/single_run_statement.spec.ts	service/governance/single_run_statement.spec.ts
+spec-named		service/single_select.spec.ts	service/duckdb/single_select.spec.ts
+spec-named		service/snowflake_connection.spec.ts	service/connections/snowflake_connection.spec.ts
+spec-named		service/source_extraction_infos.spec.ts	service/model/source_extraction_infos.spec.ts
+spec-cross		service/source_given_probe.spec.ts	service/reports/source_given_probe.spec.ts
+spec-named		service/source_identity.spec.ts	service/core/source_identity.spec.ts
+spec-cross		service/source_namespace.spec.ts	service/model/source_namespace.spec.ts
+spec-named		service/sql_embed_gates.spec.ts	service/governance/sql_embed_gates.spec.ts
+spec-named		service/sqlserver_connection.spec.ts	service/connections/sqlserver_connection.spec.ts
+spec-named		service/statement_timing.spec.ts	service/duckdb/statement_timing.spec.ts
+spec-named		service/statement_usage.spec.ts	service/connections/statement_usage.spec.ts
+spec-cross		service/status_boot_id.spec.ts	status_boot_id.spec.ts
+spec-cross		service/status_during_publish.spec.ts	service/server_root/status_during_publish.spec.ts
+spec-cross		service/status_per_version.spec.ts	service/package/status_per_version.spec.ts
+spec-named		service/status_snapshot.spec.ts	service/environment/status_snapshot.spec.ts
+spec-cross		service/status_unrecoverable.spec.ts	service/connections/status_unrecoverable.spec.ts
+spec-cross		service/storage_data_path_guard.spec.ts	service/admin/storage_data_path_guard.spec.ts
+spec-cross		service/storage_destination_compile.spec.ts	service/connections/storage_destination_compile.spec.ts
+spec-cross		service/storage_destination_tables.spec.ts	service/connections/storage_destination_tables.spec.ts
+spec-cross		service/storage_destinations.spec.ts	service/connections/storage_destinations.spec.ts
+spec-named		service/storage_read.spec.ts	service/duckdb/storage_read.spec.ts
+spec-named		service/store_rows_missing.spec.ts	service/server_root/store_rows_missing.spec.ts
+spec-cross		service/store_rows_missing_crash_windows.spec.ts	service/server_root/store_rows_missing_crash_windows.spec.ts
+spec-cross		service/stored_data_missing.spec.ts	service/query/stored_data_missing.spec.ts
+spec-cross		service/stored_table_connection_guard_postgres.spec.ts	service/query/stored_table_connection_guard_postgres.spec.ts
+spec-cross		service/stored_tables_under_contract.spec.ts	service/query/stored_tables_under_contract.spec.ts
+spec-cross		service/stored_upstream_connection_guard_postgres.spec.ts	service/query/stored_upstream_connection_guard_postgres.spec.ts
+spec-cross		service/strict_miss_contract.spec.ts	service/materialization/run/strict_miss_contract.spec.ts
+spec-named		service/surface_view.spec.ts	service/governance/surface_view.spec.ts
+spec-named		service/theme_store.spec.ts	service/server_root/theme_store.spec.ts
+spec-named		service/transient_retry.spec.ts	service/package/transient_retry.spec.ts
+spec-named		service/translator_error.spec.ts	service/model/translator_error.spec.ts
+spec-named		service/unresolved_table_problem.spec.ts	service/model/unresolved_table_problem.spec.ts
+spec-cross		service/unversioned_build_copy.spec.ts	service/environment/unversioned_build_copy.spec.ts
+spec-cross		service/unversioned_manifest_locations.spec.ts	service/environment/unversioned_manifest_locations.spec.ts
+spec-cross		service/version_manifest_location.spec.ts	service/package/version_manifest_location.spec.ts
+spec-cross		service/version_model_refused.spec.ts	service/environment/version_model_refused.spec.ts
+spec-cross		service/version_scope_ownership.spec.ts	service/core/version_scope_ownership.spec.ts
+spec-named		service/view_call.spec.ts	service/core/view_call.spec.ts
+spec-named		service/workload_shape.spec.ts	service/governance/workload_shape.spec.ts
+spec-named		spa_fallback.spec.ts	routes/spa_fallback.spec.ts
+spec-cross		storage_access_denied.spec.ts	storage_access_denied.spec.ts
+spec-cross		storage_url_paths.spec.ts	storage_url_paths.spec.ts
+spec-named		stream_helpers.spec.ts	controller/stream_helpers.spec.ts
+spec-cross		theme_key_parity.spec.ts	theme_key_parity.spec.ts
+file	4 connections	service/azure_paths.ts	service/connections/azure_paths.ts
+spec-named		service/azure_paths.spec.ts	service/connections/azure_paths.spec.ts
+spec-cross		service/connection_azure_sas.spec.ts	service/connections/connection_azure_sas.spec.ts
+spec-cross		service/remote_path_dot_segments.spec.ts	service/connections/remote_path_dot_segments.spec.ts
+spec-cross		service/duckdb_instance_lane.spec.ts	service/duckdb/duckdb_instance_lane.spec.ts
+file	2 aggregates and request path	service/stored_address_files.ts	service/package/stored_address_files.ts
+file	2 aggregates and request path	service/stored_address_port.ts	service/package/stored_address_port.ts
+spec-named		service/stored_address_port.spec.ts	service/package/stored_address_port.spec.ts
+spec-cross		service/location_in_messages.spec.ts	service/package/location_in_messages.spec.ts
+spec-cross		service/dry_run_text_address.spec.ts	service/environment/dry_run_text_address.spec.ts
+spec-cross		service/environment_land_syncs.spec.ts	service/environment/environment_land_syncs.spec.ts
+spec-cross		service/environment_syncs.spec.ts	service/environment/environment_syncs.spec.ts
+spec-cross		service/environment_watch_by_location.spec.ts	service/environment/environment_watch_by_location.spec.ts
+spec-cross		service/environment_store_create_refusals.spec.ts	service/server_root/environment_store_create_refusals.spec.ts
+spec-cross		service/status_materialization_scheduler.spec.ts	service/materialization/run/status_materialization_scheduler.spec.ts
+file	2 aggregates and request path	service/sync_service.ts	service/syncs/sync_service.ts
+file	2 aggregates and request path	service/sync_schemas.ts	service/syncs/sync_schemas.ts
+file	2 aggregates and request path	service/sync_names.ts	service/syncs/sync_names.ts
+spec-named		service/sync_schemas.spec.ts	service/syncs/sync_schemas.spec.ts
+spec-cross		service/sync_schemas_postgres.spec.ts	service/syncs/sync_schemas_postgres.spec.ts
+spec-cross		service/sync_name_parity.spec.ts	service/syncs/sync_name_parity.spec.ts
+spec-cross		service/sync_view.spec.ts	service/connections/sync_view.spec.ts

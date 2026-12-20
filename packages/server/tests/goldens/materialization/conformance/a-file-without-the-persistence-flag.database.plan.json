@@ -1,30 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 27,
-              "line": 2
-            },
-            "start": {
-              "character": 0,
-              "line": 2
-            }
-          },
-          "url": "<pkg>/m.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"daily_nf\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "m.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"daily_nf\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "daily_nf"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "duckdb",
@@ -62,7 +38,6 @@
         "persist": {
           "name": "daily_nf"
         },
-        "persistSynonym": true,
         "sourceID": "daily_nf@<pkg>/m.malloy",
         "sourceName": "daily_nf",
         "storedColumns": [
@@ -93,15 +68,7 @@
       "daily_nf@<pkg>/m.malloy": "m.malloy"
     }
   },
-  "loadWarnings": [
-    {
-      "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"daily_nf\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`); write `#(materialize) name=\"daily_nf\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-      "model": "m.malloy",
-      "severity": "warn",
-      "subject": "daily_nf"
-    }
-  ],
+  "loadWarnings": [],
   "wirePlan": {
     "graphs": [
       {
@@ -121,6 +88,7 @@
     "refusedSources": {},
     "sources": {
       "daily_nf@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "daily_nf"
         },
@@ -147,9 +115,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "1e5484a3823a4e65fdf5c864a38250e45a7f191789529e2d3f1fd9032fb84b00",
+        "sourceEntityId": "86554e2f03d2ee21065bdaa0a5c41dc415dc8104871878dab40e10b0b83d59e8",
         "sourceID": "daily_nf@<pkg>/m.malloy",
-        "sql": "sha256:3fc08fbea906575e"
+        "sql": "sha256:72fb63651d6237ab"
       }
     }
   }

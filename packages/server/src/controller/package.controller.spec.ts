@@ -23,7 +23,7 @@ import { logger } from "../logger";
 import { installSettings } from "../test_helpers/settings_env";
 import { PackageController } from "./package.controller";
 import { fakeOf } from "../test_helpers/store_fakes";
-import type { PackageAdmin } from "../service/environment_ports";
+import type { PackageAdmin } from "../service/server_root/environment_ports";
 import { testRetrieval } from "../test_helpers/test_retrieval";
 
 let restoreSettings: (() => void) | undefined;
@@ -292,7 +292,7 @@ describe("PackageController.addPackage incremental policy validation", () => {
          'materialization.schedule (cron) in publisher.json requires "scope": ' +
          '"version".';
       const incrementalMsg =
-         '#@ persist source "daily_revenue" declares refresh="incremental" but ' +
+         '#(materialize) source "daily_revenue" declares refresh="incremental" but ' +
          "no watermark=.";
       const mockPackage = {
          formatInvalidExplores: () => "",

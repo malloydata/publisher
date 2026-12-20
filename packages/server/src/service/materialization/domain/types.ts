@@ -50,8 +50,7 @@ export type ManifestReference = components["schemas"]["ManifestReference"];
 /**
  * One incremental source's `covered_through` boundary as it travels on the
  * wire: reported on `ManifestEntry.ledger`, and returned verbatim in
- * `BuildInstructions.ledger` by a caller that owns the ledger. The store-row
- * counterpart is `IncrementalLedgerEntry` in storage/DatabaseInterface.ts.
+ * `BuildInstructions.ledger` by a caller that owns the ledger.
  */
 export type LedgerEntry = components["schemas"]["LedgerEntry"];
 
@@ -73,7 +72,7 @@ export interface MalformedLedgerEntry {
    connectionName?: string;
    defect: string;
    /** Set for a stale entry; a malformed one seeds under `ledger_entry_malformed`. */
-   reasonCode?: "lineage_changed" | "table_renamed";
+   reasonCode?: "lineage_changed" | "address_scheme_changed" | "table_renamed";
 }
 
 /** How a delta advances the serving table. */
@@ -105,6 +104,7 @@ export const SOURCE_FAILURE_CODES = [
    "table_owned_elsewhere",
    "table_ownership_unverified",
    "incremental_merge_key_null",
+   "cut_swap_unsettled",
    "extract_finding",
 ] as const;
 
@@ -121,18 +121,15 @@ export type RefusedSource = components["schemas"]["RefusedSource"];
 /** Why a valid declaration is not built (`RefusedSource.reason`). */
 export type RefusedReason = RefusedSource["reason"];
 
-/** Whether `entry` was built before the run started, so the run only carried it forward. */
-export function builtBefore(
-   entry: Pick<ManifestEntry, "builtAt"> | undefined,
-   startedAt: Date | string | number | null | undefined,
-): boolean {
-   const builtAt = Date.parse(entry?.builtAt ?? "");
-   return (
-      startedAt != null &&
-      !Number.isNaN(builtAt) &&
-      builtAt < new Date(startedAt).getTime()
-   );
-}
+/**
+ * Which build an entry is, as an incremental run reads it off a bound
+ * entry: when it finished, its ledger, its generation and the address it
+ * was built at.
+ */
+export type BoundBuild = Pick<
+   ManifestEntry,
+   "builtAt" | "ledger" | "generation" | "builtAddress"
+>;
 
 /**
  * Malloy-facing build manifest: maps a sourceEntityId to the physical table backing
@@ -165,7 +162,7 @@ export interface BuildManifest {
  *                 one freshness fact a wire entry gives.
  *  - `freshnessWindowSeconds`  the declared window. Absent ⇒ un-gated.
  *  - `freshnessFallback`       what the source answers past the bound
- *                              (`live`, `refuse`; the retired `stale_ok` reads as `refuse`).
+ *                              (`live`, `refuse`).
  */
 export interface FreshnessAwareManifestEntry {
    tableName: string;
@@ -204,7 +201,7 @@ export interface FreshnessAwareManifestEntry {
    connectionName?: string;
    dataAsOf?: string;
    freshnessWindowSeconds?: number;
-   freshnessFallback?: "live" | "refuse" | "stale_ok";
+   freshnessFallback?: "live" | "refuse";
    /**
     * The table's declared `freshness.max`, in seconds, once a snapshot
     * stamps it (`domain/freshness.ts` `withDeclaredFreshness`).
@@ -253,8 +250,14 @@ export interface FreshnessAwareManifestEntry {
     * `parseContract`): a table with none is never served from.
     */
    contract?: unknown;
-   /** The wire entry's `builtAt`: which build of the table a verdict judged. */
+   /** The wire entry's `builtAt`: when the build that wrote the table finished. */
    builtAt?: string;
+   /**
+    * The wire entry's `generation`: the build that last wrote the table,
+    * counted at its `builtAddress`. Absent on an entry written before
+    * stored generations.
+    */
+   generation?: number;
    /**
     * The wire entry's `builtAddress`: the content address its table was
     * built at. A bind declines an entry whose `builtAddress` is not its key

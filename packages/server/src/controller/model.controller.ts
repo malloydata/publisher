@@ -4,19 +4,19 @@
 import { components } from "../api";
 import { BuildPlanRefreshingError, modelNotQueryable } from "../errors";
 import { logger } from "../logger";
-import type { PackageLookup } from "../service/environment_ports";
-import { withAnnotationFacts } from "../service/annotation_facts";
-import { lockedForCaller } from "../service/discovery_lock";
-import { isUnconditionalDenyAuthorize } from "../service/entities/access_gates";
-import { malloyIdentifiers } from "../service/query_text";
-import { parseSourceID } from "../service/source_identity";
+import type { PackageLookup } from "../service/server_root/environment_ports";
+import { withAnnotationFacts } from "../service/core/annotations/annotation_facts";
+import { lockedForCaller } from "../service/governance/discovery_lock";
+import { isUnconditionalDenyAuthorize } from "../service/governance/access_gates";
+import { malloyIdentifiers } from "../service/core/query_text";
+import { parseSourceID } from "../service/core/source_identity";
 import type { GivenValue } from "@malloydata/malloy";
-import type { VersionRef } from "../service/identity";
+import type { VersionRef } from "../service/core/identity";
 import {
    ALL_MODEL_READ_PARTS,
    type Model,
    type ModelReadParts,
-} from "../service/model";
+} from "../service/package/model";
 import { loadedPackage } from "./loaded_package";
 
 type ApiModel = components["schemas"]["Model"];
@@ -35,7 +35,7 @@ export interface ModelReadOptions {
     * The caller's givens as the trusted tier set them. A source whose
     * `#(authorize)` lock cannot admit the caller on the `#(secure)` givens is
     * omitted from the compiled model, with its queries, source info, model
-    * definition and model info entries (service/discovery_lock.ts). Absent:
+    * definition and model info entries (service/governance/discovery_lock.ts). Absent:
     * every published source but those locked with `#(authorize) false`,
     * which no caller may enter.
     */
@@ -72,7 +72,7 @@ function partsFor(
  * The sources of `compiled` the caller cannot enter: those locked with an
  * unconditional deny (`#(authorize) false`), whatever the givens, and, with
  * `givens`, those whose `#(authorize)` lock cannot admit the caller on the
- * `#(secure)` givens (service/discovery_lock.ts). `deniedByGivens` is the
+ * `#(secure)` givens (service/governance/discovery_lock.ts). `deniedByGivens` is the
  * second set alone.
  */
 async function lockedSourcesOf(

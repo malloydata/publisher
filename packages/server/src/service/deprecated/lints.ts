@@ -15,10 +15,10 @@ import { GIVENS_DOCS_URL } from "../../constants";
 import {
    recordDeprecatedUsage,
    type DeprecatedFeature,
-} from "../../deprecated_usage_metrics";
-import { deprecatedRouteCode } from "../annotation_reader";
-import { FILTER_ROUTE } from "../filter";
-import type { Model } from "../model";
+} from "../../deprecations/deprecated_usage_metrics";
+import { deprecatedRouteCode } from "../core/annotations/annotation_reader";
+import { FILTER_ROUTE } from "../governance/filter";
+import type { Model } from "../package/model";
 import { isMalloynbPath } from "./malloynb";
 
 type ApiPackageWarning = NonNullable<

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * An incremental `#@ persist` source on a DuckDB connection is built and
+ * An incremental `#(materialize)` source on a DuckDB connection is built and
  * served in that connection, as on any warehouse that derives a bounded
  * range: a full build first, then deltas that start at the newest watermark
  * the table holds, a `merge_key=` that replaces a restated row, a row stamped
@@ -13,12 +13,12 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { Environment } from "../../src/service/environment/environment";
+import { parsePackageName } from "../../src/service/core/identity";
 import type { MaterializationService } from "../../src/service/materialization/run/materialization_service";
-import { QueryPrivileges } from "../../src/service/model_query_request";
-import { __setPackageLoadPoolForTests } from "../../src/package_load/package_load_pool";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
+import { __setPackageLoadPoolForTests } from "../../src/service/package/load/package_load_pool";
 import type {
    Materialization,
    ResourceRepository,

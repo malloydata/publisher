@@ -25,9 +25,9 @@ import {
    IndexSourceUnbuiltError,
    internalErrorToHttpError,
 } from "../../../src/errors";
-import { unrecordedAudit } from "../../../src/service/access_record";
-import { QueryPrivileges } from "../../../src/service/model_query_request";
-import type { QueryClass } from "../../../src/service/query_metadata";
+import { unrecordedAudit } from "../../../src/service/governance/access_record";
+import { QueryPrivileges } from "../../../src/service/query/model_query_request";
+import type { QueryClass } from "../../../src/service/connections/query_metadata";
 import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    freshLoadPool,

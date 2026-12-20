@@ -10,9 +10,15 @@
  * versions with `PUBLISHER_PACKAGE_VERSIONING=on`.
  *
  *   bun tests/perf/main-thread/fixtures.ts <out-dir> [--versions 2]
+ *       [--server-version <the server's version, default this tree's>]
  *
  * Only syntax every compared build accepts belongs here: the A/B publishes the
- * same set to a baseline that may be several releases old. `run.ts` preflights
+ * same set to a baseline that may be several releases old. The one exception
+ * is the materialization annotation, which no spelling serves on both ends:
+ * the anchor (0.12.6) reads only `#@ persist`, and 0.28.0 refuses it. So
+ * `run.ts` writes the set once per spelling, with `--server-version` (see
+ * {@link materializeNote}); the sources, names and build shapes are the same
+ * either way, so both sides do the same work. `run.ts` preflights
  * every package against both builds and drops one either side refuses, so a
  * new example that an old release cannot load narrows the set rather than
  * skewing it.
@@ -79,7 +85,53 @@ export interface Fixture {
 
 export interface FixtureSet {
    dir: string;
+   /** The materialization annotation the set's models are written with. */
+   materializeNote: MaterializeNote;
    fixtures: Fixture[];
+}
+
+export type MaterializeNote = "#@ persist" | "#(materialize)";
+
+/**
+ * The first release that builds and serves `#(materialize) name=` with no
+ * setting turned on: 0.14.0 made materialization v2 the default
+ * (`PUBLISHER_MATERIALIZE`, which storm.ts's SERVER_ENV leaves at its
+ * default). An older release reads only `#@ persist`.
+ */
+export const MATERIALIZE_SINCE = "0.14.0";
+
+/** `a` before `b`, comparing major.minor.patch (a prerelease tag is ignored). */
+function versionBefore(a: string, b: string): boolean {
+   const parse = (v: string) =>
+      v
+         .replace(/^v/, "")
+         .split(/[-+]/)[0]
+         .split(".")
+         .map((n) => Number(n));
+   const [x, y] = [parse(a), parse(b)];
+   for (let i = 0; i < 3; i++) {
+      if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) < (y[i] ?? 0);
+   }
+   return false;
+}
+
+/**
+ * The materialization annotation a server of `serverVersion` builds the
+ * fixtures' rollups from: `#@ persist` before {@link MATERIALIZE_SINCE},
+ * `#(materialize)` from it on (0.28.0 refuses `#@ persist`). With no version,
+ * or a build of a source tree (its package.json reads `0.0.0-dev`: a release
+ * stamps its version only when it publishes), this tree's own spelling.
+ */
+export function materializeNote(serverVersion?: string): MaterializeNote {
+   if (serverVersion && !/^v?\d+\.\d+\.\d+/.test(serverVersion)) {
+      throw new Error(`not a server version: ${serverVersion}`);
+   }
+   if (!serverVersion || /^v?0\.0\.0(-|$)/.test(serverVersion)) {
+      return "#(materialize)";
+   }
+   return versionBefore(serverVersion, MATERIALIZE_SINCE)
+      ? "#@ persist"
+      : "#(materialize)";
 }
 
 // Persisted rollups over four of a generated package's fact sources, in a
@@ -109,7 +161,7 @@ const ROLLUPS: Array<{
 ];
 
 // The re-bind probe: one model file, persisted rollups over a parquet file.
-const MAT_MINI_MODEL = `##! experimental.persistence
+const matMiniModel = (note: MaterializeNote) => `##! experimental.persistence
 
 source: orders is duckdb.table('data/orders.parquet') extend {
   measure:
@@ -117,13 +169,13 @@ source: orders is duckdb.table('data/orders.parquet') extend {
     revenue is amount.sum()
 }
 
-#@ persist name="mtr_mini_by_category"
+${note} name="mtr_mini_by_category"
 source: by_category is orders -> {
   group_by: category
   aggregate: order_count, revenue
 }
 
-#@ persist name="mtr_mini_by_region"
+${note} name="mtr_mini_by_region"
 source: by_region is orders -> {
   group_by: region
   aggregate: order_count, revenue
@@ -154,13 +206,13 @@ async function matMiniData(pkgDir: string): Promise<string[]> {
    return ["data/by_category.parquet", "data/by_region.parquet"];
 }
 
-function matModel(indexReports = false): string {
+function matModel(note: MaterializeNote, indexReports = false): string {
    const imports = ROLLUPS.map(
       (r) =>
          `import { ${r.over} } from "model_${r.over.split("_")[1].padStart(2, "0")}.malloy"`,
    );
    const rollups = ROLLUPS.map(
-      (r) => `#@ persist name="mtr_${r.name}"
+      (r) => `${note} name="mtr_${r.name}"
 source: ${r.name} is ${r.over} -> {
   group_by: ${r.keys}
   aggregate:
@@ -323,7 +375,9 @@ function versionsOf(
 export async function buildFixtures(
    out: string,
    versions = 2,
+   serverVersion?: string,
 ): Promise<FixtureSet> {
+   const note = materializeNote(serverVersion);
    const src = path.join(out, "src");
    mkdirSync(src, { recursive: true });
    const fixtures: Fixture[] = [];
@@ -362,7 +416,7 @@ export async function buildFixtures(
       seed: 11,
       name: "mat",
    });
-   writeFileSync(path.join(matDir, "mat.malloy"), matModel());
+   writeFileSync(path.join(matDir, "mat.malloy"), matModel(note));
    const tables = await materializingTables(matDir);
    fixtures.push({
       name: "mat",
@@ -373,7 +427,7 @@ export async function buildFixtures(
 
    const miniDir = path.join(src, "mat-mini");
    mkdirSync(miniDir, { recursive: true });
-   writeFileSync(path.join(miniDir, "mat.malloy"), MAT_MINI_MODEL);
+   writeFileSync(path.join(miniDir, "mat.malloy"), matMiniModel(note));
    writeFileSync(
       path.join(miniDir, "publisher.json"),
       JSON.stringify({ name: "mat-mini", version: "1.0.0" }),
@@ -448,7 +502,7 @@ export async function buildFixtures(
       seed: 19,
       name: "mat-index",
    });
-   writeFileSync(path.join(matIndexDir, "mat.malloy"), matModel(true));
+   writeFileSync(path.join(matIndexDir, "mat.malloy"), matModel(note, true));
    const matIndexTables = await materializingTables(matIndexDir);
    const matIndexDimensions = tagIndexed(matIndexDir) + ROLLUPS.length;
    fixtures.push({
@@ -476,7 +530,7 @@ export async function buildFixtures(
       versions: versionsOf(out, "gov-arrays", govDir, versions),
    });
 
-   const set: FixtureSet = { dir: out, fixtures };
+   const set: FixtureSet = { dir: out, materializeNote: note, fixtures };
    writeFileSync(path.join(out, "fixtures.json"), JSON.stringify(set, null, 2));
    return set;
 }
@@ -485,13 +539,17 @@ if (import.meta.main) {
    const args = process.argv.slice(2);
    const out = args.find((a) => !a.startsWith("--"));
    const i = args.indexOf("--versions");
+   const v = args.indexOf("--server-version");
    if (!out) {
-      console.error("usage: bun fixtures.ts <out-dir> [--versions 2]");
+      console.error(
+         "usage: bun fixtures.ts <out-dir> [--versions 2] [--server-version 0.12.6]",
+      );
       process.exit(2);
    }
    const set = await buildFixtures(
       path.resolve(out),
       i >= 0 ? Number(args[i + 1]) : 2,
+      v >= 0 ? args[v + 1] : undefined,
    );
    console.log(
       set.fixtures

@@ -6,9 +6,9 @@ import os from "os";
 import path from "path";
 import { REGISTRY, Settings } from ".";
 import { availableCpus } from "./registry/storage";
-import { defaultSessionsPerDestination } from "../service/destination_sessions";
-import { nativePoolSize } from "../service/statement_timing";
-import { assertServerApis } from "../server_apis";
+import { defaultSessionsPerDestination } from "../service/duckdb/destination_sessions";
+import { nativePoolSize } from "../service/duckdb/statement_timing";
+import { assertServerApis } from "../boot/server_apis";
 import { getServerApiSettings } from "../config";
 import { withSettings, type SettingsInput } from "../test_helpers/settings_env";
 import { PROBES } from "../test_helpers/settings_probes";
@@ -2648,6 +2648,82 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_MATERIALIZATION_SCHEDULER_INTERVAL_MS"),
       },
    ],
+   "materialization.runTimeoutSeconds": [
+      { name: "unset", expect: value(0) },
+      {
+         name: "PUBLISHER_MATERIALIZATION_RUN_TIMEOUT_SECONDS",
+         env: { PUBLISHER_MATERIALIZATION_RUN_TIMEOUT_SECONDS: "21600" },
+         expect: value(21_600),
+      },
+      {
+         name: "blank",
+         env: { PUBLISHER_MATERIALIZATION_RUN_TIMEOUT_SECONDS: "" },
+         expect: value(0),
+      },
+      {
+         name: "past the longest timer",
+         env: { PUBLISHER_MATERIALIZATION_RUN_TIMEOUT_SECONDS: "2147484" },
+         expect: fails("PUBLISHER_MATERIALIZATION_RUN_TIMEOUT_SECONDS"),
+      },
+   ],
+   "materialization.schedulerMaxRuns": [
+      { name: "unset", env: SCHEDULER, expect: value(4) },
+      {
+         name: "PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_RUNS",
+         env: {
+            ...SCHEDULER,
+            PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_RUNS: "8",
+         },
+         expect: value(8),
+      },
+      {
+         name: "0 is no cap",
+         env: {
+            ...SCHEDULER,
+            PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_RUNS: "0",
+         },
+         expect: value(0),
+      },
+      {
+         name: "blank",
+         env: {
+            ...SCHEDULER,
+            PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_RUNS: "",
+         },
+         expect: value(4),
+      },
+      {
+         name: "negative",
+         env: {
+            ...SCHEDULER,
+            PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_RUNS: "-1",
+         },
+         expect: fails("PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_RUNS"),
+      },
+   ],
+   "materialization.resumeOnBoot": [
+      { name: "unset", expect: value(true) },
+      {
+         name: "PUBLISHER_MATERIALIZATION_RESUME_ON_BOOT=false",
+         env: { PUBLISHER_MATERIALIZATION_RESUME_ON_BOOT: "false" },
+         expect: value(false),
+      },
+      {
+         name: "--no-materialization-resume-on-boot",
+         argv: ["--no-materialization-resume-on-boot"],
+         expect: value(false),
+      },
+      {
+         name: "in the file",
+         file: { materialization: { resumeOnBoot: false } },
+         expect: value(false),
+      },
+      {
+         name: "not a boolean",
+         env: { PUBLISHER_MATERIALIZATION_RESUME_ON_BOOT: "sometimes" },
+         expect: fails("PUBLISHER_MATERIALIZATION_RESUME_ON_BOOT"),
+      },
+   ],
 
    // ── allow, authorize, logging, shutdown ───────────────────────────────
    "allow.proxyConnections": [
@@ -2885,6 +2961,43 @@ export const CONTRACT: Record<string, Case[]> = {
          name: "not a number fails",
          env: { SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS: "abc" },
          expect: fails("SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS"),
+      },
+   ],
+   // In milliseconds: what the shutdown waits.
+   "shutdown.runDrainSeconds": [
+      { name: "unset waits for no run to finish", expect: value(0) },
+      {
+         name: "PUBLISHER_SHUTDOWN_RUN_DRAIN_SECONDS",
+         env: { PUBLISHER_SHUTDOWN_RUN_DRAIN_SECONDS: "30" },
+         expect: value(30_000),
+      },
+      {
+         name: "--shutdown-run-drain-seconds",
+         argv: ["--shutdown-run-drain-seconds", "45"],
+         expect: value(45_000),
+      },
+      {
+         name: "negative fails",
+         env: { PUBLISHER_SHUTDOWN_RUN_DRAIN_SECONDS: "-1" },
+         expect: fails("PUBLISHER_SHUTDOWN_RUN_DRAIN_SECONDS"),
+      },
+   ],
+   "shutdown.runCancelSeconds": [
+      { name: "unset waits 10 s for runs to unwind", expect: value(10_000) },
+      {
+         name: "PUBLISHER_SHUTDOWN_RUN_CANCEL_SECONDS",
+         env: { PUBLISHER_SHUTDOWN_RUN_CANCEL_SECONDS: "0" },
+         expect: value(0),
+      },
+      {
+         name: "--shutdown-run-cancel-seconds",
+         argv: ["--shutdown-run-cancel-seconds", "20"],
+         expect: value(20_000),
+      },
+      {
+         name: "not a number fails",
+         env: { PUBLISHER_SHUTDOWN_RUN_CANCEL_SECONDS: "abc" },
+         expect: fails("PUBLISHER_SHUTDOWN_RUN_CANCEL_SECONDS"),
       },
    ],
 

@@ -11,7 +11,7 @@ import {
    type AzureBlobServiceFactory,
    defaultAzureBlobService,
    isAzureBlobURL,
-} from "../azure_blob";
+} from "./azure_blob";
 import { AzureBlobPackageSource } from "./azure_source";
 import { guardedFetch, type HttpsFetch } from "./https_fetch";
 import { GcsPackageSource, isGCSURL } from "./gcs_source";
@@ -31,7 +31,7 @@ export {
    GIT_CLONE_OPTIONS,
    stripGitProgressNoise,
 } from "./clone_progress";
-export { isAzureBlobURL } from "../azure_blob";
+export { isAzureBlobURL } from "./azure_blob";
 export { isGCSURL } from "./gcs_source";
 export {
    assertNoGitHubQuery,

@@ -1,6 +1,6 @@
 ---
 name: malloy-materialization
-description: Use to materialize a Malloy source, roll up a measure or persist a view (`#(materialize)`, `#(rollup)`), to check one before publishing, or when a stored table is not built or not read.
+description: Use to make a slow Malloy source, measure or view fast (`#(materialize)`, `#(rollup)`), to keep a copy in a managed database (`#(extract)`), or when one is refused, not built, unread or answers 409.
 ---
 <!--
 Copyright (c) Credible Data Inc.
@@ -22,6 +22,8 @@ This file is the core. The details live beside it, one topic per file, and each 
 - `reference/annotation.md` - the `#(materialize)` tag: the name rules, identity and reuse, readers of a materialized source, persisted views and named queries, and every key with where it is explained.
 - `reference/policy.md` - the `publisher.json` block: `scope`, `queryMetadata`, and where the rules are enforced.
 - `reference/serving.md` - where a table is built (its own connection; a copy in a lake is an `#(extract)`), where a given may sit, shaping a rollup, and how a stored table is served.
+- `reference/extract.md` - `#(extract)`: when to choose a copy that is never answered live, its rules, what the copy can hold, freshness, and the 409s.
+- `reference/refusals.md` - a publish or a build refused: apply the message's fix, the fixes that take two steps, and the goals no fix reaches.
 - `reference/chaining.md` - one stored source built **over another stored source**: what makes it build over the parent's table, why one that cannot is refused rather than recomputed from raw, and how to read what happened.
 - `reference/refresh.md` - keeping a table current: `freshness`, `schedule`, and `refresh="incremental"`.
 - `reference/access-filter.md` - materializing a `#(access_filter)`-gated source, and the bound on a stale access decision.
@@ -33,7 +35,7 @@ This file is the core. The details live beside it, one topic per file, and each 
 | To store | Write |
 |---|---|
 | a source, in its own warehouse | `#(materialize)`, or `#(materialize) name="schema.table"` to name and place the table |
-| a copy of a query's rows in a managed DuckLake database, never answered live | `#(extract) into="lake.orders"` on a query-shaped target, not a materialization (`reference/serving.md`) |
+| a copy of a query's rows in a managed DuckLake database, never answered live: its readers get a 409 until it is built and once it expires | `#(extract) into="lake.orders"` on a query-shaped target, not a materialization; only when the warehouse must not be written, two connections must join, or reads should leave the warehouse (`reference/extract.md`) |
 | a measure rolled up to a coarse grain | `#(rollup) grain=["a", "b"]` on the measure, one line per grain |
 | a view's result | `#(materialize)` on the `view:` |
 | a named query's result | `#(materialize)` on the top-level `query:` |
@@ -53,7 +55,7 @@ source: sales is orders_base extend {
 }
 ```
 
-Write `#(materialize)` on sources, views and named queries alike; never write `#@ persist`. A positive `#@ persist` on a source, a view or a named query is deprecated: it warns `deprecated-persist`, is read as `#(materialize)`, and 0.28.0 fails the load (`#@ -persist` stays valid). `#@ persist name="t" (or any of Publisher's keys on it: `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`) fails the publish and the load as `persist-retired-key` on a view or a named query; on a source it warns `deprecated-persist-keys` now, and 0.28.0 fails the load. Either message is the `#(materialize)` line to write instead. `#(materialize)` and `#(rollup)` are always read: there is no server switch to turn on. Never write `storage=`: on a source it is rewritten at load into an extract, answered only from its copy; on a view or a named query it fails the load (`persist-retired-key`, `materialize-retired-key`); a rollup's is dropped with a warning (`reference/serving.md`). Write `#(rollup)`, never `#@ preaggregate` or `#(preaggregate)`: both are retired, and either fails the load (`preaggregate-retired`), naming the exact `#(rollup)` line to write in its place. Never write `namespace=` on `#(rollup)` either: it is retired and fails the load (`rollup-retired-key`); place the table with `name="<schema>.<table>"`.
+Write `#(materialize)` on sources, views and named queries alike; never write `#@ persist`. A positive `#@ persist`, bare or keyed, on a source, a view or a named query fails the publish and the load as `persist-retired` (`persist-retired-key` for a keyed line on a view or a named query); `#@ -persist` stays valid. Either message is the `#(materialize)` line to write instead. `#(materialize)` and `#(rollup)` are always read: there is no server switch to turn on. Never write `storage=`: on a source it is rewritten at load into an extract, answered only from its copy; on a view or a named query it fails the load (`persist-retired-key`, `materialize-retired-key`); a rollup's is dropped with a warning (`reference/serving.md`). Write `#(rollup)`, never `#@ preaggregate` or `#(preaggregate)`: both are retired, and either fails the load (`preaggregate-retired`), naming the exact `#(rollup)` line to write in its place. Never write `namespace=` on `#(rollup)` either: it is retired and fails the load (`rollup-retired-key`); place the table with `name="<schema>.<table>"`.
 
 
 What to know about `#(materialize)`:
@@ -67,7 +69,7 @@ What to know about `#(materialize)`:
 - **On BigQuery a database table needs a dataset**: a database `#(materialize)` with no dataset-qualified `name=`, or a rollup whose `name=` (or its base's) gives none, is refused at plan (`needs_qualified_name`) and serves live.
 - **The table's name.** Without `name=`, a table takes a readable name, `<package>__<file>__<source>__p<8 hex>`. An unversioned or `scope: "package"` package writes `name=` exactly as given; under `scope: "version"` a `name=` sets the start of the table's name, schema or dataset included, and the version and a hash follow it (`analytics.summary_t__v1_2_0__p<hash>`). No view is ever made at `name=`.
 
-**Legacy `#@ persist` on a source is `#(materialize)`, and deprecated.** Since 0.25.0 it is read as the `#(materialize)` line it means (but for `storage=`, rewritten into an extract), under every `#(materialize)` rule; a bare one warns `deprecated-persist`, and 0.28.0 fails the load. A flat key (`#@ persist name="x"`) warns `deprecated-persist-keys` with the rewrite; a key inside braces fails the load (`annotation-old-key-form`); `sharing=` and `schedule=` fail the load (`persist-retired-key`). To move v1 code to v2, follow `docs/materialization-migration.md`, and keep the source's `name=`. `reference/annotation.md` has the rest: what rebuilds on upgrade, extensions and queries over a persisted source, the migration steps, and `#@ preaggregate` to `#(rollup)`.
+**Legacy `#@ persist` is retired.** A positive `#@ persist` on a source fails the load (`persist-retired`), bare or keyed, with the `#(materialize)` line to write as its rewrite; a key inside braces fails the load (`annotation-old-key-form`); `sharing=` and `schedule=` fail the load (`persist-retired-key`). To move v1 code to v2, follow `docs/materialization-migration.md`, and keep the source's `name=`. `reference/annotation.md` has the rest: what rebuilds on upgrade, extensions and queries over a persisted source, the migration steps, and `#@ preaggregate` to `#(rollup)`.
 
 ## The recipe (get this right and it just works)
 
@@ -107,7 +109,7 @@ What to know about `#(materialize)`:
 
 Run this once a model works, before the package goes to be published. The modeling workflow hands off to it, and the publish workflow runs it. It answers four questions locally, with no table written: is each materialization **valid**, **will it build**, **will it serve** the queries the author cares about, and is it **worth it**.
 
-**Where it runs: the local Publisher in watch mode**, the same server used for modeling and data apps (a scaffolded workspace's `npm start`, or a server started with `--watch-env <env>`), with the agent on its tools. A package published before watch mode needs `--watch-env <env> --init` once. Only packages watch mode mounts in place are simulated; a published version plans as it does without simulation and binds nothing.
+**Where it runs: the local Publisher in watch mode**, the same server used for modeling and data apps (a scaffolded workspace's `npm start`, or a server started with `--watch-env <env>`), with the agent on its tools. A package published before watch mode is served from its source on any `--watch-env` boot, with no `--init`. Only packages watch mode serves from their source are simulated; a published version plans as it does without simulation and binds nothing.
 
 **Simulation** (`--materialize-simulate`, or `PUBLISHER_MATERIALIZE_SIMULATE=true`) is on under a scaffolded workspace's `npm start` and off on a server started any other way: add the flag beside `--watch-env`, which it requires. It covers direct connections only. Each save that compiles plans every materialization, simulates its build, binds placeholder tables and routes queries through the real router, writing nothing. A query routed to a simulated table reads live rows: its `path.servedBy.mode` is `simulated`, so never read `servedFrom` alone, and never quote a simulated answer's latency or cost as the table's. `reference/validate.md` has the detail.
 
@@ -127,7 +129,7 @@ The steps, in order:
 A `#(materialize)` tag declares *what* to materialize; it does not by itself build anything.
 
 - **Standalone Publisher:** publishing or loading a package only computes its build plan - **no table is built until a materialization run executes.** Trigger one explicitly (`malloy-pub materialize --environment <env> --package <pkg> --wait`, or the materialization API) - but **a server in simulation answers that with 409 `SIMULATION_ACTIVE`**: restart it without `--materialize-simulate` for a real local build (**Validate before publish**). Or turn on the opt-in local scheduler (off unless `PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED=true` or `--materialization-scheduler-enabled`; the older `PUBLISHER_LOCAL_MATERIALIZATION_SCHEDULER` still works with a deprecation warning) to fire the package's `schedule` cron. Refresh is a re-run or that cron; `freshness` is not a refresh trigger here, so a freshness-only standalone package builds once and is not auto-refreshed. Two flags to know: `--force-refresh` builds every source even when its content address is unchanged (which is what every scheduler fire does), and `--reseed` is the only thing that rebuilds an incremental source from scratch. `--source <name>` (repeatable) builds only the sources it names. `--wait` gives up after **900 s by default** (`--timeout <s>`) and exits non-zero while the build keeps running; `malloy-pub get materialization <id> --environment <env> --package <pkg>` then shows where it got to. When the run settles, `--wait` prints the package's materialization summary, one line per item (state, whether it serves, reason and fix), and exits 0 when built and served, 1 when the run failed, and 2 when built but not served: the manifest did not load, or an item it built answers live for a reason that is not by design (anything but `unreachable`, `row_level_gate` or `inherited_gate`).
-- **Hosted (control-plane) deployment:** the build runs automatically on publish, best-effort - a build failure does **not** fail the publish (which is why a broken materialization can look like a silent no-op), and the control plane drives refresh to meet the `freshness` objective.
+- **Hosted (control-plane) deployment:** the build runs automatically on publish, best-effort - a build failure does **not** fail the publish (which is why a broken materialization can look like a silent no-op), and the control plane drives refresh to meet the `freshness` objective. The control plane also decides what a standalone server decides itself (how each table is named, which package owns it, when crons fire and runs queue), so the naming and ownership rules above are a standalone server's.
 
 Two mechanics either way. **One build at a time per package**: a second run requested while one is active is rejected with a 409 conflict rather than queued, and the scheduler skips a fire while a run is active. **A build can be partial**: `sourceNames` on the request builds only the sources it names and leaves the others exactly as they were (live if never built), which is how to add one source to a package without rebuilding the rest.
 
@@ -150,7 +152,7 @@ The ladder for a source that still recomputes on every query is in `reference/wh
 
 ## Gotchas
 
-- **`#(materialize)` for sources, views and named queries** - roll up a measure with `#(rollup)`; `#@ persist` with a key fails the load on a view or query (`persist-retired-key`) and warns on a source (`deprecated-persist-keys`), and a bare `#@ persist` warns `deprecated-persist` anywhere; 0.28.0 fails the load for both; `sharing=`/`schedule=` fail the load on a source too (`persist-retired-key`).
+- **`#(materialize)` for sources, views and named queries** - roll up a measure with `#(rollup)`; a positive `#@ persist` fails the load anywhere (`persist-retired`; `persist-retired-key` for a keyed line on a view or query); `sharing=`/`schedule=` fail the load on a source too (`persist-retired-key`).
 - **A tag doesn't build** - only an explicit run, the standalone scheduler, or a hosted control plane does.
 - **A server in simulation builds nothing** - its build requests answer 409 `SIMULATION_ACTIVE`; restart with `--no-materialize-simulate` for a real local build.
 - **Optimize with annotations, not by reshaping the model** - a new, split or extracted source is a last resort, approved on its own with its diff (`reference/estimating.md`).

@@ -5,8 +5,8 @@ import { describe, expect, it, spyOn } from "bun:test";
 import { MaterializationConflictError } from "../../../errors";
 import { logger } from "../../../logger";
 import type { CronEvaluator } from "./cron_evaluator";
-import type { EnvironmentStore } from "../../environment_store";
-import type { VersionRef } from "../../identity";
+import type { EnvironmentStore } from "../../server_root/environment_store";
+import type { VersionRef } from "../../core/identity";
 import type { MaterializationService } from "./materialization_service";
 import type { MaterializationSchedulerConfig } from "../../../config";
 import { MaterializationScheduler } from "./materialization_scheduler";
@@ -134,8 +134,11 @@ function fakeService(
          if (opts.throwError) {
             return Promise.reject(new Error("boom"));
          }
-         return Promise.resolve({});
+         return Promise.resolve({ id: `run-${calls.length}` });
       },
+      // Each run it fired has committed by the next sweep.
+      getMaterialization: (_env: string, _pkg: string, id: string) =>
+         Promise.resolve({ id, status: "MANIFEST_FILE_READY", metadata: null }),
       anchorsAsked: [] as (string | undefined)[],
       getLatestScheduledFireAt: (
          _env: string,
@@ -402,7 +405,7 @@ describe("MaterializationScheduler", () => {
       expect(service.calls.length).toBe(0);
    });
 
-   it("coalesces when a materialization is already active (no throw)", async () => {
+   it("keeps a conflict that names no run due, behind the create backoff (no throw)", async () => {
       const service = fakeService({ throwConflict: true });
       const sched = makeScheduler(
          [fakePackage("p", { schedule: "* * * * *" })],
@@ -411,7 +414,7 @@ describe("MaterializationScheduler", () => {
       await sched.tick(t0);
       await sched.tick(dueLater); // due -> fire attempt -> conflict, swallowed
       expect(service.calls.length).toBe(1); // attempted once
-      // Advanced past this occurrence: not due again until the next window.
+      // Still due, but not tried again before the backoff has passed.
       await sched.tick(dueLater + 1);
       expect(service.calls.length).toBe(1);
    });
@@ -928,6 +931,286 @@ describe("MaterializationScheduler: published versions", () => {
       }
    });
 
+   it("reports a version whose publisher.json cannot be read as disarmed, with why, until it is read", async () => {
+      const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+      try {
+         const v1 = fakeVersion("1.0.0", null);
+         const sched = versionScheduler([v1], fakeService());
+         const target = {
+            environmentName: "env1",
+            packageName: "v",
+            versionId: "1.0.0",
+         };
+         await sched.tick(t0);
+         expect(sched.scheduleStatus(target, "* * * * *")).toEqual({
+            cron: "* * * * *",
+            state: "disarmed",
+            reason: "publisher_json_unreadable",
+            failureStreak: 0,
+         });
+         expect(sched.schedulerStatus().schedules?.disarmed).toBe(1);
+
+         v1.manifest = scheduled();
+         await sched.tick(dueLater);
+         expect(sched.scheduleStatus(target, "* * * * *").state).not.toBe(
+            "disarmed",
+         );
+         expect(sched.schedulerStatus().schedules?.disarmed).toBe(0);
+      } finally {
+         warn.mockRestore();
+      }
+   });
+
+   it("records a scope-package version that is not latest as not_latest, not counted disarmed, and arms it once latest moves to it", async () => {
+      const latest: Record<string, string> = { v: "1.0.0" };
+      const sched = new MaterializationScheduler(
+         fakeStore([
+            fakeEnv(
+               "env1",
+               [],
+               [
+                  fakeVersion("1.0.0", scheduled("package")),
+                  fakeVersion("2.0.0", scheduled("package")),
+               ],
+               latest,
+            ),
+         ]),
+         fakeService(),
+         CONFIG,
+         fakeCron(),
+      );
+      const v2 = {
+         environmentName: "env1",
+         packageName: "v",
+         versionId: "2.0.0",
+      };
+      await sched.tick(t0);
+      expect(sched.recordedSchedule(v2, "* * * * *")).toEqual({
+         cron: "* * * * *",
+         state: "disarmed",
+         reason: "not_latest",
+         failureStreak: 0,
+      });
+      // 1.0.0 is armed (due, by the status's own clock); 2.0.0 is not a
+      // schedule of its own.
+      const {
+         armed = 0,
+         due = 0,
+         disarmed,
+      } = sched.schedulerStatus().schedules ?? {};
+      expect({ scheduled: armed + due, disarmed }).toEqual({
+         scheduled: 1,
+         disarmed: 0,
+      });
+
+      latest.v = "2.0.0";
+      sched.latestMoved("env1", "v");
+      // Until the next sweep it no longer claims which version is not
+      // `latest`: the package's own view answers.
+      expect(sched.recordedSchedule(v2, "* * * * *")).toBeUndefined();
+      await sched.tick(t0 + 1);
+      expect(sched.recordedSchedule(v2, "* * * * *")?.state).not.toBe(
+         "disarmed",
+      );
+      expect(
+         sched.recordedSchedule({ ...v2, versionId: "1.0.0" }, "* * * * *")
+            ?.reason,
+      ).toBe("not_latest");
+   });
+
+   it("records nothing it chose from a sweep that read latest before a move", async () => {
+      const latest: Record<string, string> = { v: "1.0.0" };
+      const env = fakeEnv(
+         "env1",
+         [],
+         [
+            fakeVersion("1.0.0", scheduled("package")),
+            fakeVersion("2.0.0", scheduled("package")),
+         ],
+         latest,
+      );
+      const sched = new MaterializationScheduler(
+         fakeStore([env]),
+         fakeService(),
+         CONFIG,
+         fakeCron(),
+      );
+      // The move lands while the sweep reads the versions' publisher.json,
+      // after it read `latest`.
+      const versions = env.getVersionService()!;
+      env.getVersionService = () => ({
+         ...versions,
+         publishedManifestOf: async (v: FakeVersion) => {
+            if (latest.v === "1.0.0") {
+               latest.v = "2.0.0";
+               sched.latestMoved("env1", "v");
+            }
+            return versions.publishedManifestOf(v);
+         },
+      });
+      await sched.tick(t0);
+      // Neither the version it read as `latest` nor the one it read as not.
+      for (const versionId of ["1.0.0", "2.0.0"]) {
+         expect(
+            sched.recordedSchedule(
+               { environmentName: "env1", packageName: "v", versionId },
+               "* * * * *",
+            ),
+         ).toBeUndefined();
+      }
+   });
+
+   describe("a move of latest while a sweep is parked", () => {
+      /** Two scope-package versions; `latest` starts at 1.0.0. */
+      function moving(park: "manifest" | "anchor") {
+         const latest: Record<string, string> = { v: "1.0.0" };
+         const env = fakeEnv(
+            "env1",
+            [],
+            [
+               fakeVersion("1.0.0", scheduled("package")),
+               fakeVersion("2.0.0", scheduled("package")),
+            ],
+            latest,
+         );
+         const service = fakeService();
+         let release!: () => void;
+         const gate = new Promise<void>((r) => (release = r));
+         let first = true;
+         /** Whether the parked sweep reached the gate. */
+         const reached = () => !first;
+         const parkOnce = async () => {
+            if (first) {
+               first = false;
+               await gate;
+            }
+         };
+         if (park === "manifest") {
+            const versions = env.getVersionService()!;
+            env.getVersionService = () => ({
+               ...versions,
+               publishedManifestOf: async (v: FakeVersion) => {
+                  await parkOnce();
+                  return versions.publishedManifestOf(v);
+               },
+            });
+         } else {
+            const read = service.getLatestScheduledFireAt;
+            service.getLatestScheduledFireAt = async (
+               ...args: Parameters<typeof read>
+            ) => {
+               await parkOnce();
+               return read(...args);
+            };
+         }
+         const sched = new MaterializationScheduler(
+            fakeStore([env]),
+            service,
+            CONFIG,
+            fakeCron(),
+         );
+         const at = (versionId: string) =>
+            sched.recordedSchedule(
+               { environmentName: "env1", packageName: "v", versionId },
+               "* * * * *",
+            );
+         return {
+            sched,
+            at,
+            /** Park a sweep, move `latest` (to 2.0.0), run a newer sweep. */
+            async parkMoveAndSweep(moves: string[] = ["2.0.0"]) {
+               const parked = sched.tick(t0);
+               await new Promise((r) => setTimeout(r, 5));
+               expect(reached()).toBe(true);
+               for (const to of moves) {
+                  latest.v = to;
+                  sched.latestMoved("env1", "v");
+               }
+               await sched.tick(t0);
+               // Wrapped: an async function returning the promise would
+               // wait for it.
+               return { parked };
+            },
+            release: () => release(),
+         };
+      }
+
+      it("keeps what the newer sweep recorded when the parked one read a manifest", async () => {
+         const m = moving("manifest");
+         const { parked } = await m.parkMoveAndSweep();
+         const v2 = m.at("2.0.0");
+         expect(v2?.state).not.toBe("disarmed");
+         expect(m.at("1.0.0")?.reason).toBe("not_latest");
+         m.release();
+         await parked;
+         expect(m.at("2.0.0")).toEqual(v2);
+         expect(m.at("1.0.0")?.reason).toBe("not_latest");
+      });
+
+      it("keeps what the newer sweep recorded when the parked one read its anchor", async () => {
+         const m = moving("anchor");
+         const { parked } = await m.parkMoveAndSweep();
+         expect(m.at("1.0.0")?.reason).toBe("not_latest");
+         m.release();
+         await parked;
+         expect(m.at("1.0.0")?.reason).toBe("not_latest");
+         const { armed = 0, due = 0 } =
+            m.sched.schedulerStatus().schedules ?? {};
+         expect(armed + due).toBe(1);
+      });
+
+      it("keeps the newer sweep's arming when latest moved away and back during the parked one's anchor read", async () => {
+         const m = moving("anchor");
+         const { parked } = await m.parkMoveAndSweep(["2.0.0", "1.0.0"]);
+         const v1 = m.at("1.0.0");
+         expect(v1?.state).not.toBe("disarmed");
+         expect(v1?.nextFireAt).toBeDefined();
+         m.release();
+         await parked;
+         expect(m.at("1.0.0")).toEqual(v1);
+      });
+   });
+
+   it("counts a version's invalid cron as its own, latest or not", async () => {
+      const sched = new MaterializationScheduler(
+         fakeStore([
+            fakeEnv(
+               "env1",
+               [],
+               [
+                  fakeVersion("1.0.0", scheduled("package")),
+                  fakeVersion("2.0.0", {
+                     name: "v",
+                     materialization: { scope: "package", schedule: "bad" },
+                  }),
+               ],
+               { v: "1.0.0" },
+            ),
+         ]),
+         fakeService(),
+         CONFIG,
+         fakeCron((expr) => expr !== "bad"),
+      );
+      await sched.tick(t0);
+      expect(
+         sched.recordedSchedule(
+            { environmentName: "env1", packageName: "v", versionId: "2.0.0" },
+            "bad",
+         )?.reason,
+      ).toBe("invalid_cron");
+      expect(sched.schedulerStatus().schedules?.disarmed).toBe(1);
+   });
+
+   it("has no record of a schedule no sweep has reached", () => {
+      const sched = versionScheduler([], fakeService());
+      expect(
+         sched.recordedSchedule(
+            { environmentName: "env1", packageName: "v", versionId: "1.0.0" },
+            "* * * * *",
+         ),
+      ).toBeUndefined();
+   });
+
    it("leaves a package with no versions to the package sweep", async () => {
       const service = fakeService();
       const sched = new MaterializationScheduler(
@@ -985,7 +1268,7 @@ describe("MaterializationScheduler: published versions", () => {
             ...args: Parameters<typeof fire>
          ) => {
             fire(...args);
-            return held.then(() => ({}));
+            return held.then(() => ({ id: "run-held" }));
          }) as typeof fire;
          const sched = makeScheduler(
             [fakePackage("p", { schedule: "* * * * *" })],

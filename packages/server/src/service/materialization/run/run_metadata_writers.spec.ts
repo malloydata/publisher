@@ -16,7 +16,7 @@ import {
    UNVERSIONED_ENVIRONMENT,
 } from "../../../test_helpers/materialization_service_harness";
 import { makeMaterialization } from "../../../test_helpers/materialization_test_fixtures";
-import { reseedsIn, SUPERSEDED_TABLES_KEY } from "../domain/serving_line";
+import { SUPERSEDED_TABLES_KEY, writeRecordsIn } from "../domain/serving_line";
 import type { BuildInstruction } from "../domain/types";
 import { INLINE_UNIQUENESS_KEY, uniquenessPassesIn } from "./inline_uniqueness";
 import { KeyedLock } from "../../locks";
@@ -179,13 +179,19 @@ describe("writers of another run's metadata", () => {
       // Meanwhile the building run records a reseed, without the table
       // lock (it writes from inside its build).
       const claims = (ctx.service as unknown as { claims: TableClaims }).claims;
-      await claims.recordReseed("building", "orders_t");
+      const record = {
+         sourceEntityId: "addr",
+         physicalTableName: "orders_t",
+         connectionName: "duckdb",
+         generation: 3,
+      };
+      await claims.recordReseed("building", record);
       held.release();
       await deletion;
 
       const building = store.rows.get("building")!;
-      expect(reseedsIn(building.metadata ?? null)).toEqual([
-         { table: "orders_t", at: expect.any(String) },
+      expect(writeRecordsIn(building.metadata ?? null)).toEqual([
+         { ...record, rebuilt: true },
       ]);
       expect(store.rows.has("gone")).toBe(false);
    });

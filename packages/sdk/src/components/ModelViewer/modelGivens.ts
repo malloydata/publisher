@@ -165,7 +165,7 @@ const FILTER_TYPES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * One `#(filter)` body, read as the server reads it (service/filter.ts): keys
+ * One `#(filter)` body, read as the server reads it (service/governance/filter.ts): keys
  * and flags in any case, a value quoted with `"` or `'`, and a note with an
  * unknown key or flag, or an unknown type, makes no filter.
  */

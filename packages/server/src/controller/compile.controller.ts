@@ -5,17 +5,20 @@ import { redactSecrets } from "../redaction";
 import type { GivenValue } from "@malloydata/malloy";
 import type { components } from "../api";
 import { BadRequestError } from "../errors";
-import type { PackageLookup } from "../service/environment_ports";
+import type { PackageLookup } from "../service/server_root/environment_ports";
 import {
    lazyCounter,
    lazyHistogram,
    REQUEST_DURATION_BUCKETS_MS,
    withSpan,
 } from "../telemetry";
-import type { CompiledDocument } from "../service/compile_document";
-import type { CompileScope, TaggedLogMessage } from "../service/environment";
-import { parseOverlayFiles } from "../service/request_overlay";
-import { parseEnvironmentName, VersionRef } from "../service/identity";
+import type { CompiledDocument } from "../service/compile/compile_document";
+import type {
+   CompileScope,
+   TaggedLogMessage,
+} from "../service/environment/environment";
+import { parseOverlayFiles } from "../service/compile/request_overlay";
+import { parseEnvironmentName, VersionRef } from "../service/core/identity";
 
 const compiles = lazyCounter(
    "publisher_compiles_total",

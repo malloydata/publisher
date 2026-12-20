@@ -24,7 +24,7 @@
  * tested in tests/component/explore_visibility.component.spec.ts / the authorize specs. Reports are
  * always public and never gated.
  */
-import { unrecordedAudit } from "../../src/service/access_record";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
@@ -36,8 +36,8 @@ import {
    OffSurfaceError,
    QueryCompileError,
 } from "../../src/errors";
-import type { Model } from "../../src/service/model";
-import { Package } from "../../src/service/package";
+import type { Model } from "../../src/service/package/model";
+import { Package } from "../../src/service/package/package";
 import {
    duckdbMalloyConfig,
    usePackageLoadPool,

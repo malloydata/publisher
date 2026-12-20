@@ -13,13 +13,13 @@
  * resolves to the member, by position, that live resolves it to.
  */
 
-import { activeName, fieldsOf } from "../../governance/ir/fields";
+import { activeName, fieldsOf } from "../../model/ir/fields";
 import type { QueryMaterializer } from "@malloydata/malloy";
 import { LegDecline } from "../domain/leg_decline";
 import {
    readPreparedQuery,
    resolveStructRefSource,
-} from "../../governance/ir/prepared_query";
+} from "../../model/ir/prepared_query";
 
 interface StructLike {
    type?: unknown;

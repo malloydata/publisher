@@ -595,7 +595,7 @@
         "code": 503,
         "message": "version refused: DELETE_INCOMPLETE",
         "reason": "DELETE_INCOMPLETE",
-        "retry": "none",
+        "retry": "same_target",
         "scope": "all"
       },
       "logged": false,
@@ -604,22 +604,20 @@
     "mcp": {
       "message": "version refused: DELETE_INCOMPLETE",
       "suggestions": [
-        "This is not transient: retrying fails the same way until the package's versions change.",
-        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+        "The delete stopped part-way: something it owns could not be reclaimed yet (a table drop failed, or a build is still running). Repeating the same delete completes it once that clears."
       ],
       "reason": "DELETE_INCOMPLETE",
-      "retry": "none",
+      "retry": "same_target",
       "scope": "all",
       "logs": []
     },
     "mcpSetup": {
       "message": "version refused: DELETE_INCOMPLETE",
       "suggestions": [
-        "This is not transient: retrying fails the same way until the package's versions change.",
-        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+        "The delete stopped part-way: something it owns could not be reclaimed yet (a table drop failed, or a build is still running). Repeating the same delete completes it once that clears."
       ],
       "reason": "DELETE_INCOMPLETE",
-      "retry": "none",
+      "retry": "same_target",
       "scope": "all",
       "logs": [
         [
@@ -662,6 +660,46 @@
       ],
       "reason": "ENVIRONMENT_FOLDER_SHARED",
       "retry": "none",
+      "scope": "all",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "PackageVersionError PACKAGE_TREE_CHANGED": {
+    "class": "PackageVersionError",
+    "http": {
+      "status": 409,
+      "json": {
+        "code": 409,
+        "message": "version refused: PACKAGE_TREE_CHANGED",
+        "reason": "PACKAGE_TREE_CHANGED",
+        "retry": "same_target",
+        "scope": "all"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "version refused: PACKAGE_TREE_CHANGED",
+      "suggestions": [
+        "This is transient: the package's files changed while the version was being published. Publish it again once its files stop changing."
+      ],
+      "reason": "PACKAGE_TREE_CHANGED",
+      "retry": "same_target",
+      "scope": "all",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "version refused: PACKAGE_TREE_CHANGED",
+      "suggestions": [
+        "This is transient: the package's files changed while the version was being published. Publish it again once its files stop changing."
+      ],
+      "reason": "PACKAGE_TREE_CHANGED",
+      "retry": "same_target",
       "scope": "all",
       "logs": [
         [
@@ -2532,7 +2570,6 @@
         "scope": "copy",
         "pool": {
           "connection": "pg",
-          "lane": "metadata",
           "class": "query",
           "catalogConnection": true,
           "cap": 4,
@@ -2560,7 +2597,6 @@
       "details": {
         "pool": {
           "connection": "pg",
-          "lane": "metadata",
           "class": "query",
           "catalogConnection": true,
           "cap": 4,
@@ -2598,7 +2634,6 @@
         "scope": "copy",
         "pool": {
           "connection": "pg",
-          "lane": "build",
           "class": "build",
           "cap": 2,
           "inUse": 2,
@@ -2625,7 +2660,6 @@
       "details": {
         "pool": {
           "connection": "pg",
-          "lane": "build",
           "class": "build",
           "cap": 2,
           "inUse": 2,
@@ -3551,6 +3585,53 @@
   },
   "ContractCaptureFailedError": {
     "class": "ContractCaptureFailedError",
+    "http": {
+      "status": 500,
+      "json": {
+        "code": 500,
+        "message": "Internal server error.",
+        "retry": "same_target",
+        "scope": "copy"
+      },
+      "logged": true,
+      "logs": [
+        [
+          "error",
+          "Unhandled internal error"
+        ]
+      ]
+    },
+    "mcp": {
+      "message": "An unexpected internal error occurred during executeQuery.: Internal server error.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "retry": "same_target",
+      "scope": "copy",
+      "logs": [
+        [
+          "error",
+          "Unhandled internal error during executeQuery"
+        ]
+      ]
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Internal server error.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "CutSwapUnsettledError": {
+    "class": "CutSwapUnsettledError",
     "http": {
       "status": 500,
       "json": {

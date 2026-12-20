@@ -25,6 +25,7 @@ function fakeRepo() {
       run: async (sql: string, params: unknown[]) => {
          runCalls.push({ sql, params });
       },
+      transaction: async <T>(fn: (tx: unknown) => Promise<T>) => fn(db),
    } as unknown as DuckDBConnection;
    return { repo: new MaterializationRepository(db), calls, runCalls };
 }
@@ -174,13 +175,17 @@ describe("MaterializationRepository.getLatestScheduledFireAt (real DuckDB)", () 
 // in the warehouse). #901's best-effort drop-before-teardown lives ABOVE these
 // methods, so adding it completes the design and leaves this test green.
 describe("MaterializationRepository cascade deletes are records-only", () => {
-   it("deleteByEnvironmentId issues a single DELETE and no DDL", async () => {
+   it("deleteByEnvironmentId deletes the runs and their targets, and issues no DDL", async () => {
       const { repo, runCalls } = fakeRepo();
       await repo.deleteByEnvironmentId("env-1");
-      expect(runCalls.length).toBe(1);
-      expect(runCalls[0].sql).toContain("DELETE FROM materializations");
-      expect(runCalls[0].sql).not.toContain("DROP");
-      expect(runCalls[0].params).toEqual(["env-1"]);
+      expect(runCalls.map((c) => c.sql)).toEqual([
+         "DELETE FROM materialization_targets WHERE environment_id = ?",
+         "DELETE FROM materializations WHERE environment_id = ?",
+      ]);
+      for (const call of runCalls) {
+         expect(call.sql).not.toContain("DROP");
+         expect(call.params).toEqual(["env-1"]);
+      }
    });
 });
 

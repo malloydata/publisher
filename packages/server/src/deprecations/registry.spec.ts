@@ -12,7 +12,8 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { entryProblems } from "./expiry";
-import { guardRefusal } from "../deprecation_notes";
+import { guardRefusal } from "./deprecation_notes";
+import { RETIRED_SETTINGS } from "../settings/registry/retired";
 import { DEPRECATIONS } from "./registry";
 import type { Deprecation } from "./types";
 
@@ -20,6 +21,13 @@ const ENTRIES = DEPRECATIONS as readonly Deprecation[];
 const SERVER = path.resolve(import.meta.dir, "../..");
 const REPO = path.resolve(SERVER, "../..");
 const today = new Date().toISOString().slice(0, 10);
+
+/** The register's own files, which name every label without recording one. */
+const REGISTER_FILES = new Set(
+   ["expiry", "reference", "registry", "types"].map(
+      (f) => `src/deprecations/${f}.ts`,
+   ),
+);
 
 /** The server's production sources, from src, as [path, text]. */
 function productionSources(): Array<[string, string]> {
@@ -33,7 +41,7 @@ function productionSources(): Array<[string, string]> {
             f !== "" &&
             !f.endsWith(".spec.ts") &&
             !f.startsWith("src/test_helpers/") &&
-            !f.startsWith("src/deprecations/") &&
+            !REGISTER_FILES.has(f) &&
             f !== "src/api.ts" &&
             f !== "src/api_v1.ts",
       )
@@ -130,6 +138,29 @@ function unrecordedLabels(
    return missing;
 }
 
+/** Whether `oldForm` names `name` in code: inside backticks, as a whole word. */
+function namesForm(oldForm: string, name: string): boolean {
+   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+   return new RegExp(`\`[^\`]*\\b${escaped}\\b[^\`]*\``).test(oldForm);
+}
+
+/** The names of the properties an OpenAPI document marks `deprecated: true`. */
+function deprecatedProperties(node: unknown): string[] {
+   if (node === null || typeof node !== "object") return [];
+   const found: string[] = [];
+   for (const [key, value] of Object.entries(node)) {
+      if (key === "properties" && value !== null && typeof value === "object") {
+         for (const [name, property] of Object.entries(value)) {
+            if ((property as { deprecated?: unknown })?.deprecated === true) {
+               found.push(name);
+            }
+         }
+      }
+      found.push(...deprecatedProperties(value));
+   }
+   return [...new Set(found)].sort();
+}
+
 describe("the deprecation register", () => {
    it("gives each entry a unique id and each counted use a unique label", () => {
       const ids = ENTRIES.map((e) => e.id);
@@ -159,6 +190,25 @@ describe("the deprecation register", () => {
    it("has every comment that promises a removal name its entry", () => {
       const ids = new Set(ENTRIES.map((e) => e.id));
       expect(unannotatedPromises(productionSources(), ids)).toEqual([]);
+   });
+
+   it("names every property the API spec marks deprecated", () => {
+      const spec = Bun.YAML.parse(
+         fs.readFileSync(path.join(REPO, "api-doc.yaml"), "utf8"),
+      );
+      const unnamed = deprecatedProperties(spec).filter(
+         (name) => !ENTRIES.some((e) => namesForm(e.oldForm, name)),
+      );
+      expect(unnamed).toEqual([]);
+   });
+
+   it("names every retired setting that is still to be refused", () => {
+      const unnamed = RETIRED_SETTINGS.filter((r) =>
+         /refused in a later release/.test(r.now),
+      )
+         .map((r) => r.key)
+         .filter((key) => !ENTRIES.some((e) => namesForm(e.oldForm, key)));
+      expect(unnamed).toEqual([]);
    });
 
    describe("the rules, on a broken entry", () => {
@@ -296,8 +346,8 @@ describe("a guard's generic refusal", () => {
    });
 
    it("is refused for a row that is not a guard", () => {
-      expect(() => guardRefusal("persist-directive")).toThrow(
-         "The register has no guard persist-directive",
+      expect(() => guardRefusal("filter-annotation")).toThrow(
+         "The register has no guard filter-annotation",
       );
    });
 });

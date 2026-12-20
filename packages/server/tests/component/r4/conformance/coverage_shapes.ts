@@ -4,7 +4,7 @@
 /**
  * Conformance shapes for cases the fixture did not reach: rollups read
  * through named views and extensions, rollups over typed and zoned bases,
- * persisted sources over a zoned base, a rolling window under `#@ persist`, joins declared on or read by a
+ * persisted sources over a zoned base, a rolling window under `#(materialize)`, joins declared on or read by a
  * persisted source, persisted views over persisted and materialized sources,
  * and two `#(materialize)` sources joined across files. Each is served like every other shape (conformance.component.spec.ts):
  * every answer equal to live, at the tier it names.
@@ -278,7 +278,7 @@ source: classified is orders_raw -> {
    },
    {
       name: "persist with a rolling window",
-      about: "#@ persist on a query whose body filters on now (built and served as of its build, rebuilt every run, with a persist-reads-current-time warning), and on one whose extend block does (built, the window applied at read). The window is wide, so the goldens hold still; r4/persist_rolling_window_coverage cuts the rows at a pinned clock",
+      about: "#(materialize) on a query whose body filters on now (built and served as of its build, rebuilt every run, with a persist-reads-current-time warning), and on one whose extend block does (built, the window applied at read). The window is wide, so the goldens hold still; r4/persist_rolling_window_coverage cuts the rows at a pinned clock",
       variants: ["database"],
       files: {
          "m.malloy": `${HEADER}
@@ -439,7 +439,7 @@ source: with_lines is orders_raw -> {
    },
    {
       name: "persisted view over a persisted source",
-      about: "#@ persist on a view of a source that is itself persisted (v1 #@ persist; v2 #(materialize))",
+      about: "#(materialize) on a view of a source that is itself persisted (v1 #@ persist; v2 #(materialize))",
       files: {
          "m.malloy": `${HEADER}
 import "raw.malloy"

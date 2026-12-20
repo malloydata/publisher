@@ -19,13 +19,10 @@
  */
 
 import type { BuildTarget, PersistSource } from "@malloydata/malloy";
-import {
-   plannedModelDefOf,
-   sourceDefOf,
-} from "../../governance/ir/compiled_model";
+import { plannedModelDefOf, sourceDefOf } from "../../model/ir/compiled_model";
 import type { SourceBuild } from "../domain/compiled_build_plan";
 import { authorModelOfGenerated } from "../domain/table_name";
-import { mkSourceID, parseSourceID } from "../../source_identity";
+import { mkSourceID, parseSourceID } from "../../core/source_identity";
 import { reachableSourceIDs } from "../text/source_map";
 
 interface TableReads {
@@ -169,7 +166,7 @@ interface EdgedTable {
  * place, so the render falls through to `pc`'s table only while `pb`'s is
  * missing. Same-placement twins it reaches (one compiler key, one place)
  * all keep their edges: a run fills the key with whichever reached twin's
- * entry it files last (`manifestForCompiler`), so the build may read any of
+ * entry it files last (`fileForCompiler`), so the build may read any of
  * them, and an edge to each only orders the run and bounds the table's
  * freshness.
  */

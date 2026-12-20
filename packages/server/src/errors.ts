@@ -7,7 +7,7 @@ import { PUBLISHER_CONFIG_NAME } from "./constants";
 import { recordDuckDBRefusal } from "./duckdb_instance_metrics";
 import { logger } from "./logger";
 import type { EligibilityRefusalReason } from "./materialization_metrics";
-import type { InheritedFilterReason } from "./service/inherited_filter_reasons";
+import type { InheritedFilterReason } from "./service/governance/inherited_filter_reasons";
 import {
    causeChain,
    classifyDriverError,
@@ -380,7 +380,11 @@ export type PackageVersionErrorReason =
    // An environment delete whose folder is also another registered
    // environment's (`Prod` and `prod` on a case-insensitive file system):
    // removing it would remove the other's files.
-   | "ENVIRONMENT_FOLDER_SHARED";
+   | "ENVIRONMENT_FOLDER_SHARED"
+   // A publish whose package files changed while the version was made
+   // plain (a file swapped for a link or another file): nothing was placed,
+   // and publishing again reads the files as they are then.
+   | "PACKAGE_TREE_CHANGED";
 
 const PACKAGE_VERSION_ERROR_STATUS: Record<PackageVersionErrorReason, number> =
    {
@@ -400,6 +404,7 @@ const PACKAGE_VERSION_ERROR_STATUS: Record<PackageVersionErrorReason, number> =
       PACKAGE_NAME_CASE_CONFLICT: 409,
       DELETE_INCOMPLETE: 503,
       ENVIRONMENT_FOLDER_SHARED: 409,
+      PACKAGE_TREE_CHANGED: 409,
    };
 
 /** A package-version request refused for `reason`, which decides its status. */
@@ -1937,19 +1942,16 @@ export function sessionBrokerRefusal(
 
 /**
  * Why the session broker had no session for a statement
- * (docs/database-sessions.md §5): the connection and lane it asked for
- * (`metadata` for a catalog read, on the connection's catalog connection),
- * that pool's size in force (`cap`), the sessions in use and the statements
- * waiting in it, how long it waited, and what it was waiting on (`cause`):
- * `queue_full`, `cap` (the pool full), `breaker` (the pools lowered after a
- * refused login), `login_rate` or `total` (the server-wide cap). `lane` and
- * `statements` stay in the type for the deprecation window and are never
- * produced.
+ * (docs/database-sessions.md §5): the connection and pool it asked for
+ * (`catalogConnection` for a catalog read, on the connection's catalog
+ * connection), that pool's size in force (`cap`), the sessions in use and the
+ * statements waiting in it, how long it waited, and what it was waiting on
+ * (`cause`): `queue_full`, `cap` (the pool full), `breaker` (the pools
+ * lowered after a refused login), `login_rate` or `total` (the server-wide
+ * cap).
  */
 export interface SessionPoolExhaustion {
    connection: string;
-   /** Kept for the deprecation window beside `class`: `metadata` for a catalog read. */
-   lane: "query" | "metadata" | "build";
    /** The pool the statement asked: `query` or `build`; a catalog read's is `query`. */
    class: "query" | "build";
    /** Present, true, for a catalog read: refused by the connection's catalog connection. */
@@ -1958,14 +1960,7 @@ export interface SessionPoolExhaustion {
    inUse: number;
    waiting: number;
    waitedMs: number;
-   cause:
-      | "queue_full"
-      | "cap"
-      | "breaker"
-      | "lane"
-      | "statements"
-      | "login_rate"
-      | "total";
+   cause: "queue_full" | "cap" | "breaker" | "login_rate" | "total";
 }
 
 /**
@@ -2123,10 +2118,9 @@ const NO_FREE_DATABASE_SESSION = "has no free database session";
 export function noFreeDatabaseSessionMessage(
    pool: SessionPoolExhaustion,
 ): string {
-   const head =
-      pool.lane === "metadata"
-         ? `Connection '${pool.connection}' ${NO_FREE_DATABASE_SESSION} for a catalog read on its catalog connection`
-         : `Connection '${pool.connection}' ${NO_FREE_DATABASE_SESSION} for its ${pool.lane} pool`;
+   const head = pool.catalogConnection
+      ? `Connection '${pool.connection}' ${NO_FREE_DATABASE_SESSION} for a catalog read on its catalog connection`
+      : `Connection '${pool.connection}' ${NO_FREE_DATABASE_SESSION} for its ${pool.class} pool`;
    const why =
       pool.cause === "queue_full"
          ? `${pool.waiting} statements were already waiting for one`
@@ -2510,6 +2504,33 @@ export class ChainedShapeNotCarriedError extends Error {
    constructor(detail: string) {
       super(detail);
       this.name = "ChainedShapeNotCarriedError";
+   }
+}
+
+/**
+ * A re-sent build refused because a swap another runner cut short left the
+ * previous table beside the table at its name, and this run could not put
+ * it back, nor tell whether the table there is a committed build: building
+ * would replace the last good copy with nothing committed in its place.
+ * Retryable: the cut runner's repair, or a later re-send, settles it.
+ */
+export class CutSwapUnsettledError extends Error {
+   get kind(): "cut_swap_unsettled" {
+      return "cut_swap_unsettled";
+   }
+
+   /** The SourceFailure `code`. */
+   readonly code = "cut_swap_unsettled";
+
+   constructor(table: string, why: string) {
+      super(
+         `The table ${table} is not built: a swap another runner cut short ` +
+            `left its previous build beside it, and ${why}. No build ` +
+            `started, but the settle may have moved tables at that name: the ` +
+            `run's targets say what it owes. A retry settles it once the ` +
+            `other runner's repair, or this one, has.`,
+      );
+      this.name = "CutSwapUnsettledError";
    }
 }
 
@@ -4212,6 +4233,7 @@ interface ErrorByKind {
    chained_upstream_missing: ChainedUpstreamMissingError;
    chained_shape_not_carried: ChainedShapeNotCarriedError;
    contract_capture_failed: ContractCaptureFailedError;
+   cut_swap_unsettled: CutSwapUnsettledError;
    schema_incompatible: SchemaIncompatibleError;
    definition_changed: DefinitionChangedError;
    upstream_connection_unproven: UpstreamConnectionUnprovenError;
@@ -4352,6 +4374,7 @@ const ERROR_CLASSES: {
    chained_upstream_missing: ChainedUpstreamMissingError,
    chained_shape_not_carried: ChainedShapeNotCarriedError,
    contract_capture_failed: ContractCaptureFailedError,
+   cut_swap_unsettled: CutSwapUnsettledError,
    schema_incompatible: SchemaIncompatibleError,
    definition_changed: DefinitionChangedError,
    upstream_connection_unproven: UpstreamConnectionUnprovenError,
@@ -4671,7 +4694,11 @@ const CONNECTION = {
 export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    package_version: {
       retry: (error) =>
-         error.reason === "VERSION_BUILDING"
+         error.reason === "VERSION_BUILDING" ||
+         error.reason === "DELETE_INCOMPLETE" ||
+         // The package's files changed under the publish: once they stop
+         // changing, the same publish succeeds.
+         error.reason === "PACKAGE_TREE_CHANGED"
             ? "same_target"
             : error.reason === "VERSION_NOT_FOUND"
               ? // A copy may not have loaded the version yet.
@@ -4684,10 +4711,19 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          // An unknown, archived or malformed version, or no `latest` yet.
          // Not transient and not the model's fault; the message says which.
          advice: "fixed",
-         suggestions: [
-            "This is not transient: retrying fails the same way until the package's versions change.",
-            "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it.",
-         ],
+         suggestions: (error) =>
+            error.reason === "DELETE_INCOMPLETE"
+               ? [
+                    "The delete stopped part-way: something it owns could not be reclaimed yet (a table drop failed, or a build is still running). Repeating the same delete completes it once that clears.",
+                 ]
+               : error.reason === "PACKAGE_TREE_CHANGED"
+                 ? [
+                      "This is transient: the package's files changed while the version was being published. Publish it again once its files stop changing.",
+                   ]
+                 : [
+                      "This is not transient: retrying fails the same way until the package's versions change.",
+                      "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it.",
+                   ],
       },
       // A package with versions and no `latest` yet: its own message.
       mcpSetup: "package",
@@ -5867,6 +5903,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    chained_upstream_missing: UNHANDLED,
    chained_shape_not_carried: UNHANDLED,
    contract_capture_failed: UNHANDLED,
+   cut_swap_unsettled: UNHANDLED,
    schema_incompatible: UNHANDLED,
    definition_changed: UNHANDLED,
    upstream_connection_unproven: UNHANDLED,

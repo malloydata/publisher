@@ -6,7 +6,7 @@ import type { components } from "../../api";
 import type {
    ServerStatusBody,
    StatusReader,
-} from "../../service/environment_ports";
+} from "../../service/server_root/environment_ports";
 import { buildMalloyUri } from "../handler_utils";
 import { registerGuardedTool } from "../register_tool";
 import { jsonResource, jsonToolError } from "../tool_response";
@@ -145,6 +145,10 @@ export function registerGetStatusTool(
                      ...(loading.length > 0 && { loading }),
                      ...(materialization.length > 0 && { materialization }),
                   };
+               }),
+            ...(!scope &&
+               status.materializationScheduler !== undefined && {
+                  materializationScheduler: status.materializationScheduler,
                }),
             ...(status.emptyReason !== undefined && {
                emptyReason: status.emptyReason,

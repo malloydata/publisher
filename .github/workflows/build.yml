@@ -4,12 +4,31 @@
 name: build
 
 on:
+  # A release train's tip (docs/release-process.md, "What runs where") gets the
+  # same Linux run as a ready PR: the train tier. A boarding's commit carries
+  # `[skip ci]`, so GitHub starts no run for it; the coordinator pushes a tip
+  # without it, or dispatches this workflow on the train, once boardings settle.
   push:
-    branches: [main]
+    branches: [main, "train/**"]
+  # `ready_for_review`: a draft runs the quick tier only (below), so marking it
+  # ready must start the full run.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   # The merge queue: its required checks run here on the queue's own commit
   # (main, the PRs queued ahead, and this one), not on the PR branch.
   merge_group:
+  # On a train/ branch: the train tier now, and with `checkpoint` the heavy tier
+  # as well (the `checkpoint` job below):
+  #   gh workflow run build.yml --ref train/0290 [-f checkpoint=true]
+  workflow_dispatch:
+    inputs:
+      checkpoint:
+        description: >-
+          A train checkpoint: also run the release gates (macOS and Windows,
+          main thread, upgrade) and the hammer on this train/ branch.
+        type: boolean
+        required: false
+        default: false
 
 env:
   BUN_VERSION: 1.4.4
@@ -21,18 +40,36 @@ env:
 permissions:
   contents: read
 
-# One run per pull request: a new push to a PR cancels that PR's run still in
-# flight, since only its newest commit can merge. Every other event (a push to
-# main, workflow_run, schedule, workflow_dispatch) gets a group of its own
-# keyed on the run id, so it is never cancelled and never replaced while it
-# waits: every merged commit is tested. (Keying those on github.ref with
-# cancel-in-progress off would still drop runs, because a group holds only one
-# pending run and a newer one cancels it.)
+# One run per pull request, and one per push to main: a new push to a PR
+# cancels that PR's run still in flight, since only its newest commit can
+# merge, and a new push to main cancels main's run still in flight or waiting,
+# since the newer commit holds everything the older one did. No release mark
+# comes from this workflow (the marks are release-gates.yml's alone), so a
+# cancelled main run leaves no patch or release without its evidence. Every
+# other event (merge queue, workflow_dispatch) gets a group of its own keyed
+# on the run id, so it is never cancelled or replaced. A train/
+# branch is the exception: its runs share one group per branch and are never
+# cancelled, so while one runs only the newest push waits (the debounce the
+# train tier wants; every boarding is in the tip it tests, and `train.mjs
+# checkpoint` needs a finished run on the tip). A checkpoint dispatch keeps a
+# group of its own, so a later push never replaces it.
+# .github/workflows/CONTEXT.md, "Runner load", has the rule.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: >-
+    ${{ github.workflow }}-${{
+      github.event.pull_request.number
+      || (startsWith(github.ref, 'refs/heads/train/') && !inputs.checkpoint && github.ref)
+      || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref)
+      || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 jobs:
+  # The draft tier: on a draft pull request only `Typecheck`, `Lint and check
+  # formatting`, `Docs checks` and the server unit shards run. The other test
+  # jobs skip by their `if:` and the required gates pass, which merges nothing:
+  # a draft cannot merge, and `ready_for_review` starts the full run, whose
+  # checks replace these on the same commit (.github/workflows/CONTEXT.md).
+  #
   # Whether the test jobs below can skip their work (.github/actions/test-gate):
   # a documentation-only change, or, in the merge queue only, a commit whose
   # content is the queued pull request's head, where these jobs passed in this
@@ -50,6 +87,7 @@ jobs:
     outputs:
       skip: ${{ steps.gate.outputs.skip }}
       reason: ${{ steps.gate.outputs.reason }}
+      dlt_live: ${{ steps.dlt_live.outputs.run }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -78,10 +116,13 @@ jobs:
           # The jobs that test. In a run that tested, `npx test` and
           # `bun-direct test` are runtime_test, so they are named too. The
           # `Platform: (ubuntu-latest)` gate also passes on the skip path, so it
-          # proves nothing for reuse and is not named.
+          # proves nothing for reuse and is not named. Keep at least one job a
+          # draft skips (Docker smoke test, the Linux groups) in this list: that
+          # is what stops the queue reusing a draft run.
           checks: |
             Typecheck
             Lint and check formatting
+            dlt child contract
             Docker smoke test
             npx test
             bun-direct test
@@ -92,6 +133,22 @@ jobs:
             Cross Platform Tests / Linux: server unit (2/2)
             Cross Platform Tests / Linux: server integration
             Cross Platform Tests / Linux: SDK, Console, skills, examples, scripts, CLI, scaffolder
+      # Whether the change reaches what the dlt-sync lifecycle runs against: the skill, and the
+      # admin load and sqlQuery routes it drives. That test is a step of `npx test`, a required
+      # check that must report on every change, so it is scoped here and not by a `paths:` filter.
+      # A push, or a diff this cannot read, runs it.
+      - id: dlt_live
+        shell: bash
+        run: |
+          run=true
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] || [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+            if files=$(git diff --name-only HEAD^1 HEAD); then
+              if ! grep -Eq '^(skills/dlt-sync/|docs/dlt-child-protocol\.yaml|packages/server/src/(service/admin/|service/connections/(connection|connection_public_view|connection_config|connection_type|managed_catalog_scope)\.ts|service/duckdb/single_select\.ts|service/connections/types/ducklake|service/materialization/run/|controller/connection\.controller\.ts|routes/(admin|api)\.ts))' <<<"$files"; then
+                run=false
+              fi
+            fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
 
   # The checks over the docs themselves (scripts/ci): the upgrading guides'
   # repeated rows and the docs-only gate's own rules. Not gated, so a
@@ -106,12 +163,21 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          # The golden rule below compares the pull request with its base.
+          fetch-depth: 0
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
       - name: Run the docs checks
         run: bun test ./scripts/ci/upgrading-guides.spec.ts ./scripts/ci/docs-only.spec.ts ./scripts/ci/checked-docs.spec.ts
+      # A pull request that changes a golden recording what a build writes
+      # says whether stored addresses follow: a scheme or epoch bump, or an
+      # `address: shape-only <dialects>` changeset line
+      # (packages/server/scripts/address_golden_rule.ts). No install needed.
+      - name: The address golden rule
+        if: github.event_name == 'pull_request'
+        run: bun packages/server/scripts/check-address-goldens.ts "origin/${{ github.base_ref }}"
 
   lint:
     name: Typecheck
@@ -206,6 +272,14 @@ jobs:
       # wrong release, so their specs run on every PR here.
       - name: Run script tests
         run: bun run test:scripts
+      # The drift tier: the specs that cross-check the whole codebase (code
+      # maps, ratchets, generated references, goldens, the API and MCP
+      # surfaces, doc links), which fail when an unrelated file changes without
+      # updating them. A targeted local run misses them, so they run here, in
+      # the quick tier a draft gets, and authors run the same command before
+      # every push (docs/release-process.md, "For PR authors").
+      - name: Run drift specs
+        run: bun run test:drift
       # The skills ship Python that no other suite touches: the ledger contract
       # (event types and the grandfathering of legacy shapes), the retrieval
       # scorer, the contamination check, the REST parse. It is
@@ -216,6 +290,35 @@ jobs:
       # up without editing this file.
       - name: Run skills Python tests
         run: bun run test:skills-python
+  # The dlt child (skills/dlt-sync/scripts/dlt_sync.py sync) against its contract
+  # (docs/dlt-child-protocol.yaml), `run` against a fake Publisher, and `check` end to end.
+  # All need dlt and pyarrow at their pins, which `uv run` installs; the same
+  # tests skip in `test:skills-python`, which has none.
+  skills_dlt:
+    name: dlt child contract
+    needs: test_gate
+    if: ${{ !cancelled() && needs.test_gate.outputs.skip != 'true' && !github.event.pull_request.draft }}
+    runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup uv
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: "0.13.6"
+          enable-cache: false
+      - name: Check the script's lock holds its header's pins
+        working-directory: skills/dlt-sync/scripts
+        run: uv lock --check --script dlt_sync.py
+      - name: Run the dlt child contract, run, check, behaviour, unit and lock tests
+        working-directory: skills/dlt-sync/scripts
+        # A skipped test must not pass here: this job is the only place the child runs against its contract.
+        env:
+          DLT_CONTRACT_REQUIRED: "1"
+        # The lock is what the -dlt image installs. pydantic and pandas are what a source may yield items of; the tests need them, the child never does.
+        run: >-
+          uv run --with-requirements ../requirements.lock.txt --with pydantic==2.14.4 --with pandas==3.1.2
+          python -m unittest dlt_child_contract_test dlt_run_test dlt_check_test dlt_behavior_test dlt_sync_test dlt_lock_test
   # Smoke-tests the built server under two invocation scenarios.
   #
   # Note on scope: the published `bin` entry uses `#!/usr/bin/env node`, so the
@@ -242,9 +345,20 @@ jobs:
   runtime_test:
     name: ${{ matrix.runtime }} test
     needs: test_gate
-    if: ${{ !cancelled() && needs.test_gate.outputs.skip != 'true' }}
+    if: ${{ !cancelled() && needs.test_gate.outputs.skip != 'true' && !github.event.pull_request.draft }}
     runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 30
+    # The catalog database of the dlt lifecycle test below (npx only); the other leg never connects to it.
+    # From AWS's mirror, as connection-integration-tests.yml pulls it: Docker Hub rate-limits GitHub's runners.
+    services:
+      postgres:
+        image: public.ecr.aws/docker/library/postgres:16
+        env:
+          POSTGRES_PASSWORD: dev
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 12
     strategy:
       fail-fast: false
       matrix:
@@ -405,6 +519,23 @@ jobs:
         env:
           HISTORY_SERVER_REQUIRED: "1"
         run: python3 -m unittest history_malloy_test history_model_test record_test
+      # After the DuckDB CLI step: that step skips when uv is on PATH, and this one puts it there.
+      - name: Setup uv
+        if: matrix.runtime == 'npx' && needs.test_gate.outputs.dlt_live != 'false'
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: "0.13.6"
+          enable-cache: false
+      # The dlt-sync skill's whole lifecycle against this job's own build: its setup, a first run,
+      # a model over the tables, a rerun, new rows, a snapshot expiry, a refused range, an emptied
+      # replace and a reset. The test starts its own server, over the Postgres service, from the
+      # built entry `npm link` just linked, and leaves the server this job started alone.
+      - name: dlt-sync lifecycle against this build (npx only)
+        if: matrix.runtime == 'npx' && needs.test_gate.outputs.dlt_live != 'false'
+        working-directory: skills/dlt-sync/scripts
+        env:
+          DLT_LIVE_PUBLISHER: ${{ github.workspace }}/packages/server/dist/server.mjs
+        run: uv run --with-requirements ../requirements.lock.txt python -m unittest dlt_publisher_live_test
 
   # The same two checks when the test gate skips, passed without running. A
   # matrix job skipped by `if:` reports its name unexpanded ("${{ matrix.runtime }}
@@ -413,16 +544,16 @@ jobs:
   runtime_test_skipped:
     name: ${{ matrix.runtime }} test
     needs: test_gate
-    if: ${{ needs.test_gate.outputs.skip == 'true' }}
+    if: ${{ !cancelled() && (needs.test_gate.outputs.skip == 'true' || github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     strategy:
       matrix:
         runtime: [npx, bun-direct]
     steps:
-      - name: Skipped by the test gate
+      - name: Skipped by the test gate or the draft tier
         env:
-          REASON: ${{ needs.test_gate.outputs.reason }}
+          REASON: ${{ github.event.pull_request.draft && 'A draft pull request runs the quick tier only.' || needs.test_gate.outputs.reason }}
         run: echo "$REASON"
 
   # Smoke-tests the production Docker image: builds it locally with the same
@@ -433,7 +564,7 @@ jobs:
   docker_smoke_test:
     name: Docker smoke test
     needs: test_gate
-    if: ${{ !cancelled() && needs.test_gate.outputs.skip != 'true' }}
+    if: ${{ !cancelled() && needs.test_gate.outputs.skip != 'true' && !github.event.pull_request.draft }}
     runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 45
     # id-token is used only on main, to write the donated runners' layer cache;
@@ -806,6 +937,41 @@ jobs:
           docker rm -f malloy-publisher-smoke || true
           docker volume rm malloy-publisher-smoke-data || true
 
+  # A train checkpoint (docs/release-process.md): the heavy tier, on a train/
+  # branch and only when dispatched with `checkpoint`. It starts the release
+  # gates and the hammer as runs of their own workflows on the same branch, so
+  # `train.mjs checkpoint` finds release-gates.yml's run on the tip, and the
+  # gates on main reuse it for the same tree at release (gate-reuse.mjs).
+  # macOS and Windows run nowhere else on the train.
+  checkpoint:
+    name: Train checkpoint (dispatch the heavy tier)
+    # After this run's Linux tier passed: a red tip never spends macOS and
+    # Windows minutes.
+    needs: [lint, lint_format, runtime_test, docker_smoke_test, cross_platform_test]
+    if: ${{ success() && github.event_name == 'workflow_dispatch' && inputs.checkpoint && startsWith(github.ref, 'refs/heads/train/') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Dispatch the release gates and the hammer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # A dispatch runs on the branch's head, so the branch must still be
+          # at the commit this run tested.
+          head="$(gh api "repos/$GITHUB_REPOSITORY/branches/$GITHUB_REF_NAME" --jq .commit.sha)"
+          if [ "$head" != "$GITHUB_SHA" ]; then
+            echo "::error::$GITHUB_REF_NAME moved to $head since this run started at $GITHUB_SHA; dispatch the checkpoint again"
+            exit 1
+          fi
+          gh workflow run release-gates.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"
+          gh workflow run hammer-nightly.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"
+          echo "Dispatched on $GITHUB_REF_NAME ($GITHUB_SHA). Record it with:" >> "$GITHUB_STEP_SUMMARY"
+          echo "node scripts/release/train.mjs checkpoint --sha $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+
   # The test suites, on Linux only, split into parallel groups behind one
   # required check, `Cross Platform Tests / Platform: (ubuntu-latest)`. macOS
   # and Windows run on main as it moves, as a release gate (release-gates.yml),
@@ -819,3 +985,4 @@ jobs:
       linux: true
       macos_windows: false
       skip_tests: ${{ needs.test_gate.outputs.skip == 'true' }}
+      unit_only: ${{ github.event.pull_request.draft == true }}

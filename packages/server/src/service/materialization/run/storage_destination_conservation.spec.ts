@@ -18,15 +18,15 @@ import { tmpdir } from "node:os";
 import * as path from "path";
 import type { components } from "../../../api";
 import { installSettings } from "../../../test_helpers/settings_env";
-import * as connection from "../../connection";
-import { storageDestinationRoot } from "../../connection_config";
+import * as connection from "../../connections/connection";
+import { storageDestinationRoot } from "../../connections/connection_config";
 import {
    assertSupportedDestination,
    buildGeneration,
    requireDuckLakeConfig,
 } from "./materialization_build_session";
 import { cleanupStorageFiles, listStorageTables } from "./storage_admin";
-import { loadStorageTable } from "./storage_table_load";
+import { loadStorageTable } from "../../admin/storage_table_load";
 
 /**
  * A storage destination's handling by its connection type: whether it is

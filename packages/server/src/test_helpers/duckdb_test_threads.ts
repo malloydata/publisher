@@ -47,7 +47,7 @@ import { afterEach } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import { resetLivenessStateForTests } from "./liveness_state";
-import { resetDuckDBDeathForTests } from "../service/duckdb_hard_close";
+import { resetDuckDBDeathForTests } from "../service/duckdb/duckdb_hard_close";
 
 // A test run is a test process whatever the shell exported: `bun test`
 // supplies NODE_ENV=test only when it is unset, and every test seam

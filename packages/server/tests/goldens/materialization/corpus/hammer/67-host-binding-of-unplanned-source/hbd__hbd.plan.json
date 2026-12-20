@@ -88,6 +88,7 @@
     "refusedSources": {},
     "sources": {
       "all_rows@<hammer>/hbd/hbd.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "hbd_all"
         },
@@ -120,7 +121,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "ea378584daf97db8d421b922d5fabfbf4a246508c45539b66b959a716e28020b",
+        "sourceEntityId": "f5cd99d11aacc8cf1728df43f35944b3ad332619684605961b6a60473b542c6d",
         "sourceID": "all_rows@<hammer>/hbd/hbd.malloy",
         "sql": "sha256:38c5d451318b5c8e"
       }

@@ -6,13 +6,13 @@ import { type AddressInfo, connect } from "node:net";
 import request from "supertest";
 import type { WatchModeController } from "../controller/watch-mode.controller";
 import { EnvironmentNotFoundError } from "../errors";
-import { markNotReady, markReady } from "../health";
+import { markNotReady, markReady } from "../service/server_root/health";
 import {
    CatalogAdmin,
    CatalogAdminError,
    catalogAdminConfig,
    connectionStringAsRole,
-} from "../service/catalog_admin";
+} from "../service/admin/catalog_admin";
 import { logger } from "../logger";
 import { settings } from "../settings";
 import { buildRouteApp } from "../test_helpers/route_app";

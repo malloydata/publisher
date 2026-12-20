@@ -11,7 +11,7 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import { compileFixture } from "../../service/entities/test_support";
+import { compileFixture } from "../../test_helpers/entities_support";
 import { toApiEntities } from "../../service/entities/to_api";
 import {
    compileJoinFixture,

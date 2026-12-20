@@ -30,15 +30,15 @@ import {
    holdsIncompleteUpstreamCheck,
    holdsTableRefusal,
    refusedRecheckDelay,
-} from "../environment";
+} from "../environment/environment";
 import * as locations from "./contract_location";
-import { parsePackageName, VersionRef } from "../identity";
+import { parsePackageName, VersionRef } from "../core/identity";
 import { withSettings } from "../../test_helpers/settings_env";
-import { Package as PackageClass } from "../package";
+import { Package as PackageClass } from "../package/package";
 import { VersionController } from "../../controller/version.controller";
-import { MISSING_CONFIRM_DELAY_MS } from "../../package_load/check_reads";
-import type { Package } from "../package";
-import { unrecordedAudit } from "../access_record";
+import { MISSING_CONFIRM_DELAY_MS } from "../package/load/check_reads";
+import type { Package } from "../package/package";
+import { unrecordedAudit } from "../governance/access_record";
 import type { VersionContract } from "./contract";
 import {
    peekVersionSlot,

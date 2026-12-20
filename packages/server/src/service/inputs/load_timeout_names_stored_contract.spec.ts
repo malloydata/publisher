@@ -20,8 +20,8 @@ import {
 } from "../../test_helpers/temp_storage";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { installSettings } from "../../test_helpers/settings_env";
-import { Environment } from "../environment";
-import { packageLoadSignal } from "../package_load_deadline";
+import { Environment } from "../environment/environment";
+import { packageLoadSignal } from "../core/package_load_deadline";
 
 const ENV_ID = "env-1";
 const PKG = "sales";

@@ -12,7 +12,7 @@
  * Effects: logs, and the plan-compute and eligibility metrics.
  */
 
-import type { PackageAnnotationFinding } from "../annotation_reader";
+import type { PackageAnnotationFinding } from "../core/annotations/annotation_reader";
 import { components } from "../../api";
 import { errorCodeOf } from "../../error_code";
 import { BuildPlanRefreshingError } from "../../errors";
@@ -21,9 +21,9 @@ import {
    recordBuildPlanComputeDuration,
    recordBuildPlanComputeFailed,
 } from "../../materialization_metrics";
-import type { LoadPackageOutcome } from "../../package_load/package_load_pool";
+import type { LoadPackageOutcome } from "../package/load/package_load_pool";
 import { errMessage } from "../../utils";
-import { withheldFatalMessage } from "../duckdb_fatal";
+import { withheldFatalMessage } from "../../duckdb_fatal";
 import type { BuildPlanPackage } from "./domain/plan_input";
 import type {
    AsOfBuildSource,
@@ -42,7 +42,7 @@ import {
    recordOmissions,
    reportPlanDiagnostics,
 } from "./run/run_telemetry";
-import { observeUnreturnedPlanFindings } from "../../package_load/unreturned_plan_findings";
+import { observeUnreturnedPlanFindings } from "./domain/unreturned_plan_findings";
 import type { PlanDiagnostic } from "./domain/plan_diagnostic";
 import {
    incrementalPolicySourcesOf,
@@ -719,6 +719,13 @@ export class PlanLifecycle {
          // The files on disk now carry an invalid annotation, or the
          // package serves an older model than its files: that plan is not
          // this package's, so the re-derivation fails and no run builds it.
+         // The freshness checks are not in this text: they read the
+         // package's `materialization`, which the worker's plan does not
+         // carry, and a package that fails them never loads or publishes
+         // (the main-thread load gate and the publish checks refuse it).
+         // Files edited since the load to fail them fail its reload too,
+         // which leaves the package stale, and `stale` below fails this
+         // re-derivation.
          const invalid = workerPlan?.ok
             ? loadGateText(workerPlan.packagePlan, {
                  versionScoped: this.versionOwnsTables(),

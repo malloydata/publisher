@@ -94,10 +94,25 @@ describe("retry and scope", () => {
       expect(
          errorRetry(new PackageVersionError("VERSION_NOT_LATEST", "not")),
       ).toBe("none");
+      // A delete that stopped part-way finishes when it is sent again.
+      expect(
+         errorRetry(new PackageVersionError("DELETE_INCOMPLETE", "partial")),
+      ).toBe("same_target");
+      const partial = classifyToolError(
+         "deletePackage",
+         "env/pkg",
+         new PackageVersionError("DELETE_INCOMPLETE", "partial"),
+      );
+      expect(partial.retry).toBe("same_target");
+      expect(JSON.stringify(partial)).toContain("Repeating the same delete");
+      expect(JSON.stringify(partial)).not.toContain("retrying fails");
+      // A tree that changed under its publish settles: publish again.
+      expect(
+         errorRetry(new PackageVersionError("PACKAGE_TREE_CHANGED", "changed")),
+      ).toBe("same_target");
       const pool = (cause: "breaker" | "cap") =>
          new ConnectionPoolExhaustedError("pool", {
             connection: "pg",
-            lane: "query",
             class: "query",
             cap: 1,
             inUse: 1,

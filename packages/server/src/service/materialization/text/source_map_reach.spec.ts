@@ -12,7 +12,7 @@ import { authorModelLiftContext } from "./author_model";
 // A compiled model's `contents`, reduced to what the walk and the lift read.
 // sourceIDs are the names with an `@` suffix so a wrong lookup is visible in a
 // failure. Which names are persist sources is the PLAN's to say (the
-// `isPersisted` argument), never a definition's: `#@ persist` is inherited, a
+// `isPersisted` argument), never a definition's: `#(materialize)` is inherited, a
 // plain extension or rename of a persisted source is a persist source sharing
 // the base's table, and the compiler copies the base's note onto an extension,
 // so no definition can tell an inheritor from the source that wrote the

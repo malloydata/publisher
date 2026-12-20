@@ -3,6 +3,7 @@
 
 import {
    BuildManifestResult,
+   INTERRUPTED_RUN_METADATA,
    Materialization,
    MaterializationListOptions,
    MaterializationStatus,
@@ -366,20 +367,40 @@ export class MaterializationRepository {
       if (ids.length === 0) return [];
       const placeholders = ACTIVE_RUN_STATUSES.map(() => "?").join(", ");
       const iso = new Date().toISOString();
+      // Each keeps its metadata and gains the interrupted code and
+      // `errorRetryable: true`, in the same statement.
+      const mergeMetadata =
+         this.db.dialect === "postgres"
+            ? "(coalesce(metadata::jsonb, '{}'::jsonb) || ?::jsonb)::json"
+            : "json_merge_patch(coalesce(metadata, '{}'::JSON), ?::JSON)";
       const rows = await this.db.all<Row>(
          `UPDATE materializations
              SET status = 'FAILED', active_key = NULL, error = ?, completed_at = ?, updated_at = ?,
+                 metadata = ${mergeMetadata},
                  revision = coalesce(revision, 1) + 1
            WHERE id IN (${ids.map(() => "?").join(", ")})
              AND status IN (${placeholders})
            RETURNING *`,
-         [error, iso, iso, ...ids, ...ACTIVE_RUN_STATUSES],
+         [
+            error,
+            iso,
+            iso,
+            JSON.stringify(INTERRUPTED_RUN_METADATA),
+            ...ids,
+            ...ACTIVE_RUN_STATUSES,
+         ],
       );
       return rows.map(mapRow);
    }
 
    async deleteById(id: string): Promise<void> {
-      await this.db.run("DELETE FROM materializations WHERE id = ?", [id]);
+      await this.db.transaction(async (tx) => {
+         await tx.run(
+            "DELETE FROM materialization_targets WHERE materialization_id = ?",
+            [id],
+         );
+         await tx.run("DELETE FROM materializations WHERE id = ?", [id]);
+      });
    }
 
    // Cascade deletes remove records only and issue no DDL: dropping physical
@@ -390,10 +411,15 @@ export class MaterializationRepository {
    // drops those tables, so they accumulate in the warehouse. A best-effort
    // drop-before-teardown belongs above these methods, not in them.
    async deleteByEnvironmentId(environmentId: string): Promise<void> {
-      await this.db.run(
-         "DELETE FROM materializations WHERE environment_id = ?",
-         [environmentId],
-      );
+      await this.db.transaction(async (tx) => {
+         await tx.run(
+            "DELETE FROM materialization_targets WHERE environment_id = ?",
+            [environmentId],
+         );
+         await tx.run("DELETE FROM materializations WHERE environment_id = ?", [
+            environmentId,
+         ]);
+      });
    }
 
    /** Whether a package has any run record, of any version or none. */

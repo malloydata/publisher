@@ -35,21 +35,21 @@ import {
 import * as path from "path";
 import { QueryController } from "../../src/controller/query.controller";
 import { logger } from "../../src/logger";
-import { QuerySlots } from "../../src/query_concurrency";
-import type { AccessRecord } from "../../src/service/access_record";
-import { Environment } from "../../src/service/environment";
+import { QuerySlots } from "../../src/service/query/query_concurrency";
+import type { AccessRecord } from "../../src/service/governance/access_record";
+import { Environment } from "../../src/service/environment/environment";
 import type {
    McpExposureReader,
    PackageLookup,
-} from "../../src/service/environment_ports";
-import { parsePackageName } from "../../src/service/identity";
+} from "../../src/service/server_root/environment_ports";
+import { parsePackageName } from "../../src/service/core/identity";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
 import type {
    Materialization,
    ResourceRepository,
 } from "../../src/storage/DatabaseInterface";
 import { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
-import { __setPackageLoadPoolForTests } from "../../src/package_load/package_load_pool";
+import { __setPackageLoadPoolForTests } from "../../src/service/package/load/package_load_pool";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { fakeOf } from "../../src/test_helpers/store_fakes";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";

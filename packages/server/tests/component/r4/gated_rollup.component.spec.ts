@@ -376,10 +376,10 @@ describe("R4: gated queries on rollups (G3)", () => {
       // governor's fold of saved gates by name and its gate-set equality
       // see the same gates on the routed compile as on live.
       const { unrecordedAudit } = await import(
-         "../../../src/service/access_record"
+         "../../../src/service/governance/access_record"
       );
       const { QueryPrivileges } = await import(
-         "../../../src/service/model_query_request"
+         "../../../src/service/query/model_query_request"
       );
       const governed = async (malloy: string, givens: Caller["givens"]) => {
          const audit = unrecordedAudit();

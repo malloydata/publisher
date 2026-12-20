@@ -19,7 +19,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { logger } from "../../logger";
-import { recordConnectionType } from "../connection_type";
+import { recordConnectionType } from "../connections/connection_type";
 import {
    describerRelayTable,
    describeExtractColumns,

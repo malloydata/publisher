@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { noteDeprecated } from "./deprecation_notes";
+import { noteDeprecated } from "./deprecations/deprecation_notes";
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -104,6 +104,7 @@ type FilesystemPath =
    | `~/${string}`;
 type GcsPath = `gs://${string}`;
 type ApiConnection = components["schemas"]["Connection"];
+type ApiSync = components["schemas"]["Sync"];
 export type Theme = components["schemas"]["Theme"];
 
 /**
@@ -143,6 +144,7 @@ export type Environment = {
    packages: Package[];
    connections?: Connection[];
    storageDestinations?: Connection[];
+   syncs?: ApiSync[];
 };
 
 /**
@@ -185,6 +187,8 @@ export type ProcessedEnvironment = {
     * validates destinations in `processStorageDestinations`.
     */
    storageDestinations: ApiConnection[];
+   /** Present only when the file declares `syncs`; checked when the environment is written. */
+   syncs?: ApiSync[];
 };
 
 export type ProcessedPublisherConfig = {
@@ -213,6 +217,18 @@ export interface MemoryGovernorConfig {
    stuckReadinessAfterMs: number;
    /** How long readiness fails on a stuck governor before the process exits. `0` keeps it running, unready. */
    stuckExitAfterMs: number;
+}
+
+/**
+ * How long a shutdown waits for the materialization runs in this process:
+ * to finish on their own (`shutdown.runDrainSeconds`), then, once
+ * interrupted, to unwind (`shutdown.runCancelSeconds`).
+ */
+export function runShutdownWaits(): { drainMs: number; cancelMs: number } {
+   return {
+      drainMs: settings.get("shutdown.runDrainSeconds") * 1000,
+      cancelMs: settings.get("shutdown.runCancelSeconds") * 1000,
+   };
 }
 
 /**
@@ -1047,6 +1063,11 @@ export interface MaterializationSchedulerConfig {
     * scheduler's own MAX_FIRES_PER_TICK unless a test sets it.
     */
    maxFiresPerTick?: number;
+   /**
+    * Most runs the scheduler's own fires hold in flight at once
+    * (`materialization.schedulerMaxRuns`); `0` or unset: no cap.
+    */
+   maxRuns?: number;
 }
 
 /**
@@ -1065,6 +1086,7 @@ export const getMaterializationSchedulerConfig =
       }
       return {
          tickIntervalMs: settings.get("materialization.schedulerIntervalMs"),
+         maxRuns: settings.get("materialization.schedulerMaxRuns"),
       };
    };
 
@@ -1121,7 +1143,7 @@ export const getSnowflakeApplicationName = (): string | undefined =>
 
 /**
  * DuckDB extension-fetch policy. Governs whether Publisher's explicit extension
- * INSTALL step (see `installAndLoadExtension` in service/connection.ts) may
+ * INSTALL step (see `installAndLoadExtension` in service/connections/connection.ts) may
  * reach the DuckDB extension network.
  */
 export type ExtensionFetchPolicy = "on-demand" | "local-only";
@@ -1216,7 +1238,7 @@ export const getMcpCorsOrigins = (): string[] | boolean | string => {
  * Off by default because it touches EVERY statement: without a native tag
  * facility the bag rides as a leading SQL comment, visible in query logs. And
  * Malloy THROWS on a bag it cannot render, so if the contract mirrored in
- * `service/query_metadata.ts` drifts from upstream, queries fail; a
+ * `service/connections/query_metadata.ts` drifts from upstream, queries fail; a
  * deployment should opt in deliberately. Case-insensitive; throws on an
  * unrecognized value.
  */
@@ -1905,6 +1927,9 @@ export const getProcessedPublisherConfig = (
          storageDestinations: Array.isArray(environment.storageDestinations)
             ? (environment.storageDestinations as ApiConnection[])
             : [],
+         ...(environment.syncs === undefined
+            ? {}
+            : { syncs: environment.syncs as ApiSync[] }),
          ...(resolvedTheme ? { theme: resolvedTheme } : {}),
       });
    }

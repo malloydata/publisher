@@ -15,6 +15,7 @@
  * store.
  */
 
+import { definingPrototype } from "../../src/test_helpers/duckdb_prototype_spy";
 import { DuckDBConnection as MalloyDuckDBConnection } from "@malloydata/db-duckdb";
 import { PostgresConnection } from "@malloydata/db-postgres";
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
@@ -25,14 +26,14 @@ import {
    IndexSourceUnbuiltError,
    SimulationActiveError,
 } from "../../src/errors";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName } from "../../src/service/identity";
-import { QueryPrivileges } from "../../src/service/model_query_request";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { Environment } from "../../src/service/environment/environment";
+import { parsePackageName } from "../../src/service/core/identity";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
 import type { SimulationCache } from "../../src/service/materialization";
 import { readOneTable } from "../../src/service/materialization/run/database_column_read";
 import { ReadBudget } from "../../src/service/materialization/simulation_facts";
-import type { Package } from "../../src/service/package";
+import type { Package } from "../../src/service/package/package";
 import { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
 import { createDuckDBRepository } from "../../src/storage/duckdb/DuckDBRepository";
 import { initializeSchema } from "../../src/storage/duckdb/schema";
@@ -158,9 +159,9 @@ async function tablesIn(look: Look): Promise<string[]> {
 }
 
 /**
- * The package: a `#(materialize)` source, a `#@ persist` rollup, a gated
+ * The package: a `#(materialize)` source, a `#(materialize)` rollup, a gated
  * entry point, chained builds over each (a `#(materialize)` extension and a
- * `#@ persist` over a persist), a `#(rollup)` whose grain a join_one keys on
+ * `#(materialize)` over a persist), a `#(rollup)` whose grain a join_one keys on
  * (so its build checks the key), and a persist over the types Malloy's own
  * spelling loses.
  */
@@ -522,7 +523,7 @@ for (const warehouse of POSTGRES_URL ? [DUCKDB, POSTGRES] : [DUCKDB]) {
          // Postgres one, or (DuckDB) the sandbox the reloaded package opens,
          // reached through its class.
          const target = (warehouse === DUCKDB
-            ? MalloyDuckDBConnection.prototype
+            ? definingPrototype(MalloyDuckDBConnection.prototype, "runSQL")
             : await p
                  .getMalloyConfig()
                  .connections.lookupConnection("warehouse")) as unknown as {
@@ -575,7 +576,7 @@ for (const warehouse of POSTGRES_URL ? [DUCKDB, POSTGRES] : [DUCKDB]) {
          ).simulationCaches;
          caches.get("pkg")!.clear();
          const target = (warehouse === DUCKDB
-            ? MalloyDuckDBConnection.prototype
+            ? definingPrototype(MalloyDuckDBConnection.prototype, "runSQL")
             : await p
                  .getMalloyConfig()
                  .connections.lookupConnection("warehouse")) as unknown as {
@@ -674,7 +675,10 @@ for (const warehouse of POSTGRES_URL ? [DUCKDB, POSTGRES] : [DUCKDB]) {
             ).simulationCaches
                .get("pkg")!
                .clear();
-            const target = MalloyDuckDBConnection.prototype as unknown as {
+            const target = definingPrototype(
+               MalloyDuckDBConnection.prototype,
+               "runSQL",
+            ) as unknown as {
                runSQL: (sql: string, options?: unknown) => Promise<unknown>;
             };
             const runSQL = target.runSQL;

@@ -84,7 +84,10 @@ export function tableFreshnessStatus(
    }
    if (input.bound) out.freshnessState = freshnessOf(input.bound, input.now);
    const nextDue = nextDueOf(input, window);
-   if (nextDue !== undefined) out.nextDueAt = new Date(nextDue).toISOString();
+   // A time past the last a `Date` holds has no ISO form: left unreported
+   // rather than failing the whole status.
+   const due = nextDue === undefined ? undefined : new Date(nextDue);
+   if (due && !Number.isNaN(due.getTime())) out.nextDueAt = due.toISOString();
    if (input.skipReason) out.lastSkipReason = input.skipReason;
    return out;
 }

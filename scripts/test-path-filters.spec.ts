@@ -363,21 +363,26 @@ describe("the roster this file checks", () => {
     expect(
       SCRIPT_INVOCATIONS.map((i) => `${i.pkg} ${i.script}`).sort(),
     ).toEqual([
+      ". test:drift",
       ". test:hammer",
       ". test:scripts",
       "packages/app test",
       "packages/cli test",
       "packages/cli test:integration",
       "packages/create-malloy-package test",
+      "packages/create-malloy-package test:drift",
       "packages/create-malloy-package test:e2e",
       "packages/sdk test",
+      "packages/sdk test:drift",
       "packages/sdk test:isolated",
       "packages/sdk test:isolated:tile",
       "packages/sdk test:tz",
       "packages/server test:component",
+      "packages/server test:drift",
       "packages/server test:integration",
       "packages/server test:unit",
       "packages/skills test",
+      "packages/skills test:drift",
     ]);
   });
 
@@ -388,6 +393,7 @@ describe("the roster this file checks", () => {
       ".github/workflows/connection-integration-tests.yml",
       ".github/workflows/main-thread-regression.yml",
       ".github/workflows/release.yml",
+      ".github/workflows/warehouse-conformance.yml",
     ]);
   });
 });

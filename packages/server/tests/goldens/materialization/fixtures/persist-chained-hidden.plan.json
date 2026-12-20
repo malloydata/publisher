@@ -1,59 +1,14 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 35,
-              "line": 12
-            },
-            "start": {
-              "character": 0,
-              "line": 12
-            }
-          },
-          "url": "<pkg>/chained_hidden.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"customers_hidden\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "chained_hidden.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"customers_hidden\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "customers_hidden"
-      },
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 29,
-              "line": 21
-            },
-            "start": {
-              "character": 0,
-              "line": 21
-            }
-          },
-          "url": "<pkg>/chained_hidden.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"west_spend\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "chained_hidden.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"west_spend\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "west_spend"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "duckdb",
         "dependsOn": {
           "customers_hidden@<pkg>/chained_hidden.malloy": [],
-          "west_spend@<pkg>/chained_hidden.malloy": []
+          "west_spend@<pkg>/chained_hidden.malloy": [
+            "customers_hidden@<pkg>/chained_hidden.malloy"
+          ]
         },
         "order": [
           "customers_hidden@<pkg>/chained_hidden.malloy",
@@ -107,7 +62,6 @@
         "persist": {
           "name": "customers_hidden"
         },
-        "persistSynonym": true,
         "sourceID": "customers_hidden@<pkg>/chained_hidden.malloy",
         "sourceName": "customers_hidden",
         "storedColumns": [
@@ -132,6 +86,25 @@
       },
       "west_spend@<pkg>/chained_hidden.malloy": {
         "buildSourceName": "west_spend__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 46,
+                "line": 17
+              },
+              "start": {
+                "character": 8,
+                "line": 13
+              }
+            },
+            "url": "<pkg>/chained_hidden.malloy"
+          },
+          "mode": {},
+          "path": [],
+          "sourceID": "customers_hidden@<pkg>/chained_hidden.malloy",
+          "sourceName": "customers_hidden"
+        },
         "columns": [
           {
             "column": "segment",
@@ -147,7 +120,6 @@
         "persist": {
           "name": "west_spend"
         },
-        "persistSynonym": true,
         "sourceID": "west_spend@<pkg>/chained_hidden.malloy",
         "sourceName": "west_spend",
         "storedColumns": [
@@ -179,22 +151,7 @@
       "west_spend@<pkg>/chained_hidden.malloy": "chained_hidden.malloy"
     }
   },
-  "loadWarnings": [
-    {
-      "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"customers_hidden\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`); write `#(materialize) name=\"customers_hidden\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-      "model": "chained_hidden.malloy",
-      "severity": "warn",
-      "subject": "customers_hidden"
-    },
-    {
-      "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"west_spend\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`); write `#(materialize) name=\"west_spend\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-      "model": "chained_hidden.malloy",
-      "severity": "warn",
-      "subject": "west_spend"
-    }
-  ],
+  "loadWarnings": [],
   "wirePlan": {
     "graphs": [
       {
@@ -206,7 +163,9 @@
               "sourceID": "customers_hidden@<pkg>/chained_hidden.malloy"
             },
             {
-              "dependsOn": [],
+              "dependsOn": [
+                "customers_hidden@<pkg>/chained_hidden.malloy"
+              ],
               "sourceID": "west_spend@<pkg>/chained_hidden.malloy"
             }
           ]
@@ -218,6 +177,7 @@
     "refusedSources": {},
     "sources": {
       "customers_hidden@<pkg>/chained_hidden.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "customers_hidden"
         },
@@ -248,11 +208,12 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "e201ceaf6812d2eb1a1fd36a43cee466300f3540098013c0d0eb24d60a75f064",
+        "sourceEntityId": "946ecab8d076fbfc4328d92d8d936cfd6df65ea15edf1fee6b0efe8e2ecf96b4",
         "sourceID": "customers_hidden@<pkg>/chained_hidden.malloy",
-        "sql": "sha256:f8fc3b178b70beaa"
+        "sql": "sha256:18cdc1eab2cf941a"
       },
       "west_spend@<pkg>/chained_hidden.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "west_spend"
         },
@@ -275,9 +236,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "f00b9c12fbf1334a5f57a674598c3026223c7009fb28793e4a1b12e121aa4572",
+        "sourceEntityId": "cd9336c15efa0c092d5b96ad4f94a916de3b977d592066d3c5ea099f14b15b5c",
         "sourceID": "west_spend@<pkg>/chained_hidden.malloy",
-        "sql": "sha256:7e134eecb7e475cf"
+        "sql": "sha256:f6b2635cf8ca7349"
       }
     }
   }

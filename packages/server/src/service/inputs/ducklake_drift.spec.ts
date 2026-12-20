@@ -26,14 +26,14 @@ import {
    usePackageLoadPool,
    writeTempPackage,
 } from "../../test_helpers/temp_package";
-import { unrecordedAudit } from "../access_record";
-import { buildEnvironmentMalloyConfig } from "../connection";
-import { DUCKLAKE } from "../dialects/ducklake";
-import { recordManagedScope } from "../dialects/ducklake_catalog";
+import { unrecordedAudit } from "../governance/access_record";
+import { buildEnvironmentMalloyConfig } from "../connections/connection";
+import { DUCKLAKE } from "../connections/types/ducklake";
+import { recordManagedScope } from "../connections/types/ducklake_catalog";
 import { snapshotsChangingTables } from "../materialization";
-import * as lockdown from "../duckdb_lockdown";
+import * as lockdown from "../duckdb/duckdb_lockdown";
 import { ExtractBoundConnection } from "../extracts/extract_binding";
-import { Package } from "../package";
+import { Package } from "../package/package";
 import { setInputCheckModeForTests } from "./binding_check";
 import type { PackageLoadInputs, VersionContract } from "./contract";
 

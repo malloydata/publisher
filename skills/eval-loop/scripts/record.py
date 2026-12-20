@@ -2532,8 +2532,8 @@ def watch_guard(a) -> None:
                   f"target's files and reloads them; a published version never changes, so a reload "
                   f"answers it unchanged and every candidate would measure the base.",
                   f"stop it, then start it watching: python3 eval.py serve model --set {a.set_dir} "
-                  f"--watch-env {env} --reinit (--reinit, once, when the package was first loaded "
-                  f"without watching). See reference/optimizing-locally.md")
+                  f"--watch-env {env} (on a release before 0.28.0, add --reinit once when the package "
+                  f"was first loaded without watching). See reference/optimizing-locally.md")
 
 
 def watched_environment(base: str) -> str | None:

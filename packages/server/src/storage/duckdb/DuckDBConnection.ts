@@ -12,7 +12,7 @@ import { Lock } from "../../service/locks";
 import { StoreUnrecoverableError } from "../../errors";
 import { logger } from "../../logger";
 import { markStoreUnrecoverable } from "../../liveness";
-import { DUCKDB_FATAL_ERROR, fatalErrorType } from "../../service/duckdb_fatal";
+import { DUCKDB_FATAL_ERROR, fatalErrorType } from "../../duckdb_fatal";
 import {
    getDuckDBBulkDeallocationFlushThreshold,
    getDuckDBMemoryLimit,

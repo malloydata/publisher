@@ -16,7 +16,7 @@ import {
    SourceRefusedError,
 } from "../../errors";
 import { classifyToolError } from "../../mcp/handler_utils";
-import { ModelServing, type ModelServingHost } from "../model_serving";
+import { ModelServing, type ModelServingHost } from "../query/model_serving";
 import { makeSnapshot, pin, type RefusingTable } from "./domain/binding";
 import type { BuildManifest, FreshnessManifest } from "./domain/types";
 import type { Answer } from "./serve/leg";

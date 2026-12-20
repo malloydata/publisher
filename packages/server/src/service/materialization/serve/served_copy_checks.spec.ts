@@ -15,7 +15,7 @@
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { SingleConnectionRuntime } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { readPreparedQuery } from "../../governance/ir/prepared_query";
+import { readPreparedQuery } from "../../model/ir/prepared_query";
 import type { Binding } from "../domain/binding";
 import { SourceMap } from "../text/source_map";
 import {

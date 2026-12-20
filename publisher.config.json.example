@@ -112,7 +112,10 @@
   },
   "materialization": {
     "schedulerEnabled": false,
-    "schedulerIntervalMs": 60000
+    "schedulerIntervalMs": 60000,
+    "runTimeoutSeconds": 0,
+    "schedulerMaxRuns": 4,
+    "resumeOnBoot": true
   },
   "allow": {
     "proxyConnections": false,
@@ -131,6 +134,8 @@
   },
   "shutdown": {
     "drainDurationSeconds": 0,
+    "runDrainSeconds": 0,
+    "runCancelSeconds": 10,
     "gracefulCloseTimeoutSeconds": 0
   },
   "retrieval": {

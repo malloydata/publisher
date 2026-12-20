@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import { components } from "../api";
-import type { PackageLookup } from "../service/environment_ports";
-import { VersionRef } from "../service/identity";
+import type { PackageLookup } from "../service/server_root/environment_ports";
+import { VersionRef } from "../service/core/identity";
 import { loadedPackage } from "./loaded_package";
 
 type ApiDatabase = components["schemas"]["Database"];
