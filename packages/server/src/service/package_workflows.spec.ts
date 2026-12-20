@@ -1842,7 +1842,7 @@ describe("package workflows", () => {
             pool.requests.length = 0;
             const host: CompileSourceHost = {
                environmentName: "env",
-               environmentPath: path.dirname(dir),
+               packageRoot: (name) => path.join(path.dirname(dir), name),
                withPackageLock: (_name, fn) => fn(),
                loadPackageLocked: async () => pkg,
                versionedPackage: async () => pkg,
