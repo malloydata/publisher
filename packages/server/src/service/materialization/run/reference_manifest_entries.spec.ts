@@ -142,6 +142,95 @@ describe("a reference's ledger over this worker's own entry", () => {
    });
 });
 
+describe("a reference naming a generation over this worker's own entry", () => {
+   const committerWith = (local: Record<string, ManifestEntry>) => {
+      const committer = new ManifestCommitter({} as never);
+      committer.mostRecentEntries = async () => local;
+      return committer;
+   };
+   const ledger = (advancedBy: string) => ({
+      connectionName: "warehouse",
+      physicalTableName: "up_t",
+      coveredThrough: "2026-11-20 00:00:00",
+      coveredThroughType: "timestamp",
+      watermark: "ts",
+      strategy: "merge" as const,
+      sourceEntityId: "up",
+      advancedBy,
+   });
+   const local: ManifestEntry = {
+      sourceEntityId: "up",
+      physicalTableName: "up_t",
+      connectionName: "warehouse",
+      builtAt: "2026-11-19T00:00:00.000Z",
+      builtAddress: "up",
+      generation: 4,
+      ledger: ledger("run-1"),
+      mergeKeyNotUnique: { mergeKeys: ["id"] },
+   };
+   async function resolved(ref: Partial<ManifestEntry>) {
+      const carried = referenceManifestToEntries([
+         {
+            sourceEntityId: "up",
+            physicalTableName: "up_t",
+            connectionName: "warehouse",
+            ...ref,
+         } as never,
+      ]);
+      await committerWith({ up: local }).resolveReferencesFromStore(
+         carried,
+         "env-1",
+         "pkg",
+         "this-run",
+      );
+      return carried.up;
+   }
+
+   it("keeps the local build's facts when it names that build", async () => {
+      const up = await resolved({
+         builtAddress: "up",
+         generation: 4,
+         builtAt: local.builtAt,
+      });
+      expect(up.ledger?.advancedBy).toBe("run-1");
+      expect(up.mergeKeyNotUnique).toEqual({ mergeKeys: ["id"] });
+      expect(up.generation).toBe(4);
+   });
+
+   it("keeps the local build's facts when it names that build finished again (a refresh that wrote nothing)", async () => {
+      const up = await resolved({
+         builtAddress: "up",
+         generation: 4,
+         builtAt: "2026-11-21T00:00:00.000Z",
+      });
+      expect(up.ledger?.advancedBy).toBe("run-1");
+      expect(up.mergeKeyNotUnique).toEqual({ mergeKeys: ["id"] });
+      expect(up.builtAt).toBe("2026-11-21T00:00:00.000Z");
+   });
+
+   it("drops the local build's facts when it names another generation, whatever its builtAt", async () => {
+      const up = await resolved({
+         builtAddress: "up",
+         generation: 5,
+         builtAt: local.builtAt,
+      });
+      expect(up.ledger).toBeUndefined();
+      expect(up.mergeKeyNotUnique).toBeUndefined();
+   });
+
+   it("drops the local build's facts when it names another build", async () => {
+      const up = await resolved({
+         builtAddress: "up",
+         generation: 5,
+         builtAt: "2026-11-21T00:00:00.000Z",
+      });
+      expect(up.ledger).toBeUndefined();
+      expect(up.mergeKeyNotUnique).toBeUndefined();
+      expect(up.generation).toBe(5);
+      expect(up.builtAt).toBe("2026-11-21T00:00:00.000Z");
+   });
+});
+
 /** A package bound to a manifest read from a signed link, recorded without its signature. */
 const signedHttps = {
    getReadableManifestLocation: () =>
