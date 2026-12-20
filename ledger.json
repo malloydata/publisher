@@ -79,7 +79,7 @@
       "doneCheck": "test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset",
       "status": "claimed",
       "claimedBy": "coordinator",
-      "leaseUntil": "2026-12-20T09:00:00Z",
+      "leaseUntil": "2026-12-20T06:10:00Z",
       "outputs": {
         "pr": 2806,
         "head": "91f4cf41554059039894bf2a9cca5407b010c591"
@@ -103,7 +103,7 @@
       "doneCheck": "test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset",
       "status": "claimed",
       "claimedBy": "coordinator",
-      "leaseUntil": "2026-12-20T09:00:00Z",
+      "leaseUntil": "2026-12-20T06:10:00Z",
       "outputs": {
         "pr": 2812,
         "head": "9593f67abd1b03ff00066c565ab17e2f3b8661d9"
