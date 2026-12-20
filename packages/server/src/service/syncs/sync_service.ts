@@ -592,6 +592,12 @@ export class SyncService {
          logger.warn(
             `Syncs of environment "${environment}" were not stored: it has no row`,
          );
+      } else {
+         // Names only: a sync's settings can hold secrets.
+         logger.info("Syncs stored", {
+            environmentName: environment,
+            added: plan.added,
+         });
       }
       return plan.added;
    }
