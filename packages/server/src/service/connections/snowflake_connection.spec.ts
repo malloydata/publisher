@@ -21,10 +21,8 @@ import { getSnowflakeApplicationName } from "../../config";
 import { bigIntReplacer } from "../query/json_utils";
 import { driverValue, fakeSnowflake } from "../../test_helpers/fake_snowflake";
 import { installSettings } from "../../test_helpers/settings_env";
-import {
-   createEnvironmentConnections,
-   buildEnvironmentMalloyConfig,
-} from "./connection";
+import { buildEnvironmentMalloyConfig } from "./connection";
+import { createEnvironmentConnections } from "../../test_helpers/environment_connections";
 import {
    buildSnowflakeConnection,
    buildSnowflakeConnOptions,

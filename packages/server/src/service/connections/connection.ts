@@ -237,7 +237,6 @@ installDuckDBSpillMarking();
 
 type AttachedDatabase = components["schemas"]["AttachedDatabase"];
 type ApiConnection = components["schemas"]["Connection"];
-type ApiConnectionAttributes = components["schemas"]["ConnectionAttributes"];
 type ApiConnectionStatus = components["schemas"]["ConnectionStatus"];
 type PublisherDuckDBOptions = {
    name: string;
@@ -3308,59 +3307,6 @@ export function buildEnvironmentMalloyConfig(
             );
          }
       },
-   };
-}
-
-export async function createEnvironmentConnections(
-   connections: ApiConnection[] = [],
-   environmentPath: string = "",
-   isUpdateConnectionRequest: boolean = false,
-): Promise<{
-   malloyConnections: Map<string, Connection>;
-   apiConnections: InternalConnection[];
-   releaseConnections: () => Promise<void>;
-}> {
-   const connectionMap = new Map<string, Connection>();
-   const environmentConfig = buildEnvironmentMalloyConfig(
-      connections,
-      environmentPath,
-      isUpdateConnectionRequest,
-   );
-
-   for (const connection of environmentConfig.apiConnections) {
-      if (!connection.name) continue;
-      logger.info(`Adding connection ${connection.name}`, {
-         type: connection.type,
-      });
-      const malloyConnection =
-         await environmentConfig.malloyConfig.connections.lookupConnection(
-            connection.name,
-         );
-      connection.attributes = getConnectionAttributes(malloyConnection);
-      connectionMap.set(connection.name, malloyConnection);
-   }
-
-   return {
-      malloyConnections: connectionMap,
-      apiConnections: environmentConfig.apiConnections,
-      releaseConnections: environmentConfig.releaseConnections,
-   };
-}
-
-function getConnectionAttributes(
-   connection: Connection,
-): ApiConnectionAttributes {
-   let canStream = false;
-   try {
-      canStream = connection.canStream();
-   } catch {
-      // pass
-   }
-   return {
-      dialectName: connection.dialectName,
-      isPool: connection.isPool(),
-      canPersist: connection.canPersist(),
-      canStream: canStream,
    };
 }
 
