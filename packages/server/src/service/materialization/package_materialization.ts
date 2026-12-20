@@ -552,6 +552,7 @@ export class PackageMaterialization {
          preaggregateEntityIds: () => this.getPreaggregateEntityIds(),
          materializedTables: () => this.verdicts.tableCatalog(),
          reportIncompatible: (handles) => this.binding.onIncompatible(handles),
+         versionId: () => this.owner.versionId(),
       });
    }
 
