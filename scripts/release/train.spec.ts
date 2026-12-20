@@ -21,6 +21,7 @@ import {
   headMessage,
   isBoarded,
   isGreen,
+  acceptedGates,
   mergeBody,
   replayMessage,
   mergePlan,
@@ -445,6 +446,83 @@ describe("small parts", () => {
         "h",
       ).missing,
     ).toEqual(["release-gates.yml"]);
+  });
+
+  it("acceptedGates waives only the macOS/Windows gate's jobs", () => {
+    const job = (
+      name: string,
+      status = "completed",
+      conclusion = "success",
+    ) => ({
+      name,
+      status,
+      conclusion,
+    });
+    const run = (jobs: object[], headSha = "h") => ({
+      headSha,
+      workflowName: "Release gates",
+      jobs,
+    });
+    const base = [
+      job("Reuse a passing run of this tree"),
+      job("Gate (upgrade) / upgrade test"),
+      job("Gate (main thread) / main-thread regression"),
+    ];
+    const mac = job(
+      "Gate (macOS, Windows) / Platform: (macos-latest) server (2/2)",
+      "in_progress",
+      null as unknown as string,
+    );
+    const win = job(
+      "Gate (macOS, Windows) / Platform: (windows-latest) server (1/4)",
+      "completed",
+      "failure",
+    );
+    expect(acceptedGates(run([...base, mac, win]), "h").accepted).toBe(true);
+    // the bookkeeping jobs that wait on it are waived with it
+    expect(
+      acceptedGates(
+        run([
+          ...base,
+          win,
+          job("Mark the gates", "queued", ""),
+          job("Next release issue", "queued", ""),
+        ]),
+        "h",
+      ).accepted,
+    ).toBe(true);
+    // another gate still running or failed is not waived
+    expect(
+      acceptedGates(
+        run([
+          base[0],
+          job("Gate (upgrade) / upgrade test", "in_progress", ""),
+          mac,
+        ]),
+        "h",
+      ).accepted,
+    ).toBe(false);
+    expect(
+      acceptedGates(
+        run([
+          base[0],
+          job(
+            "Gate (main thread) / main-thread regression",
+            "completed",
+            "failure",
+          ),
+        ]),
+        "h",
+      ).why,
+    ).toEqual([
+      "Gate (main thread) / main-thread regression: completed failure",
+    ]);
+    // the wrong commit, the wrong workflow, or nothing but the waived gate
+    expect(acceptedGates(run(base, "other"), "h").accepted).toBe(false);
+    expect(
+      acceptedGates({ ...run(base), workflowName: "build" }, "h").accepted,
+    ).toBe(false);
+    expect(acceptedGates(run([mac]), "h").accepted).toBe(false);
   });
 
   it("costsOf sums whole minutes per job by OS", () => {

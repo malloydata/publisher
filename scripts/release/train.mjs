@@ -16,7 +16,13 @@
 //   train.mjs add <pr> [--force] [--base <ref>] [--branch train/<v>] [--dir <d>]
 //   train.mjs add --resume [--branch …] [--dir …]
 //   train.mjs checkpoint [--sha <ref>] [--branch …] [--dir …]
-//   train.mjs replay [--execute] [--checkpoint <commit|tree>] [--main <b>] [--branch …] [--dir …]
+//   train.mjs replay [--execute] [--checkpoint <commit|tree>] [--accept-gates <run-id>] [--main <b>] [--branch …] [--dir …]
+//
+// `--accept-gates <run-id>` is the maintainer's waiver of the macOS/Windows
+// gate for one replay: it names a release-gates run on the checkpoint whose
+// every job passed or was skipped, except jobs of the macOS/Windows gate,
+// which may still be running, have failed or been cancelled. It stands in for
+// a fully green release-gates run; build.yml must still have passed.
 //
 // `add` boards one PR: it merges the PR's current head onto the train's tip
 // (the checked-out train/<v>; the first `add` opens it at --base) as a merge
@@ -204,6 +210,37 @@ export function isGreen(runsByWorkflow, head, workflows = GREEN_WORKFLOWS) {
       ),
   );
   return { green: missing.length === 0, missing };
+}
+
+/** The release-gates jobs `--accept-gates` waives: the macOS/Windows gate,
+ * and the two bookkeeping jobs that wait on it (`Mark the gates` posts marks
+ * only on main, `Next release issue` only rewrites an issue). */
+export const WAIVABLE_GATE_JOB =
+  /^(?:Gate \(macOS, Windows\) \/|Mark the gates$|Next release issue$)/;
+
+/** Whether a release-gates run, `{headSha, workflowName, jobs: [{name,
+ * status, conclusion}]}`, is accepted for `head` with the macOS/Windows gate
+ * waived: every other job completed with success or skipped. */
+export function acceptedGates(run, head) {
+  const why = [];
+  if (run.headSha !== head)
+    why.push(
+      `run is on ${String(run.headSha).slice(0, 12)}, not ${head.slice(0, 12)}`,
+    );
+  if (run.workflowName !== "Release gates")
+    why.push(`run is ${run.workflowName}, not Release gates`);
+  const others = (run.jobs ?? []).filter(
+    (j) => !WAIVABLE_GATE_JOB.test(j.name),
+  );
+  if (!others.length) why.push("run has no gate jobs besides macOS/Windows");
+  for (const j of others) {
+    if (
+      j.status !== "completed" ||
+      !["success", "skipped"].includes(j.conclusion)
+    )
+      why.push(`${j.name}: ${j.status} ${j.conclusion ?? ""}`.trim());
+  }
+  return { accepted: why.length === 0, why };
 }
 
 /** A diff with what differs between two places that carry the same change
@@ -1821,7 +1858,12 @@ export class Train {
 
   /** `replay`: rebuilds the squash sequence from main, checks its tree against
    * the checkpoint, and prints the plan; with `execute`, runs it. */
-  async replay({ execute = false, main = "main", checkpoint } = {}) {
+  async replay({
+    execute = false,
+    main = "main",
+    checkpoint,
+    acceptGates,
+  } = {}) {
     const m = this.load();
     if (m.pending) throw new Error(`boarding #${m.pending.pr} is unfinished`);
     if (execute) this.requireHold();
@@ -1900,11 +1942,38 @@ export class Train {
         "a PR's head is not the one boarded; board it again (add)",
       );
     }
-    const { green, missing } = isGreen(this.runsOn(c.sha), c.sha);
-    if (!green) {
-      throw new Error(
-        `checkpoint ${c.sha.slice(0, 12)} has no passing ${missing.join(", ")} run`,
+    if (acceptGates) {
+      const run = JSON.parse(
+        this.sh("gh", [
+          "run",
+          "view",
+          String(acceptGates),
+          "--json",
+          "headSha,workflowName,jobs",
+        ]).out,
       );
+      const { accepted, why } = acceptedGates(run, c.sha);
+      if (!accepted)
+        throw new Error(
+          `--accept-gates ${acceptGates} is not accepted: ${why.join("; ")}`,
+        );
+      const { green, missing } = isGreen(this.runsOn(c.sha), c.sha, [
+        "build.yml",
+      ]);
+      if (!green)
+        throw new Error(
+          `checkpoint ${c.sha.slice(0, 12)} has no passing ${missing.join(", ")} run`,
+        );
+      this.log(
+        `# macOS/Windows gate waived by --accept-gates ${acceptGates}; its other gates passed`,
+      );
+    } else {
+      const { green, missing } = isGreen(this.runsOn(c.sha), c.sha);
+      if (!green) {
+        throw new Error(
+          `checkpoint ${c.sha.slice(0, 12)} has no passing ${missing.join(", ")} run`,
+        );
+      }
     }
     await this.runPlan(plan);
     m.status = "landed";
@@ -2039,6 +2108,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         execute: flag("execute"),
         main: option("main") ?? "main",
         checkpoint: option("checkpoint"),
+        acceptGates: option("accept-gates"),
       });
       if (r.status === "mismatch" || r.status === "no-checkpoint")
         process.exit(1);
