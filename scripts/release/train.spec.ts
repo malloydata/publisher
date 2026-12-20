@@ -847,6 +847,9 @@ describe("the incremental train: pure parts", () => {
 
 // add, a conflict, add --resume, a delta, main merged in, then replay from a
 // newer main with an empty rerere cache: the replay ends on the train's tree.
+// Real git repositories and many git spawns: bun's 5 s default is too short on Windows CI.
+const REAL_REPO_TIMEOUT_MS = 60_000;
+
 describe("add and replay on a real repository", () => {
   let root: string;
   let origin: string;
@@ -969,365 +972,393 @@ describe("add and replay on a real repository", () => {
     }
   };
 
-  it("boards, resolves once, boards a delta, and replays to the same tree", async () => {
-    const dir = path.join(root, "manifest");
-    const lines: string[] = [];
-    const t = new Train({
-      sh: sh as never,
-      log: (l: string) => lines.push(l),
-      branch: "train/test",
-      dir,
-    });
-    const now = () => new Date("2026-12-19T00:00:00Z");
+  it(
+    "boards, resolves once, boards a delta, and replays to the same tree",
+    async () => {
+      const dir = path.join(root, "manifest");
+      const lines: string[] = [];
+      const t = new Train({
+        sh: sh as never,
+        log: (l: string) => lines.push(l),
+        branch: "train/test",
+        dir,
+      });
+      const now = () => new Date("2026-12-19T00:00:00Z");
 
-    expect(t.add({ pr: 1, now }).status).toBe("boarded");
-    // rerere is per command: nothing in the config the worktrees share.
-    expect(
-      spawnSync("git", ["config", "--get", "rerere.enabled"], { cwd: work })
-        .status,
-    ).toBe(1);
-    expect(() => t.add({ pr: 1, now })).toThrow("already boarded");
-    expect(() => t.add({ pr: 3, now })).toThrow("not all green");
-
-    expect(t.add({ pr: 2, now })).toMatchObject({
-      status: "conflict",
-      files: ["a.txt"],
-    });
-    expect(() => t.add({ pr: 3, now })).toThrow("add --resume");
-    writeFileSync(
-      path.join(work, "a.txt"),
-      "one\nTWO from 1, two from 2\nthree\n",
-    );
-    git(work, "add", "a.txt");
-    expect(t.addResume().status).toBe("boarded");
-
-    expect(t.add({ pr: 3, force: true, now }).status).toBe("boarded");
-
-    // A fix to #1, boarded again: only its delta.
-    commitOn(1, "c.txt", "fix\n");
-    expect(t.add({ pr: 1, now }).status).toBe("boarded");
-
-    const m = t.load();
-    expect(
-      m.boardings.map((b: { pr: number; delta: boolean }) => [b.pr, b.delta]),
-    ).toEqual([
-      [1, false],
-      [2, false],
-      [3, false],
-      [1, true],
-    ]);
-    expect(m.boardings[1].resolution).toEqual({ files: ["a.txt"], by: "hand" });
-    expect(m.boardings[0].boardedAt).toBe("2026-12-19T00:00:00.000Z");
-    expect(m.tip).toBe(git(work, "rev-parse", "HEAD"));
-    for (const b of m.boardings) {
-      const msg = git(work, "log", "-1", "--format=%B", b.commit);
-      expect(msg.split("\n")[0]).toContain("[skip ci]");
+      expect(t.add({ pr: 1, now }).status).toBe("boarded");
+      // rerere is per command: nothing in the config the worktrees share.
       expect(
+        spawnSync("git", ["config", "--get", "rerere.enabled"], { cwd: work })
+          .status,
+      ).toBe(1);
+      expect(() => t.add({ pr: 1, now })).toThrow("already boarded");
+      expect(() => t.add({ pr: 3, now })).toThrow("not all green");
+
+      expect(t.add({ pr: 2, now })).toMatchObject({
+        status: "conflict",
+        files: ["a.txt"],
+      });
+      expect(() => t.add({ pr: 3, now })).toThrow("add --resume");
+      writeFileSync(
+        path.join(work, "a.txt"),
+        "one\nTWO from 1, two from 2\nthree\n",
+      );
+      git(work, "add", "a.txt");
+      expect(t.addResume().status).toBe("boarded");
+
+      expect(t.add({ pr: 3, force: true, now }).status).toBe("boarded");
+
+      // A fix to #1, boarded again: only its delta.
+      commitOn(1, "c.txt", "fix\n");
+      expect(t.add({ pr: 1, now }).status).toBe("boarded");
+
+      const m = t.load();
+      expect(
+        m.boardings.map((b: { pr: number; delta: boolean }) => [b.pr, b.delta]),
+      ).toEqual([
+        [1, false],
+        [2, false],
+        [3, false],
+        [1, true],
+      ]);
+      expect(m.boardings[1].resolution).toEqual({
+        files: ["a.txt"],
+        by: "hand",
+      });
+      expect(m.boardings[0].boardedAt).toBe("2026-12-19T00:00:00.000Z");
+      expect(m.tip).toBe(git(work, "rev-parse", "HEAD"));
+      for (const b of m.boardings) {
+        const msg = git(work, "log", "-1", "--format=%B", b.commit);
+        expect(msg.split("\n")[0]).toContain("[skip ci]");
+        expect(
+          git(
+            work,
+            "log",
+            "-1",
+            "--format=%(trailers:key=Train-PR-Head,valueonly)",
+            b.commit,
+          ),
+        ).toBe(b.sha);
+        expect(git(work, "rev-parse", `${b.commit}^2`)).toBe(b.sha);
+      }
+      expect(readFileSync(path.join(dir, "MANIFEST.md"), "utf8")).toContain(
+        "## Boardings",
+      );
+
+      // A patch lands on main, and main is merged into the train once.
+      git(seed, "checkout", "-q", "main");
+      writeFileSync(path.join(seed, "d.txt"), "patch\n");
+      git(seed, "add", "d.txt");
+      git(seed, "commit", "-q", "-m", "patch");
+      git(seed, "push", "-q", "origin", "main");
+      git(work, "fetch", "-q", "origin");
+      git(work, "merge", "-q", "--no-edit", "origin/main");
+      const checkpoint = git(work, "rev-parse", "HEAD");
+      const tree = git(work, "rev-parse", "HEAD^{tree}");
+      git(work, "push", "-q", "origin", "HEAD:refs/heads/train/test");
+
+      // A checkpoint whose runs are not green is refused; a green one recorded.
+      expect(() => t.checkpoint({ ref: checkpoint, now })).toThrow(
+        "no passing",
+      );
+      runs.add(checkpoint);
+      expect(t.checkpoint({ now }).sha).toBe(checkpoint);
+
+      // Replay with no rerere cache at all: it learns from the train's merges.
+      rmSync(
         git(
           work,
-          "log",
-          "-1",
-          "--format=%(trailers:key=Train-PR-Head,valueonly)",
-          b.commit,
+          "rev-parse",
+          "--path-format=absolute",
+          "--git-path",
+          "rr-cache",
         ),
-      ).toBe(b.sha);
-      expect(git(work, "rev-parse", `${b.commit}^2`)).toBe(b.sha);
-    }
-    expect(readFileSync(path.join(dir, "MANIFEST.md"), "utf8")).toContain(
-      "## Boardings",
-    );
-
-    // A patch lands on main, and main is merged into the train once.
-    git(seed, "checkout", "-q", "main");
-    writeFileSync(path.join(seed, "d.txt"), "patch\n");
-    git(seed, "add", "d.txt");
-    git(seed, "commit", "-q", "-m", "patch");
-    git(seed, "push", "-q", "origin", "main");
-    git(work, "fetch", "-q", "origin");
-    git(work, "merge", "-q", "--no-edit", "origin/main");
-    const checkpoint = git(work, "rev-parse", "HEAD");
-    const tree = git(work, "rev-parse", "HEAD^{tree}");
-    git(work, "push", "-q", "origin", "HEAD:refs/heads/train/test");
-
-    // A checkpoint whose runs are not green is refused; a green one recorded.
-    expect(() => t.checkpoint({ ref: checkpoint, now })).toThrow("no passing");
-    runs.add(checkpoint);
-    expect(t.checkpoint({ now }).sha).toBe(checkpoint);
-
-    // Replay with no rerere cache at all: it learns from the train's merges.
-    rmSync(
-      git(
-        work,
-        "rev-parse",
-        "--path-format=absolute",
-        "--git-path",
-        "rr-cache",
-      ),
-      {
-        recursive: true,
-        force: true,
-      },
-    );
-    // A stale resolution of #1 vs #2's conflict, recorded and discarded.
-    git(work, "checkout", "-q", "--detach", prs.get(1)!.head);
-    spawnSync("git", ["merge", "--no-edit", prs.get(2)!.head], { cwd: work });
-    writeFileSync(path.join(work, "a.txt"), "one\nSTALE\nthree\n");
-    git(work, "add", "a.txt");
-    git(work, "commit", "-q", "--no-edit");
-    git(work, "checkout", "-q", "train/test");
-
-    const r = await t.replay({});
-    expect(r.status).toBe("dry-run");
-    expect(r.replay.headTree).toBe(tree);
-    expect(r.replay.base.sha).toBe(git(work, "rev-parse", "origin/main"));
-    expect(r.replay.steps.map((s: { pr: number }) => s.pr)).toEqual([1, 2, 3]);
-    expect(r.replay.steps[0].prHead).toBe(prs.get(1)!.head);
-    expect(r.replay.steps[1].rerere).toEqual(["a.txt"]);
-    expect(lines.join("\n")).toContain("gh pr merge 2 --squash --admin");
-    expect(lines).toContain(HOLD_LINE);
-    // --execute refuses before replaying anything while releases are not held.
-    await expect(t.replay({ execute: true })).rejects.toThrow(
-      "does not carry hold-release",
-    );
-    expect(git(work, "worktree", "list").split("\n").length).toBe(1);
-    expect(git(work, "status", "--porcelain", "--untracked-files=no")).toBe("");
-
-    // What --execute does with each step: a squash of the wrap is the step tree.
-    git(work, "checkout", "-q", "-B", "sim", "origin/main");
-    for (const s of r.replay.steps) {
-      const head = git(work, "rev-parse", "HEAD");
-      const wrap = git(
-        work,
-        "commit-tree",
-        s.tree,
-        "-p",
-        head,
-        "-p",
-        s.commit,
-        "-m",
-        "w",
+        {
+          recursive: true,
+          force: true,
+        },
       );
-      git(work, "merge", "-q", "--squash", wrap);
-      git(work, "commit", "-q", "-m", `squash ${s.pr}`);
-      expect(git(work, "rev-parse", "HEAD^{tree}")).toBe(s.tree);
-    }
-    expect(git(work, "rev-parse", "HEAD^{tree}")).toBe(tree);
-    git(work, "checkout", "-q", "train/test");
+      // A stale resolution of #1 vs #2's conflict, recorded and discarded.
+      git(work, "checkout", "-q", "--detach", prs.get(1)!.head);
+      spawnSync("git", ["merge", "--no-edit", prs.get(2)!.head], { cwd: work });
+      writeFileSync(path.join(work, "a.txt"), "one\nSTALE\nthree\n");
+      git(work, "add", "a.txt");
+      git(work, "commit", "-q", "--no-edit");
+      git(work, "checkout", "-q", "train/test");
 
-    // An older checkpoint does not match, and --execute merges nothing then.
-    const older = (await t.replay({ checkpoint: m.boardings[2].commit }))
-      .status;
-    expect(older).toBe("mismatch");
-    held = true;
-    await expect(
-      t.replay({ execute: true, checkpoint: m.boardings[2].commit }),
-    ).rejects.toThrow("not the checkpoint's");
-    held = false;
-  });
+      const r = await t.replay({});
+      expect(r.status).toBe("dry-run");
+      expect(r.replay.headTree).toBe(tree);
+      expect(r.replay.base.sha).toBe(git(work, "rev-parse", "origin/main"));
+      expect(r.replay.steps.map((s: { pr: number }) => s.pr)).toEqual([
+        1, 2, 3,
+      ]);
+      expect(r.replay.steps[0].prHead).toBe(prs.get(1)!.head);
+      expect(r.replay.steps[1].rerere).toEqual(["a.txt"]);
+      expect(lines.join("\n")).toContain("gh pr merge 2 --squash --admin");
+      expect(lines).toContain(HOLD_LINE);
+      // --execute refuses before replaying anything while releases are not held.
+      await expect(t.replay({ execute: true })).rejects.toThrow(
+        "does not carry hold-release",
+      );
+      expect(git(work, "worktree", "list").split("\n").length).toBe(1);
+      expect(git(work, "status", "--porcelain", "--untracked-files=no")).toBe(
+        "",
+      );
 
-  it("stops a replay on a conflict the train never had, and takes its resolution", async () => {
-    // e.txt on main; X boards at A, Y conflicts with it, X's fix B conflicts
-    // with the resolution. The replay merges X@B before Y: B vs Y is new.
-    git(seed, "checkout", "-q", "main");
-    writeFileSync(path.join(seed, "e.txt"), "1\n2\n3\n");
-    git(seed, "add", "e.txt");
-    git(seed, "commit", "-q", "-m", "e");
-    git(seed, "push", "-q", "origin", "main");
-    git(work, "fetch", "-q", "origin");
-    git(work, "checkout", "-q", "--detach", "origin/main");
+      // What --execute does with each step: a squash of the wrap is the step tree.
+      git(work, "checkout", "-q", "-B", "sim", "origin/main");
+      for (const s of r.replay.steps) {
+        const head = git(work, "rev-parse", "HEAD");
+        const wrap = git(
+          work,
+          "commit-tree",
+          s.tree,
+          "-p",
+          head,
+          "-p",
+          s.commit,
+          "-m",
+          "w",
+        );
+        git(work, "merge", "-q", "--squash", wrap);
+        git(work, "commit", "-q", "-m", `squash ${s.pr}`);
+        expect(git(work, "rev-parse", "HEAD^{tree}")).toBe(s.tree);
+      }
+      expect(git(work, "rev-parse", "HEAD^{tree}")).toBe(tree);
+      git(work, "checkout", "-q", "train/test");
 
-    const dir = path.join(root, "manifest2");
-    const t = new Train({
-      sh: sh as never,
-      log: () => {},
-      branch: "train/two",
-      dir,
-    });
-    writeFileSync(path.join(work, "b.txt"), "dirty\n");
-    expect(() => t.add({ pr: 4 })).toThrow("changes");
-    expect(git(work, "rev-parse", "--abbrev-ref", "HEAD")).toBe("HEAD");
-    git(work, "checkout", "-q", "--", "b.txt");
+      // An older checkpoint does not match, and --execute merges nothing then.
+      const older = (await t.replay({ checkpoint: m.boardings[2].commit }))
+        .status;
+      expect(older).toBe("mismatch");
+      held = true;
+      await expect(
+        t.replay({ execute: true, checkpoint: m.boardings[2].commit }),
+      ).rejects.toThrow("not the checkpoint's");
+      held = false;
+    },
+    REAL_REPO_TIMEOUT_MS,
+  );
 
-    commitOn(4, "e.txt", "1\nA\n3\n");
-    commitOn(5, "e.txt", "1\nY\n3\n");
-    expect(t.add({ pr: 4 }).status).toBe("boarded");
-    expect(t.add({ pr: 5 }).status).toBe("conflict");
-    writeFileSync(path.join(work, "e.txt"), "1\nAY\n3\n");
-    git(work, "add", "e.txt");
-    t.addResume();
-    commitOn(4, "e.txt", "1\nB\n3\n");
-    expect(t.add({ pr: 4 }).status).toBe("conflict");
-    writeFileSync(path.join(work, "e.txt"), "1\nBY\n3\n");
-    git(work, "add", "e.txt");
-    t.addResume();
-    const checkpoint = git(work, "rev-parse", "HEAD");
+  it(
+    "stops a replay on a conflict the train never had, and takes its resolution",
+    async () => {
+      // e.txt on main; X boards at A, Y conflicts with it, X's fix B conflicts
+      // with the resolution. The replay merges X@B before Y: B vs Y is new.
+      git(seed, "checkout", "-q", "main");
+      writeFileSync(path.join(seed, "e.txt"), "1\n2\n3\n");
+      git(seed, "add", "e.txt");
+      git(seed, "commit", "-q", "-m", "e");
+      git(seed, "push", "-q", "origin", "main");
+      git(work, "fetch", "-q", "origin");
+      git(work, "checkout", "-q", "--detach", "origin/main");
 
-    // A force-pushed head that drops the boarded one is refused.
-    git(seed, "checkout", "-q", "-B", "pr5", "main");
-    writeFileSync(path.join(seed, "e.txt"), "1\nZ\n3\n");
-    git(seed, "commit", "-q", "-am", "pr 5 rewritten");
-    git(seed, "push", "-q", "-f", "origin", "pr5:refs/pull/5/head");
-    const kept = prs.get(5)!.head;
-    prs.set(5, { ...prs.get(5)!, head: git(seed, "rev-parse", "HEAD") });
-    expect(() => t.add({ pr: 5 })).toThrow("does not contain");
-    prs.set(5, { ...prs.get(5)!, head: kept });
+      const dir = path.join(root, "manifest2");
+      const t = new Train({
+        sh: sh as never,
+        log: () => {},
+        branch: "train/two",
+        dir,
+      });
+      writeFileSync(path.join(work, "b.txt"), "dirty\n");
+      expect(() => t.add({ pr: 4 })).toThrow("changes");
+      expect(git(work, "rev-parse", "--abbrev-ref", "HEAD")).toBe("HEAD");
+      git(work, "checkout", "-q", "--", "b.txt");
 
-    let wt = "";
-    try {
-      await t.replay({ checkpoint });
-      throw new Error("expected a stop");
-    } catch (e) {
-      expect(String(e)).toContain("rerere has no resolution for e.txt");
-      wt = t.load().replayWorktree;
-    }
-    writeFileSync(path.join(wt, "e.txt"), "1\nBY\n3\n");
-    git(wt, "add", "e.txt");
-    git(wt, "commit", "-q", "--no-edit");
-    const r = await t.replay({ checkpoint });
-    expect(r.status).toBe("dry-run");
-    expect(r.replay.steps.map((s: { pr: number }) => s.pr)).toEqual([4, 5]);
-    expect(r.replay.headTree).toBe(
-      git(work, "rev-parse", `${checkpoint}^{tree}`),
-    );
-    expect(t.load().replayWorktree).toBeUndefined();
-    expect(git(work, "worktree", "list").split("\n").length).toBe(1);
-  });
+      commitOn(4, "e.txt", "1\nA\n3\n");
+      commitOn(5, "e.txt", "1\nY\n3\n");
+      expect(t.add({ pr: 4 }).status).toBe("boarded");
+      expect(t.add({ pr: 5 }).status).toBe("conflict");
+      writeFileSync(path.join(work, "e.txt"), "1\nAY\n3\n");
+      git(work, "add", "e.txt");
+      t.addResume();
+      commitOn(4, "e.txt", "1\nB\n3\n");
+      expect(t.add({ pr: 4 }).status).toBe("conflict");
+      writeFileSync(path.join(work, "e.txt"), "1\nBY\n3\n");
+      git(work, "add", "e.txt");
+      t.addResume();
+      const checkpoint = git(work, "rev-parse", "HEAD");
 
-  it("replays the train's resolution edits outside a conflict, and stops when one no longer applies", async () => {
-    // Main gains f.txt, g.txt and old.md. #6 and #7 conflict in f.txt; the
-    // train resolves that hunk and, in the same commit, fixes g.txt (a file
-    // neither PR conflicted on) and renames old.md: rerere repeats only the
-    // hunk. #6's fix then boards as a delta that also touches g.txt.
-    git(seed, "checkout", "-q", "main");
-    writeFileSync(path.join(seed, "f.txt"), "1\n2\n3\n");
-    writeFileSync(path.join(seed, "g.txt"), "g1\ng2\ng3\ng4\ng5\n");
-    writeFileSync(path.join(seed, "old.md"), "a doc\nwith\nsome\nlines\n");
-    git(seed, "add", ".");
-    git(seed, "commit", "-q", "-m", "f g old");
-    git(seed, "push", "-q", "origin", "main");
-    git(work, "fetch", "-q", "origin");
-    git(work, "checkout", "-q", "--detach", "origin/main");
-    const t = new Train({
-      sh: sh as never,
-      log: () => {},
-      branch: "train/three",
-      dir: path.join(root, "manifest3"),
-    });
-    commitOn(6, "f.txt", "1\nsix\n3\n");
-    commitOn(7, "f.txt", "1\nseven\n3\n");
-    expect(t.add({ pr: 6 }).status).toBe("boarded");
-    expect(t.add({ pr: 7 }).status).toBe("conflict");
-    writeFileSync(path.join(work, "f.txt"), "1\nsix and seven\n3\n");
-    writeFileSync(path.join(work, "g.txt"), "G1 fixed\ng2\ng3\ng4\ng5\n");
-    git(work, "mv", "old.md", "new.md");
-    git(work, "add", "f.txt", "g.txt");
-    t.addResume();
-    commitOn(6, "g.txt", "g1\ng2\ng3\ng4\ng5 from 6\n");
-    expect(t.add({ pr: 6 }).status).toBe("boarded");
-    // A commit straight on the train is carried too.
-    writeFileSync(path.join(work, "s.txt"), "straight\n");
-    git(work, "add", "s.txt");
-    git(work, "commit", "-q", "-m", "straight");
-    const m = t.load();
-    t.save({ ...m, tip: git(work, "rev-parse", "HEAD") });
-    const tree = git(work, "rev-parse", "HEAD^{tree}");
+      // A force-pushed head that drops the boarded one is refused.
+      git(seed, "checkout", "-q", "-B", "pr5", "main");
+      writeFileSync(path.join(seed, "e.txt"), "1\nZ\n3\n");
+      git(seed, "commit", "-q", "-am", "pr 5 rewritten");
+      git(seed, "push", "-q", "-f", "origin", "pr5:refs/pull/5/head");
+      const kept = prs.get(5)!.head;
+      prs.set(5, { ...prs.get(5)!, head: git(seed, "rev-parse", "HEAD") });
+      expect(() => t.add({ pr: 5 })).toThrow("does not contain");
+      prs.set(5, { ...prs.get(5)!, head: kept });
 
-    // A patch lands on main, not merged into the train.
-    git(seed, "checkout", "-q", "main");
-    writeFileSync(path.join(seed, "p.txt"), "patch\n");
-    git(seed, "add", "p.txt");
-    git(seed, "commit", "-q", "-m", "patch p");
-    git(seed, "push", "-q", "origin", "main");
-    git(work, "fetch", "-q", "origin");
-    const expected = git(
-      work,
-      "merge-tree",
-      "--write-tree",
-      "HEAD",
-      "origin/main",
-    );
+      let wt = "";
+      try {
+        await t.replay({ checkpoint });
+        throw new Error("expected a stop");
+      } catch (e) {
+        expect(String(e)).toContain("rerere has no resolution for e.txt");
+        wt = t.load().replayWorktree;
+      }
+      writeFileSync(path.join(wt, "e.txt"), "1\nBY\n3\n");
+      git(wt, "add", "e.txt");
+      git(wt, "commit", "-q", "--no-edit");
+      const r = await t.replay({ checkpoint });
+      expect(r.status).toBe("dry-run");
+      expect(r.replay.steps.map((s: { pr: number }) => s.pr)).toEqual([4, 5]);
+      expect(r.replay.headTree).toBe(
+        git(work, "rev-parse", `${checkpoint}^{tree}`),
+      );
+      expect(t.load().replayWorktree).toBeUndefined();
+      expect(git(work, "worktree", "list").split("\n").length).toBe(1);
+    },
+    REAL_REPO_TIMEOUT_MS,
+  );
 
-    const r = await t.replay({ checkpoint: expected });
-    expect(r.status).toBe("dry-run");
-    expect(r.replay.headTree).toBe(expected);
-    expect(r.replay.headTree).not.toBe(tree);
-    const steps = r.replay.steps as {
-      pr: number;
-      prHead: string;
-      rerere: string[];
-      resolution: string[];
-    }[];
-    expect(steps.map((s) => s.pr)).toEqual([6, 7]);
-    expect(steps[0].prHead).toBe(prs.get(6)!.head);
-    expect(steps[0].resolution).toEqual([]);
-    expect(steps[1].rerere).toEqual(["f.txt"]);
-    expect([...steps[1].resolution].sort()).toEqual([
-      "g.txt",
-      "new.md",
-      "old.md",
-      "s.txt",
-    ]);
-    const saved = t.load().replayed;
-    expect(saved.headTree).toBe(expected);
-    expect(saved.steps[1].resolution).toHaveLength(4);
-    expect(
-      readFileSync(path.join(root, "manifest3", "MANIFEST.md"), "utf8"),
-    ).toContain("## Last replay");
+  it(
+    "replays the train's resolution edits outside a conflict, and stops when one no longer applies",
+    async () => {
+      // Main gains f.txt, g.txt and old.md. #6 and #7 conflict in f.txt; the
+      // train resolves that hunk and, in the same commit, fixes g.txt (a file
+      // neither PR conflicted on) and renames old.md: rerere repeats only the
+      // hunk. #6's fix then boards as a delta that also touches g.txt.
+      git(seed, "checkout", "-q", "main");
+      writeFileSync(path.join(seed, "f.txt"), "1\n2\n3\n");
+      writeFileSync(path.join(seed, "g.txt"), "g1\ng2\ng3\ng4\ng5\n");
+      writeFileSync(path.join(seed, "old.md"), "a doc\nwith\nsome\nlines\n");
+      git(seed, "add", ".");
+      git(seed, "commit", "-q", "-m", "f g old");
+      git(seed, "push", "-q", "origin", "main");
+      git(work, "fetch", "-q", "origin");
+      git(work, "checkout", "-q", "--detach", "origin/main");
+      const t = new Train({
+        sh: sh as never,
+        log: () => {},
+        branch: "train/three",
+        dir: path.join(root, "manifest3"),
+      });
+      commitOn(6, "f.txt", "1\nsix\n3\n");
+      commitOn(7, "f.txt", "1\nseven\n3\n");
+      expect(t.add({ pr: 6 }).status).toBe("boarded");
+      expect(t.add({ pr: 7 }).status).toBe("conflict");
+      writeFileSync(path.join(work, "f.txt"), "1\nsix and seven\n3\n");
+      writeFileSync(path.join(work, "g.txt"), "G1 fixed\ng2\ng3\ng4\ng5\n");
+      git(work, "mv", "old.md", "new.md");
+      git(work, "add", "f.txt", "g.txt");
+      t.addResume();
+      commitOn(6, "g.txt", "g1\ng2\ng3\ng4\ng5 from 6\n");
+      expect(t.add({ pr: 6 }).status).toBe("boarded");
+      // A commit straight on the train is carried too.
+      writeFileSync(path.join(work, "s.txt"), "straight\n");
+      git(work, "add", "s.txt");
+      git(work, "commit", "-q", "-m", "straight");
+      const m = t.load();
+      t.save({ ...m, tip: git(work, "rev-parse", "HEAD") });
+      const tree = git(work, "rev-parse", "HEAD^{tree}");
 
-    // Main now changes the line the train's g.txt fix changed: the fix no
-    // longer applies, and the replay says where instead of dropping it.
-    git(seed, "checkout", "-q", "main");
-    writeFileSync(path.join(seed, "g.txt"), "g1 on main\ng2\ng3\ng4\ng5\n");
-    git(seed, "commit", "-q", "-am", "g on main");
-    git(seed, "push", "-q", "origin", "main");
-    let err = "";
-    try {
-      await t.replay({ checkpoint: expected });
-    } catch (e) {
-      err = String(e);
-    }
-    expect(err).toContain("replay step 2 (#7)");
-    expect(err).toContain("does not apply");
-    expect(err).toContain("g.txt");
-    expect(git(work, "worktree", "list").split("\n").length).toBe(1);
-  });
+      // A patch lands on main, not merged into the train.
+      git(seed, "checkout", "-q", "main");
+      writeFileSync(path.join(seed, "p.txt"), "patch\n");
+      git(seed, "add", "p.txt");
+      git(seed, "commit", "-q", "-m", "patch p");
+      git(seed, "push", "-q", "origin", "main");
+      git(work, "fetch", "-q", "origin");
+      const expected = git(
+        work,
+        "merge-tree",
+        "--write-tree",
+        "HEAD",
+        "origin/main",
+      );
 
-  it("takes the train's resolution of a conflict rerere cannot repeat (one conflict, two files, two resolutions)", async () => {
-    git(seed, "checkout", "-q", "main");
-    writeFileSync(path.join(seed, "x1.txt"), "x\n1\ny\n");
-    writeFileSync(path.join(seed, "x2.txt"), "x\n1\ny\n");
-    git(seed, "add", ".");
-    git(seed, "commit", "-q", "-m", "x1 x2");
-    git(seed, "push", "-q", "origin", "main");
-    git(work, "fetch", "-q", "origin");
-    git(work, "checkout", "-q", "--detach", "origin/main");
-    const t = new Train({
-      sh: sh as never,
-      log: () => {},
-      branch: "train/four",
-      dir: path.join(root, "manifest4"),
-    });
-    for (const [n, text] of [
-      [8, "x\nA\ny\n"],
-      [9, "x\nB\ny\n"],
-    ] as const) {
-      commitOn(n, "x1.txt", text);
-      commitOn(n, "x2.txt", text);
-    }
-    expect(t.add({ pr: 8 }).status).toBe("boarded");
-    expect(t.add({ pr: 9 }).status).toBe("conflict");
-    writeFileSync(path.join(work, "x1.txt"), "x\nAB\ny\n");
-    writeFileSync(path.join(work, "x2.txt"), "x\nBA\ny\n");
-    git(work, "add", "x1.txt", "x2.txt");
-    t.addResume();
-    const checkpoint = git(work, "rev-parse", "HEAD");
-    const r = await t.replay({ checkpoint });
-    expect(r.status).toBe("dry-run");
-    expect(r.replay.headTree).toBe(
-      git(work, "rev-parse", `${checkpoint}^{tree}`),
-    );
-    expect([...r.replay.steps[1].byTrain].sort()).toEqual(["x1.txt", "x2.txt"]);
-  });
+      const r = await t.replay({ checkpoint: expected });
+      expect(r.status).toBe("dry-run");
+      expect(r.replay.headTree).toBe(expected);
+      expect(r.replay.headTree).not.toBe(tree);
+      const steps = r.replay.steps as {
+        pr: number;
+        prHead: string;
+        rerere: string[];
+        resolution: string[];
+      }[];
+      expect(steps.map((s) => s.pr)).toEqual([6, 7]);
+      expect(steps[0].prHead).toBe(prs.get(6)!.head);
+      expect(steps[0].resolution).toEqual([]);
+      expect(steps[1].rerere).toEqual(["f.txt"]);
+      expect([...steps[1].resolution].sort()).toEqual([
+        "g.txt",
+        "new.md",
+        "old.md",
+        "s.txt",
+      ]);
+      const saved = t.load().replayed;
+      expect(saved.headTree).toBe(expected);
+      expect(saved.steps[1].resolution).toHaveLength(4);
+      expect(
+        readFileSync(path.join(root, "manifest3", "MANIFEST.md"), "utf8"),
+      ).toContain("## Last replay");
+
+      // Main now changes the line the train's g.txt fix changed: the fix no
+      // longer applies, and the replay says where instead of dropping it.
+      git(seed, "checkout", "-q", "main");
+      writeFileSync(path.join(seed, "g.txt"), "g1 on main\ng2\ng3\ng4\ng5\n");
+      git(seed, "commit", "-q", "-am", "g on main");
+      git(seed, "push", "-q", "origin", "main");
+      let err = "";
+      try {
+        await t.replay({ checkpoint: expected });
+      } catch (e) {
+        err = String(e);
+      }
+      expect(err).toContain("replay step 2 (#7)");
+      expect(err).toContain("does not apply");
+      expect(err).toContain("g.txt");
+      expect(git(work, "worktree", "list").split("\n").length).toBe(1);
+    },
+    REAL_REPO_TIMEOUT_MS,
+  );
+
+  it(
+    "takes the train's resolution of a conflict rerere cannot repeat (one conflict, two files, two resolutions)",
+    async () => {
+      git(seed, "checkout", "-q", "main");
+      writeFileSync(path.join(seed, "x1.txt"), "x\n1\ny\n");
+      writeFileSync(path.join(seed, "x2.txt"), "x\n1\ny\n");
+      git(seed, "add", ".");
+      git(seed, "commit", "-q", "-m", "x1 x2");
+      git(seed, "push", "-q", "origin", "main");
+      git(work, "fetch", "-q", "origin");
+      git(work, "checkout", "-q", "--detach", "origin/main");
+      const t = new Train({
+        sh: sh as never,
+        log: () => {},
+        branch: "train/four",
+        dir: path.join(root, "manifest4"),
+      });
+      for (const [n, text] of [
+        [8, "x\nA\ny\n"],
+        [9, "x\nB\ny\n"],
+      ] as const) {
+        commitOn(n, "x1.txt", text);
+        commitOn(n, "x2.txt", text);
+      }
+      expect(t.add({ pr: 8 }).status).toBe("boarded");
+      expect(t.add({ pr: 9 }).status).toBe("conflict");
+      writeFileSync(path.join(work, "x1.txt"), "x\nAB\ny\n");
+      writeFileSync(path.join(work, "x2.txt"), "x\nBA\ny\n");
+      git(work, "add", "x1.txt", "x2.txt");
+      t.addResume();
+      const checkpoint = git(work, "rev-parse", "HEAD");
+      const r = await t.replay({ checkpoint });
+      expect(r.status).toBe("dry-run");
+      expect(r.replay.headTree).toBe(
+        git(work, "rev-parse", `${checkpoint}^{tree}`),
+      );
+      expect([...r.replay.steps[1].byTrain].sort()).toEqual([
+        "x1.txt",
+        "x2.txt",
+      ]);
+    },
+    REAL_REPO_TIMEOUT_MS,
+  );
 
   const onMainAndDetach = (files: Record<string, string>) => {
     git(seed, "checkout", "-q", "main");
@@ -1341,68 +1372,76 @@ describe("add and replay on a real repository", () => {
     git(work, "checkout", "-q", "--detach", "origin/main");
   };
 
-  it("repeats a carried change a later delta boarding resolved against", async () => {
-    // The train fixes g2.txt while resolving #11 × #12; #11's fix then
-    // changes the same line, and boarding it resolves that conflict. The
-    // replay merges #11's fix first, so #12's carried g2.txt conflicts, and
-    // the train's own later resolution (rerere) settles it.
-    onMainAndDetach({ "f2.txt": "1\n2\n3\n", "g2.txt": "g1\ng2\ng3\n" });
-    const t = new Train({
-      sh: sh as never,
-      log: () => {},
-      branch: "train/five",
-      dir: path.join(root, "manifest5"),
-    });
-    commitOn(11, "f2.txt", "1\nF11\n3\n");
-    commitOn(12, "f2.txt", "1\nF12\n3\n");
-    expect(t.add({ pr: 11 }).status).toBe("boarded");
-    expect(t.add({ pr: 12 }).status).toBe("conflict");
-    writeFileSync(path.join(work, "f2.txt"), "1\nAB\n3\n");
-    writeFileSync(path.join(work, "g2.txt"), "g1 by the train\ng2\ng3\n");
-    git(work, "add", "f2.txt", "g2.txt");
-    t.addResume();
-    commitOn(11, "g2.txt", "g1 by 11\ng2\ng3\n");
-    expect(t.add({ pr: 11 }).status).toBe("conflict");
-    writeFileSync(path.join(work, "g2.txt"), "g1 by 11\ng2\ng3\n");
-    git(work, "add", "g2.txt");
-    t.addResume();
-    const checkpoint = git(work, "rev-parse", "HEAD");
-    const r = await t.replay({ checkpoint });
-    expect(r.status).toBe("dry-run");
-    expect(r.replay.headTree).toBe(
-      git(work, "rev-parse", `${checkpoint}^{tree}`),
-    );
-  });
+  it(
+    "repeats a carried change a later delta boarding resolved against",
+    async () => {
+      // The train fixes g2.txt while resolving #11 × #12; #11's fix then
+      // changes the same line, and boarding it resolves that conflict. The
+      // replay merges #11's fix first, so #12's carried g2.txt conflicts, and
+      // the train's own later resolution (rerere) settles it.
+      onMainAndDetach({ "f2.txt": "1\n2\n3\n", "g2.txt": "g1\ng2\ng3\n" });
+      const t = new Train({
+        sh: sh as never,
+        log: () => {},
+        branch: "train/five",
+        dir: path.join(root, "manifest5"),
+      });
+      commitOn(11, "f2.txt", "1\nF11\n3\n");
+      commitOn(12, "f2.txt", "1\nF12\n3\n");
+      expect(t.add({ pr: 11 }).status).toBe("boarded");
+      expect(t.add({ pr: 12 }).status).toBe("conflict");
+      writeFileSync(path.join(work, "f2.txt"), "1\nAB\n3\n");
+      writeFileSync(path.join(work, "g2.txt"), "g1 by the train\ng2\ng3\n");
+      git(work, "add", "f2.txt", "g2.txt");
+      t.addResume();
+      commitOn(11, "g2.txt", "g1 by 11\ng2\ng3\n");
+      expect(t.add({ pr: 11 }).status).toBe("conflict");
+      writeFileSync(path.join(work, "g2.txt"), "g1 by 11\ng2\ng3\n");
+      git(work, "add", "g2.txt");
+      t.addResume();
+      const checkpoint = git(work, "rev-parse", "HEAD");
+      const r = await t.replay({ checkpoint });
+      expect(r.status).toBe("dry-run");
+      expect(r.replay.headTree).toBe(
+        git(work, "rev-parse", `${checkpoint}^{tree}`),
+      );
+    },
+    REAL_REPO_TIMEOUT_MS,
+  );
 
-  it("replays a modify/delete conflict the train resolved", async () => {
-    onMainAndDetach({ "md.txt": "m1\nm2\n", "k.txt": "1\n2\n3\n" });
-    const t = new Train({
-      sh: sh as never,
-      log: () => {},
-      branch: "train/six",
-      dir: path.join(root, "manifest6"),
-    });
-    commitOn(13, "k.txt", "1\nK13\n3\n");
-    commitOn(14, "k.txt", "1\nK14\n3\n");
-    commitOn(15, "md.txt", "m1\nm2 changed\n");
-    commitOn(15, "x15.txt", "x\n");
-    expect(t.add({ pr: 13 }).status).toBe("boarded");
-    expect(t.add({ pr: 14 }).status).toBe("conflict");
-    writeFileSync(path.join(work, "k.txt"), "1\nK13 K14\n3\n");
-    git(work, "rm", "-q", "md.txt");
-    git(work, "add", "k.txt");
-    t.addResume();
-    expect(t.add({ pr: 15 }).status).toBe("conflict");
-    git(work, "rm", "-q", "md.txt");
-    t.addResume();
-    const checkpoint = git(work, "rev-parse", "HEAD");
-    const r = await t.replay({ checkpoint });
-    expect(r.status).toBe("dry-run");
-    expect(r.replay.headTree).toBe(
-      git(work, "rev-parse", `${checkpoint}^{tree}`),
-    );
-    expect(r.replay.steps[2].byTrain).toEqual(["md.txt"]);
-  });
+  it(
+    "replays a modify/delete conflict the train resolved",
+    async () => {
+      onMainAndDetach({ "md.txt": "m1\nm2\n", "k.txt": "1\n2\n3\n" });
+      const t = new Train({
+        sh: sh as never,
+        log: () => {},
+        branch: "train/six",
+        dir: path.join(root, "manifest6"),
+      });
+      commitOn(13, "k.txt", "1\nK13\n3\n");
+      commitOn(14, "k.txt", "1\nK14\n3\n");
+      commitOn(15, "md.txt", "m1\nm2 changed\n");
+      commitOn(15, "x15.txt", "x\n");
+      expect(t.add({ pr: 13 }).status).toBe("boarded");
+      expect(t.add({ pr: 14 }).status).toBe("conflict");
+      writeFileSync(path.join(work, "k.txt"), "1\nK13 K14\n3\n");
+      git(work, "rm", "-q", "md.txt");
+      git(work, "add", "k.txt");
+      t.addResume();
+      expect(t.add({ pr: 15 }).status).toBe("conflict");
+      git(work, "rm", "-q", "md.txt");
+      t.addResume();
+      const checkpoint = git(work, "rev-parse", "HEAD");
+      const r = await t.replay({ checkpoint });
+      expect(r.status).toBe("dry-run");
+      expect(r.replay.headTree).toBe(
+        git(work, "rev-parse", `${checkpoint}^{tree}`),
+      );
+      expect(r.replay.steps[2].byTrain).toEqual(["md.txt"]);
+    },
+    REAL_REPO_TIMEOUT_MS,
+  );
 });
 
 describe("the replay's resolution helpers", () => {
