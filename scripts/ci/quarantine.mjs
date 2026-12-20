@@ -7,13 +7,15 @@
 // CONTEXT.md (Flake quarantine) has the rule; scripts/ci/flake.mjs adds an
 // entry on a flake's second sighting and removes it with the fix.
 //
-// An entry is {path, test, issue, owner, quarantinedAt, expiresAt}: the spec
-// file relative to packages/server, the flaky test's name, its `ci:flake`
-// issue, who fixes it, and two UTC dates (YYYY-MM-DD) at most 7 days apart.
+// One entry per file: {path, issues: [{issue, test}], owner, quarantinedAt,
+// expiresAt}: the spec file relative to packages/server (normalised, and
+// matching the tree case-sensitively), each flaky test in it with its
+// `ci:flake` issue, who fixes them, and two UTC dates (YYYY-MM-DD) at most 7
+// days apart.
 // From `expiresAt` on, the entry is expired: the required runs no longer skip
 // the file, so it blocks again, and quarantine-drift.spec.ts fails the drift
-// tier naming the issue until the entry is removed. A spec on a security path
-// is never listed: the list is refused as malformed.
+// tier naming the issues until the entry is removed. A security test
+// (flake-security.mjs) is never listed: the list is refused as malformed.
 //
 //   bun scripts/ci/quarantine.mjs ignore-args
 //     `--path-ignore-patterns=<path>` for each listed file still in force,
@@ -30,9 +32,10 @@
 // jobs: a broken list must not quietly skip tests or run none.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
+import { securityReason } from "./flake-security.mjs";
 
 const SERVER_DIR = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -64,62 +67,42 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /** The longest a test may stay quarantined, in days. */
 export const MAX_QUARANTINE_DAYS = 7;
 
-// TODO(#2912): import SECURITY_PATHS (and its glob matcher) from
-// scripts/release/security-paths.mjs once #2912 lands it, and delete this
-// copy. Until then this is the one list the quarantine reads; it mirrors
-// #2912's server entries. CODEOWNERS-style globs: a leading slash anchors at
-// the repository root, a trailing slash covers a directory, `*` stays within
-// one directory.
-export const SECURITY_PATHS = [
-  // Listener auth and the trust boundary.
-  "/packages/server/src/boot/admin_server.ts",
-  "/packages/server/src/boot/listen.ts",
-  "/packages/server/src/routes/admin.ts",
-  "/packages/server/src/routes/host_origin_guard.ts",
-  "/packages/server/src/routes/role_guard.ts",
-  "/packages/server/src/routes/authorize_bypass_header.ts",
-  "/packages/server/src/routes/frame_ancestors.ts",
-  // Governance: #(authorize), #(access_filter), givens, #(secure), #(carries),
-  // classification, gates, the access record, and their annotation readers.
-  "/packages/server/src/service/governance/",
-  "/packages/server/src/service/core/annotations/",
-  "/packages/server/src/service/model/annotation_*.ts",
-  "/packages/server/src/retrieval/search/authorize.ts",
-  // Secrets, credentials and redaction.
-  "/packages/server/src/storage/secrets.ts",
-  "/packages/server/src/storage/migrations/*secret*",
-  "/packages/server/src/service/connections/cloud_storage_secret.ts",
-  "/packages/server/src/service/connections/google_credentials.ts",
-  "/packages/server/src/service/connections/gcp_impersonation.ts",
-  "/packages/server/src/service/connections/secret_free_digest.ts",
-  "/packages/server/src/service/connections/connection_public_view.ts",
-  "/packages/server/src/retrieval/llm/credential_file.ts",
-  "/packages/server/src/settings/registry/access.ts",
-  "/packages/server/src/redaction.ts",
-  "/packages/server/src/otel_url_redaction.ts",
-];
-
-function globToRegex(pattern) {
-  const anchored = pattern.startsWith("/");
-  const body = (anchored ? pattern.slice(1) : pattern)
-    .replace(/[.+?^${}()|[\]\\]/g, "\\$&")
-    .replace(/\*/g, "[^/]*");
-  const tail = pattern.endsWith("/") ? ".*" : "(/.*)?";
-  return new RegExp(`^${anchored ? "" : "(.*/)?"}${body}${tail}$`);
+/** Whether `rel` names a file under `dir` with exactly that case, segment by segment. */
+export function existsExactly(dir, rel) {
+  let here = dir;
+  for (const segment of rel.split("/")) {
+    let names;
+    try {
+      names = readdirSync(here);
+    } catch {
+      return false;
+    }
+    if (!names.includes(segment)) return false;
+    here = join(here, segment);
+  }
+  return true;
 }
 
-/**
- * The security-path pattern a spec falls under, or null. `repoPath` is the
- * spec's path from the repository root. A spec counts when it lies on a
- * security path, or when the file it tests (the same name without `.spec`)
- * does: `redaction.spec.ts` covers `redaction.ts`.
- */
-export function securityPathOf(repoPath, patterns = SECURITY_PATHS) {
-  const subject = repoPath.replace(/\.spec(\.tsx?)$/, "$1");
-  for (const pattern of patterns) {
-    const re = globToRegex(pattern);
-    if (re.test(repoPath) || re.test(subject)) return pattern;
-  }
+/** Why `path` is not a plain, normalised relative path, or null. */
+export function normalisedProblem(path) {
+  if (
+    typeof path !== "string" ||
+    !/^[A-Za-z0-9_./-]+$/.test(path) ||
+    posix.normalize(path) !== path ||
+    path.startsWith("/") ||
+    path.includes("//") ||
+    path.split("/").some((seg) => seg === "." || seg === "..")
+  )
+    return "must be a normalised relative path: no `.`, `..` or `//` segment, no leading `/`, and only letters, digits, `_`, `.`, `/` and `-`";
+  return null;
+}
+
+/** Why `path` (relative to packages/server) is not a plain, normalised spec path, or null. */
+export function pathProblem(path) {
+  const problem = normalisedProblem(path);
+  if (problem) return problem;
+  if (!SAFE_PATH.test(path))
+    return "must be a spec file under src/ or tests/, relative to packages/server";
   return null;
 }
 
@@ -146,15 +129,8 @@ export function readQuarantine(path = QUARANTINE_FILE, serverDir = SERVER_DIR) {
   const seen = new Set();
   for (const entry of doc.files) {
     const where = `${path}: ${JSON.stringify(entry)}`;
-    if (
-      typeof entry?.path !== "string" ||
-      !SAFE_PATH.test(entry.path) ||
-      entry.path.includes("..")
-    ) {
-      throw new Error(
-        `${where}: "path" must be a spec file under src/ or tests/, relative to packages/server`,
-      );
-    }
+    const problem = pathProblem(entry?.path);
+    if (problem) throw new Error(`${where}: "path" ${problem}`);
     if (
       !Object.values(SUITES)
         .flat()
@@ -164,15 +140,23 @@ export function readQuarantine(path = QUARANTINE_FILE, serverDir = SERVER_DIR) {
         `${where}: "path" is in no server suite (${Object.values(SUITES).flat().join(", ")})`,
       );
     }
-    if (!existsSync(join(serverDir, entry.path)))
-      throw new Error(`${where}: no such file`);
-    if (!Number.isInteger(entry.issue) || entry.issue <= 0) {
+    if (!existsExactly(serverDir, entry.path))
+      throw new Error(`${where}: no such file (names match case-sensitively)`);
+    if (
+      !Array.isArray(entry.issues) ||
+      entry.issues.length === 0 ||
+      entry.issues.some(
+        (i) =>
+          !Number.isInteger(i?.issue) ||
+          i.issue <= 0 ||
+          typeof i.test !== "string" ||
+          !i.test.trim(),
+      ) ||
+      new Set(entry.issues.map((i) => i.issue)).size !== entry.issues.length
+    ) {
       throw new Error(
-        `${where}: "issue" must be the number of the flaky issue that tracks it`,
+        `${where}: "issues" must list each flaky test's {issue, test}, once per issue`,
       );
-    }
-    if (typeof entry.test !== "string" || !entry.test.trim()) {
-      throw new Error(`${where}: "test" must name the flaky test`);
     }
     if (typeof entry.owner !== "string" || !entry.owner.trim()) {
       throw new Error(`${where}: "owner" must name who fixes it`);
@@ -193,16 +177,24 @@ export function readQuarantine(path = QUARANTINE_FILE, serverDir = SERVER_DIR) {
         `${where}: "expiresAt" must be 1 to ${MAX_QUARANTINE_DAYS} days after "quarantinedAt"`,
       );
     }
-    const security = securityPathOf(`packages/server/${entry.path}`);
+    const security = securityReason(
+      `packages/server/${entry.path}`,
+      join(serverDir, "..", ".."),
+    );
     if (security) {
       throw new Error(
-        `${where}: on the security path ${security}; a flaky security test stays blocking and is fixed first`,
+        `${where}: ${security}; a flaky security test stays blocking and is fixed first`,
       );
     }
     if (seen.has(entry.path)) throw new Error(`${where}: listed twice`);
     seen.add(entry.path);
   }
   return doc.files;
+}
+
+/** `#1, #2`: an entry's issues. */
+export function issueRefs(entry) {
+  return entry.issues.map((i) => `#${i.issue}`).join(", ");
 }
 
 export function ignoreArgs(files) {
@@ -237,7 +229,7 @@ if (import.meta.main) {
     const all = readQuarantine();
     for (const f of all.filter((entry) => isExpired(entry))) {
       console.error(
-        `quarantine: ${f.path} expired on ${f.expiresAt} (#${f.issue}); it blocks again`,
+        `quarantine: ${f.path} expired on ${f.expiresAt} (${issueRefs(f)}); it blocks again`,
       );
     }
     const files = inForce(all);

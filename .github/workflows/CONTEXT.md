@@ -94,22 +94,28 @@ A test flakes when it fails and then passes on a rerun of the same commit. The s
 1. **Sighting.** Rerun the failed jobs only, once, and record the flake:
    `bun scripts/ci/flake.mjs sighting <run-url> --spec <path> --test <name> --error-file <file>`.
 2. **Issue.** The script opens the test's `ci:flake` issue (`ci:flake: <spec> — <test>`), or finds
-   the open one, and adds the sighting as a comment. The daily triage agent picks up every open
+   the open one, and adds the sighting as a comment. Only sightings posted by the maintainer or an
+   allowlisted agent account count, and the run link must be one of this repository's Actions
+   runs. The daily triage agent picks up every open
    `ci:flake` issue before other work, reproduces it with a stress run and hands it to the patch
    agent with priority ([patch-triage](../../.claude/skills/patch-triage/SKILL.md)). Most flakes
    are fixed here, overnight.
 3. **Second sighting.** A second sighting of the same test within 7 days labels the issue `bug`
-   and opens a PR adding the spec to
-   [`packages/server/tests/quarantine.json`](../../packages/server/tests/quarantine.json), with
-   the issue, the test's name, owner `patch-agent`, `quarantinedAt` and an `expiresAt` 7 days out.
-   A spec on a security path (`SECURITY_PATHS`, today in `scripts/ci/quarantine.mjs`), or one that
-   tests a security-path file, is never quarantined: the script comments that it stays blocking and
-   is fixed first, and the list refuses such an entry.
+   and opens a PR adding the spec file to
+   [`packages/server/tests/quarantine.json`](../../packages/server/tests/quarantine.json): one
+   entry per file, with its `issues` (each `{issue, test}`), owner `patch-agent`, `quarantinedAt`
+   and an `expiresAt` 7 days out. A second flaky test in a listed file adds its issue to the
+   entry, with the expiry unchanged. A security test is never quarantined: the script comments
+   that it stays blocking and is fixed first, and the list refuses such an entry. A spec is a
+   security test ([`scripts/ci/flake-security.mjs`](../../scripts/ci/flake-security.mjs)) when it
+   is under `SECURITY_TEST_PATHS`, lies under or is named for a `SECURITY_PATHS` entry, or
+   imports a security-path module (a static scan, one hop).
 4. **Quarantine plus the overnight fix.** The fix PR follows red first (the spec flaking at its base
    under a stress run, passing every run at its head) and runs
-   `bun scripts/ci/flake.mjs release <issue>`, which takes the entry out in the fix's own commit.
+   `bun scripts/ci/flake.mjs release <issue>`, which takes the issue off the entry in the fix's own
+   commit. The entry goes only once every issue on the file has closed.
 5. **Expiry.** From `expiresAt` on, the required runs stop skipping the spec, so it blocks again,
-   and the drift tier (`scripts/ci/quarantine-drift.spec.ts`) fails naming the issue until the
+   and the drift tier (`scripts/ci/quarantine-drift.spec.ts`) fails naming the issues until the
    entry is removed. Quarantine is the backstop, not the plan.
 
 A quarantined spec still runs and reports, but no longer fails required CI. The server unit,
@@ -119,12 +125,13 @@ component and integration jobs, on Linux and on macOS and Windows, pass the list
 a line in its job summary. The job is `continue-on-error` and not among the `Platform:
 (ubuntu-latest)` gate's needs, so even a hang or a setup failure leaves the required checks and
 the workflow run's conclusion green. A quarantined file is not measured into
-`shard-timings.json` while it is out; it balances by default when it comes back. A malformed list (a missing file, no issue number,
-no owner, an expiry more than 7 days out, a security-path spec) fails the required jobs instead, so a typo can neither skip the wrong tests nor quietly run none.
+`shard-timings.json` while it is out; it balances by default when it comes back. A malformed list (a missing file, a path that is not
+normalised or does not match the tree's case exactly, no issues, no owner, an expiry more than 7
+days out, a security test) fails the required jobs instead, so a typo can neither skip the wrong tests nor quietly run none.
 
 Quarantine is per file, because `bun test` selects files, not tests: `--test-name-pattern` only
-includes, and the required runs splice the list in unquoted. The entry's `test` names the flaky
-test for the issue and the fix. It covers the server suites only. A file leaves quarantine in the
+includes, and the required runs splice the list in unquoted. Each of the entry's `issues` names
+its flaky test for the fix. It covers the server suites only. A file leaves quarantine in the
 PR that fixes the flake, which closes the issue; a fix shows as the quarantine job passing on that
 PR.
 

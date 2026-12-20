@@ -82,7 +82,8 @@ acceptance belongs to the community usher, a separate agent, not to you.
    A **`ci:flake` fix** follows the same red-first rule with a stress run in place of a single
    failing test: show the spec flaking at the base (`bun test --rerun-each=50 <spec>`, with the
    failure count) and passing every one of N runs (at least 50) at the head, both in the PR body.
-   If the spec is quarantined, run `bun scripts/ci/flake.mjs release <issue> --pr <this PR>` and
+   If the spec is quarantined, run `bun scripts/ci/flake.mjs release <issue> --pr <this PR>` (it
+   takes the issue off the file's entry, and the entry goes once every issue on it has closed) and
    commit the change to `packages/server/tests/quarantine.json` in the fix, and write
    `Fixes #<issue>`. The fix needs no patch release of its own unless it changes shipped code.
 3. **Check the patch gates** against the previous release (the checks are in

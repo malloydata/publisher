@@ -7,7 +7,7 @@
 // the fix removes the entry (`bun scripts/ci/flake.mjs release <issue>`).
 // readQuarantine also refuses a malformed list and any spec on a security path.
 import { describe, expect, it } from "bun:test";
-import { isExpired, readQuarantine } from "./quarantine.mjs";
+import { isExpired, issueRefs, readQuarantine } from "./quarantine.mjs";
 
 describe("the checked-in quarantine list", () => {
   it("lists no spec on a security path, and is well formed", () => {
@@ -18,8 +18,8 @@ describe("the checked-in quarantine list", () => {
     const expired = readQuarantine()
       .filter((f: { expiresAt: string }) => isExpired(f))
       .map(
-        (f: { path: string; issue: number; expiresAt: string }) =>
-          `${f.path}: quarantine for #${f.issue} expired on ${f.expiresAt}; it blocks again. Fix #${f.issue} and run \`bun scripts/ci/flake.mjs release ${f.issue}\``,
+        (f: { path: string; expiresAt: string }) =>
+          `${f.path}: quarantine for ${issueRefs(f)} expired on ${f.expiresAt}; it blocks again. Fix it and run \`bun scripts/ci/flake.mjs release <issue>\` for each`,
       );
     expect(expired).toEqual([]);
   });

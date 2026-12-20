@@ -1,12 +1,20 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import {
+  codeSpan,
   issueTitle,
   normalizeSpec,
+  paginate,
   parseSightings,
   recentSightings,
   releaseEntry,
@@ -18,24 +26,36 @@ const R = "malloydata/publisher";
 const SPEC = "packages/server/tests/component/b.spec.ts";
 const TEST = "b > settles";
 const DAY = 24 * 60 * 60 * 1000;
+const MAINTAINER = "kylenesbit";
 
 type Call = { method: string; path: string; body: Record<string, unknown> };
+type Comment = { id: number; body: string; user: { login: string } };
 
-/** An in-memory GitHub behind a mocked fetch: issues, comments, contents, refs and pulls. */
+/** An in-memory GitHub behind a mocked fetch, paging every list by `per_page`. */
 function fakeGitHub() {
   const calls: Call[] = [];
   const issues: {
     number: number;
     title: string;
+    state: string;
     labels: { name: string }[];
-    comments: { id: number; body: string }[];
+    comments: Comment[];
+    pull_request?: object;
   }[] = [];
   const pulls: { number: number; head: string }[] = [];
   const refs = new Set<string>();
-  let quarantine = { $comment: "x", files: [] as unknown[] };
+  const state = {
+    me: MAINTAINER,
+    quarantine: { $comment: "x", files: [] as Record<string, unknown>[] },
+  };
   let next = 100;
   const json = (body: unknown, status = 200) =>
     new Response(JSON.stringify(body), { status });
+  const page = (u: URL, items: unknown[]) => {
+    const size = Number(u.searchParams.get("per_page") ?? 30);
+    const n = Number(u.searchParams.get("page") ?? 1);
+    return json(items.slice((n - 1) * size, n * size));
+  };
 
   const fetchMock = async (url: string, init: RequestInit = {}) => {
     const method = init.method ?? "GET";
@@ -45,22 +65,35 @@ function fakeGitHub() {
     calls.push({ method, path: `${path}${u.search}`, body });
     let m: RegExpExecArray | null;
     if (method === "GET" && path === "/issues") {
-      return json(issues.map((i) => ({ ...i, comments: undefined })));
+      return page(
+        u,
+        issues
+          .filter((i) => i.state === "open")
+          .map((i) => ({ ...i, comments: undefined })),
+      );
     }
     if (method === "POST" && path === "/issues") {
       const issue = {
         number: next++,
         title: body.title,
+        state: "open",
         labels: body.labels.map((name: string) => ({ name })),
         comments: [],
       };
       issues.push(issue);
       return json(issue, 201);
     }
+    if ((m = /^\/issues\/(\d+)$/.exec(path))) {
+      return json(issues.find((i) => i.number === Number(m![1])));
+    }
     if ((m = /^\/issues\/(\d+)\/comments$/.exec(path))) {
       const issue = issues.find((i) => i.number === Number(m![1]))!;
-      if (method === "GET") return json(issue.comments);
-      const comment = { id: next++, body: body.body };
+      if (method === "GET") return page(u, issue.comments);
+      const comment = {
+        id: next++,
+        body: body.body,
+        user: { login: state.me },
+      };
       issue.comments.push(comment);
       return json(comment, 201);
     }
@@ -77,7 +110,10 @@ function fakeGitHub() {
     }
     if (path === "/pulls" && method === "GET") {
       const head = u.searchParams.get("head")!.split(":")[1];
-      return json(pulls.filter((p) => p.head === head));
+      return page(
+        u,
+        pulls.filter((p) => p.head === head),
+      );
     }
     if (path === "/pulls" && method === "POST") {
       const pr = { number: next++, head: body.head };
@@ -86,20 +122,20 @@ function fakeGitHub() {
     }
     if (path === "/contents/packages/server/tests/quarantine.json") {
       if (method === "PUT") {
-        quarantine = JSON.parse(
+        state.quarantine = JSON.parse(
           Buffer.from(body.content, "base64").toString("utf8"),
         );
         return json({});
       }
       return json({
         sha: "filesha",
-        content: Buffer.from(JSON.stringify(quarantine)).toString("base64"),
+        content: Buffer.from(JSON.stringify(state.quarantine)).toString(
+          "base64",
+        ),
       });
     }
     if (path.startsWith("/contents/") && method === "GET") {
-      return path === `/contents/${SPEC}`
-        ? json({ sha: "s" })
-        : new Response("Not Found", { status: 404 });
+      return json({ sha: "s" });
     }
     if (path === "/git/ref/heads/main") return json({ object: { sha: "m" } });
     if (path === "/git/refs" && method === "POST") {
@@ -111,44 +147,44 @@ function fakeGitHub() {
       return json({});
     return new Response(`unexpected ${method} ${path}`, { status: 500 });
   };
-  return {
-    calls,
-    issues,
-    pulls,
-    refs,
-    fetchMock,
-    get quarantine() {
-      return quarantine;
-    },
-  };
+  return { calls, issues, pulls, refs, state, fetchMock };
 }
 
 let gh: ReturnType<typeof fakeGitHub>;
+let root: string;
 const realFetch = globalThis.fetch;
 const realToken = process.env.GH_TOKEN;
 beforeEach(() => {
   gh = fakeGitHub();
   globalThis.fetch = gh.fetchMock as unknown as typeof fetch;
   process.env.GH_TOKEN = "test-token";
+  root = mkdtempSync(join(tmpdir(), "flake-"));
+  for (const path of [
+    SPEC,
+    "packages/server/src/service/governance/gate.spec.ts",
+    "packages/sdk/src/x.spec.ts",
+  ]) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), "");
+  }
 });
 afterEach(() => {
   globalThis.fetch = realFetch;
   if (realToken === undefined) delete process.env.GH_TOKEN;
   else process.env.GH_TOKEN = realToken;
+  rmSync(root, { recursive: true, force: true });
 });
 
 const run = (id: number) => `https://github.com/${R}/actions/runs/${id}`;
 const now = new Date("2026-12-20T12:00:00Z");
+const sight = (
+  id: number,
+  opts: Partial<Parameters<typeof sighting>[0]> = {},
+) => sighting({ runUrl: run(id), spec: SPEC, test: TEST, now, root, ...opts });
 
 describe("flake.mjs sighting", () => {
   it("opens the ci:flake issue on the first sighting, and only records it", async () => {
-    const result = await sighting({
-      runUrl: run(1),
-      spec: SPEC,
-      test: TEST,
-      error: "expected 1, got 2",
-      now,
-    });
+    const result = await sight(1, { error: "expected 1, got 2" });
     expect(result).toMatchObject({
       created: true,
       sightings: 1,
@@ -163,29 +199,16 @@ describe("flake.mjs sighting", () => {
   });
 
   it("does not count the same run twice", async () => {
-    await sighting({ runUrl: run(1), spec: SPEC, test: TEST, now });
-    const again = await sighting({
-      runUrl: run(1),
-      spec: SPEC,
-      test: TEST,
-      now,
-    });
+    await sight(1);
+    const again = await sight(1);
     expect(again).toMatchObject({ created: false, sightings: 1 });
     expect(gh.issues[0].comments).toHaveLength(1);
   });
 
   it("quarantines on the second sighting within 7 days: bug label, PR, entry with owner and expiry", async () => {
-    await sighting({
-      runUrl: run(1),
-      spec: SPEC,
-      test: TEST,
-      now: new Date(now.getTime() - 3 * DAY),
-    });
-    const result = await sighting({
-      runUrl: run(2),
+    await sight(1, { now: new Date(now.getTime() - 3 * DAY) });
+    const result = await sight(2, {
       spec: "tests/component/b.spec.ts",
-      test: TEST,
-      now,
       identity: { name: "A B", email: "a@b.c" },
     });
     expect(result).toMatchObject({
@@ -193,11 +216,10 @@ describe("flake.mjs sighting", () => {
       action: "quarantine-pr-opened",
     });
     expect(gh.issues[0].labels.map((l) => l.name)).toContain("bug");
-    expect(gh.quarantine.files).toEqual([
+    expect(gh.state.quarantine.files).toEqual([
       {
         path: "tests/component/b.spec.ts",
-        test: TEST,
-        issue: gh.issues[0].number,
+        issues: [{ issue: gh.issues[0].number, test: TEST }],
         owner: "patch-agent",
         quarantinedAt: "2026-12-20",
         expiresAt: "2026-12-27",
@@ -212,12 +234,7 @@ describe("flake.mjs sighting", () => {
     ).toBe(true);
 
     // A third sighting finds the open PR rather than opening another.
-    const third = await sighting({
-      runUrl: run(3),
-      spec: SPEC,
-      test: TEST,
-      now,
-    });
+    const third = await sight(3);
     expect(third).toMatchObject({
       action: "quarantine-pr-open",
       pr: result.pr,
@@ -225,27 +242,66 @@ describe("flake.mjs sighting", () => {
     expect(gh.pulls).toHaveLength(1);
   });
 
+  it("adds a second flaky test in a listed file to its entry, expiry unchanged", async () => {
+    gh.state.quarantine.files.push({
+      path: "tests/component/b.spec.ts",
+      issues: [{ issue: 7, test: "b > other" }],
+      owner: "patch-agent",
+      quarantinedAt: "2026-12-18",
+      expiresAt: "2026-12-25",
+    });
+    await sight(1);
+    const result = await sight(2);
+    expect(result.action).toBe("quarantine-pr-opened");
+    expect(gh.state.quarantine.files).toHaveLength(1);
+    expect(gh.state.quarantine.files[0]).toMatchObject({
+      issues: [
+        { issue: 7, test: "b > other" },
+        { issue: gh.issues[0].number, test: TEST },
+      ],
+      expiresAt: "2026-12-25",
+    });
+  });
+
   it("does not quarantine when the earlier sighting is older than 7 days", async () => {
-    await sighting({
-      runUrl: run(1),
-      spec: SPEC,
-      test: TEST,
-      now: new Date(now.getTime() - 8 * DAY),
-    });
-    const result = await sighting({
-      runUrl: run(2),
-      spec: SPEC,
-      test: TEST,
-      now,
-    });
+    await sight(1, { now: new Date(now.getTime() - 8 * DAY) });
+    const result = await sight(2);
     expect(result).toMatchObject({ sightings: 1, action: "recorded" });
     expect(gh.pulls).toHaveLength(0);
   });
 
-  it("never quarantines a security-path spec: it says the test stays blocking", async () => {
+  it("counts only sightings posted by the maintainer or an allowlisted agent", async () => {
+    gh.state.me = "someone-else";
+    await sight(1);
+    const second = await sight(2);
+    expect(second).toMatchObject({ sightings: 0, action: "recorded" });
+    expect(gh.pulls).toHaveLength(0);
+    // A forged comment from another account does not stop a real sighting of that run.
+    gh.state.me = MAINTAINER;
+    expect(await sight(1)).toMatchObject({ sightings: 1 });
+  });
+
+  it("pages through more than 100 comments", async () => {
+    await sight(1);
+    for (let i = 0; i < 150; i++)
+      gh.issues[0].comments.unshift({
+        id: 9000 + i,
+        body: "noise",
+        user: { login: "x" },
+      });
+    const result = await sight(2);
+    expect(result).toMatchObject({ sightings: 2 });
+    expect(
+      gh.calls.some(
+        (c) => c.path.includes("/comments") && c.path.includes("page=2"),
+      ),
+    ).toBe(true);
+  });
+
+  it("never quarantines a security test: it says the test stays blocking", async () => {
     const spec = "packages/server/src/service/governance/gate.spec.ts";
-    await sighting({ runUrl: run(1), spec, test: TEST, now });
-    const result = await sighting({ runUrl: run(2), spec, test: TEST, now });
+    await sight(1, { spec });
+    const result = await sight(2, { spec });
     expect(result.action).toBe("security-blocking");
     expect(gh.issues[0].labels.map((l) => l.name)).toContain("bug");
     expect(gh.pulls).toHaveLength(0);
@@ -257,100 +313,203 @@ describe("flake.mjs sighting", () => {
 
   it("does not quarantine a spec outside the server suites", async () => {
     const spec = "packages/sdk/src/x.spec.ts";
-    await sighting({ runUrl: run(1), spec, test: TEST, now });
-    const result = await sighting({ runUrl: run(2), spec, test: TEST, now });
+    await sight(1, { spec });
+    const result = await sight(2, { spec });
     expect(result.action).toBe("not-quarantinable");
     expect(gh.pulls).toHaveLength(0);
   });
 
-  it("refuses a run URL that is not a GitHub link, or a multi-line test name", async () => {
-    await expect(
-      sighting({ runUrl: "file:///x", spec: SPEC, test: TEST, now }),
-    ).rejects.toThrow();
-    await expect(
-      sighting({ runUrl: run(1), spec: SPEC, test: "a\nb", now }),
-    ).rejects.toThrow();
+  it.each([
+    "file:///x",
+    "https://github.com/someone/else/actions/runs/1",
+    "https://github.com/malloydata/publisher/actions/runs/1/../../x",
+    "https://github.com/malloydata/publisher/actions/runs/1?x=1",
+    `${run(1)} @someone`,
+  ])("refuses the run URL %s", async (runUrl) => {
+    await expect(sight(1, { runUrl })).rejects.toThrow(/run URL/);
     expect(gh.calls).toHaveLength(0);
+  });
+
+  it("accepts a job link", async () => {
+    await expect(
+      sight(1, { runUrl: `${run(1)}/job/42` }),
+    ).resolves.toMatchObject({ action: "recorded" });
+  });
+
+  it("refuses a multi-line test name", async () => {
+    await expect(sight(1, { test: "a\nb" })).rejects.toThrow();
+    expect(gh.calls).toHaveLength(0);
+  });
+
+  it("puts the test name in a code span and mentions no one", async () => {
+    await sight(1, { test: "pings @kylenesbit about `x`" });
+    const issue = gh.issues[0];
+    expect(issue.title).not.toContain("@kylenesbit");
+    const body = gh.calls.find(
+      (c) => c.method === "POST" && c.path === "/issues",
+    )!.body.body as string;
+    expect(body).toContain("`` pings @\u2060kylenesbit about `x` ``");
+  });
+});
+
+describe("flake.mjs spec paths", () => {
+  it("normalizes a spec from either root", () => {
+    expect(normalizeSpec("tests/component/b.spec.ts", root)).toEqual({
+      repoPath: SPEC,
+      serverPath: "tests/component/b.spec.ts",
+    });
+    expect(normalizeSpec(SPEC, root).serverPath).toBe(
+      "tests/component/b.spec.ts",
+    );
+    expect(
+      normalizeSpec("packages/sdk/src/x.spec.ts", root).serverPath,
+    ).toBeNull();
+  });
+
+  it.each([
+    "./tests/component/b.spec.ts",
+    "tests/./component/b.spec.ts",
+    "tests/component/../component/b.spec.ts",
+    "tests//component/b.spec.ts",
+    "/packages/server/tests/component/b.spec.ts",
+    "packages/server/tests/component/B.spec.ts",
+    "Packages/server/tests/component/b.spec.ts",
+    "../x.spec.ts",
+    "packages/server/tests/component/missing.spec.ts",
+    "packages/sdk/src/../src/x.spec.ts",
+  ])("refuses %s", (spec) => {
+    expect(() => normalizeSpec(spec, root)).toThrow();
   });
 });
 
 describe("flake.mjs helpers", () => {
-  it("normalizes a spec from either root", () => {
-    expect(normalizeSpec("./tests/component/b.spec.ts")).toEqual({
-      repoPath: SPEC,
-      serverPath: "tests/component/b.spec.ts",
-    });
-    expect(normalizeSpec(SPEC).serverPath).toBe("tests/component/b.spec.ts");
-    expect(normalizeSpec("packages/sdk/a.spec.ts").serverPath).toBeNull();
-    expect(() => normalizeSpec("../x.spec.ts")).toThrow();
-  });
-
-  it("parses sightings, one per run, and keeps the last 7 days", () => {
+  it("parses trusted sightings, one per run, and keeps the last 7 days", () => {
+    const by = (login: string, body: string) => ({ body, user: { login } });
     const comments = [
-      {
-        body: sightingComment({
+      by(
+        MAINTAINER,
+        sightingComment({
           runUrl: run(1),
           at: "2026-12-01T00:00:00.000Z",
           error: "",
         }),
-      },
-      {
-        body: sightingComment({
+      ),
+      by(
+        MAINTAINER,
+        sightingComment({
           runUrl: run(2),
           at: "2026-12-19T00:00:00.000Z",
           error: "e",
         }),
-      },
-      {
-        body: sightingComment({
+      ),
+      by(
+        MAINTAINER,
+        sightingComment({
           runUrl: run(2),
           at: "2026-12-19T01:00:00.000Z",
           error: "e",
         }),
-      },
-      { body: "an ordinary comment" },
+      ),
+      by(
+        "mallory",
+        sightingComment({
+          runUrl: run(3),
+          at: "2026-12-19T00:00:00.000Z",
+          error: "",
+        }),
+      ),
+      by(MAINTAINER, "an ordinary comment"),
     ];
     const all = parseSightings(comments);
     expect(all.map((s) => s.runUrl)).toEqual([run(1), run(2)]);
     expect(recentSightings(all, now).map((s) => s.runUrl)).toEqual([run(2)]);
   });
 
-  it("fences error text that holds backticks, and truncates a long one", () => {
+  it("fences error text that holds backticks, truncates a long one, and mentions no one", () => {
     const body = sightingComment({
       runUrl: run(1),
       at: now.toISOString(),
-      error: "```\nescape\n" + "x".repeat(5000),
+      error: "```\nescape @team\n" + "x".repeat(5000),
     });
     expect(body).toContain("````text");
     expect(body).toContain("more characters");
+    expect(body).not.toContain("@team");
     expect(issueTitle(SPEC, TEST)).toBe(`ci:flake: ${SPEC} — ${TEST}`);
+  });
+
+  it("builds a code span no backtick can close", () => {
+    expect(codeSpan("plain")).toBe("`plain`");
+    expect(codeSpan("a`b")).toBe("`` a`b ``");
+    expect(codeSpan("a``b")).toBe("``` a``b ```");
+  });
+
+  it("pages until a short page", async () => {
+    const items = Array.from({ length: 250 }, (_, i) => ({ id: i }));
+    globalThis.fetch = (async (url: string) => {
+      const u = new URL(url);
+      const n = Number(u.searchParams.get("page"));
+      return new Response(JSON.stringify(items.slice((n - 1) * 100, n * 100)));
+    }) as unknown as typeof fetch;
+    expect(await paginate("/repos/x/y/issues?state=open")).toHaveLength(250);
   });
 });
 
 describe("flake.mjs release", () => {
   let dir: string;
   beforeEach(() => {
-    dir = mkdtempSync(join(tmpdir(), "flake-"));
+    dir = mkdtempSync(join(tmpdir(), "flake-release-"));
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  it("removes the issue's entry and keeps the rest", () => {
+  const write = (files: unknown[]) => {
     const list = join(dir, "quarantine.json");
-    writeFileSync(
-      list,
-      JSON.stringify({
-        $comment: "c",
-        files: [
-          { path: "a", issue: 1 },
-          { path: "b", issue: 2 },
-        ],
-      }),
-    );
-    expect(releaseEntry(1, list)).toEqual([{ path: "a", issue: 1 }]);
-    expect(JSON.parse(readFileSync(list, "utf8"))).toEqual({
-      $comment: "c",
-      files: [{ path: "b", issue: 2 }],
+    writeFileSync(list, JSON.stringify({ $comment: "c", files }));
+    return list;
+  };
+  const read = (list: string) => JSON.parse(readFileSync(list, "utf8"));
+
+  it("removes the file's entry when its only issue is released", async () => {
+    const list = write([
+      { path: "a", issues: [{ issue: 1, test: "t" }] },
+      { path: "b", issues: [{ issue: 2, test: "t" }] },
+    ]);
+    expect(await releaseEntry(1, list, async () => true)).toEqual({
+      path: "a",
+      removed: true,
+      open: [],
     });
-    expect(() => releaseEntry(1, list)).toThrow(/no quarantine entry/);
+    expect(read(list).files.map((f: { path: string }) => f.path)).toEqual([
+      "b",
+    ]);
+    await expect(releaseEntry(1, list, async () => true)).rejects.toThrow(
+      /no quarantine entry/,
+    );
+  });
+
+  it("keeps the entry while another issue on the file is open, and frees it once all have closed", async () => {
+    const list = write([
+      {
+        path: "a",
+        issues: [
+          { issue: 1, test: "t" },
+          { issue: 2, test: "u" },
+          { issue: 3, test: "v" },
+        ],
+      },
+    ]);
+    const closed = new Set([3]);
+    expect(await releaseEntry(1, list, async (n) => closed.has(n))).toEqual({
+      path: "a",
+      removed: false,
+      open: [2],
+    });
+    expect(read(list).files[0].issues).toEqual([
+      { issue: 2, test: "u" },
+      { issue: 3, test: "v" },
+    ]);
+    expect(
+      (await releaseEntry(2, list, async (n) => closed.has(n))).removed,
+    ).toBe(true);
+    expect(read(list).files).toEqual([]);
   });
 });

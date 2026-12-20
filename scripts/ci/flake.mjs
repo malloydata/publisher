@@ -9,59 +9,129 @@
 //   bun scripts/ci/flake.mjs sighting <run-url> --spec <path> --test <name> --error-file <file>
 //     Opens (or finds) the open `ci:flake: <spec> — <test>` issue and adds the
 //     sighting as a comment. On the second sighting within 7 days it labels
-//     the issue `bug` and opens a PR adding the quarantine entry (owner
-//     `patch-agent`, expiring 7 days out), unless the spec is on a security
-//     path: then it comments that the test stays blocking and is fixed first.
+//     the issue `bug` and opens a PR quarantining the spec file (owner
+//     `patch-agent`, expiring 7 days out), or adding the issue to the file's
+//     entry when it is already listed, unless the spec is a security test
+//     (flake-security.mjs): then it comments that the test stays blocking and
+//     is fixed first. Only sightings posted by SIGHTERS count.
 //   bun scripts/ci/flake.mjs release <issue> [--pr <number>]
-//     Removes the issue's entry from the checked-in quarantine list, in the
-//     fix PR's own commit, so the test blocks again as the fix merges.
+//     Takes the issue off its file's entry in the checked-in quarantine list,
+//     in the fix PR's own commit. The entry goes, and the file blocks again,
+//     only when every other issue on it has closed.
 //
 // GitHub calls go through scripts/release/github.mjs with GH_TOKEN (or
-// GITHUB_TOKEN); run locally, the token falls back to `gh auth token`.
+// GITHUB_TOKEN); run locally, the token falls back to `gh auth token`. Every
+// list call pages through all results.
 
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { repo, request, upsertComment } from "../release/github.mjs";
+import { repo, request } from "../release/github.mjs";
+import { securityReason } from "./flake-security.mjs";
 import {
+  existsExactly,
   MAX_QUARANTINE_DAYS,
+  normalisedProblem,
+  pathProblem,
   QUARANTINE_FILE,
-  securityPathOf,
   utcDate,
 } from "./quarantine.mjs";
 
+export const REPO_ROOT = join(
+  dirname(fileURLToPath(import.meta.url)),
+  "..",
+  "..",
+);
 export const LABEL = "ci:flake";
 export const WINDOW_DAYS = 7;
 export const OWNER = "patch-agent";
 /** The quarantine list, from the repository root. */
 export const QUARANTINE_REPO_PATH = "packages/server/tests/quarantine.json";
+// TODO(#2933): read the agent accounts from identities.mjs once #2933 lands
+// it. Until then: the repository's maintainer and the workflow bot.
+/** The accounts whose sighting comments count. */
+export const SIGHTERS = ["kylenesbit", "github-actions[bot]"];
+const RUN_URL =
+  /^https:\/\/github\.com\/malloydata\/publisher\/actions\/runs\/\d+(\/job\/\d+)?$/;
 const SIGHTING = /^<!-- ci:flake sighting run=(\S+) at=(\S+) -->/;
 const MAX_ERROR_CHARS = 4000;
+
+/** Every item of a GitHub list endpoint, page by page. */
+export async function paginate(path) {
+  const all = [];
+  const sep = path.includes("?") ? "&" : "?";
+  for (let page = 1; ; page++) {
+    const items = await request(
+      "GET",
+      `${path}${sep}per_page=100&page=${page}`,
+    );
+    all.push(...items);
+    if (items.length < 100) return all;
+  }
+}
+
+/** Create or replace the comment carrying `marker`, looking through every page. */
+async function upsertComment(number, marker, body) {
+  const R = repo();
+  const text = `${marker}\n${body}`;
+  const comments = await paginate(`/repos/${R}/issues/${number}/comments`);
+  const existing = comments.find((c) => c.body?.startsWith(marker));
+  if (existing) {
+    await request("PATCH", `/repos/${R}/issues/comments/${existing.id}`, {
+      body: text,
+    });
+  } else {
+    await request("POST", `/repos/${R}/issues/${number}/comments`, {
+      body: text,
+    });
+  }
+}
+
+/** `@` with a word joiner (U+2060) after it, so no text here mentions anyone. */
+export function noMentions(text) {
+  return text.replace(/@/g, "@\u2060");
+}
+
+/** Text as a markdown code span no backtick in it can close, mentions neutralised. */
+export function codeSpan(text) {
+  const safe = noMentions(text);
+  const longest = Math.max(
+    0,
+    ...[...safe.matchAll(/`+/g)].map((m) => m[0].length),
+  );
+  const fence = "`".repeat(longest + 1);
+  const pad = longest > 0 || /^ | $/.test(safe) ? " " : "";
+  return `${fence}${pad}${safe}${pad}${fence}`;
+}
 
 /**
  * The spec's path from the repository root, and from packages/server when it
  * is a server spec (the only ones the quarantine covers), else null. Accepts
- * either form.
+ * either form, normalised and naming a file in `root` with exactly that case.
  */
-export function normalizeSpec(spec) {
-  const path = spec.trim().replace(/^\.\//, "");
-  if (!path || path.includes("..") || /\s/.test(path)) {
-    throw new Error(`--spec "${spec}": a spec file path, with no spaces`);
+export function normalizeSpec(spec, root = REPO_ROOT) {
+  const repoPath = /^(src|tests)\//.test(spec)
+    ? `packages/server/${spec}`
+    : spec;
+  const serverPath = repoPath.startsWith("packages/server/")
+    ? repoPath.slice("packages/server/".length)
+    : null;
+  const problem = serverPath
+    ? pathProblem(serverPath)
+    : normalisedProblem(repoPath);
+  if (problem) throw new Error(`--spec "${spec}": ${problem}`);
+  if (!existsExactly(root, repoPath)) {
+    throw new Error(
+      `--spec "${spec}": no such file (names match case-sensitively)`,
+    );
   }
-  if (path.startsWith("packages/server/")) {
-    return {
-      repoPath: path,
-      serverPath: path.slice("packages/server/".length),
-    };
-  }
-  if (/^(src|tests)\//.test(path)) {
-    return { repoPath: `packages/server/${path}`, serverPath: path };
-  }
-  return { repoPath: path, serverPath: null };
+  return { repoPath, serverPath };
 }
 
 export function issueTitle(repoPath, test) {
-  return `${LABEL}: ${repoPath} — ${test}`;
+  return `${LABEL}: ${repoPath} — ${noMentions(test)}`;
 }
 
 /** Text in a fence no line of it can close. */
@@ -83,16 +153,18 @@ export function sightingComment({ runUrl, at, error }) {
     `<!-- ci:flake sighting run=${runUrl} at=${at} -->`,
     `**Sighting** at ${at}: ${runUrl}`,
     "",
-    fenced(excerpt.trimEnd() || "(no error text)"),
+    fenced(noMentions(excerpt.trimEnd()) || "(no error text)"),
   ].join("\n");
 }
 
-/** The sightings recorded in an issue's comments, one per run. */
-export function parseSightings(comments) {
+/** The sightings recorded in an issue's comments by SIGHTERS, one per run. */
+export function parseSightings(comments, sighters = SIGHTERS) {
   const byRun = new Map();
   for (const c of comments) {
+    if (!sighters.includes(c.user?.login)) continue;
     const m = SIGHTING.exec(c.body ?? "");
-    if (m && !byRun.has(m[1])) byRun.set(m[1], { runUrl: m[1], at: m[2] });
+    if (m && RUN_URL.test(m[1]) && !byRun.has(m[1]))
+      byRun.set(m[1], { runUrl: m[1], at: m[2] });
   }
   return [...byRun.values()];
 }
@@ -104,8 +176,10 @@ export function recentSightings(sightings, now = new Date()) {
 }
 
 function validateSighting({ runUrl, test }) {
-  if (!/^https:\/\/github\.com\/\S+$/.test(runUrl ?? "")) {
-    throw new Error(`run URL "${runUrl}": a https://github.com/… link`);
+  if (!RUN_URL.test(runUrl ?? "")) {
+    throw new Error(
+      `run URL "${runUrl}": https://github.com/malloydata/publisher/actions/runs/<id>[/job/<id>]`,
+    );
   }
   if (!test || !test.trim() || /[\r\n]/.test(test) || test.length > 200) {
     throw new Error("--test: the failing test's name, one line");
@@ -134,16 +208,16 @@ export async function sighting({
   error = "",
   now = new Date(),
   identity = null,
+  root = REPO_ROOT,
 }) {
   validateSighting({ runUrl, test });
   const R = repo();
-  const { repoPath, serverPath } = normalizeSpec(spec);
+  const { repoPath, serverPath } = normalizeSpec(spec, root);
   const title = issueTitle(repoPath, test);
   const at = now.toISOString();
 
-  const open = await request(
-    "GET",
-    `/repos/${R}/issues?labels=${encodeURIComponent(LABEL)}&state=open&per_page=100`,
+  const open = await paginate(
+    `/repos/${R}/issues?labels=${encodeURIComponent(LABEL)}&state=open`,
   );
   let issue = open.find((i) => i.title === title && !i.pull_request);
   const created = !issue;
@@ -152,9 +226,9 @@ export async function sighting({
       title,
       labels: [LABEL],
       body: [
-        `A CI failure believed flaky: \`${test}\` in \`${repoPath}\`.`,
+        `A CI failure believed flaky: ${codeSpan(test)} in ${codeSpan(repoPath)}.`,
         "",
-        `Each sighting is a comment below. A second sighting within ${WINDOW_DAYS} days labels this \`bug\` and quarantines the spec for at most ${MAX_QUARANTINE_DAYS} days, owned by \`${OWNER}\`, unless it is on a security path. The daily triage agent picks up every open \`${LABEL}\` issue first and hands it to the patch agent ([patch-triage](https://github.com/${R}/blob/main/.claude/skills/patch-triage/SKILL.md)); the fix PR runs \`bun scripts/ci/flake.mjs release <this issue>\` to take it out of quarantine.`,
+        `Each sighting is a comment below. A second sighting within ${WINDOW_DAYS} days labels this \`bug\` and quarantines the spec for at most ${MAX_QUARANTINE_DAYS} days, owned by \`${OWNER}\`, unless it is a security test. The daily triage agent picks up every open \`${LABEL}\` issue first and hands it to the patch agent ([patch-triage](https://github.com/${R}/blob/main/.claude/skills/patch-triage/SKILL.md)); the fix PR runs \`bun scripts/ci/flake.mjs release <this issue>\` to take it out of quarantine.`,
         "",
         "Recorded by `scripts/ci/flake.mjs`.",
       ].join("\n"),
@@ -162,16 +236,13 @@ export async function sighting({
   }
   const n = issue.number;
 
-  const comments = await request(
-    "GET",
-    `/repos/${R}/issues/${n}/comments?per_page=100`,
-  );
+  const comments = await paginate(`/repos/${R}/issues/${n}/comments`);
   const prior = parseSightings(comments);
   if (!prior.some((s) => s.runUrl === runUrl)) {
-    await request("POST", `/repos/${R}/issues/${n}/comments`, {
+    const posted = await request("POST", `/repos/${R}/issues/${n}/comments`, {
       body: sightingComment({ runUrl, at, error }),
     });
-    prior.push({ runUrl, at });
+    prior.push(...parseSightings([posted]));
   }
   const recent = recentSightings(prior, now);
   const result = { issue: n, created, sightings: recent.length };
@@ -186,12 +257,12 @@ export async function sighting({
     });
   }
 
-  const security = securityPathOf(repoPath);
+  const security = securityReason(repoPath, root);
   if (security) {
     await upsertComment(
       n,
       "<!-- ci:flake security-path -->",
-      `Seen ${recent.length} times in ${WINDOW_DAYS} days, but \`${repoPath}\` is on the security path \`${security}\`, so it is **not quarantined**: the test stays blocking and must be fixed first.`,
+      `Seen ${recent.length} times in ${WINDOW_DAYS} days, but ${codeSpan(repoPath)} is a security test (${noMentions(security)}), so it is **not quarantined**: the test stays blocking and must be fixed first.`,
     );
     return { ...result, action: "security-blocking" };
   }
@@ -199,7 +270,7 @@ export async function sighting({
     await upsertComment(
       n,
       "<!-- ci:flake not-quarantinable -->",
-      `Seen ${recent.length} times in ${WINDOW_DAYS} days. The quarantine covers the server suites only, so \`${repoPath}\` stays blocking and is fixed first.`,
+      `Seen ${recent.length} times in ${WINDOW_DAYS} days. The quarantine covers the server suites only, so ${codeSpan(repoPath)} stays blocking and is fixed first.`,
     );
     return { ...result, action: "not-quarantinable" };
   }
@@ -228,8 +299,7 @@ async function openQuarantinePr({
   const owner = R.split("/")[0];
   const branch = `ci/flake-quarantine-${issue}`;
 
-  const pulls = await request(
-    "GET",
+  const pulls = await paginate(
     `/repos/${R}/pulls?state=open&head=${encodeURIComponent(`${owner}:${branch}`)}`,
   );
   if (pulls.length > 0) {
@@ -241,22 +311,28 @@ async function openQuarantinePr({
     `/repos/${R}/contents/${QUARANTINE_REPO_PATH}?ref=main`,
   );
   const doc = JSON.parse(Buffer.from(file.content, "base64").toString("utf8"));
-  if (doc.files.some((f) => f.issue === issue || f.path === serverPath)) {
+  const listed = doc.files.find((f) => f.path === serverPath);
+  if (listed?.issues.some((i) => i.issue === issue)) {
     return { action: "already-quarantined" };
   }
   // A spec that is not on main cannot be listed: this throws on a 404.
   await request("GET", `/repos/${R}/contents/${repoPath}?ref=main`);
 
-  const quarantinedAt = utcDate(now);
-  const expiresAt = utcDate(now, MAX_QUARANTINE_DAYS);
-  doc.files.push({
-    path: serverPath,
-    test,
-    issue,
-    owner: OWNER,
-    quarantinedAt,
-    expiresAt,
-  });
+  let expiresAt;
+  if (listed) {
+    // A second flaky test in a listed file joins its entry, expiry unchanged.
+    listed.issues.push({ issue, test });
+    expiresAt = listed.expiresAt;
+  } else {
+    expiresAt = utcDate(now, MAX_QUARANTINE_DAYS);
+    doc.files.push({
+      path: serverPath,
+      issues: [{ issue, test }],
+      owner: OWNER,
+      quarantinedAt: utcDate(now),
+      expiresAt,
+    });
+  }
 
   const main = await request("GET", `/repos/${R}/git/ref/heads/main`);
   try {
@@ -289,9 +365,9 @@ async function openQuarantinePr({
     head: branch,
     base: "main",
     body: [
-      `Refs #${issue}: \`${test}\` flaked twice within ${WINDOW_DAYS} days.`,
+      `Refs #${issue}: ${codeSpan(test)} flaked twice within ${WINDOW_DAYS} days.`,
       "",
-      `Adds \`${serverPath}\` to \`${QUARANTINE_REPO_PATH}\`, owned by \`${OWNER}\` and expiring on ${expiresAt}. Until then it runs in \`Linux: quarantined tests (not required)\` and no longer fails required CI. On ${expiresAt} it blocks again and the drift tier fails naming #${issue}, unless the fix has merged and removed the entry (\`bun scripts/ci/flake.mjs release ${issue}\`).`,
+      `${listed ? "Adds the issue to the entry for" : "Adds"} ${codeSpan(serverPath)} in \`${QUARANTINE_REPO_PATH}\`, owned by \`${OWNER}\` and expiring on ${expiresAt}. Until then it runs in \`Linux: quarantined tests (not required)\` and no longer fails required CI. On ${expiresAt} it blocks again and the drift tier fails naming #${issue}, unless the fix has merged and released it (\`bun scripts/ci/flake.mjs release ${issue}\`).`,
       "",
       "Opened by `scripts/ci/flake.mjs sighting`.",
     ].join("\n"),
@@ -299,36 +375,61 @@ async function openQuarantinePr({
   await upsertComment(
     issue,
     "<!-- ci:flake quarantine -->",
-    `Second sighting in ${WINDOW_DAYS} days: #${pr.number} quarantines \`${serverPath}\` until ${expiresAt}, owned by \`${OWNER}\`. The daily triage agent fixes it first; quarantine is the backstop.`,
+    `Second sighting in ${WINDOW_DAYS} days: #${pr.number} quarantines ${codeSpan(serverPath)} until ${expiresAt}, owned by \`${OWNER}\`. The daily triage agent fixes it first; quarantine is the backstop.`,
   );
   return { action: "quarantine-pr-opened", pr: pr.number };
 }
 
+/** Whether a GitHub issue is closed. */
+async function issueClosed(number) {
+  const issue = await request("GET", `/repos/${repo()}/issues/${number}`);
+  return issue.state === "closed";
+}
+
 /**
- * Remove an issue's entry from the local quarantine list, for the fix PR to
- * commit. Returns the removed entries; throws when there are none.
+ * Take `issue` off its file's entry in the local quarantine list, for the fix
+ * PR to commit. The entry is removed only when every other issue on it has
+ * closed. Returns { path, removed, open }: whether the entry went, and the
+ * issues still holding it. Throws when no entry names the issue.
  */
-export function releaseEntry(issue, path = QUARANTINE_FILE) {
+export async function releaseEntry(
+  issue,
+  path = QUARANTINE_FILE,
+  isClosed = issueClosed,
+) {
   const doc = JSON.parse(readFileSync(path, "utf8"));
-  const removed = doc.files.filter((f) => f.issue === issue);
-  if (removed.length === 0) {
+  const entry = doc.files.find((f) => f.issues.some((i) => i.issue === issue));
+  if (!entry) {
     throw new Error(`no quarantine entry names #${issue} in ${path}`);
   }
-  doc.files = doc.files.filter((f) => f.issue !== issue);
+  const others = entry.issues.filter((i) => i.issue !== issue);
+  const open = [];
+  for (const other of others) {
+    if (!(await isClosed(other.issue))) open.push(other.issue);
+  }
+  if (open.length === 0) {
+    doc.files = doc.files.filter((f) => f !== entry);
+  } else {
+    entry.issues = others;
+  }
   writeFileSync(path, `${JSON.stringify(doc, null, 3)}\n`);
-  return removed;
+  return { path: entry.path, removed: open.length === 0, open };
 }
 
 async function release(issue, pr) {
-  const removed = releaseEntry(issue);
-  for (const f of removed) {
-    console.log(`removed ${f.path} (#${issue}) from the quarantine list`);
-  }
+  const { path, removed, open } = await releaseEntry(issue);
+  console.log(
+    removed
+      ? `removed ${path} from the quarantine list (#${issue})`
+      : `took #${issue} off ${path}; it stays quarantined for ${open.map((n) => `#${n}`).join(", ")}`,
+  );
   if (pr) {
     await upsertComment(
       issue,
       "<!-- ci:flake release -->",
-      `#${pr} fixes the flake and takes \`${removed.map((f) => f.path).join("`, `")}\` out of quarantine; it blocks again once that merges.`,
+      removed
+        ? `#${pr} fixes the flake and takes ${codeSpan(path)} out of quarantine; it blocks again once that merges.`
+        : `#${pr} fixes this flake; ${codeSpan(path)} stays quarantined for ${open.map((n) => `#${n}`).join(", ")}.`,
     );
   }
 }
@@ -372,7 +473,7 @@ if (import.meta.main) {
       });
       console.log(JSON.stringify(result));
     } else if (command === "release" && /^\d+$/.test(arg ?? "")) {
-      if (values.pr) ensureToken();
+      ensureToken();
       await release(Number(arg), values.pr ? Number(values.pr) : null);
     } else {
       throw new Error(USAGE);
