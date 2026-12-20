@@ -2,7 +2,7 @@
 id: misplaced-bare-gate-refused-as-empty
 repo: malloydata/publisher
 introducing_pr: 2865
-base_sha: 99fc5e3c1742cc045a2beabcf677d1b9b9762031
+base_sha: 2e09900b1fd0ba67cf7b68c82eec11ae52087922
 head_sha: 310537e3a4296d378f0b57147f8de90d09c9f888
 miss_class: review-never-flagged
 found_by: escaped-defect
@@ -25,6 +25,8 @@ over field, join and query notes, not only a source's own notes. A gate on a fie
 whatever its condition, and the existing misplacement refusal must win; restrict the empty-gate
 check to the notes where a gate is enforced. The failing
 `tests/component/authorize/load_validation.spec.ts` on this PR's CI is this change, not a flake.
+
+Key terms: misplaced, field
 
 ## Control added
 

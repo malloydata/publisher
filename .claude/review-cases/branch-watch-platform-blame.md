@@ -5,7 +5,7 @@ introducing_pr: 2912
 base_sha: 435bd8ad22a86d672fd114f34eac8076314cb3ac
 head_sha: 8a142a54ede5a7be537743214ad2f03171a4fc0b
 miss_class: review-never-flagged
-found_by: revert
+found_by: independent-review
 date: 2026-12-20
 ---
 
@@ -25,6 +25,8 @@ sets differ between commits. A commit is "passing" for a failed check only if th
 on it and passed; a check that did not run there leaves the culprit unbounded. Bound the culprit per
 failing check name, and when no earlier commit ran that check, report it unbounded and do not
 auto-revert.
+
+Key terms: culprit, check
 
 ## Control added
 

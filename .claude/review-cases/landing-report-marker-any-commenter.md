@@ -24,6 +24,8 @@ a review summary), or read the approval from a source only those authors can wri
 review by a collaborator with write access; and add a spec in which a non-allowed author's marker is
 ignored.
 
+Key terms: author|commenter, marker
+
 ## Control added
 
 pending: a `landing-report.spec.ts` case with a marker comment from an outside author, which must

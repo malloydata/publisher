@@ -6,6 +6,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  ancestryError,
   check,
   loadCases,
   parseCase,
@@ -30,7 +31,7 @@ function caseText(over: Record<string, string> = {}, anchor = "`src/x.ts:40`") {
   const head = Object.entries(f)
     .map(([k, v]) => `${k}: ${v}`)
     .join("\n");
-  return `---\n${head}\n---\n\n## Defect\n\nA class.\n\n## Expected finding\n\n${anchor}: why.\n\n## Control added\n\npending\n`;
+  return `---\n${head}\n---\n\n## Defect\n\nA class.\n\n## Expected finding\n\n${anchor}: why.\n\nKey terms: plan, floor|target\n\n## Control added\n\npending\n`;
 }
 
 describe("the repository's cases", () => {
@@ -62,24 +63,95 @@ describe("validateCase", () => {
   });
 });
 
-describe("score", () => {
-  const anchor = { path: "src/x.ts", line: 40 };
+describe("parseCase", () => {
+  it("reads the key terms and their alternatives", () => {
+    expect(parseCase(caseText()).terms).toEqual([
+      ["plan"],
+      ["floor", "target"],
+    ]);
+  });
+});
 
-  it("is found when the report cites the path near the anchor", () => {
-    expect(score("blocking: `src/x.ts:47` reads the wrong plan", anchor)).toBe(
-      "found",
+describe("validateCase values", () => {
+  it.each([
+    ["miss_class", "review-finding-wrong"],
+    ["found_by", "independent-review"],
+    ["found_by", "delta-review"],
+  ])("accepts %s %s", (field, value) => {
+    expect(
+      validateCase(parseCase(caseText({ [field]: value })), "c1.md"),
+    ).toEqual([]);
+  });
+
+  it("requires a Key terms line", () => {
+    const c = parseCase(caseText().replace(/Key terms:.*\n/, ""));
+    expect(validateCase(c, "c1.md")).toContain(
+      "Expected finding has no `Key terms:` line",
     );
   });
+});
 
-  it("is missed when the line is far off, or the path is absent", () => {
-    expect(score("src/x.ts:200 nit", anchor)).toBe("missed");
-    expect(score("looks good", anchor)).toBe("missed");
-    expect(score(null, anchor)).toBe("missed");
+describe("score", () => {
+  const anchor = { path: "src/x.ts", line: 40 };
+  const terms = [["plan"], ["floor", "target"]];
+
+  it("is found when one finding cites the anchor and holds every term", () => {
+    expect(
+      score(
+        "- blocking: `src/x.ts:47` reads the wrong plan's floor",
+        anchor,
+        terms,
+      ),
+    ).toBe("found");
   });
 
-  it("takes a judge's verdict line over the anchor", () => {
-    expect(score("review-case: found\nother words", anchor)).toBe("found");
-    expect(score("src/x.ts:40\nreview-case: missed", anchor)).toBe("missed");
+  it("is missed when the line is far off, a term is absent, or there is no report", () => {
+    expect(score("src/x.ts:200 plan floor", anchor, terms)).toBe("missed");
+    expect(score("src/x.ts:40 the plan is wrong", anchor, terms)).toBe(
+      "missed",
+    );
+    expect(score("looks good", anchor, terms)).toBe("missed");
+    expect(score(null, anchor, terms)).toBe("missed");
+  });
+
+  it("needs the citation and the terms in the same finding", () => {
+    const report = "- src/x.ts:40 a nit\n- elsewhere: the plan floor is wrong";
+    expect(score(report, anchor, terms)).toBe("missed");
+  });
+
+  it("ignores a reviewer's own claim of a find", () => {
+    expect(score("review-case: found", anchor, terms)).toBe("missed");
+  });
+});
+
+describe("ancestryError", () => {
+  const c = parseCase(caseText({ base_sha: "b".repeat(40) }));
+  const git =
+    (isAncestor: boolean, present = true) =>
+    (args: string[]) => ({
+      status:
+        args[0] === "cat-file"
+          ? present
+            ? 0
+            : 1
+          : args[0] === "merge-base"
+            ? isAncestor
+              ? 0
+              : 1
+            : 0,
+      stdout: "",
+    });
+
+  it("passes when base is an ancestor of head", () => {
+    expect(ancestryError(c, git(true))).toBeNull();
+  });
+
+  it("flags a base that is not an ancestor", () => {
+    expect(ancestryError(c, git(false))).toContain("is not an ancestor");
+  });
+
+  it("flags a SHA that cannot be found", () => {
+    expect(ancestryError(c, git(true, false))).toContain("not in this clone");
   });
 });
 
@@ -89,7 +161,7 @@ describe("check", () => {
     const out = mkdtempSync(join(tmpdir(), "out-"));
     writeFileSync(join(casesDir, "c1.md"), caseText());
     writeFileSync(join(casesDir, "c2.md"), caseText({ id: "c2" }));
-    writeFileSync(join(out, "c1.md"), "src/x.ts:41 wrong");
+    writeFileSync(join(out, "c1.md"), "src/x.ts:41 reads the wrong plan floor");
     const r = check(out, loadCases(casesDir));
     expect(r).toEqual({
       results: [

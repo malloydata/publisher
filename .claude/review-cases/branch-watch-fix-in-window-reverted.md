@@ -5,7 +5,7 @@ introducing_pr: 2912
 base_sha: 8a142a54ede5a7be537743214ad2f03171a4fc0b
 head_sha: 16654cec67300f39920cf2f973e9a119f56f3fde
 miss_class: review-never-flagged
-found_by: revert
+found_by: independent-review
 date: 2026-12-20
 ---
 
@@ -21,6 +21,8 @@ still sees the old red commit and opens the revert, undoing a merge whose fix ha
 `scripts/release/branch-watch.mjs:423`: the revert decision reads only elapsed time against the
 window. It must also ask whether a fix-labelled PR merged after the culprit: if one did and its
 checks are pending, hold until they finish, and revert only when the fix's own run is red.
+
+Key terms: fix, pending|running, revert
 
 ## Control added
 

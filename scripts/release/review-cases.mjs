@@ -7,20 +7,25 @@
 //   node scripts/release/review-cases.mjs check <reviewer-output-dir> [--cases <dir>]
 //
 // A case is `.claude/review-cases/<id>.md` (README.md there gives the shape).
-// `list` validates every case and prints one line each; a malformed case
-// exits 1. `check` reads the reviewer's report for each case from
-// `<reviewer-output-dir>/<id>.md` (or `.txt`) and scores it:
+// `list` validates every case, checks that its base_sha is an ancestor of its
+// head_sha (fetching a SHA this clone lacks from origin), and prints one line
+// each; a malformed case exits 1. `check` reads the reviewer's report for each
+// case from `<reviewer-output-dir>/<id>.md` (or `.txt`) and scores it:
 //
-//   found   the report holds a `review-case: found` line (a judge's verdict),
-//           or, with no verdict line, names the expected finding's path with a
-//           line within LINE_SLACK of its anchor;
-//   missed  a `review-case: missed` line, no such mention, or no report.
+//   found   one finding in the report (a paragraph, list item or heading block)
+//           cites the expected finding's path with a line within LINE_SLACK of
+//           its anchor, and holds every key term of the case;
+//   missed  anything else, a missing report included.
 //
-// Replaying a reviewer is an agent's job (the pr-review skill on the case's
-// base_sha..head_sha); this script only scores what it wrote. Exit codes:
-// 0 scored (whatever the score), 1 a malformed case, 2 bad arguments.
+// The score is mechanical on purpose: nothing the reviewer writes about its
+// own result counts, and the reviewer replaying a case is given only the PR
+// number and the diff, never the case file, so it cannot aim at the terms.
+// Replaying is an agent's job (the pr-review skill on base_sha..head_sha);
+// this script only scores what it wrote. Exit codes: 0 scored (whatever the
+// score), 1 a malformed case, 2 bad arguments or a missing output directory.
 
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -33,8 +38,15 @@ export const MISS_CLASSES = [
   "test-could-not-fail",
   "review-never-flagged",
   "review-flagged-dismissed",
+  "review-finding-wrong",
 ];
-export const FOUND_BY = ["revert", "escaped-defect", "human-review"];
+export const FOUND_BY = [
+  "revert",
+  "escaped-defect",
+  "human-review",
+  "independent-review",
+  "delta-review",
+];
 export const FIELDS = [
   "id",
   "repo",
@@ -50,7 +62,9 @@ export const SECTIONS = ["Defect", "Expected finding", "Control added"];
 /** How far a reviewer's line may be from the anchor and still count. */
 export const LINE_SLACK = 15;
 
-/** Parses one case's text: `{ fields, sections, anchor }`. */
+/** Parses one case's text: `{ fields, sections, anchor, terms }`. `terms` is
+ * the Expected finding's `Key terms:` line, each term a list of alternatives
+ * (`a|b`), lower-cased. */
 export function parseCase(text) {
   const m = /^---\n([\s\S]*?)\n---\n/.exec(text);
   const fields = {};
@@ -68,7 +82,19 @@ export function parseCase(text) {
   }
   const a = /`([^`\s:]+):(\d+)`/.exec(sections["Expected finding"] ?? "");
   const anchor = a ? { path: a[1], line: Number(a[2]) } : null;
-  return { fields, sections, anchor };
+  const k = /^Key terms:\s*(.+)$/m.exec(sections["Expected finding"] ?? "");
+  const terms = k
+    ? k[1]
+        .split(",")
+        .map((t) =>
+          t
+            .split("|")
+            .map((alt) => alt.trim().toLowerCase())
+            .filter(Boolean),
+        )
+        .filter((t) => t.length)
+    : [];
+  return { fields, sections, anchor, terms };
 }
 
 /** The problems with one parsed case, given its file name; empty when valid. */
@@ -97,6 +123,8 @@ export function validateCase(c, file) {
     if (!c.sections[s]) errs.push(`missing section ## ${s}`);
   if (c.sections["Expected finding"] && !c.anchor)
     errs.push("Expected finding has no `path:line` anchor");
+  if (c.sections["Expected finding"] && !c.terms.length)
+    errs.push("Expected finding has no `Key terms:` line");
   return errs;
 }
 
@@ -111,16 +139,31 @@ export function loadCases(dir = CASES_DIR) {
     });
 }
 
-/** Scores one reviewer report against a case's anchor: "found" or "missed". */
-export function score(report, anchor) {
-  if (report == null) return "missed";
-  const verdict = /^\s*review-case:\s*(found|missed)\s*$/im.exec(report);
-  if (verdict) return verdict[1].toLowerCase();
-  if (!anchor) return "missed";
+/** A report split into findings: paragraphs, list items and heading blocks. */
+export function findings(report) {
+  return report
+    .split(/\n\s*\n|\n(?=\s*(?:[-*+]|\d+\.|#{1,6})\s)/)
+    .map((f) => f.trim())
+    .filter(Boolean);
+}
+
+/**
+ * Scores one reviewer report: "found" when one finding cites `anchor.path`
+ * within LINE_SLACK lines of `anchor.line` and holds every term of `terms`
+ * (any one alternative of each), else "missed".
+ */
+export function score(report, anchor, terms = []) {
+  if (report == null || !anchor) return "missed";
   const esc = anchor.path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const re = new RegExp(`${esc}(?::|#L| line |, line )(\\d+)`, "g");
-  for (const m of report.matchAll(re))
-    if (Math.abs(Number(m[1]) - anchor.line) <= LINE_SLACK) return "found";
+  const cite = new RegExp(`${esc}(?::|#L| line |, line )(\\d+)`, "g");
+  for (const f of findings(report)) {
+    const near = [...f.matchAll(cite)].some(
+      (m) => Math.abs(Number(m[1]) - anchor.line) <= LINE_SLACK,
+    );
+    const lower = f.toLowerCase();
+    if (near && terms.every((alts) => alts.some((a) => lower.includes(a))))
+      return "found";
+  }
   return "missed";
 }
 
@@ -133,11 +176,38 @@ export function readReport(dir, id) {
   return null;
 }
 
+/** Runs git in the repository root: `{ status, stdout }`. */
+export function defaultGit(args) {
+  const r = spawnSync("git", args, {
+    cwd: fileURLToPath(new URL("../..", import.meta.url)),
+    encoding: "utf8",
+  });
+  return { status: r.status, stdout: r.stdout ?? "" };
+}
+
+/**
+ * The ancestry problem with a case, or null: its base_sha must be an ancestor
+ * of its head_sha, or the reviewable diff is not base..head. A SHA this clone
+ * lacks is fetched from origin once.
+ */
+export function ancestryError(c, git = defaultGit) {
+  const { base_sha: base, head_sha: head } = c.fields;
+  for (const sha of [base, head]) {
+    if (git(["cat-file", "-e", `${sha}^{commit}`]).status === 0) continue;
+    git(["fetch", "-q", "--no-tags", "origin", sha]);
+    if (git(["cat-file", "-e", `${sha}^{commit}`]).status !== 0)
+      return `${sha} is not in this clone or on origin`;
+  }
+  if (git(["merge-base", "--is-ancestor", base, head]).status !== 0)
+    return `base_sha ${base.slice(0, 10)} is not an ancestor of head_sha ${head.slice(0, 10)}; use git merge-base`;
+  return null;
+}
+
 /** Scores every case: `{ results: [{ id, result }], found, total }`. */
 export function check(outDir, cases) {
   const results = cases.map(({ case: c }) => ({
     id: c.fields.id,
-    result: score(readReport(outDir, c.fields.id), c.anchor),
+    result: score(readReport(outDir, c.fields.id), c.anchor, c.terms),
   }));
   return {
     results,
@@ -165,7 +235,17 @@ function main(argv) {
     );
     return 2;
   }
+  if (cmd === "check" && !(existsSync(out) && statSync(out).isDirectory())) {
+    console.error(`no reviewer output directory at ${out}`);
+    return 2;
+  }
   const cases = loadCases(dir);
+  if (cmd === "list")
+    for (const c of cases)
+      if (!c.errors.length) {
+        const e = ancestryError(c.case);
+        if (e) c.errors.push(e);
+      }
   const bad = cases.filter((c) => c.errors.length);
   for (const b of bad) console.error(`${b.file}: ${b.errors.join("; ")}`);
   if (bad.length) return 1;

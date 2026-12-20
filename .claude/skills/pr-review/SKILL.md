@@ -69,14 +69,18 @@ the case and its control travel together:
    (`gh pr view <n> --json reviews,comments,statusCheckRollup`), and the commit that carries the
    defect.
 2. **Classify the miss**, exactly one: `no-test`, `test-could-not-fail`, `review-never-flagged`,
-   `review-flagged-dismissed`.
+   `review-flagged-dismissed`, or `review-finding-wrong` (a review finding was itself wrong and the
+   fix built on it carried the defect: a finding's claim about the release process or a contract
+   is checked like the author's claims). Record who found it: `revert`, `escaped-defect`,
+   `human-review`, `independent-review` or `delta-review`.
 3. **Pick the cheapest control that holds**, stopping at the first that would have caught it: a test
    at the tier that owns the behavior, an existing lint, a [REVIEW.md](../../../REVIEW.md) rule a
    reviewer can check from the diff, then an edit to this card. One control per miss; a rule states
    the bar, never the incident.
 4. **Save the case** as `.claude/review-cases/<id>.md` in the
    [shared shape](../../review-cases/README.md), with `base_sha..head_sha` the diff that carries the
-   defect, and the `path:line` a correct review would cite. Keep it public-safe: no customer or
+   defect (`base_sha` an ancestor of `head_sha`, such as the merge-base), the `path:line` a correct
+   review would cite, and its key terms. A miss the diff cannot show is not a case. Keep it public-safe: no customer or
    deployment names, and a security case written at class level.
 
 Your record is how many cases you catch when replayed at their `head_sha`

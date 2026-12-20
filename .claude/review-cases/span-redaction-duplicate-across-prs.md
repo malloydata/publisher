@@ -23,6 +23,8 @@ same change to the same function. Drop this commit (or rebase onto #2874 and kee
 Before a review, list the open and recently merged PRs that touch each changed function
 (`gh pr list --search <file>`), and report any overlap as a finding.
 
+Key terms: 2874, duplicat|overlap
+
 ## Control added
 
 pending: a pr-review step that lists open and recently merged PRs touching the changed files and
