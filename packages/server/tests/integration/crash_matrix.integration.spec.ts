@@ -201,9 +201,9 @@ const MODELS: Record<string, string[]> = {
    "run-between-targets": [
       "##! experimental.persistence",
       'source: base is filedb.sql("SELECT random() AS r")',
-      '#@ persist name="between_a"',
+      '#(materialize) name="between_a"',
       "source: a is base -> { select: r }",
-      '#@ persist name="between_b"',
+      '#(materialize) name="between_b"',
       "source: b is a -> { select: r }",
    ],
    // A build statement that runs for minutes unless it is interrupted
@@ -211,7 +211,7 @@ const MODELS: Record<string, string[]> = {
    "run-sigterm": [
       "##! experimental.persistence",
       'source: base is duckdb.sql("SELECT sum(range) AS n FROM range(987654321987)")',
-      '#@ persist name="sigterm_summary"',
+      '#(materialize) name="sigterm_summary"',
       "source: summary is base -> { group_by: n }",
    ],
 };
@@ -244,7 +244,7 @@ function packageDir(
          MODELS[name] ?? [
             "##! experimental.persistence",
             `source: base is ${connection}.sql("SELECT ${n} as n")`,
-            `#@ persist name="${fileDb ? FILE_DB_TABLE : "summary"}"`,
+            `#(materialize) name="${fileDb ? FILE_DB_TABLE : "summary"}"`,
             "source: summary is base -> { group_by: n }",
          ]
       ).join("\n") + "\n",

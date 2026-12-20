@@ -48,16 +48,16 @@ function snapshot(over: Partial<PlanSnapshot> = {}): PlanSnapshot {
 describe("incrementalTwinText", () => {
    it("drops the incremental keys above the named sources only", () => {
       const text = [
-         '#@ persist refresh="incremental" storage=lake merge_key="a"',
+         '#(materialize) refresh="incremental" storage=lake merge_key="a"',
          "source: q(p::number) is t -> { group_by: a }",
-         '#@ persist refresh="incremental" watermark="a"',
+         '#(materialize) refresh="incremental" watermark="a"',
          "source: r is t -> { group_by: a }",
       ].join("\n");
       expect(incrementalTwinText(text, new Set(["q"]))).toBe(
          [
-            "#@ persist storage=lake",
+            "#(materialize) storage=lake",
             "source: q(p::number) is t -> { group_by: a }",
-            '#@ persist refresh="incremental" watermark="a"',
+            '#(materialize) refresh="incremental" watermark="a"',
             "source: r is t -> { group_by: a }",
          ].join("\n"),
       );

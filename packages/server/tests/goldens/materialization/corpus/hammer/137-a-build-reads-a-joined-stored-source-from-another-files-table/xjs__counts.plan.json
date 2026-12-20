@@ -1,76 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 29,
-              "line": 4
-            },
-            "start": {
-              "character": 0,
-              "line": 4
-            }
-          },
-          "url": "<hammer>/xjs/counts.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"counts\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "counts.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"xjs_counts\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "counts"
-      },
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 28,
-              "line": 3
-            },
-            "start": {
-              "character": 0,
-              "line": 3
-            }
-          },
-          "url": "<hammer>/xjs/daily.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "daily.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"xjs_daily\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "daily"
-      },
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 29,
-              "line": 3
-            },
-            "start": {
-              "character": 0,
-              "line": 3
-            }
-          },
-          "url": "<hammer>/xjs/rollup.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "rollup.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"xjs_rollup\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "rollup"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -128,7 +58,6 @@
         "persist": {
           "name": "xjs_counts"
         },
-        "persistSynonym": true,
         "sourceID": "counts@<hammer>/xjs/counts.malloy",
         "sourceName": "counts",
         "storedColumns": [
@@ -157,33 +86,9 @@
             "dimension": "total_amount"
           }
         ],
-        "joinedStored": [
-          {
-            "carried": true,
-            "crossFile": {
-              "modelFile": "<hammer>/xjs/counts.malloy"
-            },
-            "declaration": {
-              "range": {
-                "end": {
-                  "character": 1,
-                  "line": 8
-                },
-                "start": {
-                  "character": 8,
-                  "line": 5
-                }
-              },
-              "url": "<hammer>/xjs/counts.malloy"
-            },
-            "sourceID": "counts@<hammer>/xjs/counts.malloy",
-            "sourceName": "counts"
-          }
-        ],
         "persist": {
           "name": "xjs_daily"
         },
-        "persistSynonym": true,
         "sourceID": "daily@<hammer>/xjs/daily.malloy",
         "sourceName": "daily",
         "storedColumns": [
@@ -238,7 +143,6 @@
         "persist": {
           "name": "xjs_rollup"
         },
-        "persistSynonym": true,
         "sourceID": "rollup@<hammer>/xjs/rollup.malloy",
         "sourceName": "rollup",
         "storedColumns": [
@@ -355,7 +259,7 @@
         "refresh": null,
         "sourceEntityId": "748dac11f444f53842523932f993d2ca170b6b34b72f943a81a3e0e856f4e932",
         "sourceID": "counts@<hammer>/xjs/counts.malloy",
-        "sql": "sha256:db282f2cba4b4cdb"
+        "sql": "sha256:5b6c9ba6096029df"
       },
       "daily@<hammer>/xjs/daily.malloy": {
         "addressScheme": "publisher-stored/1",
@@ -389,7 +293,7 @@
         "refresh": null,
         "sourceEntityId": "f2e358a7ac6b173acad2af1752857655c0d92f3f2e82d541ece8e30e45b393b2",
         "sourceID": "daily@<hammer>/xjs/daily.malloy",
-        "sql": "sha256:77c2896eba182d64"
+        "sql": "sha256:fe95eaa08193a058"
       },
       "rollup@<hammer>/xjs/rollup.malloy": {
         "addressScheme": "publisher-stored/1",
@@ -423,7 +327,7 @@
         "refresh": null,
         "sourceEntityId": "6aeb93d15a699d2ec990e99e2c40b3540c21c3f64998179dc60aac0a60a2e5bf",
         "sourceID": "rollup@<hammer>/xjs/rollup.malloy",
-        "sql": "sha256:412cc55a0cc2d4c3"
+        "sql": "sha256:9457f7b9e6d8e1e4"
       }
     }
   }

@@ -1,53 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 28,
-              "line": 6
-            },
-            "start": {
-              "character": 0,
-              "line": 6
-            }
-          },
-          "url": "<hammer>/cig/cig.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "cig.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"cig_daily\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "daily"
-      },
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 29,
-              "line": 16
-            },
-            "start": {
-              "character": 0,
-              "line": 16
-            }
-          },
-          "url": "<hammer>/cig/cig.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "cig.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"cig_rollup\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "rollup"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -90,7 +43,6 @@
         "persist": {
           "name": "cig_daily"
         },
-        "persistSynonym": true,
         "sourceID": "daily@<hammer>/cig/cig.malloy",
         "sourceName": "daily",
         "storedColumns": [
@@ -154,7 +106,6 @@
         "persist": {
           "name": "cig_rollup"
         },
-        "persistSynonym": true,
         "sourceID": "rollup@<hammer>/cig/cig.malloy",
         "sourceName": "rollup",
         "storedColumns": [
@@ -243,7 +194,7 @@
         "refresh": null,
         "sourceEntityId": "98b2d05fbe18392605aa771800c965f5ea7dde1d0cbd4fa6030b3ad81182cd8d",
         "sourceID": "daily@<hammer>/cig/cig.malloy",
-        "sql": "sha256:64aea73eedac28ea"
+        "sql": "sha256:412203975611c8a6"
       },
       "rollup@<hammer>/cig/cig.malloy": {
         "addressScheme": "publisher-stored/1",
@@ -273,7 +224,7 @@
         "refresh": null,
         "sourceEntityId": "0a61686d0ad71ae2b9e2464bf0b24adda66fdc049acd8466f6ac30a93bc94619",
         "sourceID": "rollup@<hammer>/cig/cig.malloy",
-        "sql": "sha256:ff9a4cf8850dadf6"
+        "sql": "sha256:e9f90416ce44ae28"
       }
     }
   }

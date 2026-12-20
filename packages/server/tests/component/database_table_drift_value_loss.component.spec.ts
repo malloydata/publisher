@@ -149,7 +149,7 @@ source: raw is warehouse.sql("""
 }
 
 source: viewed is raw extend {
-  #@ persist
+  #(materialize)
   view: v_top is { group_by: cat; aggregate: top; order_by: 1 }
 }
 

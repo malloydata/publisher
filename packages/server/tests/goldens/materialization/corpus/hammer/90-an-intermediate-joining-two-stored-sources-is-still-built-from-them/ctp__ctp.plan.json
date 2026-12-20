@@ -1,76 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 28,
-              "line": 4
-            },
-            "start": {
-              "character": 0,
-              "line": 4
-            }
-          },
-          "url": "<hammer>/ctp/ctp.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "ctp.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ctp_daily\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "daily"
-      },
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 35,
-              "line": 10
-            },
-            "start": {
-              "character": 0,
-              "line": 10
-            }
-          },
-          "url": "<hammer>/ctp/ctp.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"daily_counts\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "ctp.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ctp_daily_counts\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "daily_counts"
-      },
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 29,
-              "line": 20
-            },
-            "start": {
-              "character": 0,
-              "line": 20
-            }
-          },
-          "url": "<hammer>/ctp/ctp.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "ctp.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ctp_rollup\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "rollup"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -112,7 +42,6 @@
         "persist": {
           "name": "ctp_daily"
         },
-        "persistSynonym": true,
         "sourceID": "daily@<hammer>/ctp/ctp.malloy",
         "sourceName": "daily",
         "storedColumns": [
@@ -144,7 +73,6 @@
         "persist": {
           "name": "ctp_daily_counts"
         },
-        "persistSynonym": true,
         "sourceID": "daily_counts@<hammer>/ctp/ctp.malloy",
         "sourceName": "daily_counts",
         "storedColumns": [
@@ -214,7 +142,6 @@
         "persist": {
           "name": "ctp_rollup"
         },
-        "persistSynonym": true,
         "sourceID": "rollup@<hammer>/ctp/ctp.malloy",
         "sourceName": "rollup",
         "storedColumns": [
@@ -313,7 +240,7 @@
         "refresh": null,
         "sourceEntityId": "15bfe49ed46cebd0d9137818247b13dbce214877d20a8bcccec72e56a4d7e851",
         "sourceID": "daily@<hammer>/ctp/ctp.malloy",
-        "sql": "sha256:2b284e4433e25273"
+        "sql": "sha256:4b0687fe6b865fda"
       },
       "daily_counts@<hammer>/ctp/ctp.malloy": {
         "addressScheme": "publisher-stored/1",
@@ -347,7 +274,7 @@
         "refresh": null,
         "sourceEntityId": "bb1864d8e3124cb7a8c8e81ad29ed64dec8dd51a266666ed71f14a30da320cda",
         "sourceID": "daily_counts@<hammer>/ctp/ctp.malloy",
-        "sql": "sha256:d33a41f35eb001cf"
+        "sql": "sha256:aac7f5a458d0a4d9"
       },
       "rollup@<hammer>/ctp/ctp.malloy": {
         "addressScheme": "publisher-stored/1",
@@ -381,7 +308,7 @@
         "refresh": null,
         "sourceEntityId": "70d3c8b13de06f2517a50c38471c29349b9baf697c0d13cc51e63c4e1863af53",
         "sourceID": "rollup@<hammer>/ctp/ctp.malloy",
-        "sql": "sha256:8b838eafeb1120a1"
+        "sql": "sha256:fd5784e407c5a4c3"
       }
     }
   }

@@ -1,30 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 88,
-              "line": 4
-            },
-            "start": {
-              "character": 0,
-              "line": 4
-            }
-          },
-          "url": "<hammer>/ivm/ivm.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"order_rows\": `name`, `refresh`, `watermark`, `merge_key` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "ivm.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ivm_rows\" refresh=\"incremental\" watermark=\"batch\" merge_key=\"order_id\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "order_rows"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -67,7 +43,6 @@
           "refresh": "incremental",
           "watermark": "batch"
         },
-        "persistSynonym": true,
         "sourceID": "order_rows@<hammer>/ivm/ivm.malloy",
         "sourceName": "order_rows",
         "storedColumns": [
@@ -158,7 +133,7 @@
         "refresh": "incremental",
         "sourceEntityId": "1b9faef5bc16af973b499dcb17947f206cafbce4ec9a454f021b0d448f105b40",
         "sourceID": "order_rows@<hammer>/ivm/ivm.malloy",
-        "sql": "sha256:4c9ea00b8753229d"
+        "sql": "sha256:d403860474395cf0"
       }
     }
   }

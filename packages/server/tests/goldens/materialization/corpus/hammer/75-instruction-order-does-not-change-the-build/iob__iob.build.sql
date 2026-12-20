@@ -6,21 +6,7 @@
 -- sourceID: daily@<hammer>/iob/iob.malloy
 -- connection: orders_pg
 -- sourceEntityId: 0947240b96050b3c3879f92d154f5258d504001dd378a165db07732fc1744be3
--- compiler key: 0416b96383e1693279bed5c6e6571eb4dc9d61869c7d0d21d4b3de0f37952c3c
--- build SQL:
-SELECT 
-   base."order_date" as "order_date",
-   COALESCE(SUM(base."amount"),0) as "total_amount"
-FROM public.iob_orders as base
-GROUP BY 1
-ORDER BY 1 desc NULLS LAST
-
--- ==== source rollup
--- sourceID: rollup@<hammer>/iob/iob.malloy
--- connection: orders_pg
--- reads: daily@<hammer>/iob/iob.malloy
--- sourceEntityId: ba0d16f3cc83aae9451ebcea55c807271b4ecf52f1937f630ee1a44e3b2691ff
--- compiler key: f2fb2227eff44a9017d6606a3f354fd44ea476f4aba3bc952a9cf144acaa30cc
+-- compiler key: f615b3d10c3aee2cd74d42d4da22b11ab788b0a4b03269d904f53aad8fee72c2
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -31,30 +17,50 @@ WITH __stage0 AS (
   ORDER BY 1 desc NULLS LAST
 )
 SELECT 
-   COALESCE(SUM(base."total_amount"),0) as "grand_total"
+   base."order_date" as "order_date",
+   base."total_amount" as "total_amount"
 FROM __stage0 as base
--- build SQL with every other planned source built:
+
+-- ==== source rollup
+-- sourceID: rollup@<hammer>/iob/iob.malloy
+-- connection: orders_pg
+-- reads: daily@<hammer>/iob/iob.malloy
+-- sourceEntityId: ba0d16f3cc83aae9451ebcea55c807271b4ecf52f1937f630ee1a44e3b2691ff
+-- compiler key: 9dd6b36745044dca49a17ac5ad50afed974f9b2fbc740384b952f53681de995e
+-- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."order_date" as "order_date",
+     COALESCE(SUM(base."amount"),0) as "total_amount"
+  FROM public.iob_orders as base
+  GROUP BY 1
+  ORDER BY 1 desc NULLS LAST
+)
+, __stage1 AS (
+  SELECT 
+     base."order_date" as "order_date",
+     base."total_amount" as "total_amount"
+  FROM __stage0 as base
+)
+, __stage2 AS (
+  SELECT 
+     COALESCE(SUM(base."total_amount"),0) as "grand_total"
+  FROM __stage1 as base
+)
 SELECT 
-   COALESCE(SUM(base."total_amount"),0) as "grand_total"
-FROM built.daily as base
+   base."grand_total" as "grand_total"
+FROM __stage2 as base
+-- build SQL with every other planned source built:
+WITH __stage0 AS (
+  SELECT 
+     COALESCE(SUM(base."total_amount"),0) as "grand_total"
+  FROM built.daily as base
+)
+SELECT 
+   base."grand_total" as "grand_total"
+FROM __stage0 as base
 
 -- generated files
-
--- ==== <hammer>/iob/iob.malloy
-##! experimental.persistence
-
-source: orders is orders_pg.table('public.iob_orders')
-
-                           
-source: daily is orders -> {
-  group_by: order_date
-  aggregate: total_amount is amount.sum()
-}
-
-                            
-source: rollup is daily -> {
-  aggregate: grand_total is total_amount.sum()
-}
 
 -- ==== <hammer>/iob/iob.malloy.0.materialize-build.malloy
 ##! experimental.persistence
@@ -62,10 +68,10 @@ source: rollup is daily -> {
 import { daily__mat } from 'iob.malloy.0.materialize-level.malloy'
 source: orders is orders_pg.table('public.iob_orders')
 
-                           
+#(materialize) name="iob_daily"
 source: daily is daily__mat
 
-                            
+#(materialize) name="iob_rollup"
 source: rollup is daily -> {
   aggregate: grand_total is total_amount.sum()
 }
@@ -75,14 +81,21 @@ source: rollup is daily -> {
 import { daily__mat__base is daily } from 'iob.malloy'
 
 #@ persist name="iob_daily"
-source: daily__mat is daily__mat__base
+source: daily__mat is daily__mat__base -> {
+  select:
+    order_date,
+    total_amount
+}
 
 -- ==== <hammer>/iob/iob.malloy.1.materialize-level.malloy
 ##! experimental.persistence
 import { rollup__mat__base is rollup } from 'iob.malloy.0.materialize-build.malloy'
 
 #@ persist name="iob_rollup"
-source: rollup__mat is rollup__mat__base
+source: rollup__mat is rollup__mat__base -> {
+  select:
+    grand_total
+}
 
 -- ==== <hammer>/iob/iob.malloy.materialize.malloy
 ##! experimental.persistence

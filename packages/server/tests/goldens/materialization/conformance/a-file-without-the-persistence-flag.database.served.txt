@@ -10,7 +10,7 @@ type: daily_nf__served is {
 
 import "raw.malloy"
 
-#@ persist name="daily_nf"
+#(materialize) name="daily_nf"
 source: daily_nf is duckdb.virtual('86554e2f03d2ee21065bdaa0a5c41dc415dc8104871878dab40e10b0b83d59e8')::daily_nf__served extend {
   measure: grand is total.sum()
 }

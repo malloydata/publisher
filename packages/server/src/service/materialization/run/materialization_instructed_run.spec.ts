@@ -877,7 +877,7 @@ describe("executeInstructedBuild", () => {
    }
 
    it("builds one table once when several sources share its content address", async () => {
-      // `#@ persist` is inherited and `extend` does not change a source's
+      // `#(materialize)` is inherited and `extend` does not change a source's
       // materialization SQL, so a base and its extension are two names for ONE
       // table: same content address, same instruction. Iterating per source built
       // it once per name.

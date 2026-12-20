@@ -1,30 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 27,
-              "line": 14
-            },
-            "start": {
-              "character": 0,
-              "line": 14
-            }
-          },
-          "url": "<hammer>/qmo/qmo.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"qm_base\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "qmo.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"qmo_base\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "qm_base"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -119,7 +95,6 @@
         "persist": {
           "name": "qmo_base"
         },
-        "persistSynonym": true,
         "sourceID": "qm_base@<hammer>/qmo/qmo.malloy",
         "sourceName": "qm_base",
         "storedColumns": [
@@ -264,7 +239,7 @@
         "refresh": null,
         "sourceEntityId": "dfbaa640c415534af44b0c3ecbf3fad26fb3b50befae5738a4408627ee1ee1f9",
         "sourceID": "qm_base@<hammer>/qmo/qmo.malloy",
-        "sql": "sha256:2961eacf43ec1f0f"
+        "sql": "sha256:761703050735b235"
       }
     }
   }

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { installSettings } from "../../test_helpers/settings_env";
 import { attachDatabaseKeys, reservePostgresAttach } from "./duckdb_attach";
 import { postgresDatabaseKey } from "./postgres_sessions";
-import { sessionBroker } from "./instance";
+import { sessionTotals } from "../../test_helpers/session_totals";
 
 describe("an attach whose connection lists several hosts", () => {
    // The default caps, whatever the shell running the spec sets.
@@ -128,11 +128,9 @@ describe("an attach whose connection lists several hosts", () => {
          kind: "long-lived",
       });
       try {
-         const held = sessionBroker()
-            .status()
-            .filter((d) =>
-               d.connections.some((c) => c.connection === "duck_hosts"),
-            );
+         const held = sessionTotals().filter((d) =>
+            d.connections.some((c) => c.connection === "duck_hosts"),
+         );
          // One entry, its DuckDB connection's, holding a session per host.
          expect(held).toHaveLength(1);
          expect(held[0]).toMatchObject({ open: 2, inUse: 2 });
@@ -140,11 +138,9 @@ describe("an attach whose connection lists several hosts", () => {
          reservation.release();
       }
       expect(
-         sessionBroker()
-            .status()
-            .some((d) =>
-               d.connections.some((c) => c.connection === "duck_hosts"),
-            ),
+         sessionTotals().some((d) =>
+            d.connections.some((c) => c.connection === "duck_hosts"),
+         ),
       ).toBe(false);
    });
 });

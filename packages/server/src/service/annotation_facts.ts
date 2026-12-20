@@ -154,17 +154,16 @@ function materializationOf(
 ): SourceMaterialization | undefined {
    for (const entry of entries) {
       if (entry.name !== name) continue;
-      // An extract's entry names its target's kind as its origin: `persist`
-      // for a query-shaped source, the one kind that is a source.
+      // An extract's entry names its target's kind as its origin:
+      // `materialize` for a query-shaped source, the one kind that is a
+      // source. An entry with no origin is a source's.
+      const source =
+         entry.origin === "materialize" || entry.origin === undefined;
       const origin = entry.extract
-         ? entry.origin === "persist" || entry.origin === undefined
+         ? source
             ? "extract"
             : undefined
-         : // A `#@ persist` source is `#(materialize)`'s synonym, and an
-           // entry with no origin is a source's.
-           entry.origin === "persist" ||
-             entry.origin === "materialize" ||
-             entry.origin === undefined
+         : source
            ? "materialize"
            : undefined;
       if (origin === undefined) continue;

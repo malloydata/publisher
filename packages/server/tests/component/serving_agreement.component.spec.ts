@@ -177,7 +177,7 @@ source: orders is duckdb.sql("""
   measure: total is amount.sum()
 }
 
-#@ persist name="daily"
+#(materialize) name="daily"
 source: daily is orders -> { group_by: category; aggregate: total }
 `;
 
@@ -228,7 +228,7 @@ function duck(fingerprint: string) {
 }
 
 const DUCK_MODEL = `##! experimental.persistence
-#@ persist name="daily"
+#(materialize) name="daily"
 source: daily is duck.sql("SELECT 1 AS id, 2 AS amount") -> { select: id, amount }
 `;
 
@@ -286,7 +286,7 @@ describe("serving after a connection edit and a rebuild", () => {
       expect(JSON.stringify(second)).toContain("built_after");
       expect(second.path?.servedBy).toEqual({
          kind: "materialized",
-         // `#@ persist` on a source is `#(materialize)`'s synonym.
+         // `#(materialize)` on a source is `#(materialize)`'s synonym.
          origin: "materialize",
          tier: "database",
          tableId: after,
@@ -318,10 +318,10 @@ source: orders is duckdb.sql("""
   measure: total is amount.sum()
 }
 
-#@ persist name="daily_c"
+#(materialize) name="daily_c"
 source: daily_c is orders -> { group_by: region; aggregate: t is amount.sum() }
 
-#@ persist name="daily_s"
+#(materialize) name="daily_s"
 source: daily_s is orders -> {
   group_by: region
   aggregate: t is amount.sum(), n is count()
@@ -337,7 +337,7 @@ source: daily_s_locked is daily_s extend { dimension: r2 is region }
 source: gated_orders is orders extend {}
 
 // A row filter it inherits: refused on every tier.
-#@ persist name="daily_s_secure"
+#(materialize) name="daily_s_secure"
 source: daily_s_secure is gated_orders -> {
   group_by: region
   aggregate: t is amount.sum(), m is amount.max()
@@ -358,7 +358,7 @@ async function buildAll(pkg: Package): Promise<void> {
    const database: Record<string, Record<string, unknown>> = {};
    const seen = new Set<string>();
    // One table per address, recorded under the source that declares it (an
-   // extension inherits `#@ persist` and shares its base's table), as a build
+   // extension inherits `#(materialize)` and shares its base's table), as a build
    // records it.
    const entries = Object.values(pkg.getBuildPlan()?.sources ?? {}).sort(
       (a, b) =>

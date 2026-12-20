@@ -39,7 +39,7 @@ const DATA = {
 };
 
 const stored = (name: string, gated = false) =>
-   `${gated ? "#(access_filter) region = $REGION\n" : ""}#@ persist name="${name}"
+   `${gated ? "#(access_filter) region = $REGION\n" : ""}#(materialize) name="${name}"
 source: ${name} is duckdb.table('deals.csv') -> {
   group_by: region
   aggregate: n is count()
