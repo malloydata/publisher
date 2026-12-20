@@ -46,7 +46,7 @@ export const PACKAGE_OUT_OF_SCOPE = "PACKAGE_OUT_OF_SCOPE";
  *   handed the scope and filters its own answer.
  * - `hidden`: not offered on a package URL.
  */
-export type ScopeRule = "names" | "scopes" | "get_context" | "own" | "hidden";
+type ScopeRule = "names" | "scopes" | "get_context" | "own" | "hidden";
 
 /**
  * Every tool's rule. A tool with no entry is not offered on a package URL, so
