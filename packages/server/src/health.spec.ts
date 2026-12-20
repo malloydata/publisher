@@ -90,6 +90,17 @@ beforeEach(() => {
    process.exit = ((code?: number) => {
       calls.push(`exit:${code}`);
    }) as never;
+   // An interrupt's end re-raises SIGINT on POSIX (exitProcess); never at this process.
+   spyOn(process, "kill").mockImplementation(((
+      _pid: number,
+      signal: string,
+   ) => {
+      calls.push(`kill:${signal}`);
+      return true;
+   }) as never);
+   spyOn(process, "removeAllListeners").mockImplementation(
+      (() => process) as never,
+   );
 });
 
 afterEach(() => {
@@ -581,7 +592,7 @@ describe("Ctrl+C and Ctrl+Break: the shutdown SIGTERM runs", () => {
       expect(listeners.has("SIGBREAK")).toBe(process.platform === "win32");
    });
 
-   it("SIGINT drains and closes the store, as SIGTERM does, and exits 130", async () => {
+   it("SIGINT drains and closes the store, as SIGTERM does, and ends by SIGINT (130 on Windows)", async () => {
       const health = await freshHealth();
       const listeners = captureListeners();
       const began: Array<string | undefined> = [];
@@ -595,8 +606,12 @@ describe("Ctrl+C and Ctrl+Break: the shutdown SIGTERM runs", () => {
       await health.drainAndShutdown(idle(), idle());
       expect(began).toEqual(["draining"]);
       expect(calls).toContain("info:========== SIGINT RECEIVED ==========");
-      expect(calls.indexOf("store")).toBeLessThan(calls.indexOf("exit:130"));
-      expect(calls.at(-1)).toBe("exit:130");
+      health.__cancelExitFallbackForTests();
+      // Ended by the interrupt itself: death by SIGINT on POSIX, as before
+      // Publisher caught it; exit 130 on Windows.
+      const end = process.platform === "win32" ? "exit:130" : "kill:SIGINT";
+      expect(calls.indexOf("store")).toBeLessThan(calls.indexOf(end));
+      expect(calls.at(-1)).toBe(end);
    });
 
    describe("interruptHandler", () => {

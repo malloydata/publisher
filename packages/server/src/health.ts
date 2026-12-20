@@ -147,7 +147,7 @@ export function registerSignalHandlers(
    // the process at once, so these are the graceful stops there.
    const onInterrupt = interruptHandler({
       shutdown,
-      exit: (code) => process.exit(code),
+      exit: exitProcess,
       now: () => performance.now(),
    });
    process.on("SIGINT", () => onInterrupt("SIGINT"));
@@ -172,8 +172,9 @@ export const REPEAT_INTERRUPT_WINDOW_MS = 500;
 /**
  * What an interrupt (Ctrl+C, Ctrl+Break) does. The first begins the graceful
  * shutdown SIGTERM runs (joining one already under way), which then exits
- * with 128 + the signal's number, the code an interrupt has always ended the
- * process with, so a shell or wrapper still reads it as interrupted. One that arrives
+ * by the interrupt itself ({@link exitProcess}): death by SIGINT on POSIX, as
+ * before, and 128 + the signal's number on Windows, so a shell, wrapper or
+ * service manager still reads it as interrupted. One that arrives
  * within {@link REPEAT_INTERRUPT_WINDOW_MS} of the first is the same keypress
  * and is ignored. A later one exits at once with the same code: no further drain, no
  * store close, and the next boot records the runs it left as interrupted.
@@ -195,6 +196,10 @@ export function interruptHandler(deps: {
             "Shutting down gracefully; interrupt again to exit at once.",
          );
          void deps.shutdown(128 + INTERRUPT_SIGNAL_NUMBERS[signal]);
+         // The window runs from when the shutdown's synchronous start (its
+         // begin hooks) is done, so a slow start cannot turn the same
+         // keypress, queued behind it, into a forced exit.
+         firstAt = deps.now();
          return;
       }
       if (at - firstAt < REPEAT_INTERRUPT_WINDOW_MS) return;
@@ -427,7 +432,37 @@ export async function performGracefulShutdownAfterDrain(
       /* do nothing */
    }
 
-   process.exit(exitCode);
+   exitProcess(exitCode);
+}
+
+/**
+ * End the process with `code`. An interrupt's code on POSIX (130, SIGINT)
+ * ends it by SIGINT itself, re-raised with the default action, as it ended
+ * before Publisher caught the signal: a shell's cooperative exit and a
+ * service manager (systemd counts death by SIGINT as a clean stop, exit 130
+ * as a failure) read it as before. Windows has no such death, so it exits
+ * with the code.
+ */
+export function exitProcess(code: number): void {
+   if (
+      code === 128 + INTERRUPT_SIGNAL_NUMBERS.SIGINT &&
+      process.platform !== "win32"
+   ) {
+      process.removeAllListeners("SIGINT");
+      process.kill(process.pid, "SIGINT");
+      // Should the runtime survive its own SIGINT, the code still says so.
+      exitFallback = setTimeout(() => process.exit(code), 1000);
+      return;
+   }
+   process.exit(code);
+}
+
+let exitFallback: ReturnType<typeof setTimeout> | undefined;
+
+/** Cancel {@link exitProcess}'s fallback exit, for specs that stub `process.kill`. */
+export function __cancelExitFallbackForTests(): void {
+   clearTimeout(exitFallback);
+   exitFallback = undefined;
 }
 
 /**

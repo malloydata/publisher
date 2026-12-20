@@ -89,8 +89,9 @@ class Server {
    private exited = false;
    log = "";
    baseUrl = "";
-   /** The code the last {@link interrupt} ended the process with. */
+   /** How the last {@link interrupt} ended the process: its exit code, or the signal it died of. */
    exitCode: number | null = null;
+   exitSignal: string | null = null;
    /** The packages `/status` reported a load error for, once serving. */
    loadErrors: string[] = [];
 
@@ -214,9 +215,10 @@ class Server {
       if (!proc || this.exited) return Promise.resolve();
       return new Promise<void>((resolve) => {
          const backstop = setTimeout(() => proc.kill("SIGKILL"), 15_000);
-         proc.on("exit", (code) => {
+         proc.on("exit", (code, signal) => {
             clearTimeout(backstop);
             this.exitCode = code;
+            this.exitSignal = signal;
             resolve();
          });
          if (process.platform === "win32") {
@@ -540,7 +542,12 @@ interface Observed {
    values: { a: unknown; b: unknown };
    valuesAfterRetry: { a: unknown; b: unknown };
    /** How the SIGTERM of `run-sigterm` (or the Ctrl+C of `run-interrupt`) went: how long the exit took, and the log. */
-   stop: { ms: number; log: string; exitCode?: number | null };
+   stop: {
+      ms: number;
+      log: string;
+      exitCode?: number | null;
+      exitSignal?: string | null;
+   };
    /** The interrupted run's targets, as `get-materialization` answers them. */
    targets: Awaited<ReturnType<typeof runTargets>>;
    /** `delta_t`'s rows after the restart, and after a retry. */
@@ -1133,7 +1140,12 @@ async function betweenValues(): Promise<{ a: unknown; b: unknown }> {
 /** How each boundary stopped with SIGTERM or Ctrl+C ended: how long, and its log. */
 const stops: Record<
    string,
-   { ms: number; log: string; exitCode?: number | null }
+   {
+      ms: number;
+      log: string;
+      exitCode?: number | null;
+      exitSignal?: string | null;
+   }
 > = {};
 
 const ONLY = process.env.CRASH_ONLY?.split(",");
@@ -1370,6 +1382,7 @@ beforeAll(async () => {
             ms: Date.now() - began,
             log: server.log,
             exitCode: server.exitCode,
+            exitSignal: server.exitSignal,
          };
       } else {
          await server.kill();
@@ -1679,7 +1692,7 @@ describe("crash matrix: a run interrupted part way", () => {
    /** What Ctrl+C's shutdown left: the same as SIGTERM's. */
    function expectInterruptedByShutdown(
       signal: string,
-      exitCode: number,
+      end: { exitCode: number | null; exitSignal: string | null },
    ): void {
       const s = seen["run-interrupt"];
       expect(s.run).toMatchObject({
@@ -1697,13 +1710,21 @@ describe("crash matrix: a run interrupted part way", () => {
       expect(s.stop.log).not.toContain("exiting at once");
       expect(s.stop.log).toContain("Publisher's own database closed");
       expect(s.stop.ms).toBeLessThan(12_000);
-      // The interrupt's own code, after the shutdown, so a shell still reads it as interrupted.
-      expect(s.stop.exitCode).toBe(exitCode);
+      // Ended by the interrupt itself, after the shutdown, so a shell or
+      // service manager reads it as before: death by SIGINT on POSIX.
+      expect({
+         exitCode: s.stop.exitCode,
+         exitSignal: s.stop.exitSignal,
+      }).toEqual(end);
    }
 
    it.skipIf(process.platform === "win32")(
       "run-interrupt (SIGINT, twice as npm forwards it): the shutdown interrupts the run and records it FAILED as interrupted and retryable",
-      () => expectInterruptedByShutdown("SIGINT", 130),
+      () =>
+         expectInterruptedByShutdown("SIGINT", {
+            exitCode: null,
+            exitSignal: "SIGINT",
+         }),
    );
 
    // SIGBREAK is Ctrl+Break, which only Windows has. An emulation: the
@@ -1711,7 +1732,11 @@ describe("crash matrix: a run interrupted part way", () => {
    // the shutdown, not that the runtime turns a console Ctrl+Break into it.
    it.skipIf(process.platform !== "win32")(
       "run-interrupt (SIGBREAK): the shutdown interrupts the run and records it FAILED as interrupted and retryable",
-      () => expectInterruptedByShutdown("SIGBREAK", 149),
+      () =>
+         expectInterruptedByShutdown("SIGBREAK", {
+            exitCode: 149,
+            exitSignal: null,
+         }),
    );
 });
 
