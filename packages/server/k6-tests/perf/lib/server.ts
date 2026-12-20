@@ -17,7 +17,7 @@
 // with, which every later release still reads as aliases (see CLAUDE.md).
 
 import { spawnSync, type Subprocess } from "bun";
-import { existsSync, mkdirSync } from "fs";
+import { existsSync, mkdirSync, writeFileSync } from "fs";
 import path from "path";
 
 const K6_DIR = path.resolve(import.meta.dir, "..", "..");
@@ -59,7 +59,10 @@ export function releaseEntry(version: string): string {
       "dist",
       "server.mjs",
    );
-   if (existsSync(entry)) return entry;
+   // The marker is written only after an install succeeds, so an interrupted
+   // one is never reused.
+   const done = path.join(prefix, ".installed");
+   if (existsSync(entry) && existsSync(done)) return entry;
    mkdirSync(prefix, { recursive: true });
    console.log(
       `[server] installing @malloy-publisher/server@${version} into ${prefix}`,
@@ -83,6 +86,7 @@ export function releaseEntry(version: string): string {
          `npm install of @malloy-publisher/server@${version} failed`,
       );
    }
+   writeFileSync(done, `${version}\n`);
    return entry;
 }
 
