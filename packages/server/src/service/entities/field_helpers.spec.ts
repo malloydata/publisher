@@ -10,7 +10,7 @@ import assert from "node:assert";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Explore, Field } from "@malloydata/malloy";
-import * as lexerCore from "../malloy_lexer_core";
+import * as lexerCore from "../core/malloy_lexer_core";
 import { Runtime, InMemoryURLReader } from "@malloydata/malloy";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { AccessModifierEnum, EntityTypeEnum } from "./internal_types";

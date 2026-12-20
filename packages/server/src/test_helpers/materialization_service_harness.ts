@@ -8,8 +8,8 @@ import type {
    Materialization,
    ResourceRepository,
 } from "../storage/DatabaseInterface";
-import type { Environment } from "../service/environment";
-import type { EnvironmentStore } from "../service/environment_store";
+import type { Environment } from "../service/environment/environment";
+import type { EnvironmentStore } from "../service/server_root/environment_store";
 import {
    MaterializationService,
    type RunCollaboratorOverrides,
@@ -77,6 +77,13 @@ export function createMocks(
       updateMaterialization: sandbox.stub(),
       updateMaterializationFrom: sandbox.stub(),
       deleteMaterialization: sandbox.stub(),
+      // A run's record of its targets is written, and read back empty.
+      writeMaterializationTarget: sandbox.stub().resolves(),
+      writeMaterializationTargets: sandbox.stub().resolves(),
+      listMaterializationTargets: sandbox.stub().resolves([]),
+      findSwappedMaterializationTarget: sandbox.stub().resolves(null),
+      writeMaterializationTargetHandles: sandbox.stub().resolves(),
+      listOwingMaterializationTargets: sandbox.stub().resolves([]),
    } as unknown as MockRepo;
    // The conditional write, as the store makes it, over the status the read
    // stub answers (null: the run is gone), through the write stub a spec
@@ -277,6 +284,5 @@ export function setPackage(
       getPackage: sinon.stub().resolves(pkg),
       withPackageLock: async (_name: string, fn: () => Promise<unknown>) =>
          fn(),
-      reloadAllModelsForPackage: sinon.stub().resolves(),
    });
 }

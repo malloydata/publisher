@@ -17,7 +17,7 @@
 import { type Connection } from "@malloydata/malloy";
 import { describe, expect, test } from "bun:test";
 import path from "node:path";
-import { Package } from "../package";
+import { Package } from "../package/package";
 import {
    GOLDEN_PACKAGES,
    type GoldenPackage,
@@ -28,7 +28,10 @@ import {
    type ModelEntitiesPlan,
 } from "./extract";
 import { planModelFileEntities } from "./plan";
-import { ConnectionLookup, writeWorkspace } from "./test_support";
+import {
+   ConnectionLookup,
+   writeWorkspace,
+} from "../../test_helpers/entities_support";
 import { toApiEntities } from "./to_api";
 
 /** Load `golden` as a package, through the worker pool, and run `check` on it. */

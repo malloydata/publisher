@@ -4,7 +4,7 @@
 /**
  * What a build needs from the plan about its stored upstreams: the plan's
  * facts ({@link ChainedPlanFacts}, {@link chainedPlanFacts}) and the manifest
- * the compiler renders over ({@link manifestForCompiler},
+ * the compiler renders over (the build pin's `compilerManifest`,
  * {@link upstreamReuseFromManifest}); the refusals of an upstream a build
  * cannot read, decided at the build's pin (`domain/build_resolution.ts`):
  * one whose entry does not prove its connection, and one a host supplied
@@ -13,7 +13,7 @@
  * package-relative.
  */
 
-import { underCompilerKeys } from "../domain/binding";
+import { isGeneration } from "../domain/generation";
 import {
    connectionRefusalDetail,
    pinBuild,
@@ -30,7 +30,6 @@ import {
    plannedAddressOf,
    type PlanAddresses,
    withheldKeysOf,
-   withoutWithheldKeys,
 } from "./run_plan";
 import { type MaterializePlan } from "../domain/table_plans";
 import type { PersistSource } from "@malloydata/malloy";
@@ -47,7 +46,7 @@ import {
    entryDestination,
 } from "../domain/types";
 import { groupAliasesByName, planSourceIds } from "../domain/source_aliases";
-import type { ApiConnection } from "../../model";
+import type { ApiConnection } from "../../package/model";
 import { packageRelativeText } from "../../../package_relative_text";
 
 /**
@@ -87,7 +86,7 @@ export interface ChainedPlanFacts extends UpstreamFacts {
    // `namesByAddress`, `connectionsByAddress`, `withheldKeys` and
    // `digestSharedConnections` are the upstream facts a build's pin
    // resolves its upstreams by (`UpstreamFacts`). No manifest handed to the
-   // compiler holds a withheld key ({@link manifestForCompiler}), since
+   // compiler holds a withheld key (`BuildPin.compilerManifest`), since
    // Malloy substitutes a table by its key alone.
    /**
     * Whether the host instructed this run (orchestrated), supplying its
@@ -110,77 +109,6 @@ export const NO_PLAN_FACTS: ChainedPlanFacts = {
    addressBySourceId: {},
    compilerKeyBySourceId: {},
 };
-
-/**
- * The run's manifest as the compiler must see it: the entry of a source whose
- * address folds in its destination also under the compiler's own key, since `persistedTableFor` looks it up by
- * that key and would otherwise inline (or strictly miss) the upstream. Only for
- * the compiler's renders; the ledger stays keyed by address.
- *
- * Sources folded apart share one compiler key. `reached`, the persisted
- * sources the rendered source can read (by sourceID, through every upstream
- * the render may inline: {@link persistedReach}), decides which of them may
- * fill it: a key a reached source maps to holds only a reached source's own
- * entry, or none, never a same-SQL sibling's, whose table may be of another
- * age. Absent, the first source with an entry fills it.
- */
-export function manifestForCompiler(
-   given: Manifest["buildManifest"],
-   planFacts: Pick<
-      ChainedPlanFacts,
-      "addressBySourceId" | "compilerKeyBySourceId" | "withheldKeys"
-   >,
-   reached?: ReadonlySet<string>,
-): Manifest["buildManifest"] {
-   // A key sources on two connections share is never handed to the
-   // compiler: it would substitute one connection's table for the other's.
-   const withheld = planFacts.withheldKeys ?? new Set<string>();
-   const kept = withoutWithheldKeys(given.entries, withheld);
-   const full = kept === given.entries ? given : { ...given, entries: kept };
-   const entries = { ...full.entries };
-   let changed = false;
-   // A reached source's key holds a reached source's own table, or nothing:
-   // a sibling's entry under it (filed below, or a sibling whose address IS
-   // the key) is never read in its place. Every reached source with an entry
-   // fills its key first; only a key none of them filled is cleared.
-   const claimed = new Set<string>();
-   if (reached !== undefined) {
-      const filled = new Set<string>();
-      for (const sourceID of reached) {
-         const key = planFacts.compilerKeyBySourceId[sourceID];
-         const address = planFacts.addressBySourceId[sourceID];
-         if (key === undefined || address === undefined) continue;
-         claimed.add(key);
-         if (!(address in full.entries)) continue;
-         filled.add(key);
-         if (key !== address) {
-            entries[key] = full.entries[address];
-            changed = true;
-         }
-      }
-      for (const key of claimed) {
-         if (!filled.has(key) && key in entries) {
-            delete entries[key];
-            changed = true;
-         }
-      }
-   }
-   const keyed = changed ? { ...full, entries } : full;
-   // Every other key: the first source with an entry fills it, as every
-   // manifest handed to Malloy is filed (underCompilerKeys).
-   return underCompilerKeys(
-      keyed,
-      Object.entries(planFacts.addressBySourceId).flatMap(
-         ([sourceID, address]) => {
-            const key = planFacts.compilerKeyBySourceId[sourceID];
-            return address === undefined || key === undefined
-               ? []
-               : [[address, key] as const];
-         },
-      ),
-      claimed,
-   );
-}
 
 /**
  * How a build read the stored tables its source depends on, decided from the
@@ -371,7 +299,7 @@ export function presentedSourceName(
  * which `build_targets_address_equality.spec.ts` pins equal to
  * `target.buildId` where the address folds in nothing more. The compiler's
  * key is kept beside it (`compilerKeyBySourceId`, read by
- * `manifestForCompiler`).
+ * `fileForCompiler`).
  */
 export function chainedPlanFacts(
    /** The plan's tables, with what it addresses them by. */
@@ -650,8 +578,9 @@ export function packageRelativeRun(
  * The stored upstream tables a database build's SQL reads, as
  * `ManifestEntry.builtFrom` records them: each entry of the run's manifest,
  * other than the table being built (`rootAddress`), whose table the SQL reads
- * by its whole name ({@link readsTable}), with its entry's `builtAt`. Sorted
- * by address. Undefined when it reads none.
+ * by its whole name ({@link readsTable}), with the build of it read: its
+ * entry's generation (and `builtAt`, when that build finished: provenance,
+ * never compared). Sorted by address. Undefined when it reads none.
  */
 export function builtFromOf(
    buildSQL: string,
@@ -675,8 +604,8 @@ export function builtFromOf(
 
 /**
  * `ManifestEntry.builtFrom` for the stored tables at `addresses` a build
- * read, each with its entry's `builtAt`. Sorted by address. Undefined when
- * none has a table.
+ * read, each with its entry's generation and `builtAt` ({@link builtFromOf}).
+ * Sorted by address. Undefined when none has a table.
  */
 function builtFromAddresses(
    addresses: readonly string[],
@@ -693,6 +622,10 @@ function builtFromAddresses(
             ? { storageDestinationName: entryDestination(entry) }
             : {}),
          ...(entry.builtAt ? { builtAt: entry.builtAt } : {}),
+         // Which build of it was read, counted at its own address.
+         ...(isGeneration(entry.generation)
+            ? { generation: entry.generation }
+            : {}),
          // An incremental upstream's boundary as read: an extension's range
          // ends no later (incremental_upstream.ts).
          ...(entry.ledger

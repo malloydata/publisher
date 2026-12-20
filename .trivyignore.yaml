@@ -100,7 +100,7 @@ vulnerabilities:
       pollution in toml.parse. Both packages call it only to read a local
       connections.toml (SnowflakeExecutor.getConnectionOptionsFromToml and
       snowflake-sdk's loadConnectionConfiguration); Publisher calls neither and builds
-      Snowflake connOptions explicitly in packages/server/src/service/connection.ts.
+      Snowflake connOptions explicitly in packages/server/src/service/connections/connection.ts.
       Fixed in toml 4.1.2, a major the parents do not admit.
   - id: CVE-2026-77465
     paths: ["bun.lock", "publisher/node_modules/toml/package.json"]

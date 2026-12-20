@@ -23,7 +23,7 @@ import {
 } from "../../test_helpers/authorize_fixture";
 import { governorOf } from "../../test_helpers/governor";
 import { callerMaterializer } from "./governed_runnable";
-import type { GraftScope } from "../gate_classification";
+import type { GraftScope } from "./gate_classification";
 import type { GovernRequest } from "./query_governor";
 
 const MODEL = `##! experimental.givens

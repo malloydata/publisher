@@ -1,8 +1,9 @@
 # The server's domain model, ownership, runtime state, seams and locks (design of record)
 
 Status: design of record, revision 6 (2026-12-17), with the maintainer's decisions of 2026-12-15, 2026-12-16 and 2026-12-17, including his approval of SD-H4 and of §5.5's phase verdicts (SD-Q10, SD-Q11) and his decision of SD-N7 (SD-Q12).
-**Most of it is planned, not built.** What is on `main` and what is only planned or decided is stated at the top of
-each section; every claim about today's code was checked against `main` at `49ca31ee95`. Code is cited by function
+**Part of it is built and part is planned.** What is on `main` and what is only planned or decided is stated at the top of
+each section; claims about today's code were checked against `main` at `49ca31ee95`, and the status lines of §1, §2,
+§4 and §5.2 again at `239f4a21fe`, after the structural phases that shipped in 0.27.0. Code is cited by function
 name, never by line number. Paths are under `packages/server/src/service/` unless they start with `docs/`, `src/` or
 `storage/`. No effort estimates. New public names are marked _(pending)_; internal names are listed in §6.
 
@@ -96,11 +97,15 @@ The registers (decisions, open questions) and the per-composite detail are in th
 by specs; no code change was needed) and SD-R3, plus follow-ups to #2611 and #2612. SD-F8 is built on today's per-name
 map: create, PATCH and delete take SD-L0, now keyed by the folded name. The mutex fields of §2 are SD-P2a's.
 
-**Drafted, not on `main`**: SD-P0's characterization specs, SD-P1's registry keys and package registry, and SD-A6 and SD-K-D5 on them. This
-document describes them only as planned (§5.2).
+**On main since 0.27.0** (tag `v0.27.0`), the structural phases: SD-P1 (#2668: `registry_keys.ts`, the package
+registry in `package_node.ts`, and SD-R13–SD-R17 as lint rules R15–R19), SD-P1b (#2669), SD-A6 (#2673), SD-K-D5
+(#2674), SD-P2a (#2675: `service/locks/`, every lock a field, `environment_node.ts`), SD-B6 (#2691), SD-P2c (#2692),
+SD-P3 (#2697: `version_slot.ts`) and its follow-up (#2698), SD-P5 (#2701: `plan_refresh_queue.ts`) and SD-P6 5a
+(#2702: `service/binding/`) and 5b/5c (#2703). The sections below still describe some of these in the words of the
+plan; where their status lines say what is on `main`, those lines are current.
 
 **Planned for 0.27.0**: the structural phases SD-P1, SD-P1L, SD-P1b, SD-P2a, SD-P2c (without the files fold), SD-P3, SD-P5 (SD-E1 and SD-E6), SD-P6 (5a, 5b and 5c's in-memory half), SD-P7 and SD-P8, and the breaking changes SD-A6, SD-K-D5,
-SD-F7 with SD-A7 and SD-N7, SD-F9(ii) and SD-B6, in the waves of §5.3. **Decided, not built, and later than 0.27.0** (§5.3 names each one's release): composite 1's lock release (0.27.x), the fence (SD-D3, 0.29.0), SD-H6 (0.29.0 if its dependencies have landed), and, in the first minor after v1's `/api/v1` ships, SD-K-D3's move of the binding to the VersionSlot (after v1's B3 as well), SD-H4 and SD-H5. SD-H3 is decided and v1-only (the `owner` field on v1's version `PATCH`, no v0 route): it ships in 0.27.0 only if v1's `/api/v1` routes have shipped and the host is ready, otherwise in the first minor after both. SD-B5 step 2, which was in the dropped SD-P9, needs v1's B1 plus addressing D15's warehouse identity: `physical_tables` alone is unique on the connection name, which misses two connections reaching one schema under different names.
+SD-F7 with SD-A7 and SD-N7, SD-F9(ii) and SD-B6, in the waves of §5.3. **Decided, not built, and later than 0.27.0** (§5.3 names each one's release): composite 1's lock release (0.27.x), the fence (SD-D3, opt-in in 0.29.0; its stored-generation check unconditional in 0.30.0), SD-H6 (0.29.0 if its dependencies have landed), and, in the first minor after v1's `/api/v1` ships, SD-K-D3's move of the binding to the VersionSlot (after v1's B3 as well), SD-H4 and SD-H5. SD-H3 is decided and v1-only (the `owner` field on v1's version `PATCH`, no v0 route): it ships in 0.27.0 only if v1's `/api/v1` routes have shipped and the host is ready, otherwise in the first minor after both. SD-B5 step 2, which was in the dropped SD-P9, needs v1's B1 plus addressing D15's warehouse identity: `physical_tables` alone is unique on the connection name, which misses two connections reaching one schema under different names.
 
 So the model (§1), the ranks and acquisition point (§2), the composites and events (§3) and the module map (§4)
 describe the target. IDs in this list are §5.1's. Where today's code already behaves as the target says, the section says so and names the PR.
@@ -109,10 +114,14 @@ describe the target. IDs in this list are §5.1's. Where today's code already be
 
 ## 1. The model
 
-Status: decided (SD-K-D1, SD-K-D2), not built. On `main` the tree is implicit: `EnvironmentStore` holds environments by
-name, each `Environment` holds its unversioned `Package` copies by name and one `VersionService` for its versions,
-and the locks are maps keyed by name (§2.1's "Today" column). There is no `PackageNode`, `VersionSlot` or `TableSet` object
-on `main`; SD-P1 (planned) adds `PackageNode`.
+Status: decided (SD-K-D1, SD-K-D2), built in part. On `main` (0.27.0) the tree has objects: `EnvironmentStore`
+holds its environments by name and, for locking only, an `EnvironmentRegistry` of `EnvironmentNode`s, one per folded
+name (`environment_node.ts`); each `Environment` holds a package registry of
+`PackageNode`s (`package_node.ts`, SD-P1), and each `PackageNode` its unversioned `VersionSlot` and a slot per version
+(`version_slot.ts`, SD-P3). There is no `TableSet` object (SD-P4 is dropped). One difference from "one object for its
+whole life" below: a `PackageNode` makes a version's `VersionSlot` when it is first asked for one and lets it go
+(`releaseSlot`, `releaseIdleSlots`) once it holds no lock and no state, so a version may get a new slot object later;
+the unversioned slot lives as long as its node.
 
 ### 1.1 The tree (SD-K-D1)
 
@@ -161,8 +170,9 @@ v1's `physical_tables.owner_slot` read through the same scope rule.
 
 ### 1.2 Identities, registries and object life (SD-K-D2)
 
-Status: decided (SD-K-D2, amended by SD-Q1), not built. The key codecs named below (`registry_keys.ts`) are SD-P1's (planned);
-`life`, dead marks and the create/delete protocol are SD-P2a's (0.27.0). On `main`, `Environment.bindVersions` builds a
+Status: decided (SD-K-D2, amended by SD-Q1), built in part. The key codecs named below (`registry_keys.ts`) are on
+`main` (SD-P1, #2668), as are `life` and dead marks on `EnvironmentNode` and `PackageNode` (SD-P2a, #2675). A version's
+`VersionSlot` is made lazily and dropped when unused (§1), not kept for the version's whole life. On `main`, `Environment.bindVersions` builds a
 new `VersionService` when the environment's row id changes, and an environment delete-and-add can leave two objects
 over one directory.
 
@@ -385,7 +395,10 @@ conditions 1 and 3 only (SD-HO-K12).
 
 ### 1.5 The VersionSlot's runtime state and the binding
 
-Status: planned. The VersionSlot's fields and `VersionPhase` are SD-P3 (0.27.0); the binding's one writer is SD-P6 5b/5c (0.27.0);
+Status: built in part. The VersionSlot's fields and `VersionPhase` are on `main` (SD-P3, #2697, `version_slot.ts`),
+and so are the bind-policy table and coordinator (SD-P6 5a, #2702, `service/binding/`) and one guard set for every bind
+(5b/5c, #2703). A `VersionSlot` object is made lazily by its `PackageNode` and dropped once it holds no lock and no
+state, so it is not one object for the version's whole life;
 SD-K-D3's move of the binding to the VersionSlot is in the first minor after v1's `/api/v1` ships, once v1's B3 has landed. On `main` the per-version state is the `Environment`
 maps listed below, and #2555's not-loaded cause lives in `VersionCache`.
 
@@ -450,6 +463,7 @@ type VersionPhase =
 | `loaded`                              | loading → serving (cause cleared); serving → serving (a load's copy replaces a placed one: mirrored, flagged, SD-RS-D17)                                                                                                      |
 | `placed`                              | registered or loading → serving (the load stays in flight); serving → serving (no-op, newcomer released)                                                                                                                      |
 | `loadFaulted(e)`                      | loading → registered(load_failed), only for a version fault not overtaken; serving → no-op                                                                                                                                    |
+| `loadFaultedBeside(e)`                | loading → loading(prior: load_failed): a load made off the cache failed while one through it runs, so it is reported then and kept if that load aborts                                                                        |
 | `loadAborted`                         | loading → registered(prior), including a load overtaken by an evict; serving → no-op                                                                                                                                          |
 | `evicted(cause?)`                     | serving → registered(cause, else the last recorded cause): a cause-less evict keeps a stale `load_failed`, as `VersionCache.evict` does, pinned by SD-G1; a failed rebind passes `bind_failed`; loading or registered → no-op |
 | `detached(cause?)`                    | serving → registered, as `evicted`, but the copy moves to `copies.retired` for the build holding it (`VersionCache.detach`)                                                                                                   |
@@ -502,8 +516,13 @@ after K-E, outside the flip release, and only with a host that will check the ep
 
 ## 2. Locks
 
-Status: the ranks, names and the acquisition point are decided (SD-K-D1, SD-B1) and planned for SD-P2a (0.27.0). The "Today"
-column of §2.1 is what is on `main` after 0.26.1's #2632: the locks are maps keyed by name, held in the order
+Status: the ranks, names and the acquisition point are decided (SD-K-D1, SD-B1) and on `main` since SD-P2a (#2675,
+0.27.0): `service/locks/` holds the `Lock` type, the ranks (`ranks.ts`, `LOCK_RANKS`) and the test-only held set
+(`held.ts`), every ranked lock is a field of the object it protects, and lint rule R19 lets only `service/locks/`
+import a mutex. Of the acquisition point, only `locks.detach` is used in production code; `locks.with`,
+`locks.within` and `locks.root` exist in `service/locks/index.ts` but nothing outside it calls them, and a lock is
+taken through its own `Lock` field. `duckdbInstance` (93) is not in `LOCK_RANKS`. The "Today"
+column of §2.1 is what was on `main` after 0.26.1's #2632, before SD-P2a: the locks are maps keyed by name, held in the order
 environment (SD-L0) → connections (SD-L1) → package (SD-L2) → version (SD-L3) → version files (SD-L3′), then the package's table lock
 (SD-L4) and the owned-name lock (SD-L5). On `main` that order is written in comments (`environment.ts`, at
 `packageMutexes`) and in `service/materialization/run/README.md` ("Lock order"); one check enforces part of it:
@@ -568,7 +587,10 @@ locks.detach(fn: (free: Free) => Promise<void>): void;
 
 ### 2.3 Rules
 
-Status: the target rules. On `main`: rule 3's two named exceptions are still there (SD-P2c moves them). Rule 4
+Status: the target rules. On `main`: rule 3's two named exceptions are partly fixed by SD-P2c (#2692): a lazy restore
+fetches with no lock and takes `versionSlotFiles` only to place (`restoreIfMissing`); `PUT …/manifest` can load a
+cold version before it takes `versionSlot` (`loadBeforeBind`), but other binds still load under the lock, among them
+a bind naming a `contractLocation`, which records it and loads under the lock. Rule 4
 holds for the version reclaim and the owed reclaim since SD-F5 (#2620, 0.26.0): their DROPs run under the version lock
 (SD-L3; SD-L2 then SD-L3 on the retry path, `retryVetoedReclaims` → `reclaimVersion`), with `tableSet` released by
 `TableClaims.withDropClaims`. It does not hold for four other paths, which drop under every lock they hold: the rename reclaim (`reclaimRenamedTables`) and the superseded-generation reclaim (`reclaimSupersededGenerations`) decide and drop under the run lock (SD-L3 then SD-L4 for a version; SD-L2 alone, with no `tableSet`, for an unversioned package), the swept-run reclaim
@@ -609,7 +631,7 @@ Status: the composites and events are the target protocol (SD-P2a and SD-P5; clo
 on `main` in today's locks: composite 2's "take every version's lock before removing anything" (SD-F13, #2632, 0.26.1);
 composite 6's two-phase drop claims, keyed by `leafKey`, at both reclaim entry points (SD-F5, #2620, 0.26.0); composite 7
 for `setLatest` and the versioned PATCH (SD-F9(i), #2632, 0.26.1). Composites 1 and 6P, composite 2's fail-closed mode
-and SD-F9(ii)'s abort are planned for 0.27.0 (SD-F7, SD-A7, SD-N7, SD-C2); composite 9 is SD-P3's; the events are SD-P5's.
+and SD-F9(ii)'s abort are planned for 0.27.0 (SD-F7, SD-A7, SD-N7, SD-C2); the events are SD-P5's. Composite 9's lock order and its "no active auto run" precondition move with v1's adopt `PATCH` (publisher-v1.md step 4, SD-H3), not 0.27.0: on v0 the only transition is the implicit adopt, made under `versionSlot` by `transitionOwner` row first and strictly (SD-P3, SD-P3-B(iii)), and a run's own lock and SD-I13 already keep an auto run's tables from binding a host's version.
 
 ### 3.1 Named composites (the closed list, SD-N1)
 
@@ -624,7 +646,7 @@ and SD-F9(ii)'s abort are planned for 0.27.0 (SD-F7, SD-A7, SD-N7, SD-C2); compo
 | 6P  | Package reclaim _(new, for SD-C2 and SD-A7)_                            | package (held by composite 2, or taken by its detached pass) → within(tableSet): read claims, record drop claims → DROP under `package` → within(tableSet): clear                                                                                                                                                                                                                                                                                                                  |
 | 7   | Move latest: `setLatest`, the versioned PATCH, the on-publish promotion | package (the on-publish promotion: its new version slot)                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | 8   | Run start _(today's run locks; the one shape was SD-P4's, dropped)_     | package (unversioned) or version slot → tableSet → SD-X1 claim                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| 9   | Owner transition and host bind                                          | version slot → tableSet                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| 9   | Owner transition and host bind                                          | version slot → tableSet _(with v1's adopt `PATCH`, step 4; on v0, version slot alone, the write row first)_                                                                                                                                                                                                                                                                                                                                                                        |
 
 Each composite's notes (what it re-checks, its failure mode, what it changes) are in [Appendix B](#appendix-b-composite-detail).
 
@@ -666,9 +688,14 @@ swapped while another version slot's binding carries the old schema. The run abo
 
 ## 4. Modules and seams
 
-Status: planned, not built. None of the files or directories in §4.1 exist on `main` except those that exist today
-(`environment.ts`, `environment_store.ts`, `environment_ports.ts`, `package/`, `versions/`, `materialization/`).
-`registry_keys.ts` and `package_node.ts` are SD-P1's (planned); the layer moves are SD-P1L, the seams SD-P7.
+Status: built in part. Of §4.1's map, these exist on `main`, all directly under `service/` (there is no
+`environment/` directory and no `package/` directory; the Copy is `package.ts`): `locks/`, `environment_store.ts`,
+`environment.ts`, `package_node.ts`, `version_slot.ts`, `binding/` (`binding_sources.ts`, `binding_coordinator.ts`,
+with the table in `bind_policy.ts`), `plan_refresh_queue.ts`, `environment_ports.ts`, `versions/` (with
+`version_owner.ts`), `materialization/run/table_claims.ts`, `materialization/run/run_history.ts` and
+`materialization/domain/serving_line.ts`. Beside them are `registry_keys.ts` and `environment_node.ts`, which the map
+does not name. Not yet on `main`: `core/`, `inputs_coordinator.ts`, `connection_set.ts`, `package_workspace.ts` and
+`status_projection.ts` (the layer moves are SD-P1L, the remaining seams SD-P7).
 
 ### 4.1 Module map
 
@@ -708,7 +735,8 @@ hold no state of their own: they act on aggregate fields with held tokens.
   timer and degraded status, through `versionSlot.inputs`, `versionSlot.copies` and `versionSlot.problems`. A Copy gets one `InputsPort`
   at construction, replacing the pushed setters (`setInputVerdictsListener`, `setInputRecheck`). With SD-HO-K10,
   applied binding records persist with the version, and `versionSlot.inputs.appliedGeneration` mirrors the row.
-- **Binding (`BindingSources` + `BindingCoordinator`).** The thirteen acquisition sites (`rebindServeBindingsFromLocalStore`,
+- **Binding (`BindingSources` + `BindingCoordinator`).** _On `main` (#2702), `BIND_POLICY` has eleven sites, not the
+  thirteen below: `reloadAllModelsForPackage` and `bindStoreEntries` are not rows of it._ The thirteen acquisition sites (`rebindServeBindingsFromLocalStore`,
   `rebindFromReplaced`, `simulateAndBind`, `reloadAllModelsForPackage`, `rebindVersionFromStore`, `bindStoreEntries`,
   `bindLocalStoreOrLive`, `markVersionHostOwned`, `bindVersionManifest`, `restoreBinding`, `loadRunManifest`,
   `rebindPackageFromStore`, `bindManifestUncounted`) call `rebind(versionSlot, source, reason)`. It applies one
@@ -742,12 +770,12 @@ hold no state of their own: they act on aggregate fields with held tokens.
 
 ### 4.3 Layering
 
-Status: planned, not built: SD-P1 lands SD-R13–SD-R17 as lint rules with their allowlist (SD-Q13); SD-P1L the layer
-order and the moves; SD-P1b the `run/` moves that clear SD-R15's entries. Two checks on `main` already hold the
+Status: SD-R13–SD-R17 are on `main` as lint rules R15–R19 with their allowlist (`SERVER_DOMAIN_IMPORT_ALLOWLIST`;
+SD-P1, #2668, SD-Q13), and SD-P1b's `run/` moves (#2669); SD-P1L's layer order and moves are planned. Two checks on `main` already hold the
 server's import graph, and this design adds no third:
 
 - **The `publisher/import-direction` lint rule** (`IMPORT_DIRECTION_RULES` in `packages/server/eslint.config.mjs`,
-  rules R1–R14 today). Each rule says which files may not import which; `IMPORT_DIRECTION_ALLOWLIST` (46 entries
+  rules R1–R19 on `main`; R1–R14 when this was written). Each rule says which files may not import which; `IMPORT_DIRECTION_ALLOWLIST` (46 entries
   today, all materialization's) names today's violations, and `src/import_direction.spec.ts` fails when an entry is
   stale and when the tree has a violation the list does not name, so the list only shrinks. A rule can count
   type-only imports (`allowTypeImports: false`).
@@ -835,8 +863,8 @@ Verify before fixing (not verified on `main`): a version reclaim of a `name=` ta
 
 ### 5.2 Structural phases
 
-Status: none of these phases is on `main`; all are planned for 0.27.0 or later (§5.3). SD-P0 and SD-P1 have drafts,
-not pushed; nothing below depends on them.
+Status: on `main` since 0.27.0: SD-P1 (#2668), SD-P1b (#2669), SD-P2a (#2675), SD-P2c (#2692, without the files
+fold), SD-P3 (#2697, #2698), SD-P5 (#2701) and SD-P6 5a, 5b and 5c (#2702, #2703). The rest are planned (§5.3).
 
 | Phase                                          | Content                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Kind                                                                                                  | Depends on                  |
 | ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- | --------------------------- |
@@ -846,8 +874,8 @@ not pushed; nothing below depends on them.
 | **SD-P1b The `run/` moves**                    | `materialization_scope.ts` split into `domain/serving_line.ts` and `run/run_history.ts`, which clears SD-R15's allowlist entries (the rule lands with SD-P1, SD-Q13). Delta-planner D2 reads `newestServingEntries`; it does not hold SD-P1b: whichever merges second rebases onto the other (wave 3)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | N                                                                                                     | SD-P1; 0.27.0               |
 | **SD-P2a Locks as fields**                     | every lock a field (§2.1); SD-L0/SD-L2/SD-L3/SD-L3′ maps deleted, SD-L3′ kept as `versionSlotFiles` (rank 45); per SD-Q14 (2026-12-17): no keyed lock map, creates and deletes under the parent registry's lock (`server` 5 for environments, `packages` 25 for packages, the first publish included), SD-L0 on an `EnvironmentNode` per folded name (as SD-L0 is today), SD-L2 on the PackageNode keyed by SD-A6's folded name, SD-L3 and SD-L3′ on its VersionSlots; dead marks and the create/delete protocol, with today's waits (a create waits on a dying entry; runs settle before locks); `locks.with`, `locks.within`, `locks.detach` at every spawn; mutex-import and module-map lints; the test-only held set; Appendix F's `rebindRow` (SD-Q6)                                                                                                                                   | N; **B** for `rebindRow` (Appendix F)                                                                 | SD-P1, SD-A6 (SD-Q14)       |
 | **SD-P2c Long work out of the version lock**   | move a lazy load's restore and `PUT …/manifest`'s load, compile and fetch out of `versionSlot` (fetch outside, re-check inside). Proof: `PUT …/manifest` on a cold version, and a lazy load beside a bind, neither deadlocks. SD-B2's fold of `versionSlotFiles` into `versionSlot` is dropped (SD-Q11): v1's B2 removes the files lock                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | **B**: a bind or load that held the version lock across its fetch can now be superseded and recompile | SD-P2a                      |
-| **SD-P3 The VersionSlot's state**              | the per-version maps become VersionSlot fields with `apply`/`LEGAL_FROM` and the named cleanup events; copy facts become transitional Copy fields; `VersionPhase` takes the cause from `VersionCache`; SD-H1 (one reader, `ownerPolicy`) and SD-H2 (`versions.owner` migration, `transitionOwner`, composite 9, install re-check)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | N except SD-H1's disagreement case (SD-P3-B)                                                          | SD-P2a                      |
-| **SD-P3-B**                                    | (i) every delete forgets everything (a whole-package delete also drops `refusedRecheckCarried`, and transient retries go at once); (ii) SD-H1's reader where row and memory disagree: a version slot marked host-owned in memory only stops binding the run store and its auto runs are refused, which a user can see; (iii) composite 9's transactional owner or binding row write (SD-RS-D6): a failed write fails the request where the bind path retries today                                                                                                                                                                                                                                                                                                                                                                                                                           | (i) fix; (ii), (iii) B (SD-N5)                                                                        | SD-P3                       |
+| **SD-P3 The VersionSlot's state**              | the per-version maps become VersionSlot fields with `apply`/`LEGAL_FROM` and the named cleanup events; copy facts become transitional Copy fields; `VersionPhase` takes the cause from `VersionCache`; SD-H1 (one reader, `ownerPolicy`) and SD-H2 (`versions.owner` migration, `transitionOwner`, install re-check); composite 9's lock order and precondition move with v1's adopt `PATCH` (step 4)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | N except SD-H1's disagreement case (SD-P3-B)                                                          | SD-P2a                      |
+| **SD-P3-B**                                    | (i) every delete forgets everything (a whole-package delete also drops `refusedRecheckCarried`, and transient retries go at once); (ii) SD-H1's reader where row and memory disagree: a version slot marked host-owned in memory only stops binding the run store and its auto runs are refused, which a user can see; (iii) the transactional owner or binding row write (SD-RS-D6; composite 9's lock order waits for v1's adopt `PATCH`): a failed write fails the request where the bind path retries today                                                                                                                                                                                                                                                                                                                                                                              | (i) fix; (ii), (iii) B (SD-N5)                                                                        | SD-P3                       |
 | **SD-P5 Events** (partial)                     | SD-E1 and SD-E6. SD-E3 is dropped (SD-Q11): today's archive and delete hooks keep its work until v1's outbox and reclaim worker replace them                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | B                                                                                                     | SD-P3                       |
 | **SD-P6 Binding** (partial)                    | 5a: `BindingSources` + `rebind`, each site's guard set an explicit `BindPolicy` row (N). 5b + 5c's in-memory half, one fix PR: uniform guards, then an atomic in-memory apply with one writer of bound/live (B; PR A has merged; check in that PR whether PR A's relation map already removes the bind-time recompile). 5c's store half is v1's B1 commit transaction, and SD-K-D3's move of the binding to the VersionSlot waits on v1's B3 (SD-Q11)                                                                                                                                                                                                                                                                                                                                                                                                                                        | N, then B                                                                                             | SD-P3                       |
 | **SD-P7 Seams**                                | `InputsCoordinator`, `ConnectionSet`, `PlanRefreshQueue`, `PackageWorkspace` (held by a per-route refusal golden, else relabelled), `StatusProjection` (after #2555), the ports and `EnvironmentView` with SD-R14 driven to zero, the `package.ts` split (after #2550, #2548, #2542, PR A)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | N                                                                                                     | SD-P2a, SD-P3               |
@@ -865,8 +893,7 @@ owners and the metric at zero for one release; **SD-H5** the retire handshake, c
 
 **Dropped phases** (SD-Q11): SD-P2b (tokens), SD-P4 (TableSet and Run) and SD-P9 (claims by `TableLocation` after K-E). v1's B1 enforces what they would have: the order of nested locks becomes an optimization; SD-I14, SD-I16 and SD-I18 hold through `TableClaims` and the owned-name lock until B1's `physical_tables` claim and commit transactions and run columns take them; SD-B5 step 2's exact `TableLocation` needs B1 plus addressing D15's warehouse identity, since `physical_tables` alone is unique on the connection name. Until both land, claims stay keyed by `leafKey`, which over-excludes and so stays safe.
 
-**SD-P1, planned.** Behaviour-neutral: it leaves SD-P0's goldens unchanged. None of the files named below exist on
-`main`. The maintainer's decisions of 2026-12-16 (SD-Q1–SD-Q5) narrowed it to the registries and the package attribute:
+**SD-P1, on `main` (#2668).** Behaviour-neutral. The files named below exist on `main`. The maintainer's decisions of 2026-12-16 (SD-Q1–SD-Q5) narrowed it to the registries and the package attribute:
 
 - **Keys** (`service/registry_keys.ts`, a leaf): `EnvironmentKey` and `PackageKey`, branded strings made only by
   `environmentKeyOf` and `packageKeyOf`. Both keep the name as spelled (SD-Q1, SD-Q2). `EnvironmentStore.environments` is
@@ -901,15 +928,16 @@ Revised 2026-12-16. The 0.26.0 and 0.26.1 rows are history, corrected to what me
 objects rather than on today's maps, so nothing is built twice. Each behaviour change the phases make ships in 0.27.0,
 which is a breaking minor anyway, so 0.28.0 stays free for the address flip.
 
-| Release                                   | Content                                                                                                                                                                                                                                                                                                                                                    |
-| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **0.26.0** (released)                     | #2598 (SD-L0), #2600 (the deleted package's host marks), SD-F1 (#2611), SD-F2 (#2612), and SD-F4/SD-C3, SD-F15 and SD-F5 (#2620)                                                                                                                                                                                                                           |
-| **0.26.1** (on `main`)                    | #2632: SD-F3, SD-F6, SD-F8, SD-F9(i), SD-F10, SD-F12–SD-F14, SD-F16 (in part, §5.1), SD-R1–SD-R3, and follow-ups to #2611 and #2612. SD-P0 was to merge after it; it has not (wave 0 below)                                                                                                                                                                |
-| **0.27.0**                                | the structural phases SD-P1, SD-P1L, SD-P1b, SD-P2a, SD-P2c (without the files fold), SD-P3 with SD-P3-B (i)–(iii), SD-P5's SD-E1 and SD-E6, SD-P6 5a, 5b and 5c's in-memory half, SD-P7, SD-P8, and SD-H3 only if v1's `/api/v1` routes have shipped and the host is ready; the breaking changes SD-A6, SD-K-D5, SD-F7 + SD-A7 + SD-N7 + SD-F9(ii), SD-B6 |
-| **0.27.x** (a patch)                      | composite 1's lock release: an environment delete marks the environment `deleting` and releases the environment lock before it deletes its packages, as composite 1 describes; the 0.27.0 delete (#2688) holds the lock across them. Locking only, no change to what a request sees                                                                        |
-| **0.28.0**                                | nothing of this design's: addressing D15 and K-E are not this design's, and SD-B5 step 2, which was to ride D15 in SD-P9, waits for v1's B1 as well as D15 (SD-Q11)                                                                                                                                                                                        |
-| **0.29.0**                                | the fence (SD-D3); SD-H6 if delta-planner PR 3 and #2557 have landed, otherwise the first minor after both. It ships beside DuckDB 2.0.1, never with 0.28.0's address flip                                                                                                                                                                                 |
-| **The first minor after `/api/v1` ships** | SD-H3 if it missed 0.27.0; SD-H4 (breaking, v1 only); SD-H5 if built; SD-K-D3's move of the binding to the VersionSlot, which also needs v1's B3. v1's step 4 has no release yet, so these have none either                                                                                                                                                |
+| Release                                   | Content                                                                                                                                                                                                                                                                                                                                                     |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **0.26.0** (released)                     | #2598 (SD-L0), #2600 (the deleted package's host marks), SD-F1 (#2611), SD-F2 (#2612), and SD-F4/SD-C3, SD-F15 and SD-F5 (#2620)                                                                                                                                                                                                                            |
+| **0.26.1** (on `main`)                    | #2632: SD-F3, SD-F6, SD-F8, SD-F9(i), SD-F10, SD-F12–SD-F14, SD-F16 (in part, §5.1), SD-R1–SD-R3, and follow-ups to #2611 and #2612. SD-P0 was to merge after it; it has not (wave 0 below)                                                                                                                                                                 |
+| **0.27.0**                                | the structural phases SD-P1, SD-P1L, SD-P1b, SD-P2a, SD-P2c (without the files fold), SD-P3 with SD-P3-B (i)–(iii), SD-P5's SD-E1 and SD-E6, SD-P6 5a, 5b and 5c's in-memory half, SD-P7, SD-P8, and SD-H3 only if v1's `/api/v1` routes have shipped and the host is ready; the breaking changes SD-A6, SD-K-D5, SD-F7 + SD-A7 + SD-N7 + SD-F9(ii), SD-B6  |
+| **0.27.x** (a patch)                      | composite 1's lock release: an environment delete marks the environment `deleting` and releases the environment lock before it deletes its packages, as composite 1 describes; the 0.27.0 delete (#2688) holds the lock across them. Locking only, no change to what a request sees                                                                         |
+| **0.28.0**                                | nothing of this design's. The release is the **address flip**, from the addressing design ([addressing-design.md](../addressing-design.md)): Address 3 with D6 and D15 (D13 and D14 not taken, 2026-12-17), and then K-E. It is gated on that design's G1–G3. SD-B5 step 2, which was to ride D15 in SD-P9, waits for v1's B1 as well as D15 (SD-Q11)       |
+| **0.29.0**                                | the fence (SD-D3), opt-in and additive (moved from 0.28.x, 2026-12-20; it stays opt-in in 0.29.0, D2 decided 2026-12-20); SD-H6 if delta-planner PR 3 and #2557 have landed, otherwise the first minor after both (SD-H6 moved to the Backlog on 2026-12-19: its dependencies have not landed)                                                              |
+| **0.30.0**                                | the fence's stored-generation check (W4) made unconditional (D2, decided 2026-12-20); otherwise not this design's: DuckDB 2.0.1 ([#2500](https://github.com/malloydata/publisher/pull/2500)) and connection secrets sealed at rest. DuckDB 2.0.1 never ships with 0.28.0's address flip, so that rolling back the engine never forces a second cold rebuild |
+| **The first minor after `/api/v1` ships** | SD-H3 if it missed 0.27.0; SD-H4 (breaking, v1 only); SD-H5 if built; SD-K-D3's move of the binding to the VersionSlot, which also needs v1's B3. v1's step 4 has no release yet, so these have none either                                                                                                                                                 |
 
 **0.27.0 in waves** (planned; nothing in a wave has merged). A wave starts when what it depends on has merged.
 
@@ -1160,13 +1188,13 @@ The register above is the record of the maintainer's calls and is not edited for
 | SD-D1, SD-D2                                 | On `main` since 0.26.1 (#2632): SD-R1–SD-R3, and `details.activeMaterializationId` and `details.activeVersion` on v0. v1's `activeRunId` waits for `/api/v1`.                                                                                                                               |
 | SD-B5                                        | Step 1 on `main` since 0.26.0 (SD-F15, #2620); step 2 needs v1's B1 plus addressing D15 (SD-P9 dropped, SD-Q11).                                                                                                                                                                            |
 | SD-F9(i) (6.1a)                              | On `main` since 0.26.1 (#2632).                                                                                                                                                                                                                                                             |
-| SD-Q1, SD-Q2, SD-Q3, SD-Q5, SD-Q9, SD-Q13    | Planned with SD-P1 (drafted, not pushed); not on `main`.                                                                                                                                                                                                                                    |
+| SD-Q1, SD-Q2, SD-Q3, SD-Q5, SD-Q9, SD-Q13    | On `main` with SD-P1 (#2668, 0.27.0); SD-Q13's rules are R15–R19.                                                                                                                                                                                                                           |
 | SD-Q4                                        | Answered by Appendix F; not implemented anywhere.                                                                                                                                                                                                                                           |
 | SD-Q6, SD-Q14                                | Planned with SD-P2a (0.27.0).                                                                                                                                                                                                                                                               |
 | SD-Q7, SD-Q8                                 | Planned with SD-P1L and SD-P7 (0.27.0).                                                                                                                                                                                                                                                     |
 | SD-K-D1, SD-K-D2, SD-A8, SD-B1, SD-B2, SD-B3 | Decided, not built: SD-P1 (planned) begins SD-K-D2 and uses SD-A8's `PackageNode`; the rest is SD-P2a and SD-P2c (0.27.0). SD-B1's token threading (SD-P2b) and SD-B2's fold are dropped (SD-Q11).                                                                                          |
 | SD-K-D5, SD-A6, SD-A7, SD-B6, SD-C2, SD-Q12  | Decided, not built; planned for 0.27.0.                                                                                                                                                                                                                                                     |
-| SD-K-D3, SD-K-D4, SD-D3                      | Decided, not built; later than 0.27.0: SD-D3 in 0.29.0, SD-K-D3 in the first minor after `/api/v1` ships and v1's B3 lands (§5.3), SD-K-D4's exact `TableLocation` with SD-B5 step 2, once v1's B1 and addressing D15 land.                                                                 |
+| SD-K-D3, SD-K-D4, SD-D3                      | Decided, not built; later than 0.27.0: SD-D3 in 0.29.0 (opt-in; unconditional in 0.30.0), SD-K-D3 in the first minor after `/api/v1` ships and v1's B3 lands (§5.3), SD-K-D4's exact `TableLocation` with SD-B5 step 2, once v1's B1 and addressing D15 land.                               |
 | SD-D4                                        | Decided; the obligation is written in [host-integration.md](../host-integration.md#what-a-host-must-not-do) by this revision.                                                                                                                                                               |
 
 ### A.4 Open, carried from the sources (recommendation in italics)

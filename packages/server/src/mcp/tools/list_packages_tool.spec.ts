@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import type { EnvironmentStore } from "../../service/environment_store";
+import type { EnvironmentStore } from "../../service/server_root/environment_store";
 import { registerListPackagesTool } from "./list_packages_tool";
 import type { PackageUrlScope } from "../package_scope";
 

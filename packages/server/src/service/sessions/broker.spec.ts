@@ -19,14 +19,14 @@ import {
    type BrokerLimits,
    NestedSessionLeaseError,
    SessionBroker,
-   SessionRoundTripTimeout,
    SessionsCapTooSmallError,
    type SessionDriver,
    breakerSplit,
    CatalogReadOnUserPoolError,
 } from "./broker";
 import { type Lane, withSessionScope, withSessionWaitDeadline } from "./scope";
-import { withCancelRecord } from "../statement_cancel";
+import { withCancelRecord } from "../connections/statement_cancel";
+import { sessionTotals } from "../../test_helpers/session_totals";
 
 interface FakeSession {
    id: number;
@@ -200,7 +200,7 @@ describe("SessionBroker", () => {
       expect(err).toBeInstanceOf(ConnectionPoolExhaustedError);
       expect(err.pool).toMatchObject({
          connection: "pg",
-         lane: "query",
+         class: "query",
          cap: 1,
          inUse: 1,
          cause: "cap",
@@ -362,7 +362,7 @@ describe("SessionBroker", () => {
       const err = await m.acquire("query", "q").catch((e) => e);
       expect((err as ConnectionPoolExhaustedError).pool?.cause).toBe("breaker");
       // Three open: the cap drops to two.
-      expect(broker.status()[0]).toMatchObject({
+      expect(sessionTotals(broker)[0]).toMatchObject({
          capEffective: 2,
          breaker: "open",
       });
@@ -376,7 +376,7 @@ describe("SessionBroker", () => {
       clock += 10_001;
       for (const idle of f.opened) idle.broken = true;
       const fresh = await m.acquire("query", "q");
-      expect(broker.status()[0]).toMatchObject({
+      expect(sessionTotals(broker)[0]).toMatchObject({
          capEffective: 3,
          breaker: "open",
       });
@@ -400,6 +400,46 @@ describe("SessionBroker", () => {
       const next = await m.acquire("query", "q");
       expect(next.session.id).not.toBe(lease.session.id);
       next.release();
+      m.close();
+   });
+
+   it("leaves a cancelled statement's session open for a round trip, so the statement can answer the cancel", async () => {
+      const f = fakeDriver();
+      const m = member(
+         new SessionBroker(limits(), undefined, undefined, { roundTripMs: 40 }),
+         f.driver,
+      );
+      const controller = new AbortController();
+      const lease = await withSessionScope({ signal: controller.signal }, () =>
+         m.acquire("query", "q"),
+      );
+      controller.abort();
+      await tick();
+      // The cancel is sent; the statement's error is still on its way.
+      expect(f.cancelled).toEqual([lease.session.id]);
+      expect(lease.session.closed).toBe(false);
+      // It answers, and gives its session back: destroyed then, never reused.
+      lease.release(true);
+      expect(lease.session.closed).toBe(true);
+      m.close();
+   });
+
+   it("closes a cancelled statement's session when the statement does not answer within a round trip", async () => {
+      const f = fakeDriver();
+      const m = member(
+         new SessionBroker(limits(), undefined, undefined, { roundTripMs: 20 }),
+         f.driver,
+      );
+      const controller = new AbortController();
+      const lease = await withSessionScope({ signal: controller.signal }, () =>
+         m.acquire("query", "q"),
+      );
+      controller.abort();
+      await tick();
+      expect(lease.session.closed).toBe(false);
+      await new Promise((r) => setTimeout(r, 60));
+      expect(lease.session.closed).toBe(true);
+      lease.release();
       m.close();
    });
 
@@ -493,7 +533,7 @@ describe("SessionBroker", () => {
       fail(new Error("connect ECONNREFUSED"));
       await pending;
       await tick();
-      expect(broker.status()).toEqual([]);
+      expect(sessionTotals(broker)).toEqual([]);
    });
 
    it("refuses a caller sent back to a full queue, as on arrival", async () => {
@@ -615,7 +655,7 @@ describe("SessionBroker", () => {
       finishLogin();
       await tick();
       await tick();
-      expect(broker.status()[0]).toMatchObject({ open: 1, inUse: 0 });
+      expect(sessionTotals(broker)[0]).toMatchObject({ open: 1, inUse: 0 });
       await m.close();
    });
 
@@ -666,7 +706,7 @@ describe("SessionBroker", () => {
       // coming, so it waits rather than failing at once.
       const second = m.acquire("query", "q");
       await tick();
-      expect(broker.status()[0]).toMatchObject({ breaker: "open" });
+      expect(sessionTotals(broker)[0]).toMatchObject({ breaker: "open" });
       // The first login succeeds and raises the breaker a step; its lease
       // stays out.
       letGo();
@@ -718,7 +758,7 @@ describe("SessionBroker", () => {
       const held = [await m.acquire("query", "q")];
       refuse = true;
       await m.acquire("query", "q").catch(() => undefined);
-      expect(broker.status()[0]).toMatchObject({
+      expect(sessionTotals(broker)[0]).toMatchObject({
          breaker: "open",
          capEffective: 1,
       });
@@ -727,15 +767,18 @@ describe("SessionBroker", () => {
       // timers happen to fire.
       const seen: number[] = [1];
       const until = Date.now() + 3_000;
-      while (broker.status()[0].breaker === "open" && Date.now() < until) {
-         const cap = broker.status()[0].capEffective;
+      while (
+         sessionTotals(broker)[0].breaker === "open" &&
+         Date.now() < until
+      ) {
+         const cap = sessionTotals(broker)[0].capEffective;
          if (cap !== seen[seen.length - 1]) seen.push(cap);
          await new Promise((r) => setTimeout(r, 5));
       }
-      const last = broker.status()[0].capEffective;
+      const last = sessionTotals(broker)[0].capEffective;
       if (last !== seen[seen.length - 1]) seen.push(last);
       expect(seen).toEqual([1, 2, 3]);
-      expect(broker.status()[0].breaker).toBe("closed");
+      expect(sessionTotals(broker)[0].breaker).toBe("closed");
       for (const l of held) l.release();
       await m.close();
    });
@@ -784,7 +827,7 @@ describe("SessionBroker", () => {
          // The login carries on, and its session goes to the pool.
          slow.finish();
          await tick();
-         expect(broker.status()[0]).toMatchObject({ open: 1, inUse: 0 });
+         expect(sessionTotals(broker)[0]).toMatchObject({ open: 1, inUse: 0 });
          expect(f.opened).toHaveLength(1);
          await m.close();
       });
@@ -798,7 +841,7 @@ describe("SessionBroker", () => {
          expect(err).toBeInstanceOf(SessionLoginTimeoutError);
          slow.finish();
          await tick();
-         expect(broker.status()[0]).toMatchObject({ open: 0, inUse: 0 });
+         expect(sessionTotals(broker)[0]).toMatchObject({ open: 0, inUse: 0 });
          await m.close();
       });
 
@@ -855,8 +898,8 @@ describe("SessionBroker", () => {
          );
          const m = member(broker, driver);
          const err = await m.acquire("query", "q").catch((e) => e);
-         expect(err).toBeInstanceOf(SessionRoundTripTimeout);
-         expect(broker.status()[0]).toMatchObject({ open: 0, inUse: 0 });
+         expect(err).toBeInstanceOf(SessionLoginTimeoutError);
+         expect(sessionTotals(broker)[0]).toMatchObject({ open: 0, inUse: 0 });
          // The slot is really back: at a cap of 1 the next login gets it
          // while the hung one has still not answered.
          const next = await m.acquire("query", "q");
@@ -891,7 +934,7 @@ describe("SessionBroker", () => {
          first.release();
          await new Promise((r) => setTimeout(r, 60));
          expect(first.session.closed).toBe(true);
-         expect(broker.status()[0]).toMatchObject({ open: 0 });
+         expect(sessionTotals(broker)[0]).toMatchObject({ open: 0 });
          await m.close();
       });
 
@@ -1314,7 +1357,7 @@ describe("per-connection pools", () => {
       ];
       refuseA = true;
       await a.acquire("query", "q").catch(() => undefined);
-      const [sa, sb] = broker.status();
+      const [sa, sb] = sessionTotals(broker);
       expect(sa).toMatchObject({
          connections: [{ connection: "a" }],
          breaker: "open",
@@ -1387,7 +1430,7 @@ describe("per-connection pools", () => {
       const q = [await m.acquire("query", "q"), await m.acquire("query", "q")];
       const third = await m.acquire("query", "q").catch((e) => e);
       expect((third as ConnectionPoolExhaustedError).pool).toMatchObject({
-         lane: "query",
+         class: "query",
          cap: 2,
          cause: "cap",
       });
@@ -1989,7 +2032,7 @@ describe("a catalog read's wait (phase 2)", () => {
          .acquire("metadata", "schema")
          .catch((e) => e);
       expect((interactive as ConnectionPoolExhaustedError).pool).toMatchObject({
-         lane: "metadata",
+         catalogConnection: true,
          cause: "cap",
       });
       expect(
@@ -2013,6 +2056,33 @@ describe("a catalog read's wait (phase 2)", () => {
       expect(err).toBeInstanceOf(SessionLoginTimeoutError);
       expect((err as Error).message).toMatch(/\(its caller's deadline\)$/);
       expect(isTransientDatabaseMessage((err as Error).message)).toBe(true);
+      await catalog.close();
+   });
+
+   it("answers a login that outlasts its own bound before the caller's deadline as a login timeout", async () => {
+      // The connect answers, then a setup that never does: the login's own
+      // bound ends it, long before the bind's deadline.
+      const f = fakeDriver();
+      const driver: SessionDriver<FakeSession> = {
+         ...f.driver,
+         open: () => new Promise<FakeSession>(() => undefined),
+      };
+      const broker = new SessionBroker(
+         limits({ waitMs: 20 }),
+         "throw",
+         undefined,
+         { loginMs: 40 },
+      );
+      const catalog = member(broker, driver, { role: "catalog" });
+      const err = await withSessionWaitDeadline(5_000, () =>
+         catalog.acquire("metadata", "bind"),
+      ).catch((e) => e);
+      expect(err).toBeInstanceOf(SessionLoginTimeoutError);
+      expect((err as Error).message).toMatch(/\(its login timeout\)$/);
+      expect(isTransientDatabaseMessage((err as Error).message)).toBe(true);
+      const answer = internalErrorToHttpError(err, { log: false });
+      expect(answer.status).toBe(502);
+      expect(answer.json.reason).toBe("CONNECTION_FAILED");
       await catalog.close();
    });
 
@@ -2065,7 +2135,6 @@ describe("the session gauges", () => {
          pools: [
             {
                class: "query",
-               lane: "query",
                inUse,
                waiting: 1,
                capEffective: 4,
@@ -2080,7 +2149,6 @@ describe("the session gauges", () => {
             pools: [
                {
                   class: "query",
-                  lane: "query",
                   inUse: 3,
                   waiting: 2,
                   capEffective: 8,
@@ -2088,5 +2156,90 @@ describe("the session gauges", () => {
             ],
          },
       ]);
+   });
+});
+
+describe("a wait-only abort (waitSignal, #2786)", () => {
+   it("ends a build's queued wait when its run stops, and cancels nothing lent", async () => {
+      const f = fakeDriver();
+      const broker = new SessionBroker(
+         limits({ buildPoolSize: 1, waitMs: 5_000 }),
+      );
+      const m = member(broker, f.driver);
+      const run = new AbortController();
+      const scope = { lane: "build" as const, waitSignal: run.signal };
+      // Its own statement, lent a session; another queued behind it.
+      const lent = await withSessionScope(scope, () => m.acquire("build", "b"));
+      const queued = withSessionScope(scope, () =>
+         m.acquire("build", "b"),
+      ).catch((e) => e);
+      await tick();
+      const started = performance.now();
+      run.abort(new Error("the run was stopped"));
+      const err = await queued;
+      expect(performance.now() - started).toBeLessThan(500);
+      expect((err as Error).message).toBe("the run was stopped");
+      // The statement already lent a session is never cancelled.
+      await tick();
+      expect(f.cancelled).toEqual([]);
+      expect(lent.cancelled).toBe(false);
+      lent.release();
+      await m.close();
+   });
+
+   it("gives back the session of a login the stop abandoned, and serves the next caller", async () => {
+      const f = fakeDriver();
+      let finishLogin: (() => void) | undefined;
+      const driver: SessionDriver<FakeSession> = {
+         ...f.driver,
+         open: async () => {
+            await new Promise<void>((r) => (finishLogin = r));
+            return f.driver.open();
+         },
+      };
+      const broker = new SessionBroker(
+         limits({ buildPoolSize: 1, waitMs: 5_000 }),
+      );
+      const m = member(broker, driver);
+      const run = new AbortController();
+      const asked = withSessionScope(
+         { lane: "build", waitSignal: run.signal },
+         () => m.acquire("build", "b"),
+      ).catch((e) => e);
+      await tick();
+      expect(finishLogin).toBeDefined();
+      run.abort(new Error("stopped"));
+      expect(((await asked) as Error).message).toBe("stopped");
+      finishLogin!();
+      const next = withSessionScope({ lane: "build" }, () =>
+         m.acquire("build", "next"),
+      );
+      await tick();
+      finishLogin?.();
+      const lease = await next;
+      expect(lease.cancelled).toBe(false);
+      lease.release();
+      await m.close();
+   });
+
+   it("lets a statement that asks after the stop wait as before, so a stopped build's cleanup gets its session", async () => {
+      const f = fakeDriver();
+      const broker = new SessionBroker(
+         limits({ buildPoolSize: 1, waitMs: 5_000 }),
+      );
+      const m = member(broker, f.driver);
+      const run = new AbortController();
+      run.abort();
+      const scope = { lane: "build" as const, waitSignal: run.signal };
+      const held = await withSessionScope({ lane: "build" }, () =>
+         m.acquire("build", "other"),
+      );
+      setTimeout(() => held.release(), 50);
+      const cleanup = await withSessionScope(scope, () =>
+         m.acquire("build", "drop"),
+      );
+      expect(cleanup.cancelled).toBe(false);
+      cleanup.release();
+      await m.close();
    });
 });

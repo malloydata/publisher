@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A `#@ persist` named query and a `#(materialize)` source on a managed
+ * A `#(materialize)` named query and a `#(materialize)` source on a managed
  * DuckLake connection (catalog in Postgres), on a real server: each is
  * planned as a database-tier table in its own connection (no extract, no
  * destination); a run builds it with no `destination` in its instructions,
@@ -43,7 +43,7 @@ const PKG = "lakehouse";
 const QUERY = "order_rows__query";
 const BUILT = [QUERY, "amounts"];
 
-const MODEL = `#@ persist
+const MODEL = `#(materialize)
 query: order_rows is credible.table('orders') -> { select: id, amount; order_by: id }
 
 #(materialize)
@@ -334,6 +334,7 @@ describe.skipIf(!url)(
                sources: BUILT.map((name) => ({
                   sourceEntityId: planned[name].sourceEntityId,
                   materializedTableId: `${name}_t1`,
+                  generation: 1,
                   physicalTableName: tables[name],
                })),
             },

@@ -13,7 +13,7 @@ import {
 } from "./spliceDocument";
 import { openDocument, refused, splice, spliced } from "./testing/fixtures";
 import { whatMoved } from "./__test__/inventory";
-import { lintNotebookText } from "../../../../server/src/service/notebook_lint";
+import { lintNotebookText } from "../../../../server/src/service/reports/notebook_lint";
 import { queryTile } from "./testing/fixtures";
 
 const REPO = path.resolve(import.meta.dir, "../../../../..");

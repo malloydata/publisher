@@ -69,6 +69,7 @@ const STALE_DAILY = {
 };
 const STALE_LEDGER = (over: Record<string, unknown>) => ({
    sourceEntityId: "e2",
+   addressScheme: "publisher-stored/1",
    connectionName: "duckdb",
    physicalTableName: "daily_t",
    ...over,
@@ -253,6 +254,20 @@ describe("a stale ledger entry is dropped, never a 400", () => {
          physicalTableName: "daily_t",
          connectionName: "duckdb",
          reasonCode: "lineage_changed",
+      });
+      // One a 0.27 run recorded (no addressScheme): the flip's one reseed.
+      const before = validateInstructions(
+         STALE_PLAN,
+         [STALE_DAILY] as never,
+         [
+            STALE_LEDGER({ sourceEntityId: "e-old", addressScheme: undefined }),
+         ] as never,
+         false,
+      );
+      expect(before.stale[0].reseeds).toEqual({
+         physicalTableName: "daily_t",
+         connectionName: "duckdb",
+         reasonCode: "address_scheme_changed",
       });
       // The same definition's entry, for the table it built before.
       const renamed = validateInstructions(

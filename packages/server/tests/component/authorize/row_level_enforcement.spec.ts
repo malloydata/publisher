@@ -13,7 +13,7 @@
  * aborting the load. Tests that need introspection go through the real
  * `Model.create`.
  */
-import { unrecordedAudit } from "../../../src/service/access_record";
+import { unrecordedAudit } from "../../../src/service/governance/access_record";
 import {
    API,
    type GivenValue,
@@ -25,15 +25,15 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { resetAuthorizeGuardTelemetryForTesting } from "../../../src/authorize_metrics";
+import { resetAuthorizeGuardTelemetryForTesting } from "../../../src/service/governance/authorize_metrics";
 import { AccessDeniedError } from "../../../src/errors";
-import { AuthorizeGrammarError } from "../../../src/service/authorize_grammar";
+import { AuthorizeGrammarError } from "../../../src/service/governance/authorize_grammar";
 import {
    createGateClassificationDeps,
    resolveGateShape,
-} from "../../../src/service/gate_classification";
-import { resolveGraftTarget } from "../../../src/service/gate_classification";
-import { Model } from "../../../src/service/model";
+} from "../../../src/service/governance/gate_classification";
+import { resolveGraftTarget } from "../../../src/service/governance/gate_classification";
+import { Model } from "../../../src/service/package/model";
 import {
    boundRows,
    boundSql,
@@ -50,7 +50,7 @@ import {
 } from "../../../src/test_helpers/metrics_harness";
 import { installSettings } from "../../../src/test_helpers/settings_env";
 import { governorOf } from "../../../src/test_helpers/governor";
-import { QueryPrivileges } from "../../../src/service/model_query_request";
+import { QueryPrivileges } from "../../../src/service/query/model_query_request";
 
 /**
  * The matrix's shared model: `X` is gated; `cp_joiner` joins it with no

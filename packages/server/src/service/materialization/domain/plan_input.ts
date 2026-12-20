@@ -38,6 +38,72 @@ type WirePackageMaterialization =
    components["schemas"]["PackageMaterializationConfig"];
 
 /**
+ * A definition's text as a stored table's text address hashes it
+ * (service/address/stored_address.ts `StoredText`), as the package's scan
+ * read it.
+ */
+export interface StoredTextData {
+   kind: "source" | "query" | "view";
+   body: string;
+   ancestors: readonly (readonly [string, string])[];
+   aliases: readonly string[];
+   givens: readonly string[];
+   flags: readonly string[];
+}
+
+/** A package file a stored source reads, as the text address hashes it: by content in a published version, else by path. */
+export type PackageFileData =
+   | { path: string; size: number; sha256: string }
+   | { path: string; refused: true }
+   | { path: string; versionId: string }
+   | { path: string };
+
+/**
+ * What a stored table's text address reads of its package, beside the plan:
+ * computed, not used yet (service/address/stored_address.ts).
+ */
+export interface StoredAddressPort {
+   environmentName: string;
+   packageName: string;
+   /** Each definition's text, by `storedTextKey(modelPath, name)`. */
+   texts: ReadonlyMap<string, StoredTextData>;
+   /**
+    * Connection `name`'s `storedIdentity/1`, read from `connection` as built:
+    * the digest it falls back to the driver's, never the fingerprint.
+    */
+   connectionIdentity(name: string, connection: MalloyConnection): string;
+   /**
+    * The package files `handle`, a table a source reads on connection
+    * `connectionName`, covers (a path, a glob, a directory or a list), each
+    * as the text address hashes it; none when it names no file of the
+    * package.
+    */
+   packageFiles(
+      connectionName: string,
+      handle: string,
+   ): Promise<readonly PackageFileData[]>;
+   /**
+    * The package's sandbox: the connection that reads the package's files
+    * by a relative path. A read on it that is not a table read (`.sql()`, a
+    * `%{}` embed) may name any of them in its SQL, so it folds
+    * {@link manifestFiles}, or {@link foldVersionId}.
+    */
+   packageConnection?: string;
+   /**
+    * Every file of a published version's manifest, each as the text address
+    * hashes it; absent outside a published version, and where
+    * {@link foldVersionId} stands for the files.
+    */
+   manifestFiles?: readonly PackageFileData[];
+   /**
+    * A published version whose files exceed the caps, or were published
+    * before their hashes were kept: its id, folded in place of the hashes
+    * by every source that reads a package file.
+    */
+   foldVersionId?: string;
+}
+
+/**
  * Minimal surface a package must expose to compile its build plan; satisfied by
  * {@link Package} and the materialization service.
  */
@@ -113,4 +179,10 @@ export interface BuildPlanPackage {
     * a spec's package): judged at build.
     */
    boundTableContract?: BoundTableContract;
+   /**
+    * What its stored tables' text addresses read of it, for a build's plan
+    * to compute them beside today's addresses. Absent (the load worker, a
+    * spec's package): none is computed.
+    */
+   storedAddressPort?(): Promise<StoredAddressPort | undefined>;
 }

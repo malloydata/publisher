@@ -35,11 +35,9 @@ samples, see [configuration.md](configuration.md#bring-your-own-config).
 > bun run build && bun run start -- --watch-env examples
 > ```
 >
-> (or set `PUBLISHER_WATCH_ENVIRONMENTS=examples`). Watch mode mounts the packages in place as symlinks, which happens
-> when the environment is first loaded: on a fresh server root, or on any boot with `--init`. If you
-> already started the env without `--watch-env`, its packages were copied into `publisher_data/` and
-> edits to `examples/` will not show up, so run once with both flags together, `--watch-env examples
-> --init`, to re-mount them. The `governed-analytics` and `html-data-app` READMEs also have a
+> (or set `PUBLISHER_WATCH_ENVIRONMENTS=examples`). Watch mode serves the packages from `examples/`,
+> where they are, on any boot: no `--init` is needed, even if an earlier boot without the flag
+> published them into `publisher_data/`. The `governed-analytics` and `html-data-app` READMEs also have a
 > self-contained "Run it standalone" recipe that mounts just that package from a `/tmp` workspace. After
 > changing an example's data generator, re-run `bun run generate:example-data` to refresh the Parquet
 > and CSV files.
@@ -152,6 +150,23 @@ Two ratchet specs keep the copies from growing: `malloy_internals_ratchet.spec.t
 Malloy internals, and `malloy_lexer_ratchet.spec.ts` counts the files that load Publisher's own
 Malloy text readers or declare a tokenizer. Both only shrink: a new site fails, and a removed one
 lowers its count in the same change.
+
+## Hashing
+
+Compose every new hash, digest or identity from the hash primitives in
+`packages/server/src/service/address/digest.ts`:
+
+- a structured value as `digest([schemeTag, ...parts])`, cut with `short` for a name;
+- a file or a text as `sha256Hex`;
+- a file entry as `[path, size, sha256hex]`.
+
+Never call `createHash` yourself, hand-roll a canonical JSON, or hash a `JSON.stringify` of an object.
+`hash_ratchet.spec.ts` counts each of these per file and only shrinks. A deliberate exception needs three things:
+an entry there with its reason, a one-line comment at its site, and a row in
+[design/hashing.md](design/hashing.md#deliberate-exceptions).
+
+Never change the value of a hash that is persisted, sent on the wire or part of a name in a refactor. Pin it
+first (`hash_pins.spec.ts`). A value that must move is a scheme bump.
 
 ## Contributing
 

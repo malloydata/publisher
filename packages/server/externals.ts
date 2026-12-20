@@ -40,7 +40,7 @@ export const EXTERNALS: readonly string[] = [
    "@malloydata/db-databricks",
    // The driver db-databricks installs, which nobody declares: an extract's
    // build reads a Databricks origin on a session of its own through it
-   // (src/service/extracts/databricks_build_session.ts). Declaring it would
+   // (src/service/materialization/run/databricks_build_session.ts). Declaring it would
    // re-hoist apache-arrow across the lockfile.
    "@databricks/sql",
    "@google-cloud/storage",

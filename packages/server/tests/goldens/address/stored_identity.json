@@ -1,0 +1,14 @@
+{
+   "postgres": "[\"storedIdentity/1\",\"connectionDefaults/1\",{\"postgresConnection\":{\"databaseName\":\"sales\",\"host\":\"db.internal\",\"port\":5433},\"type\":\"postgres\"}]",
+   "postgresString": "[\"storedIdentity/1\",\"connectionDefaults/1\",{\"postgresConnection\":{\"connectionString\":\"search_path=mart\",\"databaseName\":\"sales\",\"host\":\"db.internal\"},\"type\":\"postgres\"}]",
+   "bigquery": "[\"storedIdentity/1\",\"connectionDefaults/1\",{\"bigqueryConnection\":{\"billingProjectId\":\"acme-billing\",\"defaultProjectId\":\"acme-data\"},\"type\":\"bigquery\"}]",
+   "snowflake": "[\"storedIdentity/1\",\"connectionDefaults/1\",{\"snowflakeConnection\":{\"account\":\"acme-xy\",\"database\":\"SALES\",\"schema\":\"\\\"Mart\\\"\"},\"type\":\"snowflake\"}]",
+   "trino": "[\"storedIdentity/1\",\"connectionDefaults/1\",{\"trinoConnection\":{\"catalog\":\"hive\",\"port\":8443,\"schema\":\"sales\",\"server\":\"trino.internal/gw\"},\"type\":\"trino\"}]",
+   "databricks": "[\"storedIdentity/1\",\"connectionDefaults/1\",{\"databricksConnection\":{\"defaultCatalog\":\"main\",\"defaultSchema\":\"sales\",\"host\":\"adb-1.azuredatabricks.net\"},\"type\":\"databricks\"}]",
+   "mysql": "[\"storedIdentity/1\",\"connectionDefaults/1\",{\"mysqlConnection\":{\"database\":\"sales\",\"host\":\"mysql.internal\"},\"type\":\"mysql\"}]",
+   "sqlserver": "[\"storedIdentity/1\",\"connectionDefaults/1\",{\"sqlserverConnection\":{\"database\":\"Sales\",\"port\":1434,\"server\":\"sql.internal\"},\"type\":\"sqlserver\"}]",
+   "duckdb": "[\"storedIdentity/1\",\"connectionDefaults/1\",{\"duckdbConnection\":{\"attachedDatabases\":[{\"name\":\"warehouse\",\"postgresConnection\":{\"databaseName\":\"wh\",\"host\":\"pg.internal\"},\"type\":\"postgres\"},{\"azureConnection\":{\"sasUrl\":\"https://acct.blob.core.windows.net/c/data.parquet\"},\"name\":\"lake\",\"type\":\"azure\"}]},\"type\":\"duckdb\"}]",
+   "motherduck": "digest:driver-digest-0001",
+   "ducklake": "[\"storedIdentity/1\",\"connectionDefaults/1\",{\"ducklakeConnection\":{\"catalog\":{\"metadataSchema\":\"meta\",\"postgresConnection\":{\"databaseName\":\"lake\",\"host\":\"catalog.internal\"}},\"storage\":{\"bucketUrl\":\"s3://lake-bucket/data\"}},\"type\":\"ducklake\"}]",
+   "publisher": "[\"storedIdentity/1\",\"connectionDefaults/1\",{\"publisherConnection\":{\"connectionUri\":\"https://remote.example.com/api/v0/environments/e/connections/c\"},\"type\":\"publisher\"}]"
+}

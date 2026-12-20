@@ -50,9 +50,9 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    // Not in the design's tables: a setting added since takes its derived name
    // from the start, as the design asks of a new setting.
    callerHeader: "PUBLISHER_CALLER_HEADER",
-   packageInlineFields: "PUBLISHER_PACKAGE_INLINE_FIELDS",
    modelPage: "PUBLISHER_MODEL_PAGE",
    versionPromotion: "PUBLISHER_VERSION_PROMOTION",
+   "inputs.recheckSweepSeconds": "PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS",
    root: "PUBLISHER_ROOT",
    config: "PUBLISHER_CONFIG",
    useBundledDefault: "PUBLISHER_USE_BUNDLED_DEFAULT",
@@ -145,6 +145,11 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
       "PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED",
    "materialization.schedulerIntervalMs":
       "PUBLISHER_MATERIALIZATION_SCHEDULER_INTERVAL_MS",
+   "materialization.schedulerMaxRuns":
+      "PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_RUNS",
+   "materialization.runTimeoutSeconds":
+      "PUBLISHER_MATERIALIZATION_RUN_TIMEOUT_SECONDS",
+   "materialization.resumeOnBoot": "PUBLISHER_MATERIALIZATION_RESUME_ON_BOOT",
    "allow.proxyConnections": "PUBLISHER_ALLOW_PROXY_CONNECTIONS",
    "allow.duckdbSetupSql": "PUBLISHER_ALLOW_DUCKDB_SETUP_SQL",
    "allow.unverifiedSshHostKey": "PUBLISHER_ALLOW_UNVERIFIED_SSH_HOST_KEY",
@@ -158,6 +163,8 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "shutdown.drainDurationSeconds": "PUBLISHER_SHUTDOWN_DRAIN_DURATION_SECONDS",
    "shutdown.gracefulCloseTimeoutSeconds":
       "PUBLISHER_SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS",
+   "shutdown.runDrainSeconds": "PUBLISHER_SHUTDOWN_RUN_DRAIN_SECONDS",
+   "shutdown.runCancelSeconds": "PUBLISHER_SHUTDOWN_RUN_CANCEL_SECONDS",
    "retrieval.embedding.apiKey": "PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY",
    "retrieval.embedding.model": "PUBLISHER_RETRIEVAL_EMBEDDING_MODEL",
    "retrieval.embedding.baseUrl": "PUBLISHER_RETRIEVAL_EMBEDDING_BASE_URL",
@@ -834,8 +841,8 @@ describe("flags", () => {
             cwd: dir,
          }).warnings.map((warning) => warning.message);
          expect(warnings).toEqual([
-            "PERSIST_STORAGE_MODE is ignored: persist.storageMode was removed, and a storage= declaration is rewritten at load into an extract (see the release notes).",
-            "--persist-storage-mode is ignored: persist.storageMode was removed, and a storage= declaration is rewritten at load into an extract (see the release notes).",
+            "PERSIST_STORAGE_MODE is ignored: persist.storageMode was removed, and a storage= declaration fails the load (storage-retired): write #(extract) into=… (see the release notes).",
+            "--persist-storage-mode is ignored: persist.storageMode was removed, and a storage= declaration fails the load (storage-retired): write #(extract) into=… (see the release notes).",
             "PERSIST_COLLISION_ENFORCE is ignored: persist.collisionEnforcementEnabled was removed, and two persist sources resolving to the same table always fail the publish and the load (see the release notes).",
             `"persist.collisionEnforcementEnabled" in ${path.join(dir, "publisher.config.json")} is ignored: persist.collisionEnforcementEnabled was removed, and two persist sources resolving to the same table always fail the publish and the load (see the release notes).`,
             "PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION is ignored: persist.addressIncludesDestination was removed, and no table is built in a storage destination but an extract, whose address is its own (see the release notes).",
@@ -1600,7 +1607,6 @@ describe("step 2: the derived names", () => {
       // would derive is unknown, so startup fails and the setting keeps its
       // default.
       const noFlag: Array<[SettingKey, string, string, string]> = [
-         ["packageInlineFields", "--package-inline-fields", "on", "off"],
          ["modelPage", "--model-page", "viewer", "explorer"],
       ];
       for (const [key, flag, given, unchanged] of noFlag) {

@@ -11,7 +11,7 @@ import {
    rollupGateEnforcedAtRead,
 } from "./rollup_plan";
 import { refusalFinding, type RollupRefusal } from "./refusal";
-import type { PackageAnnotationFinding } from "../../annotation_reader";
+import type { PackageAnnotationFinding } from "../../core/annotations/annotation_reader";
 import {
    emitMeasureExpr,
    generateRollupBuildFile,

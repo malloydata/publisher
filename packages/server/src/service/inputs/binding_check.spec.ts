@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import { logger } from "../../logger";
-import { Package } from "../package";
+import { Package } from "../package/package";
 import {
    usePackageLoadPool,
    writeTempPackage,

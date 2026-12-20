@@ -11,11 +11,13 @@
 import { afterAll, describe, expect, it } from "bun:test";
 import * as fs from "fs/promises";
 import * as path from "path";
-import { getPackageLoadPool } from "../../../package_load/package_load_pool";
+import { getPackageLoadPool } from "../../package/load/package_load_pool";
 import { tempBuildPlanPackages } from "../../../test_helpers/incremental_test_harness";
 import { usePackageLoadPool } from "../../../test_helpers/temp_package";
+import { textAddressPackages } from "../../../test_helpers/text_address_packages";
+import { hashPackageTreeWithFiles } from "../../versions/package_content_hash";
 import { computePackageBuildPlan } from "./build_plan_compile";
-import type { PackageAnnotationFinding } from "../../annotation_reader";
+import type { PackageAnnotationFinding } from "../../core/annotations/annotation_reader";
 import type { PackagePlan } from "../domain/package_plan";
 
 type BuildPlanOutcome = PackagePlan<PackageAnnotationFinding>;
@@ -194,11 +196,18 @@ async function bothPaths(
    const loaded = await getPackageLoadPool().loadPackage({
       packagePath: pkg.getPackagePath(),
       packageName: "pkg",
-      environmentName: "e",
+      // The package the main path's port names, so its text addresses
+      // are the same tables'.
+      environmentName: "env",
       malloyConfig: pkg.getMalloyConfig(),
       defaultConnectionName: "duckdb",
       computeBuildPlan: true,
-      ...(published ? { publishedVersion: true } : {}),
+      ...(published
+         ? {
+              publishedVersion: true,
+              version: { versionId: published.versionId },
+           }
+         : {}),
    });
    return { main, worker: loaded.buildPlan };
 }
@@ -218,6 +227,61 @@ describe("the load worker and compilePackageBuildPlan plan alike", () => {
          expect(whole(worker.packagePlan)).toEqual(whole(main));
       });
    }
+
+   // A `.sql()` read on the sandbox folds every file of the version, by
+   // content: no catalog read, so only the manifest can tell the paths apart.
+   it("a published version's kept file manifest folds into both paths' text addresses alike", async () => {
+      const textPackages = textAddressPackages();
+      try {
+         const pkg = await textPackages.create(
+            {
+               "m.malloy": `##! experimental { persistence }
+#(materialize)
+source: s is duckdb.sql("SELECT * FROM 'd.csv'") -> { group_by: a }
+`,
+               "d.csv": "a\n1\n",
+               "publisher.json": JSON.stringify({ name: "pkg" }),
+            },
+            "1.0.0",
+            true,
+         );
+         const files = (await hashPackageTreeWithFiles(pkg.getPackagePath()))
+            .files;
+         const main = await computePackageBuildPlan(pkg);
+         const loaded = await getPackageLoadPool().loadPackage({
+            packagePath: pkg.getPackagePath(),
+            packageName: "pkg",
+            environmentName: "env",
+            malloyConfig: pkg.getMalloyConfig(),
+            defaultConnectionName: "duckdb",
+            computeBuildPlan: true,
+            publishedVersion: true,
+            version: { versionId: "1.0.0", files },
+         });
+         const worker = loaded.buildPlan;
+         expect(worker?.ok).toBe(true);
+         if (!worker?.ok) return;
+         expect(Object.keys(main.plan?.sources ?? {})).toHaveLength(1);
+         expect(judged(worker.packagePlan)).toEqual(judged(main));
+         // Without the manifest the worker folds the version's id instead:
+         // another address, so the manifest is what made them agree.
+         const unkept = await getPackageLoadPool().loadPackage({
+            packagePath: pkg.getPackagePath(),
+            packageName: "pkg",
+            environmentName: "env",
+            malloyConfig: pkg.getMalloyConfig(),
+            defaultConnectionName: "duckdb",
+            computeBuildPlan: true,
+            publishedVersion: true,
+            version: { versionId: "1.0.0" },
+         });
+         expect(unkept.buildPlan?.ok).toBe(true);
+         if (!unkept.buildPlan?.ok) return;
+         expect(judged(unkept.buildPlan.packagePlan)).not.toEqual(judged(main));
+      } finally {
+         await textPackages.cleanup();
+      }
+   });
 
    it("sends a plan that survives structured cloning unchanged", async () => {
       const { worker } = await bothPaths(packages, SHAPES[4][1]);
@@ -246,11 +310,11 @@ describe("the load worker and compilePackageBuildPlan plan alike", () => {
    });
 
    it("refuses a name= the readable name would rewrite in a version of a scope: version package, on both paths", async () => {
-      const model = `${RAW}#@ persist name="analytics.My-Table"
+      const model = `${RAW}#(materialize) name="analytics.My-Table"
 source: a is raw -> { group_by: c }
 #(materialize) name="2024_t"
 source: b is raw extend { where: id > 0 }
-#@ persist name="Plain_T"
+#(materialize) name="Plain_T"
 source: c is raw -> { group_by: id }
 source: d is raw extend {
   #(materialize) name="by__c"
@@ -305,7 +369,7 @@ source: orders is raw extend {
   primary_key: id
   join_many: lines on lines.order_id = id
 }
-#@ persist name='analytics."Orders"'
+#(materialize) name='analytics."Orders"'
 source: q is raw -> { group_by: c }
 `;
       const { main, worker } = await bothPaths(
@@ -320,7 +384,7 @@ source: q is raw -> { group_by: c }
       const malformed = main.annotationFindings
          .filter((f) => f.outcome === "malformed")
          .map((f) => [f.code, f.subject]);
-      // `#@ persist` on q is `#(materialize)`'s synonym: its unusable name=
+      // `#(materialize)` on q is `#(materialize)`'s synonym: its unusable name=
       // is that route's finding, once.
       expect(malformed.sort()).toEqual([
          ["materialize-invalid", "orders"],

@@ -33,7 +33,7 @@ import {
    type Outcome,
 } from "../../src/test_helpers/conformance/package_runner";
 import type { components } from "../../src/api";
-import { setEventLoopYieldBudgetMsForTesting } from "../../src/service/event_loop_yield";
+import { setEventLoopYieldBudgetMsForTesting } from "../../src/service/core/event_loop_yield";
 import { scopeFactsOf } from "../../src/service/materialization/serve/scope_facts";
 
 type ServeVerdict = components["schemas"]["ServeVerdict"];
@@ -370,7 +370,7 @@ describe("a package that serves every table, then one gone stale", () => {
    });
 });
 
-// Two `#@ persist` tables and a `#(materialize)` one, rebound by hand so the
+// Two `#(materialize)` tables and a `#(materialize)` one, rebound by hand so the
 // verdicts can be read the moment a bind's commit returns.
 const AFTER_BIND = `${SERVED}
 #(materialize) name="carriers_m"

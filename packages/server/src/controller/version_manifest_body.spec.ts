@@ -10,7 +10,7 @@ import { fakeOf } from "../test_helpers/store_fakes";
 import type {
    ConfigFreezeReader,
    PackageLookup,
-} from "../service/environment_ports";
+} from "../service/server_root/environment_ports";
 
 // `PUT …/versions/{v}/manifest` takes one field. An empty body clears the
 // binding, as null does: generated clients drop a null field from the JSON

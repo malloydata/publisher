@@ -28,7 +28,7 @@ import {
    ROLLUP_NOT_BUILT_CODE,
    type PackageAnnotationFinding,
    type RefusalKey,
-} from "../../annotation_reader";
+} from "../../core/annotations/annotation_reader";
 import { type TableOrigin, viewSubject } from "../domain/table_plans";
 import type { RefusedReason } from "../domain/types";
 import type { DocumentLocation } from "@malloydata/malloy";
@@ -64,7 +64,10 @@ export interface RefusalCodes {
  * the spelling its author declared it with too.
  */
 const CODES: Readonly<
-   Record<TableOrigin | "materialize view" | "materialize query", RefusalCodes>
+   Record<
+      TableOrigin | "persist" | "materialize view" | "materialize query",
+      RefusalCodes
+   >
 > = {
    persist: {
       route: "@",
@@ -109,7 +112,7 @@ const CODES: Readonly<
  * own.
  */
 export function refusalCodesOf(
-   origin: TableOrigin,
+   origin: TableOrigin | "persist",
    spelling?: "materialize",
 ): RefusalCodes {
    return spelling && (origin === "view" || origin === "query")
@@ -120,6 +123,7 @@ export function refusalCodesOf(
 /** The mechanism a `*-not-built` warning code names, if it names one. */
 export function originOfNotBuiltCode(code: string): TableOrigin | undefined {
    const found = Object.entries(CODES).find(([, c]) => c.notBuilt === code);
+   if (found?.[0] === "persist") return "materialize";
    return found?.[0].replace(/^materialize (?=view|query)/, "") as
       | TableOrigin
       | undefined;

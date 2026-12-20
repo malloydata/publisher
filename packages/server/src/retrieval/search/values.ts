@@ -19,14 +19,17 @@
  */
 
 import type { GivenValue } from "@malloydata/malloy";
-import type { AccessIdentity } from "../../service/access_record";
-import { quotedIdentifier, stringLiteral } from "../../service/malloy_text";
-import type { PackageLookup } from "../../service/environment_ports";
-import type { Environment } from "../../service/environment";
-import type { Model } from "../../service/model";
-import type { Package } from "../../service/package";
+import type { AccessIdentity } from "../../service/governance/access_record";
+import {
+   quotedIdentifier,
+   stringLiteral,
+} from "../../service/core/malloy_text";
+import type { PackageLookup } from "../../service/server_root/environment_ports";
+import type { Environment } from "../../service/environment/environment";
+import type { Model } from "../../service/package/model";
+import type { Package } from "../../service/package/package";
 import type { SearchErrorDetails } from "../model/types";
-import type { QuerySlots } from "../../query_concurrency";
+import type { QuerySlots } from "../../service/query/query_concurrency";
 import {
    QueryUseCase,
    REST_QUERY_OPTIONS,

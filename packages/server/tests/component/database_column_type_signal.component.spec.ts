@@ -3,7 +3,7 @@
 
 /**
  * A database table whose column type the bind found moved outside a build
- * (a `#@ persist` source, a `#(materialize)` source and a rollup) no longer
+ * (a `#(materialize)` source, a `#(materialize)` source and a rollup) no longer
  * matches its column contract: it is left out, `incompatible`, and warned as
  * `materialization-table-incompatible`, never cast or narrowed. A table the
  * bind could not read for a transient failure is unread, never
@@ -15,8 +15,8 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { Environment } from "../../src/service/environment/environment";
+import { parsePackageName } from "../../src/service/core/identity";
 import type { ObservedColumns } from "../../src/service/materialization/domain/types";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";

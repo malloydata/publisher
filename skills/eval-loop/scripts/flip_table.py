@@ -53,6 +53,7 @@ import slices  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from boxes.score_rules import FAIL, PASS, UNSURE, outcome, passed  # noqa: E402,F401
 from boxes.score_rules import counts  # noqa: E402
+from boxes import compare_rules  # noqa: E402
 
 
 def verdicts(run: Path) -> dict[str, dict[str, Any]]:
@@ -273,6 +274,23 @@ def retrieval_gate(ca: dict, cb: dict, la: str, lb: str,
     the gate unusable rather than safe.
     """
     ma, mb = ca.get("retrievalMode"), cb.get("retrievalMode")
+    # Which engine answered, when a side does not say which retriever did (compare_rules, the one rule for
+    # this and the record's Compare): refused across two targets, a note on one.
+    sides = [{"label": lab, "engine": c.get("target"),
+              "unreported": compare_rules.unreported_provenance(
+                  c.get("retrievalMode"), {k: c.get(k) for k in ("retrievalModel", "retrievalJudgeModel")})}
+             for lab, c in ((la, ca), (lb, cb))]
+    refused = compare_rules.provenance_refusal(*sides)
+    if refused:
+        print(f"\n  ! {refused}")
+        if allow:
+            print("    --allow-retrieval-mismatch given; reporting anyway.")
+            return 0
+        print("    Pass --allow-retrieval-mismatch to report anyway.")
+        return 2
+    note = compare_rules.provenance_warning(*sides)
+    if note:
+        print(f"\n  ! {note}")
     if ma is None or mb is None:
         print(f"\n  ! retrieval mode not recorded ({la}: {ma or 'absent'}, "
               f"{lb}: {mb or 'absent'}), so which retriever answered cannot be "

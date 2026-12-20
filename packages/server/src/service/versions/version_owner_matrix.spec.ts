@@ -18,12 +18,14 @@
 
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import fs from "fs";
+import fsp from "fs/promises";
 import path from "path";
 import {
    bootDomainServer,
    type DomainServer,
 } from "../../test_helpers/domain_harness";
-import { parsePackageName } from "../identity";
+import { parsePackageName } from "../core/identity";
+import type { ManifestPreread } from "../materialization";
 
 let server: DomainServer | undefined;
 afterEach(async () => {
@@ -187,13 +189,26 @@ describe("the owner matrix", () => {
       expect(await observe("sales", "1.0.0")).toEqual(STANDALONE);
    });
 
-   // characterizes current behaviour; SD-P3-B(ii) changes this (SD-H1's one
-   // reader where row and memory disagree). It answers SD-N5's question: the
-   // memory-only state is reachable today, through a bind whose row write
-   // fails (it is written again by the next bind, not before).
-   it("a bind whose host-owned row write fails leaves the version host-owned in memory only", async () => {
-      await boot();
-      await publish("1.0.0");
+   // SD-P3-B(iii) changed this: the bind's adopt is written row first and
+   // strictly (composite 9), so a bind whose row write fails is refused and
+   // undone, and the memory-only state is no longer reachable this way.
+   // Whether the bind binds the copy served or a copy it loads itself (one
+   // bound as it loads, which marks leniently), it adopts strictly.
+   /** A request's read of a signed manifest URL: bound from it, never fetched. */
+   function signedRead(): ManifestPreread {
+      return {
+         location: manifestFile(),
+         read: async () => ({
+            tableNameManifest: {},
+            extractEntries: {},
+            digest: "signed",
+         }),
+      };
+   }
+
+   async function withRowWriteFailing(
+      bind: () => Promise<unknown>,
+   ): Promise<unknown> {
       const repository = (
          server!.store as unknown as {
             storageManager: { getRepository(): Record<string, unknown> };
@@ -206,24 +221,184 @@ describe("the owner matrix", () => {
          throw new Error("store busy");
       });
       try {
-         await server!.versions.setManifest("org", "sales", "1.0.0", {
-            manifestLocation: manifestFile(),
-         });
-         await server!.settle();
-         await server!.versions.setManifest("org", "sales", "1.0.0", {
-            manifestLocation: null,
-         });
+         const refused = await bind().catch((error: unknown) => error);
          await server!.settle();
          // The injected failure ran: without it the row write would succeed.
          expect(markSpy).toHaveBeenCalled();
+         return refused;
       } finally {
          markSpy.mockRestore();
       }
+   }
+
+   function bindWithRowWriteFailing(): Promise<unknown> {
+      return withRowWriteFailing(() =>
+         server!.versions.setManifest("org", "sales", "1.0.0", {
+            manifestLocation: manifestFile(),
+         }),
+      );
+   }
+
+   it("a bind whose host-owned row write fails is refused and leaves the version standalone everywhere", async () => {
+      await boot();
+      await publish("1.0.0");
+      expect(await bindWithRowWriteFailing()).toBeInstanceOf(Error);
+      expect(await observe("sales", "1.0.0")).toEqual(STANDALONE);
+   });
+
+   it("a bind of a version not loaded, whose host-owned row write fails, is refused and leaves it standalone everywhere", async () => {
+      await boot();
+      await publish("1.0.0");
+      const org = await server!.environment("org");
+      org.getVersionService()!.cache.evict("sales", "1.0.0");
+      expect(await bindWithRowWriteFailing()).toBeInstanceOf(Error);
+      expect(await observe("sales", "1.0.0")).toEqual(STANDALONE);
+   });
+
+   it("a signed-read bind of a version not loaded, whose host-owned row write fails, is refused and leaves it standalone everywhere", async () => {
+      await boot();
+      await publish("1.0.0");
+      const versions = (await server!.environment("org")).getVersionService()!;
+      versions.cache.evict("sales", "1.0.0");
+      const preread = signedRead();
+      const refused = await withRowWriteFailing(() =>
+         versions.setManifest(
+            "sales",
+            "1.0.0",
+            preread.location,
+            undefined,
+            undefined,
+            preread,
+         ),
+      );
+      expect(refused).toBeInstanceOf(Error);
+      expect(await observe("sales", "1.0.0")).toEqual(STANDALONE);
+   });
+
+   it("a re-publish naming a signed read, of a version not loaded, whose host-owned row write fails, is refused and leaves it standalone everywhere", async () => {
+      await boot();
+      await publish("1.0.0");
+      const versions = (await server!.environment("org")).getVersionService()!;
+      versions.cache.evict("sales", "1.0.0");
+      const preread = signedRead();
+      const refused = await withRowWriteFailing(() =>
+         versions.publish(
+            "sales",
+            async (stagingPath) => {
+               await fsp.cp(server!.source("sales", "1.0.0"), stagingPath, {
+                  recursive: true,
+               });
+            },
+            {
+               sourceLocation: server!.source("sales", "1.0.0"),
+               manifestLocation: preread.location,
+               manifestPreread: preread,
+               promotion: "on-publish",
+            },
+         ),
+      );
+      expect(refused).toBeInstanceOf(Error);
+      expect(await observe("sales", "1.0.0")).toEqual(STANDALONE);
+   });
+
+   // A bind of a version not loaded loads its copy before the version's
+   // lock, under the manifest it names. That copy is adopted only by the
+   // bind, under the lock: one refused there leaves no owner behind.
+   async function coldBindRefusedUnderLock(
+      landing: (versionId: string) => Promise<unknown>,
+   ): Promise<string> {
+      await boot();
+      await publish("1.0.0");
+      await publish("1.1.0");
+      const versions = (await server!.environment("org")).getVersionService()!;
+      const target = "1.0.0";
+      versions.cache.evict("sales", target);
+      const internals = versions as unknown as {
+         withVersionWrite: (...args: unknown[]) => Promise<unknown>;
+      };
+      const original = internals.withVersionWrite;
+      let landed = false;
+      internals.withVersionWrite = async function (...args: unknown[]) {
+         // Between the copy's load and the bind's lock.
+         if (!landed) {
+            landed = true;
+            await landing(target);
+         }
+         return original.apply(versions, args);
+      };
+      let refused: unknown;
+      try {
+         refused = await versions
+            .setManifest("sales", target, manifestFile())
+            .catch((error: unknown) => error);
+      } finally {
+         internals.withVersionWrite = original;
+      }
+      await server!.settle();
+      expect(landed).toBe(true);
+      expect(refused).toBeInstanceOf(Error);
+      return target;
+   }
+
+   it("a bind of a version not loaded, archived after its copy loaded and before the lock, is refused and leaves it standalone everywhere", async () => {
+      const versions = () =>
+         server!.environment("org").then((org) => org.getVersionService()!);
+      const target = await coldBindRefusedUnderLock(async (v) =>
+         (await versions()).setArchived("sales", v, true),
+      );
+      await (await versions()).setArchived("sales", target, false);
+      expect(await observe("sales", target)).toEqual(STANDALONE);
+   });
+
+   it("a bind of a version not loaded, deleted while its copy binds before the lock, leaves nothing of the host for the same id published again", async () => {
+      await boot();
+      await publish("1.0.0");
+      await publish("1.1.0");
+      const org = await server!.environment("org");
+      const versions = org.getVersionService()!;
+      versions.cache.evict("sales", "1.0.0");
+      // The delete lands as the copy loaded ahead of the lock binds the
+      // manifest, before that bind could mark anything.
+      const coordinator = (org as unknown as Record<string, unknown>)
+         .bindingCoordinator as { apply: (...args: unknown[]) => unknown };
+      const apply = coordinator.apply;
+      let deleted = false;
+      coordinator.apply = async function (...args: unknown[]) {
+         if (!deleted && args[1] === "bindManifestUncounted") {
+            deleted = true;
+            await server!.versions.deleteVersion("org", "sales", "1.0.0");
+         }
+         return apply.apply(coordinator, args);
+      };
+      let refused: unknown;
+      try {
+         refused = await versions
+            .setManifest("sales", "1.0.0", manifestFile())
+            .catch((error: unknown) => error);
+      } finally {
+         coordinator.apply = apply;
+      }
+      await server!.settle();
+      expect(deleted).toBe(true);
+      expect(refused).toBeInstanceOf(Error);
+      await publish("1.0.0");
+      await server!.settle();
+      expect(await observe("sales", "1.0.0")).toEqual(STANDALONE);
+   });
+
+   it("a bind of a version not loaded adopts it under the lock: host-owned everywhere", async () => {
+      await boot();
+      await publish("1.0.0");
+      const versions = (await server!.environment("org")).getVersionService()!;
+      versions.cache.evict("sales", "1.0.0");
+      await versions.setManifest("sales", "1.0.0", manifestFile());
+      await server!.settle();
       expect(await observe("sales", "1.0.0")).toEqual({
-         ...STANDALONE,
          envSaysHostOwned: true,
          copyMark: true,
-         rowHostOwned: false,
+         rowHostOwned: true,
+         copyManifest: "manifest.json",
+         rowManifest: "manifest.json",
       });
    });
 

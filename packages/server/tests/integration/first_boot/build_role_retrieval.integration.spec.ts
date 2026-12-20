@@ -10,7 +10,7 @@ import { describe, expect, it, spyOn } from "bun:test";
 import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { buildApp } from "../../../src/main_server";
+import { buildApp } from "../../../src/boot/main_server";
 import { RetrievalService } from "../../../src/retrieval/service";
 import { Settings } from "../../../src/settings";
 import { installSettings } from "../../../src/test_helpers/settings_env";

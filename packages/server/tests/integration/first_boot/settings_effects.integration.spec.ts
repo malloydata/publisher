@@ -206,25 +206,20 @@ describe("settings in a running server", () => {
       });
    });
 
-   describe("packageInlineFields", () => {
-      it("is logged at startup, in any case", async () => {
-         // An info line, whatever LOG_LEVEL the shell exports.
-         const server = await boot({
-            env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "Off", LOG_LEVEL: "info" },
-         });
-         expect(server.output()).toContain(
-            "Package inline fields (PUBLISHER_PACKAGE_INLINE_FIELDS): off",
-         );
-      });
-
-      it("refuses to start on a value other than on or off", async () => {
-         expect(
-            await refused({
-               env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "false" },
-            }),
-         ).toContain(
-            'packageInlineFields from PUBLISHER_PACKAGE_INLINE_FIELDS: expected one of "off" or "on", got "false"',
-         );
+   describe("packageInlineFields (retired)", () => {
+      it("starts whatever it is set to, warns that it is ignored, and no longer logs the mode", async () => {
+         for (const value of ["on", "false"]) {
+            const server = await boot({
+               env: {
+                  PUBLISHER_PACKAGE_INLINE_FIELDS: value,
+                  LOG_LEVEL: "info",
+               },
+            });
+            expect(server.output()).toContain(
+               "PUBLISHER_PACKAGE_INLINE_FIELDS is ignored: packageInlineFields was removed",
+            );
+            expect(server.output()).not.toContain("Package inline fields (");
+         }
       });
    });
 

@@ -15,7 +15,11 @@ import { AsyncLocalStorage } from "async_hooks";
 import type { components } from "../../../api";
 import { errorCodeOf } from "../../../error_code";
 import { logger } from "../../../logger";
-import { duckdbIdentifier, quoteIdentifier, TablePath } from "../../quoting";
+import {
+   duckdbIdentifier,
+   quoteIdentifier,
+   TablePath,
+} from "../../core/quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import { duckdbString } from "../domain/duckdb_sql";
 import {
@@ -366,8 +370,6 @@ export async function claimGeneration(
    address: string,
    generation: number,
    writer: GenerationWriter,
-   /** A generated extract's decision digest, recorded in the tag. */
-   decision?: string,
    /** An incremental extract's boundary, recorded in the tag. */
    boundary?: string | null,
 ): Promise<void> {
@@ -396,7 +398,6 @@ export async function claimGeneration(
          address,
          generation,
          writer.nonce,
-         decision,
          boundary,
       ),
    );
@@ -717,7 +718,6 @@ export function fullGenerationCommit(
             order.planned.address,
             order.generation,
             writer,
-            order.planned.decision,
             watermark
                ? await boundaryOf(session, target, watermark)
                : undefined,

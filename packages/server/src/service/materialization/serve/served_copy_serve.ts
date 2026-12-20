@@ -14,28 +14,23 @@
  * reported as a coded package warning.
  */
 
-import { compileFacts } from "../../compile_facts";
+import { compileFacts } from "../../model/compile_facts";
 import {
    surfaceOf,
    callerModelDef,
    currentSurfaceRule,
-} from "../../surface_view";
-import {
-   activeName,
-   fieldNameOf,
-   fieldNames,
-} from "../../governance/ir/fields";
+} from "../../governance/surface_view";
+import { activeName, fieldNameOf, fieldNames } from "../../model/ir/fields";
 import type { AuthorReroot } from "./served_copy_columns";
-import { isDuckLakeCatalogUnavailable } from "../../ducklake_catalog_unavailable";
+import { isDuckLakeCatalogUnavailable } from "../../duckdb/ducklake_catalog_unavailable";
 import { CompiledCopyLanes } from "./served_copy_lanes";
-import { createHash } from "crypto";
 import { requireUnique, verdictOf } from "../domain/key_check";
 import {
    modelDefOf,
    primaryKeyOf,
    queryStageZone,
    queryTimezoneOf,
-} from "../../governance/ir/compiled_model";
+} from "../../model/ir/compiled_model";
 import {
    MalloyError,
    MalloyConfig,
@@ -47,22 +42,26 @@ import {
    collectEntryPointGates,
    type GraftRuntime,
    type GraftScope,
-} from "../../gate_classification";
+} from "../../governance/gate_classification";
 import {
    classificationNotKept,
    gateDeclaringSourceResolves,
-} from "../../filter_binding_guard";
+} from "../../governance/filter_binding_guard";
 import { realpath } from "fs/promises";
 import * as path from "path";
 import { extractRerooterOf } from "../../extracts/extract_rerooter";
-import { keyedOverlay, overlayKey, overlayKeyOfPath } from "../../overlay_key";
+import {
+   keyedOverlay,
+   overlayKey,
+   overlayKeyOfPath,
+} from "../../core/overlay_key";
 import {
    conflictingSqlEmbeds,
    ownSqlEmbedReach,
    sqlEmbedReads,
 } from "./sql_embed_reads";
-import { createEventLoopYielder } from "../../event_loop_yield";
-import { type ModelConnectionInput } from "../../model_runtime";
+import { createEventLoopYielder } from "../../core/event_loop_yield";
+import { type ModelConnectionInput } from "../../model/model_runtime";
 import { servedCopyConfig } from "./served_copy_config";
 import { packageFiles } from "../text/package_files";
 import { detachedNode, SourceMap } from "../text/source_map";
@@ -73,8 +72,8 @@ import {
    preparedQueryView,
    readPreparedQuery,
    resolveStructRefSource,
-} from "../../governance/ir/prepared_query";
-import { joinedDefinitionOf } from "../../governance/ir/source_graph";
+} from "../../model/ir/prepared_query";
+import { joinedDefinitionOf } from "../../model/ir/source_graph";
 import { buildVirtualMap, optsOutOfPersist } from "./bindings";
 import {
    type Binding,
@@ -105,10 +104,14 @@ import { logger } from "../../../logger";
 import { offsetOf } from "../text/malloy_lexer";
 import {
    confirmedAncestors,
+   declaredStageBase,
    keptAncestorChainOrDeclared,
 } from "../text/kept_ancestors";
-import { classificationFindingsBySource } from "../../classification_findings";
-import { readSourceClassifications, type IrField } from "../../classification";
+import { classificationFindingsBySource } from "../../governance/classification_findings";
+import {
+   readSourceClassifications,
+   type IrField,
+} from "../../governance/classification";
 import { LegDecline, type ServedCopyDeclineCode } from "../domain/leg_decline";
 import { compiledTextReader } from "../../../utils";
 import type {
@@ -139,7 +142,7 @@ import {
    ZONED_TRUNCATION_REASON,
 } from "./served_copy_checks";
 import { reportQueryWalk } from "./query_walks";
-import { carryJoinedAnnotationsByName } from "../../governance/ir/joined_field_output";
+import { carryJoinedAnnotationsByName } from "../../model/ir/joined_field_output";
 import type { ScopeLane } from "./scope_facts";
 import { compileStarted } from "./compile_timing";
 import {
@@ -181,6 +184,7 @@ import {
    pairRerootOf,
    pairsReadPerTable,
 } from "./served_copy_pairs";
+import { sha256Stream } from "../../address/digest";
 
 export type { ServedCopyProblem } from "./served_copy_types";
 
@@ -360,7 +364,8 @@ function rerootFailureKey(
    bindings: readonly Binding[],
    overlay: ReadonlyMap<string, string>,
 ): string {
-   const hash = createHash("sha256");
+   // Its own framing, kept: a per-process failure memo key.
+   const hash = sha256Stream();
    // The tables, by everything a binding says of one.
    hash.update(JSON.stringify(bindings)).update("\0");
    for (const [url, text] of [...overlay].sort(([a], [b]) =>
@@ -368,7 +373,7 @@ function rerootFailureKey(
    )) {
       hash.update(url).update("\0").update(text).update("\0");
    }
-   return `${packagePath}\0${modelPath}\0${hash.digest("hex")}`;
+   return `${packagePath}\0${modelPath}\0${hash.hex()}`;
 }
 
 /**
@@ -1537,13 +1542,7 @@ export class ServedCopyServe {
       const reach = this.declaredAncestorReach(map);
       const id = authorIDs.find((a) => reach.has(a));
       const node = id ? detachedNode(this.declarationOf(id)) : undefined;
-      // Not one that filters its rows (its own `where:` or one it inherits):
-      // the inherited-filter guard proves a filter against its declaring
-      // source in this compile, which holds no node for it, and would deny
-      // every query; left as written, it answers live as before.
-      const filters = (node?.def as { filterList?: unknown[] } | undefined)
-         ?.filterList;
-      return node && id && !filters?.length
+      return node && id
          ? { node, declared: reach.get(id) ?? [] }
          : { node: undefined };
    }
@@ -1600,9 +1599,11 @@ export class ServedCopyServe {
          // The source the chain's first query stage reads (`d is q -> { … }`),
          // and the ancestors of it this model holds: what `d` reads of `q`
          // is `d`'s own fields, which the copy's compile of `d` is proven to
-         // carry. Only held ones, so the declared-ancestor reach (no node
-         // here) is unchanged.
-         const stage = map.node(chain.at(-1)?.sourceID ?? node.sourceID)?.base;
+         // carry. A held `q`'s held ancestors only; a `q` it holds no node
+         // for, with its own, below.
+         const owner = chain.at(-1) ?? { sourceID: node.sourceID, url };
+         const ownerNode = map.node(owner.sourceID);
+         const stage = ownerNode?.base;
          const read =
             stage?.hop === "query" && stage.sourceID !== undefined
                ? map.node(stage.sourceID)
@@ -1614,11 +1615,41 @@ export class ServedCopyServe {
             for (const a of chainOf(read.sourceID, readURL)) {
                if (map.node(a.sourceID)) add(a.sourceID);
             }
-         } else if (stage?.hop === "query" && stage.sourceID === undefined) {
+         } else if (stage?.hop === "query") {
             // A stage over an inline extension (`d is q extend { … } -> { … }`)
             // names no source: the held sources that extension is built on.
-            for (const id of map.chainOf(stage.def)) {
-               if (map.node(id)) add(id);
+            if (stage.sourceID === undefined) {
+               for (const id of map.chainOf(stage.def)) {
+                  if (map.node(id)) add(id);
+               }
+            }
+            // A source the stage reads that this model holds no node for
+            // (an import of an import), by the stage's edge or, over an
+            // inline extension, which records none, by the declaration's
+            // text: it and its declared ancestors, read as `d`'s base, so
+            // the copy re-roots them in their own files.
+            const declared =
+               stage.sourceID ??
+               declaredStageBase(
+                  map,
+                  ownerNode?.def,
+                  owner.url,
+                  (u) => lift.fileText(u),
+                  this.declarationOf,
+               );
+            const declaredURL =
+               declared !== undefined && !map.node(declared)
+                  ? (
+                       this.declarationOf?.(declared) as
+                          | { location?: { url?: unknown } }
+                          | undefined
+                    )?.location?.url
+                  : undefined;
+            if (declared !== undefined && typeof declaredURL === "string") {
+               add(declared);
+               for (const a of chainOf(declared, declaredURL)) {
+                  if (!map.node(a.sourceID)) add(a.sourceID);
+               }
             }
          }
       }

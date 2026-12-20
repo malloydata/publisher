@@ -1,30 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 86,
-              "line": 4
-            },
-            "start": {
-              "character": 0,
-              "line": 4
-            }
-          },
-          "url": "<hammer>/ivl/ivl.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"events\": `name`, `refresh`, `watermark`, `merge_key` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "ivl.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ivl_rows\" refresh=\"incremental\" watermark=\"loaded_at\" merge_key=\"id\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "events"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -67,7 +43,6 @@
           "refresh": "incremental",
           "watermark": "loaded_at"
         },
-        "persistSynonym": true,
         "sourceID": "events@<hammer>/ivl/ivl.malloy",
         "sourceName": "events",
         "storedColumns": [
@@ -118,6 +93,7 @@
     "refusedSources": {},
     "sources": {
       "events@<hammer>/ivl/ivl.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "merge_key": [
             "id"
@@ -155,9 +131,9 @@
           }
         ],
         "refresh": "incremental",
-        "sourceEntityId": "5f853126c98e0bbbf7adcd993bc8d647ba38b72889f448af72cdc21a79ef89fb",
+        "sourceEntityId": "9f36ffeb0e50c304b993fd6c693a33589099f3651b86d41b93001732219cc041",
         "sourceID": "events@<hammer>/ivl/ivl.malloy",
-        "sql": "sha256:6b4b0ec0393ff105"
+        "sql": "sha256:b69af57960115f41"
       }
     }
   }

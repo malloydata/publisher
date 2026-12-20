@@ -27,7 +27,7 @@ mock.module("@malloy-publisher/sdk", () => ({
                return { data: { ...status } };
             },
          },
-         // The deprecated v0 route: a read of it fails the spec.
+         // The v0 route 0.27.0 removed: a read of it fails the spec.
          watchMode: {
             getWatchStatus: async () => {
                throw new Error("read GET /api/v0/watch-mode/status");

@@ -212,5 +212,86 @@ class RoundTrip(unittest.TestCase):
             self.assertEqual([v["status"] for v in st.scorecard(sc2.id).items if v["qid"] == "missed"], ["first_search"])
 
 
+class OneRule(unittest.TestCase):
+    """The stored facts a page reads for a run (measurement.scorecard_id, measurement.routes_id) are the Store's
+    own answers, by the one rule each (PR #2686 review: facts.py and the history model each kept a copy)."""
+
+    def test_the_stored_scorecard_and_routes_are_the_store_s(self):
+        import record
+        from boxes import facts
+        with tempfile.TemporaryDirectory() as t:
+            out = pathlib.Path(t) / "record"
+            st = Store(out, "p")
+            st.put("measurement", "q-1a", [{"run_id": "q-1a", "measurement_id": "ms-1", "target": "p",
+                                            "kind": "quality", "instrument": "answer", "subject_id": "sj-1",
+                                            "started_at": "2030-01-01T00:00:00+00:00"}])
+            # The later Scorecard is written first: the one that counts is the first made, not the first read.
+            card = {"target": "p", "measurement_id": "ms-1", "subject_id": "sj-1", "instrument": "answer"}
+            st.put("scorecard", "sc-b", [{**card, "scorecard_id": "sc-b", "at": "2030-01-01T00:05:00+00:00",
+                                          "routes_id": "rt-old"}])
+            st.put("scorecard", "sc-a", [{**card, "scorecard_id": "sc-a", "at": "2030-01-01T00:01:00+00:00",
+                                          "routes_id": "rt-files"}])
+            # Score read routes from the set's files ("rt-files", never stored): the page reads the newest stored
+            # for the Subject, of any Workload.
+            for rid, wl, at in (("rt-old", "wl-1", "2030-01-01T00:00:00+00:00"),
+                                ("rt-new", "wl-2", "2030-01-02T00:00:00+00:00")):
+                st.put("routes", rid, [{"routes_id": rid, "target": "p", "workload_id": wl, "subject_id": "sj-1",
+                                        "at": at}])
+            got = facts.derive(lambda tb: record.read_rows(out, tb))["measurement"][("q-1a",)]
+            self.assertEqual(got["scorecard_id"], st.run_scorecard_row("q-1a")["scorecard_id"])
+            self.assertEqual(got["scorecard_id"], "sc-a")
+            self.assertEqual(got["routes_id"], st.routes_of(None, "sj-1").id)
+            self.assertEqual(got["routes_id"], "rt-new")
+            # When the routes Score read are stored, they are the ones, not the newest.
+            st.put("scorecard", "sc-a", [{**card, "scorecard_id": "sc-a", "at": "2030-01-01T00:01:00+00:00",
+                                          "routes_id": "rt-old"}])
+            got = facts.derive(lambda tb: record.read_rows(out, tb))["measurement"][("q-1a",)]
+            self.assertEqual(got["routes_id"], "rt-old")
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class CutOff(unittest.TestCase):
+    """A write cut off between two of its tables (PR #2686 review): what a reader finds then."""
+
+    def cut_at(self, st: Store, n: int):
+        """Make the store's `n`th put from now raise, as a process killed there would stop."""
+        from unittest import mock
+        real, calls = Store.put, []
+
+        def put(self, table, batch, rows):
+            calls.append(table)
+            if len(calls) == n:
+                raise KeyboardInterrupt("cut off")
+            return real(self, table, batch, rows)
+        return mock.patch.object(Store, "put", put)
+
+    def test_routes_cut_off_before_their_row_are_not_found(self):
+        with tempfile.TemporaryDirectory() as t:
+            st = Store(pathlib.Path(t) / "record", "p")
+            r = values.Routes(workload_id="wl-1", subject_id=fixtures.SUBJECT.id, content_hash="c0ffee", items=[
+                {"qid": "q1", "golden_sha": "", "state": "reproduces", "missing": [], "routes": []}])
+            with self.cut_at(st, 2), self.assertRaises(KeyboardInterrupt):
+                st.write_routes(r)
+            self.assertIsNone(st.routes_of("wl-1", fixtures.SUBJECT.id))
+            st.write_routes(r)
+            self.assertEqual(st.routes_of("wl-1", fixtures.SUBJECT.id), r)
+
+    def test_a_run_set_aside_and_cut_off_is_copied_whole_by_the_next_try(self):
+        import record
+        with tempfile.TemporaryDirectory() as t:
+            st = Store(pathlib.Path(t) / "record", "p")
+            label, first = "q-w-1a", "2030-01-01T00:00:00+00:00"
+            st.put("measurement", label, [{"run_id": label, "measurement_id": "ms-1", "target": "p", "kind": "quality",
+                                           "instrument": "answer", "started_at": first, "status": "incomplete"}])
+            st.put("measurement_item", label, [{"run_id": label, "qid": q, "target": "p"} for q in ("q1", "q2")])
+            st.put("replay_call", label, [{"run_id": label, "qid": "q1", "seq": 1, "target": "p"}])
+            with self.cut_at(st, 2), self.assertRaises(KeyboardInterrupt):
+                st.keep_replaced(label, "ms-2", "2031-01-01T00:00:00+00:00")
+            self.assertEqual(st.keep_replaced(label, "ms-2", "2031-01-01T00:00:00+00:00"), f"{label}-1")
+            self.assertEqual({r["qid"] for r in record.read_rows(st.out, "measurement_item", run_id=f"{label}-1")},
+                             {"q1", "q2"})
+            # A replay's calls are what it measured: they go with it too.
+            self.assertEqual([r["qid"] for r in record.read_rows(st.out, "replay_call", run_id=f"{label}-1")], ["q1"])

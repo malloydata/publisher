@@ -7,7 +7,7 @@
  * (`admission_lookup.ts`).
  */
 
-import { activeName } from "../../governance/ir/fields";
+import { activeName } from "../../model/ir/fields";
 import { fieldPathsIn } from "./gate_paths";
 
 /**

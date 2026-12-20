@@ -344,3 +344,108 @@ describe("the tables a run's outcome says it rebuilt", () => {
       ).toEqual([INPUT]);
    });
 });
+
+describe("which build of its input a carried reader read", () => {
+   /**
+    * `prior()` with generations: the input's entry at `input`, built at
+    * INPUT, and the reader's record of the build it read at `read`.
+    */
+   function withGenerations(
+      input: { generation?: number; builtAt: string; builtAddress?: string },
+      read: { generation?: number; builtAt: string },
+   ) {
+      const entries = prior(input.builtAt, read.builtAt);
+      Object.assign(entries[INPUT], {
+         builtAddress: input.builtAddress ?? INPUT,
+         ...(input.generation !== undefined
+            ? { generation: input.generation }
+            : {}),
+      });
+      if (read.generation !== undefined) {
+         Object.assign(entries[READER].builtFrom[0], {
+            generation: read.generation,
+         });
+      }
+      return entries;
+   }
+   const derive = (entries: unknown) =>
+      deriveSelfInstructions(
+         plan(),
+         undefined,
+         entries as never,
+         undefined,
+         undefined,
+         readerDue,
+      );
+
+   it("is carried while the input's entry is the build it read", () => {
+      const { instructions, skipped } = derive(
+         withGenerations(
+            { generation: 3, builtAt: BUILT },
+            { generation: 3, builtAt: BUILT },
+         ),
+      );
+      expect(instructions).toEqual([]);
+      expect(skipped).toEqual({ [READER]: "inputs_unchanged" });
+   });
+
+   it("is rebuilt once the input's entry is another build", () => {
+      const { instructions } = derive(
+         withGenerations(
+            { generation: 4, builtAt: NEWER },
+            { generation: 3, builtAt: BUILT },
+         ),
+      );
+      expect(instructions.map((i) => i.sourceEntityId)).toEqual([READER]);
+   });
+
+   it("is rebuilt when its input's entry names a generation and its record of the read names none", () => {
+      const { instructions } = derive(
+         withGenerations({ generation: 3, builtAt: NEWER }, { builtAt: BUILT }),
+      );
+      expect(instructions.map((i) => i.sourceEntityId)).toEqual([READER]);
+   });
+
+   it("is carried when its input's build finished again without writing (a refresh that applied nothing keeps its generation)", () => {
+      const { instructions, skipped } = derive(
+         withGenerations(
+            { generation: 3, builtAt: NEWER },
+            { generation: 3, builtAt: BUILT },
+         ),
+      );
+      expect(instructions).toEqual([]);
+      expect(skipped).toEqual({ [READER]: "inputs_unchanged" });
+   });
+
+   it("is rebuilt when the input's generation moved, whatever its builtAt says", () => {
+      const { instructions } = derive(
+         withGenerations(
+            { generation: 4, builtAt: BUILT },
+            { generation: 3, builtAt: BUILT },
+         ),
+      );
+      expect(instructions.map((i) => i.sourceEntityId)).toEqual([READER]);
+   });
+
+   it("is rebuilt when the input's generation counts at another address", () => {
+      const { instructions } = derive(
+         withGenerations(
+            { generation: 3, builtAt: BUILT, builtAddress: "c9other" },
+            { generation: 3, builtAt: BUILT },
+         ),
+      );
+      expect(instructions.map((i) => i.sourceEntityId)).toEqual([READER]);
+   });
+
+   it("reads an entry written before stored generations by its builtAt (deprecated)", () => {
+      expect(
+         derive(withGenerations({ builtAt: BUILT }, { builtAt: BUILT }))
+            .instructions,
+      ).toEqual([]);
+      expect(
+         derive(
+            withGenerations({ builtAt: NEWER }, { builtAt: BUILT }),
+         ).instructions.map((i) => i.sourceEntityId),
+      ).toEqual([READER]);
+   });
+});

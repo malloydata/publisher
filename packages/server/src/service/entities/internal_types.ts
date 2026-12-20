@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import type { Relationship } from "@malloydata/malloy-interfaces";
-import type { MalloyGivenApi } from "../given";
+import type { MalloyGivenApi } from "../governance/given";
 import type { RecordedBuildIds } from "../materialization/domain/index_upstreams";
 
 /**

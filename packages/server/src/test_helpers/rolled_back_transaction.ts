@@ -8,7 +8,7 @@
  * otherwise, including when `body` throws. A connection closed with a
  * transaction still open over a Postgres-backed catalog whose session has
  * died aborts the whole test process on DuckDB 1.5.x, so a later spec, not
- * this one, fails (the rule in src/service/duckdb_open_transaction.ts).
+ * this one, fails (the rule in src/service/duckdb/duckdb_open_transaction.ts).
  *
  * `run` is the connection's statement runner: `(sql) => connection.runSQL(sql)`
  * for a Malloy connection, `(sql) => connection.run(sql)` for a raw

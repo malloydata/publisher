@@ -18,12 +18,12 @@ import { components } from "../../../src/api";
 import {
    createEnvironmentConnections,
    testConnectionConfig,
-} from "../../../src/service/connection";
+} from "../../../src/service/connections/connection";
 import {
    getSchemasForConnection,
    listTablesForSchema,
-} from "../../../src/service/db_utils";
-import { runInternalSQL } from "../../../src/service/duckdb_lockdown";
+} from "../../../src/service/connections/db_utils";
+import { runInternalSQL } from "../../../src/service/duckdb/duckdb_lockdown";
 import {
    startClosingListener,
    type ClosingListener,

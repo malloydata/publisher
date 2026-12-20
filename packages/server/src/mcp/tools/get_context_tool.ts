@@ -7,14 +7,14 @@ import {
 } from "../../retrieval/search/declared_inputs";
 import { McpServer } from "@modelcontextprotocol/server";
 import { registerTool } from "../register_tool";
-import type { EnvironmentCatalog } from "../../service/environment_ports";
+import type { EnvironmentCatalog } from "../../service/server_root/environment_ports";
 import { InvalidArgumentError } from "../../errors";
 import { compareNamesIgnoringCase, compareText } from "../../compare_text";
 import { buildMalloyUri, classifyToolError } from "../handler_utils";
 import {
    type AccessIdentity,
    accessIdentityOf,
-} from "../../service/access_record";
+} from "../../service/governance/access_record";
 import type { RequestExtra } from "../request_extra";
 import { jsonResource, jsonToolError } from "../tool_response";
 import { logger } from "../../logger";
@@ -43,14 +43,14 @@ import type {
    SearchResult,
 } from "../../retrieval/model/types";
 import { sourceContextKey } from "../../retrieval/model/package_entities";
-import { lockedForCaller } from "../../service/discovery_lock";
+import { lockedForCaller } from "../../service/governance/discovery_lock";
 import {
    packageInfoOf,
    resolveLevel,
    type LevelOutcome,
 } from "./get_context_levels";
 import type { GivenValue } from "@malloydata/malloy";
-import { parseEnvironmentName } from "../../service/identity";
+import { parseEnvironmentName } from "../../service/core/identity";
 
 /**
  * Contract rules first, reference last, because a tail-truncating client drops
@@ -436,7 +436,7 @@ async function runContextQuery(
    // Discovery under a lock: with the caller's givens in hand, a source whose
    // lock cannot admit them on the secure givens is omitted like a deny-all
    // source. The cached index is not touched; the request sees a copy whose
-   // dropped set is wider. See service/discovery_lock.ts.
+   // dropped set is wider. See service/governance/discovery_lock.ts.
    if (resolved.givens) {
       const locked = await lockedSourceKeys(pkgIndex.pkg, resolved.givens);
       // A deny-all source is already dropped, and is not the lock's doing.

@@ -23,12 +23,12 @@ import {
    internalErrorToHttpError,
    ManifestBindFailedError,
 } from "../../src/errors";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName, VersionRef } from "../../src/service/identity";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { Environment } from "../../src/service/environment/environment";
+import { parsePackageName, VersionRef } from "../../src/service/core/identity";
 import * as manifestLoader from "../../src/service/materialization/run/manifest_loader";
-import { QueryPrivileges } from "../../src/service/model_query_request";
-import type { Package } from "../../src/service/package";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
+import type { Package } from "../../src/service/package/package";
 import type {
    ManifestEntry,
    ResourceRepository,
@@ -571,7 +571,7 @@ describe("a manifest that cannot be fetched", () => {
 });
 
 describe("a refused PUT to a version that was not loaded", () => {
-   it("leaves the copy it loaded serving a request that joined the load", async () => {
+   it("leaves serving the copy a request loaded beside it, and releases its own", async () => {
       await publishLive();
       versions().cache.evict(PKG, "1.0.0");
       const retired = (
@@ -591,8 +591,10 @@ describe("a refused PUT to a version that was not loaded", () => {
          const put = versions()
             .setManifest(PKG, "1.0.0", "gs://unreachable/manifest.json")
             .catch((error: unknown) => error);
-         // The PUT's load is reading the manifest: a query arrives and
-         // joins that load.
+         // The PUT's load, ahead of the version's lock, is reading the
+         // manifest: a query arrives and loads the version itself, under the
+         // row the PUT has not written yet (docs/design/server-domain.md
+         // §2.3, rule 3).
          while (fetches.mock.calls.length === 0) await Bun.sleep(5);
          const joined = env.getPackage(parsePackageName(PKG), false, {
             versionId: VersionRef.parse("1.0.0"),
@@ -601,9 +603,10 @@ describe("a refused PUT to a version that was not loaded", () => {
          expect(await put).toBeInstanceOf(ManifestBindFailedError);
          const pkg = await joined;
 
-         // Still the copy served, never released, and on the row put back:
-         // nothing bound, live.
-         expect(retired.size).toBe(retiredBefore);
+         // The query's copy serves, never released, on the row put back:
+         // nothing bound, live. The PUT's own copy, which never served, is
+         // released.
+         expect(retired.size).toBe(retiredBefore + 1);
          expect(versions().cache.peek(PKG, "1.0.0")).toBe(pkg);
          expect(pkg.getManifestLocation() ?? null).toBeNull();
          expect(pkg.materialization().binding.bindingState()).toMatchObject({
@@ -620,10 +623,13 @@ describe("a refused PUT to a version that was not loaded", () => {
 describe("a manifest PUT naming a location that holds no usable manifest", () => {
    for (const refusal of REFUSALS) {
       it(`answers ${refusal.status} ${refusal.reason} for ${refusal.what}, and keeps the manifest bound before`, async () => {
-         const { pkg, id } = await publishLive();
-         await makeTable(pkg, "summary_host", 42);
+         const published = await publishLive();
+         const { id } = published;
+         await makeTable(published.pkg, "summary_host", 42);
          const host = writeManifest("host.json", id, "summary_host");
-         await versions().setManifest(PKG, "1.0.0", host);
+         // The copy the bind serves: one loaded again, which sets the
+         // contract the publish captured aside, in place of the published one.
+         const pkg = await versions().setManifest(PKG, "1.0.0", host);
 
          const refused = await withUnreadable(() =>
             versions()

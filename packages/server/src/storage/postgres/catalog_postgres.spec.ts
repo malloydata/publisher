@@ -24,7 +24,14 @@ import * as path from "path";
 import { Client } from "pg";
 import { logger } from "../../logger";
 import { RevisionConflictError } from "../revision";
-import { isRemoteCatalogFailure, StorageManager } from "../StorageManager";
+import { randomUUID } from "crypto";
+import {
+   failInterruptedMaterializations,
+   isRemoteCatalogFailure,
+   StorageManager,
+} from "../StorageManager";
+import { INTERRUPTED_RUN_ERROR } from "../DatabaseInterface";
+import { createRunLeasePolicy } from "../duckdb/run_lease";
 import { unusableStoreReason } from "../unusable_store";
 import { isConnectionFailure } from "./catalog_health";
 import { PostgresCatalogDriver } from "./PostgresCatalogDriver";
@@ -210,6 +217,37 @@ describe.skipIf(!PG_URL)("the catalog on Postgres", () => {
          n: number | bigint;
       }>("SELECT count(*) AS n FROM environments WHERE name = ?", [env.name]);
       expect(Number(local[0].n)).toBe(0);
+   });
+
+   it("settles a run another boot left FAILED, keeping its metadata and marking it interrupted and retryable", async () => {
+      const m = manager();
+      await m.initialize();
+      const repo = m.getRepository();
+      const env = await repo.createEnvironment({
+         name: `swept_${Date.now()}`,
+         path: "/tmp/swept",
+      });
+      const run = await repo.createMaterialization(env.id, "pkg", "PENDING", {
+         trigger: "scheduler",
+         mode: "auto",
+      });
+
+      // The open sweep of a later boot, on this catalog.
+      const settled = await failInterruptedMaterializations(
+         m.getCatalogDriver(),
+         createRunLeasePolicy({ bootId: randomUUID() }),
+      );
+
+      expect(settled.map((r) => r.id)).toContain(run.id);
+      const swept = (await repo.getMaterializationById(run.id))!;
+      expect(swept.status).toBe("FAILED");
+      expect(swept.error).toBe(INTERRUPTED_RUN_ERROR);
+      expect(swept.metadata).toEqual({
+         trigger: "scheduler",
+         mode: "auto",
+         errorCode: "RUN_INTERRUPTED",
+         errorRetryable: true,
+      });
    });
 
    it("tells a second create of the same package as a duplicate, which the package sync then updates", async () => {

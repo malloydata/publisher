@@ -15,7 +15,7 @@
  *    `src/service/materialization/stored_column_types.ts`
  *  - `isLegacyFailedEntry`: `src/service/materialization/domain/types.ts`
  *  - `isUsableTableName`, `parseTablePath`, `quotable`:
- *    `src/service/quoting.ts`
+ *    `src/service/core/quoting.ts`
  *
  * The only changes: the logger is replaced by `skipped`, which records each
  * entry the projection skips, and the types are written out here so a type

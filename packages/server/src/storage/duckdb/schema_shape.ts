@@ -215,9 +215,23 @@ export async function shapeOfFreshStore(
 }
 
 /**
+ * Tables the migrations still create but no code reads or writes: an earlier
+ * release's retrieval index (`entity_embeddings`, `entity_keyphrases`) and
+ * incremental boundary (`incremental_ledger`). Migration 0033 empties them. A
+ * store that lacks one is not short of anything, so a later release can drop
+ * them and still be rolled back to this one (#2844). One that holds one is
+ * checked like any other table.
+ */
+export const RETIRED_TABLES: ReadonlySet<string> = new Set([
+   "entity_embeddings",
+   "entity_keyphrases",
+   "incremental_ledger",
+]);
+
+/**
  * Every way `onDisk` falls short of `declared`, one line each: a declared
- * table or column it lacks, and a column whose type, nullability, default or
- * constraints differ. Empty when the store holds everything declared at the
+ * table or column it lacks (a retired table excepted, see RETIRED_TABLES),
+ * and a column whose type, nullability, default or constraints differ. Empty when the store holds everything declared at the
  * declared shape. What the store holds beyond that (a table or column a newer
  * release added, a relic no release reads) is not a difference: an older
  * release ignores what it does not know.
@@ -231,7 +245,9 @@ export function shapeDifferences(
       ...new Set(
          declared.columns
             .map((c) => c.table_name)
-            .filter((table) => !diskTables.has(table)),
+            .filter(
+               (table) => !diskTables.has(table) && !RETIRED_TABLES.has(table),
+            ),
       ),
    ].map((table) => `${table} (table missing)`);
    const plan = planColumnReconcile(

@@ -9,16 +9,16 @@
  * record.
  */
 
-import type { CompileFacts } from "../../compile_facts";
-import { activeName } from "../../governance/ir/fields";
+import type { CompileFacts } from "../../model/compile_facts";
+import { activeName } from "../../model/ir/fields";
 import {
    buildRowLevelProbe,
    gateFilterText,
    liftProbeFilterCondition,
-} from "../../authorize";
-import type { FieldClassification } from "../../classification";
-import { collectEntryPointGates } from "../../gate_classification";
-import { hiddenAccess } from "../../governance/ir/compiled_model";
+} from "../../governance/authorize";
+import type { FieldClassification } from "../../governance/classification";
+import { collectEntryPointGates } from "../../governance/gate_classification";
+import { hiddenAccess } from "../../model/ir/compiled_model";
 import {
    flatPairQueryVerdict,
    pairConditionReads,
@@ -26,8 +26,8 @@ import {
    pairMeasurePresence,
    pairQueryReadLevel,
    type FlatPair,
-} from "../../governance/ir/pair_flat_query";
-import { resolveStructRefSource } from "../../governance/ir/prepared_query";
+} from "../../model/ir/pair_flat_query";
+import { resolveStructRefSource } from "../../model/ir/prepared_query";
 import type { MaterializePair, MaterializePlan } from "../domain/table_plans";
 import type { BigIntegerRead } from "../stored_column_types";
 import { fieldNotes } from "../text/field_notes";

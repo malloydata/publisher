@@ -18,7 +18,7 @@ import type {
    JsonChatRequest,
    LlmSettings,
 } from "./types";
-import type { RetryPolicy } from "../../service/http_retry";
+import type { RetryPolicy } from "../../http_retry";
 import {
    instantRetry,
    jsonResponse,

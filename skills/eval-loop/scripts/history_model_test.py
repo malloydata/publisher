@@ -56,10 +56,11 @@ REPLAY_ROWS: dict[tuple, dict] = {}
 
 def write_timings(d: pathlib.Path, table: str, rows: list[dict]) -> None:
     """Timings or calls, given in the columns the timing and timing_call
-    tables had, as each replay's Measurement (convert_record.replay_values,
-    the one map from that shape), with the run's measurement row naming it.
+    tables had, as each replay's Measurement and the Scorecard of its times
+    (fixture_values.replay_values, the one map from that shape), with the
+    run's measurement row naming it.
     A replay's items are written again with every row given for it so far."""
-    import convert_record
+    import fixture_values
     for r in rows:
         r = {k: "" if v is None else str(v).lower() if isinstance(v, bool) else str(v)
              for k, v in {"target": "t", **r}.items()}
@@ -74,12 +75,13 @@ def write_timings(d: pathlib.Path, table: str, rows: list[dict]) -> None:
         m = next((x for f in files for x in csv.DictReader(f.open()) if x["run_id"] == run),
                  {"run_id": run, "target": first["target"], "workflow_run_id": first.get("workflow_run_id", ""),
                   "kind": "latency"})
-        made = convert_record.replay_values(run, got["timing"], got["timing_call"], m)
+        made = fixture_values.replay_values(run, got["timing"], got["timing_call"], m)
         ANSWER_RUNS[(d, run)] = {"measurement_id": made.pop("_measurement_id")[0]["id"], "instrument": "replay"}
-        for f in d.glob(f"{record.PREFIX}replay_call__{run}.csv"):
+        for f in [*d.glob(f"{record.PREFIX}replay_call__{run}.csv"), *d.glob(f"{record.PREFIX}scorecard__{run}.csv")]:
             f.unlink()
         with contextlib.redirect_stdout(io.StringIO()):
             record.write(d, "measurement_item", run, made["measurement_item"])
+            record.write(d, "scorecard", run, made["scorecard"])
             if made["replay_call"]:
                 record.write(d, "replay_call", run, made["replay_call"])
         for f in files:
@@ -93,14 +95,17 @@ def write_timings(d: pathlib.Path, table: str, rows: list[dict]) -> None:
 def write_confirms(d: pathlib.Path) -> None:
     """Each confirm replay in the folder's rows that has no stored Comparison,
     with its Comparison and the Decision its recorded outcome holds, as the
-    converter makes them for an old record (convert_record.old_confirms, the
+    converter makes them for an old record (fixture_values.old_confirms, the
     one map from that shape). Written again on every call over its own files
     (`fx_cf_`), so timings written later are compared too."""
-    import convert_record
+    import fixture_values
     for f in d.glob(f"{record.PREFIX}*__fx_cf_*.csv"):
         f.unlink()
 
     def rows(t: str) -> list[dict]:
+        if t in record.ROW_KINDS:
+            return [record.as_kind(t, r) for f in sorted(d.glob(f"{record.table_name(t, '')}*.csv"))
+                    for r in csv.DictReader(f.open()) if r.get(record.FROM_TABLE) == t]
         return [r for f in sorted(d.glob(f"{record.PREFIX}{t}__*.csv")) for r in csv.DictReader(f.open())]
     replays = {r["run_id"]: r for r in rows("measurement") if r.get("instrument") == "replay"}
     events: dict[str, list[dict]] = {}
@@ -109,7 +114,7 @@ def write_confirms(d: pathlib.Path) -> None:
             events.setdefault(r["run_id"], []).append(json.loads(r["event_json"]))
     compared = {r.get("candidate_run_id") for r in rows("comparison")}
     with contextlib.redirect_stdout(io.StringIO()):
-        for r, made in convert_record.old_confirms(rows("candidate_run"), replays, events, compared,
+        for r, made in fixture_values.old_confirms(rows("candidate_run"), replays, events, compared,
                                                    rows("candidate_event")):
             for t, got in made.items():
                 record.write(d, t, f"fx_cf_{r['run_id']}", got)
@@ -129,21 +134,21 @@ def write(d: pathlib.Path, table: str, rows: list[dict]) -> None:
         rows = [{**r, **ANSWER_RUNS.get((d, r.get("run_id")), {})} for r in rows]
     with contextlib.redirect_stdout(io.StringIO()):
         for row in rows:
-            n = len(list(d.glob(f"{record.PREFIX}{table}__*.csv")))
+            n = len(list(d.glob(f"{record.table_name(table, '')}*.csv")))
             record.write(d, table, f"{table}_{n}", [{"target": "t", **row}])
 
 
 def write_checks(d: pathlib.Path, table: str, rows: list[dict]) -> None:
     """Checks, given in the columns the check, check_run, check_split and flip
     tables had, as the stored Check of each and the flip Findings
-    (convert_record.check_values and flip_value, the one map from that shape).
+    (fixture_values.check_values and flip_value, the one map from that shape).
     A check's runs and splits may come in later calls, so each Check is written
     again over its own file."""
-    import convert_record
+    import fixture_values
     text = [{k: "" if v is None else str(v) for k, v in {"target": "t", **r}.items()} for r in rows]
     from boxes import store
     if table == "flip":
-        found = [convert_record.flip_value(r) for r in text]
+        found = [fixture_values.flip_value(r) for r in text]
         write(d, "finding", found)
         return write(d, "finding_item", [{"finding_id": f["finding_id"], "workflow_run_id": f["workflow_run_id"], "target": f["target"],
                                           "qid": i["qid"], "seq": 1, **{c: i.get(c) for c in store.FLIP_ITEM}}
@@ -152,7 +157,7 @@ def write_checks(d: pathlib.Path, table: str, rows: list[dict]) -> None:
     got.setdefault(table, []).extend(text)
     same = lambda r, k: (r.get("workflow_run_id"), str(r.get("check_n"))) == (k.get("workflow_run_id"), str(k.get("check_n")))  # noqa: E731
     for k in got.get("check", []):
-        row = record.check_row("check", convert_record.check_values(
+        row = record.check_row("check", fixture_values.check_values(
             k, [r for r in got.get("check_run", []) if same(r, k)], [r for r in got.get("check_split", []) if same(r, k)]))
         name = f"fx_{k.get('workflow_run_id')}_{k.get('check_n')}"
         record.write_csv(d / f"{record.PREFIX}check__{name}.csv", record.columns("check"), [row])
@@ -160,15 +165,16 @@ def write_checks(d: pathlib.Path, table: str, rows: list[dict]) -> None:
         names = {"workflow_run_id": k.get("workflow_run_id"), "check_n": k.get("check_n")}
         for t, made in (("check_try_run", store.try_runs(held, names, k.get("target") or "")),
                         ("check_try_split", store.try_splits(held, names, k.get("target") or ""))):
-            record.write_csv(d / f"{record.PREFIX}{t}__{name}.csv", record.columns(t),
-                             [record.check_row(t, r) for r in made])
+            # Written over its own file (a kind of the stored check_item table: record.MERGED_INTO).
+            record.write_csv(d / f"{record.table_name(t, name)}.csv", record.table_columns(record.MERGED_INTO[t]),
+                             [record.as_stored(t, record.check_row(t, r)) for r in made])
 
 
 def write_answers(d: pathlib.Path, rows: list[dict]) -> None:
     """Answers, given in the columns the answer table had, as each run's
-    Measurement and Scorecard (convert_record.answer_values, the one map
+    Measurement and Scorecard (fixture_values.answer_values, the one map
     from that shape), with the run's measurement row naming the Measurement."""
-    import convert_record
+    import fixture_values
     runs: dict[str, list[dict]] = {}
     for r in rows:
         runs.setdefault(r["run_id"], []).append({k: "" if v is None else str(v).lower() if isinstance(v, bool)
@@ -179,7 +185,7 @@ def write_answers(d: pathlib.Path, rows: list[dict]) -> None:
         m = next((x for f in files for x in csv.DictReader(f.open()) if x["run_id"] == run),
                  {"run_id": run, "target": "t", "workflow_run_id": answers[0].get("workflow_run_id", ""),
                   "kind": "quality"})
-        made = convert_record.answer_values(run, answers, [], m)
+        made = fixture_values.answer_values(run, answers, [], m)
         ANSWER_RUNS[(d, run)] = {"measurement_id": made.pop("_measurement_id")[0]["id"], "instrument": "answer"}
         for t, got in made.items():
             write(d, t, got)
@@ -351,22 +357,22 @@ class Voided(unittest.TestCase):
                           for i, (e, st, why) in enumerate((("started", "", ""), ("ended", "done", ""),
                                                             ("voided", "", "redone under a new label")))])
         # 6 tries of 4 questions, less the voided try's 4. The fixture's old near
-        # matches are wrong now (convert_record.py), so every answer is scored.
+        # matches are wrong now (fixture_values.py), so every answer is scored.
         (q,) = model_rows(d, "run: questions -> { aggregate: scored is answers_scored.sum() }")
         self.assertEqual(q["scored"], 20)
         (m,) = model_rows(d, f"run: measurement_totals -> {{ where: run_id = 'q-{wf}-2b'; select: label, voided, void_why }}")
         self.assertEqual((m["label"], m["voided"], m["void_why"]),
                          ("with Quality change 1 · try 2 of 2 · voided", True, "ran on the wrong model"))
-        # A voided step reads voided, with its reason.
-        (st,) = model_rows(d, "run: steps -> { select: status, status_label, reason_label }")
-        self.assertEqual((st["status"], st["status_label"], st["reason_label"]),
-                         ("voided", "voided, not counted", "redone under a new label"))
+        # A voided step reads voided, with its reason (the app says the status in words: words.js statusWords).
+        (st,) = model_rows(d, "run: steps -> { select: status, void_why }")
+        self.assertEqual((st["status"], st["void_why"]), ("voided", "redone under a new label"))
 
 
 class Timeline(unittest.TestCase):
     def test_a_keep_a_later_check_overturned_says_so(self):
         """readthrough T-2: a latency change confirmed, then refused as slower by a later check, read "kept" and
-        then "not kept" with nothing between. Its status stays the latest outcome; the timeline says both."""
+        then "not kept" with nothing between. Its status stays the latest outcome; the timeline carries both, and
+        the app says them (words.test.mjs pins the words)."""
         d = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, d)
         wf = "t_2612100000"
@@ -378,10 +384,11 @@ class Timeline(unittest.TestCase):
             {"candidate_id": f"{wf}_c2", "workflow_run_id": wf, "at": "2026-12-10T16:17:09+00:00", "event": "kept"},
             {"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "at": "2026-12-10T16:23:29+00:00", "event": "dropped", "reason": "slower"}])
         got = model_rows(d, "run: timeline -> by_time + { where: what = 'candidate' }")
-        self.assertEqual([(r["status"], r["status_label"]) for r in got],
-                         [("kept", "kept at first, then set aside"), ("kept", "kept"), ("dropped", "set aside, not kept")])
-        self.assertIn("kept at first; set aside at 16:23 when a later check said a call the change could touch was "
-                      "slower with its tables by more than the band", got[0]["label"])
+        self.assertEqual([(r["status"], r["overturned"], r["next_hhmm"], r["next_reason"], r["prev_outcome"], r["name"])
+                          for r in got],
+                         [("kept", True, "16:23", "slower", None, "Latency change 1"),
+                          ("kept", False, None, None, None, "Latency change 2"),
+                          ("dropped", False, None, None, "kept", "Latency change 1")])
         (c1,) = model_rows(d, f"run: candidate_status -> {{ where: candidate_id = '{wf}_c1'; select: status }}")
         self.assertEqual(c1["status"], "dropped")
 
@@ -458,7 +465,8 @@ class IncompleteRecord(unittest.TestCase):
             history_model.main(["--record", "hosted", "--package", str(d / "app"), "--new-package", "--set",
                                 str(d / "set")])
         self.assertIn("# the app shows this version only on a server that watches its folder: start it once with "
-                      "eval.py serve truth --set <set> --watch-env truth --reinit (reference/optimizing-locally.md); "
+                      "eval.py serve truth --set <set> --watch-env truth, adding --reinit on a release before 0.28.0 "
+                      "(reference/optimizing-locally.md); "
                       "a server started without --watch-env keeps serving the version it published", err.getvalue())
 
 
@@ -542,7 +550,9 @@ BOX_PARTS = {"measurement", "candidate", "workload", "workload_item", "subject",
              "comparison", "comparison_item", "finding", "scorer", "decision",
              "candidate_target", "model_edit", "measurement_stored", "candidate_stored", "box_runs",
              "tool_call_stored", "search_target_stored", "search_hit_stored", "search_scorecards",
-             "search_comparisons", "finding_item", "search_try", "try_field"}
+             "search_comparisons", "finding_item", "search_try", "try_field",
+             # the shared stored tables a box's kinds of row are read from (record.MERGED_INTO)
+             "call", "call_field"}
 
 
 def every_part(d: pathlib.Path) -> dict[str, str]:
@@ -617,45 +627,47 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class WordsInTheModel(unittest.TestCase):
-    """The words the static Malloy files say for a code are record.py's and decide_rules', word for word: the app
-    reads them as columns, so the model writes them; each list keeps its one home in Python."""
+class WordsInOnePlace(unittest.TestCase):
+    """Each list of words for a code lives in one place: its Python home (record.py, decide_rules), which rules.json
+    carries whole for the app. The model returns codes; the app says them (words.js). No model file holds a second
+    copy of a list."""
 
-    def test_every_code_reads_as_its_home_says(self):
+    LISTS = (("status_words", "STATUS_LABEL"), ("stop_reasons", "STEP_REASON_LABEL"), ("tasks", "TASK_LABEL"),
+             ("selections", "SELECTION_LABEL"), ("fallbacks", "FALLBACK_LABEL"), ("check_tests", "TEST_LABEL"),
+             ("flip_classes", "FLIP_LABEL"))
+
+    def homes(self) -> dict[str, dict[str, str]]:
         from boxes.decide_rules import REASON_WORDS
-        q = lambda x: "'" + x.replace("\\", "\\\\").replace("'", "\\'") + "'"  # noqa: E731
-        lists = [("changes.malloy", "orr.outcome_reason", REASON_WORDS),
-                 ("changes.malloy", "status", record.STATUS_LABEL),
-                 ("changes.malloy", "w.stop_reason", record.STEP_REASON_LABEL),
-                 ("steps.malloy", "reason", record.STEP_REASON_LABEL),
-                 ("steps.malloy", "kind", record.KIND_LABEL),
-                 ("measured.malloy", "selection", record.SELECTION_LABEL),
-                 ("measured.malloy", "selection_reason", record.FALLBACK_LABEL)]
-        for name, col, words in lists:
-            text = (history_model.PACKAGE_TEMPLATE / name).read_text()
+        return {**{key: getattr(record, name) for key, name in self.LISTS}, "reasons": REASON_WORDS,
+                "kinds": record.KIND_LABEL}
+
+    def test_rules_json_carries_each_list_as_its_home_states_it(self):
+        rules = json.loads((history_model.TEMPLATE / "rules.json").read_text())
+        for key, name in self.LISTS:
+            self.assertEqual(rules[key], getattr(record, name), f"rules.json {key} is not record.{name}")
+        from boxes.decide_rules import KEPT_REPLAYED_WORDS, REASON_WORDS
+        self.assertEqual({k: v["words"] for k, v in rules["reasons"].items()}, REASON_WORDS)
+        self.assertEqual({k["kind"]: k["kind_label"] for k in rules["kinds"]}, record.KIND_LABEL)
+        self.assertEqual(rules["kept_replayed"], KEPT_REPLAYED_WORDS)
+
+    def test_no_model_file_holds_a_second_copy_of_a_list(self):
+        # A word that says more than its code (not "done" for done, nor "Report" for report) is a copy wherever a
+        # model file has it as a string.
+        files = {f.name: f.read_text() for f in history_model.PACKAGE_TEMPLATE.glob("*.malloy*")}
+        found = []
+        for key, words in self.homes().items():
             for code, said in words.items():
-                self.assertIn(f"pick {q(said)} when {col} = {q(code)}", text, f"{name}: {col} {code}")
-        steps = (history_model.PACKAGE_TEMPLATE / "steps.malloy").read_text()
-        for code in ("done", "stopped", "skipped", "running", "retried", "lost"):
-            self.assertIn(f"pick {q(record.STATUS_LABEL[code])} when status = {q(code)}", steps)
-        for name, prefix in (("measured.malloy", "measure_"), ("changes.malloy", "improve_")):
-            text = (history_model.PACKAGE_TEMPLATE / name).read_text()
-            for kind in ("quality", "latency"):
-                self.assertIn(f"pick {q(record.KIND_LABEL[prefix + kind])} when kind = {q(kind)}", text)
-        from boxes.decide_rules import KEPT_REPLAYED_WORDS
-        self.assertIn(q(KEPT_REPLAYED_WORDS), (history_model.PACKAGE_TEMPLATE / "changes.malloy").read_text())
-        # runs.malloy: a run's title, a kind's status and reason, a candidate event, and why a check failed
-        runs = (history_model.PACKAGE_TEMPLATE / "runs.malloy").read_text()
-        for col, words in (("task", record.TASK_LABEL), ("event", record.STATUS_LABEL),
-                           ("reason", record.STEP_REASON_LABEL), ("reason", REASON_WORDS),
-                           ("status", {k: record.STATUS_LABEL[k] for k in ("done", "stopped", "skipped", "running",
-                                                                            "lost")})):
-            for code, said in words.items():
-                self.assertIn(f"pick {q(said)} when {col} = {q(code)}", runs, f"runs.malloy: {col} {code}")
-        for code, said in record.TEST_LABEL.items():
-            self.assertIn(f"{q(code)}, {q(said)})", runs, f"runs.malloy: failed test {code}")
-        # boxes.malloy: the list prices a target with no price card is priced at (costmodel.LIST_PRICES)
+                if said.lower().replace(" ", "_") == code.lower():
+                    continue
+                lit = "'" + said.replace("\\", "\\\\").replace("'", "\\'") + "'"
+                found += [f"{name}: {key}.{code}" for name, text in files.items() if lit in text]
+        self.assertEqual(found, [], "say these in the app from rules.json; the model returns the code")
+
+    def test_the_list_prices_the_model_falls_back_to_are_costmodels(self):
+        # boxes.malloy: the list prices a target with no price card is priced at (costmodel.LIST_PRICES), numbers
+        # cost.malloy reads in the model, held equal here.
         import costmodel
+        q = lambda x: "'" + x + "'"  # noqa: E731
         boxes = (history_model.PACKAGE_TEMPLATE / "boxes.malloy").read_text()
         for k, v in costmodel.LIST_PRICES.items():
             self.assertIn(f"{k} is pick c.{k} when slot = 1 else {q(v) if isinstance(v, str) else repr(v)}\n", boxes, k)

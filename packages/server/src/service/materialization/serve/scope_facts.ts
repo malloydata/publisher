@@ -45,11 +45,11 @@
  */
 
 import type { ModelDef } from "@malloydata/malloy";
-import { parseAuthorizeAnnotation } from "../../authorize";
-import { rowFilterOnComposite } from "../../composite_row_filter";
+import { parseAuthorizeAnnotation } from "../../governance/authorize";
+import { rowFilterOnComposite } from "../../governance/composite_row_filter";
 import { errorCodeOf } from "../../../error_code";
-import { createEventLoopYielder } from "../../event_loop_yield";
-import { resolveStructRefSource } from "../../governance/ir/prepared_query";
+import { createEventLoopYielder } from "../../core/event_loop_yield";
+import { resolveStructRefSource } from "../../model/ir/prepared_query";
 import type { Binding, Snapshot } from "../domain/binding";
 import { gateReadsOfSource } from "../reads/gate_reads";
 import type { GateReads } from "../reads/gate_reads_types";

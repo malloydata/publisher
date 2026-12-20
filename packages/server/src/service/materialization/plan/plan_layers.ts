@@ -9,7 +9,7 @@
  * materialization config, most specific first.
  */
 
-import { routeGroup } from "../../annotation_reader";
+import { routeGroup } from "../../core/annotations/annotation_reader";
 import type { PersistSource } from "@malloydata/malloy";
 import type { Tag } from "@malloydata/malloy-tag";
 import { components } from "../../../api";

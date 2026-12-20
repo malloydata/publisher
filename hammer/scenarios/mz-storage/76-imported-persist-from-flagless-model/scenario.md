@@ -4,9 +4,9 @@ tags: eligibility, build-control, needs-attention
 package: ipr
 ---
 
-# An importing model's flag revives a flagless model's `#@ persist`
+# An importing model's flag revives a flagless model's `#(materialize)`
 
-`persist-without-flag-served-live` proves that a `#@ persist` in a model missing
+`persist-without-flag-served-live` proves that a `#(materialize)` in a model missing
 `##! experimental.persistence` is inert: `compilePackageBuildPlan` skips the model
 (it must — Malloy's `getBuildTargets()` throws without the flag), so nothing is built
 and the source is served live with no warning.
@@ -18,7 +18,7 @@ which declares nothing at all beyond `import "base.malloy"` — carries the flag
 of `base`'s sources materialize.
 
 So the flag is a property of the model being *walked*, not of the model that
-declared the annotation. Whether a `#@ persist` does anything depends on a header
+declared the annotation. Whether a `#(materialize)` does anything depends on a header
 in a different file, and adding an innocuous entry model to a package is enough to
 start materializing tables that were previously inert. Neither state warns.
 
@@ -47,7 +47,7 @@ path from `report` down to `daily` — the walk has to travel through it to find
 ```malloy
 source: orders is orders_pg.table('public.ipr_orders')
 
-#@ persist name="ipr_daily"
+#(materialize) name="ipr_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -58,7 +58,7 @@ source: daily_route is daily extend {
   dimension: doubled is total_amount * 2
 }
 
-#@ persist name="ipr_report"
+#(materialize) name="ipr_report"
 source: report is daily_route -> {
   aggregate:
     day_count is count()
@@ -162,7 +162,7 @@ Expect:
 > Two things to decide, and a canary.
 >
 > **The footgun cuts both ways.** `persist-without-flag-served-live` asks whether a
-> flagless model's `#@ persist` should warn instead of being silently ignored. This
+> flagless model's `#(materialize)` should warn instead of being silently ignored. This
 > scenario is the other half: it is silently *honored* when some other model in the
 > package carries the flag. An author reading `base.malloy` alone cannot tell which
 > they will get. Whatever warning that scenario's note proposes should be decided

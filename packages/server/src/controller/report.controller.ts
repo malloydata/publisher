@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 import { assertEnvironmentWritable } from "../service/logs/builtin_environment";
-import { createHash } from "node:crypto";
 import { components } from "../api";
 import {
    BadRequestError,
@@ -25,30 +24,31 @@ import {
    type ReportLayout,
    type ReportWriteOutcome,
    type ReportWriteReason,
-} from "../report_metrics";
+} from "../service/reports/report_metrics";
 import { assertSafeRelativeModelPath } from "../path_safety";
 import {
    carriesArtifactTag,
    readReportTagOfText,
    reportWritePathProblem,
-} from "../service/report";
+} from "../service/reports/report";
 import {
    annotationLimitProblem,
    assertAnnotationsWithinLimits,
-} from "../service/annotation_size";
-import { formatProblem } from "../service/query_text";
+} from "../service/compile/annotation_size";
+import { formatProblem } from "../service/core/query_text";
 import type {
    ConfigFreezeReader,
    PackageLookup,
-} from "../service/environment_ports";
-import type { Package } from "../service/package";
+} from "../service/server_root/environment_ports";
+import type { Package } from "../service/package/package";
 import { loadedPackage } from "./loaded_package";
 import {
    parseEnvironmentName,
    parsePackageName,
    VersionRef,
-} from "../service/identity";
-import { NO_MODEL_READ_PARTS } from "../service/model";
+} from "../service/core/identity";
+import { NO_MODEL_READ_PARTS } from "../service/package/model";
+import { sha256Hex } from "../service/address/digest";
 
 type ApiReport = components["schemas"]["Report"];
 type ApiReportManifest = components["schemas"]["ReportManifest"];
@@ -127,8 +127,7 @@ export function reportWriteOutcomeOf(error: Error): {
 }
 
 /** SHA-256 of a file's text, hex: what a caller hands back as `expectedHash`. */
-export const contentHashOf = (text: string): string =>
-   createHash("sha256").update(text, "utf8").digest("hex");
+export const contentHashOf = (text: string): string => sha256Hex(text);
 
 /**
  * A package's reports: two read routes over load-time state, and the builder's

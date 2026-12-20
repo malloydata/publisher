@@ -21,11 +21,8 @@
  */
 
 import { freshnessOf, freshnessWindowSeconds } from "./freshness";
-import {
-   generationTable,
-   namedGeneration,
-   tableGeneration,
-} from "./extract_generation";
+import { generationTable, tableGeneration } from "./extract_generation";
+import { namedGeneration } from "./generation";
 import type { SnapshotTag } from "./extract_snapshots";
 
 /**
@@ -37,9 +34,11 @@ export interface ExtractManifestEntry {
    physicalTableName?: string;
    destination?: string;
    dataAsOf?: string;
+   generation?: number;
    extract?: {
       target?: string;
       address?: string;
+      /** No longer read: an entry that names its generation only here is refused. */
       generation?: number;
       /** The DuckLake snapshot the generation is read at. */
       snapshot?: number;
@@ -379,12 +378,6 @@ export interface ExtractHandleInput<R extends ExtractRefusalLike> {
    turnedAway?: boolean;
    /** Its query's name, for a hold's refusal. */
    queryName: string;
-   /** A generated extract (its text was decided from the origin's state). */
-   generated: boolean;
-   /** A notebook in the package imports a model: no generated extract is held. */
-   gateReadersUnreadable?: boolean;
-   /** The digest of the decision its text makes now. */
-   decisionDigest?: string;
    /** Its declared freshness window and max, in seconds, which its expiry is judged by. */
    freshness?: { windowSeconds?: number; maxSeconds?: number };
 }
@@ -554,31 +547,6 @@ export async function resolveExtracts<R extends ExtractRefusalLike>(
       if (outlasted && !holds(named, handle.address)) {
          // Only the generation the manifest binds outlasts the finding.
          states.set(handle.address, { state: "refused", refusal: outlasted });
-         continue;
-      }
-      // A generated extract held while its origin's state stops a load
-      // from deciding it again: only while its text, notes included, is
-      // what its generation was decided from. A generation that records
-      // no decision never matches.
-      // Nor while a notebook in the package imports a model: its cells'
-      // gates are not read, so no generated extract's hold could be
-      // decided again.
-      const unheld =
-         !outlasted || !handle.generated
-            ? undefined
-            : handle.gateReadersUnreadable
-              ? "a notebook in the package imports a model, whose cells are not read, so no generated extract in the package keeps its bound generation"
-              : tags.get(named!.snapshot)?.decision !== handle.decisionDigest
-                ? "its text, its notes included, changed since its bound generation was decided"
-                : undefined;
-      if (outlasted && unheld) {
-         states.set(handle.address, {
-            state: "refused",
-            refusal: {
-               code: outlasted.code,
-               message: `${handle.queryName} is not held: ${unheld}, and ${outlasted.message}: it is refused until it can be decided again`,
-            } as R,
-         });
          continue;
       }
       ctx.outlasted(handle.address, outlasted);

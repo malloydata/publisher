@@ -9,7 +9,7 @@
  * gate that loads unvalidated is a source serving rows its author reads as
  * locked. Query-time semantics live in `gate_semantics.spec.ts`.
  *
- * The parser itself is unit-tested in `src/service/authorize_grammar.spec.ts`;
+ * The parser itself is unit-tested in `src/service/governance/authorize_grammar.spec.ts`;
  * the table below proves each shape reaches it from a real load, with the
  * model's given types wired in (the arity check needs them).
  */
@@ -19,7 +19,7 @@ import { logger } from "../../../src/logger";
 import {
    AuthorizeGrammarError,
    type AuthorizeGrammarRejectionCause,
-} from "../../../src/service/authorize_grammar";
+} from "../../../src/service/governance/authorize_grammar";
 import {
    countFor,
    expectAccessDenied,

@@ -3,7 +3,7 @@
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as path from "path";
-import { __setPackageLoadPoolForTests } from "../../../package_load/package_load_pool";
+import { __setPackageLoadPoolForTests } from "../../package/load/package_load_pool";
 import type {
    Materialization,
    ResourceRepository,
@@ -16,11 +16,11 @@ import {
    openTempStorage,
 } from "../../../test_helpers/temp_storage";
 import { serviceOverEnvironment } from "../../../test_helpers/materialization_service_harness";
-import { unrecordedAudit } from "../../access_record";
-import { Environment } from "../../environment";
-import { parsePackageName } from "../../identity";
-import { QueryPrivileges } from "../../model_query_request";
-import type { Package } from "../../package";
+import { unrecordedAudit } from "../../governance/access_record";
+import { Environment } from "../../environment/environment";
+import { parsePackageName } from "../../core/identity";
+import { QueryPrivileges } from "../../query/model_query_request";
+import type { Package } from "../../package/package";
 import { MaterializationService } from "./materialization_service";
 
 /**

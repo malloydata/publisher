@@ -25,7 +25,7 @@
  * than mere denial, and also lets a genuinely-served (non-misbound) query be
  * told apart from an accidentally-passing one.
  */
-import { unrecordedAudit } from "../../src/service/access_record";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
@@ -40,10 +40,13 @@ import {
 import { describe, expect, it, spyOn } from "bun:test";
 import { AccessDeniedError } from "../../src/errors";
 import { logger } from "../../src/logger";
-import { malloyGivenToApi, type MalloyGiven } from "../../src/service/given";
-import { Model, ModelPolicy } from "../../src/service/model";
+import {
+   malloyGivenToApi,
+   type MalloyGiven,
+} from "../../src/service/governance/given";
+import { Model, ModelPolicy } from "../../src/service/package/model";
 import { governorOf } from "../../src/test_helpers/governor";
-import type { Package } from "../../src/service/package";
+import type { Package } from "../../src/service/package/package";
 import {
    createTempModel,
    loadTempPackage,
@@ -51,7 +54,7 @@ import {
    type LoadedTempPackage,
    type TempModel,
 } from "../../src/test_helpers/temp_package";
-import { QueryPrivileges } from "../../src/service/model_query_request";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
 
 const ROOT = "file:///filter-binding-guard-tests/";
 

@@ -8,14 +8,19 @@
  * concrete classes, and a spec can hand it a fake of exactly this surface.
  */
 
+import type { BoundBuild } from "./domain/types";
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import type {
    Materialization,
    ResourceRepository,
    Version,
 } from "../../storage/DatabaseInterface";
-import type { EnvironmentName, PackageName, VersionRef } from "../identity";
-import type { ApiConnection } from "../model";
+import type {
+   EnvironmentName,
+   PackageName,
+   VersionRef,
+} from "../core/identity";
+import type { ApiConnection } from "../package/model";
 import type { ServingReader } from "./domain/serving_line";
 import type { BuildPlanPackage } from "./domain/plan_input";
 import type { ColumnContract } from "./domain/column_contract";
@@ -78,13 +83,11 @@ export interface BoundTables {
     */
    boundParentReads(): ReadonlyMap<string, readonly LedgerParent[]>;
    /**
-    * Each bound entry's `builtAt` and `ledger`, by content address: the
-    * build an incremental source's step starts from.
+    * Each bound entry's `builtAt`, `ledger`, `generation` and
+    * `builtAddress`, by content address: the build an incremental source's
+    * step starts from.
     */
-   boundIncrementalEntries(): ReadonlyMap<
-      string,
-      Pick<ManifestEntry, "builtAt" | "ledger">
-   >;
+   boundIncrementalEntries(): ReadonlyMap<string, BoundBuild>;
    /** The column contract bound for the database table of `sourceID`. */
    boundTableContract(sourceID: string): ColumnContract | undefined;
 }
@@ -289,6 +292,12 @@ interface MaterializationVersions {
       versionId: string,
       fn: () => Promise<T>,
    ): Promise<T>;
+   /** {@link withVersionLock} for a write of the version, counted as one. */
+   withVersionLockForWrite?<T>(
+      packageName: string,
+      versionId: string,
+      fn: () => Promise<T>,
+   ): Promise<T>;
    activeVersions(): Promise<Version[]>;
    publishedManifestOf(
       version: Pick<Version, "packageName" | "dirName">,
@@ -355,6 +364,18 @@ export interface MaterializationEnvironment {
     * package's tables are the host's to build and bind.
     */
    isHostOwned(pkg: MaterializationPackage): boolean;
+   /**
+    * Whether a host owns a version, read from its row, or from what this
+    * server holds in memory when that says a host does and the row does not
+    * (a host mark whose row write failed). For a version that may not be
+    * loaded, such as the scheduler's.
+    */
+   isVersionHostOwned?(
+      version: Pick<
+         Version,
+         "packageName" | "versionId" | "hostOwned" | "owner"
+      >,
+   ): boolean;
    /** A host's instructed run of the version committed (see isHostOwned). */
    markVersionHostOwned(packageName: string, versionId: string): Promise<void>;
    peekVersion(
@@ -379,12 +400,6 @@ export interface MaterializationEnvironment {
       extracts: Record<string, ManifestEntry>;
       commit: (outcome: RunManifestLoad) => Promise<void>;
    }): Promise<RunManifestLoad>;
-   /** Bind a freshly built database manifest into a slot's models. */
-   reloadAllModelsForPackage(
-      packageName: string,
-      manifest: FreshnessManifest,
-      versionId?: string,
-   ): Promise<void>;
    /**
     * Read an unversioned package's tables from the store and bind them, the
     * read and the bind under the package's lock (see
@@ -465,6 +480,12 @@ export type RunStore = Pick<
    | "renewMaterializationLease"
    | "updateMaterialization"
    | "updateMaterializationFrom"
+   | "writeMaterializationTarget"
+   | "writeMaterializationTargets"
+   | "listMaterializationTargets"
+   | "findSwappedMaterializationTarget"
+   | "writeMaterializationTargetHandles"
+   | "listOwingMaterializationTargets"
 >;
 
 /**

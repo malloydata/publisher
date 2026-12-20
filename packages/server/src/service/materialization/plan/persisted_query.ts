@@ -21,7 +21,7 @@
  * persisted views'.
  */
 
-import { mkSourceID } from "../../source_identity";
+import { mkSourceID } from "../../core/source_identity";
 import { Annotations } from "@malloydata/malloy";
 import {
    byCodepoint,
@@ -29,12 +29,15 @@ import {
    PERSIST_QUERY_INVALID_CODE,
    PERSIST_QUERY_UNPARSEABLE_CODE,
    persistAnnotationFindings,
-   persistDirectiveDeprecated,
+   persistRetired,
    persistKeysRetiredFindings,
    routeOfNote,
    type PackageAnnotationFinding,
-} from "../../annotation_reader";
-import { ownLevelNotes, type AnnotationNote } from "../../annotations";
+} from "../../core/annotations/annotation_reader";
+import {
+   ownLevelNotes,
+   type AnnotationNote,
+} from "../../core/annotations/annotations";
 import {
    declares,
    persistNoteAt,
@@ -210,16 +213,13 @@ export function persistQueryKeyFindings(
    } catch {
       return [];
    }
-   // Its positive `#@ persist`, deprecated, unless a key on the line already
-   // fails the load (persist-retired-key).
+   // Its positive `#@ persist`, which fails the load, unless a key on the line
+   // already fails it (persist-retired-key).
    if (
       findings.length === 0 &&
       readNotesIfAny(query.notes, "@")?.has("persist")
    ) {
-      const finding = persistDirectiveDeprecated(
-         "query",
-         persistNoteAt(query.notes),
-      );
+      const finding = persistRetired("query", persistNoteAt(query.notes));
       findings.push({
          ...finding,
          message: `#@ persist query "${query.name}": ${finding.message}`,

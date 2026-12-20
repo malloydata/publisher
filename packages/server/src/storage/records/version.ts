@@ -39,6 +39,21 @@ export interface Version {
     */
    hostOwned: boolean;
    /**
+    * Who controls the version, as stored in `versions.owner`: `standalone`
+    * or `host:<id>` (a v0 bind or instructed run adopts as `host:legacy`).
+    * Null on a row the release before inserted after a rollback, which is
+    * read from {@link hostOwned}; absent where a row was not read.
+    */
+   owner?: string | null;
+   /**
+    * Its file manifest as published (`versions.files`, JSON written by
+    * `encodeVersionFiles`): what its files are verified against each time
+    * they are written to disk again. Null on a version published before it
+    * was kept, until its files are next written; absent where a row was not
+    * read.
+    */
+   fileManifest?: string | null;
+   /**
     * `hash_mismatch`: the version's folder went missing and its location no
     * longer hashes to what was published, so it is not fetched again until
     * the version is placed again (a publish of the same content). Absent or
@@ -97,4 +112,4 @@ export type NewVersion = Pick<
     * Whether the publish bound a host manifest, false when absent; and the
     * ref a GitHub clone came from, null when absent.
     */
-   Partial<Pick<Version, "hostOwned" | "gitRef">>;
+   Partial<Pick<Version, "hostOwned" | "gitRef" | "fileManifest">>;

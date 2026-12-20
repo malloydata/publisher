@@ -24,8 +24,8 @@
  * onto its source's own table.
  */
 
-import { buildTargetsOf } from "../../build_statement";
-import { parseSourceID } from "../../source_identity";
+import { buildTargetsOf } from "../../governance/build_statement";
+import { parseSourceID } from "../../core/source_identity";
 import {
    boundInvocationReason,
    readsBoundArgument,
@@ -42,24 +42,24 @@ import {
    ownLevelNotes,
    type AnnotationNote,
    type AnnotationsDef,
-} from "../../annotations";
+} from "../../core/annotations/annotations";
 import { plannedSources } from "./addressing";
-import { routeOfNote } from "../../annotation_reader";
+import { routeOfNote } from "../../core/annotations/annotation_reader";
 import {
    buildRowLevelProbe,
    gateFilterText,
    liftProbeFilterCondition,
-} from "../../authorize";
+} from "../../governance/authorize";
 import {
    AUTHORIZE_ROUTE,
    canonicalAuthorizeRoute,
-} from "../../authorize_routes";
-import { collectEntryPointGates } from "../../gate_classification";
+} from "../../governance/authorize_routes";
+import { collectEntryPointGates } from "../../governance/gate_classification";
 import {
    queryGivenUsageIds,
    readPreparedQuery,
-} from "../../governance/ir/prepared_query";
-import { identifier } from "../../malloy_text";
+} from "../../model/ir/prepared_query";
+import { identifier } from "../../core/malloy_text";
 import { pipelineReadsCurrentTime } from "./persist_dynamic_terms";
 import {
    planModelPersistedQueries,
@@ -98,8 +98,8 @@ import {
    type StoredBaseCopy,
    type StoredMaterializeBase,
 } from "./stored_base_copy";
-import { modelDefOf } from "../../governance/ir/compiled_model";
-import { overlayKey } from "../../overlay_key";
+import { modelDefOf } from "../../model/ir/compiled_model";
+import { overlayKey } from "../../core/overlay_key";
 import type { Omission } from "../domain/omitted_sources";
 import type { RefusedReason } from "../domain/types";
 import {

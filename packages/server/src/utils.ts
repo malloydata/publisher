@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 import { type LogMessage, MalloyError, URLReader } from "@malloydata/malloy";
-import { createHash } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { stepsOutside } from "./path_safety";
+import { sha256Hex } from "./service/address/digest";
 
 /**
  * What a package's model is told when it reads a file outside the package.
@@ -303,8 +303,8 @@ export async function confinedPackagePath(
  * is the package root or inside it is read; anything else, a symlink inside
  * the package that leads out of it included, is refused with
  * {@link ImportOutsidePackageError} before the file is opened. Both sides are
- * realpath'd, so a package mounted as a symlink (watch mode) reads its own
- * files. A missing file inside the package fails as a missing file.
+ * realpath'd, so a package reached through a link (an older release's watch
+ * mount, or a symlinked temp directory) reads its own files. A missing file inside the package fails as a missing file.
  */
 export async function readPackageURL(
    packageRoot: string,
@@ -510,7 +510,7 @@ export function recordCompiledTexts(
       } catch {
          return false;
       }
-      if (createHash("sha256").update(text).digest("hex") !== digest) {
+      if (sha256Hex(text) !== digest) {
          return false;
       }
       texts.set(href, text);

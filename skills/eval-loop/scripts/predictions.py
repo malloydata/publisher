@@ -45,7 +45,6 @@ import argparse
 import datetime
 import hashlib
 import json
-import math
 import pathlib
 import sys
 from typing import Any
@@ -62,17 +61,6 @@ from judge_sample import basis as judge_basis  # noqa: E402
 from optimization_package import APPENDED, append, install_for, metric_version, read, read_actual  # noqa: E402
 
 Z90 = 1.645
-
-
-def wilson(passed: int, n: int, z: float = Z90) -> tuple[float, float]:
-    """The interval a pass rate of passed/n is consistent with."""
-    if n == 0:
-        return 0.0, 1.0
-    p = passed / n
-    d = 1 + z * z / n
-    centre = (p + z * z / (2 * n)) / d
-    half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
-    return round(max(0.0, centre - half), 4), round(min(1.0, centre + half), 4)
 
 
 def now() -> datetime.datetime:
@@ -118,7 +106,7 @@ def from_quality_run(run: pathlib.Path) -> list[dict[str, Any]]:
     out = []
     for b, verdicts in sorted(by.items()):
         passed, decided = sum(1 for v in verdicts if flip_table.passed(v) is True), len(verdicts)
-        low, high = wilson(passed, decided)
+        low, high = (round(x, 4) for x in score_rules.wilson(passed, decided, Z90))
         out.append({"metric": "quality_rate", "metric_version": metric_version(meta), "basis": b,
                     "predicted": round(score_rules.rate(passed, decided - passed), 4), "low": low, "high": high,
                     "method": f"pass rate on {decided} decided cases of {run.name} judged on "

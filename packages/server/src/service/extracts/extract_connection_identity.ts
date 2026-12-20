@@ -69,10 +69,10 @@
 
 import type { components } from "../../api";
 import { logger } from "../../logger";
-import { toPublicConnection } from "../connection_public_view";
-import { TablePath } from "../quoting";
+import { toPublicConnection } from "../connections/connection_public_view";
+import { TablePath } from "../core/quoting";
 import { databricksHostName } from "./databricks_names";
-import { trinoPathPrefix } from "./trino_session";
+import { trinoPathPrefix } from "../connections/types/trino_session";
 
 type ApiConnection = components["schemas"]["Connection"];
 

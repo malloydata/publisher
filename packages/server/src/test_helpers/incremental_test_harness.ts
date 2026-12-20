@@ -1,6 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { UnknownConnectionKeys } from "../service/address/stored_identity";
+import { storedAddressPortOf } from "../service/package/stored_address_port";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
@@ -130,6 +132,7 @@ export function tempBuildPlanPackages(): {
          const { duckdb, connections } = duckdbTestConnections();
          const malloyConfig = new MalloyConfig({ connections: {} });
          malloyConfig.wrapConnections(() => connections);
+         const unknownKeys = new UnknownConnectionKeys(() => {});
          return {
             getModelPaths: () => Object.keys(models),
             getPackagePath: () => dir,
@@ -138,6 +141,15 @@ export function tempBuildPlanPackages(): {
             getMaterializationConfig: () => null,
             getPackageMetadata: () => ({}),
             getVersionId: () => undefined,
+            // Each table's text address, as a package's own port answers.
+            storedAddressPort: () =>
+               storedAddressPortOf({
+                  packagePath: dir,
+                  environmentName: "env",
+                  packageName: "pkg",
+                  versionId: overrides.getVersionId?.(),
+                  unknownKeys,
+               }),
             ...overrides,
          };
       },

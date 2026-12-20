@@ -9,7 +9,7 @@
  *
  * Malloy issue: none filed yet.
  * When this fails (every refined source names its base), delete Publisher's
- * inference of the edge: `governance/ir/source_graph.ts`
+ * inference of the edge: `model/ir/source_graph.ts`
  * (`inferredExtendedSource`, `inferBase` and their helpers), and the text
  * derivation over compiled files (`fileDerivationBases`, `declaredBaseName`).
  */

@@ -19,11 +19,11 @@ import {
 import * as fs from "fs";
 import * as path from "path";
 import { internalErrorToHttpError } from "../errors";
-import { Environment } from "../service/environment";
-import type { PackageAdmin } from "../service/environment_ports";
+import { Environment } from "../service/environment/environment";
+import type { PackageAdmin } from "../service/server_root/environment_ports";
 import { MANIFEST_HTTPS_FOR_TESTS } from "../service/materialization/run/manifest_loader";
 import type { VersionContract } from "../service/inputs/contract";
-import type { Package } from "../service/package";
+import type { Package } from "../service/package/package";
 import type {
    ResourceRepository,
    VersionContractStore,

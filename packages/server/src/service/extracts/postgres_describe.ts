@@ -35,11 +35,11 @@ import {
 } from "../materialization/domain/collation";
 import { unfinalizedPostgresSQL } from "../materialization";
 import { duckdbDecimal } from "../materialization/domain/native_type";
-import { quoteIdentifier, TablePath } from "../quoting";
+import { quoteIdentifier, TablePath } from "../core/quoting";
 import type {
    ExtractColumnRef,
    ExtractDescribeColumn,
-} from "../governance/ir/extract_query_shape";
+} from "../model/ir/extract_query_shape";
 import type { DescribeDeadline } from "./describe_timeout";
 import {
    type CastFamily,

@@ -6,9 +6,9 @@ import os from "os";
 import path from "path";
 import { REGISTRY, Settings } from ".";
 import { availableCpus } from "./registry/storage";
-import { defaultSessionsPerDestination } from "../service/destination_sessions";
-import { nativePoolSize } from "../service/statement_timing";
-import { assertServerApis } from "../server_apis";
+import { defaultSessionsPerDestination } from "../service/duckdb/destination_sessions";
+import { nativePoolSize } from "../service/duckdb/statement_timing";
+import { assertServerApis } from "../boot/server_apis";
 import { getServerApiSettings } from "../config";
 import { withSettings, type SettingsInput } from "../test_helpers/settings_env";
 import { PROBES } from "../test_helpers/settings_probes";
@@ -459,6 +459,44 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_CONTRACT_LARGE_COLUMNS"),
       },
    ],
+   "inputs.recheckSweepSeconds": [
+      { name: "unset is 0, off", expect: value(0) },
+      {
+         name: "PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS",
+         env: { PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS: "900" },
+         expect: value(900),
+      },
+      {
+         name: "--inputs-recheck-sweep-seconds",
+         argv: ["--inputs-recheck-sweep-seconds", "600"],
+         expect: value(600),
+      },
+      {
+         name: "the file key",
+         file: { inputs: { recheckSweepSeconds: 300 } },
+         expect: value(300),
+      },
+      {
+         name: "1700000 is the most",
+         env: { PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS: "1700000" },
+         expect: value(1_700_000),
+      },
+      {
+         name: "above 1700000 is refused, past what a timer can wait",
+         env: { PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS: "1700001" },
+         expect: fails("PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS"),
+      },
+      {
+         name: "a negative value is refused",
+         env: { PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS: "-1" },
+         expect: fails("PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS"),
+      },
+      {
+         name: "not a number",
+         env: { PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS: "hourly" },
+         expect: fails("PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS"),
+      },
+   ],
    frameAncestors: [
       { name: "unset", expect: value("'self'") },
       {
@@ -561,39 +599,6 @@ export const CONTRACT: Record<string, Case[]> = {
          name: "a file that cannot be parsed fails startup, where it gave the default",
          file: "{ not json",
          expect: fails("Failed to parse"),
-      },
-   ],
-   packageInlineFields: [
-      { name: "unset", expect: value(false) },
-      {
-         name: "PUBLISHER_PACKAGE_INLINE_FIELDS off",
-         env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "off" },
-         expect: value(false),
-      },
-      {
-         name: "on",
-         env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "on" },
-         expect: value(true),
-      },
-      {
-         name: "any case, with surrounding space",
-         env: { PUBLISHER_PACKAGE_INLINE_FIELDS: " OFF " },
-         expect: value(false),
-      },
-      {
-         name: "blank",
-         env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "" },
-         expect: value(false),
-      },
-      {
-         name: "a boolean spelling is not one of its two values, and fails",
-         env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "false" },
-         expect: fails("PUBLISHER_PACKAGE_INLINE_FIELDS"),
-      },
-      {
-         name: "the file, under its key",
-         file: { packageInlineFields: "off" },
-         expect: value(false),
       },
    ],
    modelPage: [
@@ -2643,6 +2648,82 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_MATERIALIZATION_SCHEDULER_INTERVAL_MS"),
       },
    ],
+   "materialization.runTimeoutSeconds": [
+      { name: "unset", expect: value(0) },
+      {
+         name: "PUBLISHER_MATERIALIZATION_RUN_TIMEOUT_SECONDS",
+         env: { PUBLISHER_MATERIALIZATION_RUN_TIMEOUT_SECONDS: "21600" },
+         expect: value(21_600),
+      },
+      {
+         name: "blank",
+         env: { PUBLISHER_MATERIALIZATION_RUN_TIMEOUT_SECONDS: "" },
+         expect: value(0),
+      },
+      {
+         name: "past the longest timer",
+         env: { PUBLISHER_MATERIALIZATION_RUN_TIMEOUT_SECONDS: "2147484" },
+         expect: fails("PUBLISHER_MATERIALIZATION_RUN_TIMEOUT_SECONDS"),
+      },
+   ],
+   "materialization.schedulerMaxRuns": [
+      { name: "unset", env: SCHEDULER, expect: value(4) },
+      {
+         name: "PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_RUNS",
+         env: {
+            ...SCHEDULER,
+            PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_RUNS: "8",
+         },
+         expect: value(8),
+      },
+      {
+         name: "0 is no cap",
+         env: {
+            ...SCHEDULER,
+            PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_RUNS: "0",
+         },
+         expect: value(0),
+      },
+      {
+         name: "blank",
+         env: {
+            ...SCHEDULER,
+            PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_RUNS: "",
+         },
+         expect: value(4),
+      },
+      {
+         name: "negative",
+         env: {
+            ...SCHEDULER,
+            PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_RUNS: "-1",
+         },
+         expect: fails("PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_RUNS"),
+      },
+   ],
+   "materialization.resumeOnBoot": [
+      { name: "unset", expect: value(true) },
+      {
+         name: "PUBLISHER_MATERIALIZATION_RESUME_ON_BOOT=false",
+         env: { PUBLISHER_MATERIALIZATION_RESUME_ON_BOOT: "false" },
+         expect: value(false),
+      },
+      {
+         name: "--no-materialization-resume-on-boot",
+         argv: ["--no-materialization-resume-on-boot"],
+         expect: value(false),
+      },
+      {
+         name: "in the file",
+         file: { materialization: { resumeOnBoot: false } },
+         expect: value(false),
+      },
+      {
+         name: "not a boolean",
+         env: { PUBLISHER_MATERIALIZATION_RESUME_ON_BOOT: "sometimes" },
+         expect: fails("PUBLISHER_MATERIALIZATION_RESUME_ON_BOOT"),
+      },
+   ],
 
    // ── allow, authorize, logging, shutdown ───────────────────────────────
    "allow.proxyConnections": [
@@ -2880,6 +2961,43 @@ export const CONTRACT: Record<string, Case[]> = {
          name: "not a number fails",
          env: { SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS: "abc" },
          expect: fails("SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS"),
+      },
+   ],
+   // In milliseconds: what the shutdown waits.
+   "shutdown.runDrainSeconds": [
+      { name: "unset waits for no run to finish", expect: value(0) },
+      {
+         name: "PUBLISHER_SHUTDOWN_RUN_DRAIN_SECONDS",
+         env: { PUBLISHER_SHUTDOWN_RUN_DRAIN_SECONDS: "30" },
+         expect: value(30_000),
+      },
+      {
+         name: "--shutdown-run-drain-seconds",
+         argv: ["--shutdown-run-drain-seconds", "45"],
+         expect: value(45_000),
+      },
+      {
+         name: "negative fails",
+         env: { PUBLISHER_SHUTDOWN_RUN_DRAIN_SECONDS: "-1" },
+         expect: fails("PUBLISHER_SHUTDOWN_RUN_DRAIN_SECONDS"),
+      },
+   ],
+   "shutdown.runCancelSeconds": [
+      { name: "unset waits 10 s for runs to unwind", expect: value(10_000) },
+      {
+         name: "PUBLISHER_SHUTDOWN_RUN_CANCEL_SECONDS",
+         env: { PUBLISHER_SHUTDOWN_RUN_CANCEL_SECONDS: "0" },
+         expect: value(0),
+      },
+      {
+         name: "--shutdown-run-cancel-seconds",
+         argv: ["--shutdown-run-cancel-seconds", "20"],
+         expect: value(20_000),
+      },
+      {
+         name: "not a number fails",
+         env: { PUBLISHER_SHUTDOWN_RUN_CANCEL_SECONDS: "abc" },
+         expect: fails("PUBLISHER_SHUTDOWN_RUN_CANCEL_SECONDS"),
       },
    ],
 

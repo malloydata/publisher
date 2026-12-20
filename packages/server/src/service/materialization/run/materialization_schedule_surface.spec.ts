@@ -6,9 +6,9 @@ import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
 
-import { Environment } from "../../environment";
+import { Environment } from "../../environment/environment";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
-import { parsePackageName } from "../../identity";
+import { parsePackageName } from "../../core/identity";
 
 /**
  * The publisher must surface a non-null `materialization` object on a loaded
@@ -72,7 +72,7 @@ describe("materialization schedule surfacing", () => {
          const env = await Environment.create("testEnv", envPath, []);
          await writePackageDir({
             materialization: {
-               freshness: { window: "24h", fallback: "stale_ok" },
+               freshness: { window: "24h", fallback: "refuse" },
             },
          });
          await env.addPackage("pkg");
@@ -83,7 +83,7 @@ describe("materialization schedule surfacing", () => {
          const pkg = await env.getPackage(parsePackageName("pkg"), false);
          expect(pkg.getPackageMetadata().materialization).toEqual({
             schedule: null,
-            freshness: { window: "24h", fallback: "stale_ok" },
+            freshness: { window: "24h", fallback: "refuse" },
             queryMetadata: null,
          });
       },

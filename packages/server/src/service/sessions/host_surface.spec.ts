@@ -3,7 +3,7 @@
 
 /**
  * What a host reads of the session broker (docs/database-sessions.md §10):
- * the 503's `pool` (`class` and `catalogConnection` beside `lane`), the
+ * the 503's `pool` (`class`, and `catalogConnection` for a catalog read), the
  * per-connection `/status.connections[].sessions`, and the metric labels
  * `class` and `catalog`.
  */
@@ -18,7 +18,7 @@ import {
    type MetricsHarness,
    startMetricsHarness,
 } from "../../test_helpers/metrics_harness";
-import { buildEnvironmentMalloyConfig } from "../connection";
+import { buildEnvironmentMalloyConfig } from "../connections/connection";
 import { type BrokerLimits, SessionBroker, type SessionDriver } from "./broker";
 import { sessionBroker } from "./instance";
 import { observeDatabaseSessions } from "./metrics";
@@ -68,7 +68,7 @@ function pair(broker: SessionBroker, name = "pg") {
 }
 
 describe("the 503's pool", () => {
-   it("names the class, and the catalog connection for a catalog read, beside the lane", async () => {
+   it("names the class, and the catalog connection for a catalog read", async () => {
       const broker = new SessionBroker(limits);
       const { user, catalog } = pair(broker);
       const heldRead = await catalog.acquire("metadata", "schema");
@@ -77,7 +77,6 @@ describe("the 503's pool", () => {
          .catch((e) => e)) as ConnectionPoolExhaustedError;
       expect(read.pool).toEqual({
          connection: "pg",
-         lane: "metadata",
          class: "query",
          catalogConnection: true,
          cap: 1,
@@ -93,15 +92,16 @@ describe("the 503's pool", () => {
       const build = (await withSessionScope({ lane: "build" }, () =>
          user.acquire("build", "b"),
       ).catch((e) => e)) as ConnectionPoolExhaustedError;
-      expect(build.pool).toMatchObject({ lane: "build", class: "build" });
+      expect(build.pool).toMatchObject({ class: "build" });
+      expect(build.pool).not.toHaveProperty("lane");
       expect(build.pool).not.toHaveProperty("catalogConnection");
       // As the HTTP body carries it.
       const answer = internalErrorToHttpError(read, { log: false });
       expect(answer.json.pool).toMatchObject({
          class: "query",
          catalogConnection: true,
-         lane: "metadata",
       });
+      expect(answer.json.pool).not.toHaveProperty("lane");
       heldRead.release();
       heldBuild.release();
       await user.close();
@@ -135,16 +135,6 @@ describe("/status.connections", () => {
                catalog: { query: { size: 4 }, breaker: "closed" },
             });
          }
-         // The window's per-connection databases list, one entry each too.
-         expect(
-            sessionBroker()
-               .status()
-               .filter((d) => d.connections[0]?.environment === "env_status")
-               .map((d) => d.connections),
-         ).toEqual([
-            [{ environment: "env_status", connection: "pg_one" }],
-            [{ environment: "env_status", connection: "pg_two" }],
-         ]);
       } finally {
          await config.releaseConnections();
       }
@@ -162,7 +152,7 @@ describe("the metric labels", () => {
       resetInstrumentsForTesting();
    });
 
-   it("label each pool by connection, class and catalog, the lane kept beside them", async () => {
+   it("label each pool by connection, class and catalog, with no lane", async () => {
       const broker = new SessionBroker(limits);
       const { user, catalog } = pair(broker, "pg_labels");
       const held = await catalog.acquire("metadata", "schema");
@@ -172,7 +162,6 @@ describe("the metric labels", () => {
             connection: "pg_labels",
             class: "query",
             catalog: "true",
-            lane: "metadata",
             cause: "cap",
          }),
       ).toBe(1);
@@ -189,21 +178,18 @@ describe("the metric labels", () => {
                connection: "pg_labels",
                class: "query",
                catalog: "false",
-               lane: "query",
                value: 0,
             },
             {
                connection: "pg_labels",
                class: "build",
                catalog: "false",
-               lane: "build",
                value: 0,
             },
             {
                connection: "pg_labels",
                class: "query",
                catalog: "true",
-               lane: "metadata",
                value: 1,
             },
          ]),

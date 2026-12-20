@@ -18,6 +18,7 @@ import {
    SkillSetNotFoundError,
    ChainedShapeNotCarriedError,
    ContractCaptureFailedError,
+   CutSwapUnsettledError,
    SchemaIncompatibleError,
    DefinitionChangedError,
    UpstreamConnectionUnprovenError,
@@ -122,9 +123,9 @@ import {
 } from "./errors";
 import { logger } from "./logger";
 import { classifyToolError, getModelForQuery } from "./mcp/handler_utils";
-import { AuthorizeGrammarError } from "./service/authorize_grammar";
+import { AuthorizeGrammarError } from "./service/governance/authorize_grammar";
 import { fakeOf } from "./test_helpers/store_fakes";
-import type { PackageLookup } from "./service/environment_ports";
+import type { PackageLookup } from "./service/server_root/environment_ports";
 
 /**
  * Pins how every error the server throws reaches a caller, on both transports:
@@ -193,6 +194,9 @@ const VERSION_REASONS: Record<PackageVersionErrorReason, true> = {
    VERSION_ARCHIVED: true,
    INVALID_REQUEST: true,
    PACKAGE_NAME_CASE_CONFLICT: true,
+   DELETE_INCOMPLETE: true,
+   ENVIRONMENT_FOLDER_SHARED: true,
+   PACKAGE_TREE_CHANGED: true,
 };
 
 const CASES: Array<[string, () => unknown]> = [
@@ -429,7 +433,6 @@ const CASES: Array<[string, () => unknown]> = [
       () =>
          ConnectionPoolExhaustedError.forSessions({
             connection: "pg",
-            lane: "metadata",
             class: "query",
             catalogConnection: true,
             cap: 4,
@@ -444,7 +447,6 @@ const CASES: Array<[string, () => unknown]> = [
       () =>
          ConnectionPoolExhaustedError.forSessions({
             connection: "pg",
-            lane: "build",
             class: "build",
             cap: 2,
             inUse: 2,
@@ -560,6 +562,11 @@ const CASES: Array<[string, () => unknown]> = [
             "lake.orders_t",
             "its collations did not read",
          ),
+   ],
+   [
+      "CutSwapUnsettledError",
+      () =>
+         new CutSwapUnsettledError("lake.orders_t", "its backup did not move"),
    ],
    [
       "DefinitionChangedError",

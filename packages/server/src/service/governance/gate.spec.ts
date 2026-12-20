@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { referencedGivenNames } from "../authorize";
+import { referencedGivenNames } from "./authorize";
 import { gateGivens, gateOf } from "./gate";
 
 const BODIES = [

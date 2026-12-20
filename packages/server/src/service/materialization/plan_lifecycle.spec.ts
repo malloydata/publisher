@@ -12,7 +12,7 @@ import { describe, expect, it, spyOn } from "bun:test";
 import { logger } from "../../logger";
 import * as compile from "./plan/build_plan_compile";
 import { BuildPlanRefreshingError } from "../../errors";
-import type { LoadPackageOutcome } from "../../package_load/package_load_pool";
+import type { LoadPackageOutcome } from "../package/load/package_load_pool";
 import {
    failedWorkerPlan,
    makePlanOutcome,
@@ -216,6 +216,51 @@ describe("PlanLifecycle staleness and refresh", () => {
       expect(await plan.refresh(async () => okWorkerPlan())).toBe(true);
       expect(plan.isStale()).toBe(false);
       await waiting;
+   });
+
+   it("installs through `install` outside the chain: a refresh started meanwhile is not held behind it, and the older plan is not put back", async () => {
+      const { plan, refreshed } = lifecycle();
+      await plan.load(okWorkerPlan());
+      plan.markStale(["conn_a"]);
+      const lock = deferred<void>();
+      let applyFirst!: () => void;
+      const first = plan.refresh(async () => okWorkerPlan(), {
+         install: async (apply) => {
+            applyFirst = apply;
+            // Waits for a lock a run's re-plan holds.
+            await lock.promise;
+            apply();
+            return true;
+         },
+      });
+      for (let i = 0; i < 20 && !applyFirst; i++) await Promise.resolve();
+      expect(applyFirst).toBeDefined();
+      // That run re-plans while it holds the lock: it is not chained behind
+      // the install waiting for the lock, so it does not deadlock.
+      plan.markStale(["conn_a"]);
+      expect(await plan.refresh(async () => okWorkerPlan())).toBe(true);
+      const second = plan.servingPlan();
+      expect(plan.isStale()).toBe(false);
+      lock.resolve();
+      expect(await first).toBe(true);
+      // The first, derived before the second, leaves the second's plan.
+      expect(plan.servingPlan()).toBe(second);
+      expect(refreshed()).toBe(1);
+   });
+
+   it("changes nothing when `install` declines, so the plan stays stale", async () => {
+      const { plan, refreshed } = lifecycle();
+      await plan.load(okWorkerPlan());
+      const before = plan.servingPlan();
+      plan.markStale(["conn_a"]);
+      expect(
+         await plan.refresh(async () => okWorkerPlan(), {
+            install: async () => false,
+         }),
+      ).toBe(false);
+      expect(plan.servingPlan()).toBe(before);
+      expect(plan.isStale()).toBe(true);
+      expect(refreshed()).toBe(0);
    });
 
    it("answers a reader past the timeout with BuildPlanRefreshingError (a 503)", async () => {

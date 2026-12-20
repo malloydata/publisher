@@ -89,7 +89,13 @@ function testNames(spec: string): Set<string> {
 describe("the capability table's evidence", () => {
    it("declares a safe value for every capability: the answer for an unknown dialect", () => {
       // A row's facts (DialectFacts) are no capability, and ask no evidence.
-      const facts: (keyof DialectFacts)[] = ["displayName", "readOnly"];
+      const facts: (keyof DialectFacts)[] = [
+         "displayName",
+         "nativeQueryTag",
+         "orphanStatements",
+         "readOnly",
+         "stampsWithCreate",
+      ];
       expect([...CAPABILITY_NAMES]).toEqual(
          (Object.keys(CAPABILITIES.duckdb) as (keyof Capabilities)[])
             .filter((k) => !(facts as string[]).includes(k))
@@ -98,6 +104,9 @@ describe("the capability table's evidence", () => {
       const unknown = {
          ...SAFE_VALUES,
          readOnly: false,
+         nativeQueryTag: false,
+         orphanStatements: undefined,
+         stampsWithCreate: false,
          displayName: undefined,
       };
       expect(capabilitiesOf("no_such_dialect")).toEqual(unknown);

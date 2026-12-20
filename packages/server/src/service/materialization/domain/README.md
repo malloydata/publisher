@@ -1,131 +1,244 @@
-# `materialization/domain/`
+# domain
+
+## Purpose
 
 The vocabulary materialization's layers share. It holds the types a table is
-described by on its way from plan to run to serve, and the rules that are total
-functions of them. Nothing here does I/O, logs, counts, reads configuration or
-reads the clock. Every type that crosses the package-load worker is plain data.
+described by on its way from plan to run to serve, and the rules that are
+total functions of them. Every type that crosses the package-load worker is
+plain data.
 
-## The domain model
+What it does not do:
 
-There are two mechanisms over shared concepts:
+- No I/O of its own. A few functions run reader ports or tasks the caller
+  passes in (`bounded_pool.ts`, `extract_resolution.ts`,
+  `extract_snapshots.ts`, `upstream_schemas.ts`, the reader port in
+  `target_containers.ts`).
+- No clock read (a ratchet in
+  [`../layer_rules.spec.ts`](../layer_rules.spec.ts) checks it), no logging,
+  no metrics, no settings. An instant is always an argument.
+- No planning, building or serving. Those are the sibling layers
+  [`../plan/`](../plan/), [`../run/`](../run/) and [`../serve/`](../serve/),
+  composed by the facade in [`..`](../README.md).
 
-- **stored**: a cache in the source's own warehouse that equals live; it
-  serves within its bound, marked stale past its window, and past the bound
-  its source falls back per its `freshness.fallback` (`live`, the default,
-  answers live; `refuse` refuses);
-- **extract**: a copy in a managed DuckLake catalog that replaces its origin
-  and never answers live.
+The two mechanisms (stored tables and extracts), the tiers, and which
+concepts they share or vary on are defined in the parent
+[`../README.md`](../README.md), the domain model of record. The user-facing
+contracts are [`docs/materialization.md`](../../../../../../docs/materialization.md)
+and [`docs/extracts.md`](../../../../../../docs/extracts.md).
 
-Each concept has one name and one place, and most of those places are here:
+## Interface
 
-- the words (`vocabulary.ts`: kinds, the tiers `database` and `extract`,
-  legs);
-- the plan shape (`PackagePlan`; the plan lifecycle holds the planned extracts
-  beside it);
-- the binding store (`Snapshot`, which holds stored bindings and extract
-  generations, pinned once per query; a build pins its upstreams once,
-  `build_resolution.ts`);
-- query shape;
-- lossless widening;
-- the watermark and lookback rule;
-- the gate policy, with its extract row;
-- the gate refusal's name.
+Every file here is public: outside `service/materialization/`, code may
+import only `materialization/index.ts` and `materialization/domain/` (lint
+rule R10 in [`eslint.config.mjs`](../../../../eslint.config.mjs); the
+materialization module is not listed in `module_public.mjs` because it
+declares its surface in its own rules). There is no index file; callers
+import the file they need.
 
-The mechanisms differ only where the table in
-[the materialization README](../README.md#per-mechanism-variations) says:
+Who imports it, by directory (production code):
 
-- address inputs;
-- the build protocol and generations;
-- the freshness consequence;
-- the outcome fallback;
-- the correctness invariant.
+- inside materialization: `run/` most, then `plan/`, `serve/`, the facade
+  files in `materialization/`, `text/`, `reads/`, `run/sql/`,
+  `serve/collation/`;
+- outside: `service/extracts/`, `service/query/`, `service/package/` and
+  `service/package/load/`, `service/model/`, `service/core/` and
+  `service/core/annotations/`, `service/entities/`, `service/connections/`,
+  `service/inputs/`, `service/environment/`, `service/admin/`,
+  `service/versions/`, `service/model/ir/`, `service/connections/types/`,
+  `controller/`, `storage/`, `retrieval/index/`, and the root
+  `materialization_metrics.ts` and `transient_database_errors.ts`.
 
-A rule that holds for one mechanism and not the other is a row of that table,
-or a field of a shared type that says which mechanism it is for. It is never a
-second copy of the rule.
+The most widely read entry points:
 
-The two address kinds do not share a connection-identity function: a stored
-table's address folds the connection's digest, an extract's the connection's
-identity, and one function for both would move every address of one kind. A
-stored table's address folds its compiled SQL. An extract's address folds its
-Malloy text, and it is also the prefix of its generations' names.
+- [`vocabulary.ts`](./vocabulary.ts): `TABLE_KINDS`, `TIERS`, `LEGS` and
+  their types. Every other kind, tier or leg union is one of these or a part
+  of one.
+- [`types.ts`](./types.ts): the build protocol's wire shapes, including
+  `ManifestEntry`, `RefusedSource` and `KeptTable`.
+- [`binding.ts`](./binding.ts): `Binding`, `Snapshot`, `pin`,
+  `PinnedStore`.
+- [`package_plan.ts`](./package_plan.ts): `PackagePlan`, `TablePlanData`.
+- [`dialect.ts`](./dialect.ts): `DialectName` and the `CAPABILITIES` table.
+- [`freshness.ts`](./freshness.ts): whether a table is fresh enough to read
+  at an instant.
+- [`admission.ts`](./admission.ts): `admitRead` over `ReadFacts`, called only
+  by `serve/read_admission.ts`.
 
-## Modules
+## Domain model
 
-| Module                      | Responsibility                                                                                                                                                                                                                                                                                                                                                                                                              | Read by                                                                                                                                                                                                             |
-| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `key_check.ts`              | What a key check proves and what its failure does, by kind, from one table (the NULL rule per kind); the three-state key verdict                                                                                                                                                                                                                                                                                            | plan (the check writers), run (the inline uniqueness checks), serve (the rollup leg, the served copy)                                                                                                               |
-| `key_type_probe.ts`         | DuckDB's `HUGEINT` against `UHUGEINT` keys, which Malloy records alike and DuckDB compares as DOUBLE: the 128-bit test, the bigint-sides test, and the probe's column names                                                                                                                                                                                                                                                 | plan (the inline and grain join probes), run (their reads), serve (the join-to-rollup decline)                                                                                                                      |
-| `native_synonyms.ts`        | Native type synonyms per dialect: when two spellings name one type on a warehouse, the fold a contract captured by another release is compared through                                                                                                                                                                                                                                                                      | the binding check (`inputs/binding_check.ts`)                                                                                                                                                                       |
-| `build_cancelled.ts`        | The error a build stops with at a checkpoint once its run is cancelled                                                                                                                                                                                                                                                                                                                                                      | plan (the build plan compile), run (the build loop, the lifecycle)                                                                                                                                                  |
-| `identity_build.ts`         | Whether a `#@ persist` source's build is the source itself (its query output, at the address its `#@ persist` table had)                                                                                                                                                                                                                                                                                                    | plan (the build source, the build copy's re-root), serve (the re-root that keeps the source's own `extend` run)                                                                                                     |
-| `types.ts`                  | The build protocol's types: the wire shapes, the Malloy-facing build manifest and the freshness-aware manifest entry, with the few pure readers of an entry                                                                                                                                                                                                                                                                 | every layer; the store (`storage/DatabaseInterface.ts`), `model.ts`, `package.ts`, `environment.ts`, the materialization controller                                                                                 |
-| `freshness.ts`              | Whether a stored table is fresh enough to read at an instant, and what a stale one does (`fallback`)                                                                                                                                                                                                                                                                                                                        | the pin (`binding.ts`), the planners (build, materialize, rollup, incremental), the run's freshness stamp, the serve verdicts and legs, the query pipeline, the extract scan and binding, and the annotation reader |
-| `freshness_facts.ts`        | What the planner records for the freshness checks beside the plan: own declarations, follows, chain links, extensions, and an index's facts                                                                                                                                                                                                                                                                                 | the plan, the freshness checks                                                                                                                                                                                      |
-| `read_cost.ts`              | The order the legs try stored tables in: cheapest read first, from the plan alone                                                                                                                                                                                                                                                                                                                                           | plan (the rollup planner)                                                                                                                                                                                           |
-| `storage_table_path.ts`     | A storage destination's schema and the unquoted path of an extract's table in it                                                                                                                                                                                                                                                                                                                                            | the extract build and binding, the run's instructions and table sites, the reclaimer (through `table_site.ts`), storage admin, the destination-overlap check, addressing and eligibility                            |
-| `table_name.ts`             | The readable name Publisher gives a table it names itself, `<pkg>__<file>__<source>[__v<ver>]__p<8 hex>`: the prefix shared with the control plane, its budget (each dialect's from `dialect.ts`) and truncation, and the standalone tail                                                                                                                                                                                   | the auto-run's naming (`run/run_instructions.ts`), the planners that check or derive a table name, the reclaimer and table ownership, the annotation reader                                                         |
-| `source_decline.ts`         | One table of reasons a stored source is not served, the bind's and the served copy's; the `reason` label of `publisher_served_copy_bind_total` and `publisher_served_copy_outcome_total`                                                                                                                                                                                                                                    | the bind, the served copy, the facade, `model.ts`, the metrics                                                                                                                                                      |
-| `leg_decline.ts`            | One table of reasons a serving leg declines a query, each with its public `SkipReason` and code                                                                                                                                                                                                                                                                                                                             | the four legs, the router (`query_router.ts`, `query_serving.ts`), the path report                                                                                                                                  |
-| `plan_diagnostic.ts`        | What a build plan's derivation found and could not say in the plan (`PlanDiagnostic`), and the closed list of its codes, the `code` label of `publisher_materialization_plan_findings_total`                                                                                                                                                                                                                                | plan (every finding), run (the one place they are logged, `run_telemetry.ts`), the load worker's protocol                                                                                                           |
-| `omitted_sources.ts`        | The sources and files a build plan left out because planning them failed (`omittedSources`, `omittedFiles`)                                                                                                                                                                                                                                                                                                                 | the companion compilers and the build plan in `plan/`                                                                                                                                                               |
-| `plan_input.ts`             | What a package exposes for its build plan to be compiled                                                                                                                                                                                                                                                                                                                                                                    | `plan/build_plan.ts`, the host port (`host.ts`)                                                                                                                                                                     |
-| `binding.ts`                | One table as serving reads it (`Binding`, its kind and tier from the plan), every table a package serves (`Snapshot`: stored bindings and extract generations alike), and one query's fixed view of them (`pin`): the one place freshness is read                                                                                                                                                                           | the facade, `model.ts`, `model_policy.ts`, `query_serving.ts`, the serving legs, the binding lifecycle (the snapshot a query pins)                                                                                  |
-| `bounded_pool.ts`           | Run tasks at most a given number at once, each started in order as a slot frees, and answer their results in order (`runBounded`): the one bounded pool                                                                                                                                                                                                                                                                     | run (the catalog and container reads), serve (the BigQuery dry runs), the extract binder (the load describes)                                                                                                       |
-| `source_aliases.ts`         | Which names share one stored table, and which plan sources a manifest entry stands for                                                                                                                                                                                                                                                                                                                                      | the run's plan facts, the facade's serve bindings                                                                                                                                                                   |
-| `gate_refusal.ts`           | The one name a gate refusal takes on every mechanism: `access_filter` for a row filter, `authorize` for a lock, and the extract code for a gate an extract's copied query part reads                                                                                                                                                                                                                                        | plan (the eligibility gates, the rollup, view and query planners), the extract binder (`service/extracts/extract_binding.ts`)                                                                                       |
-| `gate_policy.ts`            | Whether a table keeps its source's gates when read, by kind, tier and the switches, with a row for extracts (whose own gates are proven over the copy, and whose copied query part may read none); whether a leg may pass an entry-point gate, and whether its answer keeps it. Fails closed; `govern()` still proves                                                                                                       | plan (`gateEnforcedAtRead`, `rollupGateEnforcedAtRead`), the facade's serve verdict, the router (`query_serving.ts`), the extract binder                                                                            |
-| `number_given_literal.ts`   | Whether a caller's number given is written as a literal an extract's destination reads exactly (an integer of up to 38 digits) or as a double, and which stored types hold an exact number: a gate comparing an exact column with a double-read given answers live                                                                                                                                                          | reads (`reads/gate_reads.ts`)                                                                                                                                                                                       |
-| `package_plan.ts`           | A package's build plan as plain data (`PackagePlan`): every planned table as data (`TablePlanData`), the wire projection, eligibility, the load gate's inputs and the refusals the derivation counted; the one plan shape that crosses the package-load worker                                                                                                                                                              | plan (the derivation, the load gate text), the package-load worker, the facade (`plan_lifecycle.ts`), `package.ts`, `compile_source.ts`                                                                             |
-| `index_upstreams.ts`        | The shapes of the build plan's `indexes`: each fingerprinted `#(index)` dimension, the build IDs its fingerprint compile recorded, and its reach by sourceID, or why it is unknown                                                                                                                                                                                                                                          | the entities extraction, the index reach in `plan/`, the facade, `package.ts`                                                                                                                                       |
-| `compiled_build_plan.ts`    | A package's compiled build plan as the planner finishes it (`CompiledBuildPlan`): each connection's build order (`SourceBuild`), the table planned for each source with its live source, the digests and connections a build runs on, and the walk over it in build order (`sourcesInBuildOrder`). The run's `RunPlan` (`run/run_plan.ts`) takes each table's live source from it and its build data from the `PackagePlan` | plan (the compiler, the wire plan), run (the build-order walk)                                                                                                                                                      |
-| `table_plans.ts`            | What the planner decides for each stored table, as data: `TablePlan` (one per planned table, its kind fixed at plan), a `#(materialize)` source's plan (its stored columns, read-time terms, pair layout, kept bases), a persisted view's, a persisted named query's and a `#(rollup)` rollup's, a table's classified gate, and the one reader of a `sourceID`                                                              | plan (the planners), run (the builds), serve (the bind, the served copy, the rollup and view legs), the read-text writers in `text/`                                                                                |
-| `target_containers.ts`      | The container a database table's `name=` places it in, its reading (found, not found, in another location, unread), the reader port, the words of a `container_not_found` refusal, and the dataset locations a build reads (`cross_connection_location`)                                                                                                                                                                    | plan (`build_plan.ts`), run (the container read, the database build's pre-flight), the package-load protocol and pool, `package.ts`                                                                                 |
-| `read_time_terms.ts`        | A source's read-time `where:` terms as data: where a term reads a field or a given, a rolling window with its closed sets of comparisons and units, and the terms the served copy applies again at read; the instant below which a refresh may delete a rolling window's rows                                                                                                                                               | the term classifier and rolling windows in `plan/`, the served copy, `malloy_text.ts`, the incremental delta in `run/`                                                                                              |
-| `incremental.ts`            | An incremental source's declaration as data: its resolved `refresh=`, `watermark=` and `merge_key=`, the strategy they imply, what is malformed, its rolling windows and a pair table's delta layout                                                                                                                                                                                                                        | the declaration and incremental policy in `plan/`, the incremental build and delta in `run/`                                                                                                                        |
-| `query_metadata_group.ts`   | A declaration's `query_metadata` group read strictly (`readQueryMetadataGroup`): at least one property, each a plain name with a string value, or the problem; the one reader `#(materialize)` and `#(extract)` share                                                                                                                                                                                                       | plan (`materialize_plan.ts`), the extract scan and the `storage=` rewrite (`service/extracts/`)                                                                                                                     |
-| `rollup_grain.ts`           | A rollup's grain entries and the columns its table stores them as: a dimension under its name, a one-hop join path (`account.region`) under the `inline=` naming (`account__region`)                                                                                                                                                                                                                                        | the rollup planner and its companion's writer, the rollup leg                                                                                                                                                       |
-| `rollup_measures.ts`        | A rollup's measures as data: the measure grammar's expression tree and leaves, and the synthesized rollup (`RollupPlan`) with each measure's merge                                                                                                                                                                                                                                                                          | the measure grammar and rollup synthesis in `plan/`, the rollup companion's writer, the rollup leg                                                                                                                  |
-| `source_connection_type.ts` | Which configured connection types the query passthrough reads a source from, and the refusal of a source with author SQL on a managed catalog                                                                                                                                                                                                                                                                               | plan (the managed-connection gate, `materialization_eligibility.ts`), run (the extract origin read and the build session)                                                                                           |
-| `same_catalog_build.ts`     | Whether a source and a destination are the same DuckLake catalog, and whether a source carries author SQL: together, whether a build may run on a read-write session on that catalog                                                                                                                                                                                                                                        | plan (the managed-connection gate, `materialization_eligibility.ts`), run (the managed build), the extract binding                                                                                                  |
-| `destination_table_path.ts` | Where a managed DuckLake connection's `.table()` path lives on a storage destination over the same catalog                                                                                                                                                                                                                                                                                                                  | the extract scan and binding (`service/extracts/`)                                                                                                                                                                  |
-| `duckdb_sql.ts`             | DuckDB quoting for domain's SQL builders, and the DuckLake commit-message statement                                                                                                                                                                                                                                                                                                                                         | the extract snapshots, the storage table load                                                                                                                                                                       |
-| `sql_literal.ts`            | SQL string literals: the one implementation, each dialect's escape rule held as data                                                                                                                                                                                                                                                                                                                                        | quoting.ts, the warehouse statements, the collation readers, the DuckLake metadata reads                                                                                                                            |
-| `extract_instructions.ts`   | A host's extract instructions held to the contract: generation, table name, destination, mode, base and the echoed generations                                                                                                                                                                                                                                                                                              | the service, a standalone run's orders                                                                                                                                                                              |
-| `extract_snapshots.ts`      | An extract's generations as DuckLake snapshots: the commit tag and nonce, the snapshots that changed a table, the per-address head table (`<address>__head`), and expiry by an explicit version list                                                                                                                                                                                                                        | run (the extract build), the extract binding (`service/extracts/`)                                                                                                                                                  |
-| `watermark.ts`              | An incremental table's watermark and lookback rule, for both mechanisms: the stored table's watermark types and `lookback=` bounds, an extract's types and `lookback=` forms, its high-water mark read at the base snapshot less `lookback=`, and the delta that keeps every NULL watermark (the dialect literals are `run/warehouse_sql.ts`'s)                                                                             | the planner's incremental rules, run (the incremental apply, the extract build), the extract binding (`service/extracts/`)                                                                                          |
-| `extract_generation.ts`     | An extract's builds as data (`PlannedExtract`) and pure rules: a generation's table name, a standalone run's generation and mode, a chained extract's `dataAsOf`, and the manifest entry a built generation reports                                                                                                                                                                                                         | run (the extract build), the extract binding and plan (`service/extracts/`), `package.ts`                                                                                                                           |
-| `build_resolution.ts`       | The binding store's build-run half: which stored upstream tables one build reads, decided once at the build's pin (`pinBuild`, `resolveUpstream`): bound, or refused with a code (another connection, an unproven connection, a storage destination, a table moved since its build), with the reasons a refusal gives                                                                                                       | run (`source_build.ts`, `instructed_build.ts`, `build_upstreams.ts`)                                                                                                                                                |
-| `extract_resolution.ts`     | The binding store's extract half: what one extract's readers read, decided once per query at its pin (`resolveExtracts`): the generation its manifest entry names (`generationOf`), confirmed against the catalog the caller reads, the last generation that served (`ServedGenerations`), or why none is                                                                                                                   | the extract binding connection (`service/extracts/extract_binding.ts`), `package.ts`                                                                                                                                |
-| `never_live.ts`             | The build plan's `neverLive` marker on an extract's planned or refused entry, which every serving surface answers only from its table                                                                                                                                                                                                                                                                                       | plan (the wire plan, the refusal records)                                                                                                                                                                           |
-| `one_plan.ts`               | Whether the one build plan (stored entries and extracts together) plans any table, planned, refused or omitted                                                                                                                                                                                                                                                                                                              | the build-plan read in a dry run, the compile check, a standalone run's `sourceNames` check                                                                                                                         |
-| `query_shaped.ts`           | Whether a compiled source is query-shaped, as Malloy's `persist` reads it: a query or a `.sql()` source                                                                                                                                                                                                                                                                                                                     | plan (ownership), the `storage=` rewrite into an extract                                                                                                                                                            |
-| `dialect.ts`                | What each warehouse dialect can do: one closed `DialectName` and a total table of capability flags (incremental range and DML, `MERGE`, the transactional swap, the relation probe and ownership mark, nested columns, case folding, big-integer rounding, the leaf budget of a table Publisher names); an unknown dialect has none                                                                                         | plan (the incremental policy, the BigQuery `name=` rule, stored columns), run (the incremental refresh, the swap, the marks), serve (the bind), `storage_table_path.ts`                                             |
-| `column_contract.ts`        | A built table's column contract (`ManifestEntry.contract`): its shape, the tolerant reader (absent means none; an unlisted column is unknown), the digest a downstream records, how a build derives each column's `compare` and `gateExact`, and the one naming of its key checks (`contractKeyName`) a build writes and a bind reads back                                                                                  | run (the contract capture, the key checks), the simulated build, serve (the bind's check), the facade (the bind's key checks)                                                                                       |
-| `column_diff.ts`            | The one column walk: each captured column matched by name to one observed now (exactly, or by one of three case-fold rules) and judged, and the one by-name lookup                                                                                                                                                                                                                                                          | inputs (the binding check), the bind's contract check, run (an upstream moved since its build), the delta's type check, the connection controller                                                                   |
-| `collation.ts`              | How a string column compares, as data and pure rules: the three-way judgement, the Postgres catalog's collation rows judged and identified, a DuckDB table's column collations from its definition, a BigQuery column's                                                                                                                                                                                                     | serve (the collation readers), run (the catalog collation reads, the contract capture)                                                                                                                              |
-| `live_big_integers.ts`      | A stored answer's big integers rounded as live on Postgres rounds them (`1.8e+21` past 1e21, else the nearest double's integer), and whether a dialect's rounding is the measured one                                                                                                                                                                                                                                       | the query pipeline (`model_serving.ts`)                                                                                                                                                                             |
-| `vocabulary.ts`             | The one list of each word: the mechanisms' table kinds, the tiers (`database`, `extract`) and the legs; every other kind, tier and leg union is it or a part of it                                                                                                                                                                                                                                                          | every layer, the metrics, the router                                                                                                                                                                                |
-| `upstream_schemas.ts`       | The native column types of the tables a source's build reads, as a load read them, and what its content address folds in from them, so a retyped upstream re-addresses the source; and each stored column's origin, a plain copy of one warehouse column, with that column's type                                                                                                                                           | plan (addressing, the wire plan, column origins), run (the manifest entry, an extract contract's `gateExact`), the package-load worker, `package.ts`                                                                |
-| `physical_table.ts`         | Which physical table a name names: the written-table key (case-folded only where its place folds), a recorded table (`TableRecord`: a name as written, on its connection, in its destination; a manifest entry, a write target, a kept table and a ledger row each record one) and its exact key, the leaf key (in a place or anywhere) and the may-be-same comparison, each named for what it is safe for                  | run (claims, uniqueness, reclaim, the duplicate-target skip, the ledger), `types.ts` (`KeptTable`), `serving_line.ts`                                                                                               |
-| `serving_line.ts`           | The serving line: which of a package's runs a reader serves from (`ServingReader`, the `scope: version` owner), the run metadata keys a run records the tables it writes and supersedes under, and the folds over a run history (`newestServingEntries`, `newestIncrementalEntries`), over any record with a run's shape (`RunRecord`)                                                                                      | run (the service, the committer, claims, the reclaimer, `run_history.ts`), `host.ts`, `environment.ts`                                                                                                              |
-| `table_ledger.ts`           | Who may drop a table a run built: the rename rule (`renameVerdict`, the guards in order, which are retried and which are listed as kept) and the drop rule (`dropVerdict`), total functions of facts the reclaim gathers, each keeping on doubt                                                                                                                                                                             | run (the reclaimer)                                                                                                                                                                                                 |
-| `admission.ts`              | Read admission as one pure decision: whether an answer read from stored tables is used or declined, and why, over the gate policy, exactness (a number given read as a double included), zone, the collation probes' answers, the row scope and a composite's row filter                                                                                                                                                    | the admission shell (`serve/read_admission.ts`), so the router; `admission_characterization.spec.ts` holds both to one table                                                                                        |
-| `lossless_widening.ts`      | Whether a column may move from one type to another with no value changed: the same type, or a wider integer, decimal, float or text; and which of a delta's number columns its stored table cannot hold. The one widening rule; a caller chooses what an unknown spelling means                                                                                                                                             | the keyed load's schema contract (`run/storage_table_load.ts`), the incremental apply's delta-type check                                                                                                            |
-| `native_type.ts`            | Native type text spelled and read one way: the canonical spelling a comparison and a content address use, and a DuckDB `DECIMAL(p,s)`'s digits                                                                                                                                                                                                                                                                              | `column_contract.ts`, `upstream_schemas.ts`, the Postgres and proxy describes, the MySQL exact read                                                                                                                 |
-| `live_float4.ts`            | A stored answer's float4 values written as live on Postgres writes them (`float4out`'s shortest text), which top-level output columns Postgres types `real` (read from the served query's IR), and whether a dialect writes them so                                                                                                                                                                                         | the query pipeline (`model_serving.ts`)                                                                                                                                                                             |
+The records this directory owns, in the order a table meets them:
 
-## Dependency rule
+- **Plan.** `PlanInput` (what a package exposes to be planned) becomes a
+  `CompiledBuildPlan` (each connection's build order as `SourceBuild`s,
+  walked by `sourcesInBuildOrder`) and a `PackagePlan` (every planned table
+  as `TablePlanData`, plus eligibility and the refusals counted; the one plan
+  shape that crosses the load worker). Per table, `TablePlan` in
+  `table_plans.ts` carries the kind fixed at plan time; `MaterializePlan` and
+  `RollupPlan` hold the per-kind detail. Findings the plan cannot carry are
+  `PlanDiagnostic`s; sources that failed to plan are omissions.
+- **Extracts.** `PlannedExtract` (`extract_generation.ts`) is an extract's
+  builds as data. An extract's generations are DuckLake snapshots
+  (`extract_snapshots.ts`).
+- **Build.** Every build commits a generation: an integer of 1 or more,
+  monotonic per the address its table was built at (`generation.ts`, one
+  rule for both mechanisms). A built table is described by a `ManifestEntry`
+  (`types.ts`) with its `ColumnContract` (`column_contract.ts`). A build
+  pins its upstreams once (`pinBuild`, `resolveUpstream` in
+  `build_resolution.ts`): each is bound, or refused with a code.
+- **Serving.** A `Binding` is one table as serving reads it, its kind and
+  tier carried from the plan. A `Snapshot` is the binding store: one handle
+  per table (`HandleEntry`), stored tables under `stored:<address>`, extracts
+  under their address. A query pins it once (`pin`); the pin resolves each
+  handle once (`PinnedStore`) as bound fresh, bound stale, live or refused.
+  Freshness is read there and nowhere else. Serving and a build use one
+  resolver, `resolve` in `resolver.ts`, under different policies
+  (`SERVING_POLICY`, `BUILD_POLICY`). The extract half is `resolveExtracts`
+  in `extract_resolution.ts`, with `ServedGenerations` remembering the last
+  generation served.
+- **Read admission.** `admitRead` (`admission.ts`) decides whether an answer
+  read from stored tables is used or declined, over the gate policy
+  (`gate_policy.ts`), exactness, zone, collation, row scope and a
+  composite's row filter. A serving leg's decline is a row of
+  `leg_decline.ts` (`LegDecline`, with a public `SkipReason`); a stored
+  source not served is a row of `source_decline.ts`.
+- **Run history and reclaim.** `serving_line.ts` decides which of a
+  package's runs a reader serves from (`ServingReader`) and folds a run
+  history (`newestServingEntries`, `newestIncrementalEntries`, over
+  `RunRecord`). `table_ledger.ts` decides whether a run's table may be
+  renamed or dropped (`renameVerdict`, `dropVerdict`), keeping on doubt.
+  `physical_table.ts` decides which physical table a name names
+  (`TableRecord`).
 
-May import: itself, `api.ts` types, Malloy's types. Must not import anything
-else in `src/` (rule R5 in `eslint.config.mjs`). Anything outside
-`materialization/` may import it (R10).
+## Architecture
 
-## Where things are added
+### Import rules
+
+R5 in [`eslint.config.mjs`](../../../../eslint.config.mjs): a file here
+imports only this directory, `api.ts`, `service/core/source_identity.ts`
+(the one sourceID reader) and `service/address/digest.ts` (the hash
+primitives). Malloy's packages are imported as types only. Type imports are
+held to the same rule.
+
+[`../layer_rules.spec.ts`](../layer_rules.spec.ts) adds ratchets that name
+files here:
+
+- domain reads no clock;
+- kinds, tiers and legs are spelled out only in `vocabulary.ts`;
+- a table name is compared only by `physical_table.ts` (and `table_name.ts`);
+- the gate-policy predicates (`tableKeepsGates`, `legMayPassGate`,
+  `answerKeepsGates`, `gateColumnsExact`) are read by `admission.ts`, and `tableKeepsGates` also by
+  `plan/materialization_eligibility.ts` and `plan/rollup_plan.ts` (both
+  allowlisted, `RATCHET_ADMISSION_IMPORTS` in
+  `packages/server/materialization_allowlists.mjs`); and `admitRead` only by `serve/read_admission.ts`.
+
+### Modules
+
+Each row lists what the file decides and the directories whose production
+code imports it (`mz` is `service/materialization`; the facade files directly
+in `mz/` are left out of the column).
+
+#### Words, dialects and column types
+
+| Module                 | Responsibility                                                                                                                                                                | Imported by                                                                             |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `vocabulary.ts`        | The one list of each word: table kinds, tiers (`database`, `extract`), legs                                                                                                   | `mz/plan`, `mz/serve`, `query`, the metrics                                             |
+| `dialect.ts`           | One closed `DialectName` and a total table of capability flags (incremental DML, `MERGE`, the swap, nested columns, case folding, name budget); an unknown dialect has none   | most layers, `extracts`, `query`, `core`, `connections`, `admin`                        |
+| `sql_literal.ts`       | SQL string literals; each dialect's escape rule held as data                                                                                                                  | `mz/run`, `mz/run/sql`, `mz/serve/collation`, `core`                                    |
+| `duckdb_sql.ts`        | DuckDB quoting and the DuckLake commit-message statement                                                                                                                      | `mz/run`, `extracts`, `admin`                                                           |
+| `native_type.ts`       | The canonical spelling of native type text, and a DuckDB `DECIMAL(p,s)`'s digits                                                                                              | `mz/run`, `extracts`                                                                    |
+| `native_synonyms.ts`   | Native type synonyms per dialect, so a contract captured by another release still compares                                                                                    | `inputs`                                                                                |
+| `duckdb_type.ts`       | A DuckDB type as `DESCRIBE` spells it, parsed                                                                                                                                 | `mz/run`, `extracts`                                                                    |
+| `databricks_type.ts`   | A Databricks type as `DESCRIBE QUERY` writes it, parsed                                                                                                                       | `mz/run`, `extracts`                                                                    |
+| `trino_type.ts`        | A Trino type as `DESCRIBE OUTPUT` writes it, parsed                                                                                                                           | `mz/run`, `extracts`                                                                    |
+| `lossless_widening.ts` | The one widening rule: whether a column may change type with no value changed, and which delta number columns a stored table cannot hold                                      | `mz/run`, `inputs`, `admin`                                                             |
+| `collation.ts`         | How a string column compares: the three-way judgement and the Postgres, DuckDB and BigQuery readings                                                                          | `mz/run`, `mz/serve`, `extracts`, `model`, `package`, `mz/run/sql`                      |
+| `column_diff.ts`       | The one column walk: each captured column matched by name (exactly or by a case-fold rule) to one observed now                                                                | `mz/run`, `inputs`, `controller`                                                        |
+| `column_contract.ts`   | A built table's column contract (`ManifestEntry.contract`): shape, tolerant reader, digest, each column's `compare` and `gateExact`, and key-check naming (`contractKeyName`) | `mz/plan`, `mz/run`, `mz/serve`, `inputs`, `package`, root `materialization_metrics.ts` |
+| `upstream_schemas.ts`  | The native column types of a build's upstream tables and what the content address folds from them, and each stored column's origin                                            | `mz/plan`, `mz/run`, `package`, `package/load`                                          |
+| `key_check.ts`         | What a key check proves and what its failure does, by kind; the three-state key verdict                                                                                       | `mz/plan`, `mz/run`, `mz/serve`, `mz/text`                                              |
+| `key_type_probe.ts`    | DuckDB `HUGEINT` against `UHUGEINT` keys, which Malloy records alike: the 128-bit test and the probe's column names                                                           | `mz/plan`, `mz/run`, `mz/serve`, `mz/text`                                              |
+
+#### The plan
+
+| Module                        | Responsibility                                                                                                                                        | Imported by                                                    |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| `plan_input.ts`               | What a package exposes for its build plan to be compiled                                                                                              | `mz/plan`, `package`, `package/load`                           |
+| `package_plan.ts`             | `PackagePlan`: every planned table as `TablePlanData`, the wire projection, eligibility, the load gate's inputs and the counted refusals              | `mz/plan`, `mz/run`, `package`, `package/load`                 |
+| `compiled_build_plan.ts`      | `CompiledBuildPlan`: each connection's build order, each source's planned table and live source, and the build-order walk                             | `mz/plan`, `mz/run`                                            |
+| `table_plans.ts`              | `TablePlan` per stored table, and the plans of a `#(materialize)` source, a persisted view, a persisted query and a rollup; a table's classified gate | `mz/plan`, `mz/run`, `mz/serve`, `mz/text`, `package`, `query` |
+| `read_time_terms.ts`          | A source's read-time `where:` terms as data, rolling windows, and the instant below which a refresh may delete a window's rows                        | `mz/plan`, `mz/run`, `mz/serve`, `mz/text`, `core`             |
+| `incremental.ts`              | An incremental declaration as data: `refresh=`, `watermark=`, `merge_key=`, the strategy they imply, what is malformed, a pair table's delta layout   | `mz/plan`, `mz/run`, `package`, `core/annotations`             |
+| `rollup_grain.ts`             | A rollup's grain entries and the columns that store them (`account.region` as `account__region`)                                                      | `mz/plan`, `mz/serve`, `mz/text`                               |
+| `rollup_measures.ts`          | A rollup's measure expressions and the synthesized `RollupPlan` with each measure's merge                                                             | `mz/plan`, `mz/run`, `mz/serve`, `mz/text`                     |
+| `query_metadata_group.ts`     | `readQueryMetadataGroup`: the strict `query_metadata` reader `#(materialize)` and `#(extract)` share                                                  | `mz/plan`, `extracts`, `core`, `model`                         |
+| `query_shaped.ts`             | Whether a compiled source is query-shaped (a query or a `.sql()` source)                                                                              | `mz/plan`, `model/ir`                                          |
+| `identity_build.ts`           | Whether a `#@ persist` source's build is the source itself                                                                                            | `mz/plan`, `mz/serve`                                          |
+| `index_upstreams.ts`          | The shapes of the plan's `indexes`: each fingerprinted `#(index)` dimension and its reach, or why it is unknown                                       | `mz/plan`, `entities`, `package`                               |
+| `freshness_facts.ts`          | What the planner records for the freshness checks: declarations, follows, chain links, extensions                                                     | `mz/plan`, `core/annotations`, `package/load`                  |
+| `target_containers.ts`        | The container a `name=` places a table in, its reading, the reader port, and the `container_not_found` refusal's words                                | `mz/plan`, `mz/run`, `package`, `package/load`                 |
+| `omitted_sources.ts`          | The sources and files a plan left out because planning them failed                                                                                    | `mz/plan`, `mz/text`, `environment`                            |
+| `plan_diagnostic.ts`          | `PlanDiagnostic` and the closed list of its codes (the `code` label of `publisher_materialization_plan_findings_total`)                               | `mz/plan`, `mz/run`, `package/load`                            |
+| `unreturned_plan_findings.ts` | Where a worker's plan findings go when the plan never comes back                                                                                      | `package/load`                                                 |
+| `one_plan.ts`                 | `plansAnyTable`: whether the one build plan (stored and extracts) plans any table                                                                     | `mz/run`                                                       |
+| `never_live.ts`               | The plan's `neverLive` marker on an extract's entry, and the extract fallback (`refuse`)                                                              | `mz/plan`, `mz/run`, `mz/serve`                                |
+| `read_cost.ts`                | The order legs try stored tables in: cheapest read first                                                                                              | `mz/plan`                                                      |
+| `source_connection_type.ts`   | Which connection types the passthrough reads a source from, and the refusal of author SQL on a managed catalog                                        | `mz/plan`, `mz/run`, `connections/types`                       |
+| `same_catalog_build.ts`       | Whether a source and destination are the same DuckLake catalog, and so whether a build may run read-write on it                                       | `mz/plan`, `mz/run`, `extracts`, `connections/types`           |
+
+#### Builds, generations and table names
+
+| Module                      | Responsibility                                                                                                                                                     | Imported by                                                  |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------ |
+| `types.ts`                  | The build protocol's types: wire shapes, the build manifest, the freshness-aware `ManifestEntry`, `RefusedSource`, `KeptTable`                                     | every layer and most of the server outside it                |
+| `generation.ts`             | One generation rule for both mechanisms: its address scope, the next one a standalone run mints, the instruction check                                             | `mz/run`, `extracts`, `controller`                           |
+| `extract_generation.ts`     | `PlannedExtract`; a generation's table name, a standalone run's generation and mode, a chained extract's `dataAsOf`, the manifest entry a built generation reports | `mz/plan`, `mz/run`, `extracts`, `package`, `model`          |
+| `extract_instructions.ts`   | A host's extract instructions held to the contract                                                                                                                 | `mz/run`                                                     |
+| `extract_snapshots.ts`      | An extract's generations as DuckLake snapshots: commit tag, per-address head table, expiry by version list                                                         | `mz/run`, `extracts`                                         |
+| `watermark.ts`              | The watermark and `lookback=` rule for both mechanisms, and the delta that keeps NULL watermarks                                                                   | `mz/plan`, `mz/run`, `extracts`                              |
+| `build_resolution.ts`       | A build's pin: its upstream entries resolved once under the build policy (`pinBuild`, `resolveUpstream`), bound or refused with a code                             | `mz/run`                                                     |
+| `build_cancelled.ts`        | `BuildCancelledError`, thrown at a checkpoint once a run is cancelled                                                                                              | `mz/plan`, `mz/run`                                          |
+| `bounded_pool.ts`           | `runBounded`: run tasks at most N at once, results in order                                                                                                        | `mz/run`, `mz/serve`, `extracts`                             |
+| `table_name.ts`             | The readable name Publisher gives a table, `<pkg>__<file>__<source>[__v<ver>]__p<8 hex>`, its budget and truncation                                                | `mz/plan`, `mz/run`, `extracts`, `model`, `core/annotations` |
+| `storage_table_path.ts`     | A storage destination's schema and an extract table's path in it                                                                                                   | `mz/plan`, `mz/run`, `extracts`, `connections`               |
+| `destination_table_path.ts` | Where a managed DuckLake `.table()` path lives on a destination over the same catalog                                                                              | `extracts`, `package/load`                                   |
+| `physical_table.ts`         | Which physical table a name names: `TableRecord`, its exact and leaf keys, and the may-be-same comparison                                                          | `mz/run`                                                     |
+| `serving_line.ts`           | Which runs a reader serves from (`ServingReader`), the run metadata keys, and the folds over a run history                                                         | `mz/run`, `environment`                                      |
+| `table_ledger.ts`           | Who may rename or drop a table a run built (`renameVerdict`, `dropVerdict`), keeping on doubt                                                                      | `mz/run`                                                     |
+| `source_aliases.ts`         | Which names share one stored table, and which plan sources a manifest entry stands for                                                                             | `mz/run`                                                     |
+
+#### Serving
+
+| Module                    | Responsibility                                                                                                                                                    | Imported by                                                                     |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `freshness.ts`            | Whether a stored table is fresh enough to read at an instant, and what a stale one does (`fallback`)                                                              | `mz/plan`, `mz/run`, `mz/serve`, `extracts`, `query`, `core`, `retrieval/index` |
+| `binding.ts`              | `Binding`, `Snapshot` (the binding store) and `pin`: one query's fixed view of every table, the one place freshness is read                                       | `mz/run`, `mz/serve`, `extracts`, `query`, `package`, `model`                   |
+| `resolver.ts`             | `resolve(handle, facts, overlay, policy)` and the two policies, `SERVING_POLICY` and `BUILD_POLICY`                                                               | `binding.ts`, `build_resolution.ts` (this directory only)                       |
+| `extract_resolution.ts`   | The store's extract half: which generation each extract reads at the pin (`resolveExtracts`, `generationOf`), with the last-served fallback (`ServedGenerations`) | `extracts`, `package`                                                           |
+| `gate_policy.ts`          | Whether a table keeps its source's gates when read, by kind and tier, with a row for extracts; fails closed                                                       | `admission.ts`, `mz/plan`, `mz/reads`, `mz/serve`, `extracts`                   |
+| `gate_refusal.ts`         | The one name a gate refusal takes on every mechanism (`access_filter`, `authorize`, the extract code)                                                             | `mz/plan`, `mz/run`, `extracts`, `query`                                        |
+| `number_given_literal.ts` | Whether a number given is written as an exact literal or a double, and which stored types hold an exact number                                                    | `mz/reads`                                                                      |
+| `admission.ts`            | Read admission as one pure decision (`admitRead` over `ReadFacts`): used or declined, and why                                                                     | `mz/serve` (`read_admission.ts`)                                                |
+| `leg_decline.ts`          | One table of reasons a serving leg declines a query, each with its public `SkipReason` and code                                                                   | `mz/serve`, `query`                                                             |
+| `source_decline.ts`       | One table of reasons a stored source is not served (the `reason` label of the served-copy bind and outcome metrics)                                               | `mz/serve`, `package`, the metrics                                              |
+
+### Where things are added
 
 A concept two layers share lands here, or it is not shared: a new arm of a
-union, a row of a table. A new leg decline is a row in `leg_decline.ts`'s
-table; its public reason is an existing `SkipReason`, never a new one. A new
-kind, or a gate a leg can keep, is a row in `gate_policy.ts`. A new fact a
-stored read is judged by is a field of `ReadFacts` and a rule in `admitRead`
-(`admission.ts`), with its rows in `admission_characterization.spec.ts`.
+union, a row of a table. A new leg decline is a row in `leg_decline.ts`; its
+public reason is an existing `SkipReason`. A new kind, or a gate a leg can
+keep, is a row in `gate_policy.ts`. A new fact a stored read is judged by is
+a field of `ReadFacts` and a rule in `admitRead`, with its rows in
+[`../admission_characterization.spec.ts`](../admission_characterization.spec.ts).
+A rule that holds for one mechanism only is a row of the parent README's
+per-mechanism table or a field that says which mechanism it is for, never a
+second copy of the rule.
+
+## Where to start reading
+
+1. [`vocabulary.ts`](./vocabulary.ts): the words every other file uses.
+2. [`package_plan.ts`](./package_plan.ts) and
+   [`table_plans.ts`](./table_plans.ts): what the planner hands the run.
+3. [`binding.ts`](./binding.ts), then [`resolver.ts`](./resolver.ts): the
+   binding store and the pin.
+4. [`admission.ts`](./admission.ts): how a stored read is admitted, over
+   [`gate_policy.ts`](./gate_policy.ts).
