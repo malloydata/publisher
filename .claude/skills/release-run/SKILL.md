@@ -27,18 +27,46 @@ Delegate CI-failure triage, docs conflicts and PR descriptions to Sonnet 5.5, an
 2. **Pick a step.** Take the first step whose dependencies are `done` and whose status is `pending`,
    or `claimed` with an expired lease. A `blocked` step waits for its answer.
 3. **Claim it.** Set `status: claimed`, your run id, and a lease expiry for the lease length the
-   process doc's [ledger section](../../../docs/release-process.md#the-ledger) sets. Commit with
-   `[skip ci]` and push the ledger branch with an explicit refspec. If the push is rejected,
-   another run moved first: fetch, re-read, pick again.
+   process doc's [ledger section](../../../docs/release-process.md#the-ledger) sets. Push it as
+   [Every ledger write](#every-ledger-write) says. If the push is rejected, another run moved
+   first: fetch, re-read, pick again.
 4. **Do it.** Renew the lease while you work. When you take over an expired step, resume from its
    recorded outputs; do not start it again.
 5. **Record it.** Set `done`, `blocked` or `failed`. Record outputs (SHAs, run ids, tags, deploy ids)
-   and evidence (links to CI runs, reviews, health readouts). Regenerate `SUMMARY.md` from the
-   JSON. Commit with `[skip ci]` and push.
+   and evidence (links to CI runs, reviews, health readouts). Push it as
+   [Every ledger write](#every-ledger-write) says.
 6. **Stop or continue.** Continue with the next ready step. Stop when none is ready, when every lane
    is blocked, or at a cap. Before you stop, post the question digest if one is due.
 
-The ledger's schema. Its files and lease are set in the process doc's
+## Every ledger write
+
+Validate, regenerate `SUMMARY.md`, commit and push in one chain, so a failed check stops the
+push. The ledger branch holds only the ledger, so run this from a checkout of `main`, with `$L` a
+worktree of the fetched `release-state/<v>` (`<v>` without dots, such as `0282`):
+
+```bash
+node scripts/release/ledger.mjs validate "$L" &&
+  node scripts/release/ledger.mjs summary "$L" &&
+  git -C "$L" add ledger.json SUMMARY.md &&
+  git -C "$L" commit -m "ledger: <what changed> [skip ci]" &&
+  git -C "$L" push origin HEAD:refs/heads/release-state/<v>
+```
+
+If any command exits non-zero, nothing is pushed: fix what it names and run the chain again. A
+rejected claim is step 3's case: fetch, re-read, pick again, never rebase a claim. Any other
+rejected push means another writer moved first: fetch, rebase, re-read your step, and run the
+chain again from `validate`.
+
+## Agents you start
+
+You claim the step with the agent's run id as `claimedBy` when you start it. Every fix or merge
+agent's brief then points it at the process doc's [ledger section](../../../docs/release-process.md#the-ledger): it renews the
+lease and records its own step, through the chain above, and you run `watch-ci.mjs` for it. Its
+report to you is not the record.
+
+## The ledger's schema
+
+Its files and lease are set in the process doc's
 [ledger section](../../../docs/release-process.md#the-ledger). A patch ledger, as on
 `release-state/0281` and `release-state/0282`:
 
@@ -141,7 +169,8 @@ answer. Post it once a day, or when every lane is blocked. Write each answer bac
 
 ## Cost rules
 
-- Never wait on CI. Start a shell watcher that wakes you on a result, and stop.
+- Never wait on CI. Start `scripts/release/watch-ci.mjs --pr <n>` in the background, and stop;
+  its exit wakes you (4: the head moved, watch the new one).
 - No CI on train steps or ledger commits: `[skip ci]`. Windows and macOS run at checkpoints only.
 - Rerun failed jobs only. Quarantine a flaky test as the process doc's
   [Costs](../../../docs/release-process.md#costs) says.
@@ -162,6 +191,7 @@ shell watchers do not.
 1. Read the ledger as in "Every run".
 2. For each step you hold as `claimed`, check its recorded outputs against the world: does the
    branch, PR, run or tag exist, and what state is it in? Record what you find.
-3. Re-create a watcher for every CI run or deploy the ledger says is in flight.
+3. Re-create a watcher (`watch-ci.mjs` for CI) for every CI run or deploy the ledger says is in
+   flight.
 4. Steps another run claimed with a lease not yet expired are theirs. Leave them.
 5. Continue with "Every run", step 2.

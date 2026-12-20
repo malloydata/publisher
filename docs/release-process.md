@@ -402,7 +402,12 @@ The phases run hours or days apart, in separate agent runs. None can rely on ano
   the root of that branch. Its schema is the `release-run` skill's: the steps, plus a
   regression test and a rollout check per fix step, and per release the patch gates, the named
   exceptions (each with its adds list and consumer row) and the fixes routed out to another release.
-  A validator is planned.
+  `scripts/release/ledger.mjs validate` runs before every ledger push, and a failure stops the
+  push; `ledger.mjs summary` regenerates `SUMMARY.md`
+  ([the chain](../.claude/skills/release-run/SKILL.md#every-ledger-write)).
+- **Each agent records its own step.** Before it exits, the agent working a step writes that step's
+  outputs, evidence and status into the ledger, under its lease. CI is watched by
+  `scripts/release/watch-ci.mjs`, which the coordinator runs, so the watcher outlives the agent.
 
 ### Running unattended
 
