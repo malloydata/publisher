@@ -56,12 +56,12 @@ acceptance belongs to the community usher, a separate agent, not to you.
    that will confirm it, as steps in a `release-state/<version>` ledger (see the `release-run`
    skill for the ledger loop). No plan review is needed unless a fix touches an ask category:
    public behavior, public API shape, a removal, a security property, or a consumer contract.
-   Hold each step's lease while you work it, and before you exit write its outputs, evidence and
-   status into the ledger yourself, through `release-run`'s
-   [Every ledger write](../release-run/SKILL.md#every-ledger-write) chain.
 2. **Fix, test first.** One PR per issue. Write the test that reproduces the report first, and show
    it fails before the fix. Each PR gets one full independent review and the PR test tier, plus
-   Windows and macOS (`cross-platform` label) if it is platform-sensitive.
+   Windows and macOS (`cross-platform` label) if it is platform-sensitive. Renew the step's lease
+   while you work it, and before you exit write its outputs, evidence and status into the ledger
+   yourself, through `release-run`'s
+   [Every ledger write](../release-run/SKILL.md#every-ledger-write) chain.
 3. **Check the patch gates** against the previous release (the checks are in
    [docs/consumer-contract.md](../../../docs/consumer-contract.md)):
    - run `node scripts/release/patch-gate.mjs <previous tag> --allow <the ledger>` on the fix's
@@ -102,8 +102,8 @@ acceptance belongs to the community usher, a separate agent, not to you.
 
 ## Cost rules
 
-Never wait on CI: the coordinator runs `scripts/release/watch-ci.mjs`, which outlives you, and
-resumes you on a result. One full review per PR, then delta
+Never wait on CI: the coordinator runs `scripts/release/watch-ci.mjs`, which outlives you; you
+stop, and a later run resumes from the ledger. One full review per PR, then delta
 reviews of its fixes, up to the cap in the process doc's
 [Costs](../../../docs/release-process.md#costs); a review past it goes to the maintainer. Costs also gives the triage and fix agents' model
 tiers and the rule for a test that flakes twice. Rerun failed jobs only. Request CodeRabbit once and

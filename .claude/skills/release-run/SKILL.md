@@ -41,8 +41,8 @@ Delegate CI-failure triage, docs conflicts and PR descriptions to Sonnet 5.5, an
 ## Every ledger write
 
 Validate, regenerate `SUMMARY.md`, commit and push in one chain, so a failed check stops the
-push. The ledger branch holds only the ledger, so run this from a checkout of `main`, with `$L`
-the ledger branch's worktree:
+push. The ledger branch holds only the ledger, so run this from a checkout of `main`, with `$L` a
+worktree of the fetched `release-state/<v>` (`<v>` without dots, such as `0282`):
 
 ```bash
 node scripts/release/ledger.mjs validate "$L" &&
@@ -52,15 +52,16 @@ node scripts/release/ledger.mjs validate "$L" &&
   git -C "$L" push origin HEAD:refs/heads/release-state/<v>
 ```
 
-`validate` lists every problem it finds. Fix them and run the chain again; never push a ledger it
-refuses.
+If any command exits non-zero, nothing is pushed: fix what it names and run the chain again. If
+the push is rejected, another writer moved first: fetch, rebase, re-read your step, and run the
+chain again from `validate`.
 
 ## Agents you start
 
 Every fix or merge agent's brief says:
 
-- It holds its step's lease: `claimedBy` is its run id, and `leaseUntil` is at most two hours
-  ahead, renewed while it works.
+- It holds its step's lease. You claim the step with the agent's run id as `claimedBy` when you
+  start it; the agent renews `leaseUntil`, at most two hours ahead, while it works.
 - Before it exits, it writes its step's outputs, evidence and status into the ledger itself, with
   the chain above. Its report to you is not the record.
 - It never waits on CI. You run `scripts/release/watch-ci.mjs` in the background from your own
@@ -172,8 +173,8 @@ answer. Post it once a day, or when every lane is blocked. Write each answer bac
 
 ## Cost rules
 
-- Never wait on CI. Start `scripts/release/watch-ci.mjs` in the background, and stop; its exit
-  wakes you.
+- Never wait on CI. Start `scripts/release/watch-ci.mjs --pr <n>` in the background, and stop;
+  its exit wakes you (4: the head moved, watch the new one).
 - No CI on train steps or ledger commits: `[skip ci]`. Windows and macOS run at checkpoints only.
 - Rerun failed jobs only. Quarantine a flaky test as the process doc's
   [Costs](../../../docs/release-process.md#costs) says.

@@ -42,6 +42,10 @@ workflow runs.
 3. Tell the author what you added and why, in one comment.
 4. When the release that carries it ships, comment on the PR with the version.
 
+Never wait on CI: the coordinator watches it with `scripts/release/watch-ci.mjs`. If you hold a
+ledger step, record it as `release-run`'s
+[Every ledger write](../release-run/SKILL.md#every-ledger-write) says before you exit.
+
 ## Decide, ask, never
 
 - **Decide:** the wording of the changeset, rows, docs and comments, and tests that only pin the

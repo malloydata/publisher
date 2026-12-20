@@ -54,7 +54,8 @@ labels, no CI reruns.
 
 To whoever started you (the author agent or the coordinator), who records it in the ledger step's
 evidence when there is one: the head SHA you reviewed, the verdict line from REVIEW.md's summary format, and
-each finding with its label, file and line. The verdict holds only for that SHA.
+each finding with its label, file and line. The verdict holds only for that SHA. You do not write
+the ledger; your report is the record the coordinator writes.
 
 ## Decide, ask, never
 
