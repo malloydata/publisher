@@ -313,6 +313,7 @@ for (const warehouse of WAREHOUSES) {
                   sourceID: source.sourceID,
                   sourceEntityId: source.sourceEntityId,
                   physicalTableName: table,
+                  generation: 1,
                   realization: "COPY",
                },
             ] as never,

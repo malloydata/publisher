@@ -342,6 +342,28 @@ describe("a host's bind counts the deprecated entry fields it sends", () => {
       expect(await used("entry_origin_preaggregate")).toBe(2);
    });
 
+   it("counts a stored entry a build wrote that names no generation, once per entry per bind", async () => {
+      const { source } = recordingSource(() => READ);
+      const b = await lifecycle(source);
+      const built = {
+         ...database()[ADDRESS],
+         builtAt: "2026-12-01T00:00:00.000Z",
+      };
+      const sent = {
+         [ADDRESS]: built,
+         current: { ...built, builtAddress: "current", generation: 3 },
+         tableOnly: { tableName: "t_only" },
+      } as unknown as FreshnessManifest;
+      for (let i = 0; i < 2; i++) {
+         await b.bindCompiled({
+            database: sent,
+            databaseAsGiven: true,
+            observed: new Map([[ADDRESS, READ]]),
+         });
+      }
+      expect(await used("stored_entry_without_generation")).toBe(2);
+   });
+
    it("counts nothing for entries that send neither", async () => {
       const { source } = recordingSource(() => READ);
       const b = await lifecycle(source);

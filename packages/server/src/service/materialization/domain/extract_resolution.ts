@@ -21,11 +21,8 @@
  */
 
 import { freshnessOf, freshnessWindowSeconds } from "./freshness";
-import {
-   generationTable,
-   namedGeneration,
-   tableGeneration,
-} from "./extract_generation";
+import { generationTable, tableGeneration } from "./extract_generation";
+import { namedGeneration } from "./generation";
 import type { SnapshotTag } from "./extract_snapshots";
 
 /**

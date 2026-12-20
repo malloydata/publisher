@@ -357,7 +357,9 @@ through its leg, as a query would be answered. The extract is built from that an
 - Its plan entry's build-graph node depends on each stored table it reads, a level after them, so
   a host builds them first.
 - Its manifest entry records each table it read as an `extract.upstreams` entry of kind `stored`
-  (`sourceEntityId`, `physicalTableName`, `builtAt`), and its `dataAsOf` is the oldest of theirs:
+  (`sourceEntityId`, `physicalTableName`, and the `generation` of the build it read, with `builtAt`
+  as provenance; an entry written before 0.28.0 names the build by `builtAt` alone), and its
+  `dataAsOf` is the oldest of theirs:
   the start of the run, or incremental refresh, that built each table (or of the oldest table that
   run read). Every run records that anchor as `dataAsOf` on each database entry it builds, a
   host-orchestrated one included, so a later run that carries the table keeps it; a host echoes it
@@ -1211,9 +1213,10 @@ resolves to `refuse`, and so does every stored entry, planned or refused, whose 
 ### Building a generation
 
 The host chooses each build's generation. An extract's `BuildInstruction` carries
-`generation` (an integer of 1 or more): required on an extract's instruction. A stored table's
-instruction may carry one too, from 0.27.2: it is written back on the table's manifest entry and
-decides nothing (required from 0.28.0; see `BuildInstruction.generation`). In v0, `extract.generation` (`ExtractInstruction`) is its deprecated alias, read when
+`generation` (an integer of 1 or more): required on every instruction from 0.28.0, an extract's and
+a stored table's alike, and written back on the table's manifest entry (see
+`BuildInstruction.generation`). Only an extract names its table after its generation; a stored
+build still swaps onto its table's stable name. In v0, `extract.generation` (`ExtractInstruction`) is its deprecated alias, read when
 `generation` is absent: each use counts as `publisher_deprecated_usage_total{feature="extract_generation"}`,
 the server logs a warning once per extract (code `deprecated-extract-generation-alias`), and the run
 records it in its `metadata.deprecations`. When both are sent they must be equal, or the request
@@ -1337,7 +1340,7 @@ own: a `watermark=` or `merge_key=` that is not an output column of the target
 The manifest entry carries `extract.snapshot` (required on every generation), `extract.watermark`,
 and `extract.upstreams`: for a chained extract each upstream's `kind` `extract`, `target` and
 `generation`; for an extract over a stored source each table's `kind` `stored`, `sourceEntityId`,
-`physicalTableName` and `builtAt`. It is due once a newer upstream binds, and its `dataAsOf` is
+`physicalTableName` and `generation` (with `builtAt` as provenance). It is due once a newer upstream binds, and its `dataAsOf` is
 the oldest of its upstreams'.
 `/status` and the path report show `snapshot` beside `generation`. `auto` mode reads its manifest
 store's snapshots as well as the table listing, since an incremental generation adds no table.
