@@ -76,7 +76,7 @@ describe("the checkpoint", () => {
     expect(job.if).toContain("github.event_name == 'workflow_dispatch'");
     expect(job.if).toContain("inputs.checkpoint");
     expect(job.if).toContain("startsWith(github.ref, 'refs/heads/train/')");
-    expect(job.permissions).toEqual({ actions: "write" });
+    expect(job.permissions).toEqual({ actions: "write", contents: "read" });
     // only after this run's Linux tier passed
     expect(job.if).toContain("success()");
     expect((job as { needs?: string[] }).needs).toEqual([

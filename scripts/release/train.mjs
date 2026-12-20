@@ -2373,7 +2373,14 @@ export class Train {
     const h = r.history[r.next];
     if (r.carrying === h.commit) {
       // The commit was rebuilt and its carried change applied by hand.
-      if (inProgressIn(this, r.wt, "MERGE_HEAD") || this.git("-C", r.wt, "status", "--porcelain", "--untracked-files=no")) {
+      const unstaged =
+        this.sh("git", ["-C", r.wt, "diff", "--quiet"], { allowFail: true }).status !== 0;
+      if (unstaged) {
+        throw new Error(`${r.wt} has changes not staged; \`git add\` your change first`);
+      }
+      const staged =
+        this.sh("git", ["-C", r.wt, "diff", "--cached", "--quiet"], { allowFail: true }).status !== 0;
+      if (inProgressIn(this, r.wt, "MERGE_HEAD") || staged) {
         g("commit", "--amend", "--quiet", "--no-verify", "--no-edit");
       }
       this.log(`# carried change of ${h.commit.slice(0, 12)} applied by hand`);
