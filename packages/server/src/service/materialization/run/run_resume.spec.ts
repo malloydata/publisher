@@ -290,7 +290,9 @@ describe("RunResumer", () => {
       });
       await reclaimRead;
       const pass = resumer.resumePackage("e", "pkg");
-      // Let the pass run as far as it can before the reclaim writes.
+      // Let the pass run as far as it can before the reclaim writes. The
+      // count is load-bearing: the pass must reach the mark's read inside it,
+      // or the test passes without the race (it fails without the fix today).
       for (let i = 0; i < 20; i++) await Promise.resolve();
       release();
       await Promise.all([reclaim, pass]);

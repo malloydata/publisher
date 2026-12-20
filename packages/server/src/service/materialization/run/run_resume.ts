@@ -351,7 +351,8 @@ export class RunResumer {
     * Merge `fields` into `run`'s metadata, read and written under the
     * package's locks ({@link RunResumerDeps.underPackageLocks}). Never
     * called while the resumer holds them: the resume's create takes the
-    * run lock. Best-effort, logged.
+    * run lock. It may wait behind another holder, such as the resumed
+    * run's own reclaim. Best-effort, logged.
     */
    private async mark(
       run: Materialization,
