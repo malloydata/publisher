@@ -4,7 +4,8 @@
 /**
  * One compiled model's annotation findings: the near-miss scan
  * (`annotationNearMisses`) over the notes its own file wrote
- * (`authoredNotes`). The load worker runs it once per model and ships the
+ * (`authoredNotes`), and a gate written before a `run:` statement
+ * (`gateBeforeRunFindings`). The load worker runs it once per model and ships the
  * answer with the model (`SerializedModel.annotationFindings`), so the main
  * thread never walks the IR for it; the build plan reads the same answer.
  *
@@ -17,7 +18,11 @@
  */
 
 import type { ModelDef } from "@malloydata/malloy";
-import { annotationNearMisses, authoredNotes } from "./annotation_near_miss";
+import {
+   annotationNearMisses,
+   authoredNotes,
+   gateBeforeRunFindings,
+} from "./annotation_near_miss";
 import type { AnnotationFinding } from "../core/annotations/annotation_reader";
 import { sha256Hex } from "../address/digest";
 
@@ -48,7 +53,11 @@ export function modelAnnotationFindings(
    const memo = notebook ? byNotebookModelDef : byModelDef;
    let findings = memo.get(modelDef);
    if (findings === undefined) {
+      const run = gateBeforeRunFindings(modelDef);
       findings = findingsOfNotes(authoredNotes(modelDef), notebook);
+      // A gate before a `run:` is not a declaration's note, so it is
+      // judged off the query list, outside the notes' digest.
+      if (run.length > 0) findings = [...findings, ...run];
       memo.set(modelDef, findings);
    }
    return findings;

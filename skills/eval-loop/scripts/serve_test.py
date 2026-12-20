@@ -2,7 +2,7 @@
 """Tests for serve.py: when it seeds the store, and how it warms retrieval.
 
 `--init` used to be passed on every start. It sets `force=true` on
-`initializeSchema`, whose `dropAllTables` list includes `entity_embeddings`, so
+`initializeSchema`, whose `dropAllTables` list included the retrieval index, so
 each restart wiped the semantic retrieval index. The sync that rebuilds it is
 lazy and non-blocking, so `get_context` calls arriving during the rebuild fall
 back to lexical retrieval without recording that they did -- a measurement

@@ -95,7 +95,10 @@ import {
    type AnnotationNote,
    type AnnotationsDef,
 } from "../core/annotations/annotations";
-import { collectAuthorizeNearMissesAllRoutes } from "../governance/authorize";
+import {
+   authorizeAnnotationRoute,
+   collectAuthorizeNearMissesAllRoutes,
+} from "../governance/authorize";
 import {
    invalidQueryMetadataProperties,
    QUERY_METADATA_INVALID_CODE,
@@ -226,8 +229,8 @@ interface ScannedNote extends PlacedNote {
    subject?: string;
    /**
     * On a query's or view's output field, where only the `#(column)` route,
-    * retired routes and bare route-word tags are checked: the scan of every
-    * other route stops at a source's fields.
+    * a gate (`gateInStageFindings`), retired routes and bare route-word tags
+    * are checked: the scan of every other route stops at a source's fields.
     */
    output?: true;
    /**
@@ -695,10 +698,124 @@ export function annotationNearMisses(
               )
          : []),
       ...ownedTagFindings(read),
+      ...gateInStageFindings(read),
       ...statementRouteFindings(read),
       ...oldKeyFormFindings(read),
       ...deletedKeyResetFindings(read),
    ]);
+}
+
+/**
+ * A `<route>-invalid` finding for each gate (`#(authorize)`,
+ * `#(access_filter)`) written in a view's or query's stages, before
+ * `group_by:`, `nest:` or another statement there. A gate is read only on a
+ * source (and refused by the gate check on a field, a view, a join or a
+ * named query), never on a query's output, so one written there is never
+ * enforced: it fails the load, naming where it was written.
+ */
+function gateInStageFindings(
+   notes: readonly ScannedNote[],
+): AnnotationFinding[] {
+   return notes.flatMap((note) => {
+      if (!note.output) return [];
+      const route = authorizeAnnotationRoute(note.text.trimStart());
+      if (route === undefined) return [];
+      const before = note.statement
+         ? ` (before \`${note.statement.keyword}\`)`
+         : "";
+      return [
+         {
+            route,
+            outcome: "malformed" as const,
+            code: invalidCode(route),
+            message:
+               `\`#(${route})\` is written in a query stage${before}, ` +
+               `where a gate is never read`,
+            rewrite: `write it on the \`source:\` statement it is for, or remove it`,
+            ...(note.subject ? { subject: note.subject } : {}),
+            ...(note.at ? { at: note.at } : {}),
+         },
+      ];
+   });
+}
+
+/**
+ * A `<route>-invalid` finding for each gate written before a `run:`
+ * statement, or in the stages of the query a `run:` writes (its own
+ * `-> { … }` and the views nested in it), which nothing reads: a gate is
+ * read only on a source. Notes a file wrote itself only, once each; a
+ * notebook's cells included. A stage note the declaration walk
+ * ({@link authoredNotes}) already places (a view or named query a `run:`
+ * reuses) is that walk's to report, so it is not reported again.
+ */
+export function gateBeforeRunFindings(modelDef: ModelDef): AnnotationFinding[] {
+   const queries = Array.isArray(modelDef.queryList) ? modelDef.queryList : [];
+   if (queries.length === 0) return [];
+   const findings: AnnotationFinding[] = [];
+   const seen = new Set<string>();
+   let declared: Set<string> | undefined;
+   const placedByDeclarations = (key: string): boolean => {
+      declared ??= new Set(
+         authoredNotes(modelDef).flatMap((n) =>
+            n.at ? [notePositionKey(n.at)] : [],
+         ),
+      );
+      return declared.has(key);
+   };
+   const report = (
+      note: AnnotationNote,
+      where: string,
+      stage: boolean,
+   ): void => {
+      const url = note.at?.url;
+      if (
+         url !== undefined &&
+         url !== modelDef.modelID &&
+         !url.startsWith("internal://")
+      ) {
+         return;
+      }
+      const route = authorizeAnnotationRoute(note.text.trimStart());
+      if (route === undefined) return;
+      const key = note.at ? notePositionKey(note.at) : note.text;
+      if (seen.has(key)) return;
+      seen.add(key);
+      if (stage && note.at && placedByDeclarations(key)) return;
+      findings.push({
+         route,
+         outcome: "malformed",
+         code: invalidCode(route),
+         message: `\`#(${route})\` is written ${where}, where a gate is never read`,
+         rewrite: `write it on the \`source:\` statement it is for, or remove it`,
+         ...(note.at ? { at: note.at } : {}),
+      });
+   };
+   const walkStages = (pipeline: readonly PipeSegment[] | undefined): void => {
+      for (const segment of pipeline ?? []) {
+         if (!("queryFields" in segment)) continue;
+         for (const field of segment.queryFields) {
+            const keyword = outputStatement(segment, field, undefined);
+            for (const note of field.annotations?.blockNotes ?? []) {
+               report(note, `in a query stage (before \`${keyword}\`)`, true);
+            }
+            for (const note of field.annotations?.notes ?? []) {
+               report(note, "in a query stage", true);
+            }
+            if (field.type === "turtle") walkStages(field.pipeline);
+         }
+      }
+   };
+   for (const query of queries) {
+      const q = query as {
+         annotations?: AnnotationsDef;
+         pipeline?: readonly PipeSegment[];
+      };
+      for (const note of ownLevelNotes(q.annotations)) {
+         report(note, "before a `run:` statement", false);
+      }
+      walkStages(q.pipeline);
+   }
+   return findings;
 }
 
 /**

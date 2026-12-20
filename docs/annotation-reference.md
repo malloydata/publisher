@@ -22,7 +22,9 @@ annotated source, for one), and a copy never changes the verdict. The fields a j
 declares, and those of an inline query source (`t extend { … } -> { … }`), are checked like a
 source's own; a route's own reader that reads only a source's own fields leaves them to the
 `-invalid` code. A note in a view's or query's stages (`group_by:`, `nest:`) or on a `run:`
-statement is not checked for placement. In a `.malloynb` notebook, only code cells are read, and a
+statement is not checked for placement, except a gate: an `#(authorize)` or `#(access_filter)`
+written there is never read, so it fails the load with `authorize-invalid` or
+`access-filter-invalid`, naming its line. In a `.malloynb` notebook, only code cells are read, and a
 finding names its line in the file.
 
 **Statements.** In Malloy a note written before a statement applies to every field, join or

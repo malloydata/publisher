@@ -156,6 +156,13 @@ that carries a build stamp as no mark at all. A host that sends `generation` on 
 rolls back no further than 0.27.2: before it, the field is a 400. Generations restart per address at 0.28.0, since every stored table is
 re-addressed; never compare one across the upgrade.
 
+0.28.3 empties three tables no release since 0.27.0 reads (migration `0033_empty_retired_tables`):
+`entity_embeddings`, `entity_keyphrases` and `incremental_ledger`. Every 0.28.x opens the store
+afterwards. A server rolled back past 0.28.0 to 0.26.x would find `incremental_ledger` empty, so each
+incremental source seeds in full once. 0.30.0 drops the tables; 0.28.3 is the first release that serves a store without them, so it is the oldest
+release 0.30.0 rolls back to
+([#2844](https://github.com/malloydata/publisher/issues/2844)).
+
 ### The run store
 
 | Change                                         | 0.28.0                                                                                                                                                                                                                                                                                                                                | What to do                                                                                                                                 |

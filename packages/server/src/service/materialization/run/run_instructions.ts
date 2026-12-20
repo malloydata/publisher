@@ -1001,10 +1001,10 @@ interface SelfInstructionOptions {
     */
    incrementalPriors?: Readonly<Record<string, ManifestEntry>>;
    /**
-    * The generation each write record of the package's runs names, at the
-    * address it names (domain/serving_line.ts, WRITES_KEY), whatever the
-    * run's status: a generation a run swapped in and never committed, which
-    * is never minted again.
+    * Every generation the package's runs recorded, at its address
+    * (domain/serving_line.ts, generationsRecordedBy), whatever the run's
+    * status: one a run swapped in and never committed, and one a committed
+    * manifest names that the newest no longer does. None is minted again.
     */
    writtenGenerations?: readonly { address: string; generation: number }[];
    /**
@@ -1058,7 +1058,7 @@ function deltaPathTakes(
 /**
  * A standalone run mints each address's generation: one past every
  * generation its run store knows there, in its newest entries, its
- * incremental sources' newest and every run's write records.
+ * incremental sources' newest and every run's write records and manifest.
  */
 function runStoreMinter(
    priorEntries: Record<string, ManifestEntry>,

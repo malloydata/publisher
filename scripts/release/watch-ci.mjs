@@ -51,6 +51,7 @@ export function fromCheckRun(c) {
     detail: c.status === "completed" ? c.conclusion : c.status,
     url: c.html_url ?? c.details_url ?? "",
     at: c.started_at ?? "",
+    id: c.id,
   };
 }
 
@@ -108,9 +109,35 @@ const lines = (out) =>
     .filter(Boolean)
     .map((l) => JSON.parse(l));
 
+/** A check run's failure annotations as short lines: the failed specs a test
+ * job named with `::error` (scripts/ci/junit-failures.mjs), which outlive a
+ * log GitHub truncated. */
+export function failureNotes(raw, max = 20) {
+  const notes = raw
+    .filter((a) => a.annotation_level === "failure")
+    .map((a) =>
+      `${a.path && a.path !== ".github" ? `${a.path}${a.start_line ? `:${a.start_line}` : ""} ` : ""}${a.message}`.trim(),
+    );
+  return notes.length > max
+    ? [...notes.slice(0, max), `… and ${notes.length - max} more`]
+    : notes;
+}
+
 /** Reads the head of a PR or branch, and a commit's checks. */
 export function github(gh = defaultGh) {
   return {
+    annotations: (id) =>
+      failureNotes(
+        lines(
+          gh([
+            "api",
+            "--paginate",
+            `repos/{owner}/{repo}/check-runs/${id}/annotations?per_page=100`,
+            "--jq",
+            ".[] | tojson",
+          ]),
+        ),
+      ),
     prHead: (n) =>
       JSON.parse(gh(["pr", "view", String(n), "--json", "headRefOid"]))
         .headRefOid,
@@ -248,7 +275,10 @@ export function report(r) {
     case "fail":
       return [
         `CI ${at}: FAILED ${r.failed.length} of ${r.total}${r.pending.length ? ` (${r.pending.length} still running)` : ""}`,
-        ...r.failed.map((c) => `  ${c.name}: ${c.detail} ${c.url}`.trimEnd()),
+        ...r.failed.flatMap((c) => [
+          `  ${c.name}: ${c.detail} ${c.url}`.trimEnd(),
+          ...(c.notes ?? []).map((n) => `    ${n}`),
+        ]),
       ].join("\n");
     case "timeout":
       return [
@@ -307,6 +337,14 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     process.exit(EXIT.none);
   }
   const r = await watch(opts);
+  // A failed test job names its failed specs in annotations; a log cut off by
+  // GitHub does not. Best effort: a read that fails leaves the link alone.
+  for (const c of r.failed ?? []) {
+    if (!c.id) continue;
+    try {
+      c.notes = github().annotations(c.id);
+    } catch {}
+  }
   if (opts.json) console.log(JSON.stringify(r));
   else console.log(report(r));
   process.exit(EXIT[r.result]);

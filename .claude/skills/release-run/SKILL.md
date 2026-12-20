@@ -57,6 +57,25 @@ rejected claim is step 3's case: fetch, re-read, pick again, never rebase a clai
 rejected push means another writer moved first: fetch, rebase, re-read your step, and run the
 chain again from `validate`.
 
+`scripts/release/ledger.mjs` also makes the three common edits, so nothing is hand-edited into a
+key the validator rejects. Each validates the result (nothing is written if it would not hold),
+rewrites `ledger.json` and `SUMMARY.md` in `$L`, and prints the `git add`, `commit` and `push`
+lines of the chain above; run those. It never commits or pushes itself:
+
+```bash
+node scripts/release/ledger.mjs claim <step> --by <run id> "$L"
+node scripts/release/ledger.mjs done <step> [--by <run id>] [--pr N] [--merge <sha>] [--commit <sha>] \
+  [--evidence <text>]... "$L"
+node scripts/release/ledger.mjs route-out <issue> --to <version> --why <text> "$L"
+```
+
+- `claim` takes a `pending` step, or one whose lease expired, and sets a two-hour lease; the
+  claimant runs it again to renew. A live claim by another run is refused.
+- `done` sets `done`, clears the claim (a live claim by another run needs `--by <that run>`), records `--pr`, `--merge` and `--commit` as the step's
+  `outputs.pr`, `outputs.mergeCommit` and `outputs.commit`, and appends each `--evidence` text.
+  Use the hand-edit only for `blocked` and `failed`.
+- `route-out` appends to `routedOut`; it does not touch the fix's steps.
+
 ## Agents you start
 
 You claim the step with the agent's run id as `claimedBy` when you start it. Every fix or merge
@@ -120,6 +139,12 @@ Its files and lease are set in the process doc's
 - `namedExceptions` lists each fix the maintainer let past a patch gate, with its `adds` list and
   its `consumerRow`; it is `[]` when there are none. `routedOut` lists each fix moved to another
   release, and why; it is present only when a fix was routed out.
+- A patch ledger's `gates-on-main` step records the commit the gates passed on, as
+  `"outputs": { "commit": "<full sha>" }`, and its `release` step depends on it. The release is that
+  commit, not the newest marked one, so `main` may move during the two-hour window: dispatch the
+  `Release` workflow with `-f commit=<that sha>` (repository admins only; the plan refuses a commit
+  off `main`'s line since the last release or without the three gate marks). Later merges ride the
+  next patch or minor.
 - A minor's ledger has the same step shape. At the top level it has `plan` naming
   `docs/plans/<minor>-plan.md`, CI-minute and concurrent-agent caps, and a train
   (`"train": { "branch": "train/0290", "boarded": [] }`) in place of `previous` and `patchGates`.
