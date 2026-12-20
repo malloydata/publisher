@@ -2552,6 +2552,9 @@ export class ReadWalk {
             }
             return this.queryField(qf, scope, "trace", stage!);
          }
+         // An array query reads its elements through a pipeline this walk
+         // does not follow, so what it compares is unknown.
+         case "arrayQuery":
          case "compositeField":
          case "error":
          case "spread":
