@@ -294,6 +294,30 @@ export function writtenGenerationsIn(
 }
 
 /**
+ * Every generation `run` recorded: those its metadata says it wrote
+ * ({@link writtenGenerationsIn}) and those its manifest names, at the
+ * address each entry's table was built at (generationAddress; an entry that
+ * names none is counted nowhere, as the minter counts it). A commit replaces
+ * the run's write records with its manifest, so a committed generation is
+ * known only there, and the newest manifest no longer names an address that
+ * left it.
+ */
+export function generationsRecordedBy(
+   run: Pick<RunRecord, "manifest" | "metadata">,
+): WrittenGeneration[] {
+   return [
+      ...writtenGenerationsIn(run.metadata),
+      ...Object.values(run.manifest?.entries ?? {}).flatMap((entry) => {
+         const address = generationAddress(entry);
+         const generation = entryGeneration(entry);
+         return address === undefined || generation === undefined
+            ? []
+            : [{ address, generation }];
+      }),
+   ];
+}
+
+/**
  * `metadata` keeping the generation of each of `forgotten`, targets a
  * reclaim dropped and is about to forget, so the number outlives the record.
  */

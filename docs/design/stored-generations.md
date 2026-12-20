@@ -60,7 +60,8 @@ No new applied field is added for it; `appliedGeneration` is a different number 
 - **W5. Standalone minting.** With no host, Publisher mints a stored generation for its own runs as
   it does for an extract (`autoGeneration` in `domain/extract_generation.ts`): one more than the
   largest it knows for the address. In 0.28.0 "knows" is its run store's committed entries; C4
-  (0.28.x) adds the run's write records, so a crashed build's number is never reused.
+  (0.28.x) adds the run's write records, so a crashed build's number is never reused, and every
+  run's manifest (0.28.3, #2830), so an address that left the newest manifest keeps its numbers.
 - **W6.** Binding unification's row 4 no longer says `appliedGeneration` shares a meaning with the
   build generation (fixed with this page).
 
