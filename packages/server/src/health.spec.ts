@@ -584,7 +584,7 @@ describe("Ctrl+C and Ctrl+Break: the shutdown SIGTERM runs", () => {
    it("SIGINT drains and closes the store, as SIGTERM does, and exits 130", async () => {
       const health = await freshHealth();
       const listeners = captureListeners();
-      const began: string[] = [];
+      const began: Array<string | undefined> = [];
       health.onShutdownBegin(() => began.push(health.getOperationalState()));
       health.registerSignalHandlers(idle(), idle(), 0, 0, [], {
          close: async () => {
