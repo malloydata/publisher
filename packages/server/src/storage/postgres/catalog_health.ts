@@ -42,7 +42,7 @@ export function isConnectionFailure(err: unknown): boolean {
 }
 
 /** Where the store's records live: publisher.db, or a Postgres database (store.postgresUrl). */
-export type StoreBackend = "duckdb" | "postgres";
+type StoreBackend = "duckdb" | "postgres";
 
 const unreachableCounter = lazyCounter(
    "publisher_store_unreachable_total",
