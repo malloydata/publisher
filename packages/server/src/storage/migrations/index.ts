@@ -31,6 +31,7 @@ import { runControlColumns } from "./0027_run_control_columns";
 import { settingsAndSecrets } from "./0028_settings_and_secrets";
 import { versionsOwner } from "./0029_versions_owner";
 import { syncs } from "./0030_syncs";
+import { versionFiles } from "./0031_version_files";
 import type { Migration } from "./migration";
 
 /**
@@ -71,4 +72,5 @@ export const MIGRATIONS: readonly Migration[] = [
    settingsAndSecrets,
    versionsOwner,
    syncs,
+   versionFiles,
 ];
