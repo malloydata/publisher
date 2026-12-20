@@ -19,6 +19,7 @@ import {
    isDrivelessFileURL,
 } from "./driveless_file_url_baseline.mjs";
 import { MODULE_STATE_ALLOWLIST } from "./module_state_allowlist.mjs";
+import { MODULE_PUBLIC_RULE } from "./module_public.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -327,6 +328,8 @@ const SD_ROOT_ENTRY_POINTS = new Set([
 ]);
 const isRootLeaf = (m) => !m.includes("/") && !SD_ROOT_ENTRY_POINTS.has(m);
 const IMPORT_DIRECTION_RULES = [
+   // R21: a module's internals are its own (module_public.mjs).
+   MODULE_PUBLIC_RULE,
    {
       id: "R1",
       from: (f) => /^(service|retrieval)\//.test(f),
