@@ -42,7 +42,6 @@ const ALLOWED: Record<string, number> = {
    // One fewer: its per-version maps' keys moved onto VersionSlot (SD-P3).
    "service/environment.ts": 2,
    "service/filter_binding_guard.ts": 1,
-   "service/materialization/binding_lifecycle.ts": 1,
    "service/materialization/plan/rollup_plan.ts": 1,
    "service/materialization/run/materialization_scheduler.ts": 1,
    "service/materialization/run/reclaimer.ts": 3,

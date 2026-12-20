@@ -120,7 +120,6 @@ describe("Environment.registeredManifests, unversioned slots", () => {
             extract: {
                target: "m.orders",
                address: A,
-               generation: g,
                snapshot: g,
             },
          }) as ManifestEntry;

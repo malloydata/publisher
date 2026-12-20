@@ -452,8 +452,8 @@ async function extractRefresh(
                   ? base.physicalTableName
                   : `${planned.address}__g${generation}`,
                destination: "lake",
+               generation,
                extract: {
-                  generation,
                   ...(base
                      ? {
                           mode: "incremental" as const,

@@ -212,6 +212,32 @@ const pkgApi = (name: string) =>
 const FILE_DB_TABLE = "file_summary";
 
 /**
+ * `run-delta-before-commit`'s source: one row in the file-backed connection,
+ * its watermark written by the test while no server runs
+ * ({@link bumpDeltaWatermark}), so it is the same for every read of one run
+ * and newer for each boot's. A delta reads its range's end before its
+ * statement, so a watermark that moved between the two (one drawn from the
+ * clock, across a second) would leave the row past the range and the delta
+ * empty.
+ */
+let deltaWatermark = 0;
+/** Give `run-delta-before-commit`'s row a newer watermark; no server runs. */
+async function bumpDeltaWatermark(): Promise<void> {
+   deltaWatermark += 1;
+   fs.mkdirSync(envDir(), { recursive: true });
+   const { DuckDBInstance } = await import("@duckdb/node-api");
+   const instance = await DuckDBInstance.create(
+      path.join(envDir(), "filedb.duckdb"),
+   );
+   const w = await instance.connect();
+   await w.run(
+      `CREATE OR REPLACE TABLE delta_src AS SELECT 1 AS k, ${deltaWatermark}::BIGINT AS id`,
+   );
+   w.closeSync();
+   instance.closeSync();
+}
+
+/**
  * The models of the packages whose run boundaries need more than one
  * table answering `n`.
  */
@@ -222,9 +248,9 @@ const MODELS: Record<string, string[]> = {
    "run-between-targets": [
       "##! experimental.persistence",
       'source: base is filedb.sql("SELECT random() AS r")',
-      '#@ persist name="between_a"',
+      '#(materialize) name="between_a"',
       "source: a is base -> { select: r }",
-      '#@ persist name="between_b"',
+      '#(materialize) name="between_b"',
       "source: b is a -> { select: r }",
    ],
    // One target in the file-backed connection, its swap cut short as a
@@ -233,17 +259,20 @@ const MODELS: Record<string, string[]> = {
    "run-mid-swap-aside": [
       "##! experimental.persistence",
       'source: base is filedb.sql("SELECT random() AS r")',
-      '#@ persist name="aside_t"',
+      '#(materialize) name="aside_t"',
       "source: aside is base -> { select: r }",
    ],
    // An incremental table whose source holds one row, its watermark the
-   // second the run read it, so each later run is a delta that merges it.
-   "run-delta-before-commit": [
-      "##! experimental.persistence",
-      'source: base is filedb.sql("SELECT 1 AS k, CAST(epoch(now()) AS BIGINT) AS id")',
-      '#(materialize) name="delta_t" refresh="incremental" watermark="id" merge_key="k"',
-      "source: delta is base -> { select: k, id }",
-   ],
+   // value the test last wrote ({@link bumpDeltaWatermark}), so each later
+   // boot's run is a delta that merges it.
+   get "run-delta-before-commit"() {
+      return [
+         "##! experimental.persistence",
+         'source: base is filedb.table("delta_src")',
+         '#(materialize) name="delta_t" refresh="incremental" watermark="id" merge_key="k"',
+         "source: delta is base -> { select: k, id }",
+      ];
+   },
    // An extract generation into a DuckLake destination (on Postgres).
    "run-extract-before-manifest": [
       "##! experimental.persistence",
@@ -255,7 +284,7 @@ const MODELS: Record<string, string[]> = {
    "run-sigterm": [
       "##! experimental.persistence",
       'source: base is duckdb.sql("SELECT sum(range) AS n FROM range(987654321987)")',
-      '#@ persist name="sigterm_summary"',
+      '#(materialize) name="sigterm_summary"',
       "source: summary is base -> { group_by: n }",
    ],
 };
@@ -288,7 +317,7 @@ function packageDir(
          MODELS[name] ?? [
             "##! experimental.persistence",
             `source: base is ${connection}.sql("SELECT ${n} as n")`,
-            `#@ persist name="${fileDb ? FILE_DB_TABLE : "summary"}"`,
+            `#(materialize) name="${fileDb ? FILE_DB_TABLE : "summary"}"`,
             "source: summary is base -> { group_by: n }",
          ]
       ).join("\n") + "\n",
@@ -475,6 +504,8 @@ interface Observed {
    /** `delta_t`'s rows after the restart, and after a retry. */
    deltaBefore: Awaited<ReturnType<typeof deltaRows>>;
    deltaAfter: Awaited<ReturnType<typeof deltaRows>>;
+   /** The watermark of the row the retry's boot read. */
+   deltaWatermark: number;
    /** The generation the retry of `run-extract-before-manifest` committed. */
    retriedGeneration: number | undefined;
    /** What `run-mid-swap-aside`'s table served after the restart. */
@@ -878,8 +909,7 @@ const boundaries: Boundary[] = [
       between:
          "a delta's range recorded on its target and the delta's statement",
       trigger: async (signal) => {
-         // A second later than the build before, so the run is a delta.
-         await new Promise((resolve) => setTimeout(resolve, 1100));
+         // This boot's row is newer than the build before's: a delta.
          return fetch(`${pkgApi("run-delta-before-commit")}/materializations`, {
             method: "POST",
             headers: json,
@@ -892,7 +922,6 @@ const boundaries: Boundary[] = [
          const [run] = await listRuns(id);
          const targets = await runTargets(id, run.id);
          const before = await deltaRows();
-         await new Promise((resolve) => setTimeout(resolve, 1100));
          const retry = await startBuild(id);
          const rebuilt = retry.id
             ? await settleBuild(id, retry.id)
@@ -902,6 +931,7 @@ const boundaries: Boundary[] = [
             targets,
             deltaBefore: before,
             deltaAfter: await deltaRows(),
+            deltaWatermark,
             rebuildStatus: retry.status,
             rebuilt,
          };
@@ -1196,6 +1226,7 @@ beforeAll(async () => {
       }),
    );
    server = new Server(root, armFile);
+   await bumpDeltaWatermark();
 
    // ---- Setup boot: what the boundaries start from, then a clean stop. ----
    await server.start();
@@ -1235,6 +1266,7 @@ beforeAll(async () => {
    let previous: Boundary | undefined;
    const crashed = new AbortController();
    for (const boundary of boundaries) {
+      await bumpDeltaWatermark();
       await server.start(boundary.id);
       if (previous) bootLoadErrors[previous.id] = [...server.loadErrors];
       try {
@@ -1275,6 +1307,7 @@ beforeAll(async () => {
       }
       previous = boundary;
    }
+   await bumpDeltaWatermark();
    await server.start();
    bootLoadErrors[previous!.id] = [...server.loadErrors];
    try {
@@ -1617,6 +1650,7 @@ describe("crash matrix: a run's recorded targets", () => {
       // The retry's delta advanced the table, and holds its key once.
       expect([after.n, after.keys]).toEqual([1, 1]);
       expect(after.newest).toBeGreaterThan(before.newest);
+      expect(after.newest).toBe(s.deltaWatermark);
    });
 
    it.skipIf(!LAKE_URL)(
@@ -1745,7 +1779,7 @@ describe.skipIf(!LAKE_URL)("crash matrix: two runners on one warehouse", () => {
          [
             "##! experimental.persistence",
             'source: base is pgwh.sql("SELECT random() AS r")',
-            "#@ persist",
+            "#(materialize)",
             "source: cut is base -> { select: r }",
             "",
          ].join("\n"),
@@ -2158,35 +2192,5 @@ describe.skipIf(!LAKE_URL)("crash matrix: two runners on one warehouse", () => {
       // The backup is gone, never put back over the committed build.
       expect(await tablesLike("race4_t")).toEqual(["race4_t"]);
       expect(await valueOf("race4_t")).not.toBe(cut);
-   }, 600_000);
-
-   it("B's re-send stopped between parking the cut build and putting the backup back: B's next boot finishes the settle it recorded, and the name serves the previous build again", async () => {
-      await a.stop();
-      await startOn(a);
-      const { before, cut } = await cutOnA("race8_t");
-      expect(cut).not.toBe(before);
-      // B takes the re-send, parks A's uncommitted build under its scratch
-      // name and dies before the backup is renamed back: the name is empty.
-      await b.kill();
-      await startOn(b, "race-settle-parked");
-      fs.writeFileSync(armOf.get(b)!, "");
-      void hostBuild(b, "race8_t", 2).catch(() => {});
-      expect(await b.held("race-settle-parked", 60_000)).toBe(true);
-      fs.rmSync(armOf.get(b)!, { force: true });
-      await b.kill();
-      expect(await valueOf("race8_t")).toBeUndefined();
-      // B restarts; a run of its own repairs the swept re-send first, and
-      // finishes the settle its record names: the backup goes back under
-      // the name and the parked build is dropped.
-      await startOn(b);
-      expect(await settled(b, await autoRun(b))).toBe("MANIFEST_FILE_READY");
-      expect(await valueOf("race8_t")).toBe(before);
-      expect(await tablesLike("race8_t")).toEqual(["race8_t"]);
-      // The host's next re-send builds over it.
-      const id = await hostBuild(b, "race8_t", 2);
-      expect(await settled(b, id)).toBe("MANIFEST_FILE_READY");
-      const built = await valueOf("race8_t");
-      expect([before, cut, undefined]).not.toContain(built);
-      expect(await tablesLike("race8_t")).toEqual(["race8_t"]);
    }, 600_000);
 });

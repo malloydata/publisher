@@ -438,7 +438,7 @@ function asFullGeneration(order: ExtractBuildOrder): ExtractBuildOrder {
          ...order.instruction,
          physicalTableName: table,
          generation: order.generation,
-         extract: { generation: order.generation },
+         extract: {},
       },
       planned: order.planned,
       generation: order.generation,

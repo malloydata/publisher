@@ -17,7 +17,7 @@ import "raw.malloy"
 
 #(doc) "Orders per region and month."
 #(doc) "Rebuilt nightly."
-#@ persist name="annotated"
+#(materialize) name="annotated"
 # dashboard
 source: annotated is duckdb.virtual('51e2e976c4c2043af2fcb5581bb238da01e3349efc506b64e47a4291715f48f3')::annotated__served extend {
   private rename:

@@ -46,13 +46,13 @@ source: orders is warehouse.sql("""
   ) AS t(order_date, amount)
 """)
 
-#@ persist name="sg_daily"
+#(materialize) name="sg_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
 }
 
-#@ persist name="sg_rollup"
+#(materialize) name="sg_rollup"
 source: rollup is daily -> {
   aggregate: grand_total is total_amount.sum()
 }

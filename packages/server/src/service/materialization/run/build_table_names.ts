@@ -8,7 +8,7 @@
  * from its source. Pure.
  */
 
-import { createHash } from "node:crypto";
+import { sha256Hex } from "../../address/digest";
 import type { PersistSource } from "@malloydata/malloy";
 import { deriveAnnotationFields } from "./run_plan";
 
@@ -149,10 +149,7 @@ export function scratchNameOf(tableName: string, runId: string): string {
 
 /** 11 hex characters of a run's id, for the names only that run writes. */
 function runDigest(runId: string): string {
-   return createHash("sha256")
-      .update(runId)
-      .digest("hex")
-      .substring(0, STAGING_ID_LEN - 1);
+   return sha256Hex(runId).substring(0, STAGING_ID_LEN - 1);
 }
 
 /**

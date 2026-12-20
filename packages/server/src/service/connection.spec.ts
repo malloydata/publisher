@@ -72,6 +72,7 @@ import { EnvironmentStore } from "./environment_store";
 import { parseEnvironmentName, parsePackageName } from "./identity";
 import { startedStore } from "../test_helpers/started_store";
 import { sessionBroker } from "./sessions/instance";
+import { sessionTotals } from "../test_helpers/session_totals";
 
 /**
  * {@link createEnvironmentConnections}, released after each case: a DuckDB
@@ -2294,13 +2295,9 @@ describe("connection integration tests", () => {
                   }
                   // Every early stop gave its session back: none is lent.
                   expect(
-                     sessionBroker()
-                        .status()
-                        .find((d) =>
-                           d.connections.some(
-                              (c) => c.connection === "pg_pooled",
-                           ),
-                        )?.inUse ?? 0,
+                     sessionTotals().find((d) =>
+                        d.connections.some((c) => c.connection === "pg_pooled"),
+                     )?.inUse ?? 0,
                   ).toBe(0);
                   const result = await connection.runSQL(
                      "SELECT row_to_json(t) AS row FROM (SELECT 42 AS answer) t",
@@ -2382,7 +2379,7 @@ describe("connection integration tests", () => {
                      (thrown as ConnectionPoolExhaustedError).pool,
                   ).toMatchObject({
                      connection: "pg_wait",
-                     lane: "query",
+                     class: "query",
                      cap: 1,
                      inUse: 1,
                      cause: "cap",
@@ -2450,13 +2447,11 @@ describe("connection integration tests", () => {
                   >[0];
                try {
                   const inUse = () =>
-                     sessionBroker()
-                        .status()
-                        .find((d) =>
-                           d.connections.some(
-                              (c) => c.connection === "pg_sql_schema",
-                           ),
-                        )?.inUse ?? 0;
+                     sessionTotals().find((d) =>
+                        d.connections.some(
+                           (c) => c.connection === "pg_sql_schema",
+                        ),
+                     )?.inUse ?? 0;
                   // A free pool: the read takes one of its sessions and gives
                   // it back after.
                   const read = await connection.fetchSchemaForSQLStruct(
@@ -5461,11 +5456,9 @@ describe("a connection test", () => {
             )) as unknown as PooledPostgresConnection;
          await connection.getPool();
          const capNow = () =>
-            sessionBroker()
-               .status()
-               .find((d) =>
-                  d.connections.some((c) => c.connection === "pg_live"),
-               )?.cap;
+            sessionTotals().find((d) =>
+               d.connections.some((c) => c.connection === "pg_live"),
+            )?.cap;
          const before = capNow();
          const testing = testConnectionConfig({
             name: "pg_probe",
@@ -5504,11 +5497,9 @@ describe("a closed Postgres connection", () => {
       await connection.getPool();
       await connection.close();
       const members = () =>
-         sessionBroker()
-            .status()
-            .filter((d) =>
-               d.connections.some((c) => c.connection === "pg_closed"),
-            ).length;
+         sessionTotals().filter((d) =>
+            d.connections.some((c) => c.connection === "pg_closed"),
+         ).length;
       expect(members()).toBe(0);
       await expect(connection.getPool()).rejects.toThrow(
          "Connection 'pg_closed' was closed",
@@ -5615,9 +5606,9 @@ describe("a configured Postgres connection before its first use", () => {
          await config.releaseConnections();
       }
       expect(
-         sessionBroker()
-            .status()
-            .some((d) => d.connections.some((c) => c.connection === "pg_a")),
+         sessionTotals().some((d) =>
+            d.connections.some((c) => c.connection === "pg_a"),
+         ),
       ).toBe(false);
    });
 });

@@ -40,10 +40,10 @@ const PKG = "pkg";
 
 // `broken` compiles, and its CTAS fails: the cast fails on its one row.
 const MODEL = `##! experimental.persistence
-#@ persist
+#(materialize)
 source: by_k is duckdb.sql("""SELECT 1 AS k""")
 
-#@ persist
+#(materialize)
 source: broken is duckdb.sql("""SELECT CAST('x' AS INTEGER) AS k""")
 `;
 

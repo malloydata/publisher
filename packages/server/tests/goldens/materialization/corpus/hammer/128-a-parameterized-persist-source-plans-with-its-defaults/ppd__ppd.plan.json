@@ -14,75 +14,6 @@
         },
         "route": "materialize",
         "subject": "by_region_unbound"
-      },
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 32,
-              "line": 4
-            },
-            "start": {
-              "character": 0,
-              "line": 4
-            }
-          },
-          "url": "<hammer>/ppd/ppd.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"by_region\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "ppd.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ppd_by_region\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "by_region"
-      },
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 27,
-              "line": 10
-            },
-            "start": {
-              "character": 0,
-              "line": 10
-            }
-          },
-          "url": "<hammer>/ppd/ppd.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"by_region_lake\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "ppd.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ppd_lake\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "by_region_lake"
-      },
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 30,
-              "line": 16
-            },
-            "start": {
-              "character": 0,
-              "line": 16
-            }
-          },
-          "url": "<hammer>/ppd/ppd.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"by_region_unbound\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "ppd.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ppd_unbound\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "by_region_unbound"
       }
     ],
     "builds": [
@@ -120,7 +51,6 @@
         "persist": {
           "name": "ppd_by_region"
         },
-        "persistSynonym": true,
         "sourceID": "by_region@<hammer>/ppd/ppd.malloy",
         "sourceName": "by_region",
         "storedColumns": [
@@ -152,7 +82,6 @@
         "persist": {
           "name": "ppd_lake"
         },
-        "persistSynonym": true,
         "sourceID": "by_region_lake@<hammer>/ppd/ppd.malloy",
         "sourceName": "by_region_lake",
         "storedColumns": [
@@ -249,7 +178,7 @@
         "refresh": null,
         "sourceEntityId": "0152ae1eb6a50fa2386ca594667a4d33f22645e844a852bae658e4d278f0ceaa",
         "sourceID": "by_region@<hammer>/ppd/ppd.malloy",
-        "sql": "sha256:c30312edb117871b"
+        "sql": "sha256:d1f6671811d0fa4f"
       },
       "by_region_lake@<hammer>/ppd/ppd.malloy": {
         "addressScheme": "publisher-stored/1",
@@ -283,7 +212,7 @@
         "refresh": null,
         "sourceEntityId": "93225f1b9314ef0f1bc859d99c1285f0c859917a7554c3571d3ebc90731d02a2",
         "sourceID": "by_region_lake@<hammer>/ppd/ppd.malloy",
-        "sql": "sha256:c30312edb117871b"
+        "sql": "sha256:d1f6671811d0fa4f"
       }
     }
   }

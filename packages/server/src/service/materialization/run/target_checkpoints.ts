@@ -66,10 +66,7 @@ export type PhaseFields = Partial<
 export interface TargetCheckpoint {
    /** Write `phase` with what it learned; throws when the store does not take it. */
    phase(
-      phase: Exclude<
-         MaterializationTargetPhase,
-         "planned" | "failed" | "parked"
-      >,
+      phase: Exclude<MaterializationTargetPhase, "planned" | "failed">,
       fields?: PhaseFields,
    ): Promise<void>;
    /** Write `failed`, best-effort: never throws. */
@@ -85,17 +82,6 @@ export interface TargetCheckpoint {
     * re-send to settle (`owes`), before its build begins. Best-effort.
     */
    owe(names: string[]): Promise<void>;
-   /**
-    * A re-send's settle of a cut-short swap (cut_swap.ts): record, before
-    * its first rename, that it parks the table at the name under `parked`
-    * and puts `backup` back (phase `parked`, both owed); `undefined` once
-    * it is over, with what it still owes. Recording throws when the store
-    * does not take it, so nothing is moved aside unrecorded.
-    */
-   settling(
-      intent: { parked: string; backup: string } | undefined,
-      owes?: string[],
-   ): Promise<void>;
 }
 
 /** The store a run's checkpoints are written to. */
@@ -172,14 +158,6 @@ export class RunTargets {
                });
             }
          },
-         settling: async (intent, owes = []) => {
-            await this.store.writeMaterializationTarget({
-               ...row,
-               // Before its build begins, as `owe` records.
-               phase: intent ? "parked" : "planned",
-               owes: intent ? [intent.parked, intent.backup] : owes,
-            });
-         },
          failed: async () => {
             try {
                await this.store.writeMaterializationTarget({
@@ -236,9 +214,6 @@ export class RunTargets {
             })) ?? [];
          for (const t of owing) {
             if (t.materializationId === this.runId) continue;
-            // A settle still recorded as under way: its run's own repair
-            // finishes it (target_repair.ts).
-            if (t.phase === "parked") continue;
             const scratch = scratchNameOf(
                physicalTableName,
                t.materializationId,

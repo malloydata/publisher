@@ -274,12 +274,7 @@ describe("a standalone run's swap cut short where the swap is two renames", () =
          { committed: false },
       );
       expect(outcome).toBe("owed");
-      // The park recorded, then cleared once the build is back; still owed.
-      expect(writes.map((x) => [x.phase, x.owes])).toEqual([
-         ["parked", [PARKED, BACKUP]],
-         ["swapping", [BACKUP]],
-         ["swapping", [BACKUP]],
-      ]);
+      expect(writes.map((x) => x.owes)).toEqual([[BACKUP]]);
       expect(w.tables).toEqual({ [PHYSICAL]: "new", [BACKUP]: "previous" });
    });
 
@@ -561,75 +556,5 @@ describe("cancelOrphanedStatements", () => {
             connectionName: "bq",
          }),
       ).toBe(false);
-   });
-});
-
-describe("a settle a crash stopped between its two renames (#2808)", () => {
-   /** The backup of the run whose swap the settle was putting right. */
-   const CUT_BACKUP = runBackupNameOf(PHYSICAL, "run-0");
-   const parkedTarget = (owes: string[] = [PARKED, CUT_BACKUP]) => ({
-      ...target("parked"),
-      owes,
-   });
-
-   it("records the park on the target before a standalone repair's settle moves anything, and clears it after", async () => {
-      const w = cutAfterRenameIn();
-      const { writes } = await repair(target("swapping"), w.connection, {
-         committed: false,
-      });
-      expect(writes.map((x) => [x.phase, x.owes])).toEqual([
-         ["parked", [PARKED, BACKUP]],
-         ["swapping", []],
-         ["failed", []],
-      ]);
-   });
-
-   for (const hostInstructed of [true, false]) {
-      it(`${hostInstructed ? "a host-instructed" : "a standalone"} run's: puts the backup back under the empty name and drops the parked build`, async () => {
-         const w = fakeWarehouse("snowflake", {
-            [PARKED]: "cut",
-            [CUT_BACKUP]: "previous",
-         });
-         const { outcome, writes, namesSettled } = await repair(
-            parkedTarget(),
-            w.connection,
-            { hostInstructed, committed: false },
-         );
-         expect(outcome).toBe("settled");
-         expect(w.tables).toEqual({ [PHYSICAL]: "previous" });
-         expect(writes.map((x) => [x.phase, x.owes])).toEqual([["failed", []]]);
-         expect(namesSettled).toBe(1);
-      });
-   }
-
-   it("leaves an empty name whose backup is gone, still parked and owed, for a later load", async () => {
-      const w = fakeWarehouse("snowflake", { [PARKED]: "cut" });
-      const { outcome, writes } = await repair(parkedTarget(), w.connection, {
-         hostInstructed: true,
-      });
-      expect(outcome).toBe("owed");
-      expect(writes.map((x) => [x.phase, x.owes])).toEqual([
-         ["parked", [PARKED, CUT_BACKUP]],
-      ]);
-      expect(w.tables).toEqual({ [PARKED]: "cut" });
-   });
-
-   it("stays recorded, owing both, when the rename back fails", async () => {
-      const w = fakeWarehouse(
-         "snowflake",
-         { [PARKED]: "cut", [CUT_BACKUP]: "previous" },
-         (sql) => {
-            if (sql.startsWith("ALTER TABLE")) throw new Error("refused");
-            return undefined;
-         },
-      );
-      const { outcome, writes } = await repair(parkedTarget(), w.connection, {
-         hostInstructed: true,
-      });
-      expect(outcome).toBe("owed");
-      expect(writes.map((x) => [x.phase, x.owes])).toEqual([
-         ["parked", [PARKED, CUT_BACKUP]],
-      ]);
-      expect(w.tables).toEqual({ [PARKED]: "cut", [CUT_BACKUP]: "previous" });
    });
 });

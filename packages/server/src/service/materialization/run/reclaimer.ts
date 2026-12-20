@@ -75,7 +75,7 @@ import {
    SUPERSEDED_TABLES_KEY,
    tableNamesIn,
    WRITES_TABLES_KEY,
-   WRITES_TARGETS_KEY,
+   withWriteTargets,
    writeTargetsIn,
    type WriteTarget,
 } from "../domain/serving_line";
@@ -447,7 +447,7 @@ async function presentGenerationTables(
 
 /**
  * The tables an archived version's run owes back: its manifest's entries, and
- * every table it recorded writing (WRITES_TARGETS_KEY) that the
+ * every table it recorded writing (WRITES_KEY, its targets) that the
  * manifest does not name. For a run that failed or was cancelled before it
  * committed, the manifest names none, so the recorded tables are all of them;
  * without them the reclaim would delete the run's record and leave its tables
@@ -1697,6 +1697,13 @@ export class Reclaimer {
     * no run of the package starts a swap meanwhile; a table a run of the
     * package is writing (another active run's, or `inFlight`) is left to
     * that run.
+    *
+    * A run whose repair put a table back under a served name is marked only
+    * after the package's loaded copies are bound again (outside the locks,
+    * as a rebind takes the package's lock), under the locks a second time:
+    * its mark then means the name answers from the table, not live. A
+    * rebind that fails leaves it unmarked; the next load binds afresh and
+    * finds its targets settled.
     */
    private async repairSweptRuns(
       environmentName: string,
@@ -1742,6 +1749,10 @@ export class Reclaimer {
             await this.connectionResolverFor(environment, packageName, version),
          );
       }
+      // Runs whose repair put a table back under a served name: marked once
+      // the package is bound again, below.
+      const rebindFirst: Materialization[] = [];
+      // Any repair that put a name back, its run still owing or not.
       let settledAny = false;
       await this.underPackageLocks(
          environment,
@@ -1761,6 +1772,7 @@ export class Reclaimer {
             for (const m of closed) await this.markTargetsRepaired(m.id);
             const committed = this.committedBuildOf(environment, now);
             for (const m of owing) {
+               let settledName = false;
                const repaired = await repairInterruptedRun({
                   run: m,
                   store: this.repository,
@@ -1768,6 +1780,7 @@ export class Reclaimer {
                   committed,
                   inFlight,
                   onSettledName: () => {
+                     settledName = true;
                      settledAny = true;
                   },
                   onWritable: (name, connection, fn) =>
@@ -1775,30 +1788,43 @@ export class Reclaimer {
                });
                // Marked once nothing of it is open, settled now or left
                // open by nothing, so no later load reads its targets again;
-               // one still owing is read again by the next load.
+               // one still owing is read again by the next load. One that
+               // put a name back waits for the rebind.
                if (repaired === "owed") continue;
-               await this.markTargetsRepaired(m.id);
+               if (settledName) rebindFirst.push(m);
+               else await this.markTargetsRepaired(m.id);
             }
          },
       );
+      if (!settledAny) return;
       // A repair put a table back under a name the package's load found
       // empty: that table waits on the load's unread retry, whose backoff
       // may give up first. Bound again now, outside the locks, as a rebind
       // takes the package's lock; only when a served name changed.
-      if (settledAny) {
-         await this.deps
-            .rebindLoadedVersions?.(environmentName, packageName)
-            .catch((err: unknown) =>
-               logger.warn(
-                  "Could not rebind a package after repairing its run",
-                  {
-                     environmentName,
-                     packageName,
-                     code: errorCodeOf(err),
-                  },
-               ),
-            );
+      const rebind = this.deps.rebindLoadedVersions;
+      if (rebind) {
+         try {
+            await rebind(environmentName, packageName);
+         } catch (err) {
+            logger.warn("Could not rebind a package after repairing its run", {
+               environmentName,
+               packageName,
+               code: errorCodeOf(err),
+            });
+            return;
+         }
       }
+      if (rebindFirst.length === 0) return;
+      // Marked under the locks, as the swept drops rewrite the same
+      // metadata there; no warehouse statement runs under them.
+      await this.underPackageLocks(
+         environment,
+         environmentId,
+         packageName,
+         async () => {
+            for (const m of rebindFirst) await this.markTargetsRepaired(m.id);
+         },
+      );
    }
 
    /**
@@ -2013,12 +2039,10 @@ export class Reclaimer {
       );
       const current = await this.repository.getMaterializationById(m.id);
       if (!current) return;
-      const metadata = { ...(current.metadata ?? {}) };
       const kept = writeTargetsIn(current.metadata ?? null).filter(
          (t) => !dropped.has(recordedTableKey(t)),
       );
-      if (kept.length > 0) metadata[WRITES_TARGETS_KEY] = kept;
-      else delete metadata[WRITES_TARGETS_KEY];
+      const metadata = withWriteTargets(current.metadata ?? null, kept);
       if (owed.length === 0) metadata[SWEPT_RECLAIMED_KEY] = true;
       await this.repository.updateMaterialization(m.id, { metadata });
       if (owed.length > 0 && !deadline.aborted) {
@@ -4846,8 +4870,7 @@ export class Reclaimer {
                ),
             } as Materialization["manifest"],
             metadata: {
-               ...(m.metadata ?? {}),
-               [WRITES_TARGETS_KEY]: [],
+               ...withWriteTargets(m.metadata ?? null, []),
                [SUPERSEDED_TABLES_KEY]: [
                   ...new Set([
                      ...tableNamesIn(m.metadata, SUPERSEDED_TABLES_KEY),
@@ -5113,8 +5136,7 @@ export class Reclaimer {
                   ),
                } as Materialization["manifest"],
                metadata: {
-                  ...(m.metadata ?? {}),
-                  [WRITES_TARGETS_KEY]: [],
+                  ...withWriteTargets(m.metadata ?? null, []),
                   [SUPERSEDED_TABLES_KEY]: [
                      ...new Set([
                         ...tableNamesIn(m.metadata, SUPERSEDED_TABLES_KEY),

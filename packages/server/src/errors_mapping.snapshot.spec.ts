@@ -433,7 +433,6 @@ const CASES: Array<[string, () => unknown]> = [
       () =>
          ConnectionPoolExhaustedError.forSessions({
             connection: "pg",
-            lane: "metadata",
             class: "query",
             catalogConnection: true,
             cap: 4,
@@ -448,7 +447,6 @@ const CASES: Array<[string, () => unknown]> = [
       () =>
          ConnectionPoolExhaustedError.forSessions({
             connection: "pg",
-            lane: "build",
             class: "build",
             cap: 2,
             inUse: 2,

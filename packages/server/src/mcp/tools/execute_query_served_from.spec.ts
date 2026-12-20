@@ -30,7 +30,7 @@ import { registerExecuteQueryTool } from "./execute_query_tool";
 
 /**
  * execute_query says where an answer came from, end to end: a real package
- * whose `#@ persist` query is built into its own DuckDB warehouse and bound,
+ * whose `#(materialize)` query is built into its own DuckDB warehouse and bound,
  * queried over MCP and over the REST controller with the same request, so
  * MCP's `servedFrom` and `path` are pinned to what REST returns, never
  * derived again.
@@ -52,7 +52,7 @@ const MODEL = [
    "#(secure)",
    "given: ROLES :: string[]",
    `source: base is warehouse.sql("SELECT 'fresh' AS who")`,
-   "#@ persist",
+   "#(materialize)",
    "query: top is base -> { group_by: who }",
    "#(authorize) 'admin' in $ROLES",
    "source: locked is base extend { measure: n is count() }",

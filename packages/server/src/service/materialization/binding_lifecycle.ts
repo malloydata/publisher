@@ -51,12 +51,12 @@ import {
    storeFailureFallbackOf,
 } from "./domain/freshness";
 import { heldRefused } from "./domain/never_live";
-import { entryGeneration } from "./domain/generation";
+import { noteDeprecated } from "../../deprecation_notes";
+import { type BuildCarrier, buildIdentity } from "./domain/generation";
 import { recordScopeFacts } from "./serve/scope_facts";
 import type { Connection, MalloyConfig } from "@malloydata/malloy";
 import { components } from "../../api";
 import { logger } from "../../logger";
-import { noteDeprecated } from "../../deprecation_notes";
 import {
    recordIncompatibleDetected,
    recordReadRetry,
@@ -481,8 +481,8 @@ export class BindingLifecycle implements BoundTables {
    private readFailed: ReadonlySet<string> = new Set();
    /**
     * Tables a build found altered since their build (reportIncompatible), by
-    * address, each with the generation it was judged at
-    * (`physicalTableName@builtAt`), bound by the first run that reads it
+    * address, each with the build it was judged at (its table and
+    * domain/generation.ts `buildIdentity`), bound by the first run that reads it
     * ({@link incompatibleTables}): rebuilt rather than carried until a new
     * generation replaces it. A rebind does not clear them, since a table
     * this package has no binding for is never judged by one; so one
@@ -692,7 +692,7 @@ export class BindingLifecycle implements BoundTables {
 
    /**
     * The database entries a query may read at `now` (fresh, un-gated, or
-    * stale under `stale_ok`), as table names: what /compile reads. Undefined
+    * stale within the bound), as table names: what /compile reads. Undefined
     * when nothing is bound.
     */
    private getFreshBuildManifest(
@@ -1627,60 +1627,6 @@ export class BindingLifecycle implements BoundTables {
    }
 
    /**
-    * Deprecated in 0.26.0, refusal planned for 0.28.0: a bound extract entry
-    * whose host sent its generation only as `extract.generation`. Still read;
-    * counted per bind (`extract_generation_entry`) and logged once per
-    * lineage (the package's files and the extract's address), so a reload
-    * or a host's next bind does not log it again.
-    */
-   private noteGenerationAliasEntries(): void {
-      for (const entry of Object.values(this.extractEntries)) {
-         const alias = (entry.extract as { generation?: unknown } | undefined)
-            ?.generation;
-         if (entry.generation !== undefined || alias === undefined) continue;
-         const address = entry.extract?.address ?? entry.sourceEntityId;
-         noteDeprecated("extract_generation_entry", {
-            lineage: [this.owner.packagePath(), address],
-            fields: {
-               packageName: this.owner.packageName(),
-               address,
-               target: entry.extract?.target,
-            },
-         });
-      }
-   }
-
-   /**
-    * Count the deprecated fields a host still sends on the database entries
-    * it binds, once per entry per bind, whether the entries come as given
-    * (a host's manifest, through the package's reload or the store's
-    * rebind) or are admitted here (deprecations/registry.ts): an ignored
-    * `freshnessWindowSeconds` or `freshnessFallback`
-    * (`entry_freshness_fields`, deprecation:entry-freshness-fields), and
-    * `origin: preaggregate` (`entry_origin_preaggregate`,
-    * deprecation:preaggregate-origin). Read before the bind stamps each
-    * table's declared freshness over the entry.
-    */
-   private noteDeprecatedDatabaseFields(entries: FreshnessManifest): void {
-      for (const entry of Object.values(entries)) {
-         const sent = entry as {
-            freshnessWindowSeconds?: unknown;
-            freshnessFallback?: unknown;
-            origin?: unknown;
-         };
-         if (
-            sent.freshnessWindowSeconds !== undefined ||
-            sent.freshnessFallback !== undefined
-         ) {
-            noteDeprecated("entry_freshness_fields");
-         }
-         if (sent.origin === "preaggregate") {
-            noteDeprecated("entry_origin_preaggregate");
-         }
-      }
-   }
-
-   /**
     * Deprecated in 0.28.0, refusal planned for 0.29.0: a bound stored entry
     * a build wrote (it names `builtAt` or `builtAddress`) that names no
     * generation, written before stored generations. Still read, as a build
@@ -1707,7 +1653,6 @@ export class BindingLifecycle implements BoundTables {
       this.stateGeneration++;
       if (update.database) {
          // Every bind, a host's (as given) included.
-         this.noteDeprecatedDatabaseFields(update.database);
          this.noteEntriesWithoutGeneration(update.database);
          const database = this.withRecordedKeyChecks(update.database);
          this.givenDatabaseEntries = update.database;
@@ -1735,7 +1680,6 @@ export class BindingLifecycle implements BoundTables {
       }
       if (update.extracts) {
          this.extractEntries = this.declineStorageTables(update.extracts);
-         this.noteGenerationAliasEntries();
          // An extract generation needs no served copy compiled over it: a
          // query pinned while an extract-only commit compiles reads the
          // generations bound now. A commit that moves the database tier
@@ -2194,7 +2138,8 @@ export class BindingLifecycle implements BoundTables {
             continue;
          }
          const generation =
-            entry && `${entry.physicalTableName}@${entry.builtAt ?? ""}`;
+            entry &&
+            JSON.stringify([entry.physicalTableName, buildIdentity(entry, id)]);
          if (generation === undefined) {
             this.buildFound.delete(id);
          } else if (judged === undefined || judged === generation) {
@@ -2358,9 +2303,11 @@ export class BindingLifecycle implements BoundTables {
 
    /**
     * Which build of each bound table is bound, by content address: its
-    * table, its `dataAsOf` and its `builtAt`, and an extract's generation.
-    * A bind that serves new data for an address changes its identity, and
-    * one that binds the same tables again changes none.
+    * table, its build (domain/generation.ts `buildIdentity`: the address its
+    * generation counts at and the generation) and its `dataAsOf`, stored
+    * table and extract alike. A bind that serves new data for an address
+    * changes its identity, and one that binds the same tables again changes
+    * none.
     *
     * What queries read now: while a commit compiles, the database entries
     * from before it ({@link servedDatabaseEntries}), and the extract
@@ -2370,26 +2317,29 @@ export class BindingLifecycle implements BoundTables {
     */
    boundDataIdentities(): ReadonlyMap<string, string> {
       const out = new Map<string, string>();
-      for (const [address, e] of Object.entries(
-         this.servedDatabaseEntries() ?? {},
-      )) {
-         out.set(
-            address,
-            JSON.stringify([
+      const bound: [string, string, BuildCarrier & { dataAsOf?: string }][] = [
+         ...Object.entries(this.servedDatabaseEntries() ?? {}).map(
+            ([address, e]): [string, string, BuildCarrier] => [
+               address,
                e.tableName,
-               e.dataAsOf ?? null,
-               e.builtAt ?? null,
-            ]),
-         );
-      }
-      for (const [address, e] of Object.entries(this.extractEntries)) {
+               e,
+            ],
+         ),
+         ...Object.entries(this.extractEntries).map(
+            ([address, e]): [string, string, BuildCarrier] => [
+               address,
+               e.physicalTableName,
+               e,
+            ],
+         ),
+      ];
+      for (const [address, table, e] of bound) {
          out.set(
             address,
             JSON.stringify([
-               e.physicalTableName,
-               entryGeneration(e) ?? null,
+               table,
+               buildIdentity(e, address) ?? null,
                e.dataAsOf ?? null,
-               e.builtAt ?? null,
             ]),
          );
       }

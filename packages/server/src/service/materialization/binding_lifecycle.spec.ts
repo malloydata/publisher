@@ -306,7 +306,7 @@ describe("a released lifecycle", () => {
    });
 });
 
-describe("a host's bind counts the deprecated entry fields it sends", () => {
+describe("a host's bind counts a stored entry without a generation", () => {
    let harness: MetricsHarness;
    beforeEach(async () => {
       harness = await startMetricsHarness();
@@ -318,29 +318,6 @@ describe("a host's bind counts the deprecated entry fields it sends", () => {
    });
    const used = (feature: string) =>
       harness.collectCounter("publisher_deprecated_usage_total", { feature });
-
-   it("counts an ignored freshness field and origin: preaggregate on a bind as given, once per entry per bind", async () => {
-      const { source } = recordingSource(() => READ);
-      const b = await lifecycle(source);
-      const sent = {
-         [ADDRESS]: {
-            ...database()[ADDRESS],
-            freshnessWindowSeconds: 3600,
-            origin: "preaggregate",
-         },
-         other: { ...database()[ADDRESS], freshnessFallback: "stale_ok" },
-         plain: database()[ADDRESS],
-      } as unknown as FreshnessManifest;
-      for (let i = 0; i < 2; i++) {
-         await b.bindCompiled({
-            database: sent,
-            databaseAsGiven: true,
-            observed: new Map([[ADDRESS, READ]]),
-         });
-      }
-      expect(await used("entry_freshness_fields")).toBe(4);
-      expect(await used("entry_origin_preaggregate")).toBe(2);
-   });
 
    it("counts a stored entry a build wrote that names no generation, once per entry per bind", async () => {
       const { source } = recordingSource(() => READ);
@@ -362,18 +339,6 @@ describe("a host's bind counts the deprecated entry fields it sends", () => {
          });
       }
       expect(await used("stored_entry_without_generation")).toBe(2);
-   });
-
-   it("counts nothing for entries that send neither", async () => {
-      const { source } = recordingSource(() => READ);
-      const b = await lifecycle(source);
-      await b.bindCompiled({
-         database: database(),
-         databaseAsGiven: true,
-         observed: new Map([[ADDRESS, READ]]),
-      });
-      expect(await used("entry_freshness_fields")).toBe(0);
-      expect(await used("entry_origin_preaggregate")).toBe(0);
    });
 });
 

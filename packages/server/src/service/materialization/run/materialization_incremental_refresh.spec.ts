@@ -250,6 +250,9 @@ describe("buildOneSource: incremental refresh", () => {
          addressScheme: "publisher-stored/1",
          // The run that changed the table.
          advancedBy: "run-1",
+         // The generation the delta wrote, its instruction's. Nothing
+         // recorded the one it started from, so no history is.
+         generation: 1,
          builtGeneration: 1,
       });
    });
@@ -400,9 +403,11 @@ describe("buildOneSource: incremental refresh", () => {
       expect(statements.some((s) => s.startsWith("BEGIN;"))).toBe(false);
       expect(entry.ledger).toMatchObject({
          coveredThrough: "2024-07-01",
-         seededBy: "run-1",
+         generation: 1,
+         seededGeneration: 1,
          advances: [],
       });
+      expect(entry.ledger).not.toHaveProperty("seededBy");
    });
 
    it("records nothing when the rebuilt table has no watermark values", async () => {
@@ -568,6 +573,7 @@ describe("buildOneSource: incremental refresh", () => {
             coveredThrough: "2024-07-01",
             markRule: "zoneless_clock_minus_12h",
             advancedBy: "run-1",
+            generation: 1,
             builtGeneration: 1,
          });
       });

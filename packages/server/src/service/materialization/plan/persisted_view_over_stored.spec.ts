@@ -3,7 +3,7 @@
 
 /**
  * A database persisted view or named query over a database `#(materialize)`
- * source (or its `#@ persist` synonym) is compiled a second time over a copy
+ * source (or its `#(materialize)` synonym) is compiled a second time over a copy
  * of the model that re-roots that source on its build source, so its build
  * reads the source's table.
  */
@@ -24,9 +24,9 @@ const packages = planPackages();
 describe("a persisted view or query compiled over its upstream's table", () => {
    // `a` is query-shaped: its stored copy renames its build source
    // (`source: a is a__mat`), which Malloy names in the build source's
-   // place. `#@ persist` on it is `#(materialize)`'s synonym, and the two
+   // place. `#(materialize)` on it is `#(materialize)`'s synonym, and the two
    // spellings plan alike.
-   for (const spelling of ["#@ persist", "#(materialize)"]) {
+   for (const spelling of ["#(materialize)", "#(materialize)"]) {
       it(`re-roots a query-shaped ${spelling} source for a view and a query over it`, async () => {
          const { c } = await packages.plan({
             "m.malloy": `${RAW}
@@ -326,11 +326,11 @@ source: b is raw -> { select: cat, amt }
 
 source: j is a extend {
   join_one: b on b.cat = cat
-  #@ persist
+  #(materialize)
   view: by_cat is { group_by: cat; aggregate: t is amt.sum(), t2 is b.amt.sum() }
 }
 
-#@ persist
+#(materialize)
 query: q is j -> { group_by: cat; aggregate: t is amt.sum(), t2 is b.amt.sum() }
 
 source: r is a extend {
@@ -369,7 +369,7 @@ source: jm is a extend { join_one: b on b.cat = cat }
          ).toBe(true);
          expect(
             (c.annotationFindings ?? [])
-               // The fixture's bare `#@ persist` lines are deprecated; that is not what this pins.
+               // The fixture's bare `#(materialize)` lines are deprecated; that is not what this pins.
                .filter((f) => f.code !== "deprecated-persist")
                .map((f) => ({
                   subject: (f.subject ?? "").replace(/__[0-9a-f]{8}$/, ""),

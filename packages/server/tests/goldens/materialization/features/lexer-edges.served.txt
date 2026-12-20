@@ -26,7 +26,7 @@ type: `café__served` is {
 
 import "raw.malloy"
 
-#@ persist
+#(materialize)
 source: café is duckdb.virtual('4e081b786c33dd59be75dd1ec6a6edfcc52ce4127044c5c4d86e13de7ca9ee5d')::`café__served` extend {
   measure: summe is größe.sum()
 }
@@ -44,5 +44,5 @@ source: 注文 is duckdb.virtual('69bbd69bdce3e98002c5d5ba4fafc726830b84d674552c
   measure: 件数 is count()
 }
 
-#@ persist
+#(materialize)
 source: via_sql is duckdb.virtual('3fa59124aa4620aedbaa2c2a8ac68247147f0decbdb41b0d91a335acdb0a4a68')::via_sql__served

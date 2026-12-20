@@ -132,19 +132,6 @@ export type BoundBuild = Pick<
    "builtAt" | "ledger" | "generation" | "builtAddress"
 >;
 
-/** Whether `entry` was built before the run started, so the run only carried it forward. */
-export function builtBefore(
-   entry: Pick<ManifestEntry, "builtAt"> | undefined,
-   startedAt: Date | string | number | null | undefined,
-): boolean {
-   const builtAt = Date.parse(entry?.builtAt ?? "");
-   return (
-      startedAt != null &&
-      !Number.isNaN(builtAt) &&
-      builtAt < new Date(startedAt).getTime()
-   );
-}
-
 /**
  * Malloy-facing build manifest: maps a sourceEntityId to the physical table backing
  * that persist source. This is the shape the Malloy runtime consumes when
@@ -176,7 +163,7 @@ export interface BuildManifest {
  *                 one freshness fact a wire entry gives.
  *  - `freshnessWindowSeconds`  the declared window. Absent ⇒ un-gated.
  *  - `freshnessFallback`       what the source answers past the bound
- *                              (`live`, `refuse`; the retired `stale_ok` reads as `refuse`).
+ *                              (`live`, `refuse`).
  */
 export interface FreshnessAwareManifestEntry {
    tableName: string;
@@ -215,7 +202,7 @@ export interface FreshnessAwareManifestEntry {
    connectionName?: string;
    dataAsOf?: string;
    freshnessWindowSeconds?: number;
-   freshnessFallback?: "live" | "refuse" | "stale_ok";
+   freshnessFallback?: "live" | "refuse";
    /**
     * The table's declared `freshness.max`, in seconds, once a snapshot
     * stamps it (`domain/freshness.ts` `withDeclaredFreshness`).

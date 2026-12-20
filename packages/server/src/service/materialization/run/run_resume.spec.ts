@@ -11,6 +11,7 @@ import {
    type MaterializationTarget,
 } from "../../../storage/DatabaseInterface";
 import {
+   generationPastResumed,
    keptByResume,
    resumeDecision,
    RunResumer,
@@ -426,6 +427,7 @@ describe("keptByResume", () => {
          instruction: { physicalTableName: "t", generation: 3 },
          address: "addr-1",
          connection: connection(stampOf(3)) as never,
+         upstreamBuilt: false,
       });
       expect(kept).toMatchObject({ rowCount: 7, reused: "resumed" });
    });
@@ -447,6 +449,7 @@ describe("keptByResume", () => {
                },
                address: "addr-1",
                connection: connection(c.comment) as never,
+               upstreamBuilt: false,
             }),
          ).toBeUndefined();
       }
@@ -456,7 +459,44 @@ describe("keptByResume", () => {
             instruction: { physicalTableName: "t", generation: 3 },
             address: "addr-1",
             connection: connection(stampOf(3)) as never,
+            upstreamBuilt: false,
          }),
+      ).toBeUndefined();
+      // Its stamp still names its build, but a table it reads was built
+      // again in this run: built again over it.
+      expect(
+         await keptByResume({
+            resumed,
+            instruction: { physicalTableName: "t", generation: 3 },
+            address: "addr-1",
+            connection: connection(stampOf(3)) as never,
+            upstreamBuilt: true,
+         }),
+      ).toBeUndefined();
+   });
+
+   it("builds a table it does not keep one past the generation it was recorded at", () => {
+      expect(
+         generationPastResumed(
+            resumed,
+            { physicalTableName: "t", generation: 3 },
+            "addr-1",
+         ),
+      ).toBe(4);
+      // Any other build builds at the generation it was given.
+      expect(
+         generationPastResumed(
+            resumed,
+            { physicalTableName: "t", generation: 5 },
+            "addr-1",
+         ),
+      ).toBeUndefined();
+      expect(
+         generationPastResumed(
+            resumed,
+            { physicalTableName: "other", generation: 3 },
+            "addr-1",
+         ),
       ).toBeUndefined();
    });
 });

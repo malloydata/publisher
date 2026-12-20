@@ -19,12 +19,6 @@
  *   still running is cancelled, and its staging table dropped only once the
  *   cancel is confirmed and its stamp names this run.
  *
- * A target recorded `parked` is a settle of a cut-short swap (cut_swap.ts)
- * that a crash stopped between its two renames, which may have left the
- * name empty. Either kind of run finishes it first (finishParkedSettle): the
- * settle was decided, by the one actor that may change the table, before
- * its first rename, and this only completes or undoes it.
- *
  * Each target so repaired is recorded `failed`. An extract's target needs no
  * repair: its generation's write is one transaction in its destination.
  */
@@ -44,11 +38,7 @@ import {
    runBackupNameOf,
    scratchNameOf,
 } from "./build_table_names";
-import {
-   finishParkedSettle,
-   settleCutSwap,
-   type CommittedBuild,
-} from "./cut_swap";
+import { settleCutSwap, type CommittedBuild } from "./cut_swap";
 import { cancelOrphanedStatements } from "./orphan_statements";
 import { stampNames } from "./table_mark_sql";
 import { readBuildStamp } from "./table_ownership";
@@ -67,7 +57,6 @@ const OPEN_PHASES: ReadonlySet<string> = new Set([
    "building",
    "built",
    "swapping",
-   "parked",
 ]);
 
 /** Whether `target` may have left something in its warehouse. */
@@ -186,38 +175,8 @@ async function repairStoredTarget(
    if (args.inFlight?.has(target.physicalTableName)) return false;
    const connection = await args.connectionFor(handles.connectionName);
    if (!connection) return false;
-   // Writes run on the session that writes the connection's tables.
-   const onWritable =
-      args.onWritable ??
-      (<T>(
-         _name: string,
-         c: MalloyConnection,
-         fn: (c: MalloyConnection) => Promise<T>,
-      ) => fn(c));
-   let phase = target.phase;
-   // A settle stopped between its two renames: finished (or undone) first,
-   // whoever's run it was, so the name is not left empty.
-   if (phase === "parked") {
-      const parked = scratchNameOf(target.physicalTableName, run.id);
-      const finished = await onWritable(
-         handles.connectionName,
-         connection,
-         (connection) =>
-            finishParkedSettle({
-               connection,
-               physicalTableName: target.physicalTableName,
-               parked,
-               backup: (target.owes ?? []).find((name) => name !== parked),
-            }),
-      );
-      if (finished.restored) args.onSettledName?.();
-      owes.push(...finished.owes);
-      if (!finished.done) return false;
-      // What is left is read again as the swap it settled.
-      phase = "swapping";
-   }
    // Its own statements only (its run tag, its backend): no table changes.
-   if (phase === "building") {
+   if (target.phase === "building") {
       const stopped = await cancelOrphanedStatements(
          connection,
          run.id,
@@ -227,9 +186,7 @@ async function repairStoredTarget(
       if (!stopped) return false;
    }
    if (run.metadata?.mode === "orchestrated") {
-      for (const name of await leftBehind(connection, target)) {
-         if (!owes.includes(name)) owes.push(name);
-      }
+      owes.push(...(await leftBehind(connection, target)));
       if (owes.length > 0) {
          logger.info(
             "Recorded what an interrupted host-instructed run left; its host's re-send settles it",
@@ -244,12 +201,13 @@ async function repairStoredTarget(
    }
    // Standalone: the repair writes, so on the session that writes the
    // connection's tables.
-   const key = {
-      materializationId: target.materializationId,
-      environmentId: target.environmentId,
-      sourceEntityId: target.sourceEntityId,
-      physicalTableName: target.physicalTableName,
-   };
+   const onWritable =
+      args.onWritable ??
+      (<T>(
+         _name: string,
+         c: MalloyConnection,
+         fn: (c: MalloyConnection) => Promise<T>,
+      ) => fn(c));
    return onWritable(handles.connectionName, connection, async (connection) => {
       const dialect = connection.dialectName;
       const exec = async (sql: string) => {
@@ -258,7 +216,7 @@ async function repairStoredTarget(
       // A swap cut short. Where the swap is one transaction there is no
       // backup to find, and the probes find none (a repair is rare: they are
       // not gated as a re-send's are).
-      if (phase === "swapping" && target.generation !== null) {
+      if (target.phase === "swapping" && target.generation !== null) {
          const settled = await settleCutSwap({
             connection,
             physicalTableName: target.physicalTableName,
@@ -268,28 +226,8 @@ async function repairStoredTarget(
             cutRun: run.id,
             settlingRun: run.id,
             ...(args.committed ? { committed: args.committed } : {}),
-            // Its park recorded on this target first (cut_swap.ts).
-            intent: {
-               record: ({ parked, backup }) =>
-                  args.store.writeMaterializationTarget({
-                     ...key,
-                     phase: "parked",
-                     owes: [parked, backup],
-                  }),
-               clear: (owed) =>
-                  args.store.writeMaterializationTarget({
-                     ...key,
-                     phase: "swapping",
-                     owes: owed,
-                  }),
-            },
          });
-         // What the settle owes now, and this run's scratch copy until
-         // the drop below succeeds.
-         const scratch = scratchNameOf(target.physicalTableName, run.id);
-         const keepScratch = owes.includes(scratch);
-         owes.splice(0, owes.length, ...settled.owes);
-         if (keepScratch && !owes.includes(scratch)) owes.push(scratch);
+         owes.push(...settled.owes);
          if ((settled.settled?.length ?? 0) > 0) args.onSettledName?.();
          if (settled.refuse !== undefined) return false;
       }
@@ -298,10 +236,6 @@ async function repairStoredTarget(
       await exec(
          `DROP TABLE IF EXISTS ${TablePath.renderManifest(scratchNameOf(target.physicalTableName, run.id), dialect)}`,
       );
-      const scratchAt = owes.indexOf(
-         scratchNameOf(target.physicalTableName, run.id),
-      );
-      if (scratchAt >= 0) owes.splice(scratchAt, 1);
       const staging = await stagingOwner(connection, target);
       if (staging === "other") {
          owes.push(target.stagingTableName!);

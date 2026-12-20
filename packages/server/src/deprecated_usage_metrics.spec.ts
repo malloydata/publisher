@@ -284,31 +284,26 @@ describe("publisher_deprecated_usage_total", () => {
 
       it("counts the deprecated forms a loaded package's warnings name", async () => {
          recordDeprecatedFindings([
-            { code: "storage-rewritten" },
-            { code: "storage-rewritten" },
-            { code: "freshness-stale-ok-retired" },
-            { code: "storage-rewritten-key" },
-            { code: "deprecated-persist" },
-            { code: "deprecated-persist-keys" },
+            { code: "persist-retired" },
+            { code: "storage-retired" },
             {},
          ]);
          recordDeprecatedFindings(undefined);
-         expect(await used("storage_rewrite")).toBe(2);
-         expect(await used("stale_ok")).toBe(1);
-         // A bare `#@ persist` and a keyed one: both the directive.
-         expect(await used("persist_directive")).toBe(2);
+         // Each retired form fails the load: no register entry counts it.
+         expect(await used("persist_directive")).toBe(0);
+         expect(await used("storage_rewrite")).toBe(0);
       });
    });
 
    describe("the warnings the register logs", () => {
-      it("keeps each warning's text and code, and logs a lineage once", async () => {
+      it("keeps each warning's text, and logs a lineage once", async () => {
          const warn = spyOn(logger, "warn");
          try {
-            const lineage = ["register-probe", "pkg", "src"];
             for (let i = 0; i < 2; i++) {
-               noteDeprecated("build_instruction_destination", {
-                  lineage,
-                  fields: { packageName: "pkg", sourceEntityId: "src" },
+               noteDeprecated("package_patch", {
+                  lineage: ["register-probe", "pkg"],
+                  fields: { packageName: "pkg" },
+                  vars: { packageName: "pkg" },
                });
             }
             noteDeprecated("package_patch", {
@@ -318,25 +313,15 @@ describe("publisher_deprecated_usage_total", () => {
             const lines = (warn.mock.calls as unknown[][]).map(
                ([message, fields]) => [String(message), fields],
             );
-            expect(lines).toEqual([
-               [
-                  "A build instruction names a destination for a stored table of a managed connection, which is ignored: the table is built in the connection. Deprecated in 0.26.0, refusal (400) planned for 0.28.0: omit destination for a stored table",
-                  {
-                     code: "deprecated-build-instruction-destination",
-                     packageName: "pkg",
-                     sourceEntityId: "src",
-                  },
-               ],
-               [
-                  "PATCH .../packages/pkg is deprecated and will be removed. To rebind a published version to a build manifest, use PUT .../packages/pkg/versions/{version}/manifest; to change a package's content, publish it again, as a new version when versioning is on.",
-                  { packageName: "pkg" },
-               ],
-            ]);
+            const line = [
+               "PATCH .../packages/pkg is deprecated and will be removed. To rebind a published version to a build manifest, use PUT .../packages/pkg/versions/{version}/manifest; to change a package's content, publish it again, as a new version when versioning is on.",
+               { packageName: "pkg" },
+            ];
+            expect(lines).toEqual([line, line]);
          } finally {
             warn.mockRestore();
          }
-         expect(await used("build_instruction_destination")).toBe(2);
-         expect(await used("package_patch")).toBe(1);
+         expect(await used("package_patch")).toBe(3);
       });
 
       it("logs the projects key's own warning, and none for another old setting name", () => {

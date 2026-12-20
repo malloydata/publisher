@@ -65,9 +65,9 @@ const MODEL = [
    `source: base is warehouse.sql("SELECT 'live' AS who, 1 AS k")`,
    '#(materialize) name="named_t"',
    "source: named is base -> { group_by: who }",
-   "#@ persist",
+   "#(materialize)",
    "source: twin is base -> { group_by: who }",
-   "#@ persist",
+   "#(materialize)",
    "source: solo is base -> { group_by: k }",
    "",
 ].join("\n");

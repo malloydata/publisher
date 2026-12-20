@@ -46,13 +46,6 @@ function loggingCheckpoint(
       handles: async (extra) => {
          log.push(`handles:${JSON.stringify(extra)}`);
       },
-      settling: async (intent, owes = []) => {
-         log.push(
-            intent
-               ? `settling:${intent.parked},${intent.backup}`
-               : `settled:${owes.join(",")}`,
-         );
-      },
       owe: async (names) => {
          log.push(`owe:${names.join(",")}`);
       },
@@ -310,60 +303,5 @@ describe("RunTargets", () => {
       });
       await expect(checkpoint.failed()).resolves.toBeUndefined();
       await expect(checkpoint.phase("building")).rejects.toThrow(/store down/);
-   });
-});
-
-describe("a re-send's settle record (#2808)", () => {
-   it("writes the target parked, owing the scratch and the backup, then back to planned with what it owes", async () => {
-      const writes: Record<string, unknown>[] = [];
-      const targets = new RunTargets(
-         {
-            writeMaterializationTarget: async (w) => {
-               writes.push(w as unknown as Record<string, unknown>);
-            },
-            writeMaterializationTargets: async () => {},
-         },
-         "run-b",
-         "env",
-      );
-      const checkpoint = targets.of({
-         sourceEntityId: "a",
-         kind: "stored",
-         address: "a",
-         generation: 2,
-         physicalTableName: "orders",
-         connectionName: "wh",
-      });
-      await checkpoint.settling({ parked: "orders_r1", backup: "orders_o1" });
-      await checkpoint.settling(undefined, ["orders_o1"]);
-      expect(writes.map((w) => [w.materializationId, w.phase, w.owes])).toEqual(
-         [
-            ["run-b", "parked", ["orders_r1", "orders_o1"]],
-            ["run-b", "planned", ["orders_o1"]],
-         ],
-      );
-   });
-
-   it("throws when the store does not take the record", async () => {
-      const targets = new RunTargets(
-         {
-            writeMaterializationTarget: async () => {
-               throw new Error("refused");
-            },
-            writeMaterializationTargets: async () => {},
-         },
-         "run-b",
-         "env",
-      );
-      const checkpoint = targets.of({
-         sourceEntityId: "a",
-         kind: "stored",
-         address: "a",
-         physicalTableName: "orders",
-         connectionName: "wh",
-      });
-      await expect(
-         checkpoint.settling({ parked: "orders_r1", backup: "orders_o1" }),
-      ).rejects.toThrow("refused");
    });
 });

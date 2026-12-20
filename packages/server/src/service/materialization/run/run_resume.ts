@@ -370,13 +370,31 @@ export async function resumedTargetsOf(
    );
 }
 
+/** The record of the table the run being resumed swapped in for `instruction`. */
+function resumedTargetOf(
+   resumed: ResumedTargets | undefined,
+   instruction: Pick<BuildInstruction, "physicalTableName" | "generation">,
+   address: string,
+): MaterializationTarget | undefined {
+   // Exactly as recorded, as the run store matches a re-send's record.
+   const target = resumed?.find(
+      (t) =>
+         t.address === address &&
+         t.physicalTableName === instruction.physicalTableName,
+   );
+   return target && target.generation === instruction.generation
+      ? target
+      : undefined;
+}
+
 /**
  * The entry of the table the run being resumed already swapped into place
  * for `instruction`, to commit again rather than build: the same generation
  * of the same address into the same table, which the table's build stamp
  * still names (a dialect whose marks Publisher cannot read takes the record
- * alone). Undefined when it must be built: no such record, a table rebuilt,
- * dropped or unreadable since.
+ * alone), over no upstream this run built again. Undefined when it must be
+ * built: no such record, a table rebuilt, dropped or unreadable since, or
+ * an upstream built in this run (the table was built over its old copy).
  */
 export async function keptByResume(args: {
    resumed: ResumedTargets | undefined;
@@ -384,17 +402,12 @@ export async function keptByResume(args: {
    /** The content address the build is at, which its stamp names. */
    address: string;
    connection: Pick<MalloyConnection, "runSQL" | "dialectName">;
+   /** A stored table this source reads was built in this run. */
+   upstreamBuilt: boolean;
 }): Promise<ManifestEntry | undefined> {
    const { instruction, address } = args;
-   // Exactly as recorded, as the run store matches a re-send's record.
-   const target = args.resumed?.find(
-      (t) =>
-         t.address === address &&
-         t.physicalTableName === instruction.physicalTableName,
-   );
-   if (!target || target.generation !== instruction.generation) {
-      return undefined;
-   }
+   const target = resumedTargetOf(args.resumed, instruction, address);
+   if (!target || args.upstreamBuilt) return undefined;
    const stamp = await readBuildStamp(
       databaseTableSite(args.connection),
       instruction.physicalTableName,
@@ -403,7 +416,7 @@ export async function keptByResume(args: {
       stamp !== "unsupported" &&
       !(
          typeof stamp === "object" &&
-         stampNames(stamp, address, target.generation) &&
+         stampNames(stamp, address, target.generation!) &&
          (stamp.run === undefined || stamp.run === target.materializationId)
       )
    ) {
@@ -413,4 +426,21 @@ export async function keptByResume(args: {
       ...(target.entry as unknown as ManifestEntry),
       reused: RESUMED,
    };
+}
+
+/**
+ * The generation a resume builds `instruction`'s table at when it does not
+ * keep it ({@link keptByResume}): one past the generation the run it resumes
+ * swapped in, which the minter handed out again so the table could be kept
+ * (run_instructions.ts, `resumedGenerations`) and which was then the newest
+ * at the address, so the next is free. Undefined for any other build, which
+ * builds at the generation it was given.
+ */
+export function generationPastResumed(
+   resumed: ResumedTargets | undefined,
+   instruction: Pick<BuildInstruction, "physicalTableName" | "generation">,
+   address: string,
+): number | undefined {
+   const target = resumedTargetOf(resumed, instruction, address);
+   return target ? target.generation! + 1 : undefined;
 }

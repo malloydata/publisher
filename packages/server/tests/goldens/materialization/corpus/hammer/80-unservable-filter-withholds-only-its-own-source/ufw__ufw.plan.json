@@ -1,53 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 26,
-              "line": 4
-            },
-            "start": {
-              "character": 0,
-              "line": 4
-            }
-          },
-          "url": "<hammer>/ufw/ufw.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"big_orders\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "ufw.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ufw_big\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "big_orders"
-      },
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 28,
-              "line": 15
-            },
-            "start": {
-              "character": 0,
-              "line": 15
-            }
-          },
-          "url": "<hammer>/ufw/ufw.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"north_orders\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "ufw.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ufw_north\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "north_orders"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -88,7 +41,6 @@
         "persist": {
           "name": "ufw_big"
         },
-        "persistSynonym": true,
         "sourceID": "big_orders@<hammer>/ufw/ufw.malloy",
         "sourceName": "big_orders",
         "storedColumns": [
@@ -129,7 +81,6 @@
         "persist": {
           "name": "ufw_north"
         },
-        "persistSynonym": true,
         "sourceID": "north_orders@<hammer>/ufw/ufw.malloy",
         "sourceName": "north_orders",
         "storedColumns": [
@@ -218,7 +169,7 @@
         "refresh": null,
         "sourceEntityId": "e0d50ea5b11bf6b945381eeb528185556dddc0bc16c0dc9e9f6b242d53742b33",
         "sourceID": "big_orders@<hammer>/ufw/ufw.malloy",
-        "sql": "sha256:246af13178fb637e"
+        "sql": "sha256:c97a56adba635f7e"
       },
       "north_orders@<hammer>/ufw/ufw.malloy": {
         "addressScheme": "publisher-stored/1",
@@ -250,7 +201,7 @@
         "refresh": null,
         "sourceEntityId": "5d0f530e2598ab3731a1b59d7fb6e793179f1826a67c2427784d81691780a510",
         "sourceID": "north_orders@<hammer>/ufw/ufw.malloy",
-        "sql": "sha256:246af13178fb637e"
+        "sql": "sha256:32df018291079cf9"
       }
     }
   }

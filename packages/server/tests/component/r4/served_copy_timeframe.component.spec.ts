@@ -69,10 +69,10 @@ source: stored_ext is stored extend {
 }
 `;
 
-const persistModel = `##! experimental { persistence }
+const queryModel = `##! experimental { persistence }
 source: ev is duckdb.table('ev')
 
-#@ persist
+#(materialize)
 source: monthly is ev -> {
   group_by: m is d.month, h is ts.hour
   aggregate: total is amt.sum()
@@ -91,16 +91,17 @@ function timeframes(fields: { name: string; type: unknown }[]) {
 
 describe("R4: a stored timeframe truncation keeps its timeframe in the served copy", () => {
    let fixture: R4Fixture;
-   let persisted: R4Fixture;
+   let queryShaped: R4Fixture;
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": model, "base.malloy": baseModel },
          seedSql,
          materialize: true,
       });
-      persisted = await buildScenario({
-         files: { "m.malloy": persistModel },
+      queryShaped = await buildScenario({
+         files: { "m.malloy": queryModel },
          seedSql,
+         materialize: true,
       });
    });
    afterAll(async () => {
@@ -252,9 +253,9 @@ describe("R4: a stored timeframe truncation keeps its timeframe in the served co
 
    itLeavesNoServedCopyProblem(() => fixture);
 
-   it("restores the timeframe of a #@ persist query's output column", async () => {
-      const run = await persisted.run({
-         name: "persist",
+   it("restores the timeframe of a query-shaped #(materialize) source's output column", async () => {
+      const run = await queryShaped.run({
+         name: "query-shaped",
          malloy:
             "run: monthly -> { group_by: m, h; aggregate: t is total.sum(); order_by: h }",
       });

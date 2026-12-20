@@ -76,6 +76,7 @@ export const ANNOTATION_FINDING_CODES = [
    "persist-invalid",
    "persist-unparseable",
    "persist-unknown-key",
+   "persist-retired",
    "persist-retired-key",
    "persist-view-invalid",
    "persist-view-unparseable",
@@ -143,8 +144,6 @@ export const ANNOTATION_FINDING_CODES = [
    "rollup-not-built",
    "materialization-table-collision",
    // Advisories, which build.
-   "deprecated-persist",
-   "deprecated-persist-keys",
    "materialize-pair-full-refresh",
    "materialize-inline-column-live",
    "materialize-extension-full-refresh",
@@ -260,13 +259,9 @@ export const INCREMENTAL_STEP_REASONS = [
    // boundary describes: a reseed or a delta landed whose manifest the
    // ledger never received.
    "table_rebuilt_since_ledger",
-   // Retired in 0.27.0 with the per-process ledger (a boundary is read off a
-   // committed manifest): never counted, kept for one release so a query on
-   // them reads zero rather than an unknown value.
-   // deprecation:incremental-step-ledger-reasons (removeIn 0.28.0)
-   "ledger_unreadable",
-   "ledger_unheld",
+   // The delta could not be planned.
    "plan_error",
+   // A merge's delta held one `merge_key=` value twice, so it was rolled back.
    "merge_key_not_unique",
    // An incremental extension that could not prove it last read its
    // incremental parent's immediately prior table, so it rebuilds.

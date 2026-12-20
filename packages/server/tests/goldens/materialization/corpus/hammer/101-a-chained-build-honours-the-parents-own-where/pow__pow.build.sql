@@ -6,21 +6,7 @@
 -- sourceID: daily@<hammer>/pow/pow.malloy
 -- connection: orders_pg
 -- sourceEntityId: 383bb9eb615c9d3cdd752c5b74113d3362ce9a838d825049abfe60b978d30d22
--- compiler key: da948460b5d6502931ca9f86fd869d810bbdf141b4a9533d3255071595e54840
--- build SQL:
-SELECT 
-   base."order_date" as "order_date",
-   COALESCE(SUM(base."amount"),0) as "total_amount"
-FROM public.pow_orders as base
-GROUP BY 1
-ORDER BY 1 desc NULLS LAST
-
--- ==== source rollup
--- sourceID: rollup@<hammer>/pow/pow.malloy
--- connection: orders_pg
--- reads: daily@<hammer>/pow/pow.malloy
--- sourceEntityId: c0054687bfac8049652e7cad7ae68cae76a6d55ab8f590e8853f033bafb223ea
--- compiler key: ac73059f2d2e96c361028db929c2655c05cee2fb50faac3574446180a1367142
+-- compiler key: 73f1ce96382b41ee1eee6627cac60da8afd93d41fd7eb8639e91171721c91cf2
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -31,34 +17,54 @@ WITH __stage0 AS (
   ORDER BY 1 desc NULLS LAST
 )
 SELECT 
-   COALESCE(SUM(base."total_amount"),0) as "grand_total"
+   base."order_date" as "order_date",
+   base."total_amount" as "total_amount"
 FROM __stage0 as base
 WHERE base."total_amount">100
--- build SQL with every other planned source built:
+
+-- ==== source rollup
+-- sourceID: rollup@<hammer>/pow/pow.malloy
+-- connection: orders_pg
+-- reads: daily@<hammer>/pow/pow.malloy
+-- sourceEntityId: c0054687bfac8049652e7cad7ae68cae76a6d55ab8f590e8853f033bafb223ea
+-- compiler key: 28594a3d3b74a30f28b916becaad3cb67395d2f8a784002d93065ab8e7cbf991
+-- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."order_date" as "order_date",
+     COALESCE(SUM(base."amount"),0) as "total_amount"
+  FROM public.pow_orders as base
+  GROUP BY 1
+  ORDER BY 1 desc NULLS LAST
+)
+, __stage1 AS (
+  SELECT 
+     base."order_date" as "order_date",
+     base."total_amount" as "total_amount"
+  FROM __stage0 as base
+  WHERE base."total_amount">100
+)
+, __stage2 AS (
+  SELECT 
+     COALESCE(SUM(base."total_amount"),0) as "grand_total"
+  FROM __stage1 as base
+  WHERE base."total_amount">100
+)
 SELECT 
-   COALESCE(SUM(base."total_amount"),0) as "grand_total"
-FROM built.daily as base
-WHERE base."total_amount">100
+   base."grand_total" as "grand_total"
+FROM __stage2 as base
+-- build SQL with every other planned source built:
+WITH __stage0 AS (
+  SELECT 
+     COALESCE(SUM(base."total_amount"),0) as "grand_total"
+  FROM built.daily as base
+  WHERE base."total_amount">100
+)
+SELECT 
+   base."grand_total" as "grand_total"
+FROM __stage0 as base
 
 -- generated files
-
--- ==== <hammer>/pow/pow.malloy
-##! experimental.persistence
-
-source: orders is orders_pg.table('public.pow_orders')
-
-                           
-source: daily is orders -> {
-  group_by: order_date
-  aggregate: total_amount is amount.sum()
-} extend {
-  where: total_amount > 100
-}
-
-                            
-source: rollup is daily -> {
-  aggregate: grand_total is total_amount.sum()
-}
 
 -- ==== <hammer>/pow/pow.malloy.0.materialize-build.malloy
 ##! experimental.persistence
@@ -66,10 +72,12 @@ source: rollup is daily -> {
 import { daily__mat } from 'pow.malloy.0.materialize-level.malloy'
 source: orders is orders_pg.table('public.pow_orders')
 
-                           
-source: daily is daily__mat
+#(materialize) name="pow_daily"
+source: daily is daily__mat extend {
+  where: total_amount > 100
+}
 
-                            
+#(materialize) name="pow_rollup"
 source: rollup is daily -> {
   aggregate: grand_total is total_amount.sum()
 }
@@ -79,14 +87,21 @@ source: rollup is daily -> {
 import { daily__mat__base is daily } from 'pow.malloy'
 
 #@ persist name="pow_daily"
-source: daily__mat is daily__mat__base
+source: daily__mat is daily__mat__base -> {
+  select:
+    order_date,
+    total_amount
+}
 
 -- ==== <hammer>/pow/pow.malloy.1.materialize-level.malloy
 ##! experimental.persistence
 import { rollup__mat__base is rollup } from 'pow.malloy.0.materialize-build.malloy'
 
 #@ persist name="pow_rollup"
-source: rollup__mat is rollup__mat__base
+source: rollup__mat is rollup__mat__base -> {
+  select:
+    grand_total
+}
 
 -- ==== <hammer>/pow/pow.malloy.materialize.malloy
 ##! experimental.persistence

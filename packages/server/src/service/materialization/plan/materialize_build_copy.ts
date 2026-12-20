@@ -539,17 +539,64 @@ export function crossFileCopyTexts(args: {
       importOf: (written: string) => string | undefined;
    }[];
    liftAccess?: boolean;
+   /**
+    * The stored sources the parent's own declaration joins, declared in its
+    * file, each re-rooted in `parentCopy` on its build source, imported from
+    * `importFrom` (a path from the parent's file): the reads a query over
+    * the parent makes through those joins read their tables, as through a
+    * parent whose build source is the source itself.
+    */
+   parentSides?: readonly {
+      plan: MaterializePlan;
+      declaration: TermUse;
+      importFrom: string;
+   }[];
+   /**
+    * For each `import` the parent's file writes of a file whose stored
+    * sources the parent joins, the path to that file's copy with those
+    * sources re-rooted; undefined keeps the import.
+    */
+   parentImportOf?: (written: string) => string | undefined;
 }):
    | { copy: string; parentCopy: string; betweenCopies: string[] }
    | { reason: string } {
    const { plan, parent } = args;
    const reroot = parentRerootEdit(args.parentText, plan, parent);
    if (reroot === undefined) return { reason: PARENT_NOT_REROOTED };
-   let parentCopy = applyEdits(args.parentText, [reroot]);
+   const sideEdits: TextEdit[] = [];
+   for (const side of args.parentSides ?? []) {
+      const from = offsetOf(args.parentText, side.declaration.range.start);
+      const to = offsetOf(args.parentText, side.declaration.range.end);
+      if (from < 0 || to < from) return { reason: PARENT_NOT_REROOTED };
+      const rerooted = rerootOnBuildSource(
+         args.parentText.slice(from, to),
+         side.plan,
+      );
+      if (rerooted === undefined) return { reason: PARENT_NOT_REROOTED };
+      sideEdits.push({ start: from, end: to, insert: rerooted });
+   }
+   const sideImports = args.parentImportOf
+      ? importRewrites(args.parentText, args.parentImportOf)
+      : [];
+   if (sideImports === undefined)
+      return { reason: PARENT_IMPORT_NOT_REWRITTEN };
+   let parentCopy = applyEdits(args.parentText, [
+      reroot,
+      ...sideEdits,
+      ...sideImports,
+   ]);
    if (parentCopy === undefined) return { reason: PARENT_NOT_REROOTED };
    const at = afterModelHeader(parentCopy);
-   const line = `import { ${identifier(parent.buildSourceName)} } from ${stringLiteral(args.buildSourceFrom)}\n`;
-   parentCopy = `${parentCopy.slice(0, at)}${line}${parentCopy.slice(at)}`;
+   const lines = [
+      ...new Set([
+         `import { ${identifier(parent.buildSourceName)} } from ${stringLiteral(args.buildSourceFrom)}\n`,
+         ...(args.parentSides ?? []).map(
+            (side) =>
+               `import { ${identifier(side.plan.buildSourceName)} } from ${stringLiteral(side.importFrom)}\n`,
+         ),
+      ]),
+   ].join("");
+   parentCopy = `${parentCopy.slice(0, at)}${lines}${parentCopy.slice(at)}`;
    const own = ownAndParentEdits(
       args.text,
       plan,

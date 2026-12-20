@@ -67,15 +67,15 @@ interface Mechanism {
    storesTotal?: boolean;
 }
 
-const PERSIST_A = `#@ persist name="dr_a"
+const PERSIST_A = `#(materialize) name="dr_a"
 source: a is raw -> { select: cat, amt }
 `;
 
 const MECHANISMS: Mechanism[] = [
    {
-      // A `#(materialize)` extension builds over its `#@ persist` parent's
+      // A `#(materialize)` extension builds over its `#(materialize)` parent's
       // table (a query over it would build from the warehouse).
-      label: "#(materialize) extension over #@ persist",
+      label: "#(materialize) extension over #(materialize)",
       files: {
          "m.malloy": `${HEAD}${PERSIST_A}
 #(materialize) name="dr_b"
@@ -181,7 +181,7 @@ source: s is a extend {
       storesTotal: true,
    },
    {
-      label: "rollup over an inherited #@ persist",
+      label: "rollup over an inherited #(materialize)",
       files: {
          "m.malloy": `${HEAD}${PERSIST_A}
 source: rolled is a extend {
@@ -196,9 +196,9 @@ source: rolled is a extend {
       servedBy: "rollup",
    },
    {
-      label: "rollup over its own #@ persist",
+      label: "rollup over its own #(materialize)",
       files: {
-         "m.malloy": `${HEAD}#@ persist name="dr_a"
+         "m.malloy": `${HEAD}#(materialize) name="dr_a"
 source: a is raw -> { select: cat, amt } extend {
   #(rollup) grain=["cat"]
   measure: total is amt.sum()
@@ -211,7 +211,7 @@ source: a is raw -> { select: cat, amt } extend {
       servedBy: "rollup",
    },
    {
-      label: "rollup over a #@ persist source in another file",
+      label: "rollup over a #(materialize) source in another file",
       files: {
          "base.malloy": `${HEAD}${PERSIST_A}`,
          "m.malloy": `##! experimental { persistence }

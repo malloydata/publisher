@@ -54,10 +54,10 @@ const ENV = "e1";
 const PKG = "pkg";
 
 const MODEL = `##! experimental.persistence
-#@ persist
+#(materialize)
 source: drawn is duckdb.sql("""SELECT random() AS r""")
 
-#@ persist
+#(materialize)
 source: down is drawn -> { select: r }
 
 source: ev is duckdb.table('ev')

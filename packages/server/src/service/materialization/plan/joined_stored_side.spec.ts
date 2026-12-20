@@ -84,7 +84,7 @@ async function planned(files: string) {
 }
 
 describe("a build over a joined stored side", () => {
-   for (const spelling of ["#(materialize)", "#@ persist"]) {
+   for (const spelling of ["#(materialize)", "#(materialize)"]) {
       it(
          `reads the joined ${spelling} side's table, not its origin, and builds after it`,
          async () => {
