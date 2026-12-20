@@ -1,0 +1,244 @@
+{
+  "release": "0.28.1",
+  "plan": "this ledger (patch plan; no plan review: no fix touches an ask category)",
+  "previous": "0.28.0",
+  "patchGates": "API spec unchanged; no error code, reason value, message text or default changes; consumer plan-diff clean",
+  "caps": {
+    "fixes": 5,
+    "patchesPerDay": 1
+  },
+  "spent": {
+    "linuxMinutes": 0,
+    "crossPlatformMinutes": 0,
+    "toolCalls": 0
+  },
+  "namedExceptions": [],
+  "steps": [
+    {
+      "id": "fix-2787",
+      "dependsOn": [],
+      "inputs": {
+        "issue": 2787,
+        "pr": 2803,
+        "title": "Run resume: the interrupted run's mark written under the package lock"
+      },
+      "regressionTest": "resume spec: the mark is written while the package lock is held",
+      "rolloutCheck": "no interrupted-run resume error after deploy",
+      "doneCheck": "test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset",
+      "status": "claimed",
+      "claimedBy": "fix agent (coordinator session)",
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "fix-2785",
+      "dependsOn": [],
+      "inputs": {
+        "issue": 2785,
+        "pr": 2804,
+        "title": "Freshness: a policy PATCH re-checks an extract's own freshness.max under the proposed window"
+      },
+      "regressionTest": "policy PATCH spec: an extract whose freshness.max exceeds the proposed window is judged under it",
+      "rolloutCheck": "policy PATCHes behave as before for extracts within bound",
+      "doneCheck": "test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset",
+      "status": "claimed",
+      "claimedBy": "fix agent (coordinator session)",
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "fix-2788",
+      "dependsOn": [],
+      "inputs": {
+        "issue": 2788,
+        "pr": 2805,
+        "title": "Graceful shutdown on SIGINT and SIGBREAK"
+      },
+      "regressionTest": "signal spec: SIGINT (and SIGBREAK on Windows) drains as SIGTERM does",
+      "rolloutCheck": "cross-platform: clean shutdown on Ctrl+C",
+      "doneCheck": "test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset",
+      "status": "claimed",
+      "claimedBy": "fix agent (coordinator session)",
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": [],
+      "crossPlatform": true
+    },
+    {
+      "id": "fix-2786",
+      "dependsOn": [],
+      "inputs": {
+        "issue": 2786,
+        "pr": 2806,
+        "title": "A stop or the run deadline ends a build's queued wait for a session"
+      },
+      "regressionTest": "scheduler spec: a stop during a queued session wait ends the wait",
+      "rolloutCheck": "no builds stuck past their deadline",
+      "doneCheck": "test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset",
+      "status": "claimed",
+      "claimedBy": "fix agent (coordinator session)",
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "fix-2808",
+      "dependsOn": [],
+      "inputs": {
+        "issue": 2808,
+        "pr": 2812,
+        "title": "A settle's park recorded before its first rename, finished at boot"
+      },
+      "regressionTest": "settle spec: a crash between the renames is finished at boot",
+      "rolloutCheck": "no empty table names after a restart mid-swap",
+      "doneCheck": "test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset",
+      "status": "claimed",
+      "claimedBy": "fix agent (coordinator session)",
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "merge-2787",
+      "dependsOn": [
+        "fix-2787"
+      ],
+      "inputs": {
+        "pr": 2803
+      },
+      "doneCheck": "squash-merged at the reviewed head; main moved; issue In release",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "merge-2785",
+      "dependsOn": [
+        "fix-2785",
+        "merge-2787"
+      ],
+      "inputs": {
+        "pr": 2804
+      },
+      "doneCheck": "squash-merged at the reviewed head; main moved; issue In release",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "merge-2788",
+      "dependsOn": [
+        "fix-2788",
+        "merge-2785"
+      ],
+      "inputs": {
+        "pr": 2805
+      },
+      "doneCheck": "squash-merged at the reviewed head; main moved; issue In release",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "merge-2786",
+      "dependsOn": [
+        "fix-2786",
+        "merge-2788"
+      ],
+      "inputs": {
+        "pr": 2806
+      },
+      "doneCheck": "squash-merged at the reviewed head; main moved; issue In release",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "merge-2808",
+      "dependsOn": [
+        "fix-2808",
+        "merge-2786"
+      ],
+      "inputs": {
+        "pr": 2812
+      },
+      "doneCheck": "squash-merged at the reviewed head; main moved; issue In release",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "gates-on-main",
+      "dependsOn": [
+        "merge-2808"
+      ],
+      "inputs": {},
+      "doneCheck": "release gate marks on main's head (upgrade, main-thread; cross-platform where a fix is platform-sensitive)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "announce",
+      "dependsOn": [
+        "gates-on-main"
+      ],
+      "inputs": {
+        "issue": 2227
+      },
+      "doneCheck": "hold-release set; comment on #2227 that 0.28.1 releases in two hours unless held",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "release",
+      "dependsOn": [
+        "announce"
+      ],
+      "inputs": {},
+      "doneCheck": "window passed with no objection; hold lifted; 0.28.1 on npm and Docker; hold set again if another patch is queued",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "confirm",
+      "dependsOn": [
+        "release"
+      ],
+      "inputs": {},
+      "doneCheck": "each fix's rollout check passed downstream; issues handed to the rollout agent",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    }
+  ],
+  "routedOut": [
+    {
+      "to": "0.29.0",
+      "issue": 2815,
+      "why": "changes message text, which fails the patch gates"
+    }
+  ]
+}

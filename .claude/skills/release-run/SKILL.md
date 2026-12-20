@@ -120,7 +120,9 @@ answer. Post it once a day, or when every lane is blocked. Write each answer bac
 - A patch lands on `main`: merge `main` into the train once.
 - Checkpoints: the heavy tier on the train tip daily if it changed, after a PR touching processes,
   file paths, storage or locks boards, and once at release. On a failure, bisect over the boardings
-  since the last green checkpoint (the bisect script is not built yet; do it by hand).
+  since the last green checkpoint: `train.mjs bisect --test "<command>"` lists them, and with
+  `--execute` finds the first that fails. Take a PR off the train with `train.mjs drop <pr>`, which
+  rebuilds it onto `train/<v>-next`; that branch replaces the train once its CI is green.
 - Consumer tier: before release, at the last checkpoint, the downstream consumer runs its own checks
   (its load test and plan-diff) against the train tip. Record the result as a ledger row; a break is
   fixed on the train while the PR that caused it is still open.

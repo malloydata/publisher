@@ -10,7 +10,9 @@ workflow owns what, and the publishing rules that bite.
 
 ## CI
 
-`build.yml` is the entry point (pushes and PRs). It does not run the test suites itself: it holds
+`build.yml` is the entry point (pushes and PRs, and a release train's tip: a push to `train/**`,
+or a dispatch whose `checkpoint` input also starts `release-gates.yml` and `hammer-nightly.yml` on
+the train; docs/release-process.md). It does not run the test suites itself: it holds
 `lint` (typecheck), `lint_format` (prettier, eslint, and the DuckDB/pg version-consistency guards),
 `runtime_test` (starts the built server bin under both `npx` with the Node shebang and a direct
 `bun run` on the bundle), `docker_smoke_test`, and `cross_platform_test`, which calls

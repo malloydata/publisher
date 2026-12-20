@@ -136,8 +136,13 @@ a test vehicle and is never merged itself.
 
 `train.mjs` lives in `scripts/release/`. Its `add` and `replay` subcommands, with `rerere`, are
 [#2800](https://github.com/malloydata/publisher/pull/2800), built on
-[#2794](https://github.com/malloydata/publisher/pull/2794). Not built yet: CI on the train tip, the
-bisect script, and dropping a PR from the train.
+[#2794](https://github.com/malloydata/publisher/pull/2794). CI on the train tip is `build.yml`: a
+push to `train/**` runs the train tier, and `gh workflow run build.yml --ref train/<v> -f
+checkpoint=true` adds the heavy tier. `train.mjs bisect --test "<command>"` finds the first boarding
+since the last green checkpoint that fails (a dry run unless `--execute`); `train.mjs drop <pr>`
+rebuilds the train without a PR onto `train/<v>-next` and verifies it. `scripts/release/ledger.mjs
+validate` and `summary` check a ledger and regenerate its `SUMMARY.md`, and
+`scripts/release/watch-ci.mjs` waits on a PR's or branch's checks for an agent in the background.
 
 ### What runs where
 
