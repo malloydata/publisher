@@ -102,7 +102,8 @@
     {
       "id": "merge-2783",
       "dependsOn": [
-        "fix-2783"
+        "fix-2783",
+        "plan-review"
       ],
       "inputs": {
         "pr": 2807
@@ -149,8 +150,7 @@
     {
       "id": "gates-on-main",
       "dependsOn": [
-        "merge-2784",
-        "plan-review"
+        "merge-2784"
       ],
       "inputs": {},
       "doneCheck": "release gate marks on main's head (upgrade, main-thread; cross-platform where a fix is platform-sensitive)",
