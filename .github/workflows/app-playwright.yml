@@ -34,8 +34,18 @@ permissions:
 # waits: every merged commit is tested. (Keying those on github.ref with
 # cancel-in-progress off would still drop runs, because a group holds only one
 # pending run and a newer one cancels it.)
+#
+# A draft's runs and a ready PR's runs are separate groups. Marking a draft
+# ready starts the full run on the same commit; in one group it cancelled the
+# draft run, whose shard job, cancelled before its matrix expanded, stayed on
+# the head as a failed `Playwright shard (${{ matrix.shard }}/3)` check that
+# no later run replaces. Apart, the draft run finishes (a test gate and
+# skipped shards, under a minute).
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  group: >-
+    ${{ github.workflow }}-${{ github.event.pull_request.number
+      && format('{0}-{1}', github.event.pull_request.number, github.event.pull_request.draft && 'draft' || 'ready')
+      || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

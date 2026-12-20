@@ -24,13 +24,14 @@ permissions:
   contents: read
 
 # The usual rule (CONTEXT.md): a PR's runs share a group and a new one cancels
-# the one in flight; every other event gets a group of its own. One exception:
-# adding some OTHER label to a PR fires `labeled` too, and must not cancel a
-# cross-platform run in flight, so that event gets a group of its own as well.
+# the one in flight; every other event gets a group of its own. Two exceptions,
+# events that never run the suite and so must not cancel a run that does:
+# adding some OTHER label fires `labeled` too, and `opened` (below).
 concurrency:
   group: >-
     ${{ github.workflow }}-${{
       github.event_name == 'pull_request'
+      && github.event.action != 'opened'
       && (github.event.action != 'labeled' || github.event.label.name == 'cross-platform')
       && github.event.pull_request.number
       || github.run_id }}
@@ -40,11 +41,15 @@ jobs:
   cross_platform_test:
     name: Cross Platform Tests
     # On a PR: only with the label, and for a `labeled` event only when the
-    # label just added is this one.
+    # label just added is this one. Not on `opened`: a PR opened with the label
+    # also fires `labeled` for it, a second later, and the two full runs on one
+    # commit cancelled each other. (A label added without a `labeled` event
+    # would wait for the PR's next push or a re-add.)
     if: >-
       github.event_name != 'pull_request'
       || (github.event.action == 'labeled' && github.event.label.name == 'cross-platform')
-      || (github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, 'cross-platform'))
+      || (github.event.action != 'labeled' && github.event.action != 'opened'
+          && contains(github.event.pull_request.labels.*.name, 'cross-platform'))
     uses: ./.github/workflows/cross-platform-tests.yml
     with:
       linux: false
