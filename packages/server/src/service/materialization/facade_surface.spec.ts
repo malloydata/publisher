@@ -95,6 +95,7 @@ const FACADE_SURFACE = [
    "refusalsPlannedBy",
    "missingContainers",
    "repeatedJoinOneKeyWarnings",
+   "scheduleDisarmedReason",
    "serveVerdicts",
    "servingSummary",
    "servedCopyWarnings",
