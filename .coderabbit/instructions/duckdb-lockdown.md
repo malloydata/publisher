@@ -1,11 +1,18 @@
 ---
 id: duckdb-lockdown
 paths:
-  - "packages/server/src/service/duckdb_*.ts"
+  - "packages/server/src/service/duckdb/**"
+  - "packages/server/src/duckdb_fatal.ts"
+  - "packages/server/src/service/connections/duckdb_connection_parity.spec.ts"
+  - "packages/server/src/service/connections/duckdb_isolation_scope.spec.ts"
+  - "packages/server/src/service/query/duckdb_eviction.spec.ts"
+  - "packages/server/src/usecases/duckdb_pending_move_restart.spec.ts"
   - "packages/server/src/service/connections/types/**"
   - "packages/server/src/service/admin/catalog_admin.ts"
   - "packages/server/src/service/connections/connection.ts"
   - "packages/server/src/service/materialization/run/**"
+  - "packages/server/src/service/admin/storage_table_load.spec.ts"
+  - "packages/server/src/service/admin/storage_table_load.ts"
 ---
 <!--
 Copyright (c) Credible Data Inc.

@@ -350,7 +350,7 @@ export interface LoadPackageRequest {
     * Plan each `publisher` proxy as the host connection it stands for
     * (`CompiledBuildPlan.proxiedConnections`). Decided on the main thread
     * by the package load pool for every job that plans (`plansProxiesAsHost`
-    * in service/simulation.ts). Absent: proxies plan as proxies.
+    * in service/core/simulation.ts). Absent: proxies plan as proxies.
     */
    planProxiesAsHost?: boolean;
    /**
@@ -460,14 +460,14 @@ export interface SerializedModel {
    entities?: ModelEntitiesPlan;
    /**
     * Whether `modelDef` governs access (`governsAccess` in
-    * governance/ir/array_query.ts), answered here so the main thread never
+    * model/ir/array_query.ts), answered here so the main thread never
     * walks a model that governs nothing; it notes this on the hydrated
     * `modelDef`. Absent when the model did not compile.
     */
    governsAccess?: boolean;
    /**
     * The model's annotation findings (`modelAnnotationFindings` in
-    * service/model_annotation_findings.ts), scanned here so the main thread never
+    * service/model/model_annotation_findings.ts), scanned here so the main thread never
     * walks the IR for them. Positions are as compiled: a notebook's are
     * placed at their cell's line by the main thread. Absent when the model
     * did not compile.
@@ -475,14 +475,14 @@ export interface SerializedModel {
    annotationFindings?: AnnotationFinding[];
    /**
     * The model's author SQL (`authorSqlInventory` in
-    * service/author_sql_inventory.ts), read here so the main thread never
+    * service/model/author_sql_inventory.ts), read here so the main thread never
     * walks the IR for it; it only parses what this lists. Absent when the
     * model did not compile.
     */
    authorSql?: AuthorSqlInventory;
    /**
     * The model's reads of a table by a name Publisher may give one it writes
-    * (`physicalTableReads` in service/physical_table_reads.ts), found here so
+    * (`physicalTableReads` in service/model/physical_table_reads.ts), found here so
     * the main thread never walks the IR for them. Absent when the model did
     * not compile.
     */

@@ -12,6 +12,7 @@
 // them; `listen()` on what it returns binds the ports. `startMainServer` does
 // both and installs the SIGTERM handler, which is what server.ts runs.
 import type express from "express";
+import * as fs from "fs";
 import * as http from "http";
 import * as path from "path";
 import { fileURLToPath } from "url";
@@ -247,6 +248,19 @@ function prometheusMetricsHandler() {
       logger.warn("Failed to register Prometheus metrics endpoint", { error });
       return undefined;
    }
+}
+
+/**
+ * The data-app runtime served at /sdk/publisher.js: beside the bundle in
+ * dist/, and in src/runtime/ for a run from source, where this module is in
+ * src/boot/.
+ */
+function dataAppRuntimePath(here: string): string {
+   const candidates = [
+      path.join(here, "runtime", "publisher.js"),
+      path.join(here, "..", "runtime", "publisher.js"),
+   ];
+   return candidates.find((p) => fs.existsSync(p)) ?? candidates[0];
 }
 
 /**
@@ -687,11 +701,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    const app = createMainApp({
       controllers: appServices,
       role: settings.get("role"),
-      dataAppRuntimePath: path.join(
-         path.dirname(__filename_esm),
-         "runtime",
-         "publisher.js",
-      ),
+      dataAppRuntimePath: dataAppRuntimePath(path.dirname(__filename_esm)),
       // In development the Console is proxied to the Vite dev server instead;
       // a build process has none.
       consoleRoot: isDevelopment || buildHost ? undefined : ROOT,

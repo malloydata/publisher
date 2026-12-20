@@ -54,7 +54,7 @@ const MAX_DEPTH = 64;
  * nested in the join's),
  * with `unreadable` set when a part of the pipeline cannot be read, so a
  * caller fails closed. `pipeline` is the prepared query's `_query.pipeline`
- * (governance/ir/prepared_query.ts reads it); `sourceFields` the queried
+ * (model/ir/prepared_query.ts reads it); `sourceFields` the queried
  * source's fields, through which a view read by name (`nest: v`) resolves.
  */
 export function annotatedJoinedOutput(

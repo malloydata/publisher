@@ -103,7 +103,7 @@ that may have changed.
   and the rest of Appendix E's connections group. `sessions/duckdb_attach.ts`
   (postgres). It imports nothing from `environment.ts`, `package.ts` or
   `materialization/run`.
-- **Depended on by:** the connection layer (`service/connection.ts`,
+- **Depended on by:** the connection layer (`service/connections/connection.ts`,
   `connection_config.ts`, `connection_service.ts`, `connection_type.ts`,
   `db_utils.ts`, `destination_overlap.ts`, `catalog_admin.ts`,
   `controller/connection.controller.ts`). Materialization's build side uses it
@@ -111,7 +111,7 @@ that may have changed.
   reads in `run/*_origin_read.ts`, and for managed builds, DuckLake stats and
   metadata, storage loads and `subselect.ts`. `serve/collation/bigquery.ts`,
   simulation, `extracts/mysql_describe.ts` and `trino_session.ts` use it too.
-  `service/environment.ts` imports `ducklake_catalog.ts` and
+  `service/environment/environment.ts` imports `ducklake_catalog.ts` and
   `ducklake_inlining.ts`.
 - **Rule:** keyed by configured type only. A fact keyed by Malloy dialect goes
   in `materialization/domain/dialect.ts` (capabilities) or `sql/` (SQL text).

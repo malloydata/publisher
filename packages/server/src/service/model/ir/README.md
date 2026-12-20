@@ -1,4 +1,4 @@
-# `governance/ir/`
+# `model/ir/`
 
 Where the server reads Malloy's compiled IR. Malloy keeps its model, source and
 query definitions in compiler-internal slots (`_modelDef`, `_sourceDef`,

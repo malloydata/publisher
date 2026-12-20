@@ -12,6 +12,8 @@ on:
       - "packages/server/src/service/connections/ducklake_init_race.spec.ts"
       - "packages/server/src/service/duckdb/ducklake_attach_race_postgres.spec.ts"
       - "packages/server/src/service/sessions/**"
+      - "packages/server/src/settings/registry/timeouts.spec.ts"
+      - "packages/server/src/settings/registry/timeouts.ts"
       - "packages/server/src/service/connections/sqlserver_connection.ts"
       - "packages/server/src/service/package/load/package_load_postgres_cancel.spec.ts"
       # What the Postgres cancellation spec exercises: the load deadline, the
@@ -61,8 +63,18 @@ on:
       # store's Postgres semantics), with everything they exercise. The
       # environment holds the lock a version's rebind races a refresh under.
       - "packages/server/src/service/materialization/**"
+      - "packages/server/src/service/admin/storage_table_load.spec.ts"
+      - "packages/server/src/service/admin/storage_table_load.ts"
+      - "packages/server/src/service/query/live_big_integers.spec.ts"
+      - "packages/server/src/service/query/live_big_integers.ts"
+      - "packages/server/src/service/query/live_float4.spec.ts"
+      - "packages/server/src/service/query/live_float4.ts"
       # An extract's describe, and the IR reader it reads a query's columns with.
       - "packages/server/src/service/extracts/**"
+      - "packages/server/src/service/connections/types/snowflake_session.spec.ts"
+      - "packages/server/src/service/connections/types/snowflake_session.ts"
+      - "packages/server/src/service/connections/types/trino_session.spec.ts"
+      - "packages/server/src/service/connections/types/trino_session.ts"
       - "packages/server/src/service/model/ir/extract_query_shape.ts"
       - "packages/server/src/service/environment/environment.ts"
       - "packages/server/src/storage/**"
@@ -90,7 +102,7 @@ on:
       # (scripts/postgres-gated-specs.spec.ts fails when a gated spec is left
       # out of these paths or of every Postgres job below).
       - "packages/server/src/controller/connection.controller.metadata.spec.ts"
-      - "packages/server/src/service/*_postgres.spec.ts"
+      - "packages/server/src/service/**/*_postgres.spec.ts"
       - "packages/server/src/storage/**"
       - "packages/server/tests/component/chained_build_upstream_drift.component.spec.ts"
       - "packages/server/tests/component/current_time_access_reads_runs.component.spec.ts"
@@ -142,6 +154,8 @@ on:
       - "packages/server/src/service/connections/ducklake_init_race.spec.ts"
       - "packages/server/src/service/duckdb/ducklake_attach_race_postgres.spec.ts"
       - "packages/server/src/service/sessions/**"
+      - "packages/server/src/settings/registry/timeouts.spec.ts"
+      - "packages/server/src/settings/registry/timeouts.ts"
       - "packages/server/src/service/connections/sqlserver_connection.ts"
       - "packages/server/src/service/package/load/package_load_postgres_cancel.spec.ts"
       # What the Postgres cancellation spec exercises: the load deadline, the
@@ -191,8 +205,18 @@ on:
       # store's Postgres semantics), with everything they exercise. The
       # environment holds the lock a version's rebind races a refresh under.
       - "packages/server/src/service/materialization/**"
+      - "packages/server/src/service/admin/storage_table_load.spec.ts"
+      - "packages/server/src/service/admin/storage_table_load.ts"
+      - "packages/server/src/service/query/live_big_integers.spec.ts"
+      - "packages/server/src/service/query/live_big_integers.ts"
+      - "packages/server/src/service/query/live_float4.spec.ts"
+      - "packages/server/src/service/query/live_float4.ts"
       # An extract's describe, and the IR reader it reads a query's columns with.
       - "packages/server/src/service/extracts/**"
+      - "packages/server/src/service/connections/types/snowflake_session.spec.ts"
+      - "packages/server/src/service/connections/types/snowflake_session.ts"
+      - "packages/server/src/service/connections/types/trino_session.spec.ts"
+      - "packages/server/src/service/connections/types/trino_session.ts"
       - "packages/server/src/service/model/ir/extract_query_shape.ts"
       - "packages/server/src/service/environment/environment.ts"
       - "packages/server/src/storage/**"
@@ -220,7 +244,7 @@ on:
       # (scripts/postgres-gated-specs.spec.ts fails when a gated spec is left
       # out of these paths or of every Postgres job below).
       - "packages/server/src/controller/connection.controller.metadata.spec.ts"
-      - "packages/server/src/service/*_postgres.spec.ts"
+      - "packages/server/src/service/**/*_postgres.spec.ts"
       - "packages/server/src/storage/**"
       - "packages/server/tests/component/chained_build_upstream_drift.component.spec.ts"
       - "packages/server/tests/component/current_time_access_reads_runs.component.spec.ts"

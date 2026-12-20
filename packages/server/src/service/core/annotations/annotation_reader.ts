@@ -547,7 +547,7 @@ const INDEX_GROUPS: Readonly<Record<string, ReadonlySet<string>>> = {
 /**
  * `#(index)`'s keys, as dotted paths: the ones the hosted indexer reads,
  * from its key set and groups. A closed set: any other key is
- * `index-unknown-key`, which fails the load (service/index_note.ts).
+ * `index-unknown-key`, which fails the load (service/core/annotations/index_note.ts).
  */
 export const INDEX_KEY_PATHS: readonly string[] = [...INDEX_KEYS].flatMap(
    (key) => {
@@ -563,7 +563,7 @@ const INDEX_NOTE = /^#\(index\)(?=\s|$)/;
  * Every spelling an index tag was ever read in: `#(index)` and
  * `#(index_values)`, spaced inside or before the parens, or glued to a
  * payload. Each one that is not {@link INDEX_NOTE} fails the load
- * (service/index_note.ts), so no note that was read goes quietly unread.
+ * (service/core/annotations/index_note.ts), so no note that was read goes quietly unread.
  */
 const INDEX_FAMILY_NOTE = /^#\s*\(\s*index(?:_values)?\b/;
 
@@ -1072,7 +1072,7 @@ const FRESHNESS_GROUP: Readonly<Record<string, ReadonlySet<string>>> = {
  * `#(column)`'s keys: how an extract's output column compares
  * (`compare="exact"`). A closed set, on every field: any other key, `type=`
  * included, is `column-unknown-key`, which fails the load
- * (service/column_note.ts).
+ * (service/core/annotations/column_note.ts).
  */
 const COLUMN_KEYS: ReadonlySet<string> = new Set(["compare"]);
 
@@ -1080,7 +1080,7 @@ const COLUMN_KEYS: ReadonlySet<string> = new Set(["compare"]);
  * `#(dbmeta)`'s keys: the database's description of a table or column, the
  * one key retrieval reads (retrieval/model/package_entities.ts). A closed
  * set: any other key, or a path under `description`, is
- * `dbmeta-unknown-key`, which fails the load (service/dbmeta_note.ts).
+ * `dbmeta-unknown-key`, which fails the load (service/core/annotations/dbmeta_note.ts).
  */
 export const DBMETA_KEYS: ReadonlySet<string> = new Set(["description"]);
 
@@ -1207,7 +1207,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       },
    },
    // `#(index)`'s retired spelling, registered so every note on it fails
-   // the load (service/index_note.ts) with the rewrite to `#(index)`.
+   // the load (service/core/annotations/index_note.ts) with the rewrite to `#(index)`.
    index_values: {
       payload: "tag",
       attachesTo: ["dimension"],
@@ -1296,7 +1296,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
    },
    // `#(rollup)`'s retired spelling, registered so every note on it, and
    // every `#@ preaggregate` line, fails the load as `preaggregate-retired`
-   // (service/retired_preaggregate.ts) with the register's generic rewrite.
+   // (service/core/annotations/retired_preaggregate.ts) with the register's generic rewrite.
    preaggregate: {
       payload: "tag",
       attachesTo: ["measure"],
@@ -1350,7 +1350,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       ignored: true,
       enforcement: "warn",
    },
-   // Deprecated, still read (service/filter.ts): every source declaring one
+   // Deprecated, still read (service/governance/filter.ts): every source declaring one
    // warns `deprecated-filter` (deprecated/lints.ts) with the rewrite to
    // `given:`.
    filter: {

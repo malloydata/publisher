@@ -84,9 +84,9 @@ values are immutable once adopted, and a reload replaces them with its Copy.
 ## Seams
 
 - **Depends on:** `compare_text.ts`, `constants.ts`, `package_relative_text.ts`,
-  `utils.ts`, `service/package_revision.ts` and the API types. The
+  `utils.ts`, `service/core/package_revision.ts` and the API types. The
   directory imports no other service subdomain.
-- **Depended on by:** `service/package.ts` (holds a Copy's `ServedWorkflows`);
+- **Depended on by:** `service/package/package.ts` (holds a Copy's `ServedWorkflows`);
   the package-load worker, its protocol and `served_content_sha.ts` (the walk,
   the wire form, the content shas); `controller/skill.controller.ts` and
   `controller/watch-mode.controller.ts` (`watched` paths); `mcp/server.ts`,

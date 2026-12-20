@@ -1143,7 +1143,7 @@ export const getSnowflakeApplicationName = (): string | undefined =>
 
 /**
  * DuckDB extension-fetch policy. Governs whether Publisher's explicit extension
- * INSTALL step (see `installAndLoadExtension` in service/connection.ts) may
+ * INSTALL step (see `installAndLoadExtension` in service/connections/connection.ts) may
  * reach the DuckDB extension network.
  */
 export type ExtensionFetchPolicy = "on-demand" | "local-only";

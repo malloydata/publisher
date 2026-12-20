@@ -79,16 +79,16 @@ path's locks.
 
 ## Seams
 
-- **Depends on:** `service/environment.ts` (type only), the environment store
-  through `BuiltinEnvironmentHost`, `service/connection_config.ts` (registers
-  the store file as Publisher-owned), `service/duckdb_lockdown.ts` and
-  `service/quoting.ts` (the sink's SQL), `settings`, `logger`, `telemetry.ts`.
+- **Depends on:** `service/environment/environment.ts` (type only), the environment store
+  through `BuiltinEnvironmentHost`, `service/connections/connection_config.ts` (registers
+  the store file as Publisher-owned), `service/duckdb/duckdb_lockdown.ts` and
+  `service/core/quoting.ts` (the sink's SQL), `settings`, `logger`, `telemetry.ts`.
 - **Depended on by:** `instrumentation.ts` (the exporter, loaded before the
   service layer, which is why `tables.ts` imports nothing and the exporter
-  imports only it, the logger and telemetry); `service/access_record.ts`,
+  imports only it, the logger and telemetry); `service/governance/access_record.ts`,
   `mcp/register_tool.ts`, `service/materialization/run/run_telemetry.ts` and
-  `service/environment.ts` (emitting events); `service/environment_store.ts`
-  (setup); the controllers, `service/connection_service.ts`, `health.ts` and
+  `service/environment/environment.ts` (emitting events); `service/server_root/environment_store.ts`
+  (setup); the controllers, `usecases/connections.ts`, `health.ts` and
   `mcp/tools/get_context_levels.ts` (the write refusal and built-in checks).
 - **Rule:** an emit site names its attributes through `EventAttributes`. A new
   field is one column in `tables.ts` plus one attribute where the event is

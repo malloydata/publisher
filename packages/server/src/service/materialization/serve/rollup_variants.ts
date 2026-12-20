@@ -34,7 +34,7 @@
  *   grain (else `GRAIN_TOO_COARSE`), every measure is one it stores (else
  *   `MISSING_FIELD`);
  * - every aggregate the query computes is a stored measure's merge, read from
- *   the compiled query's IR (governance/ir/prepared_query.ts,
+ *   the compiled query's IR (model/ir/prepared_query.ts,
  *   `queryLevelFacts`): an aggregate written in the query (`count()`,
  *   `x.sum()`, `stddev(…)`), in a field or a `having:`, would count the
  *   rollup's rows, and a `select:` or `index:` stage reads rows the rollup
@@ -2935,7 +2935,7 @@ function queryGrainOf(
  * Throw `MISSING_FIELD` when the compiled query returns, as a column, a
  * joined dimension a stored path column holds and the author annotated,
  * without the notes live's column carries (the served copy's rule for an
- * `inline=` record, governance/ir/joined_field_output.ts). The variant's
+ * `inline=` record, model/ir/joined_field_output.ts). The variant's
  * record fields are given those notes before any query compiles
  * (`carryJoinedFieldAnnotations`), so a query's own `group_by:` returns
  * them; a view the variant compiled before that does not, and is answered

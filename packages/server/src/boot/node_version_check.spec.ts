@@ -53,7 +53,7 @@ describe("evaluateRuntime", () => {
 
    it("states the floor as policy rather than naming a mechanism", () => {
       // The crash that exposed the floor (the missing `crypto` global on the
-      // query path) is fixed in service/query_metadata.ts, so text blaming it
+      // query path) is fixed in service/connections/query_metadata.ts, so text blaming it
       // would describe something that no longer happens on any Node.
       const message =
          evaluateRuntime({ nodeVersion: "v18.20.8" }).message ?? "";

@@ -69,7 +69,7 @@ freshness design v1. On `#(index)`, Publisher checks `refresh`, `freshness.windo
 a live source; `fallback` and `refresh` on it, and any freshness key on a rollup or index whose
 source has a stored table, fail the load.
 
-<!-- annotation-reference:start (generated from PUBLISHER_ROUTES in packages/server/src/service/core/annotations/annotation_reader.ts; run `bun run generate-annotation-reference`) -->
+<!-- annotation-reference:start (generated from PUBLISHER_ROUTES in packages/server/src/service/annotation_reader.ts; run `bun run generate-annotation-reference`) -->
 
 | Route | Attaches to | Payload | Keys |
 | --- | --- | --- | --- |

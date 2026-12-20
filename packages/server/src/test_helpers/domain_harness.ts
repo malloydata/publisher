@@ -3,7 +3,7 @@
 
 /**
  * A real server over a temp root, for the domain characterization specs
- * (`src/service/domain_*_characterize.spec.ts`): an EnvironmentStore with its
+ * (each `domain_*_characterize.spec.ts` under `src/service/`): an EnvironmentStore with its
  * PackageController and VersionController, DuckDB-only packages written on
  * disk, and a recorder of every lock the environment, package and version
  * aggregates take. Test-only: it reaches private fields to observe, never to

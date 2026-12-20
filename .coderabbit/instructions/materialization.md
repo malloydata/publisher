@@ -2,6 +2,12 @@
 id: materialization
 paths:
   - "packages/server/src/service/materialization/**"
+  - "packages/server/src/service/admin/storage_table_load.spec.ts"
+  - "packages/server/src/service/admin/storage_table_load.ts"
+  - "packages/server/src/service/query/live_big_integers.spec.ts"
+  - "packages/server/src/service/query/live_big_integers.ts"
+  - "packages/server/src/service/query/live_float4.spec.ts"
+  - "packages/server/src/service/query/live_float4.ts"
   - "packages/server/src/service/query/model_serving.ts"
 ---
 <!--

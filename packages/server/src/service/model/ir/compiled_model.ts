@@ -10,7 +10,7 @@
  *
  * Malloy keeps these slots internal (`_modelDef`, `_sourceDef`, `_explore`),
  * so a Malloy upgrade that moves one breaks this module alone. Every reader
- * outside `governance/ir` goes through it; materialization's IR ratchet
+ * outside `model/ir` goes through it; materialization's IR ratchet
  * (`layer_rules.spec.ts`) holds that.
  *
  * Pure: reads only what it is handed.

@@ -8,7 +8,7 @@
  * escaping its attach statements are built with, and the rows its reads return.
  *
  * A leaf: it imports no connection module, so the connection-type registry
- * (service/dialects/) and connection.ts can both use it.
+ * (service/connections/types/) and connection.ts can both use it.
  */
 
 import type { DuckDBConnection } from "@malloydata/db-duckdb";

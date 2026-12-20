@@ -9,7 +9,7 @@
  * and the query tag.
  *
  * Each family dispatches to the dialect's row of the dialect port
- * (`service/dialects/sql/`, keyed by Malloy's `dialectName`), which holds
+ * (`service/materialization/run/sql/`, keyed by Malloy's `dialectName`), which holds
  * that dialect's text; `domain/dialect.ts` says whether a dialect can do
  * something, the row says how it is spelled. A dialect no row names gets the
  * unregistered row, which states each family's answer for it: a refusal (a

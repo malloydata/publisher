@@ -18,17 +18,17 @@
  * refusal, and the matching itself is shared with it (`isRouteAttempt`).
  *
  * A note on the `#(column)` route is checked here too, on every field
- * (service/column_note.ts): one that does not parse, sets a key other than
+ * (service/core/annotations/column_note.ts): one that does not parse, sets a key other than
  * `compare=`, or sets another value fails the load. On a query's or view's
  * output field only `#(column)` and its near misses are checked, with retired
  * routes and a bare tag named for a route (`# dbt …` in a view's stage).
  *
  * A note that reaches for the dimension index is held to the index rule
- * (service/index_note.ts): only `#(index)`, with its own keys, is read, and
+ * (service/core/annotations/index_note.ts): only `#(index)`, with its own keys, is read, and
  * anything else fails the load.
  *
  * A note on the `#(dbmeta)` route is held to its one key, `description=`
- * (service/dbmeta_note.ts): any other key fails the load.
+ * (service/core/annotations/dbmeta_note.ts): any other key fails the load.
  *
  * A note whose prefix Malloy cannot route at all (`#percent`) is reported too
  * (`annotation-malformed-route`): Malloy warns at compile, but nothing carried

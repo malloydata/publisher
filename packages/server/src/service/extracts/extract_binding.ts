@@ -4981,7 +4981,7 @@ export class ExtractBinder {
    /** The extract query compiled on its own, from its declaration's text. */
    /**
     * The views an extract's compiled query reaches, by declaring source and
-    * file (governance/ir/extract_view_reads.ts); none when its model cannot be read here.
+    * file (model/ir/extract_view_reads.ts); none when its model cannot be read here.
     */
    private async viewReadsOf(
       d: ExtractDeclaration,

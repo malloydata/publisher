@@ -26,6 +26,9 @@ const result = await build({
       "./src/service/package/load/package_load_worker.ts",
    ],
    outdir: "./dist",
+   // Each entry lands at the top of dist/ whatever directory its source is
+   // in, so the asset paths Bun writes into it (`./x.node`) stay correct.
+   naming: { entry: "[name].[ext]" },
    target: "node",
    format: "esm",
    external: [...EXTERNALS],
@@ -85,54 +88,24 @@ fs.cpSync("./src/logs-package", "./dist/logs-package", { recursive: true });
 fs.copyFileSync("../../admin-api-doc.yaml", "./dist/admin-api-doc.yaml");
 
 // Rename ESM outputs to .mjs so both Node and Bun can execute them
-const emitted = (candidates: string[]): string => {
-   const found = candidates.find((c) => fs.existsSync(c));
-   if (!found)
-      throw new Error(`build output not found: ${candidates.join(" | ")}`);
-   return found;
-};
+fs.renameSync("./dist/server.js", "./dist/server.mjs");
+fs.renameSync("./dist/instrumentation.js", "./dist/instrumentation.mjs");
+// The worker is its own entry, a sibling of server.mjs where
+// package_load_pool.ts's `resolveWorkerScript()` finds it: keep the two in
+// sync or the worker pool throws at boot.
 fs.renameSync(
-   emitted(["./dist/server.js", "./dist/boot/server.js"]),
-   "./dist/server.mjs",
+   "./dist/package_load_worker.js",
+   "./dist/package_load_worker.mjs",
 );
-fs.renameSync(
-   emitted(["./dist/instrumentation.js", "./dist/boot/instrumentation.js"]),
-   "./dist/instrumentation.mjs",
-);
-// Bun emits package_load_worker into its source-relative subdir;
-// flatten so package_load_pool.ts's `resolveWorkerScript()` finds it
-// as a sibling of server.mjs. The path layout match is intentional —
-// keep these two in sync or the worker pool throws at boot (the
-// in-process fallback was removed; missing worker = no service).
-if (fs.existsSync("./dist/package_load/package_load_worker.js")) {
-   fs.renameSync(
-      "./dist/package_load/package_load_worker.js",
-      "./dist/package_load_worker.mjs",
-   );
-   try {
-      fs.rmdirSync("./dist/package_load");
-   } catch {
-      /* directory may be non-empty if Bun produced sourcemaps; leave it */
-   }
-} else if (
-   fs.existsSync("./dist/service/package/load/package_load_worker.js")
-) {
-   fs.renameSync(
-      "./dist/service/package/load/package_load_worker.js",
-      "./dist/package_load_worker.mjs",
-   );
-   for (const d of ["package/load", "package", ""]) {
-      try {
-         fs.rmdirSync(`./dist/service/${d}`.replace(/\/$/, ""));
-      } catch {
-         /* non-empty: leave it */
-      }
-   }
-} else if (fs.existsSync("./dist/package_load_worker.js")) {
-   fs.renameSync(
-      "./dist/package_load_worker.js",
-      "./dist/package_load_worker.mjs",
-   );
+// An asset path that climbs out of dist/ means an entry was emitted below
+// it and then moved; its native addons would load from the wrong place.
+for (const out of [
+   "server.mjs",
+   "instrumentation.mjs",
+   "package_load_worker.mjs",
+]) {
+   if (fs.readFileSync(`./dist/${out}`, "utf8").includes('__require("../'))
+      throw new Error(`dist/${out} loads an asset from outside dist/`);
 }
 
 // Add shebang to server.mjs for npx/bunx compatibility

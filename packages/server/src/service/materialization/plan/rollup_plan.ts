@@ -31,7 +31,7 @@
  *   it is imported.
  * - **Qualifying measures.** The measure grammar (rollup_measure_grammar.ts)
  *   over the measure's own text, checked against the compiled expression
- *   (governance/ir/measure_aggregates.ts): the leaves must be exactly the
+ *   (model/ir/measure_aggregates.ts): the leaves must be exactly the
  *   aggregates the compiler computes, or the measure is not stored. The text
  *   is read because the build re-emits each leaf as Malloy text, which the
  *   compiled IR cannot give back. A join-level aggregate is stored only when
@@ -71,7 +71,7 @@
  * on the serve side.
  *
  * Pure apart from the IR reads, which go through the source map (its join
- * readers are `governance/ir/source_graph.ts`'s single walk).
+ * readers are `model/ir/source_graph.ts`'s single walk).
  */
 
 import { mkSourceID, parseSourceID } from "../../core/source_identity";

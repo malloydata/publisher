@@ -2,7 +2,7 @@
 
 What a compiled expression reads: the fields an entry point's gates and row
 scope read and the columns they are computed from, the strings a query's
-result orders, groups or compares by. Each walk reads the compiled IR (through `governance/ir`)
+result orders, groups or compares by. Each walk reads the compiled IR (through `model/ir`)
 and returns a value; none runs a query, reads a setting, logs or counts.
 
 Serve reads through these walks: its legs, admission and verdicts at query
@@ -24,7 +24,7 @@ by the materialize planner).
 
 ## Dependency rule
 
-May import: `domain/`, `governance/ir`, and the server's
+May import: `domain/`, `model/ir`, and the server's
 `authorize_routes.ts`, `gate_classification.ts`, `query_text.ts`,
 `malloy_lexer_core.ts` and `malloy_text.ts` (rule R11). Imported by `serve/`,
 the facade and the materialize planner (`bareFieldPath` only); never imports

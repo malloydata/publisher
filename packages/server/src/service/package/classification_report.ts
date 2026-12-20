@@ -8,7 +8,7 @@
  * package's queries and report cells. Built on ./classification.ts, which
  * reads one compiled model and knows nothing of Model; this half walks a
  * package's Models, so ./classification.ts (which query governance and the
- * access record use) stays free of service/model.ts.
+ * access record use) stays free of service/package/model.ts.
  */
 
 import type { ModelDef } from "@malloydata/malloy";

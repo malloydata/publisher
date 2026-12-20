@@ -63,8 +63,13 @@ const MESSAGE_FILES = [
   `${SRC}errors.ts`,
   `${SRC}mcp/error_messages.ts`,
   `${SRC}mcp/malloy_error_text.ts`,
+  // Files that left service/ in the server's reorganisation (0.28.2), still
+  // read, so a text they carried is seen to move, not to vanish.
+  `${SRC}duckdb_fatal.ts`,
+  `${SRC}http_retry.ts`,
+  `${SRC}test_helpers/entities_support.ts`,
 ];
-const MESSAGE_DIRS = [`${SRC}service/`];
+const MESSAGE_DIRS = [`${SRC}service/`, `${SRC}usecases/`];
 
 /** The log lines a rollout check counts (docs/consumer-contract.md). */
 export const LOG_LINES = ["Model compilation failed", "Error loading package"];

@@ -10,7 +10,7 @@
  *
  * What a field reads as when unset (the spec defaults, isUnset, isEmpty) is
  * shared with the PATCH of a package installed from a location
- * (service/package_patch.ts). How a sent value is compared differs, and
+ * (service/package/package_patch.ts). How a sent value is compared differs, and
  * package_patch.ts's sameValue says why.
  */
 

@@ -60,13 +60,13 @@ compiled models.
 ## Seams
 
 - **Depends on:** `constants.ts`, `deprecated_usage_metrics.ts`, and, for
-  `lints.ts`, `service/model.ts` (`Model.declaredFilterSourceNames`),
-  `service/annotation_reader.ts` and `service/filter.ts` (the `#(filter)`
-  route's code). `manifest_keys.ts` reads `service/classification.ts`.
-- **Depended on by:** `service/package.ts`, which uses all four modules.
+  `lints.ts`, `service/package/model.ts` (`Model.declaredFilterSourceNames`),
+  `service/core/annotations/annotation_reader.ts` and `service/governance/filter.ts` (the `#(filter)`
+  route's code). `manifest_keys.ts` reads `service/governance/classification.ts`.
+- **Depended on by:** `service/package/package.ts`, which uses all four modules.
   The package-load worker and its protocol use `manifest_keys.ts` and
-  `malloynb.ts`. `service/model.ts`, `service/model_runtime.ts`,
-  `service/compile_source.ts` and `service/extracts/extract_scan.ts` use
+  `malloynb.ts`. `service/package/model.ts`, `service/model/model_runtime.ts`,
+  `service/compile/compile_source.ts` and `service/extracts/extract_scan.ts` use
   `malloynb.ts` to parse and run notebook cells.
 - **Rule:** removing a format starts here. Whatever reads a deprecated format
   reads it through this directory, so the import list above is the list of

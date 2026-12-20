@@ -32,7 +32,7 @@
  * window optional, resolved from the tag, the model file, then
  * `publisher.json`), two extracts into one target, and a view that refines
  * or nests a view target. A `#(column)` note that cannot be read fails the
- * load in the package's `#(column)` check (service/column_note.ts). A query
+ * load in the package's `#(column)` check (service/core/annotations/column_note.ts). A query
  * that reads a given or a gated source is marked caller-dependent, which
  * refuses that extract alone (extract_binding.ts).
  */
@@ -1951,7 +1951,7 @@ function gateRoutesOf(
  * them. Only a field whose every `#(column)` note reads cleanly declares
  * one. A note that does not (it does not parse, sets another key or another
  * value) is returned as a finding, at its own 0-based line, with the
- * `#(column)` check's code and wording (service/column_note.ts): the
+ * `#(column)` check's code and wording (service/core/annotations/column_note.ts): the
  * package's annotation walk reads the rewritten model, which no longer holds
  * an extract query's body, so it never sees these notes.
  */

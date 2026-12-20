@@ -558,7 +558,7 @@ function registerConnectionRoutes(
 /**
  * The `givens` query parameter, a JSON object the trusted tier sets for the
  * caller, so a model read can omit sources the caller cannot enter (see
- * service/discovery_lock.ts). `undefined` when absent.
+ * service/governance/discovery_lock.ts). `undefined` when absent.
  */
 function givensParam(
    req: express.Request,

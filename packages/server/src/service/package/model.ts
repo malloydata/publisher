@@ -2355,7 +2355,7 @@ export class Model {
 
    /**
     * Boundary re-check for /compile's authorize-denial conversion
-    * (`denyHiddenAsNotQueryable` in service/environment.ts). /compile is exempt
+    * (`denyHiddenAsNotQueryable` in service/environment/environment.ts). /compile is exempt
     * from the boundary; this runs only after an authorize denial, on the
     * COMPILED run target (surface syntax misses `query:` indirection and
     * derivations), so the 403 is masked exactly where the query surface

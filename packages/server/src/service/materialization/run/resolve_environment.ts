@@ -1,6 +1,13 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+/**
+ * Resolves an environment's name to its stored id for the materialization
+ * services in run/. Its surface is resolveEnvironmentId; it reads the resource
+ * repository and writes nothing. A name with no stored environment is
+ * refused with EnvironmentNotFoundError.
+ */
+
 import { EnvironmentNotFoundError } from "../../../errors";
 import { ResourceRepository } from "../../../storage/DatabaseInterface";
 

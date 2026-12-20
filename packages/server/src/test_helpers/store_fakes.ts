@@ -3,7 +3,7 @@
 
 /**
  * The members a spec stubs on one of the store's narrow roles
- * (service/environment_ports.ts). Member names and argument shapes are
+ * (service/server_root/environment_ports.ts). Member names and argument shapes are
  * checked against the role; a method may return a partial stand-in (an
  * environment with only the methods the code under test calls).
  */

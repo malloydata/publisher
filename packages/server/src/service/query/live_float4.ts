@@ -472,7 +472,7 @@ function queryReadsJoin(query: unknown, depth = 0): boolean {
 
 /**
  * A served query's IR, as far as this reads it: the compiled query
- * (`governance/ir`'s `PreparedQueryView.query`) and the struct it runs on.
+ * (`model/ir`'s `PreparedQueryView.query`) and the struct it runs on.
  */
 interface ServedQueryIr {
    query: unknown;

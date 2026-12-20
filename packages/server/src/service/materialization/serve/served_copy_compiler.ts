@@ -8,7 +8,7 @@
  * column's source left as written, pair tables dropped, the bind guard), and
  * the problems those leave. Driven by `ServedCopyServe.compile`
  * (served_copy_serve.ts); the load worker's side is
- * package_load/served_copy_compile.ts.
+ * service/package/load/served_copy_compile.ts.
  */
 
 import { proveReroot } from "../../governance/filter_binding_guard";

@@ -436,7 +436,7 @@ async function runContextQuery(
    // Discovery under a lock: with the caller's givens in hand, a source whose
    // lock cannot admit them on the secure givens is omitted like a deny-all
    // source. The cached index is not touched; the request sees a copy whose
-   // dropped set is wider. See service/discovery_lock.ts.
+   // dropped set is wider. See service/governance/discovery_lock.ts.
    if (resolved.givens) {
       const locked = await lockedSourceKeys(pkgIndex.pkg, resolved.givens);
       // A deny-all source is already dropped, and is not the lock's doing.

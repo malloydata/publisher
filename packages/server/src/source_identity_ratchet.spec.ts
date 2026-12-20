@@ -128,7 +128,7 @@ describe("source identity ratchet", () => {
             ([file, n]) =>
                `${file}: ${n} (allowed ${ALLOWED[file] ?? 0}). Read a ` +
                `sourceID with parseSourceID and build one with mkSourceID ` +
-               `(service/source_identity.ts).`,
+               `(service/core/source_identity.ts).`,
          );
       expect(grew).toEqual([]);
    });

@@ -7,7 +7,7 @@
  * covers a location (and its SAS token with it).
  *
  * A leaf: it imports no connection module, so the connection-type registry
- * (service/dialects/) can use it.
+ * (service/connections/types/) can use it.
  */
 
 import { ClientSecretCredential } from "@azure/identity";

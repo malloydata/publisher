@@ -2363,7 +2363,7 @@ export class ConnectionController {
             // Defence in depth, NOT the redaction point: testConnectionConfig
             // resolves failures into a ConnectionStatus, so this fires only if
             // it throws before its own catch-all (untestable without a module
-            // mock). The redaction that matters is in service/connection.ts.
+            // mock). The redaction that matters is in service/connections/connection.ts.
             errorMessage: redactSecrets(
                `Connection test failed: ${
                   error instanceof Error ? error.message : String(error)

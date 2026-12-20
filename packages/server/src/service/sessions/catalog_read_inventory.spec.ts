@@ -417,11 +417,10 @@ describe("the catalog-read inventory (k)", () => {
    it("catches a new direct importer of the dialect port with no verdict", () => {
       const file = "service/materialization/run/new_reader.ts";
       const module = "service/materialization/run/sql/index.ts";
-      // `../../dialects/sql` resolves to the directory's index.
-      const names = importsOf(
-         file,
-         'import { sqlOf } from "../../dialects/sql";',
-      ).get(module);
+      // `./sql` resolves to the directory's index.
+      const names = importsOf(file, 'import { sqlOf } from "./sql";').get(
+         module,
+      );
       expect(CATALOG_SQL_HELPERS[module]?.some((h) => names?.has(h))).toBe(
          true,
       );

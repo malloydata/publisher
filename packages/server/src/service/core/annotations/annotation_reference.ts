@@ -31,7 +31,7 @@ import {
 } from "./annotation_placement";
 
 export const ANNOTATION_REFERENCE_START =
-   "<!-- annotation-reference:start (generated from PUBLISHER_ROUTES in packages/server/src/service/core/annotations/annotation_reader.ts; run `bun run generate-annotation-reference`) -->";
+   "<!-- annotation-reference:start (generated from PUBLISHER_ROUTES in packages/server/src/service/annotation_reader.ts; run `bun run generate-annotation-reference`) -->";
 export const ANNOTATION_REFERENCE_END = "<!-- annotation-reference:end -->";
 
 /** The order routes are listed in: app routes by name, then Malloy's sigil routes. */

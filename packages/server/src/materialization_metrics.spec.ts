@@ -1033,7 +1033,7 @@ const CODE_FAMILY =
 
 /** The producers of the findings the metric counts: the readers, the `#(column)` and index checks, the `query_metadata` reader and the planners. */
 const COUNTED_PRODUCER =
-   /^service\/(?:annotation_reader|annotation_near_miss|column_note|dbmeta_note|index_note|filter|materialization\/domain\/query_metadata_group)\.ts$|^service\/materialization\/plan\//;
+   /^service\/(?:core\/annotations\/(?:annotation_reader|column_note|dbmeta_note|index_note)|model\/annotation_near_miss|governance\/filter|materialization\/domain\/query_metadata_group)\.ts$|^service\/materialization\/plan\//;
 
 const SET_ASIDE =
    "a counted producer writes it, and Package.annotationFindingWarnings leaves it out";
@@ -1094,22 +1094,19 @@ const OTHER_WARNING_CODES: Readonly<Record<string, string>> = {
  * (checked where they are), so each writes its `persist-` code alone.
  */
 const TEMPLATED: Readonly<Record<string, readonly string[]>> = {
-   'service/annotation_reader.ts: `${route === "@" ? "persist" : route}-retired-key`':
+   'service/core/annotations/annotation_reader.ts: `${route === "@" ? "persist" : route}-retired-key`':
       ["persist-retired-key", "materialize-retired-key"],
-   "service/annotation_reader.ts: `${routeCodeWord(route)}-unknown-key`": [
-      "persist-unknown-key",
-      "column-unknown-key",
-      "materialize-unknown-key",
-   ],
-   "service/annotation_placement.ts: `${routeCodeWord(route)}-invalid`":
+   "service/core/annotations/annotation_reader.ts: `${routeCodeWord(route)}-unknown-key`":
+      ["persist-unknown-key", "column-unknown-key", "materialize-unknown-key"],
+   "service/core/annotations/annotation_placement.ts: `${routeCodeWord(route)}-invalid`":
       invalidCodes(),
-   "service/annotation_placement.ts: `${routeCodeWord(route)}-unparseable`":
+   "service/core/annotations/annotation_placement.ts: `${routeCodeWord(route)}-unparseable`":
       parseCodes(),
-   "service/annotation_reader.ts: `deprecated-${word}`":
+   "service/core/annotations/annotation_reader.ts: `deprecated-${word}`":
       deprecatedRouteCodes().filter((c) => c.startsWith("deprecated-")),
-   "service/annotation_reader.ts: `${word}-retired`":
+   "service/core/annotations/annotation_reader.ts: `${word}-retired`":
       deprecatedRouteCodes().filter((c) => c.endsWith("-retired")),
-   'service/annotation_reader.ts: `${tag.replaceAll("_", "-")}-unknown-key`':
+   'service/core/annotations/annotation_reader.ts: `${tag.replaceAll("_", "-")}-unknown-key`':
       ownedTagCodes().filter((c) => c !== GIVEN_CONTROL_UNKNOWN_KEY_CODE),
 };
 

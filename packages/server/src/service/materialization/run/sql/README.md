@@ -58,7 +58,7 @@ dialect in `materialization/run/dialect_statements.golden.json`.
 
 ## Seams
 
-- **Depends on:** `service/quoting.ts` (identifiers, `TablePath`),
+- **Depends on:** `service/core/quoting.ts` (identifiers, `TablePath`),
   `materialization/domain` (`dialect.ts`, `collation.ts`, `sql_literal.ts`),
   the parent's `types.ts` (`RelationKind`, in `port.ts` and `bigquery.ts`), and, in `duckdb.ts`, the
   parent's `DUCKDB` and `MOTHERDUCK` entries. Pure:
@@ -66,7 +66,7 @@ dialect in `materialization/run/dialect_statements.golden.json`.
 - **Depended on by:** one module, `materialization/run/warehouse_sql.ts`, the
   dispatcher that says what each statement is for and runs it.
 - **Placement:** its only importer is materialization's run layer, and it
-  imports only `service/quoting.ts`, materialization's domain, and its
+  imports only `service/core/quoting.ts`, materialization's domain, and its
   parent's `types.ts`, `duckdb.ts` and `motherduck.ts`. Its key is the dialect,
   not the connection type. It is materialization's warehouse-SQL port living
   under the connection-type registry.

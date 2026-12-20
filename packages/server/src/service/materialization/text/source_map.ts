@@ -11,7 +11,7 @@
  * compiled IR themselves. It records structure only: no content address (the build
  * plan's), no Malloy text (the rewriter's and generator's), and no IR edits. It
  * reads the chain through the governance IR's hop readers
- * (`governance/ir/source_graph.ts`), shared with the gate walks.
+ * (`model/ir/source_graph.ts`), shared with the gate walks.
  *
  * The keying rule: a declaration is identified by its `sourceID`, a stored
  * table by `(sourceEntityId, destination)`, and a name is for display and logs
