@@ -1,10 +1,11 @@
 # Copyright (c) Credible Data Inc.
 # SPDX-License-Identifier: MIT
 
-# The release gates: the whole suite on macOS and Windows, and the main-thread
-# check. Each run marks the commit it tested (publisher/cross-platform,
-# publisher/main-thread), and the release takes the newest commit whose marks
-# pass (release.yml, RELEASING.md).
+# The release gates: the whole suite on macOS and Windows, the main-thread
+# check, and the upgrade test (the last release builds, this commit serves).
+# Each run marks the commit it tested (publisher/cross-platform,
+# publisher/main-thread, publisher/upgrade), and the release takes the newest
+# commit whose marks all pass (release.yml, RELEASING.md).
 #
 # - push to main: gates main as it moves. A run takes about 20 minutes, so the
 #   concurrency group debounces: one run at a time, and while one runs, only
@@ -26,7 +27,12 @@ on:
     branches: [main]
     paths-ignore:
       - "e2e/**"
-      - "hammer/**"
+      # All of hammer/ but upgrade/ and lib/: the upgrade gate runs them, so a
+      # change to them starts a run.
+      - "hammer/*"
+      - "hammer/mixed-version/**"
+      - "hammer/scenarios/**"
+      - "hammer/store/**"
       - ".github/**"
       - ".claude/**"
       - ".changeset/**"
@@ -64,9 +70,15 @@ jobs:
       contents: read
     uses: ./.github/workflows/main-thread-regression.yml
 
+  upgrade:
+    name: Gate (upgrade)
+    permissions:
+      contents: read
+    uses: ./.github/workflows/upgrade-test.yml
+
   mark:
     name: Mark the gates
-    needs: [cross-platform, main-thread]
+    needs: [cross-platform, main-thread, upgrade]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -105,6 +117,8 @@ jobs:
           RUN_TOKEN: ${{ github.token }}
           CROSS_PLATFORM: ${{ needs.cross-platform.result }}
           MAIN_THREAD: ${{ needs.main-thread.result }}
+          UPGRADE: ${{ needs.upgrade.result }}
+          UPGRADE_FROM: ${{ needs.upgrade.outputs.from_version }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
@@ -150,10 +164,10 @@ jobs:
             done
             echo success
           }
-          mark() {  # context, state
+          mark() {  # context, state, and an optional description (the state's own by default)
             if [ "$2" = none ]; then echo "$1: no mark"; return; fi
             node scripts/release/statuses.mjs set --sha "$GITHUB_SHA" --context "$1" \
-              --state "$2" --description "$2" --url "$RUN_URL"
+              --state "$2" --description "${3:-$2}" --url "$RUN_URL"
           }
           # The roll-up passes only when every macOS and Windows job (the
           # client suites and each server shard) ran and passed.
@@ -161,6 +175,11 @@ jobs:
             "Gate (macOS, Windows) / Platform: (macOS, Windows)")"
           mark publisher/main-thread "$(verdict "$MAIN_THREAD" "Gate (main thread) / " \
             "Gate (main thread) / main-thread regression")"
+          # The upgrade result holds for the release it upgraded from, so its
+          # mark names it ("success from 0.27.3"): a reuse of the mark must
+          # check that baseline is still npm's latest.
+          upgrade="$(verdict "$UPGRADE" "Gate (upgrade) / " "Gate (upgrade) / upgrade test")"
+          mark publisher/upgrade "$upgrade" "$upgrade${UPGRADE_FROM:+ from $UPGRADE_FROM}"
 
   preview:
     name: Next release issue
