@@ -200,7 +200,10 @@ the repository and organization secrets as before.
 Every workflow a pull request triggers shares one `concurrency:` rule: runs for a PR are grouped by
 its number and a new push cancels the one in flight, while every other event (push to `main`,
 `workflow_run`, schedule, dispatch) is grouped by its own run id, so it is never cancelled or
-replaced and every merged commit is tested. `push:` triggers are `main` only, so a PR branch runs
+replaced and every merged commit is tested. `app-playwright.yml` keeps a draft's runs apart from a
+ready PR's, so marking a draft ready does not cancel the draft run on the same commit, and
+`cross-platform-nightly.yml` runs on the `labeled` event a PR opened with its label fires, not on
+`opened` too. `push:` triggers are `main` only, so a PR branch runs
 once, through `pull_request`. Path filters are not used on `build.yml` or `app-playwright.yml`:
 their jobs are required status checks on `main`, and a filtered-out workflow leaves a required check
 pending forever.
@@ -410,7 +413,10 @@ it is the merge base and not the tag.
   sharded), so cancelling would leave no commit marked until `main` went quiet. When a run on `main` ends, **`preview`**
   rewrites the "Next release" issue from `main`'s head. It is `continue-on-error` and outside
   `release.yml`'s `release-preview` group, so neither its failure nor a cancellation reads as the
-  gates'.
+  gates'. A push starts no gate run when its head commit message says `[skip ci]` anywhere, and a
+  later `paths-ignore` push does not make up for it, so **`release-gates-catchup.yml`** checks hourly
+  and dispatches the gates on `main` when something they test changed since the newest commit marked
+  `publisher/cross-platform` and no gate run is queued or running.
 
   **`reuse`** runs first (`scripts/release/gate-reuse.mjs find`): it lists the completed runs of
   this workflow from the last 14 days (one page of 100, at most 5 records read) whose head commit has
