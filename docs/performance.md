@@ -207,6 +207,64 @@ quantile falls in, because the buckets are too coarse to say more.
 Raw files beside the report: per run, `*.summary.json` (k6 `--summary-export`), `*.k6.log`, and
 `*.metrics-before.prom` / `*.metrics-after.prom`; plus `server.log`, `context.json` and `runs.json`.
 
+## Fleet scenarios: tenants, scale and churn
+
+The scenarios above measure one package. Three more measure a fleet. They check that the catalog
+architecture 0.26.0 introduced never fetches or loads a whole environment to serve one package, and
+they capture a multitenant workload. Each claim they test, and the old failure behind it, is in
+[`perf/CLAIMS.md`](../packages/server/k6-tests/perf/CLAIMS.md).
+
+```bash
+bun run perf:tenants --size smoke     # many environments, mixed sizes, skewed traffic
+bun run perf:scale   --size smoke     # one environment grown 10 → 100 → 1,000 packages
+bun run perf:churn   --size smoke     # publishes, version archive/delete, reloads under query load
+bun run perf:fleet all                # all three at the default size
+bun run perf:compare --size smoke     # scale + tenants against 0.25.5, then this checkout
+```
+
+All of them are `bun perf/fleet.ts <scenario> [options]`, and `--help` lists every option. The
+runner writes `results/fleet-<server>-<timestamp>/report.md`. `bun run perf:fleet-report <dir>`
+regenerates it.
+
+- **Fleets from templates.** The generator writes one package per size (`tiny`, `small`, `medium`,
+  the [gen presets](#workloads)) and per version (`1.0.1`, `1.0.2` …) into `--data-dir`. It reuses
+  them while rows, seed and versions match. Every fleet package is registered from its template's
+  directory, so a thousand packages cost one generated tree.
+- **`--size smoke|default|large`** sets the fleet shape, durations, rates and scale steps
+  (`SIZE_PRESETS` in `fleet.ts`). `smoke` only proves the scenarios run. `default` is the regular
+  run. `large` is the exhaustive one.
+- **`tenants`** runs an open-model arrival rate. A Zipf skew (`--skew`) concentrates traffic, so a
+  hot set carries `--hot-share` of it and the rest is a long cold tail. Each request comes from a
+  weighted mix (`--tenant-mix`, in the order `tenants.ts` lists): status, package list, discovery,
+  MCP `get_context`, queries, reports, reloads and publishes. Every request is tagged `hot` or
+  `cold`, and the report splits each op by tier.
+- **`scale`** boots a fresh server per step with `--init`, publishing N packages, then publishes
+  `--versions` − 1 more versions of each. It touches every package once, then runs a fixed round
+  robin of single-package ops, status and the list. Then it restarts on the same root without
+  `--init` for a warm start, and times the first GET and query of three packages nothing has
+  touched. The report draws each op's p50/p95 over N.
+- **`churn`** has a baseline window and a churn window. During the churn window, publishers
+  register, query and delete packages. Versioners publish the next version, make it latest, archive
+  the old one and delete it. Reloaders reload fleet packages. The materialization scheduler and the
+  memory governor run on 1 s timers. The report compares query latency between the two windows.
+  Fleet packages are published versions, which a reload answers unchanged, so reloads here exercise
+  the route and not a recompile.
+- **Every report** ends each scenario with a verdict row per claim: holds, FAILS, or not measured.
+- **Per run**, besides k6 latency (p50/p95/p99), throughput and error rate, the runner samples the
+  server once a second. It records the server process's RSS (from `ps`, so it works on any release,
+  and an npx wrapper is not counted) and Publisher's own gauges: heap, event-loop delay, query slots, database session pools and
+  DuckDB instances. It also takes deltas of the rejection and pool-exhaustion counters. 0.25.5
+  exports none of the event-loop or session gauges. Publisher exports no per-request count of
+  catalog statements yet; CLAIMS.md says what that leaves inferred.
+- **`perf:compare`** runs the fleet scenarios twice on the same templates and machine: first
+  against a released version (`--baseline`, default `0.25.5`), then against this checkout. It
+  writes `compare.md` side by side, with the T4 verdict. By default the release is installed once
+  under `results/releases/<version>` and run under Bun, like this checkout. With
+  `--release-runtime npx` it runs through `npx` under Node, as `npx` users run it. Every ratio then
+  also compares runtimes, and recent releases need Node 24 or newer.
+- **Settings** go to the server by their registry names (`PUBLISHER_…`). 0.25.0 and later read
+  those names, so `--server-env` works the same against both builds.
+
 ## What limits accuracy
 
 - **Client and server share the machine.** k6, the Publisher process, its package-load worker and
