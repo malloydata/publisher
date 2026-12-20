@@ -5,25 +5,39 @@
 // under k6). Two kinds of server:
 //
 //   local         this checkout's production build, packages/server/dist/server.mjs
-//   npm:<version> a released @malloy-publisher/server, run with `npx --yes`,
-//                 for an old-versus-new comparison on the same data
+//   <version>     a released @malloy-publisher/server, for an old-versus-new
+//                 comparison on the same data. By default it is installed once
+//                 under results/releases/<version> and run under Bun, like the
+//                 local build and the Docker image, so the comparison is not
+//                 also a Node-versus-Bun comparison; `npx` runs it the way
+//                 `npx @malloy-publisher/server@<v>` users do, under Node.
 //
 // The caller passes the environment. A local server takes settings by their
 // registry names (PUBLISHER_ + the key); a release takes the names it shipped
 // with, which every later release still reads as aliases (see CLAUDE.md).
 
 import { spawnSync, type Subprocess } from "bun";
+import { existsSync, mkdirSync } from "fs";
 import path from "path";
 
-const SERVER_DIR = path.resolve(import.meta.dir, "..", "..", "..");
+const K6_DIR = path.resolve(import.meta.dir, "..", "..");
+const SERVER_DIR = path.resolve(K6_DIR, "..");
 export const SERVER_ENTRY = path.join(SERVER_DIR, "dist", "server.mjs");
+/** Where released versions are installed for the `bun` release runtime (git-ignored). */
+export const RELEASES_DIR = path.join(K6_DIR, "results", "releases");
 
 /** Ports other runs on this machine own; the harness never binds or hits them. */
 export const RESERVED_PORTS = new Set([4000, 4040, 4100, 4140]);
 
-export type ServerKind = { kind: "local" } | { kind: "npm"; version: string };
+export type ReleaseRuntime = "bun" | "npx";
+export type ServerKind =
+   | { kind: "local" }
+   | { kind: "npm"; version: string; runtime: ReleaseRuntime };
 
-export function parseServerKind(raw: string): ServerKind {
+export function parseServerKind(
+   raw: string,
+   runtime: ReleaseRuntime = "bun",
+): ServerKind {
    if (raw === "local") return { kind: "local" };
    const m = /^(?:npm:)?(\d+\.\d+\.\d+(?:-[\w.]+)?)$/.exec(raw);
    if (!m) {
@@ -31,11 +45,49 @@ export function parseServerKind(raw: string): ServerKind {
          `--server must be "local" or a released version, got ${raw}`,
       );
    }
-   return { kind: "npm", version: m[1]! };
+   return { kind: "npm", version: m[1]!, runtime };
+}
+
+/** The installed entry point of a released version, installing it on first use. */
+export function releaseEntry(version: string): string {
+   const prefix = path.join(RELEASES_DIR, version);
+   const entry = path.join(
+      prefix,
+      "node_modules",
+      "@malloy-publisher",
+      "server",
+      "dist",
+      "server.mjs",
+   );
+   if (existsSync(entry)) return entry;
+   mkdirSync(prefix, { recursive: true });
+   console.log(
+      `[server] installing @malloy-publisher/server@${version} into ${prefix}`,
+   );
+   const r = spawnSync(
+      [
+         "npm",
+         "install",
+         "--no-save",
+         "--no-package-lock",
+         "--no-audit",
+         "--no-fund",
+         "--prefix",
+         prefix,
+         `@malloy-publisher/server@${version}`,
+      ],
+      { stdout: "inherit", stderr: "inherit" },
+   );
+   if (r.exitCode !== 0 || !existsSync(entry)) {
+      throw new Error(
+         `npm install of @malloy-publisher/server@${version} failed`,
+      );
+   }
+   return entry;
 }
 
 export const serverLabel = (s: ServerKind): string =>
-   s.kind === "local" ? "local" : s.version;
+   s.kind === "local" ? "local" : `${s.version}-${s.runtime}`;
 
 export interface StartOptions {
    server: ServerKind;
@@ -106,9 +158,13 @@ function command(o: StartOptions): string[] {
    if (o.server.kind === "local") {
       return ["bun", "run", SERVER_ENTRY, ...args];
    }
-   // A release runs under Node through npx, as users run it. The first start
-   // of a version downloads it; run `npx --yes @malloy-publisher/server@<v>
-   // --help` beforehand so the download is not counted as boot.
+   if (o.server.runtime === "bun") {
+      return ["bun", "run", releaseEntry(o.server.version), ...args];
+   }
+   // Under Node through npx, as npx users run it (Node 24 or newer for recent
+   // releases). The first start of a version downloads it; run `npx --yes
+   // @malloy-publisher/server@<v> --help` beforehand so the download is not
+   // counted as boot.
    return [
       "npx",
       "--yes",
@@ -158,22 +214,13 @@ export async function startServer(o: StartOptions): Promise<Server> {
 
    const stop = async (): Promise<void> => {
       if (!exited) {
-         // npx forwards SIGTERM to the server it started.
-         proc.kill("SIGTERM");
-         const done = await Promise.race([
-            proc.exited.then(() => true),
-            sleep(15_000).then(() => false),
-         ]);
-         if (!done) {
-            for (const pid of descendants(proc.pid)) {
-               try {
-                  process.kill(pid, "SIGKILL");
-               } catch {
-                  // already gone
-               }
-            }
-            proc.kill("SIGKILL");
-         }
+         // Snapshot the tree first: npx can exit before the server under it
+         // has, and the next start must not find the port still bound.
+         const tree = [proc.pid, ...descendants(proc.pid)];
+         for (const pid of tree) signal(pid, "SIGTERM");
+         const deadline = Date.now() + 15_000;
+         while (tree.some(alive) && Date.now() < deadline) await sleep(100);
+         for (const pid of tree.filter(alive)) signal(pid, "SIGKILL");
          await proc.exited;
       }
       await pumps;
@@ -208,6 +255,23 @@ export async function startServer(o: StartOptions): Promise<Server> {
    };
 }
 
+function signal(pid: number, sig: NodeJS.Signals): void {
+   try {
+      process.kill(pid, sig);
+   } catch {
+      // already gone
+   }
+}
+
+function alive(pid: number): boolean {
+   try {
+      process.kill(pid, 0);
+      return true;
+   } catch {
+      return false;
+   }
+}
+
 /** Every descendant pid of `pid` (npx → sh → node), deepest last. */
 export function descendants(pid: number): number[] {
    const r = spawnSync(["ps", "-A", "-o", "pid=,ppid="], { stdout: "pipe" });
@@ -229,10 +293,11 @@ export function descendants(pid: number): number[] {
 }
 
 /**
- * Resident set size of the server, in bytes: the spawned process and every
- * descendant, so an npx wrapper and the Node server under it count as one.
+ * Resident set size of the server, in bytes: the largest process in the
+ * spawned tree. Under npx that is the server, not the npm wrapper above it,
+ * so a release and the local build are measured alike.
  */
-export function treeRssBytes(pid: number): number {
+export function serverRssBytes(pid: number): number {
    const pids = [pid, ...descendants(pid)];
    const r = spawnSync(["ps", "-o", "rss=", "-p", pids.join(",")], {
       stdout: "pipe",
@@ -242,5 +307,5 @@ export function treeRssBytes(pid: number): number {
       .split("\n")
       .map((s) => Number(s.trim()))
       .filter((n) => Number.isFinite(n) && n > 0)
-      .reduce((a, b) => a + b * 1024, 0);
+      .reduce((a, b) => Math.max(a, b * 1024), 0);
 }

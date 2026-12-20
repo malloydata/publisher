@@ -37,7 +37,10 @@ export interface FleetFile {
    envs: string[];
    packages: FleetPackage[];
    /** Template directories by size, for publishing copies and versions. */
-   templates: Record<string, Array<{ version: string; dir: string }>>;
+   templates: Record<
+      string,
+      Array<{ version: string; dir: string; source: string; modelPath: string }>
+   >;
 }
 
 type Res = RefinedResponse<ResponseType | undefined>;
@@ -223,21 +226,59 @@ export function getContext(
          timeout: TIMEOUT,
       },
    );
-   // A tool error still answers 200; count it as a failure here.
+   // A tool error, and a JSON-RPC error, still answer 200: read the message.
    const body = String(res.body ?? "");
    const ok = check(
       res,
-      {
-         "get_context ok": (r) =>
-            r.status === 200 &&
-            !body.includes('"isError":true') &&
-            !body.includes('\\"error\\"'),
-      },
+      { "get_context ok": (r) => r.status === 200 && rpcOk(body) },
       t,
    );
    toolErrors.add(!ok, t);
    if (!ok) logger.warn(`get_context -> ${res.status} ${body.slice(0, 300)}`);
    return res;
+}
+
+/**
+ * Whether an MCP answer (plain JSON, or SSE `data:` lines) carries a result
+ * that is not an error: no JSON-RPC `error`, no `result.isError`, and no tool
+ * payload whose top level is `{"error": …}` (how get_context reports a
+ * failure inside a resource).
+ */
+export function rpcOk(body: string): boolean {
+   const payloads = body.trimStart().startsWith("{")
+      ? [body]
+      : body
+           .split("\n")
+           .filter((l) => l.startsWith("data:"))
+           .map((l) => l.slice(5).trim());
+   for (const raw of payloads) {
+      let msg: {
+         error?: unknown;
+         result?: {
+            isError?: boolean;
+            content?: Array<{ text?: string; resource?: { text?: string } }>;
+         };
+      };
+      try {
+         msg = JSON.parse(raw);
+      } catch {
+         continue;
+      }
+      if (msg.error !== undefined || !msg.result || msg.result.isError)
+         return false;
+      for (const c of msg.result.content ?? []) {
+         const text = c.resource?.text ?? c.text;
+         if (!text || !text.startsWith("{")) continue;
+         try {
+            if ((JSON.parse(text) as { error?: unknown }).error !== undefined)
+               return false;
+         } catch {
+            // Not JSON: plain text content is a result.
+         }
+      }
+      return true;
+   }
+   return false;
 }
 
 // ── Picking ───────────────────────────────────────────────────────────────

@@ -35,7 +35,7 @@ import {
    SERVER_ENTRY,
    serverLabel,
    startServer,
-   treeRssBytes,
+   serverRssBytes,
    type Server,
    type ServerKind,
 } from "./lib/server.ts";
@@ -127,7 +127,9 @@ export interface FleetOptions {
 const USAGE = `usage: bun perf/fleet.ts <tenants|scale|churn|all> [options]
 
   --size smoke|default|large    fleet size, durations and rates (default default)
-  --server local|<version>      this checkout's build, or a released version run with npx (default local)
+  --server local|<version>      this checkout's build, or a released version (default local)
+  --release-runtime bun|npx     a release: installed once and run under Bun like the local build,
+                                or through npx under Node as npx users run it (default bun)
   --data-dir DIR                where the templates are generated, reused when they match (default results/fleet-data)
   --envs N / --packages-per-env N   tenants/churn fleet shape (size's default)
   --size-mix tiny,small,medium  package size weights (default 70,25,5)
@@ -231,7 +233,11 @@ export function parseFleetArgs(argv: string[]): FleetOptions {
    const port = num("port", 4200, 1);
    const mcpPort = num("mcp-port", 4240, 1);
    checkPorts(port, mcpPort);
-   const server = parseServerKind(one("server") ?? "local");
+   const runtime = one("release-runtime") ?? "bun";
+   if (runtime !== "bun" && runtime !== "npx") {
+      throw new Error(`--release-runtime must be bun or npx, got ${runtime}`);
+   }
+   const server = parseServerKind(one("server") ?? "local", runtime);
    const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
    return {
       scenarios,
@@ -264,6 +270,13 @@ export function parseFleetArgs(argv: string[]): FleetOptions {
 
 // ── Results ───────────────────────────────────────────────────────────────
 
+export interface FirstTouch {
+   pkgGetMs: number;
+   queryMs: number;
+   totalMs: number;
+   status: number[];
+}
+
 export interface FleetEntry {
    scenario: FleetScenario;
    /** scale: packages in the environment at this step. */
@@ -281,8 +294,9 @@ export interface FleetEntry {
    /** scale: spawn to READY on the same root without --init. */
    warmBootMs?: number;
    rssAfterWarmBootBytes?: number;
-   /** scale: first requests to a package nothing has touched since the warm start. */
-   firstTouch?: { pkgGetMs: number; queryMs: number; status: number[] };
+   /** scale: first requests to packages nothing has touched since the warm start. */
+   firstTouch?: FirstTouch[];
+   firstTouchMedianMs?: number;
    k6ExitCode: number;
    summary: string;
    k6Log: string;
@@ -312,7 +326,8 @@ export interface FleetContext {
    size: string;
    preset: SizePreset;
    seed: number;
-   serverEnv: Record<string, string>;
+   /** Per scenario: the server environment its runs had. */
+   serverEnv: Record<string, Record<string, string>>;
 }
 
 // ── Running ───────────────────────────────────────────────────────────────
@@ -374,6 +389,7 @@ class Runner {
    readonly entries: FleetEntry[] = [];
    private tmp: string;
    private live: Server | undefined;
+   private k6Proc: { kill(signal?: number | NodeJS.Signals): void } | undefined;
    publisherVersion = "unknown";
 
    constructor(private readonly o: FleetOptions) {
@@ -381,6 +397,7 @@ class Runner {
    }
 
    async cleanup(): Promise<void> {
+      this.k6Proc?.kill("SIGTERM");
       if (this.live) {
          const s = this.live;
          this.live = undefined;
@@ -436,7 +453,12 @@ class Runner {
       const templates = Object.fromEntries(
          SIZES.map((s) => [
             s,
-            set.templates[s].map((t) => ({ version: t.version, dir: t.dir })),
+            set.templates[s].map((t) => ({
+               version: t.version,
+               dir: t.dir,
+               source: t.sources[0]!,
+               modelPath: "index.malloy",
+            })),
          ]),
       );
       writeFileSync(fleetPath, JSON.stringify({ ...fleet, templates }));
@@ -492,11 +514,13 @@ class Runner {
          stdout: "pipe",
          stderr: "pipe",
       });
+      this.k6Proc = proc;
       const [stdout, stderr, exitCode] = await Promise.all([
          new Response(proc.stdout).text(),
          new Response(proc.stderr).text(),
          proc.exited,
       ]);
+      this.k6Proc = undefined;
       const wallMs = Date.now() - started;
       const samples = await sampler.stop();
       const after = await metricsText(server);
@@ -546,7 +570,7 @@ class Runner {
          true,
          `${scenario}.server.log`,
       );
-      const rssAfterBootBytes = treeRssBytes(server.proc.pid);
+      const rssAfterBootBytes = serverRssBytes(server.proc.pid);
       const loadErrorsAfterBoot = await loadErrors(server);
       console.log(
          `[fleet]   READY in ${server.bootMs}ms, ${loadErrorsAfterBoot} load errors`,
@@ -603,7 +627,7 @@ class Runner {
             true,
             `scale-${n}.server.log`,
          );
-         const rssAfterBootBytes = treeRssBytes(server.proc.pid);
+         const rssAfterBootBytes = serverRssBytes(server.proc.pid);
          const loadErrorsAfterBoot = await loadErrors(server);
          console.log(
             `[fleet]   cold boot ${server.bootMs}ms, ${loadErrorsAfterBoot} load errors`,
@@ -656,26 +680,42 @@ class Runner {
             `scale-${n}.warm.server.log`,
          );
          await sleep(250);
-         const rssAfterWarmBootBytes = treeRssBytes(server.proc.pid);
-         const cold = fleet.packages.at(-1)!;
-         const pkgUrl = `${server.baseUrl}/api/v0/environments/scale/packages/${cold.name}`;
-         const t1 = Date.now();
-         const r1 = await fetch(pkgUrl);
-         await r1.arrayBuffer();
-         const pkgGetMs = Date.now() - t1;
-         const t2 = Date.now();
-         const r2 = await fetch(`${pkgUrl}/models/${cold.modelPath}/query`, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({
-               query: `run: ${cold.source} -> kpis`,
-               compactJson: true,
-            }),
-         });
-         await r2.arrayBuffer();
-         const queryMs = Date.now() - t2;
+         const rssAfterWarmBootBytes = serverRssBytes(server.proc.pid);
+         // Up to three packages nothing has touched since the warm start:
+         // the last, the middle and the second. Each costs a GET (which loads
+         // it on a lazy server) and a query; S5 judges the median total.
+         const picks = [
+            ...new Set([n - 1, Math.floor(n / 2), Math.min(1, n - 1)]),
+         ];
+         const touches: FirstTouch[] = [];
+         for (const i of picks) {
+            const cold = fleet.packages[i]!;
+            const pkgUrl = `${server.baseUrl}/api/v0/environments/scale/packages/${cold.name}`;
+            const t1 = Date.now();
+            const r1 = await fetch(pkgUrl);
+            await r1.arrayBuffer();
+            const t2 = Date.now();
+            const r2 = await fetch(`${pkgUrl}/models/${cold.modelPath}/query`, {
+               method: "POST",
+               headers: { "content-type": "application/json" },
+               body: JSON.stringify({
+                  query: `run: ${cold.source} -> kpis`,
+                  compactJson: true,
+               }),
+            });
+            await r2.arrayBuffer();
+            const t3 = Date.now();
+            touches.push({
+               pkgGetMs: t2 - t1,
+               queryMs: t3 - t2,
+               totalMs: t3 - t1,
+               status: [r1.status, r2.status],
+            });
+         }
+         const totals = touches.map((t) => t.totalMs).sort((x, y) => x - y);
+         const firstTouchMedianMs = totals[Math.floor(totals.length / 2)]!;
          console.log(
-            `[fleet]   warm start ${server.bootMs}ms; first touch get ${pkgGetMs}ms (${r1.status}), query ${queryMs}ms (${r2.status})`,
+            `[fleet]   warm start ${server.bootMs}ms; first touch (get + query) median ${firstTouchMedianMs}ms over ${touches.length} package(s), statuses ${touches.map((t) => t.status.join("/")).join(" ")}`,
          );
          this.entries.push({
             scenario: "scale",
@@ -689,7 +729,8 @@ class Runner {
             publishVersionsMs,
             warmBootMs: server.bootMs,
             rssAfterWarmBootBytes,
-            firstTouch: { pkgGetMs, queryMs, status: [r1.status, r2.status] },
+            firstTouch: touches,
+            firstTouchMedianMs,
             ...run,
          });
          await this.stop();
@@ -747,7 +788,12 @@ export async function runFleet(o: FleetOptions): Promise<string> {
          size: o.size,
          preset: o.preset,
          seed: o.seed,
-         serverEnv: { ...baseServerEnv("tenants"), ...o.serverEnv },
+         serverEnv: Object.fromEntries(
+            o.scenarios.map((s) => [
+               s,
+               { ...baseServerEnv(s), ...o.serverEnv },
+            ]),
+         ),
       };
       for (const s of o.scenarios) {
          if (s === "scale") await runner.scale(set);

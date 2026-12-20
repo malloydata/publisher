@@ -14,7 +14,7 @@
 //   models       GET …/packages/{p}/models
 //   versions     GET …/packages/{p}/versions
 //   query_hot    POST a cheap query on package 1      (warm, the same each time)
-//   query_any    POST a cheap query on p, uniform     (includes first touches)
+//   query_any    POST a cheap query on p, uniform     (every package warmed in setup)
 //
 // A claim of the new architecture is that every per-package op stays flat as
 // N grows, and only the list grows (with N on v0, with its page size on a
@@ -79,8 +79,10 @@ export const options = {
 };
 
 export function setup(): SetupData {
-   // Warm the hot package and the routes; leave the rest of the fleet as the
-   // step left it, so query_any still sees first touches on a lazy server.
+   // Touch every package once, so the measured window is warm everywhere:
+   // S1 asks whether a warm single-package op grows with N. What a first
+   // touch costs is S5, which the runner times on its own after a warm start.
+   for (const p of PKGS) query(p, "kpis", WARMUP, "query_any");
    for (let i = 0; i < 3; i++) {
       status(WARMUP);
       listPackages(ENV, WARMUP);
