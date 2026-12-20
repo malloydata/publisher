@@ -23,6 +23,22 @@ checks are scripts, with no model.
 
 Run over issues and PRs opened or updated since the last run.
 
+0. **`ci:flake` issues first.** Before anything else, take every open `ci:flake` issue, oldest
+   first. These are fixed overnight, so a flake rarely reaches its second sighting, and one that is
+   quarantined leaves quarantine before its 7-day expiry turns the drift tier red. For each:
+   - **Reproduce with a stress run** of the spec at the commit the sighting names and on `main`, in
+     a bootstrapped worktree: `bun test --rerun-each=50 <spec>` from `packages/server` (add
+     `--test-name-pattern '<test>'` to focus on the one test), and for an integration spec the
+     suite's own flags (`--timeout 200000 --max-workers=1 --serial`). Under load, run two at once
+     or use `--rerun-each=200`. Record the command and the pass/fail count on the issue.
+   - **Find the cause** (timing, ordering, shared state, a port or a temp directory, real network,
+     an unawaited promise), and say it on the issue with the evidence.
+   - **Hand it to the patch agent ahead of every other patch**, with the stress command. A flake on
+     a security path is never quarantined, so it is the most urgent of these.
+   - If it does not reproduce in 50 runs, say so with the command, and leave it open: the next
+     sighting (`bun scripts/ci/flake.mjs sighting …`) adds evidence, and a second within 7 days
+     quarantines it.
+
 1. **Label.** A source, a type, one priority and an area, from the scheme in the process doc, and
    remove `triage` when done. `regression` for a rollout check that breached its threshold (it
    carries the stage, the version and the evidence). `needs-info` when something needed to
@@ -63,6 +79,12 @@ acceptance belongs to the community usher, a separate agent, not to you.
    Windows and macOS (`cross-platform` label) if it is platform-sensitive. Record your own step
    as the [ledger section](../../../docs/release-process.md#the-ledger) says, through `release-run`'s
    [Every ledger write](../release-run/SKILL.md#every-ledger-write) chain.
+   A **`ci:flake` fix** follows the same red-first rule with a stress run in place of a single
+   failing test: show the spec flaking at the base (`bun test --rerun-each=50 <spec>`, with the
+   failure count) and passing every one of N runs (at least 50) at the head, both in the PR body.
+   If the spec is quarantined, run `bun scripts/ci/flake.mjs release <issue> --pr <this PR>` and
+   commit the change to `packages/server/tests/quarantine.json` in the fix, and write
+   `Fixes #<issue>`. The fix needs no patch release of its own unless it changes shipped code.
 3. **Check the patch gates** against the previous release (the checks are in
    [docs/consumer-contract.md](../../../docs/consumer-contract.md)):
    - run `node scripts/release/patch-gate.mjs <previous tag> --allow <the ledger>` on the fix's

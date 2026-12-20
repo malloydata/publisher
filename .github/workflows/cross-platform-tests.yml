@@ -253,7 +253,7 @@ jobs:
             bun scripts/ci/quarantine.mjs run "$suite" || failed="$failed $suite"
           done
           if [ -n "$failed" ]; then
-            echo "::warning::Quarantined tests failed in:$failed (not required; see the flaky issues in packages/server/tests/quarantine.json)"
+            echo "::warning::Quarantined tests failed in:$failed (not required; see the ci:flake issues in packages/server/tests/quarantine.json)"
             echo "Quarantined tests failed in:$failed. Not required." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "Every quarantined test passed. A spec that keeps passing can leave quarantine." >> "$GITHUB_STEP_SUMMARY"
