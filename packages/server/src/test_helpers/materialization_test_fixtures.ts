@@ -83,6 +83,7 @@ export function makeInstruction(
       materializedTableId: "mt-1",
       physicalTableName: '"orders_v1"',
       realization: "COPY",
+      generation: 1,
       ...overrides,
    };
 }
