@@ -39,8 +39,7 @@ back.
    step as `failed`; the promoter and the rollback trigger are the consumer's.
 3. **A pass** moves each fixed issue to Verified: close it with a link to the release, and tell the
    reporter which version carries the fix. Record the result as the step's evidence.
-4. **Before you exit**, write the step's status and evidence into the ledger yourself, renewing its
-   lease while you work, through `release-run`'s
+4. **Record your own step** as the [ledger section](../../../docs/release-process.md#the-ledger) says, through `release-run`'s
    [Every ledger write](../release-run/SKILL.md#every-ledger-write) chain.
 
 ## Decide, ask, never

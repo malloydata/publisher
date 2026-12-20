@@ -52,21 +52,17 @@ node scripts/release/ledger.mjs validate "$L" &&
   git -C "$L" push origin HEAD:refs/heads/release-state/<v>
 ```
 
-If any command exits non-zero, nothing is pushed: fix what it names and run the chain again. If
-the push is rejected, another writer moved first: fetch, rebase, re-read your step, and run the
+If any command exits non-zero, nothing is pushed: fix what it names and run the chain again. A
+rejected claim is step 3's case: fetch, re-read, pick again, never rebase a claim. Any other
+rejected push means another writer moved first: fetch, rebase, re-read your step, and run the
 chain again from `validate`.
 
 ## Agents you start
 
-Every fix or merge agent's brief says:
-
-- It holds its step's lease. You claim the step with the agent's run id as `claimedBy` when you
-  start it; the agent renews `leaseUntil`, at most two hours ahead, while it works.
-- Before it exits, it writes its step's outputs, evidence and status into the ledger itself, with
-  the chain above. Its report to you is not the record.
-- It never waits on CI. You run `scripts/release/watch-ci.mjs` in the background from your own
-  session, so the watcher outlives the agent, and resume it, or start another from the ledger, on
-  a result.
+You claim the step with the agent's run id as `claimedBy` when you start it. Every fix or merge
+agent's brief then points it at the process doc's [ledger section](../../../docs/release-process.md#the-ledger): it renews the
+lease and records its own step, through the chain above, and you run `watch-ci.mjs` for it. Its
+report to you is not the record.
 
 ## The ledger's schema
 
