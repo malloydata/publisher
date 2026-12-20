@@ -10,6 +10,6 @@ type: split_daily__served is {
 
 import "raw.malloy"
 
-#@ persist
+#(materialize)
 #@ name="split_daily"
 source: split_daily is duckdb.virtual('8ce44402b8461a4fd827249a7484cd95d6c5173b4c54c22fda0b4db356304683')::split_daily__served

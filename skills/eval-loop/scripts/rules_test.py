@@ -99,7 +99,7 @@ class TableAnnotations(unittest.TestCase):
         self.assertEqual([(a["tag"], a["name"]) for a in got["added"]],
                          [("#@ persist", "old"), ("#@ preaggregate", "n")])
         self.assertEqual(got["refused"], [
-            "`#@ persist` on source `old`: it is deprecated, and 0.28.0 fails the load. "
+            "`#@ persist` on source `old`: it is retired, and fails the load (`persist-retired`). "
             "Fix: `#(materialize)` in its place.",
             "`#@ preaggregate` on measure `n`: it is retired, and fails the load. "
             "Fix: `#(rollup) grain=[...]`."])

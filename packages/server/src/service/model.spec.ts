@@ -1775,13 +1775,13 @@ describe("service/model", () => {
       it("decides on the SHAPE's bindings, not the package's", async () => {
          // Bindings are pushed package-wide and `freshnessFallback` is per entry,
          // so a mixed set is normal. A query whose shape carries only the `live`
-         // binding must still degrade — a `stale_ok` sibling it never touched
+         // binding must still degrade — a `refuse` sibling it never touched
          // cannot veto it.
          const { model, liveRun } = routedModel({
             shapeBindings: [binding("daily", "live")],
             packageBindings: [
                binding("daily", "live"),
-               binding("other", "stale_ok"),
+               binding("other", "refuse"),
             ],
             storageFailsAt: "run",
          });
@@ -1811,7 +1811,7 @@ describe("service/model", () => {
 
       it("answers an unreachable database without a retry as a connection failure too", async () => {
          const { model } = routedModel({
-            shapeBindings: [binding("daily", "stale_ok")],
+            shapeBindings: [binding("daily", "refuse")],
             storageFailsAt: "run",
             failWith: Object.assign(new Error("read ECONNRESET"), {
                code: "ECONNRESET",
@@ -1824,10 +1824,10 @@ describe("service/model", () => {
       });
 
       it("keeps surfacing the error when the shape carries a non-live binding", async () => {
-         // `fail` and the `stale_ok` default are fail-closed: the caller asked to
+         // A `refuse` binding is fail-closed: the caller asked to
          // hear about it rather than be served a slower answer.
          const { model } = routedModel({
-            shapeBindings: [binding("daily", "stale_ok")],
+            shapeBindings: [binding("daily", "refuse")],
             storageFailsAt: "run",
          });
 

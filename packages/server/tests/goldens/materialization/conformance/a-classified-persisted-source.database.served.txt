@@ -15,7 +15,7 @@ type: classified__served is {
 import "raw.malloy"
 
 #(carries) ["pii", "none"]
-#@ persist name="classified"
+#(materialize) name="classified"
 source: classified is duckdb.virtual('bcb794707efd7500ece1ba9df52e6a8500e122f2ff0039ef55c17135ce6bf340')::classified__served extend {
   private rename:
     customer_id__stored is customer_id

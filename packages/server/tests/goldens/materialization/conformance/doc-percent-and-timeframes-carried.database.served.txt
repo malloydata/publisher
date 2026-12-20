@@ -15,7 +15,7 @@ type: monthly__served is {
 
 import "raw.malloy"
 
-#@ persist name="monthly"
+#(materialize) name="monthly"
 source: monthly is duckdb.virtual('900c3415112d66ee83433e7b9baf467a388212e414256e4ebe28df8abc851883')::monthly__served extend {
   private rename:
     order_month__stored is order_month

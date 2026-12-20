@@ -2,20 +2,17 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * R4 for a database v1 `#@ persist` table the served copy cannot carry whole.
+ * R4 for a database `#(materialize)` table the served copy cannot carry whole.
  *
  * - A table holding a MAP, BLOB, INTERVAL, UUID or JSON column (types Malloy
  *   reads as `sql native` or `json`, which no stored type spells) serves every
  *   query that reads none of them from the table, a `select: *` over a source
  *   that drops them and an entry point under its own `#(access_filter)` on a
  *   carried column included; a query reading one, and a `select: *` that
- *   expands to one, answer live with the reason. Through 0.17.0 every query
- *   answered live (`served-copy-not-served`, `fields_not_carried`).
- * - A source the served copy leaves as written (here `fields_not_carried`: a
- *   persisted extension of a base with zoned dimensions) answers live, and
- *   its path report names its own table `NOT_SERVED` with the served copy's
- *   reason, as the package warning does. Through 0.17.0 the report considered
- *   nothing, so the live answer gave no reason at all.
+ *   expands to one, answer live with the reason.
+ * - An extension of a base with zoned dimensions is built through its
+ *   generated build source and served from its table, equal to live, its
+ *   path report naming the table that answered.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -52,7 +49,7 @@ function asStrings(rows: Record<string, unknown>[]): Record<string, string>[] {
    );
 }
 
-describe("R4: a database v1 #@ persist source the served copy leaves as written names why in its path report", () => {
+describe("R4: a database #(materialize) extension of a base with zoned dimensions serves from its table", () => {
    let r4: R4Fixture;
    beforeAll(async () => {
       r4 = await buildScenario({
@@ -64,7 +61,7 @@ source: ev_ny is duckdb.sql("SELECT * FROM ev") extend {
   dimension: ts_hr is hour(ts), ts_day is ts.day
 }
 
-#@ persist name="r4lo_inh"
+#(materialize) name="r4lo_inh"
 source: inh is ev_ny extend { measure: total is amt.sum() }
 `,
          },
@@ -74,20 +71,19 @@ source: inh is ev_ny extend { measure: total is amt.sum() }
                (2, 20.0, TIMESTAMP '2024-03-15 03:05:00')
              ) AS t(id, amt, ts)`,
          ],
+         materialize: true,
       });
    });
    afterAll(disposeScenarios);
 
-   it("is bound in the database tier, and left as written for its inherited fields", async () => {
+   it("is bound in the database tier, with no served-copy problem", async () => {
       expect(r4.bindings.map((b) => `${b.sourceName}:${b.tier}`)).toEqual([
          "inh:database",
       ]);
-      expect(await r4.servedCopyProblems()).toEqual([
-         { sourceName: "inh", reason: "fields_not_carried" },
-      ]);
+      expect(await r4.servedCopyProblems()).toEqual([]);
    });
 
-   it("answers live, equal to live, naming its own table NOT_SERVED with the reason", async () => {
+   it("answers from its table, equal to live, naming the table it used", async () => {
       const malloy =
          "run: inh -> { group_by: h is hour(ts); aggregate: n is count(), total; order_by: h }";
       const run = await r4.run({ name: "inh", malloy });
@@ -96,22 +92,14 @@ source: inh is ev_ny extend { measure: total is amt.sum() }
       expect(rowDifference(run.live, run.served)).toBeUndefined();
       r4.setBindings(r4.bindings);
       const { path } = await r4.runAsIs(malloy);
-      expect(path?.servedBy?.kind).toBe("live");
+      expect(run.servedVia).toBe("served_copy");
+      expect(path?.servedBy?.kind).toBe("materialized");
       expect(
          (path?.considered ?? []).map((c) => ({
             tableId: c.tableId,
             outcome: c.outcome,
-            reason: c.reason,
-            detail: c.detail,
          })),
-      ).toEqual([
-         {
-            tableId: r4.bindings[0].virtualHandle,
-            outcome: "skipped",
-            reason: "NOT_SERVED",
-            detail: expect.stringContaining("fields_not_carried"),
-         },
-      ]);
+      ).toEqual([{ tableId: r4.bindings[0].virtualHandle, outcome: "used" }]);
    });
 });
 
@@ -152,29 +140,30 @@ source: raw is duckdb.sql("""
   ) AS t(id, g, amt, big, ts, ${UNCARRIED.map((u) => u.column).join(", ")})
 """)
 
-#@ persist name="r4lo_exotic"
+#(materialize) name="r4lo_exotic"
 source: exotic is raw -> { select: * } extend {
   measure: total is amt.sum(), n is count()
 }
 
-#@ persist name="r4lo_dropped"
+#(materialize) name="r4lo_dropped"
 source: dropped is raw -> { select: * } extend {
   except: ${UNCARRIED.map((u) => u.column).join(", ")}
 }
 
 #(access_filter) g in $REGIONS
-#@ persist name="r4lo_gated"
+#(materialize) name="r4lo_gated"
 source: gated is raw -> { select: * } extend {
   measure: total is amt.sum()
 }
 `;
 
-describe("R4: a database v1 #@ persist table holding MAP, BLOB, INTERVAL, UUID and JSON columns serves every query that reads none of them", () => {
+describe("R4: a database #(materialize) table holding MAP, BLOB, INTERVAL, UUID and JSON columns serves every query that reads none of them", () => {
    let r4: R4Fixture;
    beforeAll(async () => {
       r4 = await buildScenario({
          files: { "m.malloy": EXOTIC_MODEL },
          seedSql: [],
+         materialize: true,
       });
    });
    afterAll(disposeScenarios);

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A `#@ persist` source whose own `extend` joins another stored source
+ * A `#(materialize)` source whose own `extend` joins another stored source
  * (`daily is orders -> { … } extend { join_one: c is counts … }`) carries
  * that join to every build that reads its table: `rollup is daily -> { …
  * c.order_count … }` reads `counts` through it. Its build source is the
@@ -59,7 +59,7 @@ source: orders is warehouse.sql("""
   ) AS t(order_id, order_date, amount)
 """)
 
-#@ persist name="js_counts"
+#(materialize) name="js_counts"
 source: counts is orders -> {
   group_by: order_date
   aggregate: order_count is count()
@@ -68,7 +68,7 @@ source: counts is orders -> {
 }
 
 const DAILY = `
-#@ persist name="js_daily"
+#(materialize) name="js_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -93,7 +93,7 @@ ${DAILY}`,
 }
 
 const ROLLUP = `
-#@ persist name="js_rollup"
+#(materialize) name="js_rollup"
 source: rollup is daily -> {
   aggregate:
     grand_total is total_amount.sum()
@@ -160,7 +160,7 @@ ${DAILY}${ROLLUP}`,
 ];
 
 for (const shape of SHAPES) {
-   describe(`a #@ persist query over a stored parent through ${shape.label}`, () => {
+   describe(`a #(materialize) query over a stored parent through ${shape.label}`, () => {
       let root: string;
       let envPath: string;
       let db: DuckDBConnection;

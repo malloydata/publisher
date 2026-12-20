@@ -10,13 +10,7 @@
     "verdicts": [
       "daily:serves"
     ],
-    "warnings": [
-      {
-        "code": "deprecated-persist-keys",
-        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`); write `#(materialize) name=\"daily\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "subject": "daily"
-      }
-    ]
+    "warnings": []
   },
   "queries": [
     {
@@ -92,7 +86,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "0570d4caf681b54fa22a85e03168201f665e9fbafa32e84a774dd1a9675711a1",
-          "tableSql": "sha256:85dbd50dae458d07",
+          "tableSql": "sha256:f440ef37fe4308d3",
           "tier": "database",
           "via": "served_copy"
         },

@@ -498,7 +498,21 @@ function materializedOwnColumns(
          type === undefined &&
          liveTypesAsNative(fieldsByName.get(c.dimension))
       ) {
-         columnsLeftOut.push(c.column);
+         // Named with the type the warehouse holds it in (`jsonb`), as the
+         // v1 re-root names it; an entry that captured no native type for
+         // it keeps the plain phrase, since the table does hold it.
+         const native = nativeTypeLookup(binding.nativeSchema)(c.column);
+         if (native === undefined) {
+            columnsLeftOut.push(c.column);
+         } else {
+            leaveOutColumn(
+               subject,
+               columnsLeftOut,
+               c.column,
+               fieldsByName.get(c.dimension),
+               native,
+            );
+         }
          continue;
       }
       // A list or record the table does not hold is left out as one no declaration reads back is: only a

@@ -7,7 +7,7 @@
  * and the path report's. Each is the annotation that declared the table:
  * `materialize`, `view`, `query` or `rollup`, so the path report's
  * `materialized` kind tells a source's table from a view's or a query's.
- * `#@ persist` on a source is `#(materialize)`'s synonym, so its word is
+ * `#(materialize)` on a source is `#(materialize)`'s synonym, so its word is
  * `materialize`.
  */
 
@@ -26,7 +26,7 @@ const MODEL = `##! experimental { persistence givens access_modifiers }
 import "raw.malloy"
 given: ROLE :: string
 
-#@ persist
+#(materialize)
 source: p_db is orders_raw extend {}
 
 #(materialize)
@@ -36,11 +36,11 @@ source: m_db is orders_raw extend {
 }
 
 source: v_base is orders_raw extend {
-  #@ persist
+  #(materialize)
   view: by_region is { group_by: region; aggregate: n is count() }
 }
 
-#@ persist
+#(materialize)
 query: q_db is orders_raw -> { group_by: status; aggregate: n is count() }
 
 source: rolled is orders_raw extend {
@@ -51,14 +51,14 @@ source: rolled is orders_raw extend {
 }
 
 // Refused: a table holds one given value's rows.
-#@ persist
+#(materialize)
 source: p_given is orders_raw -> { where: status = $ROLE; select: * }
 
 #(materialize)
 source: m_given is orders_raw -> { where: status = $ROLE; select: * }
 
 source: v_given is orders_raw extend {
-  #@ persist
+  #(materialize)
   view: by_role is { where: status = $ROLE; group_by: region }
 }
 `;

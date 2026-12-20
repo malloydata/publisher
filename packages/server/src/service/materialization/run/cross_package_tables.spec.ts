@@ -53,7 +53,7 @@ function model(who: string): string {
       "##! experimental.persistence",
       `source: base1 is warehouse.sql("SELECT '${who}' AS who, 1 AS k")`,
       `source: base2 is warehouse.sql("SELECT '${who}' AS who, 2 AS k")`,
-      "#@ persist",
+      "#(materialize)",
       "source: summary is base1 -> { group_by: who }",
       '#(materialize) name="named_t"',
       "source: named is base2 -> { group_by: who }",

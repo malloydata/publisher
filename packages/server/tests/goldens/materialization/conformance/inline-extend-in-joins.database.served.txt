@@ -12,7 +12,7 @@ type: by_customer__served is {
 
 import "raw.malloy"
 
-#@ persist name="by_customer"
+#(materialize) name="by_customer"
 source: by_customer is duckdb.virtual('423763370d0cbda312f230564da50e98c62442bf6b1d3ec93ffc052c04c3a625')::by_customer__served extend {
   private rename:
     customer_id__stored is customer_id

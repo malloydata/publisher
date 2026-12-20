@@ -1,53 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 70,
-              "line": 4
-            },
-            "start": {
-              "character": 0,
-              "line": 4
-            }
-          },
-          "url": "<hammer>/ivc/ivc.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"batch_totals\": `name`, `refresh`, `watermark` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "ivc.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ivc_batches\" refresh=\"incremental\" watermark=\"batch\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "batch_totals"
-      },
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 70,
-              "line": 10
-            },
-            "start": {
-              "character": 0,
-              "line": 10
-            }
-          },
-          "url": "<hammer>/ivc/ivc.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"doubled\": `name`, `refresh`, `watermark` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "ivc.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ivc_doubled\" refresh=\"incremental\" watermark=\"batch\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "doubled"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -87,7 +40,6 @@
           "refresh": "incremental",
           "watermark": "batch"
         },
-        "persistSynonym": true,
         "sourceID": "batch_totals@<hammer>/ivc/ivc.malloy",
         "sourceName": "batch_totals",
         "storedColumns": [
@@ -145,7 +97,6 @@
           "refresh": "incremental",
           "watermark": "batch"
         },
-        "persistSynonym": true,
         "sourceID": "doubled@<hammer>/ivc/ivc.malloy",
         "sourceName": "doubled",
         "storedColumns": [
@@ -236,7 +187,7 @@
         "refresh": "incremental",
         "sourceEntityId": "887f46643ddf1c62214622ad35ab84c7116f15e250367cd6966941da6e8b1983",
         "sourceID": "batch_totals@<hammer>/ivc/ivc.malloy",
-        "sql": "sha256:d569e28d71a50ca5"
+        "sql": "sha256:1ff0a98ac30e4c38"
       },
       "doubled@<hammer>/ivc/ivc.malloy": {
         "addressScheme": "publisher-stored/1",
@@ -272,7 +223,7 @@
         "refresh": "incremental",
         "sourceEntityId": "c26b83d55aecbc3d7a6371ddc149efddc400d07210dab50d04a963175f248dc9",
         "sourceID": "doubled@<hammer>/ivc/ivc.malloy",
-        "sql": "sha256:88325a7899c3ffc1"
+        "sql": "sha256:3a1c09bd4e8a30a9"
       }
     }
   }

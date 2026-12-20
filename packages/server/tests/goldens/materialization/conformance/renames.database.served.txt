@@ -6,13 +6,13 @@
 type: daily_r__served is {
    area::string,
    total::number,
-   order_date::date
+   order_day::date
 }
 
 import "raw.malloy"
 
-#@ persist name="daily_r"
-source: daily_r is duckdb.virtual('04387742fe7ebd38280cbdd8414e290ecd5100512e986cb0089f9242f308e86c')::daily_r__served extend {
+#(materialize) name="daily_r"
+source: daily_r is duckdb.virtual('04387742fe7ebd38280cbdd8414e290ecd5100512e986cb0089f9242f308e86c')::daily_r__served extend { rename: order_date is order_day } extend {
   rename: order_day is order_date
   measure: grand is total.sum()
 }

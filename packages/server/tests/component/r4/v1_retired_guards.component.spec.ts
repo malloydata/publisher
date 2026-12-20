@@ -36,12 +36,12 @@ source: grants_raw is duckdb.sql("""SELECT * FROM (VALUES
   (1, 7, 10), (1, 7, 11), (1, 8, 12), (2, 9, 20)
 ) AS g(org_id, user_id, opp_id)""")
 
-#@ persist name="grants"
+#(materialize) name="grants"
 source: grants is grants_raw -> { select: * } extend {
   where: org_id = $ORG_ID and user_id = $USER_ID
 }
 
-#@ persist name="opps"
+#(materialize) name="opps"
 source: opps is raw -> { select: * } extend {
   where: org_id = $ORG_ID
   join_one: g is grants on opp_id = g.opp_id
@@ -49,14 +49,14 @@ source: opps is raw -> { select: * } extend {
   measure: total is amount.sum()
 }
 
-#@ persist name="opp_notes"
+#(materialize) name="opp_notes"
 source: opp_notes is raw -> { where: amount > 0; select: * } extend {
   where: org_id = $ORG_ID
   join_one: o is opps on opp_id = o.opp_id
   measure: total is amount.sum()
 }
 
-#@ persist name="hidden_grants_opps"
+#(materialize) name="hidden_grants_opps"
 source: hidden_grants_opps is raw -> { where: amount > 1; select: * } extend {
   where: org_id = $ORG_ID
   join_one: g is grants on opp_id = g.opp_id
@@ -67,18 +67,18 @@ source: hidden_grants_opps is raw -> { where: amount > 1; select: * } extend {
 // A gated v1 source is read past its own gate, grafted and proven (G3,
 // contracts at read).
 #(access_filter) org_id = $ORG_ID
-#@ persist name="gated_opps"
+#(materialize) name="gated_opps"
 source: gated_opps is raw -> { where: amount > 2; select: * } extend {
   measure: total is amount.sum()
 }
 
-#@ persist name="grants_c"
+#(materialize) name="grants_c"
 source: grants_c is grants_raw -> { where: user_id > 0; select: * } extend {
   where: org_id = $ORG_ID and user_id = $USER_ID
 }
 
 #(access_filter) org_id = $ORG_ID
-#@ persist name="filtered_opps"
+#(materialize) name="filtered_opps"
 source: filtered_opps is raw -> { where: amount > 2; select: * } extend {
   join_one: g is grants_c on opp_id = g.opp_id
   dimension: visible is g.opp_id is not null
@@ -86,12 +86,12 @@ source: filtered_opps is raw -> { where: amount > 2; select: * } extend {
 }
 
 #(authorize) $ROLE = 'admin'
-#@ persist name="locked_opps"
+#(materialize) name="locked_opps"
 source: locked_opps is raw -> { where: amount > 3; select: * } extend {
   measure: total is amount.sum()
 }
 
-#@ persist name="plain_opps"
+#(materialize) name="plain_opps"
 source: plain_opps is raw -> { where: amount > 0.5; select: * } extend {
   join_one: l is locked_opps on opp_id = l.opp_id
   measure: total is amount.sum()

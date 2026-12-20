@@ -75,7 +75,7 @@ source: two is raw -> { group_by: id, c }
       name: "a database table and its twin's except: projection",
       model: `${RAW}#(materialize) name="db_t"
 source: db_t is raw -> { group_by: id, c, d }
-#@ persist name="db_x"
+#(materialize) name="db_x"
 source: db_x is raw -> { group_by: id, c, d } extend { except: d }
 `,
       planned: ["db_t", "db_x"],
@@ -89,7 +89,7 @@ source: db_x is raw -> { group_by: id, c, d } extend { except: d }
 source: gated is raw -> { group_by: c, id }
 #(materialize) name="reads_given"
 source: reads_given is raw -> { where: c = $SUB; group_by: id }
-#@ persist storage="lake"
+#(materialize) storage="lake"
 source: open_lake is raw -> { group_by: c, d }
 #(access_filter) c = $SUB
 source: gated_entry is open_lake extend {}

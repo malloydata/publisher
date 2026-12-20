@@ -64,9 +64,6 @@ import type {
    RunStore,
 } from "../host";
 import { compileRunPlan, type RunPlan, runPlanGateText } from "./run_plan";
-import { isManagedCatalog } from "./managed_build";
-import type { ApiConnection } from "../../model";
-import { noteDeprecated } from "../../../deprecation_notes";
 import {
    BuildInstruction,
    BuildPlan,
@@ -285,95 +282,6 @@ interface RunScope {
    orchestrated: boolean;
    mode: MaterializationMode;
    startedAt: number;
-}
-
-/**
- * A deprecated input a run accepted and still honours, recorded on its
- * metadata (`deprecations`) and logged once per lineage. Refusing each is
- * planned for 0.28.0.
- */
-export interface RunDeprecation {
-   code: RunDeprecationCode;
-   sourceEntityId: string;
-   message: string;
-}
-
-/** The codes of {@link RunDeprecation}. */
-export type RunDeprecationCode =
-   | "deprecated-build-instruction-destination"
-   | "deprecated-extract-generation-alias";
-
-/**
- * Log `deprecations` once per lineage (environment, package, source and
- * code) and count every use (`publisher_deprecated_usage_total`), from the
- * deprecation register. The log line is fixed text, its subject in the
- * fields; the run's metadata carries the full message, which names caller
- * input.
- */
-function noteRunDeprecations(
-   environmentId: string,
-   packageName: string,
-   deprecations: readonly RunDeprecation[],
-): void {
-   for (const d of deprecations) {
-      noteDeprecated(
-         d.code === "deprecated-build-instruction-destination"
-            ? "build_instruction_destination"
-            : "extract_generation",
-         {
-            lineage: [environmentId, packageName, d.sourceEntityId],
-            fields: { packageName, sourceEntityId: d.sourceEntityId },
-         },
-      );
-   }
-}
-
-/**
- * Deprecated in 0.26.0, refusal planned for 0.28.0: a host fleet mixing releases
- * that placed a managed connection's stored table in a storage destination
- * with releases that build it in the connection sends one instruction
- * carrying `destination`. On an instruction for a stored (non-extract)
- * source on a managed DuckLake connection, `destination` is dropped, with a
- * deprecation, and the table is built where the connection reads it, with
- * the credentials managed_build.ts picks. Every other instruction is
- * returned as it is, so a destination on any other stored table keeps its
- * 400 (validateInstructions).
- */
-function ignoringManagedDestinations(
-   instructions: BuildInstruction[],
-   plan: BuildPlan | null,
-   environment: { getApiConnection(connectionName: string): ApiConnection },
-): { instructions: BuildInstruction[]; deprecations: RunDeprecation[] } {
-   const deprecations: RunDeprecation[] = [];
-   if (!plan) return { instructions, deprecations };
-   const byAddress = new Map(
-      Object.values(plan.sources).map((s) => [s.sourceEntityId, s]),
-   );
-   const managed = (connectionName: string) => {
-      try {
-         return isManagedCatalog(environment.getApiConnection(connectionName));
-      } catch {
-         return false;
-      }
-   };
-   const kept = instructions.map((instruction) => {
-      if (instruction.destination === undefined) return instruction;
-      const planned =
-         (instruction.sourceID
-            ? plan.sources[instruction.sourceID]
-            : undefined) ?? byAddress.get(instruction.sourceEntityId);
-      if (!planned || planned.extract || !managed(planned.connectionName)) {
-         return instruction;
-      }
-      deprecations.push({
-         code: "deprecated-build-instruction-destination",
-         sourceEntityId: instruction.sourceEntityId,
-         message: `BuildInstruction.destination '${instruction.destination}' on a stored table of managed connection '${planned.connectionName}' is ignored: the table is built in the connection. Deprecated in 0.26.0, refusal (400) planned for 0.28.0: omit destination for a stored table`,
-      });
-      const { destination: _ignored, ...rest } = instruction;
-      return rest;
-   });
-   return { instructions: kept, deprecations };
 }
 
 /**
@@ -1143,11 +1051,9 @@ export class MaterializationService {
          orchestrated,
          buildInstructions,
          sourceNames,
-         deprecations,
          ledger,
          malformedLedger,
       } = await this.resolveRunTarget(environmentName, packageName, options);
-      noteRunDeprecations(environmentId, packageName, deprecations);
       // The names it builds, as the plan names them, and the ledger it
       // reads, its stale entries dropped.
       options = {
@@ -1180,8 +1086,6 @@ export class MaterializationService {
          sourceNames: options.sourceNames ?? null,
          mode: orchestrated ? "orchestrated" : "auto",
          trigger,
-         // Deprecated inputs the run accepted; refusing each is planned for 0.28.0.
-         ...(deprecations.length > 0 ? { deprecations } : {}),
          // The wire Materialization has no version field, so the version a
          // run built rides its metadata, beside the scope that decided whose
          // tables it builds.
@@ -1261,7 +1165,6 @@ export class MaterializationService {
       options: CreateMaterializationOptions,
    ) {
       const environmentId = await this.resolveEnvironmentId(environmentName);
-      const deprecations: RunDeprecation[] = [];
 
       const environment = await this.host.getEnvironment(
          parseEnvironmentName(environmentName),
@@ -1295,7 +1198,7 @@ export class MaterializationService {
             ? (pkg.getPackageMetadata().scope ?? "package")
             : null;
 
-      let buildInstructions = options.buildInstructions;
+      const buildInstructions = options.buildInstructions;
       // The caller's ledger, less the entries validateInstructions finds
       // stale; and what the controller dropped as malformed, with the stale
       // entries whose source seeds for it.
@@ -1374,15 +1277,6 @@ export class MaterializationService {
                `The build plan of package ${packageName} could not be derived, so the build instructions cannot be checked against it. Reload the package to derive it again.`,
             );
          }
-         // Stored entries alone: an extract's instruction names the
-         // destination that is its own to name.
-         const ignored = ignoringManagedDestinations(
-            buildInstructions!,
-            pkg.getBuildPlan({ mechanism: "stored" }),
-            environment,
-         );
-         buildInstructions = ignored.instructions;
-         deprecations.push(...ignored.deprecations);
          // An extract's instructions are held to the extract contract (its
          // generation, table, destination, mode and the entries it starts
          // from); the rest to the build plan's.
@@ -1392,13 +1286,6 @@ export class MaterializationService {
          );
          if (split.problems.length > 0) {
             throw new BuildInstructionsInvalidError(split.problems.join("; "));
-         }
-         for (const sourceEntityId of split.generationAliases) {
-            deprecations.push({
-               code: "deprecated-extract-generation-alias",
-               sourceEntityId,
-               message: `An extract's build instruction for '${sourceEntityId}' names its generation as extract.generation. Deprecated in 0.26.0, refusal (400) planned for 0.28.0: send BuildInstruction.generation`,
-            });
          }
          // Before the plan's checks, which a run of extracts alone skips: no
          // run may carry a retired ledger entry past this point.
@@ -1450,7 +1337,6 @@ export class MaterializationService {
          orchestrated,
          buildInstructions,
          sourceNames,
-         deprecations,
          ledger,
          malformedLedger,
       };

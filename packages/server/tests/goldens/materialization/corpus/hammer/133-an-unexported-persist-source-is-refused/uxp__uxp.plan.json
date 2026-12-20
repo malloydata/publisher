@@ -14,52 +14,6 @@
         },
         "route": "materialize",
         "subject": "q"
-      },
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 24,
-              "line": 4
-            },
-            "start": {
-              "character": 0,
-              "line": 4
-            }
-          },
-          "url": "<hammer>/uxp/uxp.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"q\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "uxp.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"uxp_q\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "q"
-      },
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 24,
-              "line": 7
-            },
-            "start": {
-              "character": 0,
-              "line": 7
-            }
-          },
-          "url": "<hammer>/uxp/uxp.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"r\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "uxp.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"uxp_r\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "r"
       }
     ],
     "builds": [
@@ -89,7 +43,6 @@
         "persist": {
           "name": "uxp_r"
         },
-        "persistSynonym": true,
         "sourceID": "r@<hammer>/uxp/uxp.malloy",
         "sourceName": "r",
         "storedColumns": [
@@ -169,7 +122,7 @@
         "refresh": null,
         "sourceEntityId": "2690c5b8c3df2b01c26ab2c32034917106d400d6ddcd6e41ac953181d1e0dcc2",
         "sourceID": "r@<hammer>/uxp/uxp.malloy",
-        "sql": "sha256:66a5240dddbb1bee"
+        "sql": "sha256:79df8e21a783d747"
       }
     }
   }

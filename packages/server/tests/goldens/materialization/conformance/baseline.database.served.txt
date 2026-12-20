@@ -7,14 +7,14 @@ type: daily__served is {
    region::string,
    order_date::date,
    total::number,
-   n::number
+   n::number,
+   big::boolean
 }
 
 import "raw.malloy"
 
-#@ persist name="daily"
+#(materialize) name="daily"
 source: daily is duckdb.virtual('0570d4caf681b54fa22a85e03168201f665e9fbafa32e84a774dd1a9675711a1')::daily__served extend {
-  dimension: big is total > 300
   measure: grand is total.sum()
   view: by_region is { group_by: region; aggregate: grand }
 }

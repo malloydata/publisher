@@ -6,14 +6,22 @@
 -- sourceID: orders@<hammer>/pa/pa.malloy
 -- connection: orders_pg
 -- sourceEntityId: 5e0d72cec9cc28e22d6819648c52a83befd0f3a4e56ca696cde992594998ea3d
--- compiler key: 92d61a9306e44a690f5cf72f43d6fc00acf3c3f2d0c9298a70d7cdd211b05067
+-- compiler key: 96ffae075246a0aae48fec1d8ec070a82faa67b26ba6df168ce96b30e67b5403
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."order_id" as "order_id",
+     base."category" as "category",
+     base."region" as "region",
+     base."amount" as "amount"
+  FROM public.pa_orders as base
+)
 SELECT 
    base."order_id" as "order_id",
    base."category" as "category",
    base."region" as "region",
    base."amount" as "amount"
-FROM public.pa_orders as base
+FROM __stage0 as base
 
 -- ==== source orders__rollup__category__389984bb
 -- sourceID: orders__rollup__category__389984bb@<hammer>/pa/pa.malloy.preaggregate.malloy
@@ -61,29 +69,18 @@ ORDER BY 2 desc NULLS LAST
 
 -- generated files
 
--- ==== <hammer>/pa/pa.malloy
-##! experimental { persistence composite_sources }
-
-source: pa_orders is orders_pg.table('public.pa_orders')
-
-                                         
-source: orders is pa_orders -> {
-  select: order_id, category, region, amount
-} extend {
-  measure:
-    #(rollup) grain=["region"] name="rollups.by_region"
-    regional is amount.sum()
-  measure:
-    #(rollup) grain=["category"]
-    total is amount.sum()
-}
-
 -- ==== <hammer>/pa/pa.malloy.materialize.malloy
 ##! experimental.persistence
 import { orders__mat__base is orders } from 'pa.malloy'
 
 #@ persist name="analytics.pa_orders_tbl"
-source: orders__mat is orders__mat__base
+source: orders__mat is orders__mat__base -> {
+  select:
+    order_id,
+    category,
+    region,
+    amount
+}
 
 -- ==== <hammer>/pa/pa.malloy.orders.rollup-stored-base.malloy
 ##! experimental { persistence composite_sources }
@@ -91,8 +88,15 @@ source: orders__mat is orders__mat__base
 import { orders__mat } from 'pa.malloy.materialize.malloy'
 source: pa_orders is orders_pg.table('public.pa_orders')
 
-                                         
-source: orders is orders__mat
+#(materialize) name="analytics.pa_orders_tbl"
+source: orders is orders__mat extend {
+  measure:
+    #(rollup) grain=["region"] name="rollups.by_region"
+    regional is amount.sum()
+  measure:
+    #(rollup) grain=["category"]
+    total is amount.sum()
+}
 
 -- ==== <hammer>/pa/pa.malloy.preaggregate.malloy (text 1 of 2)
 ##! experimental.persistence

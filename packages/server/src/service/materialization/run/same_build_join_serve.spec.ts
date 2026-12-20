@@ -61,11 +61,11 @@ source: j is a extend {
   primary_key: k
   join_one: b on b.k = k
   measure: t is v.sum(), t2 is b.v.sum()
-  #@ persist
+  #(materialize)
   view: by_k is { group_by: k; aggregate: t, t2; order_by: k }
 }
 
-#@ persist
+#(materialize)
 query: q is j -> { group_by: k; aggregate: t, t2; order_by: k }
 
 source: r is a extend {
