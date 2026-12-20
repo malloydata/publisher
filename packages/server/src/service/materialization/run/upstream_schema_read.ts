@@ -134,9 +134,14 @@ async function extractBoundConnections(args: {
    if (!args.extractBound) return bound;
    for (const name of new Set(args.tables.map((t) => t.connectionName))) {
       const isBound = await args.extractBound(name).catch((err: unknown) => {
-         logger.debug(
+         // Masked as every other log line's text is.
+         const masked = redactSecrets(
+            err instanceof Error ? err.message : String(err),
+            "operator",
+         );
+         logger.warn(
             "Could not read whether a connection is extract-bound; read as not bound",
-            { connectionName: name, code: errorCodeOf(err) },
+            { connectionName: name, code: errorCodeOf(err), message: masked },
          );
          return false;
       });
