@@ -105,7 +105,10 @@ describe("release-gates.yml and GATES", () => {
       "${{ needs.upgrade.outputs.from_version }}",
     );
     expect(script).toMatch(
-      /mark publisher\/upgrade "\$\w+" "\$\w+\$\{UPGRADE_FROM:\+ from \$UPGRADE_FROM\}"/,
+      /mark publisher\/upgrade "\$\w+" "\$\w+\$\{UPGRADE_FROM:\+ from \$UPGRADE_FROM\}\$\{UPGRADE_DOWNGRADE:\+; downgrade \$UPGRADE_DOWNGRADE\}"/,
+    );
+    expect(step?.env?.UPGRADE_DOWNGRADE).toBe(
+      "${{ needs.upgrade.outputs.downgrade }}",
     );
     const called = Bun.YAML.parse(
       readFileSync(
@@ -117,6 +120,9 @@ describe("release-gates.yml and GATES", () => {
     };
     expect(called.on.workflow_call.outputs.from_version.value).toBe(
       "${{ jobs.upgrade.outputs.from_version }}",
+    );
+    expect(called.on.workflow_call.outputs.downgrade.value).toBe(
+      "${{ jobs.upgrade.outputs.downgrade }}",
     );
   });
 });

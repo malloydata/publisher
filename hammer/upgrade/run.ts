@@ -24,6 +24,19 @@
 //    its manifest still reads.
 // 6. Build again on the new server, then force a rebuild, and check both
 //    succeed and the forced one serves the changed data from the same tiers.
+// 7. Downgrade: stop this build and start the released server again on the
+//    same root and data, now as this build left them (the store after its
+//    migrations, run records, manifests, stored tables). It must reach
+//    `serving` with no load errors, list the package, keep reading every run
+//    record, and answer every probe without an error, with either the answer
+//    it stored before the upgrade or the changed data. Skipped when a release
+//    plan between the two declares a rollback floor above the released
+//    server (hammer/lib/rollback_floor.ts); the report says which plan.
+//
+//   bun hammer/upgrade/run.ts --target 0.30.0  # the tree is headed for 0.30.0
+//
+// Without --target, the downgrade reads the floor of the next planned release
+// above the released server (main); a release/<x.y> branch passes x.y.0.
 //
 // What it needs: Docker, for a throwaway Postgres source warehouse. No
 // warehouse credentials, nothing from the network but npm.
@@ -46,9 +59,11 @@ import { buildServerIfNeeded, startServer } from "../lib/server";
 import {
    isReleaseVersion,
    type ProbeRecord,
+   type DowngradeResult,
    type UpgradeCheck,
    type UpgradeReport,
 } from "../lib/upgrade_report";
+import { floorFor, readPlanFloors } from "../lib/rollback_floor";
 import { log, runOrThrow } from "../lib/util";
 
 const PACKAGE = "upgrade";
@@ -204,6 +219,8 @@ type Check = UpgradeCheck;
 
 interface Args {
    from?: string;
+   /** The release this tree is headed for, when known (a release branch). */
+   target?: string;
    keep: boolean;
 }
 
@@ -211,10 +228,11 @@ function parseArgs(argv: string[]): Args {
    const a: Args = { keep: false };
    for (let i = 0; i < argv.length; i++) {
       if (argv[i] === "--from") a.from = argv[++i];
+      else if (argv[i] === "--target") a.target = argv[++i];
       else if (argv[i] === "--keep") a.keep = true;
       else {
          console.error(
-            "Usage: bun hammer/upgrade/run.ts [--from <version>] [--keep]",
+            "Usage: bun hammer/upgrade/run.ts [--from <version>] [--target <version>] [--keep]",
          );
          process.exit(2);
       }
@@ -319,6 +337,12 @@ async function main(): Promise<void> {
       );
       process.exit(2);
    }
+   if (args.target !== undefined && !isReleaseVersion(args.target)) {
+      console.error(
+         `--target must be a release version (x.y.z), got ${JSON.stringify(args.target)}`,
+      );
+      process.exit(2);
+   }
    const started = new Date();
    const repoRoot = path.resolve(import.meta.dir, "..", "..");
    const logDir = process.env.HAMMER_LOG_DIR;
@@ -350,6 +374,10 @@ async function main(): Promise<void> {
    ).version;
    let fromVersion = args.from ?? "";
    let harnessError: string | undefined;
+   let downgrade: DowngradeResult = {
+      status: "not run",
+      reason: "the run ended before the upgrade passed",
+   };
    const stops: (() => Promise<void>)[] = [];
 
    try {
@@ -709,6 +737,7 @@ async function main(): Promise<void> {
          forced.ok,
          forced.ok ? undefined : forced.error,
       );
+      const runsWritten = await after.rest.listMaterializations(PACKAGE);
       for (const p of PROBES) {
          const rec = await queryProbe(after.rest, p.query);
          const live = await queryProbe(after.rest, p.live);
@@ -726,6 +755,96 @@ async function main(): Promise<void> {
             `stored ${JSON.stringify(rec.rows)}, live ${JSON.stringify(live.rows)}`,
          );
       }
+
+      // 7. The released server again, on what this tree wrote.
+      const verdict = floorFor(
+         fromVersion,
+         readPlanFloors(repoRoot),
+         args.target,
+      );
+      if (verdict.skip) {
+         downgrade = { status: "skipped", reason: verdict.reason };
+         notes.push(`downgrade skipped: ${verdict.reason}`);
+      } else if (!checks.every((c) => c.ok)) {
+         downgrade = { status: "not run", reason: "the upgrade failed" };
+      } else {
+         await after.server.stop();
+         ports.release(after.ports);
+         const phase3 = `downgrade (${fromVersion} again)`;
+         const firstDowngradeCheck = checks.length;
+         try {
+            const back = await boot("downgraded", true, false);
+            const errsBack = await statusErrors(back.rest);
+            check(
+               phase3,
+               "starts with no load errors",
+               same(errsBack, []),
+               JSON.stringify(errsBack),
+            );
+            const listed = await attempt(() => back.rest.getPackage(PACKAGE));
+            check(
+               phase3,
+               "the package reads",
+               listed.ok,
+               listed.ok ? undefined : listed.error,
+            );
+            for (const p of PROBES) {
+               const rec: ProbeRecord = await queryProbe(
+                  back.rest,
+                  p.query,
+               ).catch((e: Error) => ({
+                  rows: [],
+                  servedFrom: null,
+                  error: e.message,
+               }));
+               probes[p.id].afterDowngrade = rec;
+               const live = await queryProbe(back.rest, p.live).catch(
+                  () => null,
+               );
+               // The table it built before the upgrade, a table this tree
+               // built, or live: each is a right answer. An error, or rows
+               // that are none of them, is not.
+               check(
+                  phase3,
+                  `${p.id}: answers, with its old stored answer or the changed data`,
+                  !rec.error &&
+                     (same(rec.rows, probes[p.id].before!.rows) ||
+                        (!!live && same(rec.rows, live.rows))),
+                  rec.error
+                     ? `query failed: ${rec.error}`
+                     : `rows ${JSON.stringify(rec.rows)}, live ${JSON.stringify(live?.rows)}, before ${JSON.stringify(probes[p.id].before!.rows)}`,
+               );
+            }
+            const runsBack = await attempt(() =>
+               back.rest.listMaterializations(PACKAGE),
+            );
+            check(
+               phase3,
+               "the run records list",
+               runsBack.ok,
+               runsBack.ok ? undefined : runsBack.error,
+            );
+            for (const r of runsWritten) {
+               const id = String(r.id);
+               const read = await attempt(() =>
+                  back.rest.getMaterialization(PACKAGE, id),
+               );
+               check(
+                  phase3,
+                  `run ${id}: reads, with its status`,
+                  read.ok && read.value.status === r.status,
+                  read.ok
+                     ? `status ${String(read.value.status)}, was ${String(r.status)}`
+                     : read.error,
+               );
+            }
+         } catch (e) {
+            check(phase3, "starts and serves", false, (e as Error).message);
+         }
+         downgrade = checks.slice(firstDowngradeCheck).every((c) => c.ok)
+            ? { status: "passed" }
+            : { status: "failed" };
+      }
    } catch (e) {
       harnessError = (e as Error).message;
       log.err(`harness error: ${harnessError}`);
@@ -733,7 +852,7 @@ async function main(): Promise<void> {
       for (const stop of stops.reverse()) await stop().catch(() => {});
       if (logDir) {
          mkdirSync(logDir, { recursive: true });
-         for (const f of ["released.log", "current.log"]) {
+         for (const f of ["released.log", "current.log", "downgraded.log"]) {
             const src = path.join(workdir, f);
             // A log that cannot be copied must not cost the report.
             if (existsSync(src))
@@ -759,6 +878,7 @@ async function main(): Promise<void> {
       startedAt: started.toISOString(),
       durationMs: Date.now() - started.getTime(),
       ...(harnessError ? { harnessError } : {}),
+      downgrade,
       checks,
       probes,
       notes,
@@ -772,7 +892,8 @@ async function main(): Promise<void> {
    console.log(
       `\nupgrade ${fromVersion} -> ${toVersion}: ${report.ok ? "PASSED" : "FAILED"} ` +
          `(${checks.length - failed.length}/${checks.length} checks` +
-         `${harnessError ? `; harness error: ${harnessError}` : ""})`,
+         `${harnessError ? `; harness error: ${harnessError}` : ""}; ` +
+         `downgrade ${downgrade.status}${downgrade.reason ? `: ${downgrade.reason}` : ""})`,
    );
    process.exit(report.ok ? 0 : 1);
 }

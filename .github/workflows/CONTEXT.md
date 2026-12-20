@@ -164,7 +164,8 @@ job and uploads its logs as an artifact.
 
 `upgrade-test.yml` runs `hammer/upgrade/run.ts`: the latest released server builds a fixture
 package's materializations, then the commit's build must serve them unchanged from the same server
-root and data. `release-gates.yml` calls it as a release gate (see *Publishing*), and it runs by hand
+root and data, and then the released server, started again on what the commit's build wrote, must
+still read it (skipped below a plan's `Rollback floor:`, `hammer/lib/rollback_floor.ts`). `release-gates.yml` calls it as a release gate (see *Publishing*), and it runs by hand
 on `workflow_dispatch`, from npm's `latest` or a given release.
 
 `nightly.yml` holds the nightly checks of issue #1897 other than the hammer and the upgrade test, on a

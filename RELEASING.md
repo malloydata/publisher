@@ -265,7 +265,10 @@ PRs reach `main` through a merge queue, which may land several PRs in one push. 
 2. **As `main` moves**, the gates run on it: the whole test suite on macOS and Windows (pull
    requests run it on Linux only), the main-thread regression check against the anchor release, and
    the upgrade test, in which the last release (npm's `latest`) builds stored tables and the
-   commit's build must keep serving them from the same server root (`hammer/upgrade/run.ts`).
+   commit's build must keep serving them from the same server root (`hammer/upgrade/run.ts`), and
+   then the last release, started again on what the commit's build wrote, must still read it,
+   unless the plan declares a rollback floor above it
+   ([release-process.md](docs/release-process.md#roll-out)).
    Each marks the commit it tested with a commit status, `publisher/cross-platform`,
    `publisher/main-thread` and `publisher/upgrade`, success or failure. A gate passes only when its own jobs ran and passed:
    macOS and Windows both, not just a green run. A run takes about 20 minutes, so only one runs at a

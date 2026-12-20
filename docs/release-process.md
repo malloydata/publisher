@@ -271,6 +271,19 @@ A release that rebuilds stored tables is paced per deployment, so a cold rebuild
 warehouse at once. The plan states the expected warehouse cost and the rollback floor: the oldest
 release that can still serve what this release wrote.
 
+The upgrade gate (`publisher/upgrade`) proves the floor as well as the upgrade. After the commit's
+build has served and rebuilt what the last release built, the gate stops it and starts the last
+release again on the same server root and data: the store after the new build's migrations, run
+records, manifests and stored tables. That release must reach `serving` with no load errors, read
+the package and every run record, and answer every probe with an answer it could have given,
+never an error. A failure fails the gate, and its description says so (`failure from 0.28.3;
+downgrade FAILED`). The plan declares its floor on a line of its own in part 9, `Rollback floor:
+vX.Y.Z` (`**0.28.x**` reads as 0.28.0). When the floor of the next planned release above the last
+one, or on a `release/<x.y>` branch of any plan up to `x.y.0`, is above the last release, the
+downgrade is skipped, and the gate's description and job summary say which plan declared it
+(`downgrade skipped: rollback floor v0.29.0 declared in docs/plans/0.30.0-plan.md`). A patch has
+no plan and declares no floor: it must stay readable by the release before it.
+
 Close out: the agent records costs, closes the milestone, files follow-ups, and writes a short
 retrospective of what the plan missed. That feeds the next plan's rubric.
 
