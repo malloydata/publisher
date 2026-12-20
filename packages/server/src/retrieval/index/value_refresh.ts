@@ -43,7 +43,7 @@ export type ValueRefresh =
    | { kind: "schedule"; cron: string };
 
 /** What a package declares that a live-source index refreshes on. */
-export interface PackageRefresh {
+interface PackageRefresh {
    /** `materialization.freshness.window`. */
    window?: string | null;
    /** `materialization.schedule`. */

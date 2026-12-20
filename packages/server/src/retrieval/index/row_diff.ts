@@ -14,7 +14,7 @@
 import type { TransactionQueries } from "../../storage/duckdb/DuckDBConnection";
 
 /** A column compared and rewritten when the row changes. */
-export interface ValueColumn {
+interface ValueColumn {
    name: string;
 }
 
@@ -38,7 +38,7 @@ export interface RowDiffSpec {
    stampParams?: unknown[];
 }
 
-export interface RowDiffResult {
+interface RowDiffResult {
    inserted: number;
    updated: number;
    deleted: number;

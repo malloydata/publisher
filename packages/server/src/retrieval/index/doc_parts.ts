@@ -55,7 +55,7 @@ const MAX_DOC_VALUES = 50;
 /** A value longer than this is prose, not a list item. */
 const MAX_DOC_VALUE_CHARS = 40;
 
-export function sentencesOf(doc: string): string[] {
+function sentencesOf(doc: string): string[] {
    const text = doc.replace(/\s+/g, " ").trim();
    if (!text) return [];
    return text
