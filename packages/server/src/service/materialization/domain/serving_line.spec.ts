@@ -470,6 +470,14 @@ describe("the generations a run recorded", () => {
                      builtAddress: "c0",
                      generation: 3,
                   },
+                  // An extract counts at its own address.
+                  x: {
+                     sourceName: "x",
+                     physicalTableName: "t_x",
+                     builtAddress: "x",
+                     extract: { address: "x0" },
+                     generation: 6,
+                  },
                   // Names no address, or no generation: counted nowhere.
                   d: {
                      sourceName: "d",
@@ -488,6 +496,7 @@ describe("the generations a run recorded", () => {
          { address: "a", generation: 4 },
          { address: "b", generation: 2 },
          { address: "c0", generation: 3 },
+         { address: "x0", generation: 6 },
       ]);
    });
 });

@@ -131,13 +131,9 @@ describe("a standalone run's generation after its address left the newest manife
    }
 
    /** One standalone run of `source`, with no host instructions. */
-   async function standalone(
-      source: string,
-      options: { forceRefresh?: boolean; reseed?: boolean } = {},
-   ): Promise<Materialization> {
+   async function standalone(source: string): Promise<Materialization> {
       const created = await service.createMaterialization(ENV, "pa", {
          sourceNames: [source],
-         ...options,
       } as never);
       return settled(created.id);
    }
