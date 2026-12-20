@@ -337,6 +337,16 @@ of them:
   `train.mjs checkpoint` needs a finished run on the tip. `rerun-preempted.yml` reruns a push run only
   while it is its workflow's newest push run on the branch, since a rerun joins main's group and would
   cancel the newer commit's run.
+- **A documentation-only change skips the suites, and every required check still reports.** The
+  test gate (below) decides it for `build.yml` and `app-playwright.yml`, which carry every required
+  check but `DCO`; `Release`, `DCO`, `Docs checks` and the Trivy source scans still run. The spec
+  checks that both workflows trigger on every pull request and queue entry with no path filter, and
+  that each required check comes from a job that is skipped by its `if:` (which counts as passed) or
+  runs on the skip path, a matrix job having a stand-in of the same name. `image-scan.yml`, not
+  required, skips the same documentation with `paths-ignore`, since its scan reads only the image's
+  packages. The other heavy workflows (`connection-integration-tests.yml`, `store-migrations.yml`,
+  `main-thread-regression.yml`, `skills-npm.yml`) already run only on the paths they test. Markdown
+  under `skills/` is not documentation here: the skills bundle ships it.
 
 ### Pinned driver resolutions
 

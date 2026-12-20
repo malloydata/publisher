@@ -184,6 +184,9 @@ Runners are shared by every PR, `main` and the gates, so CI spends them only on 
   never cancelled: it finishes and marks its commit, while a waiting one is replaced by the newer
   push (a debounce, so not every commit is marked). The commit a patch's `gates-on-main` step names
   is recorded only after its gates passed, so it keeps its three marks.
+- **A documentation-only change skips the suites.** Every required check still reports, so the PR
+  can merge; a doc a spec reads (`CHECKED_DOCS` in `scripts/ci/docs-only.mjs`) and Markdown under
+  `skills/`, `packages/` or `examples/` are not documentation-only and run everything.
 
 ### For PR authors
 

@@ -39,7 +39,8 @@ const wf = (file: string) => ALL.get(file)!;
 const PR_ONLY = "${{ github.event_name == 'pull_request' }}";
 const PR_OR_MAIN =
   "${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}";
-const MAIN_GROUP = "(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref)";
+const MAIN_GROUP =
+  "(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref)";
 
 /** Run on a push to main, and cancel main's superseded run. None marks a commit. */
 const CANCEL_SUPERSEDED_MAIN = [
@@ -50,7 +51,11 @@ const CANCEL_SUPERSEDED_MAIN = [
   "skills-npm.yml",
 ];
 /** Mark a commit for release, or release one: never cancelled by a newer run. */
-const NEVER_CANCELLED = ["release-gates.yml", "release-gates-catchup.yml", "release.yml"];
+const NEVER_CANCELLED = [
+  "release-gates.yml",
+  "release-gates-catchup.yml",
+  "release.yml",
+];
 
 /** Whether a workflow runs on a push to main. */
 function pushesMain(w: Workflow): boolean {
@@ -138,9 +143,16 @@ describe("superseded runs on main", () => {
 
   it("cancels nothing but a pull request's or main's superseded run, anywhere", () => {
     for (const [file, w] of ALL) {
-      const levels = [w.concurrency, ...Object.values(w.jobs).map((j) => j.concurrency)];
+      const levels = [
+        w.concurrency,
+        ...Object.values(w.jobs).map((j) => j.concurrency),
+      ];
       for (const c of levels) {
-        if (!c || c["cancel-in-progress"] === undefined || c["cancel-in-progress"] === false)
+        if (
+          !c ||
+          c["cancel-in-progress"] === undefined ||
+          c["cancel-in-progress"] === false
+        )
           continue;
         // release.yml's `preview` rewrites the Next release issue: only main's newest state matters.
         if (file === "release.yml" && c.group === "release-preview") continue;
@@ -154,7 +166,140 @@ describe("superseded runs on main", () => {
 
   it("reruns a lost-runner push run only while it is the newest on its branch", () => {
     const rerun = readFileSync(path.join(DIR, "rerun-preempted.yml"), "utf8");
-    expect(rerun).toContain('if [ "$EVENT" = "push" ] && [ "$IS_GATE" != "true" ]; then');
+    expect(rerun).toContain(
+      'if [ "$EVENT" = "push" ] && [ "$IS_GATE" != "true" ]; then',
+    );
     expect(rerun).toContain("runs?branch=$HEAD_BRANCH&event=push&per_page=1");
+  });
+});
+
+/** The required status checks on main (ruleset `main-2`), but `DCO`, which the DCO App and merge-queue-dco.yml report. */
+const REQUIRED = [
+  "Lint and check formatting",
+  "npx test",
+  "Typecheck",
+  "Cross Platform Tests / Platform: (ubuntu-latest)",
+  "Docker smoke test",
+  "Playwright (packages/app)",
+];
+/** The workflows that report them. */
+const REQUIRED_WORKFLOWS = ["build.yml", "app-playwright.yml"];
+
+/** The names a job reports: its name with each matrix value put in. */
+function reportedNames(job: Job, id: string): string[] {
+  const name = job.name ?? id;
+  // A name chosen by an expression (`${{ inputs.linux && 'A' || 'B' }}`) can report either literal.
+  const chosen = /^\$\{\{[^}]*\}\}$/.test(name) && !name.includes("matrix.");
+  if (chosen) return [...name.matchAll(/'([^']*)'/g)].map((m) => m[1]!);
+  const matrix = job.strategy?.matrix ?? {};
+  const keys = [...name.matchAll(/\$\{\{ matrix\.(\w+) \}\}/g)].map(
+    (m) => m[1]!,
+  );
+  if (keys.length === 0) return [name];
+  // Each matrix row: the cross product of the axes, or the `include` rows alone.
+  const include =
+    (matrix.include as Record<string, unknown>[] | undefined) ?? [];
+  const rows: Record<string, unknown>[] =
+    include.length > 0
+      ? include
+      : keys.reduce<Record<string, unknown>[]>(
+          (acc, key) =>
+            acc.flatMap((row) =>
+              ((matrix[key] as unknown[] | undefined) ?? []).map((v) => ({
+                ...row,
+                [key]: v,
+              })),
+            ),
+          [{}],
+        );
+  const names = rows.map((row) =>
+    keys.reduce(
+      (n, key) => n.replace(`\${{ matrix.${key} }}`, String(row[key])),
+      name,
+    ),
+  );
+  return names;
+}
+
+/** The jobs of the required workflows that report a context, with their ids. */
+function reporters(context: string): { file: string; id: string; job: Job }[] {
+  const found: { file: string; id: string; job: Job }[] = [];
+  for (const file of REQUIRED_WORKFLOWS) {
+    for (const [id, job] of Object.entries(wf(file).jobs)) {
+      let names = reportedNames(job, id);
+      // A called workflow's jobs report as "<caller job name> / <job name>".
+      if (job.uses?.startsWith("./.github/workflows/")) {
+        const callee = wf(path.basename(job.uses));
+        names = Object.entries(callee.jobs).flatMap(([cid, cjob]) =>
+          reportedNames(cjob, cid).map((n) => `${job.name} / ${n}`),
+        );
+      }
+      if (names.includes(context)) found.push({ file, id, job });
+    }
+  }
+  return found;
+}
+
+const SKIPPED_ON_GATE = "needs.test_gate.outputs.skip != 'true'";
+
+describe("a documentation-only change", () => {
+  it("still triggers every required workflow: no path filter, and the merge queue", () => {
+    for (const file of REQUIRED_WORKFLOWS) {
+      const on = wf(file).on;
+      expect(on.merge_group !== undefined).toBe(true);
+      for (const event of ["pull_request", "merge_group"]) {
+        expect(on[event]?.paths).toBeUndefined();
+        expect(on[event]?.["paths-ignore"]).toBeUndefined();
+      }
+    }
+  });
+
+  it.each(REQUIRED)("reports %s on the skip path", (context) => {
+    const jobs = reporters(context);
+    expect(jobs.length).toBeGreaterThan(0);
+    for (const { id, job } of jobs) {
+      const cond = String(job.if ?? "");
+      // Runs on the skip path: a gate over its groups, which passes there, or a stand-in.
+      if (!cond.includes(SKIPPED_ON_GATE)) continue;
+      // A job skipped by its `if:` counts as passed, unless it is a matrix job,
+      // which then reports its name unexpanded: a sibling job of the same name
+      // must run on the skip path instead (build.yml's runtime_test_skipped).
+      if (job.strategy?.matrix === undefined) continue;
+      const stand = jobs.filter(
+        ({ job: other }) =>
+          other !== job &&
+          String(other.if ?? "").includes(
+            "needs.test_gate.outputs.skip == 'true'",
+          ),
+      );
+      expect(`${context}: ${stand.map((s) => s.id).join(",")}`).not.toBe(
+        `${context}: `,
+      );
+    }
+  });
+
+  it("runs the suites gated jobs need when the gate fails (an empty `skip`)", () => {
+    for (const file of REQUIRED_WORKFLOWS) {
+      for (const [id, job] of Object.entries(wf(file).jobs)) {
+        const cond = String(job.if ?? "");
+        if (!cond.includes("needs.test_gate.outputs.skip")) continue;
+        expect(`${file} ${id}: ${cond}`).toContain("!cancelled()");
+        // only `skip == 'true'` skips: a failed gate leaves it empty
+        expect(cond).not.toMatch(/skip == 'false'|skip != 'false'/);
+      }
+    }
+  });
+
+  it("builds no image for a scan when only documentation changed", () => {
+    const on = wf("image-scan.yml").on;
+    const docs = [
+      "*.md",
+      "docs/**/*.md",
+      "changelog/**/*.md",
+      ".changeset/**/*.md",
+      ".github/**/*.md",
+    ];
+    expect(on.pull_request["paths-ignore"]).toEqual(docs);
+    expect(on.push["paths-ignore"]).toEqual(docs);
   });
 });

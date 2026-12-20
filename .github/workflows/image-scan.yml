@@ -27,13 +27,30 @@ name: Image Scan
 # Acceptances live in the same .trivyignore.yaml as the source-tree scans.
 
 on:
+  # A change of documentation alone builds no image: the scan reads only the
+  # image's packages (`scanners: vuln`), and Markdown changes none of them. The
+  # list is the documentation docs-only.mjs skips the suites for (its
+  # DOC_DIRS); Markdown elsewhere, under skills/ or packages/, still scans.
+  # Not a required check, so a filter cannot leave one pending.
   push:
     branches: [main]
+    paths-ignore:
+      - "*.md"
+      - "docs/**/*.md"
+      - "changelog/**/*.md"
+      - ".changeset/**/*.md"
+      - ".github/**/*.md"
   # A draft runs no image scan (build.yml, "The draft tier"); `ready_for_review`
   # starts it.
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
+    paths-ignore:
+      - "*.md"
+      - "docs/**/*.md"
+      - "changelog/**/*.md"
+      - ".changeset/**/*.md"
+      - ".github/**/*.md"
   schedule:
     # Mondays 12:00 UTC, alongside security-scan.yml.
     - cron: "0 12 * * 1"
