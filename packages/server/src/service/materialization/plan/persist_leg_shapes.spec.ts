@@ -15,7 +15,7 @@ import {
    storedAddressFor,
    withStoredAddress,
 } from "../../../test_helpers/text_address_packages";
-import { parseSourceID } from "../../source_identity";
+import { parseSourceID } from "../../core/source_identity";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,

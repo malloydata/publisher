@@ -19,7 +19,7 @@ import { MaterializationController } from "../controller/materialization.control
 import { PackageController } from "../controller/package.controller";
 import { WatchModeController } from "../controller/watch-mode.controller";
 import { internalErrorToHttpError, SimulationActiveError } from "../errors";
-import { startMaterializationSchedulerFromEnv } from "../main_server";
+import { startMaterializationSchedulerFromEnv } from "../boot/main_server";
 import { createAdminApp } from "../routes/admin";
 import { createMocks } from "../test_helpers/materialization_service_harness";
 import { buildRouteApp } from "../test_helpers/route_app";

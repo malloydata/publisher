@@ -20,9 +20,9 @@
 // state is gone (delete it) and on state no entry names (make it a field of
 // its owner; do not add it), and pins the list's size.
 export const MODULE_STATE_ALLOWLIST = {
-   "deprecated_usage_metrics.ts -> loggedLineages": "SD-P8",
+   "deprecations/deprecated_usage_metrics.ts -> loggedLineages": "SD-P8",
+   "duckdb_fatal.ts -> killers": "SD-P8",
    "health.ts -> shutdownBeginHooks": "SD-P8",
-   "legacy_package_name.ts -> warned": "SD-P8",
    "mcp/package_scope.ts -> HOLDERS": "SD-P8",
    "mcp/skills_extension.ts -> warnedSkippedSkills": "SD-P8",
    "package_load/package_load_pool.ts -> cachedCheckLogged": "SD-P8",
@@ -31,6 +31,7 @@ export const MODULE_STATE_ALLOWLIST = {
    "package_load/package_load_worker.ts -> inFlightJobs": "SD-P8",
    "package_load/package_load_worker.ts -> pendingRpc": "SD-P8",
    "retrieval/llm/credential_file.ts -> cache": "SD-P8",
+   "routes/legacy_package_name.ts -> warned": "SD-P8",
    "service/access_record.ts -> pendingRecords": "SD-P8",
    "service/annotation_reader.ts -> routeAttemptPatternCache": "SD-P8",
    "service/bigquery_truncation.ts -> guarded": "SD-P8",
@@ -60,7 +61,6 @@ export const MODULE_STATE_ALLOWLIST = {
    "service/destination_sessions.ts -> registrations": "SD-P8",
    "service/dialects/ducklake_catalog.ts -> managedScopes": "SD-P8",
    "service/dialects/ducklake_inlining.ts -> inliningOn": "SD-P8",
-   "service/duckdb_fatal.ts -> killers": "SD-P8",
    "service/duckdb_hard_close.ts -> afterDrained": "SD-P8",
    "service/duckdb_hard_close.ts -> attachingWrappers": "SD-P8",
    "service/duckdb_hard_close.ts -> awaitingHandle": "SD-P8",

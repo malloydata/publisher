@@ -11,7 +11,7 @@
  *      [--envs 3] [--packages 8] [--versions 3] [--sources 30] \
  *      [--polls 300] [--seconds 30] [--port 4931]
  *
- * `--server-dir` picks the checkout whose `src/server.ts` is run, so one copy
+ * `--server-dir` picks the checkout whose `src/boot/server.ts` is run, so one copy
  * of this script measures two branches alike. Two phases:
  *
  * - idle: `--polls` sequential polls with nothing else running. The server's
@@ -167,7 +167,7 @@ async function main(): Promise<void> {
 
    const server: ChildProcess = spawn(
       "bun",
-      [path.join(SERVER_DIR, "src", "server.ts")],
+      [path.join(SERVER_DIR, "src", "boot", "server.ts")],
       {
          cwd: root,
          env: {

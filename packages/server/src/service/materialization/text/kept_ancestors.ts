@@ -26,7 +26,7 @@
  */
 
 import { fieldNameOf, fieldNames, fieldsOf } from "../../governance/ir/fields";
-import { mkSourceID, parseSourceID } from "../../source_identity";
+import { mkSourceID, parseSourceID } from "../../core/source_identity";
 import {
    declarationSpans,
    declaredBaseName,

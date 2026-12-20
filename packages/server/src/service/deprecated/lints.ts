@@ -15,7 +15,7 @@ import { GIVENS_DOCS_URL } from "../../constants";
 import {
    recordDeprecatedUsage,
    type DeprecatedFeature,
-} from "../../deprecated_usage_metrics";
+} from "../../deprecations/deprecated_usage_metrics";
 import { deprecatedRouteCode } from "../annotation_reader";
 import { FILTER_ROUTE } from "../filter";
 import type { Model } from "../model";

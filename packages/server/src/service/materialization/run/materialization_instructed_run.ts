@@ -45,7 +45,7 @@ import type {
    SourceFailure,
 } from "../domain/types";
 import { errMessage } from "../../../utils";
-import { withheldFatalMessage } from "../../duckdb_fatal";
+import { withheldFatalMessage } from "../../../duckdb_fatal";
 import { redactSecrets } from "../../../redaction";
 import { addressSQL, plannedAddressOf, type RunPlan } from "./run_plan";
 import { sourcesInBuildOrder } from "../domain/compiled_build_plan";

@@ -19,7 +19,7 @@ import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { components } from "../../api";
 import { logger } from "../../logger";
 import { redactSecrets } from "../../redaction";
-import { duckDBErrorLogFields } from "../duckdb_fatal";
+import { duckDBErrorLogFields } from "../../duckdb_fatal";
 import { runInternalSQL } from "../duckdb_lockdown";
 import { runSQLRows } from "../duckdb_session_setup";
 import {

@@ -28,7 +28,7 @@ import {
    tryParseModelPath,
    type VersionRef,
 } from "./identity";
-import { statementTimeoutFor } from "./sessions/timeouts";
+import { statementTimeoutFor } from "../settings/registry/timeouts";
 
 /**
  * The environment a query names, admitted for query traffic: shed load (503)

@@ -10,7 +10,7 @@ import {
    getExtensionFetchPolicy,
    isDuckdbSetupSqlAllowed,
 } from "../config";
-import { noteDeprecated } from "../deprecation_notes";
+import { noteDeprecated } from "../deprecations/deprecation_notes";
 import { BadRequestError } from "../errors";
 import {
    postgresStatementTimeoutMs,
@@ -25,7 +25,7 @@ import { simulationActive } from "./simulation";
 import { DUCKLAKE } from "./dialects/ducklake";
 import { PUBLISHER } from "./dialects/publisher";
 import { reservedCatalogNameRefusal } from "./reserved_catalog_names";
-import { MAX_STATEMENT_TIMEOUT_MS } from "./sessions/timeouts";
+import { MAX_STATEMENT_TIMEOUT_MS } from "../settings/registry/timeouts";
 import {
    ALLOW_UNVERIFIED_SSH_HOST_KEY_ENV,
    allowUnverifiedHostKey,

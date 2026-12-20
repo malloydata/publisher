@@ -59,7 +59,7 @@ import {
 } from "../errors";
 import { errorCodeOf } from "../error_code";
 import { logger } from "../logger";
-import { fatalErrorType } from "./duckdb_fatal";
+import { fatalErrorType } from "../duckdb_fatal";
 import {
    bindDuckDBHandle,
    dbDuckDBBindingFieldsMatch,

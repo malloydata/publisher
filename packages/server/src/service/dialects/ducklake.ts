@@ -24,7 +24,7 @@ import { logger } from "../../logger";
 import { redactSecrets } from "../../redaction";
 import { errorCodeOf } from "../../error_code";
 import { errMessage } from "../../utils";
-import { duckDBErrorLogFields } from "../duckdb_fatal";
+import { duckDBErrorLogFields } from "../../duckdb_fatal";
 import { attachCloudStorage } from "../cloud_storage_secret";
 import {
    allowForLockdown,

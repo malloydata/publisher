@@ -48,7 +48,7 @@
  * ({@link unjudgedCutWarnings}).
  */
 
-import { DEFAULT_RETRY, type RetryPolicy } from "../../service/http_retry";
+import { DEFAULT_RETRY, type RetryPolicy } from "../../http_retry";
 import type { ChatModel } from "../llm/types";
 import { parseAndValidate } from "../llm/json";
 import { concurrencyGate } from "../llm/llm_calls";

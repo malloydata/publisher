@@ -9,7 +9,7 @@
 import { Express, NextFunction, Request, Response } from "express";
 import { Server } from "http";
 import { components } from "./api";
-import { shutdownSDK } from "./instrumentation";
+import { shutdownSDK } from "./boot/instrumentation";
 import type { ErrorReason, ErrorRetry, ErrorScope } from "./errors";
 import { errorCodeOf } from "./error_code";
 import { isStoreUnrecoverable } from "./liveness";

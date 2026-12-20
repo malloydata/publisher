@@ -3,7 +3,7 @@
 
 /**
  * The source identity ratchet. A sourceID (`name@url`) is read, built and
- * compared only through `service/source_identity.ts`; every other place that
+ * compared only through `service/core/source_identity.ts`; every other place that
  * splits a string on `@` or builds one around an `@` is counted here, per
  * file, and the counts may only shrink.
  *
@@ -29,7 +29,7 @@ import * as path from "path";
 import * as ts from "typescript";
 
 const SRC = __dirname;
-const OWNER = "service/source_identity.ts";
+const OWNER = "service/core/source_identity.ts";
 
 /**
  * The sites in each file today. A file not listed has none. None of these is

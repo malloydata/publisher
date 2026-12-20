@@ -6,7 +6,7 @@ import {
    ProtocolError,
    ProtocolErrorCode,
 } from "@modelcontextprotocol/server";
-import type { McpServices } from "../app_services";
+import type { McpServices } from "../routes/app_services";
 
 import { registerCompileTool } from "./tools/compile_tool";
 import { registerDocsSearchTool } from "./tools/docs_search_tool";

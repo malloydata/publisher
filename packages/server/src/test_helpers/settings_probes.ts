@@ -9,7 +9,7 @@ import { reportAppOrigin } from "../mcp/tools/report_app_tools";
 import {
    BYPASS_AUTHORIZE_HEADER,
    readBypassAuthorize,
-} from "../authorize_bypass_header";
+} from "../routes/authorize_bypass_header";
 import {
    assertDuckDBResourceConfig,
    getDefaultQueryRowLimit,
@@ -51,8 +51,8 @@ import {
    isPublisherConfigFrozen,
    schemaEmbeddingEnabled,
 } from "../config";
-import { parseFrameAncestors } from "../frame_ancestors";
-import { mcpConfigEnabled } from "../mcp_config";
+import { parseFrameAncestors } from "../routes/frame_ancestors";
+import { mcpConfigEnabled } from "../boot/mcp_config";
 import {
    getPackageLoadSchemaCacheBytes,
    getPackageLoadWorkerCount,
@@ -63,7 +63,7 @@ import {
    setRetrievalConfig,
    type RetrievalLlmConfig,
 } from "../retrieval/config";
-import { EMBEDDING_BATCH_TIMEOUT_MS } from "../retrieval/defaults";
+import { EMBEDDING_BATCH_TIMEOUT_MS } from "../settings/registry/retrieval_defaults";
 import { callerHeaderName } from "../service/access_record";
 import { catalogAdminConfig } from "../service/catalog_admin";
 import { sessionsPerDestination } from "../service/destination_sessions";

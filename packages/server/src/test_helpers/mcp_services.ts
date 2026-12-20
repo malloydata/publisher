@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import type { McpServices } from "../app_services";
+import type { McpServices } from "../routes/app_services";
 import { CompileController } from "../controller/compile.controller";
 import { ConnectionController } from "../controller/connection.controller";
 import { PackageController } from "../controller/package.controller";

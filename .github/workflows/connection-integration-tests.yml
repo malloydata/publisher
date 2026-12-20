@@ -53,7 +53,7 @@ on:
       - "packages/server/tests/integration/postgres_session_budget/**"
       - "packages/server/tests/harness/spawn_server.ts"
       # Raw SQL on a Postgres connection returns its rows.
-      - "packages/server/src/stream_helpers.ts"
+      - "packages/server/src/controller/stream_helpers.ts"
       - "packages/server/tests/integration/connection_sql/**"
       # Materialization: the manifest's read-cost value, each dialect's
       # catalog read of a database table's column types, and the specs that
@@ -183,7 +183,7 @@ on:
       - "packages/server/tests/integration/postgres_session_budget/**"
       - "packages/server/tests/harness/spawn_server.ts"
       # Raw SQL on a Postgres connection returns its rows.
-      - "packages/server/src/stream_helpers.ts"
+      - "packages/server/src/controller/stream_helpers.ts"
       - "packages/server/tests/integration/connection_sql/**"
       # Materialization: the manifest's read-cost value, each dialect's
       # catalog read of a database table's column types, and the specs that

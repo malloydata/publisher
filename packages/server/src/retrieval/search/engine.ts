@@ -77,11 +77,8 @@ import { groupBySource, type Grouped } from "./group";
 import { rerank, rerankBounds, type Reranked } from "./rerank";
 import { format } from "./format";
 import { fieldOf } from "./fields";
-import {
-   recordGetContextBox,
-   type GetContextBox,
-} from "../../get_context_metrics";
-import { DEFAULT_LLM_TIMEOUT_MS } from "../defaults";
+import { recordGetContextBox, type GetContextBox } from "./get_context_metrics";
+import { DEFAULT_LLM_TIMEOUT_MS } from "../../settings/registry/retrieval_defaults";
 
 export type TraceMode = "none" | "summary" | "full";
 

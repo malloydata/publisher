@@ -45,7 +45,7 @@ import {
 } from "../errors";
 import { resetLivenessStateForTests } from "../test_helpers/liveness_state";
 import { logger } from "../logger";
-import { DUCKDB_INVALIDATED_ERROR } from "./duckdb_fatal";
+import { DUCKDB_INVALIDATED_ERROR } from "../duckdb_fatal";
 import { duckDBInstanceId } from "./duckdb_lockdown";
 import * as hardClose from "./duckdb_hard_close";
 import {

@@ -18,7 +18,7 @@
  * names the on-disk model declares) through {@link CallerJoinContext}.
  */
 
-import { parseSourceID } from "./source_identity";
+import { parseSourceID } from "./core/source_identity";
 import { isSourceDef, type ModelDef } from "@malloydata/malloy";
 import {
    preparedQueryView,

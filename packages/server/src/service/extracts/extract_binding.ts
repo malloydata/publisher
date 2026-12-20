@@ -60,7 +60,7 @@ import {
 import { compileFacts, compileFactsNow, readMetadata } from "../compile_facts";
 import { buildPrepared, buildSQL, declaredBuild } from "../build_statement";
 import { readSqlOn, readTablesOn } from "../inputs/uncached_schema_read";
-import { mkSourceID } from "../source_identity";
+import { mkSourceID } from "../core/source_identity";
 import { runBounded } from "../materialization/domain/bounded_pool";
 import {
    Annotations,
@@ -127,7 +127,7 @@ import {
    recordExtractBoundConnection,
    type BoundCatalogScope,
 } from "../connection_type";
-import { withheldFatalMessage } from "../duckdb_fatal";
+import { withheldFatalMessage } from "../../duckdb_fatal";
 import { runInternalSQL } from "../duckdb_lockdown";
 import {
    type BoundReads,

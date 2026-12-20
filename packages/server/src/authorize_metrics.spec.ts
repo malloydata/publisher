@@ -17,7 +17,7 @@ import {
    BYPASS_AUTHORIZE_PREVIOUS_SECRET_ENV,
    BYPASS_AUTHORIZE_SECRET_ENV,
    readBypassAuthorize,
-} from "./authorize_bypass_header";
+} from "./routes/authorize_bypass_header";
 import {
    hasCallerAuthorizeAnnotation,
    lastCallerGuardRefusalKind,

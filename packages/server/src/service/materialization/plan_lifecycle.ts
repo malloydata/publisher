@@ -23,7 +23,7 @@ import {
 } from "../../materialization_metrics";
 import type { LoadPackageOutcome } from "../../package_load/package_load_pool";
 import { errMessage } from "../../utils";
-import { withheldFatalMessage } from "../duckdb_fatal";
+import { withheldFatalMessage } from "../../duckdb_fatal";
 import type { BuildPlanPackage } from "./domain/plan_input";
 import type {
    AsOfBuildSource,
@@ -42,7 +42,7 @@ import {
    recordOmissions,
    reportPlanDiagnostics,
 } from "./run/run_telemetry";
-import { observeUnreturnedPlanFindings } from "../../package_load/unreturned_plan_findings";
+import { observeUnreturnedPlanFindings } from "./domain/unreturned_plan_findings";
 import type { PlanDiagnostic } from "./domain/plan_diagnostic";
 import {
    incrementalPolicySourcesOf,

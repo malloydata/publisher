@@ -3,7 +3,7 @@ id: routes
 paths:
   - "packages/server/src/controller/**"
   - "packages/server/src/routes/**"
-  - "packages/server/src/server*.ts"
+  - "packages/server/src/boot/server*.ts"
 ---
 <!--
 Copyright (c) Credible Data Inc.

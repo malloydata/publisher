@@ -137,7 +137,7 @@ import {
    isStreamingConnection,
    streamSqlWithBudget,
    UnreadableRowError,
-} from "../stream_helpers";
+} from "./stream_helpers";
 import {
    parseEnvironmentName,
    parsePackageName,

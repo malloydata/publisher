@@ -24,7 +24,7 @@ import * as path from "path";
 import { SkillController } from "../controller/skill.controller";
 import { logger } from "../logger";
 import { skillsFor } from "../retrieval/search/response";
-import { resetDeprecatedUsageMetricsForTest } from "../deprecated_usage_metrics";
+import { resetDeprecatedUsageMetricsForTest } from "../deprecations/deprecated_usage_metrics";
 import {
    PackageManifestError,
    WorkflowNotFoundError,

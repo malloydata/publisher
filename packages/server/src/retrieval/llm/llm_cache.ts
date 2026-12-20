@@ -18,7 +18,7 @@
 
 import type { ChatModel } from "./types";
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
-import { publicMessage } from "../../service/http_retry";
+import { publicMessage } from "../../http_retry";
 import {
    runPooled,
    SyncBudgetReached,

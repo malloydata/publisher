@@ -20,7 +20,7 @@
  * themselves; here it is one source with three model paths.
  */
 
-import { mkSourceID, parseSourceID } from "../../service/source_identity";
+import { mkSourceID, parseSourceID } from "../../service/core/source_identity";
 import { isSourceDef, type ModelDef } from "@malloydata/malloy";
 import { isIndexNote, marksSecure } from "../../service/annotation_reader";
 import { indexPolicyOf } from "../../service/index_note";

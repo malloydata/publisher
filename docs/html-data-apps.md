@@ -101,7 +101,7 @@ cat > /tmp/publisher-demo/publisher.config.json <<'JSON'
 JSON
 
 PUBLISHER_ROOT=/tmp/publisher-demo \
-  bun run packages/server/src/server.ts --watch-env demo
+  bun run packages/server/src/boot/server.ts --watch-env demo
 ```
 
 Open `http://localhost:4000/environments/demo/packages/html-data-app/`. Edit a

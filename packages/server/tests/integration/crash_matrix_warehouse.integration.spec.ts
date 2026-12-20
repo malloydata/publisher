@@ -134,7 +134,7 @@ class Server {
       this.log = "";
       this.heldLines.clear();
       this.stderrTail = "";
-      this.proc = spawn("bun", ["--preload", PRELOAD, "src/server.ts"], {
+      this.proc = spawn("bun", ["--preload", PRELOAD, "src/boot/server.ts"], {
          cwd: SERVER_DIR,
          env: childEnv({
             ...this.env,

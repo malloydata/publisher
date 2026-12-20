@@ -75,7 +75,7 @@ import {
    attachDuckLakeReadOnlyIfPresent,
    attachDuckLakeReadWrite,
 } from "../../connection";
-import { DUCKDB_FATAL_ERROR } from "../../duckdb_fatal";
+import { DUCKDB_FATAL_ERROR } from "../../../duckdb_fatal";
 import { hardCloseWhenIdle } from "../../duckdb_hard_close";
 import { withDuckDBIsolationScope } from "../../duckdb_instance_sharing";
 import { TRANSACTION_PROBE } from "../../duckdb_open_transaction";

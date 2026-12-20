@@ -40,7 +40,7 @@ import {
    sourceSummaryConfigOf,
 } from "../../service/package_retrieval_settings";
 import type { ChatModel } from "../llm/types";
-import { publicMessage } from "../../service/http_retry";
+import { publicMessage } from "../../http_retry";
 import type {
    DuckDBConnection,
    TransactionQueries,
