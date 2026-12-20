@@ -155,7 +155,7 @@ export interface ExtractDescription {
 }
 
 /** Where the extract is declared, and what it acknowledges. */
-export interface ExtractContext {
+interface ExtractContext {
    /** The origin connection's name, for messages. */
    readonly connectionName: string;
    readonly file?: string;

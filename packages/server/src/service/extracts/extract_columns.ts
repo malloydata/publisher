@@ -63,7 +63,7 @@ export interface ExtractNotice {
 }
 
 /** A prediction, or a refusal with the stand-in columns readers compile against. */
-export type ExtractColumnPrediction = (
+type ExtractColumnPrediction = (
    | { columns: ExtractColumn[] }
    | {
         refused: {
