@@ -1021,7 +1021,15 @@ export class VersionService<P = unknown> {
       // One deadline from the fetch to the commit (package_load_deadline.ts),
       // admitted as a package write (withPackageWrite).
       const timed = () => withPackageLoadDeadline(packageName, tracked);
-      return host.withPackageWrite ? host.withPackageWrite(timed) : timed();
+      const result = await (host.withPackageWrite
+         ? host.withPackageWrite(timed)
+         : timed());
+      logger.info("Package version published", {
+         packageName,
+         versionId: result.version.versionId,
+         created: result.created,
+      });
+      return result;
    }
 
    /**
@@ -2147,10 +2155,15 @@ export class VersionService<P = unknown> {
       // or one and a publish, of different scopes would each pass it before
       // the other's row commits. The package's lock, taken before the
       // version's as such a publish takes it, makes check and commit one step.
-      if (!archived && (await this.latestOf(packageName)) === null) {
-         return host.withPackageLock(packageName, write);
-      }
-      return write();
+      const updated =
+         !archived && (await this.latestOf(packageName)) === null
+            ? await host.withPackageLock(packageName, write)
+            : await write();
+      logger.info(
+         archived ? "Package version archived" : "Package version unarchived",
+         { packageName, versionId },
+      );
+      return updated;
    }
 
    /** {@link setArchived}'s write, under the version's lock. */
@@ -2380,6 +2393,11 @@ export class VersionService<P = unknown> {
          : deleted.wasLast && !keepsPackage
            ? await this.removePackageIfEmpty(packageName)
            : false;
+      logger.info("Package version deleted", {
+         packageName,
+         versionId,
+         packageRemoved,
+      });
       return { version: deleted.version, packageRemoved };
    }
 
@@ -3245,6 +3263,7 @@ export class VersionService<P = unknown> {
             await this.recordsWritten(packageName);
          }
          if (moved) {
+            logger.info("Package latest moved", { packageName, versionId });
             this.latestSeen.set(packageName, versionId);
             this.noteLatestWritten(packageName, versionId);
             await this.notePackageScope(target);
