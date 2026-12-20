@@ -3,20 +3,26 @@
 
 // Turns a fleet results directory (written by perf/fleet.ts) into report.md:
 // the resources each run used, per-op latency (by tier for `tenants`, by
-// step for `scale`, by window for `churn`), and the verdict on each claim in
-// perf/CLAIMS.md the run can speak to. Also the loader perf/compare.ts uses.
+// step for `scale`, by window for `churn`), and a verdict row for every claim
+// in perf/CLAIMS.md: holds, FAILS, or not measured by this run. Also the
+// loader perf/compare.ts uses.
 //
 //   bun perf/fleet-report.ts <results-dir>
 
-import { readFileSync, writeFileSync } from "fs";
+import { existsSync, readFileSync, writeFileSync } from "fs";
 import path from "path";
 import type { FleetContext, FleetEntry } from "./fleet.ts";
 import { ms, opRows, pct, table, type OpRow, type Summary } from "./report.ts";
 
-/** CLAIMS.md S1: a per-package op's p95 at the largest step over the smallest. */
+/** CLAIMS.md S1, S5, C1: largest over smallest (or churn over baseline). */
 export const FLAT_RATIO = 1.5;
-/** CLAIMS.md S3/S4: warm start and RSS after it, largest step over smallest. */
+/** CLAIMS.md S3, S4: warm start and RSS after it, largest step over smallest. */
 export const BOOT_RATIO = 2;
+/**
+ * A ratio judged on milliseconds that differ by less than this holds: at a
+ * few milliseconds, 3 → 5 ms is timer noise, not growth.
+ */
+export const FLOOR_MS = 5;
 /** Ops that touch one package (or one environment) and must stay flat in N. */
 export const PER_PACKAGE_OPS = [
    "env_get",
@@ -26,6 +32,8 @@ export const PER_PACKAGE_OPS = [
    "query_hot",
    "query_any",
 ];
+/** Ops that read the whole environment or server: may grow with N, no faster. */
+export const LISTING_OPS = ["pkg_list", "status"];
 
 export interface LoadedRun {
    dir: string;
@@ -37,15 +45,22 @@ export interface LoadedRun {
 
 const readJson = <T>(p: string): T => JSON.parse(readFileSync(p, "utf8")) as T;
 
+/** Load a results directory; a run whose k6 summary is missing keeps no op rows. */
 export function loadRun(dir: string): LoadedRun {
    const context = readJson<FleetContext>(path.join(dir, "context.json"));
    const entries = readJson<FleetEntry[]>(path.join(dir, "runs.json"));
    const ops = new Map<FleetEntry, OpRow[]>();
    const summaries = new Map<FleetEntry, Summary>();
    for (const e of entries) {
-      const s = readJson<Summary>(path.join(dir, e.summary));
-      summaries.set(e, s);
-      ops.set(e, opRows(s));
+      const p = path.join(dir, e.summary);
+      if (!existsSync(p)) continue;
+      try {
+         const s = readJson<Summary>(p);
+         summaries.set(e, s);
+         ops.set(e, opRows(s));
+      } catch {
+         // An unreadable summary is reported under Problems.
+      }
    }
    return { dir, context, entries, ops, summaries };
 }
@@ -79,6 +94,48 @@ const ratio = (
 const x = (r: number | undefined): string =>
    r === undefined ? "–" : `${r.toFixed(2)}×`;
 
+type Verdict = [claim: string, measured: string, verdict: string];
+
+/** `after` against `before`: holds within `limit`×, or within the floor. */
+function growth(
+   claim: string,
+   before: number | undefined,
+   after: number | undefined,
+   limit: number,
+   unit = "ms",
+   floor = unit === "ms" ? FLOOR_MS : 0,
+): Verdict {
+   const r = ratio(after, before);
+   const measured = `${num(before)} → ${num(after)} ${unit} (${x(r)})`;
+   if (r === undefined || after === undefined || before === undefined) {
+      return [claim, measured, "no data"];
+   }
+   return [
+      claim,
+      measured,
+      r <= limit || after - before < floor ? "holds" : "FAILS",
+   ];
+}
+
+const notMeasured = (claim: string, why: string): Verdict => [
+   claim,
+   why,
+   "not measured",
+];
+
+const verdictTable = (rows: Verdict[]): string[] => [
+   `Claims (perf/CLAIMS.md). A ratio of milliseconds within ${FLOOR_MS} ms holds whatever its ratio. A smoke-size run is too short and too small for any verdict to mean anything.`,
+   "",
+   table(["claim", "measured", "verdict"], rows),
+   "",
+];
+
+function rejections(e: FleetEntry): number {
+   return Object.entries(e.counters)
+      .filter(([k]) => k !== "http_server_requests_total")
+      .reduce((a, [, v]) => a + v, 0);
+}
+
 function resourcesTable(run: LoadedRun): string {
    const rows = run.entries.map((e) => {
       const g = (k: string) => e.samples[k];
@@ -91,8 +148,8 @@ function resourcesTable(run: LoadedRun): string {
          String(e.packages),
          String(e.bootMs),
          mib(e.rssAfterBootBytes),
-         mib(g("tree_rss_bytes")?.max),
-         mib(g("tree_rss_bytes")?.last),
+         mib(g("server_rss_bytes")?.max),
+         mib(g("server_rss_bytes")?.last),
          mib(g("publisher_heap_used_bytes")?.max),
          num(g("publisher_event_loop_lag_p99_ms")?.max),
          num(g("publisher_event_loop_lag_max_ms")?.max),
@@ -138,12 +195,19 @@ const windowSeconds = (s: Summary | undefined, fallback: number): number =>
    ((s?.metrics["perf_measure_window_ms"]?.["value"] as number | undefined) ??
       fallback * 1000) / 1000;
 
+const metricValue = (
+   s: Summary | undefined,
+   metric: string,
+   field: string,
+): number | undefined => {
+   const v = s?.metrics[metric]?.[field];
+   return typeof v === "number" ? v : undefined;
+};
+
 function tenantsSection(run: LoadedRun, e: FleetEntry): string[] {
    const rows = (run.ops.get(e) ?? []).filter((r) => r.count > 0);
-   const seconds = windowSeconds(
-      run.summaries.get(e),
-      run.context.preset.durationS,
-   );
+   const s = run.summaries.get(e);
+   const seconds = windowSeconds(s, run.context.preset.durationS);
    rows.sort(
       (a, b) =>
          (a.tags.op ?? "").localeCompare(b.tags.op ?? "") ||
@@ -160,29 +224,43 @@ function tenantsSection(run: LoadedRun, e: FleetEntry): string[] {
       ),
       "",
    ];
-   const s = run.summaries.get(e);
-   const dropped = s?.metrics["dropped_iterations"]?.["count"];
-   const toolErr = s?.metrics["perf_tool_errors"]?.["value"];
-   const notes: string[] = [];
-   if (typeof dropped === "number" && dropped > 0) {
-      notes.push(
-         `- k6 dropped ${dropped} iterations: the arrival rate was not sustained.`,
-      );
-   }
-   if (typeof toolErr === "number" && toolErr > 0) {
-      notes.push(
-         `- ${pct(toolErr)}% of get_context calls returned a tool error (they answer 200).`,
-      );
-   }
-   // T1: the cold tail does not slow the hot set beyond what a cold load costs.
    const hot = findOp(rows, "query", { tier: "hot" });
    const cold = findOp(rows, "query", { tier: "cold" });
    if (hot && cold) {
-      notes.push(
-         `- query p95, cold tail over hot set: ${x(ratio(cold.p95, hot.p95))} (hot p95 ${ms(hot.p95)} ms).`,
+      out.push(
+         `Query p95, cold tail over hot set: ${x(ratio(cold.p95, hot.p95))} (hot ${ms(hot.p95)} ms, cold ${ms(cold.p95)} ms). Informational: cold queries include first touches.`,
+         "",
       );
    }
-   return notes.length > 0 ? [...out, ...notes, ""] : out;
+   const dropped = metricValue(s, "dropped_iterations", "count") ?? 0;
+   const toolErr = metricValue(s, "perf_tool_errors", "value") ?? 0;
+   const maxFail = Math.max(0, ...rows.map((r) => r.failRate));
+   out.push(
+      ...verdictTable([
+         notMeasured(
+            "T1 the cold tail does not tax the hot set",
+            "needs a hot-only window or two fleet sizes (step 2)",
+         ),
+         notMeasured(
+            "T2 a publish in one environment does not stall others",
+            "needs runs at two environment counts (step 2)",
+         ),
+         [
+            "T3 no failures at the nominal rate",
+            `max err ${pct(maxFail)}%, get_context tool errors ${pct(toolErr)}%, dropped ${dropped}, rejections ${rejections(e)}`,
+            !s
+               ? "no data"
+               : maxFail === 0 &&
+                   toolErr === 0 &&
+                   dropped === 0 &&
+                   rejections(e) === 0
+                 ? "holds"
+                 : "FAILS",
+         ],
+         notMeasured("T4 no slower than 0.25.5", "see compare.md"),
+      ]),
+   );
+   return out;
 }
 
 function scaleSection(run: LoadedRun): string[] {
@@ -197,8 +275,7 @@ function scaleSection(run: LoadedRun): string[] {
             "warm boot ms",
             "RSS boot MiB",
             "RSS warm MiB",
-            "first get ms",
-            "first query ms",
+            "first touch ms (median)",
             "versions ms",
             "load errors",
          ],
@@ -208,8 +285,7 @@ function scaleSection(run: LoadedRun): string[] {
             String(e.warmBootMs ?? "–"),
             mib(e.rssAfterBootBytes),
             mib(e.rssAfterWarmBootBytes),
-            String(e.firstTouch?.pkgGetMs ?? "–"),
-            String(e.firstTouch?.queryMs ?? "–"),
+            String(e.firstTouchMedianMs ?? "–"),
             String(e.publishVersionsMs ?? "–"),
             String(e.loadErrorsAfterBoot),
          ]),
@@ -224,60 +300,64 @@ function scaleSection(run: LoadedRun): string[] {
    const first = steps[0]!;
    const last = steps.at(-1)!;
    const nRatio = (last.step ?? 1) / (first.step ?? 1);
-   const verdicts: string[][] = [];
+   const verdicts: Verdict[] = [];
    const p95Rows = ops.map((op) => {
       const cells = steps.map((e) => findOp(run.ops.get(e) ?? [], op));
-      const r = ratio(cells.at(-1)?.p95, cells[0]?.p95);
+      const a = cells[0]?.p95;
+      const b = cells.at(-1)?.p95;
       if (PER_PACKAGE_OPS.includes(op)) {
-         verdicts.push([
-            `S1 ${op} flat in N`,
-            `p95 ×${num(r, 2)} for N ×${num(nRatio, 0)}`,
-            r === undefined ? "no data" : r <= FLAT_RATIO ? "holds" : "FAILS",
-         ]);
+         verdicts.push(growth(`S1 ${op} flat in N`, a, b, FLAT_RATIO));
       }
-      if (op === "pkg_list") {
-         verdicts.push([
-            "S2 list grows no faster than the page (v0: than N)",
-            `p95 ×${num(r, 2)} for N ×${num(nRatio, 0)}`,
-            r === undefined ? "no data" : r <= nRatio ? "holds" : "FAILS",
-         ]);
+      if (LISTING_OPS.includes(op)) {
+         verdicts.push(
+            growth(
+               `S2 ${op} grows no faster than N (v0 is unpaged)`,
+               a,
+               b,
+               nRatio,
+            ),
+         );
       }
       return [
          op,
          ...cells.map((c) => (c ? `${ms(c.med)} / ${ms(c.p95)}` : "–")),
-         x(r),
+         x(ratio(b, a)),
       ];
    });
    out.push(
-      "p50 / p95 ms per op at each step, and the p95 ratio of the largest step to the smallest:",
+      `p50 / p95 ms per op at each step (every package warmed first), and the p95 ratio of the largest step to the smallest (N ×${num(nRatio, 0)}):`,
       "",
       table(["op", ...steps.map((e) => `N=${e.step}`), "p95 ×"], p95Rows),
       "",
    );
-   const warm = ratio(last.warmBootMs, first.warmBootMs);
-   verdicts.push([
-      "S3 warm start bounded in N",
-      `×${num(warm, 2)} for N ×${num(nRatio, 0)}`,
-      warm === undefined ? "no data" : warm <= BOOT_RATIO ? "holds" : "FAILS",
-   ]);
-   const rss = ratio(last.rssAfterWarmBootBytes, first.rssAfterWarmBootBytes);
-   verdicts.push([
-      "S4 memory after warm start bounded in N",
-      `×${num(rss, 2)} for N ×${num(nRatio, 0)}`,
-      rss === undefined ? "no data" : rss <= BOOT_RATIO ? "holds" : "FAILS",
-   ]);
-   const touch = ratio(last.firstTouch?.queryMs, first.firstTouch?.queryMs);
-   verdicts.push([
-      "S5 first touch of a cold package flat in N",
-      `×${num(touch, 2)} for N ×${num(nRatio, 0)}`,
-      touch === undefined ? "no data" : touch <= FLAT_RATIO ? "holds" : "FAILS",
-   ]);
-   out.push(
-      `Claims (perf/CLAIMS.md; thresholds: flat ≤ ${FLAT_RATIO}×, bounded ≤ ${BOOT_RATIO}×). A smoke-size run is too short and too small for a verdict to mean anything:`,
-      "",
-      table(["claim", "measured", "verdict"], verdicts),
-      "",
+   const toMib = (b: number | undefined) =>
+      b === undefined ? undefined : b / 2 ** 20;
+   verdicts.push(
+      growth(
+         "S3 warm start bounded in N",
+         first.warmBootMs,
+         last.warmBootMs,
+         BOOT_RATIO,
+      ),
+      growth(
+         "S4 memory after warm start bounded in N",
+         toMib(first.rssAfterWarmBootBytes),
+         toMib(last.rssAfterWarmBootBytes),
+         BOOT_RATIO,
+         "MiB",
+      ),
+      growth(
+         "S5 first touch of a cold package flat in N",
+         first.firstTouchMedianMs,
+         last.firstTouchMedianMs,
+         FLAT_RATIO,
+      ),
+      notMeasured(
+         "S6 cold boot at most linear",
+         "informational: see the table",
+      ),
    );
+   out.push(...verdictTable(verdicts));
    return out;
 }
 
@@ -293,18 +373,9 @@ function churnSection(run: LoadedRun, e: FleetEntry): string[] {
       ),
       "",
    );
-   const base = findOp(rows, "query", { window: "baseline" });
-   const churn = findOp(rows, "query", { window: "churn" });
-   out.push(
-      `- C1 query latency under churn: p50 ${x(ratio(churn?.med, base?.med))}, p95 ${x(ratio(churn?.p95, base?.p95))} of the baseline window.`,
-   );
-   const rss = e.samples["tree_rss_bytes"];
-   if (rss) {
-      out.push(
-         `- C3 RSS over the run: first ${mib(rss.first)} MiB, peak ${mib(rss.max)} MiB, last ${mib(rss.last)} MiB (a soak, not this run, decides a leak).`,
-      );
-   }
-   out.push("");
+   const churners = rows
+      .filter((r) => r.tags.churner)
+      .sort((a, b) => a.tags.churner!.localeCompare(b.tags.churner!));
    out.push(
       table(
          [
@@ -318,12 +389,45 @@ function churnSection(run: LoadedRun, e: FleetEntry): string[] {
             "max",
             "err %",
          ],
-         rows
-            .filter((r) => r.tags.churner)
-            .sort((a, b) => a.tags.churner!.localeCompare(b.tags.churner!))
-            .map((r) => [r.tags.churner!, r.tags.op!, ...statCells(r, dur)]),
+         churners.map((r) => [
+            r.tags.churner!,
+            r.tags.op!,
+            ...statCells(r, dur),
+         ]),
       ),
       "",
+      "Reloads here are of published versions, which a reload answers unchanged: the reloader exercises the route, not a recompile (CLAIMS.md).",
+      "",
+   );
+   const base = findOp(rows, "query", { window: "baseline" });
+   const churn = findOp(rows, "query", { window: "churn" });
+   const churnFail = Math.max(0, ...churners.map((r) => r.failRate));
+   const waiting = e.samples["publisher_db_sessions_waiting"]?.max;
+   const rss = e.samples["server_rss_bytes"];
+   out.push(
+      ...verdictTable([
+         growth("C1 query p95 under churn", base?.p95, churn?.p95, FLAT_RATIO),
+         [
+            "C2 churner ops do not fail",
+            `max err ${pct(churnFail)}%`,
+            churners.length === 0
+               ? "no data"
+               : churnFail === 0
+                 ? "holds"
+                 : "FAILS",
+         ],
+         notMeasured(
+            "C3 no growth that does not come back",
+            rss
+               ? `RSS first ${mib(rss.first)}, peak ${mib(rss.max)}, last ${mib(rss.last)} MiB; a soak decides`
+               : "a soak decides",
+         ),
+         [
+            "C4 pools and slots do not saturate",
+            `sessions waiting max ${num(waiting, 0)}, rejections ${rejections(e)}`,
+            (waiting ?? 0) === 0 && rejections(e) === 0 ? "holds" : "FAILS",
+         ],
+      ]),
    );
    return out;
 }
@@ -354,12 +458,12 @@ export function buildFleetReport(dir: string): string {
                   .map(([k, v]) => `${k} ${v}`)
                   .join("; "),
             ],
-            [
-               "server env",
-               Object.entries(c.serverEnv)
+            ...Object.entries(c.serverEnv).map(([scenario, env]) => [
+               `server env (${scenario})`,
+               Object.entries(env)
                   .map(([k, v]) => `${k}=${v}`)
                   .join("; "),
-            ],
+            ]),
             ["preset", `\`${JSON.stringify(c.preset)}\``],
          ],
       ),
@@ -367,7 +471,7 @@ export function buildFleetReport(dir: string): string {
    );
    out.push("## Resources", "", resourcesTable(run), "");
    out.push(
-      "RSS is the server process tree's (ps), sampled each second; heap, event-loop delay, query slots, database sessions and DuckDB instances are the server's own /metrics gauges (– where the server does not export one). Rejections are counter deltas over the run. Catalog queries per request are not reported: Publisher exports no per-request store-query metric yet (see CLAIMS.md).",
+      "RSS is the server process's (ps: the largest process the runner started, so an npx wrapper is not counted), sampled each second. Heap, event-loop delay, query slots, database sessions and DuckDB instances are the server's own /metrics gauges: – where the server does not export one (0.25.5 exports none of the event-loop or session gauges). Rejections are counter deltas over the run. Catalog statements per request are not reported: Publisher exports no such metric yet (see CLAIMS.md).",
       "",
    );
    const tenants = run.entries.filter((e) => e.scenario === "tenants");
@@ -382,13 +486,14 @@ export function buildFleetReport(dir: string): string {
       for (const e of churn) out.push(...churnSection(run, e));
    }
    const failed = run.entries.filter(
-      (e) => e.k6ExitCode !== 0 || e.loadErrorsAfter > 0,
+      (e) =>
+         e.k6ExitCode !== 0 || e.loadErrorsAfter !== 0 || !run.summaries.has(e),
    );
    if (failed.length > 0) {
       out.push("## Problems", "");
       for (const e of failed) {
          out.push(
-            `- ${e.scenario} ${e.label}: k6 exit ${e.k6ExitCode}${e.k6ExitCode === 99 ? " (error-rate threshold crossed)" : ""}, ${e.loadErrorsAfter} load errors after; see ${e.k6Log}.`,
+            `- ${e.scenario} ${e.label}: k6 exit ${e.k6ExitCode}${e.k6ExitCode === 99 ? " (error-rate threshold crossed)" : ""}${run.summaries.has(e) ? "" : ", no k6 summary"}, ${e.loadErrorsAfter} load errors after; see ${e.k6Log}.`,
          );
       }
       out.push("");

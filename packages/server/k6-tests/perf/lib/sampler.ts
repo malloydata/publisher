@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 // Samples the server while a k6 run drives it, under Bun: once a second, the
-// process tree's RSS (from `ps`, so it works on any release) and a set of
+// server process's RSS (from `ps`, so it works on any release) and a set of
 // Publisher's own /metrics gauges (memory, event-loop delay, query slots,
 // database session pools, DuckDB instances). A gauge a release does not export
 // is simply absent from its samples. Also reads counter deltas across a run.
 
-import { treeRssBytes } from "./server.ts";
+import { serverRssBytes } from "./server.ts";
 
 /** Gauges sampled each second; every series of a family is summed. */
 export const SAMPLED_GAUGES = [
@@ -45,7 +45,7 @@ export interface Stat {
 }
 
 export interface SampleSummary {
-   /** `tree_rss_bytes` (from ps) plus each gauge the server exported. */
+   /** `server_rss_bytes` (from ps) plus each gauge the server exported. */
    gauges: Record<string, Stat>;
    counters: Record<string, number>;
 }
@@ -114,7 +114,11 @@ export class Sampler {
    }
 
    async sampleOnce(): Promise<void> {
-      this.add("tree_rss_bytes", treeRssBytes(this.pid));
+      try {
+         this.add("server_rss_bytes", serverRssBytes(this.pid));
+      } catch {
+         // ps failing is a missing sample too.
+      }
       try {
          const text = await (await fetch(`${this.baseUrl}/metrics`)).text();
          for (const g of SAMPLED_GAUGES) this.add(g, promSum(text, g));
@@ -124,9 +128,11 @@ export class Sampler {
    }
 
    start(): void {
-      void this.sampleOnce();
+      // Never overlap scrapes: a slow /metrics answer delays the next one.
+      // sampleOnce never rejects (a failed scrape is a missing sample), so
+      // the chain cannot stall.
+      this.inFlight = this.sampleOnce();
       this.timer = setInterval(() => {
-         // Never overlap scrapes: a slow /metrics answer delays the next one.
          this.inFlight = this.inFlight.then(() => this.sampleOnce());
       }, this.intervalMs);
    }

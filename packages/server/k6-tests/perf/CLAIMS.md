@@ -14,7 +14,10 @@ use shapes and thresholds, never production numbers. The `scale`, `tenants` and 
 
 **The comparison baseline is 0.25.5**, the last release before 0.26.0. It is published on npm as
 `@malloy-publisher/server@0.25.5`. It reads the same flag and variable names as main, since the
-settings registry predates it, so one harness drives both.
+settings registry predates it, so one harness drives both. By default `compare.ts` installs it and
+runs it under Bun, as it runs this checkout, so the comparison is not also a Node-versus-Bun
+comparison. `--release-runtime npx` runs it the way `npx` users do instead. 0.25.5 exports none of
+the event-loop or session-pool gauges, so its side of those columns is empty.
 
 ## How the old architecture failed
 
@@ -41,26 +44,26 @@ fixed machine (docs/performance.md, "What limits accuracy").
 These claims answer A, B, E and the core question: does a request for one package touch only that
 package?
 
-| Claim | Statement                                                                                                                                                                                                                            | Threshold                                                                                                                        |
-| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
-| S1    | Single-package operations do not grow with the environment: `pkg_get`, `models`, `versions`, `env_get`, `query_hot` (one warm package) and `query_any` (a package chosen uniformly).                                                 | p95 at the largest N ≤ 1.5 × p95 at the smallest N                                                                               |
-| S2    | Listing reads the catalog only: no package is loaded to list it. Its cost grows with what it returns, which on the unpaged v0 list is N. Once the paged v1 list is served, the claim becomes "grows with the page size, not with N". | v0: p95 ratio ≤ N ratio. v1: p95 ratio ≤ 1.5 at a fixed page size                                                                |
-| S3    | A warm start (same root, no `--init`) is bounded: it does not load and compile every package before ready.                                                                                                                           | warm boot at the largest N ≤ 2 × the smallest N. **Expected to fail on main until #2749 lands**; this is the measurement for it. |
-| S4    | Memory after a warm start is bounded by what has been asked for, not by N. A lazy server leaves untouched packages `not_requested`.                                                                                                  | RSS after warm start at the largest N ≤ 2 × the smallest N                                                                       |
-| S5    | The first request to a cold package after a warm start costs one package's load, whatever N is.                                                                                                                                      | first-query latency at the largest N ≤ 1.5 × the smallest N                                                                      |
-| S6    | Cold boot with `--init` publishes N packages, so it is O(N) by construction. It may grow linearly, and no faster. Publishing an extra version of every package grows the same way.                                                   | informational: compare the old and new curves                                                                                    |
+| Claim | Statement                                                                                                                                                                                                                                                                                            | Threshold                                                                                                                                                     |
+| ----- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| S1    | Warm single-package operations do not grow with the environment: `pkg_get`, `models`, `versions`, `env_get`, `query_hot` (one package) and `query_any` (a package chosen uniformly). The probe touches every package before it measures, so S1 compares warm costs. The cost of a first touch is S5. | p95 at the largest N ≤ 1.5 × p95 at the smallest N, or within 5 ms                                                                                            |
+| S2    | Listing reads the catalog only: no package is loaded to list it. Its cost grows with what it returns. On the unpaged v0 list, and on `status`, that is N. Once the paged v1 list is served, the claim becomes "grows with the page size, not with N".                                                | v0 and status: p95 ratio ≤ N ratio. v1: p95 ratio ≤ 1.5 at a fixed page size                                                                                  |
+| S3    | A warm start (same root, no `--init`) is bounded: it does not load and compile every package before ready.                                                                                                                                                                                           | warm boot at the largest N ≤ 2 × the smallest N. **Expected to fail on main until #2749 lands**; this is the measurement for it.                              |
+| S4    | Memory after a warm start is bounded by what has been asked for, not by N. A lazy server leaves untouched packages `not_requested`.                                                                                                                                                                  | RSS after warm start at the largest N ≤ 2 × the smallest N. A build that loads everything at boot can pass S4 and S5 trivially at small N: read them with S3. |
+| S5    | The first request to a cold package after a warm start costs one package's load, whatever N is.                                                                                                                                                                                                      | median (GET + query) over three untouched packages at the largest N ≤ 1.5 × the smallest N, or within 5 ms                                                    |
+| S6    | Cold boot with `--init` publishes N packages, so it is O(N) by construction. It may grow linearly, and no faster. Publishing an extra version of every package grows the same way.                                                                                                                   | informational: compare the old and new curves                                                                                                                 |
 
 ### `tenants`: many environments, mixed sizes, skewed traffic
 
-These claims answer A and C under a realistic mix of status, discovery, `get_context`, queries,
+These claims answer A and C under a representative mix of status, discovery, `get_context`, queries,
 reports, reloads and publishes. A few hot tenants carry most of the traffic over a long cold tail.
 
-| Claim | Statement                                                                                                                                   | Threshold                                                                                 |
-| ----- | ------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| T1    | The cold tail does not tax the hot set. Hot-tier query latency is what a warm package costs, even while cold packages load on first touch.  | hot `query` p95 ≤ 1.5 × `query_hot` p95 from `scale` at a similar N                       |
-| T2    | A publish or reload in one tenant's environment does not stall the others.                                                                  | `publish` p95 does not grow with the number of environments (step 2 runs two fleet sizes) |
-| T3    | No request fails at the nominal rate: no 5xx, no `get_context` tool error, no admission or pool rejection, no dropped iterations.           | error rate 0. Rejection counters 0                                                        |
-| T4    | Against 0.25.5, per-package ops are no slower, and memory peaks lower. Memory follows the working set; on 0.25.5 every package is resident. | compare.md: p95 new/old ≤ 1.2. RSS peak new < old                                         |
+| Claim | Statement                                                                                                                                   | Threshold                                                                                                                                                               |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| T1    | The cold tail does not tax the hot set. Hot-tier query latency stays what a warm package costs while cold packages load on first touch.     | hot-tier `query` p95 within 1.2 × a hot-only window of the same views. **Not judged yet**: step 2 adds the hot-only window. The report prints cold/hot for information. |
+| T2    | A publish in one tenant's environment does not stall the others.                                                                            | `publish` p95 and hot-tier `query` p95 do not grow with the number of environments. **Not judged yet**: step 2 runs two environment counts.                             |
+| T3    | No request fails at the nominal rate: no 5xx, no `get_context` tool error, no admission or pool rejection, no dropped iterations.           | error rate 0. Rejection counters 0                                                                                                                                      |
+| T4    | Against 0.25.5, per-package ops are no slower, and memory peaks lower. Memory follows the working set; on 0.25.5 every package is resident. | compare.md: p95 new/old ≤ 1.2. RSS peak new < old                                                                                                                       |
 
 ### `churn`: publishes, version archive and delete, reloads, the scheduler and the memory governor, against query traffic
 
@@ -82,7 +85,16 @@ leak.
   measurement. It belongs with the telemetry the distillation pass adds.
 - **Environment PATCH and create as N grows** (A, partly open). The v0 PATCH still loads every
   package. A `scale` op for it is a step 2 addition.
-- **Builds.** The generated templates declare no materializations, so the scheduler sweeps find
-  nothing due and no reclaim runs. A materializing template is a step 2 addition.
+- **Builds, reclaim and GC.** The generated templates declare no materializations, so the scheduler
+  sweeps find nothing due, no build runs and no reclaim runs. The only reclaim exercised is a
+  version delete. A materializing template is a step 2 addition. Until then, old failure D (the
+  run-history fold) has no claim.
+- **Recompiles.** Every fleet package is published from a location, so it is an immutable version,
+  and `?reload=true` answers it unchanged. Reloads in `tenants` and `churn` therefore exercise the
+  route, not a recompile. A watch-mode fleet, or an unversioned package, would exercise the real
+  reload path in step 2. Old failure F (whole-package work on a write) waits on that too.
+- **Old failure B per publish.** `scale` reports the total time to publish one more version of
+  every package. It does not report per-publish cost against N. That is a single `churn` publish
+  at two environment sizes, which is step 2.
 - **The mix itself.** `tenants`' default request mix and Zipf skew are a stand-in shape. Step 2
   sets them from an aggregated production profile, with weights only and no names or values.

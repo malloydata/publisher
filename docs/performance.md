@@ -232,32 +232,36 @@ regenerates it.
   directory, so a thousand packages cost one generated tree.
 - **`--size smoke|default|large`** sets the fleet shape, durations, rates and scale steps
   (`SIZE_PRESETS` in `fleet.ts`). `smoke` only proves the scenarios run. `default` is the regular
-  run, about 10 minutes per scenario with the 1,000-package step. `large` is the exhaustive one.
+  run. `large` is the exhaustive one.
 - **`tenants`** runs an open-model arrival rate. A Zipf skew (`--skew`) concentrates traffic, so a
   hot set carries `--hot-share` of it and the rest is a long cold tail. Each request comes from a
   weighted mix (`--tenant-mix`, in the order `tenants.ts` lists): status, package list, discovery,
   MCP `get_context`, queries, reports, reloads and publishes. Every request is tagged `hot` or
   `cold`, and the report splits each op by tier.
 - **`scale`** boots a fresh server per step with `--init`, publishing N packages, then publishes
-  `--versions` − 1 more versions of each. It runs a fixed round robin of single-package ops, status
-  and the list, then restarts on the same root without `--init` for a warm start. Last, it times the
-  first request to a package nothing has touched. The report draws each op's p50/p95 over N and
-  gives a verdict on each `S` claim.
+  `--versions` − 1 more versions of each. It touches every package once, then runs a fixed round
+  robin of single-package ops, status and the list. Then it restarts on the same root without
+  `--init` for a warm start, and times the first GET and query of three packages nothing has
+  touched. The report draws each op's p50/p95 over N.
 - **`churn`** has a baseline window and a churn window. During the churn window, publishers
   register, query and delete packages. Versioners publish the next version, make it latest, archive
   the old one and delete it. Reloaders reload fleet packages. The materialization scheduler and the
   memory governor run on 1 s timers. The report compares query latency between the two windows.
+  Fleet packages are published versions, which a reload answers unchanged, so reloads here exercise
+  the route and not a recompile.
+- **Every report** ends each scenario with a verdict row per claim: holds, FAILS, or not measured.
 - **Per run**, besides k6 latency (p50/p95/p99), throughput and error rate, the runner samples the
-  server once a second. It records the process tree's RSS (from `ps`, so it works on any release)
-  and Publisher's own gauges: heap, event-loop delay, query slots, database session pools and
-  DuckDB instances. It also takes deltas of the rejection and pool-exhaustion counters. Publisher
-  exports no per-request count of catalog statements yet; CLAIMS.md says what that leaves inferred.
+  server once a second. It records the server process's RSS (from `ps`, so it works on any release,
+  and an npx wrapper is not counted) and Publisher's own gauges: heap, event-loop delay, query slots, database session pools and
+  DuckDB instances. It also takes deltas of the rejection and pool-exhaustion counters. 0.25.5
+  exports none of the event-loop or session gauges. Publisher exports no per-request count of
+  catalog statements yet; CLAIMS.md says what that leaves inferred.
 - **`perf:compare`** runs the fleet scenarios twice on the same templates and machine: first
-  against a released version (`--baseline`, default `0.25.5`, run with `npx`), then against this
-  checkout. It writes `compare.md` side by side. Download the release once beforehand
-  (`npx --yes @malloy-publisher/server@0.25.5 --help`) so the download is not counted as boot. The
-  release runs under Node and this checkout under Bun, so read curves over N more than single
-  cells.
+  against a released version (`--baseline`, default `0.25.5`), then against this checkout. It
+  writes `compare.md` side by side, with the T4 verdict. By default the release is installed once
+  under `results/releases/<version>` and run under Bun, like this checkout. With
+  `--release-runtime npx` it runs through `npx` under Node, as `npx` users run it. Every ratio then
+  also compares runtimes, and recent releases need Node 24 or newer.
 - **Settings** go to the server by their registry names (`PUBLISHER_…`). 0.25.0 and later read
   those names, so `--server-env` works the same against both builds.
 
@@ -372,8 +376,8 @@ N` declares N persisted sources over the fact table, all bound. Queries read the
 table holds the same rows as its source and served minus live is roughly the routing overhead.
 `cheap` is one aggregate, and `grouped` a group-by. `miss` goes through the unstored join, which the
 serve shape cannot carry, so the storage variant fails to compile and the query runs live; the run
-checks it reports no tier, so a storage run that fell back would fail it. _Warm_ keeps the bindings,
-so the serve shape stays memoized. _Cold_ re-sets them before each query, outside the stopwatch, so
+checks it reports no tier, so a storage run that fell back would fail it. *Warm* keeps the bindings,
+so the serve shape stays memoized. *Cold* re-sets them before each query, outside the stopwatch, so
 the timed query compiles the shape.
 
 Each path runs on its own fixture, so measuring one never disturbs another's state, and each
@@ -385,17 +389,17 @@ Recorded on 2026-11-11 with `bun run perf:router --sources 1`, `8` and `32` (def
 about 6), so treat sub-millisecond differences as noise. Each cell is `median · p95` ms, with served
 minus the live median in parentheses.
 
-| sources | query   | live        | served, warm        | served, cold         |
-| ------: | ------- | ----------- | ------------------- | -------------------- |
-|       1 | cheap   | 2.09 · 3.03 | 2.82 · 4.94 (+0.74) | 5.00 · 6.80 (+2.92)  |
-|       1 | grouped | 2.58 · 2.88 | 3.22 · 4.00 (+0.65) | 4.62 · 5.78 (+2.04)  |
-|       1 | miss    | 2.85 · 4.10 | 3.24 · 4.65 (+0.39) | 4.85 · 6.48 (+2.00)  |
-|       8 | cheap   | 1.00 · 1.46 | 1.50 · 2.02 (+0.50) | 3.95 · 8.15 (+2.95)  |
-|       8 | grouped | 2.40 · 3.20 | 3.01 · 3.97 (+0.61) | 5.54 · 8.76 (+3.14)  |
-|       8 | miss    | 3.09 · 4.21 | 3.29 · 4.31 (+0.19) | 5.71 · 6.88 (+2.62)  |
-|      32 | cheap   | 1.46 · 2.40 | 1.95 · 3.39 (+0.49) | 8.79 · 13.19 (+7.33) |
-|      32 | grouped | 2.63 · 3.56 | 3.07 · 4.77 (+0.44) | 9.25 · 11.59 (+6.62) |
-|      32 | miss    | 2.65 · 3.31 | 3.04 · 3.60 (+0.38) | 8.59 · 11.04 (+5.93) |
+| sources | query   | live        | served, warm         | served, cold          |
+| ------: | ------- | ----------- | -------------------- | --------------------- |
+|       1 | cheap   | 2.09 · 3.03 | 2.82 · 4.94 (+0.74)  | 5.00 · 6.80 (+2.92)   |
+|       1 | grouped | 2.58 · 2.88 | 3.22 · 4.00 (+0.65)  | 4.62 · 5.78 (+2.04)   |
+|       1 | miss    | 2.85 · 4.10 | 3.24 · 4.65 (+0.39)  | 4.85 · 6.48 (+2.00)   |
+|       8 | cheap   | 1.00 · 1.46 | 1.50 · 2.02 (+0.50)  | 3.95 · 8.15 (+2.95)   |
+|       8 | grouped | 2.40 · 3.20 | 3.01 · 3.97 (+0.61)  | 5.54 · 8.76 (+3.14)   |
+|       8 | miss    | 3.09 · 4.21 | 3.29 · 4.31 (+0.19)  | 5.71 · 6.88 (+2.62)   |
+|      32 | cheap   | 1.46 · 2.40 | 1.95 · 3.39 (+0.49)  | 8.79 · 13.19 (+7.33)  |
+|      32 | grouped | 2.63 · 3.56 | 3.07 · 4.77 (+0.44)  | 9.25 · 11.59 (+6.62)  |
+|      32 | miss    | 2.65 · 3.31 | 3.04 · 3.60 (+0.38)  | 8.59 · 11.04 (+5.93)  |
 
 - **The warm decision is cheap:** under a millisecond at every size (+0.2 to +0.7 ms).
 - **Compiling the serve shape grows with the package**, because it is compiled over every binding:
@@ -458,24 +462,24 @@ about 1 GB of free disk for the file and the spill.
 
 DuckDB 1.5.5, Apple M-series host (18 CPUs), 45M rows in 489 row groups (645 MB), 100 ms a request.
 
-| config                         | statement                          | seconds | get | head | peakSpillMB |
-| ------------------------------ | ---------------------------------- | ------- | --- | ---- | ----------- |
-| 768MB, 4 threads               | distinct sub_id (2M values), first | 14.23   | 490 | 1    | 154         |
-| 768MB, 4 threads               | distinct obs_id (every row), first | 14.53   | 490 | 1    | 150         |
-| 768MB, 4 threads               | distinct sub_id, again             | 14.82   | 490 | 1    | 155         |
-| 768MB, 4 threads               | distinct obs_id, again             | 14.42   | 490 | 1    | 147         |
-| 768MB, 16 threads              | distinct sub_id (2M values), first | 4.24    | 490 | 1    | 122         |
-| 768MB, 16 threads              | distinct obs_id (every row), first | 5.46    | 490 | 1    | 262         |
-| 768MB, 16 threads              | distinct sub_id, again             | 4.49    | 490 | 1    | 133         |
-| 768MB, 16 threads              | distinct obs_id, again             | 6.28    | 490 | 1    | 283         |
-| 2GB, 16 threads                | distinct sub_id (2M values), first | 3.75    | 490 | 1    | 0           |
-| 2GB, 16 threads                | distinct obs_id (every row), first | 3.77    | 489 | 1    | 0           |
-| 2GB, 16 threads                | distinct sub_id, again             | 0.38    | 0   | 1    | 0           |
-| 2GB, 16 threads                | distinct obs_id, again             | 0.49    | 0   | 1    | 0           |
-| 2GB, 16 threads, NO_VALIDATION | distinct sub_id (2M values), first | 3.62    | 490 | 1    | 0           |
-| 2GB, 16 threads, NO_VALIDATION | distinct obs_id (every row), first | 3.72    | 489 | 16   | 0           |
-| 2GB, 16 threads, NO_VALIDATION | distinct sub_id, again             | 0.27    | 0   | 0    | 0           |
-| 2GB, 16 threads, NO_VALIDATION | distinct obs_id, again             | 0.32    | 0   | 0    | 0           |
+| config | statement | seconds | get | head | peakSpillMB |
+| --- | --- | --- | --- | --- | --- |
+| 768MB, 4 threads | distinct sub_id (2M values), first | 14.23 | 490 | 1 | 154 |
+| 768MB, 4 threads | distinct obs_id (every row), first | 14.53 | 490 | 1 | 150 |
+| 768MB, 4 threads | distinct sub_id, again | 14.82 | 490 | 1 | 155 |
+| 768MB, 4 threads | distinct obs_id, again | 14.42 | 490 | 1 | 147 |
+| 768MB, 16 threads | distinct sub_id (2M values), first | 4.24 | 490 | 1 | 122 |
+| 768MB, 16 threads | distinct obs_id (every row), first | 5.46 | 490 | 1 | 262 |
+| 768MB, 16 threads | distinct sub_id, again | 4.49 | 490 | 1 | 133 |
+| 768MB, 16 threads | distinct obs_id, again | 6.28 | 490 | 1 | 283 |
+| 2GB, 16 threads | distinct sub_id (2M values), first | 3.75 | 490 | 1 | 0 |
+| 2GB, 16 threads | distinct obs_id (every row), first | 3.77 | 489 | 1 | 0 |
+| 2GB, 16 threads | distinct sub_id, again | 0.38 | 0 | 1 | 0 |
+| 2GB, 16 threads | distinct obs_id, again | 0.49 | 0 | 1 | 0 |
+| 2GB, 16 threads, NO_VALIDATION | distinct sub_id (2M values), first | 3.62 | 490 | 1 | 0 |
+| 2GB, 16 threads, NO_VALIDATION | distinct obs_id (every row), first | 3.72 | 489 | 16 | 0 |
+| 2GB, 16 threads, NO_VALIDATION | distinct sub_id, again | 0.27 | 0 | 0 | 0 |
+| 2GB, 16 threads, NO_VALIDATION | distinct obs_id, again | 0.32 | 0 | 0 | 0 |
 
 - **At 768MB nothing stays cached.** Even the 2M-value distinct count spills, and every repeat read
   fetches all 490 ranges again, so a repeat costs what a first read does. A table read this way is slow
@@ -559,13 +563,13 @@ for. Set `PUBLISHER_DUCKDB_BULK_DEALLOCATION_FLUSH_THRESHOLD` to compare thresho
 DuckDB 1.5.5, linux/arm64 container capped at 4 GiB on an Apple M-series host, `memory_limit` 2GB, one
 thread. A keyed `replace` of 8M rows into a 14M-row table, a fresh table each run:
 
-| flush threshold          | outcome                        | most memory the process held | load time |
-| ------------------------ | ------------------------------ | ---------------------------- | --------- |
-| 512MB (DuckDB's default) | killed at the 4 GiB cap, twice | over 4.0 GiB                 | —         |
-| 256MB                    | killed at the 4 GiB cap        | over 4.0 GiB                 | —         |
-| 128MB                    | finished                       | 2.7 GiB                      | 20.4 s    |
-| 64MB                     | finished                       | 2.5 GiB                      | 20.2 s    |
-| 32MB                     | finished                       | 2.7 GiB                      | 22.2 s    |
+| flush threshold | outcome | most memory the process held | load time |
+| --- | --- | --- | --- |
+| 512MB (DuckDB's default) | killed at the 4 GiB cap, twice | over 4.0 GiB | — |
+| 256MB | killed at the 4 GiB cap | over 4.0 GiB | — |
+| 128MB | finished | 2.7 GiB | 20.4 s |
+| 64MB | finished | 2.5 GiB | 20.2 s |
+| 32MB | finished | 2.7 GiB | 22.2 s |
 
 - **DuckDB stayed within its limit throughout.** `duckdb_memory()` peaked at 1.9 GiB in every run; the
   process went from 1.5 GiB after staging the object to over 4 GiB, a step a statement. With no cap

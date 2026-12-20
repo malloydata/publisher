@@ -10,8 +10,10 @@
 //   bun perf/compare.ts [--baseline 0.25.5] [--scenarios scale,tenants] [fleet options…]
 //
 // Every other option goes to both runs unchanged (perf/fleet.ts --help).
-// Run the baseline's npx download first so it is not counted as boot:
-//   npx --yes @malloy-publisher/server@0.25.5 --help
+// The release is installed under results/releases/<version> and run under
+// Bun like this checkout; --release-runtime npx runs it through npx under
+// Node instead (download it first, `npx --yes @malloy-publisher/server@<v>
+// --help`, so the download is not counted as boot).
 
 import { spawn } from "bun";
 import { mkdirSync, writeFileSync } from "fs";
@@ -129,12 +131,14 @@ export function buildCompare(old: LoadedRun, cur: LoadedRun): string {
             cmp(o.warmBootMs, n.warmBootMs),
             mib(o.rssAfterWarmBootBytes),
             mib(n.rssAfterWarmBootBytes),
-            mib(o.samples["tree_rss_bytes"]?.max),
-            mib(n.samples["tree_rss_bytes"]?.max),
+            mib(o.samples["server_rss_bytes"]?.max),
+            mib(n.samples["server_rss_bytes"]?.max),
          ]),
       ),
       "",
-      "A release runs under Node through npx, this checkout under Bun, so boot includes npx's start-up for the old one; compare the curve over N more than a single cell.",
+      old.context.server.endsWith("-npx")
+         ? "The release ran under Node through npx and this checkout under Bun: every ratio here also compares runtimes, and the old boot includes npx's start-up. Compare curves over N more than single cells, or re-run with --release-runtime bun."
+         : "Both ran under Bun (the release installed from npm). Compare curves over N more than single cells: one cell is one sample.",
       "",
    );
 
@@ -227,6 +231,45 @@ export function buildCompare(old: LoadedRun, cur: LoadedRun): string {
                   ];
                }),
          ),
+         "",
+      );
+   }
+   // CLAIMS.md T4: per-package ops no slower, memory lower.
+   const verdicts: string[][] = [];
+   const tenantPair = pairs.find(([, n]) => n.scenario === "tenants");
+   if (tenantPair) {
+      const [o, n] = tenantPair;
+      const worst = (cur.ops.get(n) ?? [])
+         .filter((r) => r.tags.tier && r.count > 0)
+         .map((r) => {
+            const or = findOp(old.ops.get(o) ?? [], r.tags.op!, {
+               tier: r.tags.tier!,
+            });
+            return or && or.p95 > 0 && r.p95 - or.p95 >= 5 ? r.p95 / or.p95 : 1;
+         })
+         .reduce((a, b) => Math.max(a, b), 0);
+      const rssOld = o.samples["server_rss_bytes"]?.max;
+      const rssNew = n.samples["server_rss_bytes"]?.max;
+      verdicts.push([
+         "T4 tenants p95 new/old ≤ 1.2 for every op and tier (within 5 ms holds)",
+         `worst ${worst.toFixed(2)}×`,
+         worst <= 1.2 ? "holds" : "FAILS",
+      ]);
+      verdicts.push([
+         "T4 RSS peak new < old",
+         `${mib(rssOld)} → ${mib(rssNew)} MiB`,
+         rssOld === undefined || rssNew === undefined
+            ? "no data"
+            : rssNew < rssOld
+              ? "holds"
+              : "FAILS",
+      ]);
+      out.push(
+         "## Verdicts",
+         "",
+         table(["claim", "measured", "verdict"], verdicts),
+         "",
+         "A smoke-size comparison decides nothing.",
          "",
       );
    }

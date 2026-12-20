@@ -133,7 +133,14 @@ export function publisher(): void {
    const name = `${prefix}_p${exec.vu.idInTest}_${exec.vu.iterationInInstance}`;
    const res = publish(ENV, name, t.dir, tags);
    if (res.status === 200) {
-      const p: FleetPackage = { ...FLEET.packages[0]!, env: ENV, name };
+      const p: FleetPackage = {
+         ...FLEET.packages[0]!,
+         env: ENV,
+         name,
+         location: t.dir,
+         source: t.source,
+         modelPath: t.modelPath,
+      };
       // Its own op name: a `query` submetric would match this request too.
       query(p, "kpis", tags, "query_new");
    }
@@ -156,7 +163,9 @@ export function versioner(): void {
       publish(ENV, ownPackage, TINY[0]!.dir, tags);
       return;
    }
-   if (TINY.length < 2) return;
+   if (TINY.length < 2) {
+      exec.test.abort("the versioner needs at least two template versions");
+   }
    const next = (current + 1) % TINY.length;
    const res = publish(ENV, ownPackage, TINY[next]!.dir, tags);
    if (res.status !== 200) return;
