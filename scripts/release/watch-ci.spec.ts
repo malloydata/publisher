@@ -7,6 +7,7 @@ import {
   fromCheckRun,
   fromStatus,
   github,
+  newestByName,
   parseArgs,
   report,
   verdict,
@@ -239,5 +240,57 @@ describe("arguments", () => {
         "Codecov",
       ),
     ).toBe(true);
+  });
+});
+
+describe("the review's cases", () => {
+  let t = 0;
+  const clock = () => (t += 60_000);
+  const quiet = () => {};
+
+  it("confirms a failure: a preempted job's re-run turns it back to pending", async () => {
+    const f = fake([
+      [run("a", "completed", "failure"), run("b", "completed", "success")],
+      [run("a", "queued"), run("b", "completed", "success")],
+      [run("a", "completed", "success"), run("b", "completed", "success")],
+    ]);
+    expect(
+      (await watch({ sha: "e".repeat(40), ...f, clock, log: quiet })).result,
+    ).toBe("pass");
+  });
+
+  it("notices a branch moving, as a PR's head", async () => {
+    let n = 0;
+    const api = {
+      prHead: () => "",
+      branchHead: () => (n++ < 2 ? "1".repeat(40) : "2".repeat(40)),
+      checks: () => [run("a", "in_progress")],
+    };
+    const r = await watch({
+      branch: "train/0290",
+      api,
+      sleep: async () => {},
+      clock,
+      log: quiet,
+    });
+    expect(r).toMatchObject({ result: "moved", moved: "2".repeat(40) });
+  });
+
+  it("treats stale as pending and keeps each name's newest run", () => {
+    expect(run("a", "completed", "stale").state).toBe("pending");
+    const old = fromCheckRun({
+      name: "a",
+      status: "completed",
+      conclusion: "failure",
+      started_at: "2026-12-19T01:00:00Z",
+    });
+    const now = fromCheckRun({
+      name: "a",
+      status: "completed",
+      conclusion: "success",
+      started_at: "2026-12-19T02:00:00Z",
+    });
+    expect(newestByName([old, now])).toEqual([now]);
+    expect(newestByName([now, old])).toEqual([now]);
   });
 });

@@ -7,15 +7,16 @@
 // polling CI in its own turns (docs/release-process.md, "Costs").
 //
 //   watch-ci.mjs --pr <n>                 the PR's head commit
-//   watch-ci.mjs --branch <b>             the branch's head on GitHub, read once
+//   watch-ci.mjs --branch <b>             the branch's head on GitHub
 //   watch-ci.mjs --sha <sha>              one commit
 //     [--interval <s>] [--timeout <min>] [--settle <s>] [--fail-fast]
 //     [--ignore <regex>]... [--json]
 //
 // The checks are the commit's check runs (latest attempt of each) and its
-// commit statuses. It waits until every one is complete, and a pass is
-// confirmed by one more poll (a workflow started by another's end comes a
-// little later); with --fail-fast it stops at the first failure. A check whose name matches an --ignore regex
+// commit statuses, each name's newest run. It waits until every one is
+// complete, and the verdict is confirmed by one more poll (a workflow started
+// by another's end, or a preempted job's re-run, comes a little later); with
+// --fail-fast it stops at the first failure. A check whose name matches an --ignore regex
 // is left out (default: CodeRabbit, which is requested, never waited for).
 // It exits
 //
@@ -24,7 +25,7 @@
 //   2  --timeout passed with checks still running
 //   3  no check appeared within --settle seconds, GitHub could not be read,
 //      or the arguments are wrong
-//   4  --pr only: the PR's head moved; watch the new head
+//   4  --pr or --branch: the head moved; watch the new head
 //
 // and prints one line per change, then the result with each failed check's
 // link (or, with --json, the result as JSON on stdout).
@@ -37,8 +38,9 @@ const PASSED = new Set(["success", "neutral", "skipped"]);
 
 /** One check, from a check run (`gh api …/check-runs`) or a commit status. */
 export function fromCheckRun(c) {
+  // `stale`: GitHub gave up on a run that may yet be re-run; not a verdict.
   const state =
-    c.status !== "completed"
+    c.status !== "completed" || c.conclusion === "stale"
       ? "pending"
       : PASSED.has(c.conclusion)
         ? "pass"
@@ -48,7 +50,19 @@ export function fromCheckRun(c) {
     state,
     detail: c.status === "completed" ? c.conclusion : c.status,
     url: c.html_url ?? c.details_url ?? "",
+    at: c.started_at ?? "",
   };
+}
+
+/** Each check name's newest run: a push run and a later dispatch (or a
+ * re-run) of the same job on one commit are one check. */
+export function newestByName(runs) {
+  const by = new Map();
+  for (const r of runs) {
+    const had = by.get(r.name);
+    if (!had || String(r.at) > String(had.at)) by.set(r.name, r);
+  }
+  return [...by.values()];
 }
 
 export function fromStatus(s) {
@@ -108,15 +122,17 @@ export function github(gh = defaultGh) {
         ".commit.sha",
       ]).trim(),
     checks: (sha) => [
-      ...lines(
-        gh([
-          "api",
-          "--paginate",
-          `repos/{owner}/{repo}/commits/${sha}/check-runs?per_page=100`,
-          "--jq",
-          ".check_runs[] | tojson",
-        ]),
-      ).map(fromCheckRun),
+      ...newestByName(
+        lines(
+          gh([
+            "api",
+            "--paginate",
+            `repos/{owner}/{repo}/commits/${sha}/check-runs?per_page=100`,
+            "--jq",
+            ".check_runs[] | tojson",
+          ]),
+        ).map(fromCheckRun),
+      ),
       ...lines(
         gh([
           "api",
@@ -162,12 +178,16 @@ export async function watch({
   const start = clock();
   let last = "";
   let errors = 0;
-  let passedAt = -1;
+  // A verdict holds only when the next poll sees the same one: a workflow
+  // another's end starts (workflow_run) comes a little later, and
+  // rerun-preempted.yml re-runs a job that never got a runner.
+  let seen = "";
   for (;;) {
     let v;
     try {
-      if (pr) {
-        const now = api.prHead(pr);
+      if (pr || branch) {
+        // A newer push replaces (and cancels) a pending run on the old head.
+        const now = head();
         if (now !== commit) {
           return { result: "moved", target, sha: commit, moved: now };
         }
@@ -192,17 +212,14 @@ export async function watch({
     if (line !== last) log(line);
     last = line;
     const elapsed = (clock() - start) / 1000;
-    if (v.state === "fail")
-      return { result: "fail", target, sha: commit, ...v };
-    // A pass holds only when the next poll still sees it, with no new check:
-    // a workflow another one's end starts (workflow_run) comes a little later.
-    if (v.state === "pass") {
-      if (passedAt === v.total) {
-        return { result: "pass", target, sha: commit, ...v };
+    if (v.state === "pass" || v.state === "fail") {
+      const key = `${v.state} ${v.total} ${v.failed.map((c) => c.name).join(",")}`;
+      if (seen === key) {
+        return { result: v.state, target, sha: commit, ...v };
       }
-      passedAt = v.total;
+      seen = key;
     } else {
-      passedAt = -1;
+      seen = "";
     }
     if (failFast && v.failed.length) {
       return { result: "fail", target, sha: commit, ...v };

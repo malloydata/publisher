@@ -98,6 +98,13 @@ describe("bisect on a real repository", () => {
       "tip-passes",
     );
     // --good off the train is refused
+    // the dry run lists without a test, and exits cleanly
+    expect(t.bisect({}).status).toBe("dry-run");
+    expect(() => t.bisect({ execute: true })).toThrow("needs --test");
+    // a PR head is an ancestor, but not on the train's own line
+    expect(() =>
+      t.bisect({ test, good: r.git(r.work, "rev-parse", "train/bisect^2") }),
+    ).toThrow("first-parent");
     const off = r.git(r.work, "commit-tree", "HEAD^{tree}", "-m", "off");
     expect(() => t.bisect({ test, good: off })).toThrow("not on the train");
   }, 60_000);

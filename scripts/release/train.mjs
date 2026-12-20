@@ -19,7 +19,7 @@
 //   train.mjs replay [--execute] [--checkpoint <commit|tree>] [--accept-gates <run-id>] [--main <b>] [--branch …] [--dir …]
 //   train.mjs bisect --test "<command>" [--execute] [--good <ref>] [--branch …] [--dir …]
 //   train.mjs drop <pr> [--to train/<v>-next] [--to-dir <d>] [--branch …] [--dir …]
-//   train.mjs drop --resume --branch train/<v>-next [--dir …]
+//   train.mjs drop --resume|--abort --branch train/<v>-next [--dir …]
 //
 // `bisect` finds the first commit of the train's first-parent history since
 // the last green checkpoint (or --good) whose tree fails `--test`, a shell
@@ -798,6 +798,14 @@ export function defaultRun(command, { cwd }) {
   return r.status ?? 1;
 }
 
+function inProgressIn(t, wt, ref) {
+  return (
+    t.sh("git", ["-C", wt, "rev-parse", "--verify", "--quiet", ref], {
+      allowFail: true,
+    }).status === 0
+  );
+}
+
 export class Train {
   constructor({
     sh = defaultSh,
@@ -1503,9 +1511,11 @@ export class Train {
           "--limit",
           "50",
           "--json",
-          "headSha,conclusion,databaseId",
+          "headSha,conclusion,databaseId,event",
         ]).out,
-      );
+        // A pull_request run may be a draft's quick tier: the train tier is
+        // build.yml's push or dispatch run on the train branch.
+      ).filter((r) => r.event !== "pull_request");
     }
     return runs;
   }
@@ -2160,11 +2170,17 @@ export class Train {
     if (m.pending) throw new Error(`boarding #${m.pending.pr} is unfinished`);
     const tip = m.tip ?? m.head;
     if (!tip) throw new Error("the train has no tip yet");
+    if (execute && !test) throw new Error('bisect --execute needs --test "<command>"');
     let from;
     if (good) {
       from = { sha: this.git("rev-parse", `${good}^{commit}`), what: `--good ${good}` };
-      if (!this.isAncestor(from.sha, tip)) {
-        throw new Error(`${good} is not on the train's history`);
+      // On the train's own (first-parent) line, or the search's start is wrong.
+      const line = new Set([
+        m.base.sha,
+        ...this.history(m.base.sha, tip).map((h) => h.commit),
+      ]);
+      if (!line.has(from.sha)) {
+        throw new Error(`${good} is not on the train's history (its first-parent line)`);
       }
     } else {
       const c = lastCheckpointOn(m, (sha) => this.isAncestor(sha, tip));
@@ -2184,7 +2200,10 @@ export class Train {
     for (const [i, c] of candidates.entries()) {
       this.log(`#   ${i + 1}. ${c.commit.slice(0, 12)} ${c.what}`);
     }
-    if (!test) throw new Error('bisect needs --test "<command>"');
+    if (!test) {
+      this.log('# dry run: pass --test "<command>" to see the search, and --execute to run it');
+      return { status: "dry-run", from: from.sha, candidates };
+    }
     this.log(
       `# test: ${test}\n# at most ${bisectRuns(candidates.length)} runs, assuming ${from.sha.slice(0, 12)} passes`,
     );
@@ -2248,6 +2267,7 @@ export class Train {
     if (m.pending) throw new Error(`boarding #${m.pending.pr} is unfinished`);
     if (m.status === "landed") throw new Error("the train has landed");
     const tip = m.tip ?? m.head;
+    if (!tip) throw new Error(`the train has no tip yet (it is ${m.status})`);
     const shas = [
       ...(m.steps ?? []).filter((s) => s.pr === pr).map((s) => s.prHead),
       ...(m.boardings ?? []).filter((b) => b.pr === pr).map((b) => b.sha),
@@ -2264,6 +2284,13 @@ export class Train {
       }).status === 0
     ) {
       throw new Error(`${next} exists here; delete it or name another with --to`);
+    }
+    const nextDir =
+      toDir ?? path.join(path.dirname(this.dir), next.replace(/[^\w.-]+/g, "-"));
+    if (existsSync(path.join(nextDir, "MANIFEST.json"))) {
+      throw new Error(
+        `${nextDir} holds a manifest already (an unfinished drop? finish it with drop --resume, or drop --abort, --branch ${next})`,
+      );
     }
     this.git("fetch", "--quiet", "origin");
     if (this.git("ls-remote", "--heads", "origin", `refs/heads/${next}`)) {
@@ -2299,7 +2326,7 @@ export class Train {
       log: this.log,
       run: this.run,
       branch: next,
-      dir: toDir ?? path.join(path.dirname(this.dir), next.replace(/[^\w.-]+/g, "-")),
+      dir: nextDir,
     });
     const state = {
       ...droppedManifest(m, {
@@ -2344,6 +2371,16 @@ export class Train {
       throw new Error(`files are still unmerged in ${r.wt}; resolve and \`git add\` them`);
     }
     const h = r.history[r.next];
+    if (r.carrying === h.commit) {
+      // The commit was rebuilt and its carried change applied by hand.
+      if (inProgressIn(this, r.wt, "MERGE_HEAD") || this.git("-C", r.wt, "status", "--porcelain", "--untracked-files=no")) {
+        g("commit", "--amend", "--quiet", "--no-verify", "--no-edit");
+      }
+      this.log(`# carried change of ${h.commit.slice(0, 12)} applied by hand`);
+      delete r.carrying;
+      this.record(state, h, "hand", []);
+      return this.rebuildLoop(state);
+    }
     const message = this.git("log", "-1", "--format=%B", h.commit);
     const inProgress = (ref) =>
       this.sh("git", ["-C", r.wt, "rev-parse", "--verify", "--quiet", ref], {
@@ -2360,23 +2397,68 @@ export class Train {
       );
     }
     this.log(`# resolved ${h.commit.slice(0, 12)} by hand`);
-    this.finishOne(state, h, "hand");
+    if (!this.finishOne(state, h, "hand")) {
+      return { status: "conflict", files: [], worktree: r.wt };
+    }
     return this.rebuildLoop(state);
   }
 
+  /** `drop --abort`: gives up an unfinished rebuild: its worktree and its
+   * manifest go; no branch was made. */
+  dropAbort() {
+    const state = this.load();
+    if (state.status !== "rebuilding" || !state.rebuild) {
+      throw new Error(`nothing to abort: ${this.branch} is ${state.status}`);
+    }
+    const wt = state.rebuild.wt;
+    this.sh("git", ["worktree", "remove", "--force", wt], { allowFail: true });
+    rmSync(path.dirname(wt), { recursive: true, force: true });
+    this.sh("git", ["worktree", "prune"], { allowFail: true });
+    rmSync(this.file, { force: true });
+    rmSync(path.join(this.dir, "MANIFEST.md"), { force: true });
+    this.log(`abandoned the rebuild of ${state.rebuild.from.branch} without #${state.rebuild.dropped}`);
+    return { status: "aborted" };
+  }
+
   /** Records history entry `h` as rebuilt at the worktree's HEAD, with its
-   * carried resolution applied. */
+   * carried resolution applied: a merge's only (a cherry-pick carries its
+   * whole change already). Returns false, the rebuild stopped, when the
+   * carried change does not apply. */
   finishOne(state, h, by) {
     const r = state.rebuild;
     const i = r.history.indexOf(h);
-    const carried = r.deltas.filter((d) => d.commit === h.commit);
+    const carried =
+      h.parents.length === 2 ? r.deltas.filter((d) => d.commit === h.commit) : [];
     const label = describeCommit(state, h.commit, h.parents);
-    const files = this.applyCarried(
-      r.wt,
-      { step: i + 1, pr: label.pr ?? "-" },
-      carried,
-      path.dirname(r.wt),
-    );
+    let files;
+    try {
+      files = this.applyCarried(
+        r.wt,
+        { step: i + 1, pr: label.pr ?? "-" },
+        carried,
+        path.dirname(r.wt),
+      );
+    } catch (error) {
+      r.next = i;
+      r.carrying = h.commit;
+      this.save(state);
+      this.log(
+        [
+          error.message,
+          `The merge is committed in ${r.wt}. Make the train's change there by hand (see ${h.commit.slice(0, 12)}), \`git add\` it, then:`,
+          `  node scripts/release/train.mjs drop --resume --branch ${state.branch} --dir ${this.dir}`,
+          "(resume amends the merge with it), or give up with drop --abort.",
+        ].join("\n"),
+      );
+      return false;
+    }
+    this.record(state, h, by, files);
+    return true;
+  }
+
+  record(state, h, by, files) {
+    const r = state.rebuild;
+    const i = r.history.indexOf(h);
     r.moved[h.commit] = {
       commit: this.git("-C", r.wt, "rev-parse", "HEAD"),
       tree: this.git("-C", r.wt, "rev-parse", "HEAD^{tree}"),
@@ -2434,7 +2516,8 @@ export class Train {
               `CONFLICT rebuilding ${h.commit.slice(0, 12)} (${label.what}) without #${r.dropped}:`,
               ...files.map((f) => `  ${f}`),
               `Resolve them in ${r.wt} and \`git add\` them, then:`,
-              `  node scripts/release/train.mjs drop --resume --branch ${state.branch}`,
+              `  node scripts/release/train.mjs drop --resume --branch ${state.branch} --dir ${this.dir}`,
+              "or give up with drop --abort (same flags).",
             ].join("\n"),
           );
           return { status: "conflict", files, worktree: r.wt };
@@ -2448,7 +2531,9 @@ export class Train {
         }
         g(...RERERE, "commit", "--quiet", "--no-verify", "-m", message);
       }
-      this.finishOne(state, h, by);
+      if (!this.finishOne(state, h, by)) {
+        return { status: "conflict", files: [], worktree: r.wt };
+      }
       this.log(
         `#   ${i + 1}. ${h.commit.slice(0, 12)} → ${r.moved[h.commit].commit.slice(0, 12)} ${label.what}` +
           (by ? ` (resolved as the ${by === "train" ? "train did" : "train's rerere did"})` : ""),
@@ -2491,10 +2576,11 @@ export class Train {
       [
         `rebuilt ${from.branch} without #${r.dropped} as ${state.branch}: tip ${tip.slice(0, 12)}, tree ${tipTree.slice(0, 12)}; verified`,
         `manifest: ${this.file}`,
-        "next (the tip is a [skip ci] boarding, so dispatch its CI):",
+        "next (a [skip ci] tip starts no run, so dispatch its CI):",
         `  git push origin refs/heads/${state.branch}:refs/heads/${state.branch}`,
         `  gh workflow run build.yml --ref ${state.branch}`,
         `Once it is green, ${state.branch} replaces ${from.branch} (docs/release-process.md).`,
+        "Its commits keep the train's messages, so a build-style step or head message may still name the dropped PR.",
       ].join("\n"),
     );
     return { status: "rebuilt", branch: state.branch, tip, tree: tipTree, warnings: problems.warn };
@@ -2671,7 +2757,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         good: option("good"),
       });
     } else if (command === "drop") {
-      const r = flag("resume")
+      const r = flag("abort")
+        ? train.dropAbort()
+        : flag("resume")
         ? train.dropResume()
         : train.drop({
             pr: (() => {

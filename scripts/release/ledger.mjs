@@ -424,6 +424,10 @@ function main(argv) {
   }
   if (command === "validate") {
     const now = opt("now") ? new Date(opt("now")) : new Date();
+    if (Number.isNaN(now.getTime())) {
+      console.error(`ledger: --now ${opt("now")} is not a time`);
+      return 1;
+    }
     const { problems, warnings } = validate(ledger, { now });
     for (const w of warnings) console.error(`warning: ${w}`);
     if (problems.length) {

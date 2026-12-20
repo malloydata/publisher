@@ -177,4 +177,71 @@ describe("drop on a real repository", () => {
       "from 1",
     );
   }, 60_000);
+
+  it("drops a PR boarded twice, and keeps a train commit next to its file", () => {
+    const r = repository();
+    roots.push(r.root);
+    r.commitOn(1, "a.txt", "one\nfrom 1\nthree\n");
+    r.commitOn(2, "c.txt", "two\n");
+    r.commitOn(3, "b.txt", "from 3\n");
+    const t = r.train("train/twice");
+    t.add({ pr: 1, now });
+    t.add({ pr: 3, now });
+    r.commitOn(1, "e.txt", "fix\n");
+    t.add({ pr: 1, now });
+    // a commit straight on the train, editing #3's file: dropping #3 makes
+    // its cherry-pick conflict, and resume takes it without re-applying it
+    writeFileSync(path.join(r.work, "b.txt"), "from 3\nand the train\n");
+    r.git(r.work, "commit", "-q", "-am", "train: touch b [skip ci]");
+    t.add({ pr: 2, now });
+
+    const one = t.drop({ pr: 1, now, to: "train/twice-a" });
+    expect(one.status).toBe("rebuilt");
+    const show = (b: string, f: string) =>
+      spawnSync("git", ["show", `${b}:${f}`], {
+        cwd: r.work,
+        encoding: "utf8",
+      });
+    expect(show("train/twice-a", "e.txt").status).not.toBe(0);
+    expect(show("train/twice-a", "a.txt").stdout).toBe("one\ntwo\nthree\n");
+    expect(show("train/twice-a", "c.txt").stdout).toBe("two\n");
+
+    const three = t.drop({ pr: 3, now, to: "train/twice-b" });
+    expect(three).toMatchObject({ status: "conflict", files: ["b.txt"] });
+    // an unfinished rebuild is not started again over itself
+    expect(() => t.drop({ pr: 3, now, to: "train/twice-b" })).toThrow(
+      "unfinished drop",
+    );
+    writeFileSync(path.join(three.worktree, "b.txt"), "ok\nand the train\n");
+    r.git(three.worktree, "add", "b.txt");
+    const done = r.train("train/twice-b").dropResume();
+    expect(done.status).toBe("rebuilt");
+    expect(show("train/twice-b", "b.txt").stdout).toBe("ok\nand the train\n");
+    expect(show("train/twice-b", "e.txt").stdout).toBe("fix\n");
+  }, 60_000);
+
+  it("aborts an unfinished rebuild", () => {
+    const r = repository();
+    roots.push(r.root);
+    r.commitOn(1, "a.txt", "one\nA\nthree\n");
+    r.commitOn(2, "a.txt", "one\nB\nthree\n");
+    r.commitOn(3, "a.txt", "one\nC\nthree\n");
+    const t = r.train("train/abort");
+    t.add({ pr: 1, now });
+    t.add({ pr: 2, now });
+    r.resolve("a.txt", "one\nA B\nthree\n");
+    t.addResume();
+    t.add({ pr: 3, now });
+    r.resolve("a.txt", "one\nA B C\nthree\n");
+    t.addResume();
+    const out = t.drop({ pr: 2, now });
+    expect(out.status).toBe("conflict");
+    const next = r.train("train/abort-next");
+    expect(next.dropAbort().status).toBe("aborted");
+    expect(existsSync(out.worktree)).toBe(false);
+    expect(next.exists()).toBe(false);
+    expect(r.git(r.work, "worktree", "list").split("\n")).toHaveLength(1);
+    // and it can start again
+    expect(t.drop({ pr: 2, now }).status).toBe("conflict");
+  }, 60_000);
 });

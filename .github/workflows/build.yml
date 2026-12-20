@@ -933,7 +933,10 @@ jobs:
   # macOS and Windows run nowhere else on the train.
   checkpoint:
     name: Train checkpoint (dispatch the heavy tier)
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.checkpoint && startsWith(github.ref, 'refs/heads/train/') }}
+    # After this run's Linux tier passed: a red tip never spends macOS and
+    # Windows minutes.
+    needs: [lint, lint_format, runtime_test, docker_smoke_test, cross_platform_test]
+    if: ${{ success() && github.event_name == 'workflow_dispatch' && inputs.checkpoint && startsWith(github.ref, 'refs/heads/train/') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -944,6 +947,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # A dispatch runs on the branch's head, so the branch must still be
+          # at the commit this run tested.
+          head="$(gh api "repos/$GITHUB_REPOSITORY/branches/$GITHUB_REF_NAME" --jq .commit.sha)"
+          if [ "$head" != "$GITHUB_SHA" ]; then
+            echo "::error::$GITHUB_REF_NAME moved to $head since this run started at $GITHUB_SHA; dispatch the checkpoint again"
+            exit 1
+          fi
           gh workflow run release-gates.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"
           gh workflow run hammer-nightly.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"
           echo "Dispatched on $GITHUB_REF_NAME ($GITHUB_SHA). Record it with:" >> "$GITHUB_STEP_SUMMARY"

@@ -77,6 +77,17 @@ describe("the checkpoint", () => {
     expect(job.if).toContain("inputs.checkpoint");
     expect(job.if).toContain("startsWith(github.ref, 'refs/heads/train/')");
     expect(job.permissions).toEqual({ actions: "write" });
+    // only after this run's Linux tier passed
+    expect(job.if).toContain("success()");
+    expect((job as { needs?: string[] }).needs).toEqual([
+      "lint",
+      "lint_format",
+      "runtime_test",
+      "docker_smoke_test",
+      "cross_platform_test",
+    ]);
+    const script = (job.steps ?? []).map((s) => s.run ?? "").join("\n");
+    expect(script).toContain('"$head" != "$GITHUB_SHA"');
   });
 
   it("dispatches the release gates and the hammer on the same branch", () => {
