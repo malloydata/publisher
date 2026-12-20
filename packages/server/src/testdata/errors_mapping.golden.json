@@ -669,6 +669,46 @@
       ]
     }
   },
+  "PackageVersionError PACKAGE_TREE_CHANGED": {
+    "class": "PackageVersionError",
+    "http": {
+      "status": 409,
+      "json": {
+        "code": 409,
+        "message": "version refused: PACKAGE_TREE_CHANGED",
+        "reason": "PACKAGE_TREE_CHANGED",
+        "retry": "same_target",
+        "scope": "all"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "version refused: PACKAGE_TREE_CHANGED",
+      "suggestions": [
+        "This is transient: the package's files changed while the version was being published. Publish it again once its files stop changing."
+      ],
+      "reason": "PACKAGE_TREE_CHANGED",
+      "retry": "same_target",
+      "scope": "all",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "version refused: PACKAGE_TREE_CHANGED",
+      "suggestions": [
+        "This is transient: the package's files changed while the version was being published. Publish it again once its files stop changing."
+      ],
+      "reason": "PACKAGE_TREE_CHANGED",
+      "retry": "same_target",
+      "scope": "all",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
   "PackageScopeConflictError": {
     "class": "PackageScopeConflictError",
     "http": {

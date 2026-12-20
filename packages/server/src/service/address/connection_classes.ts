@@ -57,7 +57,9 @@ const POSTGRES: ClassTable = {
 
 const BIGQUERY: ClassTable = {
    defaultProjectId: "identity",
-   billingProjectId: "cost",
+   // The project an unqualified `dataset.table` resolves in, where it is not
+   // the data project; dropped where it is (stored_identity.ts).
+   billingProjectId: "identity",
    location: "cost",
    // Never hashed. Its `project_id` alone is read, as the data project when
    // `defaultProjectId` is unset (stored_identity.ts).
@@ -256,7 +258,10 @@ export const CONNECTION_CLASSES: ClassTable = Object.freeze({
    name: "metadata",
    resource: "metadata",
    withheldFields: "metadata",
-   managed: "metadata",
+   // A managed DuckLake connection's session sets `search_path` to its
+   // catalog, which decides the table an unqualified name reads. Refused on
+   // any other type (connection_config.ts).
+   managed: "session",
    fingerprint: "metadata",
    configEtag: "metadata",
    queryMetadata: "metadata",
