@@ -39,7 +39,7 @@ waits while any run of a workflow that reports a required check is queued, runni
 that head, then waits until every check the base branch's rules require has reported by name and
 passed or was skipped, and merges with `--squash --admin --match-head-commit`. A failed required
 check holds the PR and exits 1 naming it, with no rerun: a flake gets its `ci:flake` issue first. A
-GitHub outage is retried with backoff. A required check that never reports, or a run queued longer
+GitHub outage is retried with backoff. A required check that never reports or stays pending, or a run queued longer
 than `--wait-timeout` minutes (default 90), exits 2 naming it. A PR found merged at a head other
 than the pin exits 1. If a changed file matches a CODEOWNERS pattern it holds the PR until the code
 owner approved that same head, by a review on the commit or by a PR comment whose first line is

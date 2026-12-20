@@ -440,7 +440,16 @@ describe("--wait-timeout", () => {
       { waitTimeout: 120, afterSleep: () => {} },
     );
     expect(r.result).toMatchObject({ merged: [], held: [], timedOut: [7] });
-    expect(r.lines).toContain("required checks not reported after 2 minutes: Typecheck");
+    expect(r.lines).toContain("required checks still pending after 2 minutes with no run going: Typecheck (not reported)");
+  });
+  it("times out a required check that reported but stays pending with no run going", async () => {
+    const hung = [...pass, { name: "DCO", bucket: "pending", startedAt: "2026-12-20T10:00:00Z" }];
+    const r = await run(
+      { checks: hung, files: ["README.md"], required: ["ci", "DCO"] },
+      { waitTimeout: 120, afterSleep: () => {} },
+    );
+    expect(r.result).toMatchObject({ merged: [], held: [], timedOut: [7] });
+    expect(r.lines).toContain("required checks still pending after 2 minutes with no run going: DCO");
   });
   it("times out a run queued too long, but not one in progress", async () => {
     const old = new Date(T0 - 120 * MIN).toISOString();

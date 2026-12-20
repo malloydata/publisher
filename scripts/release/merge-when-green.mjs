@@ -35,8 +35,8 @@
 // A head that moved since pinning is refused, never merged, and a PR found
 // merged at another head than the pin is reported as a failure. A GitHub outage
 // (a DNS failure, a refused connection, a 5xx) is waited out with backoff, never
-// read as a decision. A required check that has not reported, or a relevant
-// run still queued, after `--wait-timeout` minutes (default 90) ends the run
+// read as a decision. A required check that has not reported or stays pending,
+// or a relevant run still queued, after `--wait-timeout` minutes (default 90) ends the run
 // with exit 2, naming what is still pending. `--dry-run` prints each decision once and merges nothing.
 // `--base` names the branch the PRs target (default `main`); a PR into another
 // branch is refused. There is no other merge logic: no labels, no release steps.
@@ -286,10 +286,12 @@ export function decide({
     };
   }
   if (v.state === "pending") {
-    if (v.missing.length && clock - since > limit) {
+    // No run for the head is going (checked above), so nothing will move a
+    // check that is missing or stuck pending, such as a hung DCO status.
+    if (clock - since > limit) {
       return {
         action: "timeout",
-        why: `required checks not reported after ${waitTimeout / 60} minutes: ${v.missing.join("; ")}`,
+        why: `required checks still pending after ${waitTimeout / 60} minutes with no run going: ${v.names.join("; ") || "none reported"}`,
       };
     }
     const why = v.names.length ? `required checks pending: ${v.names.join("; ")}` : "no required checks reported yet";
