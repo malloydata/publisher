@@ -242,11 +242,17 @@
       ],
       "inputs": {},
       "doneCheck": "release gate marks on main's head (upgrade, main-thread; cross-platform where a fix is platform-sensitive)",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "commit": "8a4801c30f",
+        "run": "50594631826"
+      },
+      "evidence": [
+        "release gates run 50594631826 on main 8a4801c30f: publisher/cross-platform, publisher/main-thread, publisher/upgrade all success; macOS shards 20/21/26 min",
+        "earlier run 50589208903 on f1b70135d7 failed only scripts/release ledger.spec on Windows (CRLF fixtures), fixed by #2829"
+      ]
     },
     {
       "id": "announce",
