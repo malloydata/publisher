@@ -93,6 +93,8 @@ function fakePostgres(): Promise<net.Server> {
 const LITERAL = "a-literal-the-query-names";
 const STATEMENT = `SELECT '${LITERAL}' AS v`;
 const FAILING = `SELECT 'fail' AS v, '${LITERAL}' AS w`;
+/** No space before its literal: pg names a span up to the first space only. */
+const NEWLINES = `SELECT\n'${LITERAL}'\nAS v`;
 
 /** Every string a span would export: attributes, status, event attributes. */
 function exportedText(span: ReadableSpan): string {
@@ -148,6 +150,7 @@ describe("database client spans, through the SDK's pg instrumentation", () => {
       await client.connect();
       await client.query(STATEMENT);
       await expect(client.query(FAILING)).rejects.toThrow(DRIVER_ERROR);
+      await client.query(NEWLINES);
       await client.end();
       return exporter
          .getFinishedSpans()
@@ -157,7 +160,7 @@ describe("database client spans, through the SDK's pg instrumentation", () => {
    it("carry no statement text, literal or driver credential by default", async () => {
       setSqlStatementsOnSpans(false);
       const spans = await runQueries();
-      expect(spans).toHaveLength(2);
+      expect(spans).toHaveLength(3);
       for (const span of spans) {
          const text = exportedText(span);
          expect(text).not.toContain(LITERAL);
@@ -166,21 +169,32 @@ describe("database client spans, through the SDK's pg instrumentation", () => {
          expect(span.attributes["db.query.text"]).toBeUndefined();
          expect(span.attributes["db.statement"]).toBeUndefined();
       }
-      // The failure is still reported, with its message masked.
+      // The failure is still reported, without the driver's text, which can
+      // quote the statement's values.
       const failed = spans.find(
          (span) => span.status.code === SpanStatusCode.ERROR,
       );
-      expect(failed?.status.message).toContain("could not connect");
+      expect(failed?.status.message).toBe("database error");
+      expect(spans.map((span) => span.name)).toEqual([
+         "pg.query:SELECT d",
+         "pg.query:SELECT d",
+         "pg.query:SELECT",
+      ]);
    });
 
    it("keep the statement when tracing.sqlStatementsEnabled is on, the driver error still masked", async () => {
       setSqlStatementsOnSpans(true);
       const spans = await runQueries();
       const statements = spans.map((span) => span.attributes["db.query.text"]);
-      expect(statements).toEqual([STATEMENT, FAILING]);
+      expect(statements).toEqual([STATEMENT, FAILING, NEWLINES]);
       for (const span of spans) {
          expect(exportedText(span)).not.toContain("hunter2");
       }
+      // The driver's message is kept, masked.
+      const failed = spans.find(
+         (span) => span.status.code === SpanStatusCode.ERROR,
+      );
+      expect(failed?.status.message).toContain("could not connect");
    });
 });
 
@@ -204,7 +218,9 @@ describe("spanForExport", () => {
          s.setAttributes({
             "db.statement": "select 1",
             "db.postgresql.values": ["secret-value"],
+            "db.mysql.values": ["secret-value"],
             "db.query.parameter.0": "secret-value",
+            "db.operation.parameter.0": "secret-value",
             "db.system.name": "postgresql",
          }),
       );
@@ -230,6 +246,24 @@ describe("spanForExport", () => {
       expect(
          String(spanForExport(span, true).attributes["db.query.text"]),
       ).not.toContain("hunter2");
+   });
+
+   it("reduces a database span's error to its code while statements are dropped", () => {
+      const span = ended((s) => {
+         s.setAttributes({
+            "db.system.name": "microsoft.sql_server",
+            "db.response.status_code": "245",
+         });
+         s.recordException({ name: "Error", message: "bad value 'abc'" });
+         s.setStatus({
+            code: SpanStatusCode.ERROR,
+            message: "bad value 'abc'",
+         });
+      });
+      const off = spanForExport(span, false);
+      expect(off.status.message).toBe("database error (code: 245)");
+      expect(exportedText(off)).not.toContain("abc");
+      expect(spanForExport(span, true).status.message).toBe("bad value 'abc'");
    });
 
    it("masks a recorded exception's message and stack", () => {

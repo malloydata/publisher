@@ -102,4 +102,4 @@ before; and 0.29.0's shape check accepts a store without them, so 0.29.x is a ro
   `annotation-near-miss` still warn in 0.29.x and fail in 0.30.0.
 - Operators whose trace dashboards read `db.query.text` or `db.statement`: set
   `tracing.sqlStatementsEnabled` (`PUBLISHER_TRACING_SQL_STATEMENTS_ENABLED=true`) to keep them.
-  Error text recorded on spans is masked either way.
+  Off, a database span's error text is only the error's code.

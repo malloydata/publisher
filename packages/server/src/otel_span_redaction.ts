@@ -16,9 +16,19 @@ import { redactSecrets } from "./redaction";
  */
 const STATEMENT_ATTRIBUTES = ["db.query.text", "db.statement"];
 
-/** A query's bound parameter values: `db.query.parameter.<key>`, and pg's `enhancedDatabaseReporting` list. Never exported. */
-const PARAMETER_ATTRIBUTE_PREFIX = "db.query.parameter.";
-const PARAMETER_ATTRIBUTES = ["db.postgresql.values"];
+/**
+ * A query's bound parameter values: `db.query.parameter.<key>`, oracledb's
+ * `db.operation.parameter.<key>`, and the lists pg and mysql record under
+ * `enhancedDatabaseReporting`. Never exported.
+ */
+const PARAMETER_ATTRIBUTE_PREFIXES = [
+   "db.query.parameter.",
+   "db.operation.parameter.",
+];
+const PARAMETER_ATTRIBUTES = ["db.postgresql.values", "db.mysql.values"];
+
+/** The attributes that mark a span as a database client's. */
+const DB_SYSTEM_ATTRIBUTES = ["db.system.name", "db.system"];
 
 /** The exception event's attributes that hold a driver's text. */
 const EXCEPTION_TEXT_ATTRIBUTES = ["exception.message", "exception.stacktrace"];
@@ -46,21 +56,55 @@ function mask(value: unknown): unknown {
 }
 
 /**
+ * What a database span's error reads as while statements are dropped: a
+ * driver's message can quote the statement and its values (`invalid input
+ * syntax for type integer: "abc"`, `Key (email)=(…) already exists`), so only
+ * its code is kept.
+ */
+function databaseErrorText(span: ReadableSpan): string {
+   const code =
+      span.attributes["db.response.status_code"] ??
+      span.attributes["error.type"];
+   return code === undefined
+      ? "database error"
+      : `database error (code: ${String(code)})`;
+}
+
+/** The SQL operation a database span is named for, cut at the first whitespace (some instrumentations cut only at a space). */
+function databaseSpanName(name: string): string {
+   const cut = name.search(/\s/);
+   if (cut === -1) return name;
+   // pg names a span `pg.query:<OPERATION> <database>`: keep the database.
+   const rest = name.slice(cut);
+   return /^ \S+$/.test(rest) ? name : name.slice(0, cut);
+}
+
+/**
  * `span` as it may leave the process: with no statement text unless
  * `keepStatements`, and then masked; with no parameter values; and with any
  * error text the span recorded (its status message, an exception event's
- * message and stack) masked as a log line's is. The span itself is not
+ * message and stack) masked as a log line's is. A database span without
+ * statements also has its error text reduced to the error's code, and its
+ * name cut to the operation. The span itself is not
  * changed: the result is a view over it, and is `span` when nothing differs.
  */
 export function spanForExport(
    span: ReadableSpan,
    keepStatements: boolean,
 ): ReadableSpan {
+   // A database span, with statements dropped, also loses the error text its
+   // driver wrote, and any statement text in its name.
+   const dropText =
+      !keepStatements &&
+      DB_SYSTEM_ATTRIBUTES.some((key) => span.attributes[key] !== undefined);
+   const errorText = dropText ? databaseErrorText(span) : undefined;
+   const name = dropText ? databaseSpanName(span.name) : span.name;
+
    let attributes: ReadableSpan["attributes"] | undefined;
    for (const [key, value] of Object.entries(span.attributes)) {
       const parameter =
          PARAMETER_ATTRIBUTES.includes(key) ||
-         key.startsWith(PARAMETER_ATTRIBUTE_PREFIX);
+         PARAMETER_ATTRIBUTE_PREFIXES.some((prefix) => key.startsWith(prefix));
       const statement = STATEMENT_ATTRIBUTES.includes(key);
       if (!parameter && !statement) continue;
       attributes ??= { ...span.attributes };
@@ -71,7 +115,7 @@ export function spanForExport(
    const statusMessage =
       span.status.message === undefined
          ? undefined
-         : redactSecrets(span.status.message, "operator");
+         : (errorText ?? redactSecrets(span.status.message, "operator"));
    const status =
       statusMessage !== span.status.message
          ? { ...span.status, message: statusMessage }
@@ -83,6 +127,13 @@ export function spanForExport(
       let eventAttributes: typeof event.attributes | undefined;
       for (const key of EXCEPTION_TEXT_ATTRIBUTES) {
          const value = event.attributes[key];
+         if (value === undefined) continue;
+         if (errorText !== undefined) {
+            eventAttributes ??= { ...event.attributes };
+            if (key === "exception.message") eventAttributes[key] = errorText;
+            else delete eventAttributes[key];
+            continue;
+         }
          const masked = mask(value);
          if (masked === value) continue;
          eventAttributes ??= { ...event.attributes };
@@ -93,13 +144,15 @@ export function spanForExport(
       return { ...event, attributes: eventAttributes };
    });
 
-   if (!attributes && !status && !eventsChanged) return span;
+   const renamed = name !== span.name;
+   if (!attributes && !status && !eventsChanged && !renamed) return span;
    // A view, not a copy: methods such as spanContext() and every field not
    // named here read through to the span.
    const overrides: PropertyDescriptorMap = {};
    if (attributes) overrides.attributes = { value: attributes };
    if (status) overrides.status = { value: status };
    if (eventsChanged) overrides.events = { value: events };
+   if (renamed) overrides.name = { value: name };
    return Object.create(span, overrides) as ReadableSpan;
 }
 
