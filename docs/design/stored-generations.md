@@ -74,8 +74,10 @@ No new applied field is added for it; `appliedGeneration` is a different number 
   - **The table's stamp** (`build=<address>:<generation>`, where the dialect's marks are
     readable): a run reads the stamp of each table it is about to build, and one naming the same
     address at the minted generation or later is minted past. It covers what the marks cannot: a
-    record deleted on a release without them, and a store restored from an older backup. On
-    BigQuery and Snowflake, whose marks Publisher does not read, the marks alone cover it.
+    record deleted on a release without them, and a store restored from an older backup. Where
+    no stamp can be read (a dialect without table ownership, a stamp that was never written, a
+    table the catalog hides), the marks alone cover it. Marks start empty at the upgrade, so a
+    record written before 0.29.0 and deleted after it is covered by the stamp alone.
 
   So a standalone number is never minted twice at an address while its mark or its table
   survives, and never below the stamp a fence (W4) compares with.

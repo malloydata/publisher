@@ -6,10 +6,12 @@
  * yet it drops the only record of the generation the run wrote, so the next
  * standalone run mints that number again while the warehouse table still
  * carries the deleted run's build stamp. The first two cases fail before
- * the fix; the third (an incremental table over an incremental parent whose
- * build was deleted and re-minted) is a guard: it passes either way,
- * because the record of what the downstream read and the record of the
- * parent's build are in one manifest, so a delete forgets both.
+ * the fix; the next two prove each half alone (the generation marks with the
+ * table dropped, the table's stamp with the marks emptied). The last (an
+ * incremental table over an incremental parent whose build was deleted and
+ * re-minted) is a guard that passes either way: the record of what the
+ * downstream read and the record of the parent's build are in one manifest,
+ * so a delete forgets both.
  */
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";

@@ -514,7 +514,9 @@ export class ManifestCommitter {
     * write records', those of the targets a reclaim dropped, and those its
     * manifest names, committed or not, which a standalone run mints past.
     * With them, the package's generation marks: the highest any run record
-    * named at each address, kept when the record is deleted. A run
+    * named at each address, kept when the record is deleted. The marks
+    * include `excludeId`'s own, so this is read before the run records any
+    * generation (derivation comes before its targets are recorded). A run
     * deleted, archived or reclaimed takes its records with it, while the
     * table it wrote may still carry its build's stamp.
     */

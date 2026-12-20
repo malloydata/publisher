@@ -2299,6 +2299,16 @@ export class MaterializationService {
          const stamped = await stampedGenerations(
             derived.instructions,
             compiled,
+            // Its probes carry the run's query metadata, as its builds do.
+            tableSiteContext({
+               compiled,
+               environment,
+               buildMetadata: {
+                  packageMaterialization: pkg.getMaterializationConfig(),
+                  context: runQueryContext(run),
+                  publisherRunId: run.id,
+               },
+            }).runOptions,
          );
          if (stamped.length > 0) {
             derived = await deriveWith([...writtenGenerations, ...stamped]);
