@@ -37,27 +37,6 @@
       ]
     },
     {
-      "id": "fix-2795",
-      "dependsOn": [
-        "0.28.1/release"
-      ],
-      "inputs": {
-        "issue": 2795,
-        "pr": null,
-        "title": "BigQuery rows in the warehouse conformance check"
-      },
-      "regressionTest": "warehouse-conformance BigQuery leg runs and its rows match the served answers",
-      "rolloutCheck": "CI only: the nightly conformance run's BigQuery leg is green",
-      "doneCheck": "BigQuery leg runs against the scratch dataset; rows and expectations pass; review passed; CI green",
-      "status": "pending",
-      "claimedBy": null,
-      "leaseUntil": null,
-      "outputs": {},
-      "evidence": [
-        "blocked: needs WAREHOUSE_CONFORMANCE_BQ_DATASET (a dataset the BQ_PRESTO_TRINO_KEY account can write) or bigquery.datasets.create on that project; a person makes the grant"
-      ]
-    },
-    {
       "id": "fix-2789",
       "dependsOn": [
         "0.28.1/release"
@@ -96,26 +75,10 @@
       ]
     },
     {
-      "id": "merge-2795",
-      "dependsOn": [
-        "fix-2795"
-      ],
-      "inputs": {
-        "pr": null
-      },
-      "doneCheck": "squash-merged at the reviewed head; main moved",
-      "status": "pending",
-      "claimedBy": null,
-      "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
-    },
-    {
       "id": "merge-2789",
       "dependsOn": [
         "fix-2789",
-        "merge-2784",
-        "merge-2795"
+        "merge-2784"
       ],
       "inputs": {
         "pr": null
@@ -131,7 +94,6 @@
       "id": "gates-on-main",
       "dependsOn": [
         "merge-2784",
-        "merge-2795",
         "merge-2789"
       ],
       "inputs": {},
@@ -194,6 +156,11 @@
       "to": "0.29.0",
       "issue": 2814,
       "why": "listener authentication: the consumer wires it after its NetworkPolicy, against 0.29.0 (maintainer, 2026-12-20)"
+    },
+    {
+      "to": "0.28.3",
+      "issue": 2795,
+      "why": "the warehouse conformance job needs a BigQuery scratch dataset that does not exist yet; 0.28.2 ships without it (maintainer, 2026-12-20)"
     }
   ]
 }
