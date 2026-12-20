@@ -15,6 +15,10 @@ issue states at its top, then sections 4 and 5. This
 skill has two roles: the daily triage agent, and the patch agent it hands reproduced issues to. A
 person can stop any patch, but does not have to start one.
 
+**Model:** the daily triage agent, and CI-failure triage, run on Sonnet 5.5. The patch agent is a
+fix agent and runs on Opus 5.5; its PR's review tier is set by `pr-review`. Watchers and gate
+checks are scripts, with no model.
+
 ## The triage agent (daily)
 
 Run over issues and PRs opened or updated since the last run.
