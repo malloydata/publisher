@@ -6,8 +6,8 @@ SPDX-License-Identifier: MIT
 # Hashing in the server
 
 > **Status: implemented (0.28.0).** The primitives, the pins and the ratchet are in the server. The one
-> live-spelling exception, `contractDigest`, moves onto `addressSpelling/1` with the 0.28.0 address flip, which
-> removes its entry.
+> live-spelling exception, `contractDigest`, moved onto `addressSpelling/1` with the 0.28.0 address flip, which
+> removed its entry: no hash spells a type with a live speller.
 
 Every derived hash, digest and identity in Publisher's server is built from five primitives. This document names
 them, gives the one canonical encoding, says which hash composes from which primitive, and lists the hashes that
@@ -134,12 +134,12 @@ address. A frozen, self-contained copy; it changes only by a deliberate version 
 
 There are four type spellers. None of the other three can fold into it without a value change:
 
-| Speller                           | Where                                                                    | Verdict                                                                                                                                                                                                                                                                      |
-| --------------------------------- | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `addressSpelling/1`               | `address/address_spelling.ts`                                            | **The primitive.** The stored text address's upstream fold.                                                                                                                                                                                                                  |
-| `spelledNative`                   | `materialization/domain/native_type.ts`                                  | **Stays until the flip.** Today's upstream fold (`upstreamSchemaFold`) uses it, and the flip deletes that fold.                                                                                                                                                              |
-| `spelledType` / `releaseSpelling` | `materialization/domain/column_contract.ts`, `domain/native_synonyms.ts` | **Stays, value unchanged.** It is live: contracts extend it within a release. `contractDigest` uses it, and its value is stored in manifest entries. `contractDigest` moves onto `addressSpelling/1` at the 0.28.0 flip (PR-3), not before; until then the ratchet lists it. |
-| The raw type text                 | `retrieval/index/schema_index.ts` (`schemaFingerprint`)                  | **Stays.** It is an embedding cache key, not an identity.                                                                                                                                                                                                                    |
+| Speller                           | Where                                                                    | Verdict                                                                                                                                                                                                   |
+| --------------------------------- | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `addressSpelling/1`               | `address/address_spelling.ts`                                            | **The primitive.** The stored text address's upstream fold.                                                                                                                                               |
+| `spelledNative`                   | `materialization/domain/native_type.ts`                                  | **Stays until the flip.** Today's upstream fold (`upstreamSchemaFold`) uses it, and the flip deletes that fold.                                                                                           |
+| `spelledType` / `releaseSpelling` | `materialization/domain/column_contract.ts`, `domain/native_synonyms.ts` | **Stays, value unchanged.** It is live: contracts extend it within a release. Manifest entries store its value. `contractDigest` no longer uses it: it moved onto `addressSpelling/1` at the 0.28.0 flip. |
+| The raw type text                 | `retrieval/index/schema_index.ts` (`schemaFingerprint`)                  | **Stays.** It is an embedding cache key, not an identity.                                                                                                                                                 |
 
 ## Which hash composes from which primitive
 
@@ -158,7 +158,7 @@ hash function, and is listed under [exceptions](#deliberate-exceptions).
 | `sourceContentSha` (`package_revision.ts`)                                                                       | `sha256Stream`, own framing                        |
 | The skill catalog's per-file digests, the bundled skills' digests                                                | `sha256Hex(bytes)` with `sha256:`                  |
 | Skill set `digest`, workflow `definitionSha`, the manifest declaration sha (`canonicalSha`)                      | `sha256Hex(canonicalJson(...))`, no scheme tag     |
-| `contractDigest` (`materialization/domain/column_contract.ts`)                                                   | `short(sha256Hex(canonicalJson(...)), 32)`         |
+| `contractDigest` (`address/contract_digest.ts`)                                                                  | `short(sha256Hex(canonicalJson(...)), 32)`         |
 | LoadFinding `id` (`inputs/binding_check.ts`)                                                                     | `short(sha256Hex(canonicalJson(...)), 16)`         |
 | Extract-bound connection digest, `extract:` (`extracts/extract_binding.ts`)                                      | `short(sha256Hex(canonicalJson(...)), 32)`         |
 | Extract package files (`packageFilesIdentity`, `hashOf`)                                                         | `sha256Stream`, file entries                       |
@@ -199,9 +199,9 @@ A hash on this list keeps its own shape. The reason is also a one-line comment a
 
 **A live type speller in a hash** (`LIVE_SPELLINGS`):
 
-| Where                                                          | Why                                                                                                                                                       |
-| -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `materialization/domain/column_contract.ts` (`contractDigest`) | Spells types with `spelledType`; manifest entries store its value. It moves onto `addressSpelling/1` at the 0.28.0 flip (PR-3), which deletes this entry. |
+| Where    | Why                                                                                                                             |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| _(none)_ | `contractDigest` (now `address/contract_digest.ts`) moved onto `addressSpelling/1` at the 0.28.0 flip, which deleted its entry. |
 
 **Their own framing** (`OWN_FRAMING`), through the primitives' hash function:
 
@@ -261,7 +261,7 @@ parser and counts four shapes per file, outside `service/address/digest.ts`:
   in a function that also hashes with a primitive.
 
 A new site, or one more in a listed file, fails. A count that drops must be lowered in the same change. The lists'
-totals are pinned too, the files they name (22) and the sites they allow (32): both only fall, so a file listed
+totals are pinned too, the files they name (21) and the sites they allow (31): both only fall, so a file listed
 anew must take another off.
 
 What it does not count: a hash input framed by hand and passed through a wrapper (`llm_cache`'s `sha256`, which `retrieval/index/vectors.ts` uses), a primitive imported under another name,

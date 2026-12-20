@@ -324,6 +324,7 @@
     "refusedSources": {},
     "sources": {
       "counts@<hammer>/xjs/counts.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "xjs_counts"
         },
@@ -352,11 +353,12 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "f7b1a760f9487d43ff93dd97f149d7a86638fe576a4b7a75b877eb164c3041c8",
+        "sourceEntityId": "748dac11f444f53842523932f993d2ca170b6b34b72f943a81a3e0e856f4e932",
         "sourceID": "counts@<hammer>/xjs/counts.malloy",
         "sql": "sha256:db282f2cba4b4cdb"
       },
       "daily@<hammer>/xjs/daily.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "xjs_daily"
         },
@@ -385,11 +387,12 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "1dc9813a79b435e90b363ee6f0e6657119d123aa9ab780cd9125c1f93c98a927",
+        "sourceEntityId": "f2e358a7ac6b173acad2af1752857655c0d92f3f2e82d541ece8e30e45b393b2",
         "sourceID": "daily@<hammer>/xjs/daily.malloy",
         "sql": "sha256:77c2896eba182d64"
       },
       "rollup@<hammer>/xjs/rollup.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "xjs_rollup"
         },
@@ -418,7 +421,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "0fb5f1ebc1fa4d793fa0eb75166f6350561a3130dc6fbfcd8482ca7b30e7acdf",
+        "sourceEntityId": "6aeb93d15a699d2ec990e99e2c40b3540c21c3f64998179dc60aac0a60a2e5bf",
         "sourceID": "rollup@<hammer>/xjs/rollup.malloy",
         "sql": "sha256:412cc55a0cc2d4c3"
       }

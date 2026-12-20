@@ -5,8 +5,8 @@
 -- ==== source dropped
 -- sourceID: dropped@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: 8c98767eac2f2caa728cf31081e45f40c637955c2a62deaea2247369207b6792
--- compiler key: 8c98767eac2f2caa728cf31081e45f40c637955c2a62deaea2247369207b6792 (the sourceEntityId)
+-- sourceEntityId: 314b7859c49cc4e5abf79ae22ad66703c09f1be551f4c06c0e8109679dc71ada
+-- compiler key: 8c98767eac2f2caa728cf31081e45f40c637955c2a62deaea2247369207b6792
 -- build SQL:
 SELECT 
    base."id" as "id",
@@ -26,8 +26,8 @@ FROM (
 -- ==== source rehidden
 -- sourceID: rehidden@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: d14b4a5efb2857d27e71fe2eaae8c5206671492506854fc37a6bfa2c53f2528e
--- compiler key: d14b4a5efb2857d27e71fe2eaae8c5206671492506854fc37a6bfa2c53f2528e (the sourceEntityId)
+-- sourceEntityId: 14148769f22c738ef58ca63c7597d59bde11acd377c2401a200a0223e0b729c4
+-- compiler key: d14b4a5efb2857d27e71fe2eaae8c5206671492506854fc37a6bfa2c53f2528e
 -- build SQL:
 SELECT 
    base."id" as "id",

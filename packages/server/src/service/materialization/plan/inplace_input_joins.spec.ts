@@ -19,11 +19,7 @@ import {
    targetsIn,
 } from "../../../test_helpers/materialization_test_fixtures";
 import { generatedPlans } from "../../../test_helpers/materialize_spec_models";
-import {
-   buildSQLOf,
-   compilerBuildId,
-   computeSourceEntityId,
-} from "./addressing";
+import { buildSQLOf, compilerBuildId, plannedAddressOf } from "./addressing";
 
 const packages = planPackages();
 
@@ -74,10 +70,6 @@ async function planned(files: Record<string, string>) {
       const target = targetsIn(c)?.[s1.sourceID];
       const manifest = new Manifest();
       manifest.update(compilerBuildId(source, target), { tableName: "s1_tbl" });
-      manifest.update(
-         computeSourceEntityId(source, c.connectionDigests, target),
-         { tableName: "s1_tbl" },
-      );
       const s2 = plan("s2");
       return buildSQLOf(
          sourcesIn(c)[s2.sourceID],
@@ -87,10 +79,10 @@ async function planned(files: Record<string, string>) {
    };
    const address = (name: string) => {
       const p = plan(name);
-      return computeSourceEntityId(
+      return plannedAddressOf(
+         c,
+         sourcesIn(c)[p.sourceID].sourceID,
          sourcesIn(c)[p.sourceID],
-         c.connectionDigests,
-         targetsIn(c)?.[p.sourceID],
       );
    };
    return { c, plan, dependsOn, s2SQL, address };

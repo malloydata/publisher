@@ -128,11 +128,13 @@ type Render = "A" | "B" | "C" | "Dbase" | "Dwith" | "Ewith" | "Ewithout";
 // moved-read check with `mv` put back, C the inlining classification over
 // every unmoved entry, D the host-supplied check without and with `oc` put
 // back, E the key check's stored join with and without `st` (a pin with
-// nothing moved).
+// nothing moved). One change since: two reached siblings of one key fill
+// it from the first by sourceID (`nm@m`), whatever order they were
+// reached in, so with every source reached `nm-key` is `nm_v1`.
 const OLD_PATH: Record<string, Record<Render, string[]>> = {
    all: {
       A: [
-         "nm-key=sib_v1",
+         "nm-key=nm_v1",
          "nm-named=nm_v1",
          "sib=sib_v1",
          "st=st_v1",
@@ -140,7 +142,7 @@ const OLD_PATH: Record<string, Record<Render, string[]>> = {
       ],
       B: [
          "mv=mv_v1",
-         "nm-key=sib_v1",
+         "nm-key=nm_v1",
          "nm-named=nm_v1",
          "sib=sib_v1",
          "st=st_v1",
@@ -148,7 +150,7 @@ const OLD_PATH: Record<string, Record<Render, string[]>> = {
       ],
       C: [
          "ex=ex__g1",
-         "nm-key=sib_v1",
+         "nm-key=nm_v1",
          "nm-named=nm_v1",
          "oc=oc_v1",
          "sib=sib_v1",
@@ -156,14 +158,14 @@ const OLD_PATH: Record<string, Record<Render, string[]>> = {
          "strict=false",
       ],
       Dbase: [
-         "nm-key=sib_v1",
+         "nm-key=nm_v1",
          "nm-named=nm_v1",
          "sib=sib_v1",
          "st=st_v1",
          "strict=false",
       ],
       Dwith: [
-         "nm-key=sib_v1",
+         "nm-key=nm_v1",
          "nm-named=nm_v1",
          "oc=oc_v1",
          "sib=sib_v1",
@@ -172,7 +174,7 @@ const OLD_PATH: Record<string, Record<Render, string[]>> = {
       ],
       Ewith: [
          "mv=mv_v1",
-         "nm-key=sib_v1",
+         "nm-key=nm_v1",
          "nm-named=nm_v1",
          "sib=sib_v1",
          "st=st_v1",
@@ -180,7 +182,7 @@ const OLD_PATH: Record<string, Record<Render, string[]>> = {
       ],
       Ewithout: [
          "mv=mv_v1",
-         "nm-key=sib_v1",
+         "nm-key=nm_v1",
          "nm-named=nm_v1",
          "sib=sib_v1",
          "strict=false",

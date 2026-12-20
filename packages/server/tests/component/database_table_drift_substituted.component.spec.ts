@@ -404,10 +404,10 @@ for (const tier of tiers) {
       });
 
       it("built and served every mechanism from its table, equal to live, before the alter", () => {
-         // A view and the query of its text share one table, so five
-         // tables for both; and the rollup's (both measures share it), one
-         // column per drift (the partial of `rtotal` for a number's).
-         expect(altered.length).toBe(5 + 5);
+         // A view and the query of one SQL are two texts, so a table each:
+         // ten tables for both; and the rollup's (both measures share it),
+         // one column per drift (the partial of `rtotal` for a number's).
+         expect(altered.length).toBe(5 + 5 + 5);
          for (const [name, answer] of Object.entries(before)) {
             expect({ name, rows: answer.rows }).toEqual({
                name,

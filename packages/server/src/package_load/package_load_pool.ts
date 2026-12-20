@@ -64,6 +64,8 @@ import {
    type PackageLoadTimeoutSetting,
 } from "../errors";
 import { logger } from "../logger";
+import { UnknownConnectionKeys } from "../service/address/stored_identity";
+import { connectionStoredIdentity } from "../service/stored_address_port";
 import { recordUnhandledRejection } from "../process_safety";
 import {
    databaseFailureClass,
@@ -440,6 +442,8 @@ export interface LoadPackageJob {
    withIndexFreshness?: boolean;
    /** See {@link LoadPackageRequest.publishedVersion}. */
    publishedVersion?: boolean;
+   /** See {@link LoadPackageRequest.version}. */
+   version?: LoadPackageRequest["version"];
    /** See {@link LoadPackageRequest.withEntities}. */
    withEntities?: boolean;
    /** See {@link LoadPackageRequest.readWorkflows}. */
@@ -1036,6 +1040,7 @@ export class PackageLoadPool {
             : {}),
          ...(qj.request.withIndexFreshness ? { withIndexFreshness: true } : {}),
          ...(qj.request.publishedVersion ? { publishedVersion: true } : {}),
+         ...(qj.request.version ? { version: qj.request.version } : {}),
          // Decided here, for every load that plans, so no caller can miss it.
          ...(qj.request.computeBuildPlan &&
          plansProxiesAsHost({
@@ -1794,6 +1799,34 @@ export class PackageLoadPool {
       return ctx.busyConnections?.get(connectionName);
    }
 
+   /**
+    * The keys a connection carries that the Connection schema does not
+    * define, each logged once while the pool lives.
+    */
+   private readonly unknownConnectionKeys = new UnknownConnectionKeys(
+      (message, fields) => logger.warn(message, fields),
+   );
+
+   /**
+    * `conn`'s `storedIdentity/1`, as a run's plan reads it from the same
+    * connection; undefined when it cannot be read, so its stored tables have
+    * no text address.
+    */
+   private storedIdentityOf(
+      name: string,
+      conn: Connection,
+   ): string | undefined {
+      try {
+         return connectionStoredIdentity(
+            name,
+            conn,
+            this.unknownConnectionKeys,
+         );
+      } catch {
+         return undefined;
+      }
+   }
+
    private async handleConnectionMetadata(
       pw: PoolWorker,
       msg: ConnectionMetadataRequest,
@@ -1825,6 +1858,10 @@ export class PackageLoadPool {
          const remoteType = remoteConnectionTypeOf(conn);
          const extractAddresses = extractAddressesOf(conn);
          const moves = destinationMoveOf(conn);
+         const storedIdentity = this.storedIdentityOf(
+            msg.connectionName,
+            conn as unknown as Connection,
+         );
          reply({
             type: "connection-metadata-response",
             requestId: msg.requestId,
@@ -1850,6 +1887,7 @@ export class PackageLoadPool {
                   typeof conn.getDigest === "function"
                      ? conn.getDigest()
                      : msg.connectionName,
+               ...(storedIdentity !== undefined ? { storedIdentity } : {}),
                generation: connectionGeneration(conn),
             },
          });

@@ -5,8 +5,8 @@
 -- ==== source orders
 -- sourceID: orders@<hammer>/mzx/mzx.malloy
 -- connection: orders_pg
--- sourceEntityId: d347e975ea5cb13142022738114dfa7bbd2cc74c58c3c6cb7ed0b32d7e126aa6
--- compiler key: d347e975ea5cb13142022738114dfa7bbd2cc74c58c3c6cb7ed0b32d7e126aa6 (the sourceEntityId)
+-- sourceEntityId: afa79efc48856010834755bf5da808a9e9680bb22fe27c62f10e88ad1bb8fccd
+-- compiler key: d347e975ea5cb13142022738114dfa7bbd2cc74c58c3c6cb7ed0b32d7e126aa6
 -- build SQL:
 SELECT 
    base."order_id" as "order_id",
@@ -20,8 +20,8 @@ FROM public.mzx_orders as base
 -- sourceID: us_orders@<hammer>/mzx/mzx.malloy
 -- connection: orders_pg
 -- reads: orders@<hammer>/mzx/mzx.malloy
--- sourceEntityId: 6b2fdcff71afff25ee88e5bdd43ece2d2ca744fb5ae4d7d9cacff61d19a73116
--- compiler key: 6b2fdcff71afff25ee88e5bdd43ece2d2ca744fb5ae4d7d9cacff61d19a73116 (the sourceEntityId)
+-- sourceEntityId: 3fd4e7a4217eb965acea05b3d36ad5d928873d09dae7a8cc2ac3fc42895ef174
+-- compiler key: 6b2fdcff71afff25ee88e5bdd43ece2d2ca744fb5ae4d7d9cacff61d19a73116
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -56,8 +56,8 @@ WHERE base."region"='US'
 -- sourceID: us_big@<hammer>/mzx/mzx.malloy
 -- connection: orders_pg
 -- reads: us_orders@<hammer>/mzx/mzx.malloy
--- sourceEntityId: d3b92b1b9e027f20758f5316e9428dde4ffa99cfd32c57bdfd9b2eaf84e00fa2
--- compiler key: d3b92b1b9e027f20758f5316e9428dde4ffa99cfd32c57bdfd9b2eaf84e00fa2 (the sourceEntityId)
+-- sourceEntityId: c4725bdcbc0d32d74206393a871f54849932ab8fb626461b1f22b9a7f9d7787f
+-- compiler key: d3b92b1b9e027f20758f5316e9428dde4ffa99cfd32c57bdfd9b2eaf84e00fa2
 -- build SQL:
 WITH __stage0 AS (
   SELECT 

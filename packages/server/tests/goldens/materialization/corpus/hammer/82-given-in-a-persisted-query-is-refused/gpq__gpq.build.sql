@@ -5,8 +5,8 @@
 -- ==== source inside
 -- sourceID: inside@<hammer>/gpq/gpq.malloy
 -- connection: orders_pg
--- sourceEntityId: d63dbb37e658d4db170091453c4eab45265ccfed2a4b74151c6bea2acb677d16
--- compiler key: d63dbb37e658d4db170091453c4eab45265ccfed2a4b74151c6bea2acb677d16 (the sourceEntityId)
+-- sourceEntityId: 78e9ee9ab6f3282fb8617778e041ddaffbdbdec6ec0e6bd7473ccf8ff350a8e0
+-- compiler key: d63dbb37e658d4db170091453c4eab45265ccfed2a4b74151c6bea2acb677d16
 -- build SQL:
 SELECT 
    base."amount" as "amount",

@@ -23,6 +23,7 @@
  * repeat, not a corruption.
  */
 
+import { STORED_ADDRESS_SCHEME } from "../../address/stored_address";
 import { BuildCancelledError } from "../domain/build_cancelled";
 import { runAsInternalStatement } from "../../duckdb_lockdown";
 import { inMetadataLane, withCancelSignal } from "../../sessions/scope";
@@ -1286,6 +1287,11 @@ export interface RecordedBoundary {
    physicalTableName: string;
    connectionName: string;
    /**
+    * The address scheme its `sourceEntityId` was computed under; absent on
+    * a boundary recorded before the text address.
+    */
+   addressScheme?: string;
+   /**
     * The keys of the wire entry this release does not know, exactly as
     * read. The ledger is opaque to hosts and the publisher may add keys to
     * it, so they are carried onto the entry the run reports
@@ -1325,6 +1331,20 @@ export function ledgerLineageMismatch(
    }
    const changed = (reason: string) =>
       ({ reasonCode: "lineage_changed", reason }) as const;
+   // Recorded under an address from before the text address: every
+   // incremental reseeds once at the flip, reported apart from an edit.
+   if (
+      entry.sourceEntityId !== lineage.sourceEntityId &&
+      entry.addressScheme !== STORED_ADDRESS_SCHEME
+   ) {
+      return {
+         reasonCode: "address_scheme_changed",
+         reason:
+            "the recorded boundary was measured under a stored address from " +
+            `before ${STORED_ADDRESS_SCHEME}, and every stored table is ` +
+            "rebuilt once under its text address",
+      };
+   }
    // A different content address means different build SQL. The declaration
    // checks below are still needed: moving `watermark=` or `merge_key=` does NOT
    // move the address (proven in incremental_compiler_contract.spec.ts).

@@ -207,6 +207,7 @@
     "refusedSources": {},
     "sources": {
       "deals@<hammer>/fch/fch.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "fch_deals_tbl"
         },
@@ -237,11 +238,12 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "236df6a74f584bdafe1071b6d0692bc163b8b7624800d74054b385d11d24afad",
+        "sourceEntityId": "1f0ae27557f16668bc7d2377b5f5ba80c08e376171c873e78c79f6656fe19294",
         "sourceID": "deals@<hammer>/fch/fch.malloy",
         "sql": "sha256:becc8d0f65a9021d"
       },
       "pipeline_now@<hammer>/fch/fch.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "fch_open_tbl"
         },
@@ -272,7 +274,7 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "3cf1e97a12cdd2c16a7efae6a0df2f0dd4aba0fdf914b73e31a0ac03ed725260",
+        "sourceEntityId": "fe7be7acae31ae83b54b0e983656abf5fe6660c77b7b79b6aecc14b825ec265f",
         "sourceID": "pipeline_now@<hammer>/fch/fch.malloy",
         "sql": "sha256:becc8d0f65a9021d"
       }

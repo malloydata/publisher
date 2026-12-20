@@ -5,7 +5,7 @@
 -- ==== source orders_base
 -- sourceID: orders_base@<pkg>/multi_level.malloy
 -- connection: duckdb
--- sourceEntityId: 1bb28858164cefd3a2649fb9cb621d7d9f68d5389410c61e7701a3b891f6d911
+-- sourceEntityId: 7e8b77732d06a2df896aac9526438eb30e53fbf1c8f279711b6bff8dd43a0217
 -- compiler key: 54d09a855ffdde69ba0ad3118d97631e8b6a42e40ec038c4b4e52846cc821315
 -- build SQL:
 SELECT 
@@ -19,7 +19,7 @@ ORDER BY 2 desc NULLS LAST
 -- sourceID: orders_rollup@<pkg>/multi_level.malloy
 -- connection: duckdb
 -- reads: orders_base@<pkg>/multi_level.malloy
--- sourceEntityId: ae2e931a995f7c0422af9e9930b2a6012974e4ba5ae5ce6bb59261c6c6f0cdd2
+-- sourceEntityId: 1c346e36efbf285074a59af152c2719d4ce7bcb9d0f0b7657801caf0320c13b3
 -- compiler key: f16ff28010004bd1d26b6c3a5216d2417b23a6f8d3b723dc377db5dc6a89a7f9
 -- build SQL:
 WITH __stage0 AS (

@@ -247,6 +247,7 @@
     "refusedSources": {},
     "sources": {
       "recent_body@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "recent_body"
         },
@@ -278,11 +279,12 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "107d1dd8522aeeba7588cf8afc6b8843d802c6e5edde9a26b5176861e3394e7e",
+        "sourceEntityId": "5a70bb0741e7b5da2fe63fb17f00f601f339d058a462847d5c97202fb2786e2c",
         "sourceID": "recent_body@<pkg>/m.malloy",
         "sql": "sha256:7530d77eab4b2e7d"
       },
       "recent_read@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "recent_read"
         },
@@ -313,7 +315,7 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "b8e1660417d152c47e6402d43cac5b3445a682feaa4410edbedb9791919eaee3",
+        "sourceEntityId": "0aa9568d848e19bba4c51cf0484b38c62a0630051277d43f09f9f8806024a1b9",
         "sourceID": "recent_read@<pkg>/m.malloy",
         "sql": "sha256:8abac9b75b117861"
       }

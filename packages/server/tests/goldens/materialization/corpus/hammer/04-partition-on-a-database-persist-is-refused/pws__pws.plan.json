@@ -123,6 +123,7 @@
     "refusedSources": {},
     "sources": {
       "orders@<hammer>/pws/pws.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "pws_orders"
         },
@@ -149,7 +150,7 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "07a8f5115ffc9c3654abb7f84215819edba831cde166131328a61361a5897feb",
+        "sourceEntityId": "eb4967ed96aecbe9ed5335d87ed64dfc23cb467462362ee685e59c6581498777",
         "sourceID": "orders@<hammer>/pws/pws.malloy",
         "sql": "sha256:317f0d99760f7406"
       }

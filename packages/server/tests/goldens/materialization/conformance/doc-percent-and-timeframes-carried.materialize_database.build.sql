@@ -5,8 +5,8 @@
 -- ==== source monthly
 -- sourceID: monthly@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: f7dbab505c7424aa1adaf396d8d73d71fa879daf4555000bae1091204f49b988
--- compiler key: f7dbab505c7424aa1adaf396d8d73d71fa879daf4555000bae1091204f49b988 (the sourceEntityId)
+-- sourceEntityId: 900c3415112d66ee83433e7b9baf467a388212e414256e4ebe28df8abc851883
+-- compiler key: f7dbab505c7424aa1adaf396d8d73d71fa879daf4555000bae1091204f49b988
 -- build SQL:
 WITH __stage0 AS (
   SELECT 

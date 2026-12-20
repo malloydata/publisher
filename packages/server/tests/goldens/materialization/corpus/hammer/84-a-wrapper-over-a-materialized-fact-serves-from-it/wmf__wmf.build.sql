@@ -5,8 +5,8 @@
 -- ==== source _orders_fact
 -- sourceID: _orders_fact@<hammer>/wmf/wmf.malloy
 -- connection: orders_pg
--- sourceEntityId: f53e38ebc79dae53078691595c194b4e45f21c3a6a8284b4163b76abf28242c6
--- compiler key: f53e38ebc79dae53078691595c194b4e45f21c3a6a8284b4163b76abf28242c6 (the sourceEntityId)
+-- sourceEntityId: f450065535a6f7a86a8072120c95397959008d08601b87e06b4f18d753187ca9
+-- compiler key: f53e38ebc79dae53078691595c194b4e45f21c3a6a8284b4163b76abf28242c6
 -- build SQL:
 SELECT 
    base."amount" as "amount",

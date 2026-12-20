@@ -5,8 +5,8 @@
 -- ==== source orders
 -- sourceID: orders@<hammer>/pws/pws.malloy
 -- connection: orders_pg
--- sourceEntityId: 07a8f5115ffc9c3654abb7f84215819edba831cde166131328a61361a5897feb
--- compiler key: 07a8f5115ffc9c3654abb7f84215819edba831cde166131328a61361a5897feb (the sourceEntityId)
+-- sourceEntityId: eb4967ed96aecbe9ed5335d87ed64dfc23cb467462362ee685e59c6581498777
+-- compiler key: 07a8f5115ffc9c3654abb7f84215819edba831cde166131328a61361a5897feb
 -- build SQL:
 SELECT 
    base."amount" as "amount",
