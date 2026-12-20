@@ -235,8 +235,8 @@ const PLACED_ON: Readonly<Record<Placement, string>> = {
  * filter-bar setting it is); on a source, the problem
  * {@link filterNoteProblem} finds, `filter-unknown-key` or `filter-invalid`,
  * or, for a note read as written that the tag parser cannot read,
- * `filter-unparseable`. Each is malformed, and the route's `enforcement` decides
- * whether it fails the load or warns.
+ * `filter-unparseable`. Each fails the load (annotation decision D1) but the
+ * JSON filter-bar setting and `filter-unparseable`, which warn.
  */
 export function filterNoteFindings(
    text: string,
@@ -252,7 +252,9 @@ export function filterNoteFindings(
       return [
          {
             route: FILTER_ROUTE,
-            outcome: "malformed",
+            // The JSON notebook filter-bar setting warns until `#(filter)` is
+            // removed at 1.0; any other misplaced note fails the load (D1).
+            outcome: filterBar ? "deprecated" : "malformed",
             code: FILTER_INVALID_CODE,
             message: filterBar
                ? `\`${written}\` on ${PLACED_ON[placement]} is a notebook filter-bar setting, which Publisher does not read`
@@ -301,7 +303,8 @@ export function filterNoteFindings(
    return [
       {
          route: FILTER_ROUTE,
-         outcome: "malformed",
+         // Read and applied as written: spelling advice, a warning.
+         outcome: "deprecated",
          code: FILTER_UNPARSEABLE_CODE,
          message: `\`${written}\` is read as written, but is not tag properties (${messages[0]})`,
          rewrite:

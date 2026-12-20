@@ -803,6 +803,13 @@ export interface RouteSpec {
     */
    ignored?: true;
    /**
+    * With `deprecation: "warn"`: the route is retired, its code
+    * `<route>-retired`, but a note on it warns until the release named here
+    * fails the load on it (annotation decision D1: a retired route still in
+    * use warns for one minor first). deprecation:agent-hidden-annotation
+    */
+   retiredWarnsUntil?: string;
+   /**
     * On the `#` route: the tags Publisher owns there, by top-level key, each
     * where it attaches. Malloy's render tags on the route stay Malloy's.
     */
@@ -1008,11 +1015,13 @@ export const GIVEN_CONTROL_UNKNOWN_KEY_CODE = "given-control-unknown-key";
 /**
  * A deprecated route's code, spelled with the route itself (an alias's own
  * name): `deprecated-<route>` while its `deprecation` is `"warn"`,
- * `<route>-retired` once it is `"fail"`.
+ * `<route>-retired` once it is `"fail"`, or once it is retired but still
+ * warns ({@link RouteSpec.retiredWarnsUntil}).
  */
 export function deprecatedRouteCode(route: string): string {
    const word = route.replaceAll("_", "-");
-   return PUBLISHER_ROUTES[route]?.deprecation === "warn"
+   const spec = PUBLISHER_ROUTES[route];
+   return spec?.deprecation === "warn" && spec.retiredWarnsUntil === undefined
       ? `deprecated-${word}`
       : `${word}-retired`;
 }
@@ -1588,23 +1597,28 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       keyTypes: COLUMN_KEY_TYPES,
       keys: COLUMN_KEYS,
    },
-   // Deprecated, and read by nothing: a marked source is served to agents
-   // and retrieval like any other. Every spelling `marksAgentHidden` lists
-   // warns.
+   // Retired, and read by nothing: a marked source is served to agents and
+   // retrieval like any other. Every spelling `marksAgentHidden` lists warns
+   // `agent-hidden-retired` in 0.29.x, and fails the load from 0.30.0
+   // (annotation decision D1).
    "agent-hidden": {
       payload: "none",
       attachesTo: ["model", "source"],
       grammar:
-         "None. Has no effect and is ignored: the source (or, as `##(agent-hidden)`, every source the model file declares) appears in agent retrieval and the agent catalog like any other.",
+         "Retired: has no effect and is ignored, so the source (or, as `##(agent-hidden)`, every source the model file declares) appears in agent retrieval and the agent catalog like any other. Warns `agent-hidden-retired` until 0.30.0 fails the load on it.",
       replacedBy:
          "remove it. To keep a source from agents, leave it out of the package's `index.malloy` `export { … }` (docs/discovery-and-access.md); a curated-out source is not queryable by name either",
       deprecation: "warn",
       ignored: true,
+      retiredWarnsUntil: "0.30.0",
       enforcement: "warn",
    },
    // Deprecated, still read (service/governance/filter.ts): every source declaring one
    // warns `deprecated-filter` (deprecated/lints.ts) with the rewrite to
-   // `given:`.
+   // `given:`. A malformed or misplaced note fails the load (annotation
+   // decision D1), except the JSON notebook filter-bar setting on a field
+   // and a note read as written that the tag parser cannot read, which warn
+   // (filterNoteFindings).
    filter: {
       payload: "tag",
       attachesTo: ["source"],
@@ -1617,7 +1631,6 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       replacedBy:
          "declare a `given:` for each filter and read it in the source (docs/givens.md)",
       deprecation: "warn",
-      enforcement: "warn",
    },
    // Deprecated: a notebook's filter panel, which Publisher no longer has.
    // Publisher reads nothing on it.
@@ -1717,6 +1730,11 @@ export const RECOGNIZED_PERSIST_KEYS: ReadonlySet<string> = new Set([
 export const MATERIALIZE_INVALID_CODE = "materialize-invalid";
 export const PERSIST_INVALID_CODE = "persist-invalid";
 export const ROLLUP_INVALID_CODE = "rollup-invalid";
+/**
+ * A second `#(rollup)` line on one measure at a grain (and `name=`) it
+ * already declares (annotation decision D1).
+ */
+export const ROLLUP_MULTI_DECLARATION_CODE = "rollup-multi-declaration";
 /** The retired `namespace=` on `#(rollup)`, in any case. */
 export const ROLLUP_RETIRED_KEY_CODE = "rollup-retired-key";
 export const PERSIST_VIEW_INVALID_CODE = "persist-view-invalid";

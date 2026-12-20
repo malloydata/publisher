@@ -16,12 +16,23 @@ import {
    type KeyValue,
    ownedTagUnknownKeyCode,
    PUBLISHER_ROUTES,
+   ROLLUP_MULTI_DECLARATION_CODE,
    routeCodeWord,
    routeSpelling,
    type RouteSpec,
 } from "./annotation_reader";
 import {
+   badValueCode,
+   CLASSIFICATION_MULTI_DECLARATION_CODE,
+   CLASSIFICATION_UNPARSEABLE_CODE,
+   MATERIALIZE_MULTI_DECLARATION_CODE,
+   oneRoutePerLineCodes,
+   SECURE_BAD_VALUE_CODE,
+} from "./note_shape_findings";
+import { DBMETA_BAD_VALUE_CODE } from "./dbmeta_note";
+import {
    checksStatementNotes,
+   GIVEN_CONTROL_BAD_VALUE_CODE,
    deprecatedRouteCode,
    invalidCode,
    listed,
@@ -243,6 +254,82 @@ function ownedTagLines(spec: RouteSpec): string[] {
    return lines;
 }
 
+/**
+ * The note shapes a route's readers refuse beyond placement, keys and
+ * parse (annotation decision D1), each with its code.
+ */
+function noteShapeLines(route: string): string[] {
+   const lines: string[] = [];
+   const fails = "which fails the load";
+   switch (route) {
+      case "classification":
+         lines.push(
+            `- **Cannot be read:** a payload that is not a quoted class or a quoted list is ${code(CLASSIFICATION_UNPARSEABLE_CODE)}, and a second note on one field ${code(CLASSIFICATION_MULTI_DECLARATION_CODE)}, ${fails}. A field with no class only warns (${code("classification-coverage")}).`,
+         );
+         break;
+      case "secure":
+         lines.push(
+            `- **A payload** (\`#(secure) false\`): ${code(SECURE_BAD_VALUE_CODE)}, ${fails}: the route takes none.`,
+         );
+         break;
+      case "dbmeta":
+         lines.push(
+            `- **No description:** a note with no \`description=\`, one that is not quoted text, or one that reads the environment is ${code(DBMETA_BAD_VALUE_CODE)}, ${fails}.`,
+         );
+         break;
+      case "column":
+         lines.push(
+            `- **Reads the environment** (\`compare=@env.X\`): ${code("column-invalid")}, ${fails}.`,
+         );
+         break;
+      case "materialize":
+         lines.push(
+            `- **One declaration:** a second \`#(materialize)\` note on one source, view or named query, or a key written twice in one note, is ${code(MATERIALIZE_MULTI_DECLARATION_CODE)}, ${fails}. A \`name=\` that is not quoted text, is empty, or has more than three dot-separated segments is ${code("materialize-invalid")}.`,
+         );
+         break;
+      case "rollup":
+         lines.push(
+            `- **Each grain once:** a second line at a grain the measure already declares, with the same \`name=\`, is ${code(ROLLUP_MULTI_DECLARATION_CODE)}, and a dimension listed twice in one \`grain=\` is ${code("rollup-invalid")}, ${fails}.`,
+         );
+         break;
+      case "@":
+         lines.push(
+            `- **Every note:** the closed key set holds on every \`#@\` note, \`#@ -persist\` included; a materialization route written after \`#@\` (\`#@ materialize\`, \`#@ rollup\`, \`#@ extract\`) is ${code("materialization-near-miss")}, ${fails}.`,
+         );
+         break;
+      case "":
+         lines.push(
+            `- **Owned tags where they do not attach:** ${["drill", "artifact", "givens"].map((t) => code(`${t}-misplaced`)).join(", ")}, and ${code("given-control-misplaced")} for a given's control tags, ${fails}. A tag Malloy's renderer also reads (\`label\`, \`description\`, \`dashboard\`) is never checked.`,
+            `- **A given's control values:** a \`control=\` other than \`"select"\` or \`"multiselect"\`, or a \`range_min=\` or \`range_max=\` that is not a number, is ${code(GIVEN_CONTROL_BAD_VALUE_CODE)}, ${fails}.`,
+         );
+         break;
+   }
+   if (route === "doc") {
+      lines.push(
+         `- **Before \`run:\`:** ${code(invalidCode(route))}, ${fails}: nothing reads it there. On a query's output field it describes the field.`,
+      );
+   } else if (route in STAGE_ROUTE_WORDS) {
+      lines.push(
+         `- **In a query stage or before \`run:\`:** ${code(invalidCode(route))}, ${fails}: nothing reads it there.${STAGE_ROUTE_WORDS[route]}`,
+      );
+   }
+   if (oneRoutePerLineCodes().includes(badValueCode(route))) {
+      lines.push(
+         `- **A second route on the line** (\`${routeSpelling(route)} … #(doc) "x"\`): ${code(badValueCode(route))}, ${fails}: MOTLY reads it as a comment.`,
+      );
+   }
+   return lines;
+}
+
+/** The routes refused in a query stage, with what stays valid. */
+const STAGE_ROUTE_WORDS: Readonly<Record<string, string>> = {
+   materialize: "",
+   rollup: "",
+   classification:
+      " On the outputs of a query-shaped source or a named query, where it is a source's field, it is read.",
+   index: " On the outputs of a query-shaped source or a named query, where it is a source's field, it is read.",
+};
+
 /** One route's section. */
 function routeSection(route: string, spec: RouteSpec): string {
    const lines = [`### ${heading(route)}`, ""];
@@ -255,12 +342,14 @@ function routeSection(route: string, spec: RouteSpec): string {
    if (spec.replacedBy) {
       const deprecated =
          spec.deprecation === "warn"
-            ? spec.ignored
-               ? "which warns; nothing reads the route"
-               : "which warns while the route is still read"
+            ? spec.retiredWarnsUntil !== undefined
+               ? `which warns until ${spec.retiredWarnsUntil} fails the load on it; nothing reads the route`
+               : spec.ignored
+                 ? "which warns; nothing reads the route"
+                 : "which warns while the route is still read"
             : "which fails the load";
       lines.push(
-         `${spec.deprecation === "fail" ? "Retired" : "Deprecated"}${spec.aliasOf ? `, an older spelling of \`#(${spec.aliasOf})\`` : ""}: any note on it${spec.deprecation === "warn" ? " where it attaches" : ", wherever it is written,"} is ${code(deprecatedRouteCode(route))}, ${deprecated}, with the rewrite: ${spec.replacedBy}.`,
+         `${spec.deprecation === "fail" || spec.retiredWarnsUntil !== undefined ? "Retired" : "Deprecated"}${spec.aliasOf ? `, an older spelling of \`#(${spec.aliasOf})\`` : ""}: any note on it${spec.deprecation === "warn" ? " where it attaches" : ", wherever it is written,"} is ${code(deprecatedRouteCode(route))}, ${deprecated}, with the rewrite: ${spec.replacedBy}.`,
          "",
       );
    }
@@ -288,6 +377,7 @@ function routeSection(route: string, spec: RouteSpec): string {
    const parse = parseLine(route, spec);
    if (parse) lines.push(`- **Does not parse:** ${parse}`);
    lines.push(...ownedTagLines(spec));
+   lines.push(...noteShapeLines(route));
    if (checksStatementNotes(route)) {
       lines.push(
          `- **Before a statement that declares two or more fields:** ${code(invalidCode(route))}, ${outcome(spec)}.`,
