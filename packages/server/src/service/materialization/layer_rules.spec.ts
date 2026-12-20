@@ -31,7 +31,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as ts from "typescript";
 import * as lists from "../../../materialization_allowlists.mjs";
-import { CONNECTION_DIALECTS } from "../dialects";
+import { CONNECTION_DIALECTS } from "../connections/types";
 import { CAPABILITIES } from "./domain/dialect";
 import { LEGS, TABLE_KINDS, TIERS } from "./domain/vocabulary";
 
@@ -790,11 +790,11 @@ function connectionTypeLiterals(lines: string[]): number {
  * registry (service/dialects/), counted beside materialization's own files.
  */
 const CONNECTION_MODULES = [
-   "service/connection.ts",
-   "service/connection_config.ts",
-   "service/connection_service.ts",
-   "service/db_utils.ts",
-   "service/destination_overlap.ts",
+   "service/connections/connection.ts",
+   "service/connections/connection_config.ts",
+   "usecases/connections.ts",
+   "service/connections/db_utils.ts",
+   "service/connections/destination_overlap.ts",
    "service/core/quoting.ts",
    "controller/connection.controller.ts",
 ];

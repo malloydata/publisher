@@ -846,7 +846,7 @@ regardless of policy or network.
 
 This baked set is defined in one place — the `EXTENSIONS` array in
 [`packages/server/scripts/bake-duckdb-extensions.js`](../packages/server/scripts/bake-duckdb-extensions.js),
-which mirrors the runtime install sites in `packages/server/src/service/connection.ts`. The CI smoke
+which mirrors the runtime install sites in `packages/server/src/service/connections/connection.ts`. The CI smoke
 test loads every baked extension with the network disabled (`docker run --network none`), so the set
 can't silently drift from what the server actually loads. On the **stock published image**, this is
 what's pre-provisioned. Under `local-only` the boundary is not this list but **whatever signed

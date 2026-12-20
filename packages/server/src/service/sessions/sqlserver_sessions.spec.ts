@@ -18,8 +18,8 @@ import {
 import {
    buildEnvironmentMalloyConfig,
    testConnectionConfig,
-} from "../connection";
-import { EnvironmentSQLServerConnection } from "../sqlserver_connection";
+} from "../connections/connection";
+import { EnvironmentSQLServerConnection } from "../connections/sqlserver_connection";
 import { type BrokerLimits, SessionBroker } from "./broker";
 import { METADATA_LOCK_TIMEOUT_MS } from "./postgres_sessions";
 import { type Lane, withSessionScope } from "./scope";

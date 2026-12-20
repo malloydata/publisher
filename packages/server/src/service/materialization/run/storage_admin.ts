@@ -20,13 +20,13 @@ import { BadRequestError, StorageCatalogNotFoundError } from "../../../errors";
 import {
    attachDuckLakeReadOnlyIfPresent,
    attachDuckLakeReadWrite,
-} from "../../connection";
-import { escapeSQL } from "../../duckdb_session_setup";
+} from "../../connections/connection";
+import { escapeSQL } from "../../duckdb/duckdb_session_setup";
 import { assertAttachableCatalogName } from "../../core/reserved_catalog_names";
 import {
    storageDestinationFile,
    storageDestinationRoot,
-} from "../../connection_config";
+} from "../../connections/connection_config";
 import { quoteIdentifier, TablePath } from "../../core/quoting";
 import { refuseUnderSimulation } from "../../core/simulation";
 import { STORAGE_DIALECT } from "../domain/dialect";

@@ -26,11 +26,11 @@ import { fakeOf } from "../../../src/test_helpers/store_fakes";
 import {
    attachDuckLakeReadOnly,
    attachDuckLakeReadWrite,
-} from "../../../src/service/connection";
+} from "../../../src/service/connections/connection";
 import {
    recordedCatalogSettings,
    recordedSchemaPaths,
-} from "../../../src/service/dialects/ducklake_catalog";
+} from "../../../src/service/connections/types/ducklake_catalog";
 import { IsolatedSessionConnection } from "../../../src/service/materialization/run/materialization_build_session";
 import { listStorageTables } from "../../../src/service/materialization/run/storage_admin";
 import { headTableName } from "../../../src/service/materialization/run/extract_catalog";

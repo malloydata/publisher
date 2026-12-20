@@ -14,7 +14,10 @@
 import { describe, expect, it } from "bun:test";
 import type { Connection } from "@malloydata/malloy";
 import type { FreshnessManifest } from "../materialization/domain/types";
-import { type DigestPeers, NO_PEERS } from "../connection_digest_peers";
+import {
+   type DigestPeers,
+   NO_PEERS,
+} from "../connections/connection_digest_peers";
 import { Package } from "./package";
 
 type Quote = (

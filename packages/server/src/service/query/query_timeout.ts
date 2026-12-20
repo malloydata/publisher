@@ -7,7 +7,10 @@ import { getQueryTimeoutMs } from "../../config";
 import { causeChain } from "../../driver_errors";
 import { QueryCancelledError, QueryTimeoutError } from "../../errors";
 import { logger } from "../../logger";
-import { type CancelRecord, withCancelRecord } from "../statement_cancel";
+import {
+   type CancelRecord,
+   withCancelRecord,
+} from "../connections/statement_cancel";
 import { withSessionScope } from "../sessions/scope";
 
 /**

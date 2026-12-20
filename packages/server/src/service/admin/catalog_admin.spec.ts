@@ -21,7 +21,7 @@ import {
    readFilesSince,
    tableOwnedElsewhere,
 } from "./catalog_admin";
-import { metadataCatalogRef } from "../dialects/ducklake_catalog";
+import { metadataCatalogRef } from "../connections/types/ducklake_catalog";
 import {
    CommitOutcomeUnknownError,
    createIsolatedBuildSession,
@@ -31,7 +31,7 @@ import type { Environment } from "../environment/environment";
 import type { LoadedEnvironmentsReader } from "../server_root/environment_ports";
 import * as tableLoad from "./storage_table_load";
 import { canonicalSha } from "../core/package_revision";
-import * as pgConninfo from "../postgres_conninfo";
+import * as pgConninfo from "../connections/postgres_conninfo";
 import {
    CommittedLoadError,
    FlushOutcomeUnknownError,
@@ -42,7 +42,7 @@ import {
    objectUnreadable,
 } from "./storage_table_load";
 import { ownedTableComment } from "../materialization/run/table_ownership";
-import { DUCKDB_STATEMENT_SEPARATOR } from "../single_select";
+import { DUCKDB_STATEMENT_SEPARATOR } from "../duckdb/single_select";
 
 const SERVER_SRC = resolve(__dirname, "../..");
 const REPO_ROOT = resolve(__dirname, "../../../../..");

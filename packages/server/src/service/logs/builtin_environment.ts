@@ -38,7 +38,7 @@ import { BuiltinEnvironmentError, FrozenConfigError } from "../../errors";
 import { logger } from "../../logger";
 import { safeJoinUnderRoot } from "../../path_safety";
 import { settings } from "../../settings";
-import { registerPublisherOwnedDuckDBFile } from "../connection_config";
+import { registerPublisherOwnedDuckDBFile } from "../connections/connection_config";
 import type { Environment } from "../environment/environment";
 import { LocalSink, lookedUpEachTime, type SqlRunner } from "./local_sink";
 import type { LogSink } from "./log_store";

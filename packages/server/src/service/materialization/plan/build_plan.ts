@@ -199,7 +199,7 @@ import {
    resolveConnectionTypes,
    resolveRemoteConnectionTypes,
    resolveManagedConnections,
-} from "../../connection_type";
+} from "../../connections/connection_type";
 import { sourceReads } from "../../model/ir/source_reads";
 import {
    declaredNotes,

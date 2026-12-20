@@ -7,8 +7,8 @@ import type { components } from "../../api";
 import { errorCodeOf } from "../../error_code";
 import { logger } from "../../logger";
 import { redactSecrets } from "../../redaction";
-import { normalizeReadableSchemas } from "../connection_type";
-import { destinationOverlaps } from "../destination_overlap";
+import { normalizeReadableSchemas } from "../connections/connection_type";
+import { destinationOverlaps } from "../connections/destination_overlap";
 import { createStorageSchemas } from "../materialization";
 
 type ApiConnection = components["schemas"]["Connection"];

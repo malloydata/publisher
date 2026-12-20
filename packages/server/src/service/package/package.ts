@@ -59,7 +59,7 @@ import {
    digestSharedConnections,
    inheritDigestConnections,
    recordDigestConnections,
-} from "../connection_digest_peers";
+} from "../connections/connection_digest_peers";
 import type {
    BoundTables,
    OriginDescribe,
@@ -86,7 +86,7 @@ import {
    stringLiteral,
 } from "../core/malloy_text";
 import { INCREMENTAL_NO_MERGE_KEY_CODE } from "../materialization/plan/incremental_policy";
-import { PACKAGE_SANDBOX_CONNECTION } from "../connection_config";
+import { PACKAGE_SANDBOX_CONNECTION } from "../connections/connection_config";
 import {
    catalogConnection,
    inheritConnectionConfigs,
@@ -96,7 +96,7 @@ import {
    publisherSchemasOf,
    extractScopeOf,
    recordConnectionType,
-} from "../connection_type";
+} from "../connections/connection_type";
 import { UnknownConnectionKeys } from "../address/stored_identity";
 import { storedAddressPortOf } from "./stored_address_port";
 import type { VersionFiles } from "../versions/package_content_hash";
@@ -201,30 +201,30 @@ import {
    type SkillSetNotFoundReason,
    type WorkflowNotFoundReason,
 } from "../../errors";
-import { applyExtensionSessionSettings } from "../duckdb_session_setup";
+import { applyExtensionSessionSettings } from "../duckdb/duckdb_session_setup";
 import {
    notePackageSandboxBuilt,
    withPackageSandboxUse,
-} from "../package_sandbox_use";
+} from "../duckdb/package_sandbox_use";
 import type { AuthorSqlInventory } from "../model/author_sql_inventory";
 import {
    authorSqlRefusals,
    duckDBInstanceId,
    sandboxedDuckDBOptions,
-} from "../duckdb_lockdown";
+} from "../duckdb/duckdb_lockdown";
 import {
    closeMalloyConfig,
    retireEvictedDuckDBConnection,
    invalidatedInstanceOf,
    isDuckDBConnectionClosed,
    ownDuckDBConnection,
-} from "../duckdb_hard_close";
+} from "../duckdb/duckdb_hard_close";
 import { fatalErrorType, watchDuckDBKillers } from "../../duckdb_fatal";
 import {
    logSetupCrash,
    mustEvictDuckDBConnection,
    withDuckDBIsolationScope,
-} from "../duckdb_instance_sharing";
+} from "../duckdb/duckdb_instance_sharing";
 import { formatDuration, logger } from "../../logger";
 import { errorCodeOf } from "../../error_code";
 import { EXTRACT_UPSTREAM_REFUSED } from "../extracts/extract_stored_upstreams";
@@ -307,7 +307,7 @@ import {
    materializationConfigWarnings,
    type QueryMetadataDeclaration,
 } from "../materialization/plan/materialization_config_validation";
-import type { QueryMetadata } from "../query_metadata";
+import type { QueryMetadata } from "../connections/query_metadata";
 import { createEventLoopYielder } from "../core/event_loop_yield";
 import { CELLS_UNREADABLE } from "../reports/notebook";
 import {

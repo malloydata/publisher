@@ -26,7 +26,7 @@
 import { STORED_ADDRESS_SCHEME } from "../../address/stored_address";
 import type { BuildStamp } from "./table_mark_sql";
 import { BuildCancelledError } from "../domain/build_cancelled";
-import { runAsInternalStatement } from "../../duckdb_lockdown";
+import { runAsInternalStatement } from "../../duckdb/duckdb_lockdown";
 import { inMetadataLane, withCancelSignal } from "../../sessions/scope";
 import { logger } from "../../../logger";
 import { errorCodeOf } from "../../../error_code";

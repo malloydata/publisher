@@ -39,8 +39,8 @@ import type { TransactionQueries } from "../../storage/duckdb/DuckDBConnection";
 import {
    type DigestPeers,
    digestSharedConnections,
-} from "../connection_digest_peers";
-import { managedScopeOf } from "../dialects/ducklake_catalog";
+} from "../connections/connection_digest_peers";
+import { managedScopeOf } from "../connections/types/ducklake_catalog";
 import { isUnderStorageLocation } from "../../driver_errors";
 import type { GivenValue } from "@malloydata/malloy";
 import {
@@ -116,7 +116,7 @@ import {
 import {
    mergeConnectionUpdate,
    toPublicConnections,
-} from "../connection_public_view";
+} from "../connections/connection_public_view";
 import { recordManifestBind } from "../../materialization_metrics";
 import { PackageNode, PackageRegistry, type VersionSlot } from "./package_node";
 import type { VersionCleanupEvent } from "./version_slot";
@@ -131,7 +131,7 @@ import {
    type VersionOwner,
 } from "../versions/version_owner";
 import { packageKeyOf, type PackageKey } from "../core/registry_keys";
-import { retireDuckDBFile } from "../duckdb_instance_sharing";
+import { retireDuckDBFile } from "../duckdb/duckdb_instance_sharing";
 import { withheldFatalText } from "../../duckdb_fatal";
 import {
    assertSafeEnvironmentPath,
@@ -156,7 +156,7 @@ import {
    buildEnvironmentMalloyConfig,
    EnvironmentMalloyConfig,
    InternalConnection,
-} from "../connection";
+} from "../connections/connection";
 import {
    getStaticConnectionAttributes,
    PACKAGE_SANDBOX_CONNECTION,
@@ -164,7 +164,7 @@ import {
    processStorageDestinations,
    processStorageDestinationsOrThrow,
    storageDestinationsEqual,
-} from "../connection_config";
+} from "../connections/connection_config";
 import {
    fetchManifestEntries,
    isTransientManifestFetchError,
@@ -189,7 +189,7 @@ import {
    destinationOverlaps,
    extractSchemasCurrent,
    refuseListedDestinationSchema,
-} from "../destination_overlap";
+} from "../connections/destination_overlap";
 import {
    createSyncSchemas,
    landingSchemas,
@@ -207,7 +207,7 @@ import {
 import {
    ownedDuckDBCallsInFlight,
    ownsUnopenedDuckDBConnection,
-} from "../duckdb_hard_close";
+} from "../duckdb/duckdb_hard_close";
 import { Package } from "../package/package";
 import { applyLoadGates } from "../package/package_load_gates";
 import {
@@ -269,7 +269,7 @@ import { versionSpellingKey } from "../../semver";
 import { isVersionFault } from "../versions/load_fault";
 import { decodeVersionFiles } from "../versions/version_file_hashes";
 import { StatusSnapshot } from "./status_snapshot";
-import { recordedInliningLimit } from "../dialects/ducklake_inlining";
+import { recordedInliningLimit } from "../connections/types/ducklake_inlining";
 import { getPackageLoadWorkerCount } from "../package/load/package_load_pool";
 import {
    PENDING_PLACEMENTS_DIR,

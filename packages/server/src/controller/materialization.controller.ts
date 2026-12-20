@@ -15,7 +15,7 @@ import { MaterializationService } from "../service/materialization/run/materiali
 import { VersionRef } from "../service/core/identity";
 import { isUsableTableName } from "../service/materialization";
 import { isGeneration } from "../service/materialization/domain/generation";
-import { queryMetadataViolations } from "../service/query_metadata";
+import { queryMetadataViolations } from "../service/connections/query_metadata";
 import {
    refuseBuiltinEnvironment,
    type WriteCheckHost,

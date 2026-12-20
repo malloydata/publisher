@@ -19,7 +19,7 @@ import {
 } from "../versions/version_service";
 import type { Version } from "../../storage/DatabaseInterface";
 import { StatusSnapshot, type StatusVersionRecords } from "./status_snapshot";
-import { pendingDuckDBReleases } from "../duckdb_hard_close";
+import { pendingDuckDBReleases } from "../duckdb/duckdb_hard_close";
 
 /**
  * The correctness proof for the `/status` snapshot (ms2data/service#7795).

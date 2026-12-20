@@ -21,14 +21,20 @@ import {
    ConflictError,
    logInternalFailure,
 } from "../../errors";
-import { attachDuckLakeReadWrite } from "../connection";
+import { attachDuckLakeReadWrite } from "../connections/connection";
 import {
    recordedCatalogSettings,
    stripTrailingSlashes,
-} from "../dialects/ducklake_catalog";
+} from "../connections/types/ducklake_catalog";
 import { redactSecrets } from "../../redaction";
-import { runInternalSQL, runInternalStatement } from "../duckdb_lockdown";
-import { escapeSQL, installAndLoadExtension } from "../duckdb_session_setup";
+import {
+   runInternalSQL,
+   runInternalStatement,
+} from "../duckdb/duckdb_lockdown";
+import {
+   escapeSQL,
+   installAndLoadExtension,
+} from "../duckdb/duckdb_session_setup";
 import { commitMessageSql } from "../materialization/domain/duckdb_sql";
 import {
    applyLoadSessionSettings,

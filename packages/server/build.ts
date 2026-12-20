@@ -146,7 +146,7 @@ fs.chmodSync(serverJsPath, "755");
 
 // The conformance harness's unguarded test seam must never ship. The import
 // ratchet (src/import_direction.spec.ts) and the name scan
-// (src/service/connection_type.spec.ts) catch an import of it; this catches
+// (src/service/connections/connection_type.spec.ts) catch an import of it; this catches
 // any reach the scans cannot see, computed access included, because a bundle
 // that keeps the export keeps its name. It runs last, once the outputs carry
 // their final .mjs names.

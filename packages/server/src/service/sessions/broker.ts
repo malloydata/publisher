@@ -36,7 +36,10 @@ import {
    SessionLoginTimeoutError,
 } from "../../errors";
 import { logger } from "../../logger";
-import { type CancelRecord, currentCancelRecord } from "../statement_cancel";
+import {
+   type CancelRecord,
+   currentCancelRecord,
+} from "../connections/statement_cancel";
 import {
    buildPoolSizeMessage,
    SESSIONS_CAP_TOO_SMALL,

@@ -6,7 +6,7 @@ import {
    runAsInternalStatement,
    runInternalSQL,
    runInternalStatement,
-} from "../duckdb_lockdown";
+} from "../duckdb/duckdb_lockdown";
 import { duckdbStringExpression, quoteIdentifier } from "../core/quoting";
 import type { LogSink, Row } from "./log_store";
 import {

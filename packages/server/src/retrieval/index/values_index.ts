@@ -75,7 +75,7 @@ import { fieldPathOf } from "../model/package_entities";
 import type { DocParts } from "./doc_parts";
 import { dot } from "./vectors";
 import { type DesiredRow, type RowDiffSpec, writeRowDiff } from "./row_diff";
-import { withPackageSandboxUse } from "../../service/package_sandbox_use";
+import { withPackageSandboxUse } from "../../service/duckdb/package_sandbox_use";
 import { canonicalJson, sha256Hex } from "../../service/address/digest";
 
 /** One stored value of one dimension. */

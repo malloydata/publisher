@@ -36,7 +36,7 @@ import type { RunSQLOptions } from "@malloydata/malloy";
 import { errorCodeOf } from "../../../error_code";
 import { ConnectionPoolExhaustedError } from "../../../errors";
 import { logger } from "../../../logger";
-import { runAsInternalStatement } from "../../duckdb_lockdown";
+import { runAsInternalStatement } from "../../duckdb/duckdb_lockdown";
 import {
    inMetadataLane,
    WAIT_DEADLINE_GRACE_MS,

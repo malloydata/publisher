@@ -8,7 +8,7 @@ import { resetInstrumentsForTesting } from "../../telemetry";
 import { startMetricsHarness } from "../../test_helpers/metrics_harness";
 import { logger } from "../../logger";
 import { QuerySlots } from "../query/query_concurrency";
-import { raceStatementAbort } from "../statement_cancel";
+import { raceStatementAbort } from "../connections/statement_cancel";
 import { installSettings } from "../../test_helpers/settings_env";
 import type { NextFunction, Request, Response } from "express";
 import { EventEmitter } from "events";

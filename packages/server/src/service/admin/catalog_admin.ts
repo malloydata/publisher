@@ -30,21 +30,24 @@ import {
    attachDuckLakeForCreate,
    attachDuckLakeReadOnly,
    attachDuckLakeReadWrite,
-} from "../connection";
+} from "../connections/connection";
 import {
    isDuckLakeInitRace,
    READABLE_SCHEMA_NAME,
    RESERVED_SCHEMA_NAMES,
    SYSTEM_SCHEMAS,
-} from "../dialects/ducklake";
+} from "../connections/types/ducklake";
 import {
    METADATA_CATALOG_PREFIX,
    metadataCatalogRef,
    type PartitionKey,
    tablePartitionKeys,
-} from "../dialects/ducklake_catalog";
-import { destinationOverlaps } from "../destination_overlap";
-import { applySessionResourceLimits, escapeSQL } from "../duckdb_session_setup";
+} from "../connections/types/ducklake_catalog";
+import { destinationOverlaps } from "../connections/destination_overlap";
+import {
+   applySessionResourceLimits,
+   escapeSQL,
+} from "../duckdb/duckdb_session_setup";
 import type { LoadedEnvironmentsReader } from "../server_root/environment_ports";
 import {
    connectionStringWithApplicationName,
@@ -52,7 +55,7 @@ import {
    capPostgresAttachPool,
    createPgAttachSecret,
    pgClientConfig,
-} from "../postgres_conninfo";
+} from "../connections/postgres_conninfo";
 import {
    CommitOutcomeUnknownError,
    createIsolatedBuildSession,
@@ -64,7 +67,7 @@ import {
    dropStorageTable,
    schemaExists,
 } from "../materialization/run/storage_admin";
-import { parseS3Endpoint } from "../gcs_s3_utils";
+import { parseS3Endpoint } from "../connections/gcs_s3_utils";
 import { canonicalSha } from "../core/package_revision";
 import { errorCodeOf } from "../../error_code";
 import { redactSecrets } from "../../redaction";
@@ -72,8 +75,8 @@ import { errMessage } from "../../utils";
 import { quoteIdentifier, sqlString } from "../core/quoting";
 import { reservedCatalogNameRefusal } from "../core/reserved_catalog_names";
 import { refuseUnderSimulation } from "../core/simulation";
-import { containsStatementSeparator } from "../single_select";
-import { withStatementUsage } from "../statement_usage";
+import { containsStatementSeparator } from "../duckdb/single_select";
+import { withStatementUsage } from "../connections/statement_usage";
 import {
    COPY_RECORD_PREFIX,
    type CompactionResult,

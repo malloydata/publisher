@@ -133,7 +133,7 @@ import { modelAnnotationFindings } from "../../model/model_annotation_findings";
 import { authorSqlInventory } from "../../model/author_sql_inventory";
 import { physicalTableReads } from "../../model/physical_table_reads";
 import { governsAccess } from "../../model/ir/array_query";
-import { recordConnectionType } from "../../connection_type";
+import { recordConnectionType } from "../../connections/connection_type";
 import type { EligibilityRefusals } from "../../materialization/domain/package_plan";
 import type { PlanDiagnostic } from "../../materialization/domain/plan_diagnostic";
 import {

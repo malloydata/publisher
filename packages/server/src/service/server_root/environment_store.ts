@@ -102,13 +102,16 @@ import {
    storageDestinationRoot,
    validateConnectionSqlFields,
    validateReservedAttachNames,
-} from "../connection_config";
+} from "../connections/connection_config";
 import {
    type HeldDownConnection,
    heldDownConnections,
-} from "../duckdb_instance_sharing";
+} from "../duckdb/duckdb_instance_sharing";
 import { deleteUnconfiguredRetrievalRows } from "../../storage/duckdb/schema";
-import { extractErrorDataFromError, validateAzureUrl } from "../db_utils";
+import {
+   extractErrorDataFromError,
+   validateAzureUrl,
+} from "../connections/db_utils";
 import { isTransientDatabaseError } from "../../transient_database_errors";
 import { errMessage } from "../../utils";
 import {
@@ -148,12 +151,12 @@ import { trackBackgroundWork } from "../core/background_work";
 import type { PackageMemoryGovernor } from "../package/package_memory_governor";
 import { SERVER_VERSION } from "../../version";
 import { PROCESS_BOOT_ID } from "../../boot_id";
-import { destinationSessionsReady } from "../destination_sessions";
+import { destinationSessionsReady } from "../duckdb/destination_sessions";
 import {
    duckDBMemoryOvercommit,
    warnIfDuckDBMemoryOvercommitted,
-} from "../duckdb_memory_budget";
-import type { UnloadCandidate } from "../duckdb_memory_release";
+} from "../duckdb/duckdb_memory_budget";
+import type { UnloadCandidate } from "../duckdb/duckdb_memory_release";
 import type {
    ConnectionAdmin,
    EnvironmentAdmin,
@@ -177,7 +180,7 @@ import {
    parseGitHubUrl,
    resolvePackageLocation,
 } from "../package_sources";
-import { toPublicSync } from "../connection_public_view";
+import { toPublicSync } from "../connections/connection_public_view";
 import {
    refuseNestedSyncs,
    SyncService,

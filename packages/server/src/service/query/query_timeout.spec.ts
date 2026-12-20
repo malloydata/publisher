@@ -8,7 +8,7 @@ import {
    PUBLISHER_QUERY_TIMEOUT_REASON,
    runWithQueryTimeout,
 } from "./query_timeout";
-import { noteQueryDialect } from "../statement_cancel";
+import { noteQueryDialect } from "../connections/statement_cancel";
 import { resetInstrumentsForTesting } from "../../telemetry";
 import {
    startMetricsHarness,

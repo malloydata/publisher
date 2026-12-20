@@ -20,7 +20,7 @@ import {
    startMetricsHarness,
 } from "../../test_helpers/metrics_harness";
 import type { AccessRecord } from "../governance/access_record";
-import { DUCKDB_STATEMENT_SEPARATOR } from "../single_select";
+import { DUCKDB_STATEMENT_SEPARATOR } from "../duckdb/single_select";
 import { pollUntil } from "../../test_helpers/poll";
 import { withSettings } from "../../test_helpers/settings_env";
 import { builtinDirectoryOwner, startRetention } from "./builtin_environment";

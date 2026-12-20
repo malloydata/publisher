@@ -21,7 +21,7 @@ import {
    openSqueezeTargets,
    releaseDuckDBMemory,
    UNLOAD_IDLE_MS,
-} from "../../src/service/duckdb_memory_release";
+} from "../../src/service/duckdb/duckdb_memory_release";
 import type { Environment } from "../../src/service/environment/environment";
 import { EnvironmentStore } from "../../src/service/server_root/environment_store";
 import {

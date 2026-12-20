@@ -19,7 +19,7 @@ import {
    NotABoundedReadError,
    runSQLBounded,
 } from "./bounded_sql";
-import { isDatabaseAttached } from "../connection";
+import { isDatabaseAttached } from "../connections/connection";
 import {
    recordedCatalogSettings,
    recordedSchemaPaths,
@@ -27,8 +27,8 @@ import {
    ScopeContainmentError,
    storageSecretScope,
    tablePartitionKeys,
-} from "../dialects/ducklake_catalog";
-import { runInternalSQL } from "../duckdb_lockdown";
+} from "../connections/types/ducklake_catalog";
+import { runInternalSQL } from "../duckdb/duckdb_lockdown";
 import {
    type IncrementalLineage,
    probeTargetColumns,
@@ -40,7 +40,7 @@ import { parseOwnedTableComment } from "../materialization/run/table_mark_sql";
 import { databaseTableSite } from "../materialization/run/table_site";
 import { catalogIO } from "../materialization/serve/collation/catalog_io";
 import { DUCKDB_COLLATION } from "../materialization/serve/collation/duckdb";
-import { managedTablesReadableOn } from "../same_catalog_tables";
+import { managedTablesReadableOn } from "../connections/same_catalog_tables";
 
 const ELEVEN = Array.from({ length: 11 }, (_, i) => i);
 

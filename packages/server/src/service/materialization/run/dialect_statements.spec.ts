@@ -52,7 +52,7 @@ import {
    sqlString,
 } from "./warehouse_sql";
 import { ownedTableMarkSql } from "./table_ownership";
-import { sqlOf } from "../../dialects/sql";
+import { sqlOf } from "./sql";
 
 const relationProbeSql = (segments: string[], dialect: string) =>
    sqlOf(dialect).relationProbe(segments, dialect);

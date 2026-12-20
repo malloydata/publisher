@@ -42,7 +42,7 @@ import type { Connection } from "@malloydata/malloy";
 import type { components } from "../../api";
 import { logger } from "../../logger";
 import { redactLocation } from "../../redaction";
-import { connectionConfigOf } from "../connection_type";
+import { connectionConfigOf } from "../connections/connection_type";
 import { duckdbDecimal } from "../materialization/domain/native_type";
 import type { ExtractDescribeRequest } from "./describe_request";
 import {
@@ -50,7 +50,10 @@ import {
    DescribeTimeoutError,
 } from "./describe_timeout";
 import { duckdbOriginType, TO_VARCHAR } from "./duckdb_describe";
-import { type DuckdbType, parseDuckdbType } from "./duckdb_type";
+import {
+   type DuckdbType,
+   parseDuckdbType,
+} from "../materialization/domain/duckdb_type";
 import {
    type CastFamily,
    castHead,

@@ -19,7 +19,7 @@ import type {
    PersistSource,
 } from "@malloydata/malloy";
 import type { BuildInstruction, ManifestEntry } from "../domain/types";
-import type { QueryMetadata } from "../../query_metadata";
+import type { QueryMetadata } from "../../connections/query_metadata";
 import type { sourceIncrementalRefresh } from "./incremental_build";
 import type { TargetCheckpoint } from "./target_checkpoints";
 

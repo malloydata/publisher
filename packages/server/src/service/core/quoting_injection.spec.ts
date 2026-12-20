@@ -23,8 +23,8 @@
 // content check lands, which is the proof the injection is reachable.
 
 import { describe, expect, it } from "bun:test";
-import { sqlLiteralForType } from "../introspection_sql";
-import { sqlOf } from "../dialects/sql";
+import { sqlLiteralForType } from "../connections/introspection_sql";
+import { sqlOf } from "../materialization/run/sql";
 import { sqlString as warehouseSqlString } from "../materialization/run/warehouse_sql";
 import { persistNameProblems } from "../materialization/plan/persist_annotation_validation";
 import { sqlString } from "./quoting";

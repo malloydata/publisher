@@ -16,7 +16,7 @@ import path from "path";
 import { PackageController } from "../controller/package.controller";
 import { VersionController } from "../controller/version.controller";
 import { backgroundWorkInFlight } from "../service/core/background_work";
-import { pendingDuckDBReleases } from "../service/duckdb_hard_close";
+import { pendingDuckDBReleases } from "../service/duckdb/duckdb_hard_close";
 import type { Environment } from "../service/environment/environment";
 import { EnvironmentStore } from "../service/server_root/environment_store";
 import { parseEnvironmentName } from "../service/core/identity";

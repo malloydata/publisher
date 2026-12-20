@@ -36,7 +36,7 @@ import {
 import {
    attachDuckLakeReadOnly,
    attachDuckLakeReadWrite,
-} from "../../../src/service/connection";
+} from "../../../src/service/connections/connection";
 import {
    createIsolatedBuildSession,
    inTransaction,

@@ -44,7 +44,7 @@
 
 import { randomUUID } from "crypto";
 import type { Connection } from "@malloydata/malloy";
-import { connectionConfigOf } from "../connection_type";
+import { connectionConfigOf } from "../connections/connection_type";
 import type { ExtractDescribeColumn } from "../model/ir/extract_query_shape";
 import type { components } from "../../api";
 import {
@@ -60,13 +60,16 @@ import {
    type OriginColumn,
    type OriginType,
 } from "./extract_types";
-import { parseTrinoType, type TrinoType } from "./trino_type";
+import {
+   parseTrinoType,
+   type TrinoType,
+} from "../materialization/domain/trino_type";
 import {
    type TrinoResult,
    type TrinoSession,
    trinoQuery,
    trinoSessionOf,
-} from "./trino_session";
+} from "../connections/types/trino_session";
 
 type ApiConnection = components["schemas"]["Connection"];
 

@@ -13,7 +13,7 @@ import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { CatalogAdmin } from "../../../src/service/admin/catalog_admin";
-import { attachDuckLakeReadWrite } from "../../../src/service/connection";
+import { attachDuckLakeReadWrite } from "../../../src/service/connections/connection";
 import { createIsolatedBuildSession } from "../../../src/service/materialization/run/materialization_build_session";
 import { SUPERUSER, superuser } from "./superuser";
 

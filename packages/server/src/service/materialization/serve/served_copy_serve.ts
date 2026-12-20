@@ -22,7 +22,7 @@ import {
 } from "../../governance/surface_view";
 import { activeName, fieldNameOf, fieldNames } from "../../model/ir/fields";
 import type { AuthorReroot } from "./served_copy_columns";
-import { isDuckLakeCatalogUnavailable } from "../../ducklake_catalog_unavailable";
+import { isDuckLakeCatalogUnavailable } from "../../duckdb/ducklake_catalog_unavailable";
 import { CompiledCopyLanes } from "./served_copy_lanes";
 import { requireUnique, verdictOf } from "../domain/key_check";
 import {

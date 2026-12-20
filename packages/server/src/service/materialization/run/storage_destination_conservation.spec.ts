@@ -18,8 +18,8 @@ import { tmpdir } from "node:os";
 import * as path from "path";
 import type { components } from "../../../api";
 import { installSettings } from "../../../test_helpers/settings_env";
-import * as connection from "../../connection";
-import { storageDestinationRoot } from "../../connection_config";
+import * as connection from "../../connections/connection";
+import { storageDestinationRoot } from "../../connections/connection_config";
 import {
    assertSupportedDestination,
    buildGeneration,

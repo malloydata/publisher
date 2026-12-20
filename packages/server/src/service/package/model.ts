@@ -163,7 +163,7 @@ import {
    mergeQueryMetadata,
    type ModelQueryMetadataInput,
    type QueryMetadata,
-} from "../query_metadata";
+} from "../connections/query_metadata";
 import {
    QueryGovernor,
    REQUEST_CHAIN_MAX_NAMES,
@@ -219,7 +219,7 @@ export type { ModelConnectionInput, ModelType } from "../model/model_runtime";
 export type { ModelQueryResults } from "../query/model_serving";
 export type { RunnableNotebookCell } from "../model/model_notebook_cell";
 
-export type { ModelQueryMetadataInput } from "../query_metadata";
+export type { ModelQueryMetadataInput } from "../connections/query_metadata";
 import {
    ModelPolicy,
    type OffSurfaceContext,

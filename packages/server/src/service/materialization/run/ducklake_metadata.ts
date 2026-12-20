@@ -9,13 +9,13 @@
  * configured `metadataSchema`, when it names one.
  */
 
-import { escapeSQL } from "../../duckdb_session_setup";
+import { escapeSQL } from "../../duckdb/duckdb_session_setup";
 import { POSTGRES_ESCAPE, stringLiteral } from "../domain/sql_literal";
 import {
    METADATA_CATALOG_PREFIX,
    metadataCatalogRef,
-} from "../../dialects/ducklake_catalog";
-import { POSTGRES } from "../../dialects/postgres";
+} from "../../connections/types/ducklake_catalog";
+import { POSTGRES } from "../../connections/types/postgres";
 import { duckdbLiteral, quoteIdentifier } from "../../core/quoting";
 
 /** Runs a statement on the session, its rows back. */

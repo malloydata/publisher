@@ -16,8 +16,11 @@ import * as os from "os";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { errorReason, internalErrorToHttpError } from "../../errors";
-import { managedSchemas, recordConnectionType } from "../connection_type";
-import { recordManagedScope } from "../dialects/ducklake_catalog";
+import {
+   managedSchemas,
+   recordConnectionType,
+} from "../connections/connection_type";
+import { recordManagedScope } from "../connections/types/ducklake_catalog";
 import { snapshotsChangingTables } from "../materialization/run/extract_catalog";
 import { describeExtractColumns } from "./describe_extract";
 import {
