@@ -14,6 +14,8 @@
 //   --consumer-rows <path>   the consumer rows the private appendix quotes
 //   --exception <text>       a named exception, flagged for the maintainer (repeatable)
 //   --ledger <ledger.json>   flag the ledger's `waivers` as named exceptions
+//   --agent-account <login>  an agent account whose review markers count (repeatable;
+//                            also LANDING_REPORT_AGENT_ACCOUNTS, comma-separated)
 //
 // `<minor>` (`0.30`) reports `release/<minor>` against its merge base with
 // `origin/main`; `--patch` reports the range on `main`. The Markdown is the
@@ -26,9 +28,19 @@
 // summary, reverts and fix-forwards, migrations, changesets and upgrade rows,
 // and the CI runs and gate marks on the tip.
 //
+// A review marker counts only from the owner (`kylenesbit`) or a named agent
+// account, whose association is OWNER, MEMBER or COLLABORATOR, on a comment
+// that is not hidden. Main arrives on a release branch only through a sync PR
+// (head `sync/…`, one commit, a merge whose second parent is on main), merged
+// as a merge commit: it is listed under main merges, and main's own changes
+// are not counted as the branch's. A clean sync needs no review; one whose body
+// says `conflicts: <files>` needs a review summary of the resolutions.
+//
 // Exit 1 lists the gaps: a PR without an independent review summary naming
 // its merged head, a security-path PR without a security review naming it, a
-// commit without a DCO sign-off, or a tip whose latest CI is not green.
+// conflicted sync without a review, a first-parent commit that is neither a
+// PR's squash nor a sync PR's merge, a commit without a DCO sign-off, a tip
+// whose latest CI is not green, or a gate mark missing or failing.
 // Otherwise exit 3 ("maintainer read required") when anything is flagged,
 // and 0 ("no maintainer read required") when nothing is. Exit 2 is a usage
 // error. docs/release-process.md has the comment conventions.
@@ -42,6 +54,7 @@ import { GATES } from "./statuses.mjs";
 export const MIGRATIONS_PATH = "packages/server/src/storage/migrations";
 const MIGRATION_FILE = /^\d{4}_[a-z0-9_]+\.ts$/;
 
+// TODO(#2912): import security-paths.mjs
 /**
  * Paths whose change needs a security review, in CODEOWNERS glob syntax:
  * the access controls, the request guards, secrets and settings, the image
@@ -64,6 +77,11 @@ export const SECURITY_PATHS = [
 export const REVIEW_SUMMARY = "Independent review summary at";
 export const SECURITY_REVIEW = "Security review at";
 export const MAINTAINER_READ = "Maintainer read";
+/** The repository owner's account, always trusted to write a review marker. */
+export const OWNER_ACCOUNT = "kylenesbit";
+/** Agent accounts trusted to write a review marker, comma-separated (with `--agent-account`). */
+export const AGENT_ACCOUNTS_ENV = "LANDING_REPORT_AGENT_ACCOUNTS";
+const TRUSTED_ASSOCIATIONS = ["OWNER", "MEMBER", "COLLABORATOR"];
 
 /** A CODEOWNERS pattern as a regular expression over a repository path. */
 export function globToRegex(pattern) {
@@ -97,8 +115,25 @@ function short(sha) {
   return (sha ?? "").slice(0, 10);
 }
 
-/** The newest comment that starts with `prefix` and names `sha`'s first ten characters. */
-export function commentAt(comments, prefix, sha) {
+/** The accounts whose markers count: the owner, then the agent accounts named. */
+export function trustedAccounts(agents = [], env = process.env) {
+  return new Set([
+    OWNER_ACCOUNT,
+    ...agents,
+    ...(env[AGENT_ACCOUNTS_ENV] ?? "")
+      .split(",")
+      .map((a) => a.trim())
+      .filter(Boolean),
+  ]);
+}
+
+/**
+ * The newest comment that starts with `prefix` and names `sha`'s first ten
+ * characters, written by a trusted account whose association with the
+ * repository is OWNER, MEMBER or COLLABORATOR, and not hidden. Anyone can
+ * comment on a public PR, so a marker from anyone else counts for nothing.
+ */
+export function commentAt(comments, prefix, sha, trusted) {
   const want = short(sha);
   return (
     [...(comments ?? [])]
@@ -106,6 +141,9 @@ export function commentAt(comments, prefix, sha) {
       .find(
         (c) =>
           want.length === 10 &&
+          trusted.has(c.author?.login) &&
+          TRUSTED_ASSOCIATIONS.includes(c.authorAssociation) &&
+          !c.isMinimized &&
           (c.body ?? "").trimStart().startsWith(prefix) &&
           (c.body ?? "").split("\n")[0].includes(want),
       ) ?? null
@@ -126,7 +164,7 @@ export function localChecks(body) {
 }
 
 function parseArgs(argv) {
-  const opts = { exceptions: [], json: false };
+  const opts = { exceptions: [], agents: [], json: false };
   const rest = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -140,6 +178,7 @@ function parseArgs(argv) {
     else if (a === "--consumer-rows") opts.consumerRows = value();
     else if (a === "--exception") opts.exceptions.push(value());
     else if (a === "--ledger") opts.ledger = value();
+    else if (a === "--agent-account") opts.agents.push(value());
     else if (a.startsWith("--")) throw new Error(`unknown option ${a}`);
     else rest.push(a);
   }
@@ -202,10 +241,68 @@ export function collect(opts, io) {
     io.git(["log", "--first-parent", fmt, `${base}..${tip}`]),
   );
 
+  const view = (n, fields) =>
+    json(io, ["pr", "view", String(n), "--repo", fullRepo, "--json", fields]);
+  const onMain = (sha) => {
+    try {
+      io.git(["merge-base", "--is-ancestor", sha, "origin/main"]);
+      return true;
+    } catch {
+      return false;
+    }
+  };
   const numbers = [];
+  const syncs = [];
+  const unattributed = [];
   for (const c of firstParent) {
-    const m = /\(#(\d+)\)\s*$/.exec(c.subject);
-    if (m && c.parents.length === 1) numbers.push(Number(m[1]));
+    const squash = /\(#(\d+)\)\s*$/.exec(c.subject);
+    if (c.parents.length === 1 && squash) {
+      numbers.push(Number(squash[1]));
+      continue;
+    }
+    // A sync PR merged as a merge commit: its head branch is sync/…, and its
+    // one commit of its own (the others it lists are main's) is a merge whose
+    // second parent is on main.
+    const merged = /^Merge pull request #(\d+) from /.exec(c.subject);
+    if (c.parents.length === 2 && merged) {
+      const p = view(
+        merged[1],
+        "number,title,url,headRefName,headRefOid,commits,body,comments",
+      );
+      const head = p.headRefOid;
+      const headParents = io
+        .git(["rev-list", "--parents", "-n", "1", head])
+        .trim()
+        .split(" ");
+      const second = headParents.length === 3 ? headParents[2] : undefined;
+      const own = (p.commits ?? [])
+        .map((x) => x.oid)
+        .filter((oid) => oid === head || !onMain(oid));
+      if (
+        (p.headRefName ?? "").startsWith("sync/") &&
+        c.parents[1] === head &&
+        own.length === 1 &&
+        own[0] === head &&
+        second &&
+        onMain(second)
+      ) {
+        const conflicts = /^conflicts: (.+)$/m.exec(p.body ?? "");
+        syncs.push({
+          number: p.number,
+          title: p.title,
+          url: p.url,
+          head: p.headRefOid,
+          mergeSha: c.sha,
+          mainSha: second,
+          conflicts: conflicts
+            ? conflicts[1].split(",").map((f) => f.trim().replace(/`/g, ""))
+            : [],
+          comments: p.comments ?? [],
+        });
+        continue;
+      }
+    }
+    unattributed.push(c);
   }
   const notes = [];
   if (!opts.patch) {
@@ -224,7 +321,7 @@ export function collect(opts, io) {
       "number",
     ]).map((p) => p.number);
     for (const n of listed) {
-      if (!numbers.includes(n)) {
+      if (!numbers.includes(n) && !syncs.some((x) => x.number === n)) {
         notes.push(
           `#${n} merged into ${branch} but no commit on it names it (squashed under another title, or reverted by a force-push)`,
         );
@@ -240,15 +337,7 @@ export function collect(opts, io) {
   }
 
   const prs = numbers.map((n) => {
-    const p = json(io, [
-      "pr",
-      "view",
-      String(n),
-      "--repo",
-      fullRepo,
-      "--json",
-      "number,title,url,headRefOid,files,labels,comments",
-    ]);
+    const p = view(n, "number,title,url,headRefOid,files,labels,comments");
     return {
       number: p.number,
       title: p.title,
@@ -332,7 +421,9 @@ export function collect(opts, io) {
     base,
     tip,
     commits,
-    mainMerges: firstParent.filter((c) => c.parents.length > 1),
+    syncs,
+    unattributed,
+    trusted: [...trustedAccounts(opts.agents, io.env ?? process.env)],
     prs,
     notes,
     changed,
@@ -379,15 +470,16 @@ export function gateMarks(statuses) {
 export function assess(data) {
   const security = (files) => matching(files, SECURITY_PATHS);
   const surface = (files) => matching(files, data.surfacePatterns);
+  const trusted = new Set(data.trusted);
   const prs = data.prs.map((pr) => {
-    const summary = commentAt(pr.comments, REVIEW_SUMMARY, pr.head);
+    const summary = commentAt(pr.comments, REVIEW_SUMMARY, pr.head, trusted);
     return {
       ...pr,
       securityFiles: security(pr.files),
       surfaceFiles: surface(pr.files),
       summary,
       checks: localChecks(summary?.body),
-      securityReview: commentAt(pr.comments, SECURITY_REVIEW, pr.head),
+      securityReview: commentAt(pr.comments, SECURITY_REVIEW, pr.head, trusted),
     };
   });
   const flagged = {
@@ -412,6 +504,25 @@ export function assess(data) {
       );
     }
   }
+  // A clean sync needs no review; a conflicted one needs a review of its
+  // resolutions, at its head.
+  const syncs = data.syncs.map((x) => ({
+    ...x,
+    summary: commentAt(x.comments, REVIEW_SUMMARY, x.head, trusted),
+  }));
+  for (const x of syncs) {
+    if (x.conflicts.length > 0 && !x.summary) {
+      gaps.push(
+        `#${x.number}: a sync whose conflicts (${x.conflicts.join(", ")}) were resolved by hand, with no "${REVIEW_SUMMARY} ${short(x.head)}" comment reviewing the resolutions`,
+      );
+    }
+  }
+  // Fail closed: every first-parent commit is a PR's squash or a sync PR's merge.
+  for (const c of data.unattributed) {
+    gaps.push(
+      `${short(c.sha)} "${c.subject}": on the branch's first-parent line but not a PR's squash or a sync PR's merge`,
+    );
+  }
   for (const c of data.commits) {
     if (c.parents.length > 1) continue; // DCO skips merge commits.
     if (!/^Signed-off-by: .+ <.+>/m.test(c.body)) {
@@ -429,6 +540,12 @@ export function assess(data) {
             .join(", ")})`,
     );
   }
+  const marks = gateMarks(data.statuses);
+  for (const [gate, state] of Object.entries(marks)) {
+    if (state !== "success") {
+      gaps.push(`${short(data.tip)}: gate mark ${gate} is ${state}`);
+    }
+  }
   const reverts = data.commits.filter((c) => /^revert\b/i.test(c.subject));
   const fixForwards = prs.filter(
     (p) => p.labels.includes("fix-forward") || /fix-forward/i.test(p.title),
@@ -440,7 +557,8 @@ export function assess(data) {
     anyFlagged,
     gaps,
     ci,
-    marks: gateMarks(data.statuses),
+    marks,
+    syncs,
     reverts,
     fixForwards,
   };
@@ -527,8 +645,13 @@ export function renderMarkdown(r) {
     list([
       ...r.reverts.map((c) => `- Revert \`${short(c.sha)}\`: ${c.subject}`),
       ...r.fixForwards.map((p) => `- Fix-forward: ${prLine(p).slice(2)}`),
-      ...r.mainMerges.map(
-        (c) => `- Main merged in at \`${short(c.sha)}\`: ${c.subject}`,
+      ...r.syncs.map(
+        (x) =>
+          `- Main merged in by [#${x.number}](${x.url}) at \`${short(x.mergeSha)}\` (main \`${short(x.mainSha)}\`): ${
+            x.conflicts.length
+              ? `conflicts resolved in ${x.conflicts.map((f) => `\`${f}\``).join(", ")}; review ${x.summary ? "done" : "missing"}`
+              : "clean"
+          }`,
       ),
     ]),
     "",
@@ -618,7 +741,7 @@ export function run(argv, io) {
     return {
       code: 2,
       out: "",
-      err: `${e.message}\nUsage: landing-report.mjs <minor> | --patch <version> <prev-tag>..<commit> [--json] [--private-out <path>] [--consumer-rows <path>] [--exception <text>] [--ledger <path>]`,
+      err: `${e.message}\nUsage: landing-report.mjs <minor> | --patch <version> <prev-tag>..<commit> [--json] [--private-out <path>] [--consumer-rows <path>] [--exception <text>] [--ledger <path>] [--agent-account <login>]`,
     };
   }
   const report = assess(collect(opts, io));
@@ -647,6 +770,12 @@ export function run(argv, io) {
           upgradeRows: report.upgradeRows,
           ci: report.ci.list,
           marks: report.marks,
+          syncs: report.syncs.map((x) => ({
+            number: x.number,
+            mainSha: x.mainSha,
+            conflicts: x.conflicts,
+            reviewSummary: x.summary?.body.split("\n")[0] ?? null,
+          })),
           notes: report.notes,
         },
         null,

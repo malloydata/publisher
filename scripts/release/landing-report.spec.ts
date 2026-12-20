@@ -32,6 +32,11 @@ interface World {
   heads?: Record<number, string>;
   listed?: number[];
   alerts?: unknown[];
+  extraPrs?: Record<string, unknown>;
+  statuses?: unknown[];
+  parentsOf?: Record<string, string[]>;
+  onMain?: string[];
+  env?: Record<string, string>;
 }
 
 const CODEOWNERS = `# owned
@@ -55,12 +60,21 @@ function io(world: World) {
     calls,
     io: {
       repo: "owner/repo",
+      env: world.env ?? {},
       git(args: string[]) {
         calls.push(["git", ...args]);
         const [cmd] = args;
         if (cmd === "rev-parse")
           return `${args[1] === "v0.29.2" ? "base000000" : "tip0000000"}aaaa\n`;
+        if (cmd === "merge-base" && args[1] === "--is-ancestor") {
+          if (world.onMain?.includes(args[2])) return "";
+          throw new Error("not an ancestor");
+        }
         if (cmd === "merge-base") return "base000000aaaa\n";
+        if (cmd === "rev-list") {
+          const oid = args.at(-1) as string;
+          return `${oid} ${(world.parentsOf?.[oid] ?? []).join(" ")}\n`;
+        }
         if (cmd === "log") {
           return log(
             args.includes("--first-parent")
@@ -85,7 +99,7 @@ function io(world: World) {
       gh(args: string[]) {
         calls.push(["gh", ...args]);
         if (args[0] === "pr" && args[1] === "view") {
-          const pr = { ...prs[args[2]] };
+          const pr = { ...(prs[args[2]] ?? world.extraPrs?.[args[2]]) };
           const head = world.heads?.[Number(args[2])];
           if (head) pr.headRefOid = head;
           return JSON.stringify(pr);
@@ -99,7 +113,7 @@ function io(world: World) {
           return JSON.stringify(world.runs ?? fixture("runs-green.json"));
         }
         if (args[0] === "api" && args[1].includes("/statuses")) {
-          return JSON.stringify(fixture("statuses.json"));
+          return JSON.stringify(world.statuses ?? fixture("statuses.json"));
         }
         if (args[0] === "api" && args[1].includes("code-scanning")) {
           return JSON.stringify(world.alerts ?? []);
@@ -227,7 +241,7 @@ describe("landing-report", () => {
     expect(order.every((x) => x >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
     expect(r.out).toContain("Security review at bbbbbbbbbb");
-    expect(r.out).toContain("`publisher/upgrade`: missing");
+    expect(r.out).toContain("`publisher/upgrade`: success");
   });
 
   it("lists every gap and exits 1: a stale review, a missing security review, no DCO, red CI", () => {
@@ -263,66 +277,98 @@ describe("landing-report", () => {
       '#102: changes a security path (packages/server/src/routes/role_guard.ts) and has no "Security review at eeeeeeeeee" comment',
     );
     expect(r.err).toContain('c400000000 "chore: unsigned": no DCO');
-    expect(r.err).not.toContain("Merge main");
+    expect(r.err).not.toContain('"Merge main": no DCO');
+    // A direct push and a merge that is no sync PR's: neither is a PR's work.
+    expect(r.err).toContain(
+      "c400000000 \"chore: unsigned\": on the branch's first-parent line but not a PR's squash",
+    );
+    expect(r.err).toContain(
+      'c500000000 "Merge main": on the branch\'s first-parent line',
+    );
     expect(r.err).toContain("not green (Build: failure)");
     expect(r.out).toContain("## Gaps");
   });
 
-  it("reports a release branch, cross-checks merged PRs, and keeps consumer rows out of the public output", () => {
-    const w = io({
-      commits: [
-        squash(101, "c1"),
-        {
-          sha: "m1000000000000",
-          parents: ["a", "b"],
-          subject: "Merge origin/main (0.29.3) into release/0.30",
-        },
-        {
-          sha: "r1000000000000",
-          parents: ["p"],
-          subject: 'Revert "feat: x (#99)" (#104)',
-          body: SIGNED,
-        },
-      ],
-      prs: [101],
-      listed: [101, 105],
-      changed: ["packages/server/src/service/package/package.ts"],
-      added: { ".changeset": [".changeset/bright-fox.md"] },
-      files: {
-        ".changeset/bright-fox.md":
-          '---\n"@malloy-publisher/server": patch\n---\n\nA package reloads once.\n',
+  const OWNER = { author: { login: "kylenesbit" }, authorAssociation: "OWNER" };
+  const SYNC_HEAD = "5555555555aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  const syncPr = (body: string, comments: unknown[] = []) => ({
+    number: 106,
+    title: "chore(release): merge main (0.29.3) into release/0.30",
+    url: "https://github.com/owner/repo/pull/106",
+    headRefName: "sync/0.30-main000000",
+    headRefOid: SYNC_HEAD,
+    commits: [{ oid: "main000000000" }, { oid: SYNC_HEAD }],
+    body,
+    comments,
+  });
+  const release = (sync: unknown, extra: Partial<World> = {}): World => ({
+    commits: [
+      squash(101, "c1"),
+      {
+        sha: "m1000000000000",
+        parents: ["c1000000000000", SYNC_HEAD],
+        subject: "Merge pull request #106 from owner/sync/0.30-main000000",
       },
-      upgradeDiff: "+| Old | New |\n+| --- | --- |\n+| `a` | `b` |\n context\n",
-      alerts: [
-        { rule: { security_severity_level: "high" } },
-        { rule: { security_severity_level: "high" } },
-      ],
-    });
-    w.io.gh = ((orig) => (args: string[]) => {
-      if (args[0] === "pr" && args[1] === "view" && args[2] === "104") {
-        return JSON.stringify({
-          number: 104,
-          title: 'Revert "feat: x (#99)"',
-          url: "u",
-          headRefOid: "ffffffffff6666666666666666666666666666666",
-          files: [],
-          labels: [],
-          comments: [
-            { body: "Independent review summary at ffffffffff: revert only." },
-          ],
-        });
-      }
-      return orig(args);
-    })(w.io.gh);
+      {
+        sha: "r1000000000000",
+        parents: ["p"],
+        subject: 'Revert "feat: x (#99)" (#104)',
+        body: SIGNED,
+      },
+    ],
+    prs: [101, 104, 106],
+    listed: [101, 104, 105, 106],
+    changed: ["packages/server/src/service/package/package.ts"],
+    parentsOf: { [SYNC_HEAD]: ["rel0000000000", "main000000000"] },
+    onMain: ["main000000000"],
+    extraPrs: {
+      "104": {
+        number: 104,
+        title: 'Revert "feat: x (#99)"',
+        url: "u",
+        headRefOid: "ffffffffff6666666666666666666666666666666",
+        files: [],
+        labels: [],
+        comments: [
+          {
+            ...OWNER,
+            body: "Independent review summary at ffffffffff: revert only.",
+          },
+        ],
+      },
+      "106": sync,
+    },
+    ...extra,
+  });
+
+  it("reports a release branch, lists a sync PR as a main merge, cross-checks merged PRs, and keeps consumer rows out of the public output", () => {
+    const w = io(
+      release(syncPr("**clean merge, no review needed.**"), {
+        added: { ".changeset": [".changeset/bright-fox.md"] },
+        files: {
+          ".changeset/bright-fox.md":
+            '---\n"@malloy-publisher/server": patch\n---\n\nA package reloads once.\n',
+        },
+        upgradeDiff:
+          "+| Old | New |\n+| --- | --- |\n+| `a` | `b` |\n context\n",
+        alerts: [
+          { rule: { security_severity_level: "high" } },
+          { rule: { security_severity_level: "high" } },
+        ],
+      }),
+    );
     const r = run(
       ["0.30", "--private-out", "private.md", "--consumer-rows", "rows.md"],
       w.io,
     );
+    expect(r.err).toBe("no maintainer read required");
     expect(r.code).toBe(0);
     expect(r.out).toContain("`release/0.30` → `main`");
     expect(r.out).toContain(
-      "- Main merged in at `m100000000`: Merge origin/main (0.29.3) into release/0.30",
+      "- Main merged in by [#106](https://github.com/owner/repo/pull/106) at `m100000000` (main `main000000`): clean",
     );
+    // The sync is not one of the branch's own PRs.
+    expect(r.out).not.toContain("- [#106]");
     expect(r.out).toContain(
       '- Revert `r100000000`: Revert "feat: x (#99)" (#104)',
     );
@@ -341,6 +387,143 @@ describe("landing-report", () => {
     const asJson = run(["0.30", "--json"], w.io);
     expect(JSON.parse(asJson.out).maintainerReadRequired).toBe(false);
     expect(asJson.out).not.toContain("SECRET-CONSUMER-ROW");
+  });
+
+  it("a conflicted sync needs a review of its resolutions; a merge that is not a sync is a gap", () => {
+    const body = "conflicts: `a.ts`, `b.ts`";
+    const missing = run(["0.30"], io(release(syncPr(body))).io);
+    expect(missing.code).toBe(1);
+    expect(missing.err).toContain(
+      "#106: a sync whose conflicts (a.ts, b.ts) were resolved by hand",
+    );
+    const reviewed = run(
+      ["0.30"],
+      io(
+        release(
+          syncPr(body, [
+            {
+              ...OWNER,
+              body: `Independent review summary at ${SYNC_HEAD.slice(0, 10)}: resolutions keep both sides.`,
+            },
+          ]),
+        ),
+      ).io,
+    );
+    expect(reviewed.code).toBe(0);
+    expect(reviewed.out).toContain(
+      "conflicts resolved in `a.ts`, `b.ts`; review done",
+    );
+
+    // A merge whose second parent is not on main is not a sync.
+    const notSync = io(release(syncPr("clean"), { onMain: [] }));
+    const r = run(["0.30"], notSync.io);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain(
+      "\"Merge pull request #106 from owner/sync/0.30-main000000\": on the branch's first-parent line but not a PR's squash or a sync PR's merge",
+    );
+  });
+
+  it("counts a review marker only from a trusted account, a member, on a comment not hidden", () => {
+    const head = "aaaaaaaaaa1111111111111111111111111111111";
+    const marker = `Independent review summary at ${head.slice(0, 10)}: no blocker.`;
+    const withComments = (comments: unknown[], env = {}) => {
+      const w = io({
+        commits: [squash(101, "c1")],
+        prs: [101],
+        changed: ["packages/server/src/service/package/package.ts"],
+        env,
+      });
+      const view = w.io.gh;
+      w.io.gh = (args: string[]) => {
+        const out = view(args);
+        if (args[0] === "pr" && args[1] === "view") {
+          return JSON.stringify({ ...JSON.parse(out), comments });
+        }
+        return out;
+      };
+      return w.io;
+    };
+    // A spoofed marker from an outsider.
+    const spoofed = run(
+      ["--patch", "0.29.3", "v0.29.2..abc1234"],
+      withComments([
+        {
+          author: { login: "mallory" },
+          authorAssociation: "NONE",
+          body: marker,
+        },
+      ]),
+    );
+    expect(spoofed.code).toBe(1);
+    expect(spoofed.err).toContain(
+      '#101: no "Independent review summary at aaaaaaaaaa"',
+    );
+    // The owner's account, but hidden.
+    expect(
+      run(
+        ["--patch", "0.29.3", "v0.29.2..abc1234"],
+        withComments([{ ...OWNER, isMinimized: true, body: marker }]),
+      ).code,
+    ).toBe(1);
+    // The owner's login with an outside association (a renamed account, say).
+    expect(
+      run(
+        ["--patch", "0.29.3", "v0.29.2..abc1234"],
+        withComments([
+          {
+            author: { login: "kylenesbit" },
+            authorAssociation: "CONTRIBUTOR",
+            body: marker,
+          },
+        ]),
+      ).code,
+    ).toBe(1);
+    // An agent account counts only once named, by flag or environment.
+    const agent = {
+      author: { login: "factory-agent" },
+      authorAssociation: "COLLABORATOR",
+      body: marker,
+    };
+    expect(
+      run(["--patch", "0.29.3", "v0.29.2..abc1234"], withComments([agent]))
+        .code,
+    ).toBe(1);
+    expect(
+      run(
+        [
+          "--patch",
+          "0.29.3",
+          "v0.29.2..abc1234",
+          "--agent-account",
+          "factory-agent",
+        ],
+        withComments([agent]),
+      ).code,
+    ).toBe(0);
+    expect(
+      run(
+        ["--patch", "0.29.3", "v0.29.2..abc1234"],
+        withComments([agent], {
+          LANDING_REPORT_AGENT_ACCOUNTS: "other, factory-agent",
+        }),
+      ).code,
+    ).toBe(0);
+  });
+
+  it("a missing or failing gate mark is a gap", () => {
+    const w = io({
+      commits: [squash(101, "c1")],
+      prs: [101],
+      changed: ["packages/server/src/service/package/package.ts"],
+      statuses: [
+        { context: "publisher/cross-platform", state: "failure" },
+        { context: "publisher/main-thread", state: "success" },
+      ],
+    });
+    const r = run(["--patch", "0.29.3", "v0.29.2..abc1234"], w.io);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("gate mark publisher/cross-platform is failure");
+    expect(r.err).toContain("gate mark publisher/upgrade is missing");
   });
 
   it("refuses a malformed command line (exit 2)", () => {

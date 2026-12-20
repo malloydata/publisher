@@ -1,4 +1,14 @@
 [
-  { "context": "publisher/cross-platform", "state": "success" },
-  { "context": "publisher/main-thread", "state": "success" }
+  {
+    "context": "publisher/cross-platform",
+    "state": "success"
+  },
+  {
+    "context": "publisher/main-thread",
+    "state": "success"
+  },
+  {
+    "context": "publisher/upgrade",
+    "state": "success"
+  }
 ]

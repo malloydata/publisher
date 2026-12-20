@@ -23,7 +23,9 @@
 // The base is `--base`, else the commit before the merge: `HEAD` while a merge
 // is in progress, otherwise `HEAD^1`. After merging `main` in, pass
 // `--base origin/main`, so the release branch's migrations follow main's. It
-// never moves a migration that any `v*` tag holds: it refuses instead (exit 2).
+// never moves a migration that any `v*` tag holds: it fetches the tags from
+// `origin` first, and refuses (exit 2) when one would move or when no tag
+// holds a migration.
 // It does not stage or commit.
 
 import { execFileSync } from "node:child_process";
@@ -303,7 +305,25 @@ export function run(argv, cwd = process.cwd()) {
     err.push(`refused: ${e.message}`);
     return { code: 2, out, err };
   }
+  // Which migrations shipped is read from the tags, so they must be current.
+  const remotes = git(["remote"], root).split("\n");
+  if (remotes.includes("origin")) {
+    try {
+      git(["fetch", "--quiet", "--tags", "origin"], root);
+    } catch (e) {
+      err.push(
+        `refused: could not fetch the tags from origin, so the released migrations are unknown: ${e.message}`,
+      );
+      return { code: 2, out, err };
+    }
+  }
   const released = releasedMigrations(root);
+  if (released.size === 0) {
+    err.push(
+      "refused: no v* tag holds a migration here, so the released migrations are unknown. Fetch the tags (git fetch --tags origin) and run again.",
+    );
+    return { code: 2, out, err };
+  }
   const shipped = moves.filter((m) => released.has(`${m.from}.ts`));
   if (shipped.length > 0) {
     err.push(

@@ -145,6 +145,9 @@ describe("renumber-migrations", () => {
 
   it("moves a duplicate the base does not hold to follow the base, updating its id, index.ts and checksums.ts", () => {
     const r = repository();
+    r.write(["0001_a"]);
+    r.commit("released");
+    r.git("tag", "v0.1.0");
     r.write(["0001_a", "0002_b", "0003_on_base"]);
     r.commit("release branch before the merge");
     // The merged PR also wrote 0003, the next number it saw.
@@ -177,12 +180,31 @@ describe("renumber-migrations", () => {
     );
     expect(sums).toContain("MIGRATION_PREVIOUS_CHECKSUMS");
     expect(run(["--check"], r.root).code).toBe(0);
+
+    // A second run changes nothing.
+    r.commit("renumbered");
+    const again = run([], r.root);
+    expect(again).toEqual({ code: 0, out: ["nothing to renumber"], err: [] });
+    expect(r.git("status", "--porcelain")).toBe("");
+  });
+
+  it("refuses to renumber when no v* tag is present", () => {
+    const r = repository();
+    r.write(["0001_a"]);
+    r.commit("base");
+    r.write(["0001_a", "0001_b"]);
+    r.commit("merge");
+    const result = run([], r.root);
+    expect(result.code).toBe(2);
+    expect(result.err.join("\n")).toContain("no v* tag holds a migration");
+    expect(labels(r.dir)).toEqual(["0001_a", "0001_b"]);
   });
 
   it("closes a skipped number, and reads the base from HEAD while a merge is in progress", () => {
     const r = repository();
     r.write(["0001_a", "0002_b"]);
     r.commit("base");
+    r.git("tag", "v0.1.0");
     r.git("checkout", "-q", "-b", "pr");
     r.write(["0001_a", "0002_b", "0004_skipped"]);
     r.commit("a PR that skipped 0003");

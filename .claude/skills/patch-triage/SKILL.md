@@ -131,7 +131,8 @@ acceptance belongs to the community usher, a separate agent, not to you.
    `sync-release-branch`: run `node scripts/release/sync-release-branch.mjs <minor>`. A clean merge
    opens a PR marked "clean merge, no review needed". On a conflict (exit 4) resolve the files it
    lists, stage them, run it again with `--finish`, and get one independent review of the
-   resolutions on that PR. Record the PR with `ledger.mjs done sync-release-branch --pr <n>`
+   resolutions on that PR. The PR is merged as a merge commit, never squashed
+   (`merge-when-green.mjs` does so for a `sync/` head). Record the PR with `ledger.mjs done sync-release-branch --pr <n>`
    ([the patch flow](../../../docs/release-process.md#the-patch-flow)).
 
 ### Limits

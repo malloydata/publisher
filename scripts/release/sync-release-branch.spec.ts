@@ -3,7 +3,7 @@
 
 import { afterEach, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { CLEAN, RESOLVED, run } from "./sync-release-branch.mjs";
@@ -14,7 +14,13 @@ afterEach(() => {
 });
 
 /** A bare origin with `main` (tagged v0.29.3) and `release/0.30`, and a clone to work in. */
-function repository({ conflict }: { conflict: boolean }) {
+function repository({
+  conflict,
+  allowMergeCommit = "true",
+}: {
+  conflict: boolean;
+  allowMergeCommit?: string;
+}) {
   const root = mkdtempSync(path.join(tmpdir(), "sync-release-branch-spec-"));
   dirs.push(root);
   const origin = path.join(root, "origin.git");
@@ -63,6 +69,7 @@ function repository({ conflict }: { conflict: boolean }) {
       };
     },
     gh: (args: string[]) => {
+      if (args[0] === "api") return `${allowMergeCommit}\n`;
       ghCalls.push(args);
       return "https://github.com/owner/repo/pull/9\n";
     },
@@ -97,6 +104,8 @@ describe("sync-release-branch", () => {
     );
     expect(r.flag(args, "--body")).toContain(`**${CLEAN}.**`);
     expect(r.flag(args, "--body")).not.toContain(RESOLVED);
+    expect(r.flag(args, "--body")).toContain("never a squash");
+    expect(r.flag(args, "--body")).not.toContain("conflicts:");
   });
 
   it("--dry-run reports the conflict and changes nothing", () => {
@@ -120,6 +129,19 @@ describe("sync-release-branch", () => {
 
     // Finishing before the conflict is resolved is refused.
     expect(run(["0.30", "--finish"], r.io).code).toBe(4);
+    // So is finishing when HEAD is not the sync branch.
+    const statePath = path.join(r.work, ".git", "sync-release-branch.json");
+    const state = JSON.parse(readFileSync(statePath, "utf8"));
+    writeFileSync(
+      statePath,
+      JSON.stringify({ ...state, branch: "sync/other" }),
+    );
+    const elsewhere = run(["0.30", "--finish"], r.io);
+    expect(elsewhere.code).toBe(2);
+    expect(elsewhere.message).toContain(
+      `the sync in progress is on sync/other, but HEAD is ${state.branch}`,
+    );
+    writeFileSync(statePath, JSON.stringify(state));
 
     writeFileSync(path.join(r.work, "a.txt"), "one\nPATCH\nRELEASE\nthree\n");
     r.git(r.work, "add", "a.txt");
@@ -136,8 +158,21 @@ describe("sync-release-branch", () => {
     expect(r.git(r.origin, "rev-parse", `${pushed}^2`)).toBe(main);
     const body = r.flag(r.ghCalls[0], "--body");
     expect(body).toContain(`**${RESOLVED}.**`);
-    expect(body).toContain("- `a.txt`");
+    expect(body).toContain("conflicts: `a.txt`");
+    // One commit of its own: the merge, its first parent the release branch.
+    expect(r.git(r.origin, "rev-parse", `${pushed}^1`)).toBe(
+      r.git(r.origin, "rev-parse", "release/0.30"),
+    );
     expect(body).not.toContain(CLEAN);
+  });
+
+  it("refuses loudly when the repository does not allow merge commits", () => {
+    const r = repository({ conflict: false, allowMergeCommit: "false" });
+    const result = run(["0.30"], r.io);
+    expect(result.code).toBe(1);
+    expect(result.message).toContain("allow_merge_commit");
+    expect(r.git(r.work, "branch", "--show-current")).toBe("main");
+    expect(r.ghCalls).toHaveLength(0);
   });
 
   it("refuses a malformed command line and a dirty tree", () => {

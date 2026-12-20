@@ -8,23 +8,28 @@
 //   node scripts/release/sync-release-branch.mjs <minor> --finish
 //
 // The patch agent's last ledger step (`sync-release-branch`), once the patch
-// is confirmed. It fetches, branches `sync/<minor>-<main's sha10>` from
-// `origin/release/<minor>`, and merges `origin/main` into it with
-// `git merge --no-ff` (never a rebase). On a clean merge it runs
-// renumber-migrations.mjs with `--base origin/main` (committing any renumber),
-// then `bun run test:drift` and `bun run typecheck`, pushes with an explicit
-// refspec, and opens a PR into `release/<minor>` titled
+// is confirmed. It refuses unless the repository allows merge commits
+// (`allow_merge_commit`), since a sync PR is merged as a merge commit, never
+// squashed. It fetches, branches `sync/<minor>-<main's sha10>` from
+// `origin/release/<minor>` (no upstream), and merges `origin/main` into it
+// with `git merge --no-ff` (never a rebase). On a clean merge it runs
+// renumber-migrations.mjs with `--base origin/main`, whose changes join the
+// merge commit, so the PR has one commit of its own: a merge whose second
+// parent is main. Then `bun run test:drift` and `bun run typecheck`, a push
+// with an explicit refspec, and a PR into `release/<minor>` titled
 // `chore(release): merge main (<version>) into release/<minor>`, its body
 // marked "clean merge, no review needed".
 //
 // On a conflict it stops (exit 4) and leaves the conflicted merge in the
-// working tree. The agent resolves it, stages the files, and runs `--finish`,
-// which commits the merge and goes on as above; that PR's body lists the
-// resolved files, marked "independent review of the resolutions required".
+// working tree. The agent resolves it, stages the files, and runs `--finish`
+// on the sync branch, which renumbers, commits the merge and goes on as above;
+// that PR's body lists the resolved files on a `conflicts:` line, marked
+// "independent review of the resolutions required".
 //
 // `--version` defaults to the newest `v*` tag on `origin/main`. `--dry-run`
 // reports whether the merge is clean (`git merge-tree`) and changes nothing.
-// The working tree must be clean to start.
+// The working tree must be clean to start. merge-when-green.mjs merges a
+// `sync/` PR with `--merge`, never `--squash`.
 
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -76,11 +81,15 @@ export function prBody({ minor, version, mainSha, resolved, renumbered }) {
     lines.push(`**${CLEAN}.**`);
   } else {
     lines.push(
-      `**${RESOLVED}.** The merge conflicted; these files were resolved by hand:`,
+      `**${RESOLVED}.** The merge conflicted; these files were resolved by hand, and only the resolutions need the review:`,
       "",
-      ...resolved.map((f) => `- \`${f}\``),
+      `conflicts: ${resolved.map((f) => `\`${f}\``).join(", ")}`,
     );
   }
+  lines.push(
+    "",
+    "**Merge this PR with a merge commit, never a squash.** The landing report reads the merge's second parent as `main`; a squash would carry main's changes as the release branch's own.",
+  );
   if (renumbered.length > 0) {
     lines.push(
       "",
@@ -118,8 +127,20 @@ export function run(argv, io) {
   const gitDir = path.resolve(io.cwd, git("rev-parse", "--git-dir"));
   const statePath = path.join(gitDir, STATE);
   const release = `release/${opts.minor}`;
+  const pushHint = (branch) =>
+    `fix it on ${branch}, commit, and push with \`git push origin HEAD:refs/heads/${branch}\` (never a bare push), or stop`;
 
   try {
+    // A sync PR lands as a merge commit; with merge commits off it could only be squashed.
+    const allowed = io
+      .gh(["api", "repos/{owner}/{repo}", "--jq", ".allow_merge_commit"])
+      .trim();
+    if (allowed !== "true") {
+      return {
+        code: 1,
+        message: `REFUSED: the repository setting allow_merge_commit ("Allow merge commits", Settings > General > Pull Requests) is off (${allowed || "unreadable"}). A sync PR must be merged as a merge commit, never squashed; ask the maintainer to turn the setting on.`,
+      };
+    }
     let state;
     if (opts.finish) {
       if (!fs.existsSync(statePath)) {
@@ -135,6 +156,13 @@ export function run(argv, io) {
           message: `the sync in progress is for ${state.minor}`,
         };
       }
+      const current = git("branch", "--show-current");
+      if (current !== state.branch) {
+        return {
+          code: 2,
+          message: `the sync in progress is on ${state.branch}, but HEAD is ${current || "detached"}; check out ${state.branch} first`,
+        };
+      }
       const unmerged = git("diff", "--name-only", "--diff-filter=U");
       if (unmerged) {
         return {
@@ -142,7 +170,6 @@ export function run(argv, io) {
           message: `still conflicted:\n${unmerged}\nResolve and stage them, then run --finish again.`,
         };
       }
-      git("commit", "--no-edit", "--signoff");
       fs.rmSync(statePath);
     } else {
       if (git("status", "--porcelain")) {
@@ -184,14 +211,21 @@ export function run(argv, io) {
           ].join("\n"),
         };
       }
-      git("checkout", "--quiet", "-b", branch, `origin/${release}`);
+      git(
+        "checkout",
+        "--quiet",
+        "--no-track",
+        "-b",
+        branch,
+        `origin/${release}`,
+      );
       state = { minor: opts.minor, version, branch, mainSha, resolved: [] };
+      // Not committed yet: a renumber joins the merge commit, so the sync PR
+      // is one commit, a merge whose second parent is main.
       const merge = io.sh("git", [
         "merge",
         "--no-ff",
-        "--signoff",
-        "-m",
-        prTitle(opts.minor, version),
+        "--no-commit",
         "origin/main",
       ]);
       if (merge.status !== 0) {
@@ -215,27 +249,28 @@ export function run(argv, io) {
     if (fs.existsSync(path.join(io.cwd, MIGRATIONS_PATH))) {
       const r = renumber(["--base", "origin/main"], io.cwd);
       if (r.code !== 0) {
-        return { code: 1, message: r.err.join("\n") };
+        return {
+          code: 1,
+          message: `${r.err.join("\n")}\nThe merge is left uncommitted on ${state.branch}.`,
+        };
       }
       renumbered = r.out.filter((l) => l.startsWith("renumbered "));
-      if (renumbered.length > 0) {
-        git("add", "-A", MIGRATIONS_PATH);
-        git(
-          "commit",
-          "--quiet",
-          "--signoff",
-          "-m",
-          "chore(release): renumber migrations after merging main",
-        );
-      }
+      if (renumbered.length > 0) git("add", "-A", MIGRATIONS_PATH);
     }
+    git(
+      "commit",
+      "--quiet",
+      "--signoff",
+      "-m",
+      prTitle(opts.minor, state.version),
+    );
     for (const [cmd, args] of io.checks ?? DEFAULT_CHECKS) {
       log(`running ${cmd} ${args.join(" ")}`);
       const r = io.sh(cmd, args);
       if (r.status !== 0) {
         return {
           code: 1,
-          message: `${cmd} ${args.join(" ")} failed on ${state.branch}; fix it there and push, or stop:\n${(r.stdout + r.stderr).slice(-4000)}`,
+          message: `${cmd} ${args.join(" ")} failed on ${state.branch}; ${pushHint(state.branch)}:\n${(r.stdout + r.stderr).slice(-4000)}`,
         };
       }
     }
