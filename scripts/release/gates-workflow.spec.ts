@@ -75,7 +75,10 @@ describe("release-gates.yml and GATES", () => {
     const ids = marks.map((m) => gateOf(m.prefix)?.[0]);
     expect(ids.every(Boolean)).toBe(true);
     expect(new Set(ids).size).toBe(GATES.length);
-    expect(doc.jobs.mark.needs?.length).toBe(GATES.length);
+    // `reuse` (gate-reuse.mjs) is the one need of mark's that is no gate.
+    expect(
+      doc.jobs.mark.needs?.filter((n: string) => n !== "reuse").length,
+    ).toBe(GATES.length);
   });
 
   it("reads each gate's result from that gate job", () => {
