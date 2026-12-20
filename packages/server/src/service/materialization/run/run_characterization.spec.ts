@@ -851,6 +851,71 @@ describe("two overlapping bind commits", () => {
       expect(b.hasUnreadDatabaseTables()).toBe(false);
    });
 
+   it("a bind changes a table's identity exactly when it binds another build or other data", async () => {
+      const { model, compiles } = gatedModel();
+      const b = await lifecycle(new Map([["m.malloy", model]]));
+      const bind = async (more: Record<string, unknown>) => {
+         const db = database("orders_t");
+         Object.assign(db[ADDRESS], more);
+         const commit = b.bindCompiled({
+            database: db,
+            databaseAsGiven: true,
+            observed: new Map([[ADDRESS, READ]]),
+            models: "installed",
+         });
+         await settle();
+         compiles.at(-1)?.release();
+         await commit;
+         return b.boundDataIdentities().get(ADDRESS);
+      };
+      const at = {
+         builtAddress: ADDRESS,
+         dataAsOf: "2026-11-01T00:00:00.000Z",
+      };
+      const first = await bind({
+         ...at,
+         generation: 2,
+         builtAt: "2026-11-01T00:00:00.000Z",
+      });
+      expect(
+         await bind({
+            ...at,
+            generation: 2,
+            builtAt: "2026-11-01T00:00:00.000Z",
+         }),
+      ).toBe(first);
+      // The same build, finished again by a refresh that wrote nothing.
+      expect(
+         await bind({
+            ...at,
+            generation: 2,
+            builtAt: "2026-11-01T06:00:00.000Z",
+         }),
+      ).toBe(first);
+      // Another build of the table.
+      expect(
+         await bind({
+            ...at,
+            generation: 3,
+            builtAt: "2026-11-02T00:00:00.000Z",
+         }),
+      ).not.toBe(first);
+      // Other data.
+      const third = await bind({
+         ...at,
+         generation: 3,
+         builtAt: "2026-11-02T00:00:00.000Z",
+         dataAsOf: "2026-11-03T00:00:00.000Z",
+      });
+      expect(
+         await bind({
+            ...at,
+            generation: 3,
+            builtAt: "2026-11-02T00:00:00.000Z",
+         }),
+      ).not.toBe(third);
+   });
+
    it("a failed commit does not stop the next one", async () => {
       const { model, compiles } = gatedModel();
       let failNext = true;
