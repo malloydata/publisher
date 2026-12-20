@@ -12,7 +12,17 @@
  * metrics spec's scan of code producers skips this file.
  */
 
-import { PUBLISHER_ROUTES, routeCodeWord } from "./annotation_reader";
+import {
+   deprecatedRouteCodes,
+   misplacedAndMultiDeclarationCodes,
+   placementCodes,
+} from "./annotation_placement";
+import {
+   PUBLISHER_ROUTES,
+   nearMissCode,
+   nearMissRoutes,
+   routeCodeWord,
+} from "./annotation_reader";
 
 /** `codes` with each renamed code followed by the 0.28 codes it replaces. */
 export function withFormerCodes(codes: readonly string[]): string[] {
@@ -68,7 +78,10 @@ export const RENAMED_ANNOTATION_CODES: Readonly<
    "rollup-retired-key": ["storage-retired"],
    "rollup-misplaced": ["rollup-not-a-measure"],
    "rollup-bad-value": ["rollup-invalid", "rollup-unknown-grain"],
+   // 0.28's one code for three findings, each its own route's now.
    "annotation-retired-key": ["freshness-key-unknown"],
+   "index-retired-key": ["freshness-key-unknown"],
+   "materialization-freshness-key-unknown": ["freshness-key-unknown"],
    "annotation-unparseable": ["annotation-malformed-route"],
    "annotation-bad-value": ["query-metadata-invalid"],
    "artifact-unparseable": ["report-artifact-unparsed"],
@@ -77,6 +90,19 @@ export const RENAMED_ANNOTATION_CODES: Readonly<
    "dashboard-bad-value": ["report-dashboard-columns-invalid"],
    "givens-unparseable": ["report-givens-tag-unparsed"],
 };
+
+/** The `-bad-value` codes a route's own checks write, beside the registry's. */
+const ROUTE_BAD_VALUE_CODES = [
+   "materialize-bad-value",
+   "persist-bad-value",
+   "rollup-bad-value",
+   "index-bad-value",
+   "column-bad-value",
+   "filter-bad-value",
+   "extract-bad-value",
+   "extract-misplaced",
+   "filter-misplaced",
+];
 
 function buildFormerCodeTable(): Map<string, readonly string[]> {
    const table = new Map<string, string[]>();
@@ -87,15 +113,26 @@ function buildFormerCodeTable(): Map<string, readonly string[]> {
    };
    for (const [code, former] of Object.entries(RENAMED_ANNOTATION_CODES))
       add(code, former);
+   // A route's family entries cover only the codes something writes.
+   const emitted = new Set<string>([
+      ...placementCodes(),
+      ...misplacedAndMultiDeclarationCodes(),
+      ...deprecatedRouteCodes(),
+      ...nearMissRoutes().map(nearMissCode),
+      ...ROUTE_BAD_VALUE_CODES,
+   ]);
+   const addEmitted = (code: string, former: readonly string[]) => {
+      if (emitted.has(code)) add(code, former);
+   };
    for (const route of Object.keys(PUBLISHER_ROUTES)) {
       if (route === "" || route === "!") continue;
       const word = routeCodeWord(route);
       const own = route.replaceAll("_", "-");
-      add(`${word}-misplaced`, [`${word}-invalid`]);
-      add(`${word}-multi-declaration`, [`${word}-invalid`]);
-      add(`${word}-bad-value`, [`${word}-invalid`]);
-      add(`${own}-deprecated`, [`deprecated-${own}`]);
-      add(`${word}-near-miss`, [
+      addEmitted(`${word}-misplaced`, [`${word}-invalid`]);
+      addEmitted(`${word}-multi-declaration`, [`${word}-invalid`]);
+      addEmitted(`${word}-bad-value`, [`${word}-invalid`]);
+      addEmitted(`${own}-deprecated`, [`deprecated-${own}`]);
+      addEmitted(`${word}-near-miss`, [
          `${word}-invalid`,
          MATERIALIZATION_CODE_WORDS.has(word)
             ? "materialization-near-miss"

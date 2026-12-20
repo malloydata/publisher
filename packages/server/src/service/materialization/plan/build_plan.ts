@@ -65,7 +65,7 @@ import {
 } from "./incremental_policy";
 import { nearMissGateLines } from "./load_gate_text";
 import { modelAnnotationFindings } from "../../model/model_annotation_findings";
-import { QUERY_METADATA_INVALID_CODE } from "../domain/query_metadata_group";
+import { QUERY_METADATA_BAD_VALUE_CODE } from "../domain/query_metadata_group";
 import {
    MATERIALIZE_BAD_VALUE_CODE,
    MATERIALIZE_NOT_BUILT_CODE,
@@ -176,7 +176,7 @@ import {
 import { pairLeafCheckFailure } from "../domain/column_contract";
 import { SourceMap } from "../text/source_map";
 import { baseChainOf, freshnessFactsOf } from "./freshness_facts";
-import { FRESHNESS_KEY_UNKNOWN_CODE } from "./freshness_checks";
+import { MODEL_FRESHNESS_RETIRED_CODE } from "./freshness_checks";
 import { overlayKey } from "../../core/overlay_key";
 import { deletingWindowsOf } from "./rolling_window";
 import {
@@ -797,7 +797,7 @@ async function collectGeneratedMaterialize(
             (r) =>
                !(
                   "malformed" in r.outcome &&
-                  r.outcome.malformed === QUERY_METADATA_INVALID_CODE &&
+                  r.outcome.malformed === QUERY_METADATA_BAD_VALUE_CODE &&
                   typedMetadata.has(r.sourceID)
                ),
          )
@@ -1582,7 +1582,7 @@ function addModelFreshnessFindings(
       addAnnotationFinding(parts, {
          route: "materialize",
          outcome: "unservable",
-         code: FRESHNESS_KEY_UNKNOWN_CODE,
+         code: MODEL_FRESHNESS_RETIRED_CODE,
          message:
             `## ${path.join(".")} is no longer read: a table's freshness is ` +
             `its own declaration, else materialization.freshness in ` +
@@ -2251,13 +2251,13 @@ function typedQueryMetadataFindings(
 ): readonly { at?: DocumentLocation }[] {
    return modelAnnotationFindings(authorDef).filter(
       (f) =>
-         f.code === QUERY_METADATA_INVALID_CODE && f.route === "materialize",
+         f.code === QUERY_METADATA_BAD_VALUE_CODE && f.route === "materialize",
    );
 }
 
 /** Whether `finding` is a plan refusal the near-miss scan already reports. */
 function typedQueryMetadataRefusal(finding: { code?: string }): boolean {
-   return finding.code === QUERY_METADATA_INVALID_CODE;
+   return finding.code === QUERY_METADATA_BAD_VALUE_CODE;
 }
 
 /**

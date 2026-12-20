@@ -209,7 +209,7 @@ describe("a load its invalid annotations refuse", () => {
          if (name.includes("freshness") || name.includes("#(index)")) {
             // The freshness line comes after the plan's, as on the main thread.
             expect((after as { message: string }).message).toMatch(
-               /\[(freshness-[a-z-]+|annotation-retired-key)\]/,
+               /\[(freshness-[a-z-]+|index-retired-key)\]/,
             );
          }
       }, 60000);

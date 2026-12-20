@@ -38,7 +38,7 @@ import {
 import { readRoute, storageOf } from "../materialization/plan/declaration";
 import {
    PLAIN_PROPERTY,
-   QUERY_METADATA_INVALID_CODE,
+   QUERY_METADATA_BAD_VALUE_CODE,
    queryMetadataValueProblem,
 } from "../materialization/domain/query_metadata_group";
 import {
@@ -645,7 +645,7 @@ function extractNote(
                   // a boolean or a date fails the load, never carried.
                   return {
                      line: w.line,
-                     code: QUERY_METADATA_INVALID_CODE,
+                     code: QUERY_METADATA_BAD_VALUE_CODE,
                      problem: queryMetadataValueProblem(k),
                   };
                }

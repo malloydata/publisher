@@ -103,7 +103,7 @@ import {
 } from "../governance/authorize";
 import {
    invalidQueryMetadataProperties,
-   QUERY_METADATA_INVALID_CODE,
+   QUERY_METADATA_BAD_VALUE_CODE,
    queryMetadataValueProblem,
 } from "../materialization/domain/query_metadata_group";
 import { parseRouteTag, routeGroup } from "../core/annotations/motly";
@@ -910,7 +910,7 @@ function oldKeyFormFindingsByNote(
             placement,
          })
             // Judged on the value in effect, below.
-            .filter((form) => form.code !== QUERY_METADATA_INVALID_CODE)
+            .filter((form) => form.code !== QUERY_METADATA_BAD_VALUE_CODE)
             .map((form) => ({
                route,
                outcome: "malformed" as const,
@@ -1003,7 +1003,7 @@ function typedQueryMetadataFindings(
          out.push({
             route,
             outcome: "malformed",
-            code: QUERY_METADATA_INVALID_CODE,
+            code: QUERY_METADATA_BAD_VALUE_CODE,
             message:
                written?.form?.message ?? queryMetadataValueProblem(property),
             rewrite:

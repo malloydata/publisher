@@ -1479,14 +1479,6 @@ export const ANNOTATION_PROBLEMS = [
 ] as const;
 export type AnnotationProblem = (typeof ANNOTATION_PROBLEMS)[number];
 
-/** A route's code for `problem`: `secure-misplaced`, `persist-bad-value`. */
-export function routeProblemCode(
-   route: string,
-   problem: AnnotationProblem,
-): string {
-   return `${route === "annotation" ? route : routeCodeWord(route)}-${problem}`;
-}
-
 export const MATERIALIZE_BAD_VALUE_CODE = "materialize-bad-value";
 export const PERSIST_BAD_VALUE_CODE = "persist-bad-value";
 export const ROLLUP_BAD_VALUE_CODE = "rollup-bad-value";

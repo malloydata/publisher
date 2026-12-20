@@ -65,7 +65,7 @@ import {
    readColumnNote,
 } from "../core/annotations/column_note";
 import { lastQueryMetadataWrite } from "../core/annotations/old_key_forms";
-import { QUERY_METADATA_INVALID_CODE } from "../materialization/domain/query_metadata_group";
+import { QUERY_METADATA_BAD_VALUE_CODE } from "../materialization/domain/query_metadata_group";
 import { parseMalloynb } from "../deprecated/malloynb";
 import { CANONICAL_AUTHORIZE_ROUTES } from "../governance/authorize_routes";
 import {
@@ -2606,7 +2606,7 @@ function declarationsOf(
             // `#(materialize)` (old_key_forms.ts). A rewritten `storage=`
             // declaration has no such note, so it keeps its own placement.
             const typed =
-               code === QUERY_METADATA_INVALID_CODE
+               code === QUERY_METADATA_BAD_VALUE_CODE
                   ? typedQueryMetadataForm(def, message)
                   : undefined;
             if (!typed) {

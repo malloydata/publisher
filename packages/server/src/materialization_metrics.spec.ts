@@ -96,7 +96,7 @@ import {
 } from "./test_helpers/metrics_harness";
 import {
    deprecatedRouteCodes,
-   invalidCodes,
+   misplacedAndMultiDeclarationCodes,
    placementCodes,
    ownedTagCodes,
    parseCodes,
@@ -1106,7 +1106,9 @@ const TEMPLATED: Readonly<Record<string, readonly string[]>> = {
    "service/core/annotations/annotation_placement.ts: `${routeCodeWord(route)}-misplaced`":
       placementCodes(),
    "service/core/annotations/annotation_placement.ts: `${routeCodeWord(route)}-multi-declaration`":
-      invalidCodes().filter((c) => c.endsWith("-multi-declaration")),
+      misplacedAndMultiDeclarationCodes().filter((c) =>
+         c.endsWith("-multi-declaration"),
+      ),
    "service/core/annotations/annotation_placement.ts: `${routeCodeWord(route)}-unparseable`":
       parseCodes(),
    "service/core/annotations/annotation_reader.ts: `${routeCodeWord(route)}-near-miss`":

@@ -761,20 +761,6 @@ function guessedNearMissRoute(text: string): string {
 }
 
 /**
- * Refuse a model load carrying any {@link collectAuthorizeNearMisses} spelling.
- *
- * Names every finding at once, so one reload fixes them all.
- */
-/**
- * One near-miss spelling as the load refusal names it: its first line and the
- * gate it meant, or `undefined` when `text` is not a gate near miss. For a
- * surface that reports the refusal per note (`compile_model` at `file` scope).
- */
-export function gateNearMissOf(text: string): string | undefined {
-   return gateNearMiss(text)?.message;
-}
-
-/**
  * The gate a near-miss spelling meant, and the message naming it, or
  * `undefined` when `text` is not a gate near miss.
  */
@@ -792,6 +778,11 @@ export function gateNearMiss(
    };
 }
 
+/**
+ * Refuse a model load carrying any {@link collectAuthorizeNearMisses} spelling.
+ *
+ * Names every finding at once, so one reload fixes them all.
+ */
 export function assertNoAuthorizeNearMisses(found: readonly string[]): void {
    if (found.length === 0) return;
    const unique = [...new Set(found)];

@@ -9160,7 +9160,7 @@ components:
           description: "A stable kebab-case name of the check that made the problem (for example `field-not-found`,
             `artifact-bad-value`, `materialize-reads-current-time` or `persist-reads-current-time` on a stored relation served as of its
             build, by the spelling that declared it (see `BuildPlanEntry.asOfBuild`), or `render-tag` on every render-tag finding; every report finding has a
-            `report-…` code of its own). Absent when the check names none. The set is open: treat a code you do
+            code of its own: `report-…` for the report's structure, `artifact-…`, `givens-…` or `dashboard-…` for its tags). Absent when the check names none. The set is open: treat a code you do
             not know as a problem like any other."
         modelPath:
           x-audience: [host, public]

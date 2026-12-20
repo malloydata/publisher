@@ -82,7 +82,7 @@ export interface NotebookLintFinding {
 export const CELLS_REMOVED = "report-cells-removed" as const;
 
 /** The code of the finding for a `layout=` value Publisher does not know. */
-export const LAYOUT_UNKNOWN = "artifact-bad-value" as const;
+export const LAYOUT_BAD_VALUE = "artifact-bad-value" as const;
 
 /**
  * Why a linear tag with no `tiles` makes no report, after its `Line N:`: the
@@ -612,7 +612,7 @@ export function lintNotebookText(
       ) {
          add(
             line,
-            LAYOUT_UNKNOWN,
+            LAYOUT_BAD_VALUE,
             `\`layout=${declaredLayout}\` is not a layout Publisher knows (grid, linear), so the tag's other properties decide it. Fix: write \`layout="grid"\` or \`layout="linear"\`.`,
             "error",
          );
@@ -647,7 +647,7 @@ export function lintNotebookText(
       if (tag.status === "cells-removed")
          return tag.unknownLayout !== undefined
             ? [
-                 LAYOUT_UNKNOWN,
+                 LAYOUT_BAD_VALUE,
                  `\`layout=${tag.unknownLayout}\` is not a layout Publisher knows (grid, linear), and the tag lists no tiles, so this file is not a report. Fix: write \`layout="grid"\` or \`layout="linear"\`, and list the tiles in \`tiles=[…]\`.`,
               ]
             : [CELLS_REMOVED, CELLS_REMOVED_MESSAGE];

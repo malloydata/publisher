@@ -162,7 +162,9 @@ const SHARED_MISMATCH = "freshness-shared-table-mismatch";
 const MAX_BELOW_WINDOW = "freshness-max-below-window";
 const FALLBACK_NOT_ALLOWED = "freshness-fallback-not-allowed";
 const MATERIALIZATION_KEY_UNKNOWN = "materialization-key-unknown";
-const FRESHNESS_KEY_UNKNOWN = "annotation-retired-key";
+const MODEL_FRESHNESS_RETIRED = "annotation-retired-key";
+const INDEX_REFRESH_RETIRED = "index-retired-key";
+const MANIFEST_FRESHNESS_KEY_UNKNOWN = "materialization-freshness-key-unknown";
 const MAX_BELOW_GAP = "freshness-max-below-schedule-gap";
 
 describe("resolution: own declaration, else the package default", () => {
@@ -174,7 +176,7 @@ describe("resolution: own declaration, else the package default", () => {
 source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
 `);
       expect(entry(pkg, "daily")?.freshness ?? null).toBeNull();
-      const told = warnings(pkg, FRESHNESS_KEY_UNKNOWN);
+      const told = warnings(pkg, MODEL_FRESHNESS_RETIRED);
       expect(told.map((w) => w.message).join("\n")).toContain(
          "## freshness is no longer read",
       );
@@ -651,7 +653,7 @@ source: plain is ${ROWS} extend {
 }
 `);
       expect(lines(message, FALLBACK_NOT_ALLOWED)).toHaveLength(1);
-      expect(lines(message, FRESHNESS_KEY_UNKNOWN)[0]).toContain(
+      expect(lines(message, INDEX_REFRESH_RETIRED)[0]).toContain(
          'refresh="full"',
       );
    });
@@ -664,7 +666,7 @@ source: plain is ${ROWS} extend {
 }
 `);
       expect(warnings(pkg, FALLBACK_NOT_ALLOWED)).toEqual([]);
-      expect(warnings(pkg, FRESHNESS_KEY_UNKNOWN)).toEqual([]);
+      expect(warnings(pkg, INDEX_REFRESH_RETIRED)).toEqual([]);
    });
 });
 
@@ -689,7 +691,7 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum
                m.includes("#(materialize) freshness.max"),
          ),
       ).toBe(true);
-      const [check] = lines(message, FRESHNESS_KEY_UNKNOWN);
+      const [check] = lines(message, MANIFEST_FRESHNESS_KEY_UNKNOWN);
       expect(check).toContain('"materialization.freshness.check"');
    });
 
@@ -700,7 +702,7 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum
          queryMetadata: { team: "core" },
       });
       expect(warnings(pkg, MATERIALIZATION_KEY_UNKNOWN)).toEqual([]);
-      expect(warnings(pkg, FRESHNESS_KEY_UNKNOWN)).toEqual([]);
+      expect(warnings(pkg, MANIFEST_FRESHNESS_KEY_UNKNOWN)).toEqual([]);
    });
 });
 
@@ -917,7 +919,7 @@ source: plain is ${ROWS} extend {
       expect(
          problems.filter(
             (p) =>
-               p.code === FRESHNESS_KEY_UNKNOWN &&
+               p.code === INDEX_REFRESH_RETIRED &&
                p.message.includes('refresh="full"'),
          ),
       ).toHaveLength(1);

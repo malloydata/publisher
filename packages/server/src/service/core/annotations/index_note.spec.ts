@@ -476,7 +476,7 @@ describe("the index rule on a loaded package", () => {
 }
 `);
          const message = (error as Error).message;
-         expect(message).toContain("[annotation-retired-key]");
+         expect(message).toContain("[index-retired-key]");
          expect(message).toContain("[freshness-fallback-not-allowed]");
          expect(message).not.toContain("[index-bad-value]");
       },

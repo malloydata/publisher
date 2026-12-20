@@ -510,7 +510,7 @@ export function checksStatementNotes(route: string): boolean {
  * `<route>-multi-declaration` code
  * {@link statementRouteFindings} can write.
  */
-export function invalidCodes(): string[] {
+export function misplacedAndMultiDeclarationCodes(): string[] {
    const statement = Object.keys(PUBLISHER_ROUTES)
       .filter(checksStatementNotes)
       .map(multiDeclarationCode);

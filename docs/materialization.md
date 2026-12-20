@@ -1015,7 +1015,7 @@ The code says which outcome it is:
 
 | Outcome                                                                       | Codes                                                                                                                                                                                                                                        |
 | ----------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Fails the load, never a warning                                               | `*-misplaced`, `*-multi-declaration`, `*-bad-value`, `*-unknown-key`, `*-retired-key`, `persist-retired`, `*-unparseable`, `rollup-misplaced`, `rollup-bad-value`, `rollup-not-mergeable`, `materialization-table-collision`, `materialization-near-miss` |
+| Fails the load, never a warning                                               | `*-misplaced`, `*-multi-declaration`, `*-bad-value`, `*-unknown-key`, `*-retired-key`, `persist-retired`, `*-unparseable`, `rollup-misplaced`, `rollup-bad-value`, `rollup-not-mergeable`, `materialization-table-collision`, `materialize-near-miss`, `persist-near-miss`, `rollup-near-miss`, `extract-near-miss`, `column-near-miss` |
 | Refused alone, severity `warn`, and a `refusedSources` record with its reason | `persist-not-built`, `materialize-not-built`, `rollup-not-built`, `persist-view-not-built`, `persist-query-not-built`, `materialize-view-not-built`, `materialize-query-not-built`                                                           |
 
 **A source with an unbound parameter is never stored.** A source that declares a parameter with no value (`source: s(x::number) is …`) is refused `free_parameter` on every mechanism (`#(materialize)`, a `#(rollup)` of it), whether or not its rows read the parameter, and its queries are answered live. A source whose parameters are all bound (`source: east is s(x is 1) -> { select: * }`) is an ordinary source.
@@ -1566,7 +1566,7 @@ not read and not reported.
 > `freshness` (with `window` and `fallback`) and the deprecated `queryMetadata` fails the load,
 > `freshness.max` with its own message pointing to the table's annotation. Under a schedule, a table built only from the package's stored tables is skipped when
 > none has new data. In 0.26.0 the schedule and key rules warn (`freshness-schedule-with-window`,
-> `materialization-key-unknown`, `annotation-retired-key`), and a fallback beside a schedule is
+> `materialization-key-unknown`, `materialization-freshness-key-unknown`), and a fallback beside a schedule is
 > allowed; the rest is not built; see [freshness §2](freshness.md#2-as-built) and
 > [§3](freshness.md#3-planned-freshness-design-v1).
 

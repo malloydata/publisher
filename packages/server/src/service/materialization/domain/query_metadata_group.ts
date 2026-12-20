@@ -16,8 +16,15 @@ import type { Tag } from "@malloydata/malloy-tag";
  * route that declares one (`#(materialize)`, `#(extract)`, `##`, `#@`) and
  * in publisher.json: a name that is not plain, or a value that is not a
  * string.
+ *
+ * Reserved: `annotation-bad-value` is this finding's code and no other's.
+ * build_plan.ts, extract_scan.ts and annotation_near_miss.ts dispatch on it
+ * (to de-duplicate the one query_metadata finding a note makes on several
+ * paths), so a check across routes with a different bad value takes a code
+ * of its own route instead. annotation_code_grammar.spec.ts holds this file
+ * to being its one producer.
  */
-export const QUERY_METADATA_INVALID_CODE = "annotation-bad-value";
+export const QUERY_METADATA_BAD_VALUE_CODE = "annotation-bad-value";
 
 /** The problem with `query_metadata.<property>`, on every route. */
 export function queryMetadataValueProblem(property: string): string {
@@ -54,7 +61,7 @@ export function readQueryMetadataGroup(
       if (!PLAIN_PROPERTY.test(property) || text === undefined) {
          return {
             problem: queryMetadataValueProblem(property),
-            code: QUERY_METADATA_INVALID_CODE,
+            code: QUERY_METADATA_BAD_VALUE_CODE,
          };
       }
       queryMetadata[property] = text;

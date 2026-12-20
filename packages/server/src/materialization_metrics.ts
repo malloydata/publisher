@@ -166,6 +166,7 @@ export const ANNOTATION_FINDING_CODES = [
    "contract-near-miss",
    // A model file's `## freshness`, no longer read (freshness v1).
    "annotation-retired-key",
+   "materialization-freshness-key-unknown",
    // A valid annotation not built here.
    "persist-not-built",
    "persist-view-not-built",

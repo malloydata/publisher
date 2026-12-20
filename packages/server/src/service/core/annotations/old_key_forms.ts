@@ -20,7 +20,7 @@
 
 import {
    PLAIN_PROPERTY,
-   QUERY_METADATA_INVALID_CODE,
+   QUERY_METADATA_BAD_VALUE_CODE,
    queryMetadataValueProblem,
 } from "../../materialization/domain/query_metadata_group";
 // A deep import: the statement parser, which keeps whether a value was
@@ -324,7 +324,7 @@ function invalidQueryMetadata(a: Assignment): OldKeyForm | undefined {
       written,
       rewrite,
       line: a.line,
-      code: QUERY_METADATA_INVALID_CODE,
+      code: QUERY_METADATA_BAD_VALUE_CODE,
       message: queryMetadataValueProblem(name),
    });
    if (a.path.length > 2 || !PLAIN_PROPERTY.test(name)) {

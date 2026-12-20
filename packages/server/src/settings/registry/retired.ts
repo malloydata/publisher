@@ -59,7 +59,7 @@ export const RETIRED_SETTINGS: readonly RetiredSetting[] = [
       flags: ["--persist-storage-mode"],
       takesValue: true,
       file: "persist.storageMode",
-      now: "a storage= declaration fails the load (materialize-retired-key): write #(extract) into=…",
+      now: "a storage= declaration fails the load (the route's -retired-key): write #(extract) into=…",
    },
    {
       key: "persist.collisionEnforcementEnabled",

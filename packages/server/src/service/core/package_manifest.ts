@@ -19,7 +19,7 @@ import { ImportOutsidePackageError, readPackageURL } from "../../utils";
 import { codedLine } from "./annotations/annotation_reader";
 import {
    PLAIN_PROPERTY,
-   QUERY_METADATA_INVALID_CODE,
+   QUERY_METADATA_BAD_VALUE_CODE,
    queryMetadataValueProblem,
 } from "../materialization/domain/query_metadata_group";
 import {
@@ -348,7 +348,7 @@ function parseQueryMetadata(
          throw new PackageManifestError(
             codedLine(
                `${label} in ${PACKAGE_MANIFEST_NAME}: ${queryMetadataValueProblem(name)}`,
-               QUERY_METADATA_INVALID_CODE,
+               QUERY_METADATA_BAD_VALUE_CODE,
             ),
             400,
          );
@@ -394,7 +394,8 @@ export function parsePackageMaterialization(
 /** Any key under `materialization` the package does not read (check 7). */
 export const MATERIALIZATION_KEY_UNKNOWN_CODE = "materialization-key-unknown";
 /** Any key in `materialization.freshness` the package does not read (check 8). */
-export const MANIFEST_FRESHNESS_KEY_UNKNOWN_CODE = "annotation-retired-key";
+export const MATERIALIZATION_FRESHNESS_KEY_UNKNOWN_CODE =
+   "materialization-freshness-key-unknown";
 
 /** The keys `materialization` takes; `queryMetadata` is deprecated, and warns there. */
 const MATERIALIZATION_KEYS: ReadonlySet<string> = new Set([
@@ -458,7 +459,7 @@ export function materializationKeyFindings(
          continue;
       }
       out.push({
-         code: MANIFEST_FRESHNESS_KEY_UNKNOWN_CODE,
+         code: MATERIALIZATION_FRESHNESS_KEY_UNKNOWN_CODE,
          message:
             `"materialization.freshness.${key}" in ${PACKAGE_MANIFEST_NAME} is ` +
             `not read: the package default takes only "window" and ` +

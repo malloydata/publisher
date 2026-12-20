@@ -211,7 +211,9 @@ problem fail the load on every route; until it lands, the outcomes below are the
 |---|---|---|
 | `-misplaced`, `-multi-declaration`, `-unparseable`, `-unknown-key`, `-bad-value`, `-retired`, `-retired-key` | fails the load, on a route whose `enforcement` is `fail`; warns on one whose enforcement is `warn` (`#(filter)`, `#(agent-hidden)`, `##(filters)`). A Publisher-owned tag on the `#` route (`given-control-unknown-key`, `drill-unknown-key`, `dashboard-unknown-key`) and a report tag's finding (`artifact-unknown-key`, `givens-unparseable`) warn, or fail `/compile`, as [reports.md](reports.md) says | the load error; `warn` where it warns |
 | `-deprecated` | warns: the old spelling is still read as before, and the message names the rewrite | `warn` |
-| `-near-miss` | fails the load for a materialization route (`materialize`, `persist`, `rollup`, `extract`, `column`) and for a bare tag named for any owned route (`# doc Revenue`); warns for any other route, a governance route's near miss included; a gate's near miss (`authorize-near-miss`, `access-filter-near-miss`) is refused by the gate check | both |
+| `-near-miss` | two outcomes until D1 lands. Fails the load: a materialization route's (`materialize`, `persist`, `rollup`, `extract`, `column`), `#(index)`'s (`index-near-miss`, the index rule), a bare tag named for any owned or reserved route (`# doc Revenue`, `# test`), and a gate's (`authorize-near-miss`, `access-filter-near-miss`, refused by the gate check). Warns: any other route's near miss, a governance route's and a reserved route's (`#(tests)`) included | both |
+| `annotation-unparseable` (a prefix Malloy cannot route, `#percent`) | warns | `warn` |
+| `annotation-retired-key` on a model file's `## freshness` | warns: it is no longer read | `warn` |
 
 Where it is enforced: the taxonomy is written down beside the codes in `annotation_reader.ts`
 (above `ANNOTATION_PROBLEMS`), and every finding `readRouteTag` makes for an unknown or retired key

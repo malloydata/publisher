@@ -4,7 +4,7 @@
 import { describe, expect, it } from "bun:test";
 import { PackageManifestError } from "../../errors";
 import { annotationNearMisses } from "./annotation_near_miss";
-import { QUERY_METADATA_INVALID_CODE } from "../materialization/domain/query_metadata_group";
+import { QUERY_METADATA_BAD_VALUE_CODE } from "../materialization/domain/query_metadata_group";
 import {
    assertQueryMetadataStrings,
    materializationWithQueryMetadata,
@@ -20,7 +20,7 @@ import {
 describe("a model's or a source's query_metadata that is not a string", () => {
    const findings = (text: string, placement: "model" | "source") =>
       annotationNearMisses([{ text, placement, subject: "s" }])
-         .filter((f) => f.code === QUERY_METADATA_INVALID_CODE)
+         .filter((f) => f.code === QUERY_METADATA_BAD_VALUE_CODE)
          .map((f) => [f.outcome, f.message, f.rewrite]);
 
    it("fails the load, quoting the value exactly as written", () => {

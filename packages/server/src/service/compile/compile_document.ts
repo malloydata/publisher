@@ -38,7 +38,7 @@ import { extractSourcesFromModelDef } from "../model/source_extraction";
 import {
    CELLS_REMOVED,
    CELLS_REMOVED_MESSAGE,
-   LAYOUT_UNKNOWN,
+   LAYOUT_BAD_VALUE,
    notebookLintProblems,
 } from "../reports/notebook_lint";
 import { readReportTagOfText, type ReportLayout } from "../reports/report";
@@ -200,7 +200,7 @@ function cellsRemovedProblems(source: string): LogMessage[] {
    const problems = notebookLintProblems("document.malloy", source, "").filter(
       // A tag naming an unknown layout is reported as that instead (`report.ts`).
       (problem) =>
-         problem.code === CELLS_REMOVED || problem.code === LAYOUT_UNKNOWN,
+         problem.code === CELLS_REMOVED || problem.code === LAYOUT_BAD_VALUE,
    );
    return problems.length > 0
       ? problems
