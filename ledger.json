@@ -67,7 +67,7 @@
       "doneCheck": "test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset",
       "status": "claimed",
       "claimedBy": "coordinator",
-      "leaseUntil": "2026-12-20T09:00:00Z",
+      "leaseUntil": "2026-12-20T06:10:00Z",
       "outputs": {
         "pr": 2807,
         "head": "36c4169795f407c65885d4b55df8fb6472bc6bab"
