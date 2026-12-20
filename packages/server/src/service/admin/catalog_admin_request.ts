@@ -10,7 +10,7 @@
 import { sha256Hex } from "../address/digest";
 import { reservedCatalogNameRefusal } from "../core/reserved_catalog_names";
 import { containsStatementSeparator } from "../duckdb/single_select";
-import type { LoadFormat, LoadOptions } from "./storage_table_load";
+import type { LoadFormat, LoadOptions } from "./storage_table_sql";
 
 /** An admin refusal: its HTTP status, the machine-readable `reason`, the `detail` a caller can act on, and any response `headers`. */
 export class CatalogAdminError extends Error {

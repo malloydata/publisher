@@ -87,7 +87,6 @@ import {
    type LoadResult,
    CommittedLoadError,
    FlushOutcomeUnknownError,
-   LoadRefusalError,
    PostApplyError,
    checkFilesPresent,
    compactionMessage,
@@ -97,9 +96,9 @@ import {
    flushCommittedLoad,
    loadStorageTable,
    mergeStorageTable,
-   quotedList,
    tableFileMissing,
 } from "./storage_table_load";
+import { LoadRefusalError, quotedList } from "./storage_table_sql";
 import { runSQLBounded } from "../core/bounded_sql";
 import {
    attachableCatalogName,

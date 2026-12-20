@@ -808,6 +808,7 @@ const LEFT_MATERIALIZATION = [
    "service/query/live_big_integers.ts",
    "service/query/live_float4.ts",
    "service/admin/storage_table_load.ts",
+   "service/admin/storage_table_sql.ts",
 ].map((f) => path.join(SRC_DIR, f));
 
 /** A dialect's own SQL text: its port row, outside the literal counts. */
