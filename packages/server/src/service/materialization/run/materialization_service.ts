@@ -464,6 +464,7 @@ async function storedReadFor(
          const dataAsOf = anchors[id]?.dataAsOf;
          // The build read: its generation; an entry written before stored
          // generations (read through 0.28.x) is named by its builtAt.
+         // deprecation:stored-entry-without-generation
          const generation = isGeneration(entry?.generation)
             ? entry.generation
             : undefined;
@@ -1741,6 +1742,7 @@ export class MaterializationService {
             withBoundTables(incremental, pkg, {
                echoed: opts.ledger !== undefined,
                orchestrated,
+               referenceManifest: opts.referenceManifest,
             });
             await this.withReseedRecords(incremental, {
                environmentId,
@@ -2157,6 +2159,15 @@ export class MaterializationService {
                Object.values(incrementalPriors),
             );
          }
+         // Every generation a run of the package recorded writing, so the
+         // minter never hands out one a run swapped in and never committed.
+         const writtenGenerations = (
+            await this.committer.writeRecords(environmentId, packageName, id)
+         ).flatMap((r) =>
+            r.generation !== undefined
+               ? [{ address: r.sourceEntityId, generation: r.generation }]
+               : [],
+         );
          let recheck: Record<string, BuildInstruction>;
          let confirmExists: Record<string, BuildInstruction>;
          let resettleSkips: (() => Record<string, SkipReason>) | undefined;
@@ -2219,6 +2230,7 @@ export class MaterializationService {
                      },
                      incompatible,
                      incrementalPriors,
+                     writtenGenerations,
                   },
                ),
             () => incompatibleTablesOf(pkg, priorEntries),
@@ -2330,29 +2342,37 @@ export class MaterializationService {
     */
    /**
     * Where an incremental run records each full rebuild before its swap
-    * (`noteReseed`, RESEEDED_TABLES_KEY), and, for a host's run that echoes
-    * no ledger, the bound boundaries less any built before a run here
-    * rebuilt its table in full. A standalone run's boundaries are read
-    * through the same records later (newestIncrementalEntries).
+    * (`noteReseed`, a `rebuilt` write record at the generation it writes),
+    * and, for a host's run that echoes no ledger, the bound boundaries less
+    * any whose table a run here rebuilt in full since its build. A
+    * standalone run's boundaries are read through the same records later
+    * (newestIncrementalEntries).
     */
    private async withReseedRecords(
       incremental: IncrementalRunContext,
       run: { environmentId: string; packageName: string; id: string },
    ): Promise<void> {
       const { environmentId, packageName, id } = run;
-      incremental.noteReseed = (physicalTableName) =>
-         this.claims.recordReseed(id, physicalTableName);
+      incremental.noteReseed = (record) => this.claims.recordReseed(id, record);
       if (!incremental.boundLedger || !incremental.boundEntries) return;
-      const rebuiltSince = await this.committer.reseededAfter(
+      const rebuilt = await this.committer.rebuiltSince(
          environmentId,
          packageName,
          id,
       );
       incremental.boundLedger = indexBoundLedger(
-         [...incremental.boundEntries.values()].filter(
-            (e) =>
-               !e.ledger ||
-               !rebuiltSince(e.ledger.physicalTableName, e.builtAt),
+         [...incremental.boundEntries].flatMap(([address, e]) =>
+            !e.ledger ||
+            !rebuilt({
+               physicalTableName: e.ledger.physicalTableName,
+               address: e.builtAddress ?? address,
+               generation: isGeneration(e.generation)
+                  ? e.generation
+                  : undefined,
+               builtAt: e.builtAt,
+            })
+               ? [e]
+               : [],
          ),
       );
    }
@@ -2775,7 +2795,16 @@ export class MaterializationService {
          entries,
          failures,
          carried,
-         startedAt,
+         new Map<string, number | undefined>([
+            ...derived.instructions.map((i): [string, number | undefined] => [
+               i.sourceEntityId,
+               isGeneration(i.generation) ? i.generation : undefined,
+            ]),
+            ...derived.extracts.map((o): [string, number] => [
+               o.planned.sourceEntityId,
+               o.generation,
+            ]),
+         ]),
       );
       // Auto-run refusals ride the run's free-form metadata, not the manifest
       // a strict-schema caller parses. Orchestrated refusals are in
@@ -3622,9 +3651,32 @@ function priorMergeKeysOf(
 function withBoundTables(
    incremental: IncrementalRunContext,
    pkg: Pick<MaterializationPackage, "boundTables" | "noteIncrementalCheck">,
-   run: { echoed: boolean; orchestrated: boolean },
+   run: {
+      echoed: boolean;
+      orchestrated: boolean;
+      referenceManifest?: ManifestReference[];
+   },
 ): void {
    const bound = pkg.boundTables?.();
+   if (run.orchestrated && run.referenceManifest) {
+      // A moved reference (its builtAddress not its key) proves no build
+      // at its key: its generation counts at another address.
+      incremental.referenceEntries = incrementalEntriesOf(
+         run.referenceManifest.map((ref) => [
+            ref.sourceEntityId,
+            {
+               ...(ref.ledger ? { ledger: ref.ledger } : {}),
+               ...(ref.builtAt ? { builtAt: ref.builtAt } : {}),
+               ...(ref.generation !== undefined
+                  ? { generation: ref.generation }
+                  : {}),
+               ...(typeof ref.builtAddress === "string"
+                  ? { builtAddress: ref.builtAddress }
+                  : {}),
+            },
+         ]),
+      );
+   }
    incremental.priorLateRows = bound?.boundLateRows();
    incremental.noteIncrementalCheck = (sourceEntityId, finding) =>
       pkg.noteIncrementalCheck?.(sourceEntityId, finding);
