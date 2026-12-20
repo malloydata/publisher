@@ -31,6 +31,9 @@ At a glance:
 5. **Close out.** Costs, a short retrospective, and follow-ups. Problems found later ship as patch
    releases.
 
+Changes to the annotation surface and the API surface need the maintainer's review, enforced by
+[`.github/CODEOWNERS`](../.github/CODEOWNERS), which lists exactly those files.
+
 ## Issues, labels and states
 
 The issue is the queue: an agent picks work up from an issue and reports back on it, and nothing is
