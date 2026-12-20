@@ -17,6 +17,15 @@
 //   train.mjs add --resume [--branch …] [--dir …]
 //   train.mjs checkpoint [--sha <ref>] [--branch …] [--dir …]
 //   train.mjs replay [--execute] [--checkpoint <commit|tree>] [--accept-gates <run-id>] [--main <b>] [--branch …] [--dir …]
+//   train.mjs bisect --test "<command>" [--execute] [--good <ref>] [--branch …] [--dir …]
+//
+// `bisect` finds the first commit of the train's first-parent history since
+// the last green checkpoint (or --good) whose tree fails `--test`, a shell
+// command run at the root of a scratch worktree (it installs and builds what
+// it needs; ignored files such as node_modules stay between runs). Each
+// commit is named by its boarding. The default is a dry run: it lists the
+// candidates and the runs a search takes. --execute runs the test on the tip
+// first, then halves the range, assuming the checkpoint passed.
 //
 // `--accept-gates <run-id>` is the maintainer's waiver of the macOS/Windows
 // gate for one replay: it names a release-gates run on the checkpoint whose
@@ -665,6 +674,54 @@ export function renderMarkdown(m) {
   return `${out.join("\n")}\n`;
 }
 
+// ------------------------------------------------- bisect: pure parts
+
+/** What one commit of the train's first-parent history is, for a person:
+ * the boarding (or build step) it made, a merge of something else (main), or
+ * a commit straight on the train. `parents` as `git rev-list --parents`. */
+export function describeCommit(m, commit, parents) {
+  const b = (m.boardings ?? []).find((x) => x.commit === commit);
+  if (b) {
+    return {
+      pr: b.pr,
+      what: `#${b.pr} ${b.title}${b.delta ? " (delta)" : ""} at ${b.sha.slice(0, 12)}`,
+    };
+  }
+  const s = (m.steps ?? []).find((x) => x.commit === commit);
+  if (s) return { pr: s.pr, what: `step ${s.step}: #${s.pr} ${s.title}` };
+  if (parents.length === 2) {
+    return { pr: null, what: `a merge of ${parents[1].slice(0, 12)}` };
+  }
+  return { pr: null, what: "a commit on the train" };
+}
+
+/** The last recorded checkpoint that `isAncestor(sha)` says is on the train. */
+export function lastCheckpointOn(m, isAncestor) {
+  return [...(m.checkpoints ?? [])].reverse().find((c) => isAncestor(c.sha));
+}
+
+/** Binary search for the first failing index of `n` candidates, the one
+ * before index 0 passing and the last (n - 1) failing: `passes(i)` tests one.
+ * Returns the index and the indices it tested, in order. */
+export function firstFailing(n, passes) {
+  let lo = -1;
+  let hi = n - 1;
+  const tested = [];
+  while (hi - lo > 1) {
+    const mid = Math.floor((lo + hi) / 2);
+    tested.push(mid);
+    if (passes(mid)) lo = mid;
+    else hi = mid;
+  }
+  return { index: hi, tested };
+}
+
+/** The runs a bisect of `n` candidates takes at most: the tip, then the
+ * halvings. */
+export function bisectRuns(n) {
+  return n ? 1 + Math.ceil(Math.log2(n)) : 0;
+}
+
 // ---------------------------------------------------------------- the effects
 
 /** Runs a command; returns trimmed stdout. Throws unless `allowFail`. */
@@ -681,9 +738,25 @@ export function defaultSh(cmd, args, { allowFail = false } = {}) {
   };
 }
 
+/** Runs a test command through the shell in `cwd`, its output shown; returns
+ * its exit status. */
+export function defaultRun(command, { cwd }) {
+  const r = spawnSync("sh", ["-c", command], { cwd, stdio: "inherit" });
+  if (r.error) throw r.error;
+  return r.status ?? 1;
+}
+
 export class Train {
-  constructor({ sh = defaultSh, log = console.log, dir, branch, sleep } = {}) {
+  constructor({
+    sh = defaultSh,
+    log = console.log,
+    dir,
+    branch,
+    sleep,
+    run = defaultRun,
+  } = {}) {
     this.sh = sh;
+    this.run = run;
     this.log = log;
     this.sleep = sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.branch = branch ?? this.git("rev-parse", "--abbrev-ref", "HEAD");
@@ -2001,6 +2074,122 @@ export class Train {
     return { status: "landed", replay: r };
   }
 
+  // ------------------------------------------------- bisect
+
+  /** The train's first-parent history `from`..`to`, oldest first:
+   * [{ commit, parents }]. */
+  history(from, to) {
+    return this.git(
+      "rev-list",
+      "--first-parent",
+      "--parents",
+      "--reverse",
+      `${from}..${to}`,
+    )
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => {
+        const [commit, ...parents] = line.split(" ");
+        return { commit, parents };
+      });
+  }
+
+  isAncestor(a, b) {
+    return (
+      this.sh("git", ["merge-base", "--is-ancestor", a, b], { allowFail: true })
+        .status === 0
+    );
+  }
+
+  /** `bisect`: the first commit since the last green checkpoint whose tree
+   * fails `test`. A dry run unless `execute`. */
+  bisect({ test, execute = false, good, now = () => new Date() } = {}) {
+    const m = this.load();
+    if (m.pending) throw new Error(`boarding #${m.pending.pr} is unfinished`);
+    const tip = m.tip ?? m.head;
+    if (!tip) throw new Error("the train has no tip yet");
+    let from;
+    if (good) {
+      from = { sha: this.git("rev-parse", `${good}^{commit}`), what: `--good ${good}` };
+      if (!this.isAncestor(from.sha, tip)) {
+        throw new Error(`${good} is not on the train's history`);
+      }
+    } else {
+      const c = lastCheckpointOn(m, (sha) => this.isAncestor(sha, tip));
+      from = c
+        ? { sha: c.sha, what: `checkpoint ${c.sha.slice(0, 12)} (${c.at})` }
+        : { sha: m.base.sha, what: `the train's base ${m.base.sha.slice(0, 12)} (no green checkpoint on the train)` };
+    }
+    const candidates = this.history(from.sha, tip).map(({ commit, parents }) => ({
+      commit,
+      ...describeCommit(m, commit, parents),
+    }));
+    this.log(`# bisect ${m.branch} from ${from.what} to the tip ${tip.slice(0, 12)}`);
+    if (!candidates.length) {
+      this.log("# nothing since then to bisect");
+      return { status: "empty", candidates };
+    }
+    for (const [i, c] of candidates.entries()) {
+      this.log(`#   ${i + 1}. ${c.commit.slice(0, 12)} ${c.what}`);
+    }
+    if (!test) throw new Error('bisect needs --test "<command>"');
+    this.log(
+      `# test: ${test}\n# at most ${bisectRuns(candidates.length)} runs, assuming ${from.sha.slice(0, 12)} passes`,
+    );
+    if (!execute) {
+      this.log("# dry run: nothing is run; --execute runs the test");
+      return { status: "dry-run", from: from.sha, candidates };
+    }
+    const scratch = mkdtempSync(path.join(tmpdir(), "train-bisect-"));
+    const wt = path.join(scratch, "wt");
+    this.git("worktree", "add", "--quiet", "--detach", wt, tip);
+    const results = new Map();
+    const passes = (i) => {
+      if (results.has(i)) return results.get(i);
+      const c = candidates[i];
+      this.git("-C", wt, "checkout", "-q", "--force", "--detach", c.commit);
+      // Untracked files a run left go; ignored ones (dependencies) stay.
+      this.git("-C", wt, "clean", "-q", "-fd");
+      this.log(`# testing ${c.commit.slice(0, 12)} ${c.what}`);
+      const status = this.run(test, { cwd: wt });
+      this.log(`#   ${status === 0 ? "passes" : `fails (exit ${status})`}`);
+      results.set(i, status === 0);
+      return status === 0;
+    };
+    try {
+      let result;
+      if (passes(candidates.length - 1)) {
+        this.log("# the tip passes: no failure to bisect");
+        result = { status: "tip-passes", from: from.sha, candidates };
+      } else {
+        const { index } = firstFailing(candidates.length, passes);
+        const bad = candidates[index];
+        this.log(
+          `first failing: ${bad.commit.slice(0, 12)} ${bad.what}` +
+            (index === 0 ? " (the first since the checkpoint)" : ""),
+        );
+        result = { status: "found", from: from.sha, candidates, firstBad: bad };
+      }
+      m.bisects = [
+        ...(m.bisects ?? []),
+        {
+          at: now().toISOString(),
+          test,
+          from: from.sha,
+          tip,
+          tested: [...results].map(([i, ok]) => ({ commit: candidates[i].commit, passed: ok })),
+          firstBad: result.firstBad ? { commit: result.firstBad.commit, pr: result.firstBad.pr } : null,
+        },
+      ];
+      this.save(m);
+      return result;
+    } finally {
+      this.sh("git", ["worktree", "remove", "--force", wt], { allowFail: true });
+      rmSync(scratch, { recursive: true, force: true });
+      this.sh("git", ["worktree", "prune"], { allowFail: true });
+    }
+  }
+
   costs(runIds, { record = false } = {}) {
     const jobs = [];
     for (const id of runIds) {
@@ -2124,6 +2313,12 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       });
       if (r.status === "mismatch" || r.status === "no-checkpoint")
         process.exit(1);
+    } else if (command === "bisect") {
+      train.bisect({
+        test: option("test"),
+        execute: flag("execute"),
+        good: option("good"),
+      });
     } else if (command === "costs") {
       train.costs(
         String(option("runs") ?? "")
