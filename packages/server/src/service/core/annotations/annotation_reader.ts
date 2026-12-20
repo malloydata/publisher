@@ -746,8 +746,29 @@ export interface RouteSpec {
     * naming one attaches where it does (`#@ persist`).
     */
    directives?: Readonly<Record<string, readonly Placement[]>>;
-   /** What the payload holds, in a sentence: the reference page shows it. */
+   /**
+    * What the payload holds, in a sentence: the reference page shows it,
+    * unless the route types its keys ({@link keyTypes}), when it shows
+    * {@link summary}.
+    *
+    * @deprecated on a route with {@link keyTypes}: kept verbatim through
+    * 0.28.x only because the patch gate reads it as a message text; removed in
+    * the next minor.
+    */
    grammar: string;
+   /**
+    * With {@link keyTypes}: what the payload holds beyond its keys, in a
+    * sentence. The reference page shows it in place of {@link grammar}.
+    */
+   summary?: string;
+   /**
+    * For a `tag` payload: each key's value as the route's readers take it,
+    * by dotted path (`freshness.window`). The reference page's key list is
+    * generated from it, and `annotation_key_types.spec.ts` checks that its
+    * paths are exactly {@link keys} and {@link groups}, and that the readers
+    * accept and refuse what it says.
+    */
+   keyTypes?: Readonly<Record<string, KeySpec>>;
    /** For a `tag` payload: every top-level key the route accepts. */
    keys?: ReadonlySet<string>;
    /**
@@ -820,6 +841,59 @@ export interface RouteSpec {
     * ({@link routeDeclarations}).
     */
    declarationPerNote?: true;
+}
+
+/**
+ * The value a route's key takes, as its readers take it:
+ * - `string`: a quoted string.
+ * - `table`: a quoted table name, its parts joined by `.`.
+ * - `column`: one column name.
+ * - `columns`: one column name, or a list of them.
+ * - `fields`: a list of field names.
+ * - `duration`: a whole number above 0 and a unit, `s`, `m`, `h`, `d` or `w`
+ *   (`"2d"`).
+ * - `duration-or-number`: a duration, or an unquoted number.
+ * - `flag`: a bare word, with no value.
+ * - `properties`: keys the author names (`query_metadata.team=`), each a
+ *   string.
+ * - a list of words: one of them, quoted.
+ */
+export type KeyValue =
+   | "string"
+   | "table"
+   | "column"
+   | "columns"
+   | "fields"
+   | "duration"
+   | "duration-or-number"
+   | "flag"
+   | "properties"
+   | readonly string[];
+
+/** One key of a route's tag, typed ({@link RouteSpec.keyTypes}). */
+export interface KeySpec {
+   /** Absent on a key refused whatever its value ({@link refusedAs}). */
+   value?: KeyValue;
+   /** The note is refused without it. */
+   required?: true;
+   /** Other keys, each with its value, that the key is read only beside. */
+   needs?: Readonly<Record<string, string>>;
+   /**
+    * The key passes the route's key check, and a later check then refuses
+    * every note that writes it, with this code.
+    */
+   refusedAs?: string;
+   /**
+    * On a view or a named query, where the route stores a result: how a
+    * note writing the key is refused there, `<route>-view-invalid` (or
+    * `-query-invalid`) or `<route>-retired-key`. Absent, it is read there as
+    * on a source.
+    */
+   onResult?: "invalid" | "retired-key";
+   /** The reader takes the key but does not check its value's type. */
+   unchecked?: true;
+   /** What else bounds the value, in a phrase. */
+   note?: string;
 }
 
 /**
@@ -1156,6 +1230,184 @@ export const ROUTES_READ_BY_MALLOY: ReadonlySet<string> = new Set([
    "column",
 ]);
 
+/** A freshness window, as every route that takes one reads it. */
+const FRESHNESS_WINDOW_KEY: KeySpec = { value: "duration" };
+
+/** A freshness bound: a duration no shorter than the window. */
+const FRESHNESS_MAX_KEY: KeySpec = {
+   value: "duration",
+   note: "no shorter than the window; default twice the window",
+};
+
+/** What a source answers past its freshness bound. */
+const FRESHNESS_FALLBACK_KEY: KeySpec = {
+   value: ["live", "refuse"],
+   note: "the retired `stale_ok` and `fail` fail the load",
+};
+
+/** The incremental build's keys after `refresh`, each read only beside it. */
+const INCREMENTAL = { refresh: '"incremental"' } as const;
+
+/** `#(materialize)`'s keys, typed. */
+const MATERIALIZE_KEY_TYPES: Readonly<Record<string, KeySpec>> = {
+   name: { value: "table", note: "the stored table" },
+   storage: {
+      refusedAs: "storage-retired",
+      onResult: "retired-key",
+      note: "retired: the refusal names the `#(extract)` to write; an empty value is `materialize-invalid`",
+   },
+   refresh: {
+      value: ["full", "incremental"],
+      note: "on a view or a named query, `incremental` is refused as the incremental keys are",
+   },
+   watermark: {
+      value: "column",
+      needs: INCREMENTAL,
+      onResult: "invalid",
+      note: "the column a new row is found by",
+   },
+   merge_key: {
+      value: "columns",
+      needs: { ...INCREMENTAL, watermark: '"<column>"' },
+      onResult: "invalid",
+      note: "no column twice, and not the watermark",
+   },
+   lookback: {
+      value: "duration",
+      needs: {
+         ...INCREMENTAL,
+         watermark: '"<column>"',
+         merge_key: '"<column>"',
+      },
+      onResult: "invalid",
+      note: "how late a row may arrive; at most 365 days, over a date or timestamp watermark",
+   },
+   "freshness.window": FRESHNESS_WINDOW_KEY,
+   "freshness.max": {
+      ...FRESHNESS_MAX_KEY,
+      note: `${FRESHNESS_MAX_KEY.note}; read from this declaration only`,
+   },
+   "freshness.fallback": FRESHNESS_FALLBACK_KEY,
+   query_metadata: { value: "properties" },
+   inline: {
+      value: "fields",
+      onResult: "invalid",
+      note: "the source's joins; an empty list is taken",
+   },
+};
+
+/** `#(rollup)`'s keys, typed. */
+const ROLLUP_KEY_TYPES: Readonly<Record<string, KeySpec>> = {
+   grain: {
+      value: "fields",
+      required: true,
+      note: "the dimensions to store the measure at",
+   },
+   name: {
+      value: "string",
+      note: "`[container.]prefix`: the container places the table, the prefix names it",
+   },
+   storage: {
+      refusedAs: "storage-retired",
+      note: "retired; an empty value is `rollup-invalid`",
+   },
+   "freshness.window": FRESHNESS_WINDOW_KEY,
+   "freshness.max": FRESHNESS_MAX_KEY,
+   "freshness.fallback": FRESHNESS_FALLBACK_KEY,
+};
+
+/** `#(extract)`'s keys, typed. */
+const EXTRACT_KEY_TYPES: Readonly<Record<string, KeySpec>> = {
+   into: {
+      value: "table",
+      required: true,
+      note: "`<connection>.<table>`, exactly two plain names",
+   },
+   refresh: { value: ["full", "incremental"] },
+   watermark: { value: "column", needs: INCREMENTAL },
+   merge_key: {
+      value: "columns",
+      needs: { ...INCREMENTAL, watermark: '"<column>"' },
+      note: "one column: a list of more than one is `extract-merge-key-invalid`",
+   },
+   lookback: {
+      value: "duration-or-number",
+      needs: { ...INCREMENTAL, watermark: '"<column>"' },
+      note: "a number over a numeric watermark",
+   },
+   "freshness.window": FRESHNESS_WINDOW_KEY,
+   "freshness.max": FRESHNESS_MAX_KEY,
+   query_metadata: { value: "properties" },
+};
+
+/** `#(index)`'s keys, typed. */
+const INDEX_KEY_TYPES: Readonly<Record<string, KeySpec>> = {
+   refresh: {
+      value: ["full", "incremental"],
+      refusedAs: "freshness-key-unknown",
+   },
+   "freshness.window": FRESHNESS_WINDOW_KEY,
+   "freshness.fallback": {
+      value: ["live", "refuse"],
+      refusedAs: "freshness-fallback-not-allowed",
+   },
+};
+
+/** A key the `#@` route no longer reads on a view or a named query. */
+const PERSIST_RETIRED: KeySpec = {
+   refusedAs: "persist-retired-key",
+   note: "on a view or a named query; on a source the whole line is `persist-retired`",
+};
+
+/** The `#@` route's keys, typed. */
+const PERSIST_KEY_TYPES: Readonly<Record<string, KeySpec>> = {
+   persist: {
+      value: "flag",
+      refusedAs: "persist-retired",
+      note: "`#@ -persist` stays valid: it opts a reader out",
+   },
+   name: PERSIST_RETIRED,
+   storage: PERSIST_RETIRED,
+   refresh: PERSIST_RETIRED,
+   watermark: PERSIST_RETIRED,
+   merge_key: PERSIST_RETIRED,
+   lookback: PERSIST_RETIRED,
+   "freshness.window": PERSIST_RETIRED,
+   "freshness.max": PERSIST_RETIRED,
+   "freshness.fallback": PERSIST_RETIRED,
+   query_metadata: PERSIST_RETIRED,
+};
+
+/** `#(dbmeta)`'s keys, typed. */
+const DBMETA_KEY_TYPES: Readonly<Record<string, KeySpec>> = {
+   description: {
+      value: "string",
+      unchecked: true,
+      note: "the database's description of the table or column; a key under it is `dbmeta-unknown-key`",
+   },
+};
+
+/** `#(column)`'s keys, typed. */
+const COLUMN_KEY_TYPES: Readonly<Record<string, KeySpec>> = {
+   compare: { value: ["exact"] },
+};
+
+/** `#(filter)`'s keys, typed. */
+const FILTER_KEY_TYPES: Readonly<Record<string, KeySpec>> = {
+   dimension: { value: "column", required: true },
+   type: {
+      value: ["equal", "in", "like", "greater_than", "less_than"],
+      required: true,
+   },
+   name: {
+      value: "string",
+      unchecked: true,
+      note: "the dimension's name, by default",
+   },
+   implicit: { value: "flag" },
+   required: { value: "flag", note: "never `required=true`" },
+};
+
 /**
  * The routes Publisher reads, keyed by route: the bracketed app routes it
  * owns, the routes it reserves for what is not built yet, and the Malloy
@@ -1198,6 +1450,9 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       attachesTo: ["dimension"],
       grammar:
          'MOTLY tag properties, written `#(index)` exactly, on a line of its own. `refresh` is `"full"` or `"incremental"`; `freshness.window` and `freshness.fallback` as on `#(materialize)`. A bare word (`#(index) primary_key`), another note on the same line, or a value its key does not take fails the load as `index-invalid`.',
+      summary:
+         "MOTLY tag properties, written `#(index)` exactly, on a line of its own. Publisher reports the keys as the dimension's `indexPolicy` and acts on none of them. A bare word (`#(index) primary_key`), another note on the same line, or a value its key does not take fails the load as `index-invalid`; over a source with a stored table, any key fails as `freshness-key-on-follower`.",
+      keyTypes: INDEX_KEY_TYPES,
       keys: INDEX_KEYS,
       groups: INDEX_GROUPS,
       // Package-level knobs a dimension may not set.
@@ -1222,6 +1477,8 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       attachesTo: ["source", "query", ...FIELD_PLACEMENTS],
       grammar:
          "MOTLY tag properties. `description` a quoted string, the database's description of the table or column. A connection with `dbmeta` on writes it.",
+      summary: "MOTLY tag properties. A connection with `dbmeta` on writes it.",
+      keyTypes: DBMETA_KEY_TYPES,
       keys: DBMETA_KEYS,
    },
    doc: {
@@ -1253,6 +1510,9 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       },
       grammar:
          "MOTLY tag properties: Malloy's `persist` directive. A positive `#@ persist` an author writes, on a source, a view or a named query, fails the load as `persist-retired`, its rewrite the `#(materialize)` line carrying the same keys (a line on a view or a named query that writes one of Publisher's keys, `name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=` or `query_metadata`, fails as `persist-retired-key`). `#@ -persist` stays valid: it opts a reader out. The retired `preaggregate` directive (`#@ preaggregate`, `#@ -preaggregate`) fails the load as `preaggregate-retired`, with the `#(rollup)` line to write instead.",
+      summary:
+         "MOTLY tag properties: Malloy's `persist` directive. A positive `#@ persist` an author writes, on a source, a view or a named query, fails the load as `persist-retired`, its rewrite the `#(materialize)` line carrying the same keys; on a view or a named query, each of Publisher's keys it writes also fails as `persist-retired-key`. The retired `preaggregate` directive (`#@ preaggregate`, `#@ -preaggregate`) fails the load as `preaggregate-retired`, with the `#(rollup)` line to write instead.",
+      keyTypes: PERSIST_KEY_TYPES,
       keys: PERSIST_KEYS,
       groups: FRESHNESS_GROUP,
       retiredKeys: {
@@ -1270,6 +1530,9 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       attachesTo: ["source", "query", "view"],
       grammar:
          'MOTLY tag properties. `name` a quoted table name; `refresh` `"incremental"`; `watermark` a column; `merge_key` a column or a list of columns; `lookback` how late a row may arrive (`"2d"`, `"48h"`); `freshness.window` a whole number and a unit (`s`, `m`, `h`, `d`, `w`); `freshness.max` the bound, a duration as the window is written (default twice the window), read from this declaration only; `freshness.fallback` `live` or `refuse`, what the source answers past the bound (the retired `stale_ok` and `fail` fail the load); `inline` a list of the source\'s joins; `storage` retired: on a source it fails the load as `storage-retired`, naming the `#(extract)` to write. On a view or a named query it stores the result, as `#@ persist` there does: `name`, `freshness` and `query_metadata` are read; `inline=` and the incremental keys are `materialize-view-invalid` or `materialize-query-invalid`, and `storage=` is `materialize-retired-key`.',
+      summary:
+         "MOTLY tag properties. On a view or a named query it stores the result, as `#@ persist` there did: the keys marked so below are refused there, as `materialize-view-invalid` or `materialize-query-invalid`, or `materialize-retired-key`.",
+      keyTypes: MATERIALIZE_KEY_TYPES,
       keys: MATERIALIZE_KEYS,
       groups: FRESHNESS_GROUP,
       retiredKeys: {
@@ -1285,6 +1548,9 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       attachesTo: ["measure"],
       grammar:
          "MOTLY tag properties. `grain` a list of the dimensions to store the measure at; `name` the quoted table name, whose container places it; `storage` a destination name; `freshness.window`, `freshness.max` and `freshness.fallback` as on `#(materialize)`. The retired `namespace=`, in any case, fails the load as `rollup-retired-key`, with the `name=` to write.",
+      summary:
+         "MOTLY tag properties, one declaration per note. The retired `namespace=`, in any case, fails the load as `rollup-retired-key`, with the `name=` to write.",
+      keyTypes: ROLLUP_KEY_TYPES,
       keys: ROLLUP_ROUTE_KEYS,
       groups: FRESHNESS_GROUP,
       // Read in any case (plan/rollup_plan.ts, rollup_note.ts), which names
@@ -1315,6 +1581,9 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       attachesTo: ["source", "query", "view"],
       grammar:
          "MOTLY tag properties. `into` the quoted target table; `freshness.window` and `freshness.max` durations; `refresh`, `watermark`, `merge_key`, `lookback` and `query_metadata` as on `#(materialize)`.",
+      summary:
+         "MOTLY tag properties. An extract is never answered live, so it takes no `freshness.fallback`.",
+      keyTypes: EXTRACT_KEY_TYPES,
       keys: EXTRACT_KEYS,
       groups: { freshness: EXTRACT_FRESHNESS_KEYS },
       valueKeys: new Set([
@@ -1334,6 +1603,8 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       attachesTo: FIELD_PLACEMENTS,
       grammar:
          'MOTLY tag properties. `compare` how an extract\'s output column compares: `"exact"`.',
+      summary: "MOTLY tag properties: how an extract's output column compares.",
+      keyTypes: COLUMN_KEY_TYPES,
       keys: COLUMN_KEYS,
    },
    // Deprecated, and read by nothing: a marked source is served to agents
@@ -1358,6 +1629,9 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       attachesTo: ["source"],
       grammar:
          'Deprecated: write `given:` (docs/givens.md). MOTLY tag properties, written above the `source:` statement: `dimension` the dimension to filter, `type` one of `equal`, `in`, `like`, `greater_than`, `less_than`, `name` the filter\'s name (the dimension\'s, by default), and `implicit` and `required`, each a bare flag (`required`, never `required=true`). Keys and flags are read in any case. The JSON form on a field (`#(filter) {"type": "Star"}`) is a notebook filter-bar setting Publisher does not read.',
+      summary:
+         'Deprecated: write `given:` (docs/givens.md). MOTLY tag properties, written above the `source:` statement. Keys and flags are read in any case. The JSON form on a field (`#(filter) {"type": "Star"}`) is a notebook filter-bar setting Publisher does not read.',
+      keyTypes: FILTER_KEY_TYPES,
       keys: new Set(["name", "dimension", "type", "implicit", "required"]),
       replacedBy:
          "declare a `given:` for each filter and read it in the source (docs/givens.md)",

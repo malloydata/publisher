@@ -12,6 +12,8 @@
 
 import {
    EVERY_PLACEMENT,
+   type KeySpec,
+   type KeyValue,
    ownedTagUnknownKeyCode,
    PUBLISHER_ROUTES,
    routeCodeWord,
@@ -105,6 +107,81 @@ function keysLine(route: string, spec: RouteSpec): string {
    return `${keys}. Closed: any other key is ${code(`${routeCodeWord(route)}-unknown-key`)}, ${outcome(spec)}.`;
 }
 
+/** A key's value, in words. */
+function valueWords(value: KeyValue): string {
+   if (typeof value !== "string") {
+      const words = value.map((v) => code(`"${v}"`));
+      return words.length === 1
+         ? words[0]
+         : `${words.slice(0, -1).join(", ")} or ${words[words.length - 1]}`;
+   }
+   switch (value) {
+      case "string":
+         return "a quoted string";
+      case "table":
+         return "a quoted table name";
+      case "column":
+         return "a column name";
+      case "columns":
+         return "a column name, or a list of them";
+      case "fields":
+         return "a list of field names";
+      case "duration":
+         return `a duration: a whole number and ${code("s")}, ${code("m")}, ${code("h")}, ${code("d")} or ${code("w")} (${code('"2d"')})`;
+      case "duration-or-number":
+         return "a duration, or an unquoted number";
+      case "flag":
+         return "a bare flag, with no value";
+      case "properties":
+         return `a property the author names (${code('query_metadata.team="growth"')}), each a quoted string`;
+   }
+}
+
+/** One typed key's line. */
+function keyTypeLine(route: string, path: string, key: KeySpec): string {
+   const word = routeCodeWord(route);
+   const parts = [
+      key.value === undefined
+         ? `refused whatever its value: ${code(key.refusedAs ?? "")}, ${outcome(PUBLISHER_ROUTES[route])}`
+         : valueWords(key.value),
+   ];
+   if (key.required) parts.push("required");
+   if (key.needs) {
+      parts.push(
+         `read only beside ${Object.entries(key.needs)
+            .map(([k, v]) => code(`${k}=${v}`))
+            .join(", ")}`,
+      );
+   }
+   if (key.unchecked) parts.push("its value's type is not checked");
+   if (key.note) parts.push(key.note);
+   if (key.value !== undefined && key.refusedAs) {
+      parts.push(
+         `it passes the key check, then any note writing it fails the load as ${code(key.refusedAs)}`,
+      );
+   }
+   if (key.onResult) {
+      parts.push(
+         `on a view or a named query: ${
+            key.onResult === "invalid"
+               ? `${code(`${word}-view-invalid`)} or ${code(`${word}-query-invalid`)}`
+               : code(`${word}-retired-key`)
+         }`,
+      );
+   }
+   const written =
+      key.value === "properties" ? `${path}.<property>=` : `${path}=`;
+   return `  - ${code(written)}: ${parts.join("; ")}.`;
+}
+
+/** The typed keys, one line each, or none. */
+function keyTypeLines(route: string, spec: RouteSpec): string[] {
+   if (!spec.keyTypes) return [];
+   return Object.entries(spec.keyTypes).map(([path, key]) =>
+      keyTypeLine(route, path, key),
+   );
+}
+
 /** The retired keys, each with its rewrite, or undefined. */
 function retiredLines(route: string, spec: RouteSpec): string[] {
    const retired = Object.entries(spec.retiredKeys ?? {});
@@ -178,7 +255,7 @@ function routeSection(route: string, spec: RouteSpec): string {
    if (spec.replacedBy && (spec.deprecation === "fail" || !spec.keys)) {
       lines.push(
          `- **Attaches to:** ${spec.deprecation === "fail" ? `Nowhere: it is retired, and fails the load wherever it is written. The rewrite spells ${spec.aliasOf ? `\`#(${spec.aliasOf})\` where it attaches (${listed(PUBLISHER_ROUTES[spec.aliasOf]?.attachesTo ?? [])}), and removes the note anywhere else` : "what to write instead"}.` : attachesLine(route, spec)}`,
-         `- **Payload:** ${spec.grammar}`,
+         `- **Payload:** ${spec.summary ?? spec.grammar}`,
       );
       return lines.join("\n");
    }
@@ -190,8 +267,9 @@ function routeSection(route: string, spec: RouteSpec): string {
    }
    lines.push(
       `- **Attaches to:** ${attachesLine(route, spec)}`,
-      `- **Payload:** ${spec.grammar}`,
+      `- **Payload:** ${spec.summary ?? spec.grammar}`,
       `- **Keys:** ${keysLine(route, spec)}`,
+      ...keyTypeLines(route, spec),
       ...retiredLines(route, spec),
    );
    const parse = parseLine(route, spec);
