@@ -38,11 +38,13 @@
 
 import { createRequire } from "module";
 import {
+   codedLine,
    editDistance,
    foldRouteName,
    isRouteAttempt,
    payloadOfNote,
    routeAttemptPatterns,
+   routeCodeWord,
    routeOfNote,
 } from "../core/annotations/annotation_reader";
 import { BadRequestError, ModelCompilationError } from "../../errors";
@@ -177,6 +179,51 @@ function authorizeNoteContent(
  */
 export function authorizeAnnotationRoute(text: string): string | undefined {
    return authorizeNoteContent(text)?.route;
+}
+
+/**
+ * The canonical route of ONE gate note whose body is empty
+ * (`#(authorize)` with no condition after it), or `undefined`. Never throws.
+ */
+export function emptyGateRoute(text: string): string | undefined {
+   const parsed = authorizeNoteContent(text);
+   return parsed !== undefined && parsed.content.trim().length === 0
+      ? parsed.route
+      : undefined;
+}
+
+/**
+ * Refuse a model load carrying a gate note with no condition, which nothing
+ * can enforce: 400, one line per note, each with the file and line it was
+ * written on and its `<route>-invalid` code, as the load's other refusals of
+ * an invalid annotation read. The file is named by its URL here; the load
+ * names it package-relative (`withPackageRelativeErrors`).
+ */
+export function assertNoEmptyGates(notes: readonly AnnotationNote[]): void {
+   const lines: string[] = [];
+   const seen = new Set<string>();
+   for (const note of notes) {
+      const route = emptyGateRoute(note.text);
+      if (route === undefined) continue;
+      // A file is named by its URL, which the load makes package-relative;
+      // a notebook cell compiles as an `internal://` document, whose URL
+      // names nothing a reader has, so its line is the cell's.
+      const where = !note.at
+         ? "model"
+         : note.at.url.startsWith("file:")
+           ? `${note.at.url} line ${note.at.range.start.line + 1}`
+           : `a notebook cell, line ${note.at.range.start.line + 1} of the cell`;
+      const line = codedLine(
+         `${where}: \`#(${route})\` has no condition, so there is nothing ` +
+            `to enforce; write the condition after it, such as ` +
+            `\`#(${route}) $ROLE = 'analyst'\`, or remove it`,
+         `${routeCodeWord(route)}-invalid`,
+      );
+      if (seen.has(line)) continue;
+      seen.add(line);
+      lines.push(line);
+   }
+   if (lines.length > 0) throw new BadRequestError(lines.join("\n"));
 }
 
 /** Note routes whose payload the compiler reads as prose. */
