@@ -176,11 +176,12 @@ describe("MaterializationRepository.getLatestScheduledFireAt (real DuckDB)", () 
 // in the warehouse). #901's best-effort drop-before-teardown lives ABOVE these
 // methods, so adding it completes the design and leaves this test green.
 describe("MaterializationRepository cascade deletes are records-only", () => {
-   it("deleteByEnvironmentId deletes the runs and their targets, and issues no DDL", async () => {
+   it("deleteByEnvironmentId deletes the runs, their targets and the generation marks, and issues no DDL", async () => {
       const { repo, runCalls } = fakeRepo();
       await repo.deleteByEnvironmentId("env-1");
       expect(runCalls.map((c) => c.sql)).toEqual([
          "DELETE FROM materialization_targets WHERE environment_id = ?",
+         "DELETE FROM stored_generation_marks WHERE environment_id = ?",
          "DELETE FROM materializations WHERE environment_id = ?",
       ]);
       for (const call of runCalls) {
@@ -214,6 +215,34 @@ describe("MaterializationRepository versions (real DuckDB)", () => {
       );
       return new MaterializationRepository(db);
    }
+
+   it("raises a generation mark with the record naming it, never lowers it, and keeps it past the record's delete", async () => {
+      const repo = await freshRepo();
+      const run = await repo.create(ENV_ID, PKG, "PENDING");
+      const written = (generation: number) => ({
+         writes: [
+            {
+               sourceEntityId: "addr-1",
+               physicalTableName: "t1",
+               connectionName: "wh",
+               generation,
+            },
+         ],
+      });
+      await repo.update(run.id, { metadata: written(5) });
+      expect(await repo.generationMarks(ENV_ID, PKG)).toEqual([
+         { address: "addr-1", generation: 5 },
+      ]);
+      // A later record naming a lower generation leaves the mark.
+      await repo.update(run.id, { metadata: written(3) });
+      await repo.deleteById(run.id);
+      expect(await repo.generationMarks(ENV_ID, PKG)).toEqual([
+         { address: "addr-1", generation: 5 },
+      ]);
+      expect(await repo.generationMarks(ENV_ID, "other")).toEqual([]);
+      await repo.deleteByEnvironmentId(ENV_ID);
+      expect(await repo.generationMarks(ENV_ID, PKG)).toEqual([]);
+   });
 
    it("records the version a run built, and null for a package with none", async () => {
       const repo = await freshRepo();

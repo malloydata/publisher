@@ -136,6 +136,7 @@ import {
    withoutUniquenessPasses,
 } from "./inline_uniqueness";
 import { InstructedBuild, tableSiteContext } from "./instructed_build";
+import { stampedGenerations } from "./stamped_generations";
 import {
    ManifestCommitter,
    rebindsOwnVersionAfter,
@@ -2244,6 +2245,64 @@ export class MaterializationService {
             ? (kept: Readonly<Record<string, ManifestEntry>>) =>
                  pkg.holdCarriedToContracts!(kept, { signal: run.signal })
             : undefined;
+         const deriveWith = (
+            known: readonly { address: string; generation: number }[],
+         ) =>
+            deriveHoldingCarried(
+               (incompatible) =>
+                  this.collaborators.deriveSelfInstructions(
+                     compiled,
+                     opts.sourceNames,
+                     priorEntries,
+                     incremental,
+                     {
+                        environmentName,
+                        packageName,
+                        packagePath: pkg.getPackagePath(),
+                        ...(owned !== undefined ? { ownedVersion: owned } : {}),
+                     },
+                     {
+                        forceRefresh: opts.forceRefresh ?? false,
+                        // A stored table whose entry has no anchor (built
+                        // before tables were stamped) is rebuilt too, window
+                        // or none: every stored entry carries its dataAsOf.
+                        pastWindow: (sourceEntityId, prior) =>
+                           (prior.extract === undefined &&
+                              prior.dataAsOf === undefined) ||
+                           pastDeclaredWindow(
+                              prior,
+                              freshness.factsAt(sourceEntityId),
+                              new Date(run.startedAt),
+                           ),
+                        upstreams: {
+                           windowSecondsAt: (address) =>
+                              freshness.factsAt(address)
+                                 ?.freshnessWindowSeconds,
+                           upstreamsOf: (address) =>
+                              freshness.upstreamsOf(address),
+                           at: new Date(run.startedAt),
+                        },
+                        incompatible,
+                        incrementalPriors,
+                        writtenGenerations: known,
+                        resumedGenerations,
+                     },
+                  ),
+               () => incompatibleTablesOf(pkg, priorEntries),
+               hold,
+               packageName,
+            );
+         let derived = await deriveWith(writtenGenerations);
+         // A table already stamped with a build at or past the generation
+         // minted for it, which no record names any longer: minted
+         // again, past the stamp.
+         const stamped = await stampedGenerations(
+            derived.instructions,
+            compiled,
+         );
+         if (stamped.length > 0) {
+            derived = await deriveWith([...writtenGenerations, ...stamped]);
+         }
          ({
             instructions,
             carried,
@@ -2255,49 +2314,7 @@ export class MaterializationService {
             rebuiltToVerify,
             skipped = {},
             resettleSkips,
-         } = await deriveHoldingCarried(
-            (incompatible) =>
-               this.collaborators.deriveSelfInstructions(
-                  compiled,
-                  opts.sourceNames,
-                  priorEntries,
-                  incremental,
-                  {
-                     environmentName,
-                     packageName,
-                     packagePath: pkg.getPackagePath(),
-                     ...(owned !== undefined ? { ownedVersion: owned } : {}),
-                  },
-                  {
-                     forceRefresh: opts.forceRefresh ?? false,
-                     // A stored table whose entry has no anchor (built
-                     // before tables were stamped) is rebuilt too, window
-                     // or none: every stored entry carries its dataAsOf.
-                     pastWindow: (sourceEntityId, prior) =>
-                        (prior.extract === undefined &&
-                           prior.dataAsOf === undefined) ||
-                        pastDeclaredWindow(
-                           prior,
-                           freshness.factsAt(sourceEntityId),
-                           new Date(run.startedAt),
-                        ),
-                     upstreams: {
-                        windowSecondsAt: (address) =>
-                           freshness.factsAt(address)?.freshnessWindowSeconds,
-                        upstreamsOf: (address) =>
-                           freshness.upstreamsOf(address),
-                        at: new Date(run.startedAt),
-                     },
-                     incompatible,
-                     incrementalPriors,
-                     writtenGenerations,
-                     resumedGenerations,
-                  },
-               ),
-            () => incompatibleTablesOf(pkg, priorEntries),
-            hold,
-            packageName,
-         ));
+         } = derived);
          skipped = await recheckCarried({
             recheck,
             confirmExists,

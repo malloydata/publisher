@@ -603,6 +603,26 @@ describe("0035: the catalog and value copies retired in 0.29.0", () => {
    });
 });
 
+describe("the stored generation marks", () => {
+   // Found by name, so the block holds when the migration is renumbered.
+   const at = MIGRATIONS.findIndex((m) => m.name === "stored_generation_marks");
+   const before = MIGRATIONS.slice(0, at);
+   const through = MIGRATIONS.slice(0, at + 1);
+
+   it("adds the table, which the release before opens the store with", async () => {
+      const db = await store();
+      await migrate(db, before);
+      expect((await migrate(db, through)).applied).toEqual([
+         migrationLabel(MIGRATIONS[at]),
+      ]);
+      await db.run(
+         "INSERT INTO stored_generation_marks VALUES ('e', 'p', 'a', 3, now())",
+      );
+      // A release that knows no such migration still opens the store.
+      expect((await migrate(db, before)).applied).toEqual([]);
+   });
+});
+
 describe("a migration changed after a store applied it", () => {
    it("refuses the store with PUBLISHER_STORE_MIGRATION_CHANGED before applying anything, naming it", async () => {
       const db = await store();

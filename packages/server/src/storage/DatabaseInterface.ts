@@ -471,6 +471,16 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
    renewMaterializationLease(id: string): Promise<boolean>;
    deleteMaterialization(id: string): Promise<void>;
    /**
+    * The highest generation any run of the package recorded writing at each
+    * address (`stored_generation_marks`, raised with the record that names
+    * it and kept when the record is deleted): what a standalone run mints
+    * past beside its run history (docs/design/stored-generations.md, W5).
+    */
+   listStoredGenerationMarks(
+      environmentId: string,
+      packageName: string,
+   ): Promise<{ address: string; generation: number }[]>;
+   /**
     * Write one target's row (insert, or update the row of the same run and
     * source entity). Throws when the store does not take it: the build does
     * not take the step the phase guards.

@@ -37,6 +37,7 @@ import { emptyRetiredTables } from "./0033_empty_retired_tables";
 import { materializationHostFence } from "./0034_materialization_host_fence";
 import { emptyRetrievalCopies } from "./0035_empty_retrieval_copies";
 import { ownerAndRunColumns } from "./0036_owner_and_run_columns";
+import { storedGenerationMarks } from "./0037_stored_generation_marks";
 import type { Migration } from "./migration";
 
 /**
@@ -83,4 +84,5 @@ export const MIGRATIONS: readonly Migration[] = [
    materializationHostFence,
    emptyRetrievalCopies,
    ownerAndRunColumns,
+   storedGenerationMarks,
 ];

@@ -225,6 +225,14 @@ in its target's `owes`, until an operator drops it or a build of that generation
 before 0.28.0 reads a mark with a stamp as no mark at all; 0.28.0 is a release you do not roll back
 from ([upgrading-to-0.28.md](upgrading-to-0.28.md)).
 
+**Generation marks.** From 0.29.0, `publisher.db` (or the catalog on Postgres) also keeps, in
+`stored_generation_marks`, the highest generation any run of a package recorded at each address,
+written with the run record that names it. Deleting a run, archiving a version or deleting a
+package removes run records but not the tables they wrote, so a standalone run mints its next
+generation past the mark and past the stamp on the table it is about to build, as well as past its
+run records ([stored-generations.md](design/stored-generations.md), W5). Only an environment delete
+removes marks. A release before 0.29.0 ignores the table.
+
 **One actor per table.** Only one actor ever changes a stored table, its backup or its staging
 table, so no two runners settle the same table at once:
 
