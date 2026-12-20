@@ -16,7 +16,8 @@
 # what changed from it to main's head, minus release-gates.yml's own
 # `paths-ignore`. If anything is left, and no gate run on main is queued or
 # running (that one will test a newer commit), it dispatches release-gates.yml
-# on main. A dispatch on main marks the commit it tests, as a push does.
+# on main, at most once per head. A dispatch on main marks the commit it
+# tests, as a push does. Only the evidence App's marks count (release.yml).
 
 name: Release gates catch-up
 
@@ -35,6 +36,7 @@ concurrency:
 jobs:
   catchup:
     name: Gate main's head if it went untested
+    if: github.repository == 'malloydata/publisher'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -53,18 +55,24 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          busy=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release-gates.yml \
-            --branch main --limit 20 --json status \
-            --jq '[.[] | select(.status != "completed")] | length')
-          if [ "$busy" -gt 0 ]; then
+          head=$(git rev-parse HEAD)
+          runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release-gates.yml \
+            --branch main --limit 20 --json status,headSha)
+          if [ "$(jq '[.[] | select(.status != "completed")] | length' <<<"$runs")" -gt 0 ]; then
             echo "A gate run on main is queued or running; it tests a newer commit."
             exit 0
           fi
-          head=$(git rev-parse HEAD)
+          # One try per head: a run that left no mark (no runner found, even
+          # after rerun-preempted's reruns) is not dispatched again every hour.
+          if [ "$(jq --arg h "$head" '[.[] | select(.headSha == $h)] | length' <<<"$runs")" -gt 0 ]; then
+            echo "A gate run already ran on $head; not dispatching another."
+            exit 0
+          fi
           marked=""
           for sha in $(git rev-list --first-parent --max-count=50 HEAD); do
             n=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/statuses?per_page=100" \
-              --jq '[.[] | select(.context == "publisher/cross-platform")] | length')
+              --jq '[.[] | select(.context == "publisher/cross-platform"
+                and .creator.login == "malloy-publisher-ci-evidence[bot]")] | length')
             if [ "$n" -gt 0 ]; then marked=$sha; break; fi
           done
           if [ "$marked" = "$head" ]; then
@@ -79,7 +87,7 @@ jobs:
             mapfile -t ignore < <(yq '.on.push["paths-ignore"][]' .github/workflows/release-gates.yml)
             excludes=()
             for p in "${ignore[@]}"; do excludes+=(":(exclude,glob)$p"); done
-            changed=$(git diff --name-only "$marked" "$head" -- . "${excludes[@]}")
+            changed=$(git diff --no-renames --name-only "$marked" "$head" -- . "${excludes[@]}")
             if [ -z "$changed" ]; then
               echo "Nothing the gates test changed since $marked, the newest marked commit."
               exit 0

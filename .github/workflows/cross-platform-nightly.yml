@@ -43,7 +43,8 @@ jobs:
     # On a PR: only with the label, and for a `labeled` event only when the
     # label just added is this one. Not on `opened`: a PR opened with the label
     # also fires `labeled` for it, a second later, and the two full runs on one
-    # commit cancelled each other.
+    # commit cancelled each other. (A label added without a `labeled` event
+    # would wait for the PR's next push or a re-add.)
     if: >-
       github.event_name != 'pull_request'
       || (github.event.action == 'labeled' && github.event.label.name == 'cross-platform')
