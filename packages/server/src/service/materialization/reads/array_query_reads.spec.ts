@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 // The serve-time read walks over an array query. fieldPathsIn reads a path
-// inside one as the model's other walks do, re-rooted under the array, and
-// the gate and result walks report any expression holding one as unresolved,
-// so a stored copy is never admitted on what such a pipeline reads.
+// inside one as the model's other walks do, re-rooted under the array. The
+// result walk reports a grouping or ordering by one as unresolved, so a
+// stored copy is never admitted on what such a pipeline reads; the gate walk
+// already did, and the cases below hold it there.
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { type ModelDef, SingleConnectionRuntime } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -113,6 +114,7 @@ describe("the serve-time read walks over an array query", () => {
    for (const query of [
       "run: plain -> { group_by: x is items -> { aggregate: m is ssn.max() } }",
       "run: plain -> { group_by: x is items -> { aggregate: m is sku.max() } }",
+      "run: plain -> { select: id, x is items -> { aggregate: m is num.max() }; order_by: x }",
       "run: plain -> { group_by: id; aggregate: n is count(); where: (stags -> { aggregate: m is each.max() }) = 'p' }",
    ]) {
       it(`reads a result that reads one as unresolved (${query})`, async () => {
