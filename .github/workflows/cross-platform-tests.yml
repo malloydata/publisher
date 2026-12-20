@@ -111,10 +111,12 @@ jobs:
           restore-cache: ${{ inputs.restore_cache }}
       # Component specs: real DuckDB, compiler and worker pool, but no fixed
       # ports.
+      # Quarantined specs are skipped here and run in `linux_quarantined`.
       - name: Run server component tests
         run: |
           cp packages/server/tests/shard-timings.json "$RUNNER_TEMP/shard-timings.json"
-          bun run --cwd packages/server test:component \
+          quarantined=$(bun scripts/ci/quarantine.mjs ignore-args)
+          bun run --cwd packages/server test:component $quarantined \
             --shard=${{ matrix.shard }}/3 \
             --timings="$RUNNER_TEMP/shard-timings.json" --update-timings
         shell: bash
@@ -148,7 +150,8 @@ jobs:
       - name: Run server unit tests
         run: |
           cp packages/server/tests/shard-timings.json "$RUNNER_TEMP/shard-timings.json"
-          bun run --cwd packages/server test:coverage --serial \
+          quarantined=$(bun scripts/ci/quarantine.mjs ignore-args)
+          bun run --cwd packages/server test:coverage --serial $quarantined \
             --shard=${{ matrix.shard }}/2 \
             --timings="$RUNNER_TEMP/shard-timings.json" --update-timings
         shell: bash
@@ -188,7 +191,50 @@ jobs:
       # friends) skip here, as they always have, and run against a Postgres
       # service in connection-integration-tests.yml.
       - name: Run server integration tests
-        run: bun run --cwd packages/server test:integration --serial
+        run: |
+          quarantined=$(bun scripts/ci/quarantine.mjs ignore-args)
+          bun run --cwd packages/server test:integration --serial $quarantined
+        shell: bash
+
+  # The flake quarantine (CONTEXT.md, Flake quarantine): the server specs
+  # listed in packages/server/tests/quarantine.json, which the jobs above skip.
+  # They still run and report here, but this job always passes and is not
+  # among the `Platform: (ubuntu-latest)` gate's needs, so a quarantined spec
+  # never fails required CI. A failure is a warning annotation and a line in
+  # the job summary. With nothing listed it stops after the checkout.
+  linux_quarantined:
+    name: "Linux: quarantined tests (not required)"
+    if: inputs.linux && !inputs.skip_tests && !inputs.unit_only
+    runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: "true"
+      - name: Read the quarantine list
+        id: list
+        run: |
+          count=$(jq '.files | length' packages/server/tests/quarantine.json)
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+          echo "$count quarantined spec file(s)."
+        shell: bash
+      - uses: ./.github/actions/setup-workspace
+        if: steps.list.outputs.count != '0'
+        with:
+          restore-cache: ${{ inputs.restore_cache }}
+      - name: Run quarantined server tests
+        if: steps.list.outputs.count != '0'
+        run: |
+          failed=""
+          for suite in unit component integration; do
+            bun scripts/ci/quarantine.mjs run "$suite" || failed="$failed $suite"
+          done
+          if [ -n "$failed" ]; then
+            echo "::warning::Quarantined tests failed in:$failed (not required; see the flaky issues in packages/server/tests/quarantine.json)"
+            echo "Quarantined tests failed in:$failed. Not required." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Every quarantined test passed. A spec that keeps passing can leave quarantine." >> "$GITHUB_STEP_SUMMARY"
+          fi
         shell: bash
 
   linux_clients:
@@ -508,16 +554,18 @@ jobs:
           SHARD: ${{ matrix.shard }}/${{ matrix.of }}
         run: |
           timings=tests/shard-timings.json
+          # The flake quarantine: listed specs are skipped (CONTEXT.md).
+          quarantined=$(bun scripts/ci/quarantine.mjs ignore-args)
           unit_log="$RUNNER_TEMP/server-unit-tests.log"
-          bun run --cwd packages/server test:unit --serial \
+          bun run --cwd packages/server test:unit --serial $quarantined \
             --shard="$SHARD" --timings="$timings" > "$unit_log" 2>&1 &
           unit_pid=$!
           component_log="$RUNNER_TEMP/server-component-tests.log"
-          bun run --cwd packages/server test:component \
+          bun run --cwd packages/server test:component $quarantined \
             --shard="$SHARD" --timings="$timings" > "$component_log" 2>&1 &
           component_pid=$!
 
-          if bun run --cwd packages/server test:integration --serial --shard="$SHARD"; then
+          if bun run --cwd packages/server test:integration --serial $quarantined --shard="$SHARD"; then
             integration_status=0
           else
             integration_status=$?

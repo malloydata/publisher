@@ -40,6 +40,8 @@ worked from a chat thread or a private list.
 **Labels.** One scheme: a source (`page`, `rollout`, `telemetry`, `support`, `customer`, `internal`,
 `community`), a type, one priority, an area, and the working labels `triage`, `needs-info`,
 `regression` and `agent-ok`. An issue filed through a form starts with its type and `triage`.
+Every label and its meaning is in [.github/labels.yml](../.github/labels.yml), which
+`bun scripts/sync-labels.ts --apply` syncs to the repository.
 
 **States.** An issue moves through eight states, each with one owner for the step out of it.
 
@@ -302,9 +304,9 @@ once, labels the issue `needs-info`, and closes it after 14 days without a reply
 - A Publisher patch never moves a downstream deployment by itself. Consumer bumps stay
   human-reviewed, at most one a day.
 
-Done: the `regression`, `needs-info` and `community` labels exist on the repository.
+Done: the label scheme exists on the repository ([.github/labels.yml](../.github/labels.yml)).
 
-To set up: the `triage` and `agent-ok` labels; the scheduled triage agent and the patch agent it
+To set up: the scheduled triage agent and the patch agent it
 hands reproduced issues to; rollout checks that open issues when they breach. A bad release is
 pulled by moving `latest` back, which a person does ([RELEASING.md](../RELEASING.md)).
 
@@ -345,13 +347,13 @@ other only through issues and ledger steps.
 | Agent               | Trigger                        | Does                                                                                            |
 | ------------------- | ------------------------------ | ----------------------------------------------------------------------------------------------- |
 | Triage              | Daily, and on a new issue      | Labels, deduplicates, reproduces, asks once, routes; the intake summary on a community PR       |
-| Plan dry run        | A plan PR opens                | Lists every question the plan leaves open                                                       |
-| Design drafter      | A plan PR opens                | Drafts the plan's API, architecture and domain-model sections for the engineer's reviews        |
+| Plan dry run        | A plan PR opens                | Lists every question the plan leaves open (`plan-dry-run`)                                      |
+| Design drafter      | A plan PR opens                | Drafts the plan's API, architecture and domain-model sections (`design-drafter`)                |
 | Release coordinator | Kickoff                        | Runs the train: boards PRs, runs checkpoints, bisects, keeps the ledger (`release-run`)         |
-| Reviewer            | A draft PR is complete         | One full independent review, then delta reviews of the fixes                                    |
+| Reviewer            | A draft PR is complete         | One full independent review, then delta reviews of the fixes (`pr-review`)                      |
 | Fix and patch       | An issue is ready for an agent | Test first, one PR per issue; merges and releases patches after the hold (`patch-triage`)       |
 | Rollout             | Each promotion downstream      | Runs the stage's checks, opens regression issues, closes verified issues and tells the reporter |
-| Community usher     | A community PR is accepted     | Adds what the process needs, keeps the author informed                                          |
+| Community usher     | A community PR is accepted     | Adds what the process needs, keeps the author informed (`community-usher`)                      |
 
 ### What the agent decides, and what it asks
 
@@ -415,11 +417,13 @@ Most of the cost was in waiting and in re-running work nobody needed.
 - **CI runners.** No CI on train steps or intermediate merges to `main` (`[skip ci]`). Windows and
   macOS, the scarcest runners, run at checkpoints only, and the gates on `main` reuse the checkpoint
   for an identical tree. The `cross-platform` label goes only on platform-sensitive PRs. Rerun failed
-  jobs only. Proposed: quarantine a test that flakes twice.
+  jobs only. A test that flakes twice is quarantined
+  ([Flake quarantine](../.github/workflows/CONTEXT.md#flake-quarantine)).
 - **AI tokens.** Agents never wait on CI; a shell watcher resumes them on a failure. Each PR gets one
   full review, then delta reviews of its fixes; a cap of two delta reviews before a person steps in
-  is open (recommended). Each agent's model tier is set on its card; until then, proposed: the
-  strongest model for full reviews of risky code (addressing, durability, locks, storage), a cheaper
-  one for delta reviews, CI triage, docs conflicts and PR descriptions. Scripts do the mechanical
+  is open (recommended). Each agent's model tier is set on its card in `.claude/skills/`: Opus 5.5
+  for full reviews of risky code (addressing, durability, locks, storage), the release coordinator and the fix agents;
+  Sonnet 5.5 for delta reviews, daily triage, CI-failure triage, docs conflicts and PR descriptions;
+  no model for watchers, gate checks and replay. Scripts do the mechanical
   work. CodeRabbit is requested once and
   never waited for.

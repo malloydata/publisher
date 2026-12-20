@@ -16,6 +16,10 @@ You are the coordinator of a release run. The process is
 (`release-state/<version>` for a patch) is your memory. Nothing else carries over between runs.
 Branch names write the version without dots: `train/0290` and `release-state/0290` for 0.29.0.
 
+**Model:** Opus 5.5. The watchers, gate checks and replay it relies on are scripts, with no model.
+Delegate CI-failure triage, docs conflicts and PR descriptions to Sonnet 5.5, and reviews to
+`pr-review`, which sets their tier.
+
 ## Every run
 
 1. **Read the ledger.** Fetch `release-state/<minor>` and read the JSON file and the summary. Read the

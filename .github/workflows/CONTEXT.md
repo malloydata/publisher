@@ -71,6 +71,27 @@ jq -s '{version: 1, files: (map(.files) | add | to_entries | sort_by(.key) | fro
 Raise a shard count (the matrix and the `/M` in the same job) when a group's slowest shard passes
 about ten minutes of tests; the build in front of it is about two more.
 
+### Flake quarantine
+
+A test flakes when it fails and then passes on a rerun of the same commit. The first flake is
+rerun once (rerun the failed jobs only) and recorded: open an issue labelled `flaky`, `bug`,
+`internal` and its area, naming the spec file, the run and the failure, or comment on the open
+`flaky` issue for that file. The second flake of the same spec quarantines it: add the file to
+[`packages/server/tests/quarantine.json`](../../packages/server/tests/quarantine.json) with that
+issue's number, in a PR of its own.
+
+A quarantined spec still runs and reports, but no longer fails required CI. The server unit,
+component and integration jobs, on Linux and on macOS and Windows, pass the list to `bun test` as
+`--path-ignore-patterns` (`scripts/ci/quarantine.mjs ignore-args`). The `Linux: quarantined tests
+(not required)` job runs just the listed files and always passes; a failure there is a warning
+annotation and a line in its job summary. It is not among the `Platform: (ubuntu-latest)` gate's
+needs, so it never blocks a merge or a release. A malformed list (a missing file, no issue number)
+fails the required jobs instead, so a typo can neither skip the wrong tests nor quietly run none.
+
+Quarantine is per file, because `bun test` selects files, not tests. It covers the server suites
+only. A file leaves quarantine in the PR that fixes the flake, which closes the issue; a fix shows
+as the quarantine job passing on that PR.
+
 The Postgres-gated server specs (`PUBLISHER_TEST_POSTGRES_URL` and the rest) skip in these jobs and
 run against real services in `connection-integration-tests.yml`. That workflow runs as parallel
 jobs, each with its own services and setup and a 15-minute limit (25 for the Postgres-gated
