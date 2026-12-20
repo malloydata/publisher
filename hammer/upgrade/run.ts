@@ -36,8 +36,8 @@
 //
 //   bun hammer/upgrade/run.ts --target 0.30.0  # the tree is headed for 0.30.0
 //
-// Without --target, the tree is taken to be headed for the minor after the
-// highest release/<x.y> branch on origin (main); a release branch passes x.y.0.
+// Without --target (main) no rollback floor applies and the downgrade always
+// runs; a release/<x.y> branch passes x.y.0, and plan floors up to it apply.
 //
 // What it needs: Docker, for a throwaway Postgres source warehouse. No
 // warehouse credentials, nothing from the network but npm.
@@ -64,12 +64,7 @@ import {
    type UpgradeCheck,
    type UpgradeReport,
 } from "../lib/upgrade_report";
-import {
-   floorFor,
-   readPlanFloors,
-   releaseBranchRefs,
-   targetForMain,
-} from "../lib/rollback_floor";
+import { floorFor, readPlanFloors } from "../lib/rollback_floor";
 import { log, runOrThrow } from "../lib/util";
 
 const PACKAGE = "upgrade";
@@ -811,15 +806,19 @@ async function main(): Promise<void> {
       }
 
       // 7. The released server again, on what this tree wrote.
-      // The release this tree is headed for: given on a release branch,
-      // otherwise the minor after the highest open release branch.
-      const target = args.target ?? targetForMain(releaseBranchRefs(repoRoot));
+      // A release branch gives its target, and plan floors up to it apply.
+      // main gives none: its next release is a patch of the baseline's line,
+      // which must stay readable by the baseline, so the step always runs.
       notes.push(
-         target
-            ? `rollback floors read from the plans above ${fromVersion} up to ${target}`
-            : `no release branch read: rollback floor read from the next plan above ${fromVersion}`,
+         args.target
+            ? `rollback floors read from the plans above ${fromVersion} up to ${args.target}`
+            : `no target (main): no rollback floor applies`,
       );
-      const verdict = floorFor(fromVersion, readPlanFloors(repoRoot), target);
+      const verdict = floorFor(
+         fromVersion,
+         readPlanFloors(repoRoot),
+         args.target,
+      );
       if (verdict.skip) {
          downgrade = { status: "skipped", reason: verdict.reason };
          notes.push(`downgrade skipped: ${verdict.reason}`);
@@ -857,8 +856,13 @@ async function main(): Promise<void> {
                }));
                probes[p.id].afterDowngrade = rec;
                // Where it answered from: the stored table or extract, never a
-               // silent live answer (a release that reports no tier is noted).
-               if (rec.servedFrom === null && !rec.error)
+               // silent live answer. Only a release that reported no tier
+               // before the upgrade either is let off, with a note.
+               if (
+                  rec.servedFrom === null &&
+                  !rec.error &&
+                  probes[p.id].before!.servedFrom === null
+               )
                   notes.push(
                      `${p.id}: ${fromVersion} reported no servedFrom after the downgrade`,
                   );

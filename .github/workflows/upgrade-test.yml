@@ -5,8 +5,9 @@
 # builds materializations, then this commit's build starts on the same server
 # root and data and must keep serving them (hammer/upgrade/run.ts). Then the
 # downgrade: the released server starts again on what this build wrote and
-# must still read it, unless a release plan declares a rollback floor above it
-# (`Rollback floor: vX.Y.Z`, hammer/lib/rollback_floor.ts). It holds no secret
+# must still read it. On a release branch only, a plan up to its minor may
+# declare a rollback floor above it (`Rollback floor: vX.Y.Z`,
+# hammer/lib/rollback_floor.ts), which skips the downgrade. It holds no secret
 # and reads no warehouse: a throwaway Postgres in the runner's Docker is the
 # source warehouse.
 #
@@ -114,8 +115,8 @@ jobs:
             args+=(--from "$FROM")
           fi
           # A release branch is headed for its minor: the downgrade step reads
-          # the rollback floors of every plan up to it. Elsewhere it reads the
-          # next planned release above the baseline.
+          # the rollback floors of every plan up to it. Elsewhere (main) no
+          # floor applies and the downgrade always runs.
           if [[ "$REF_NAME" =~ ^release/([0-9]+)\.([0-9]+)$ ]]; then
             args+=(--target "${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.0")
           fi

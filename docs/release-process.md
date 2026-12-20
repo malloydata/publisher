@@ -278,12 +278,12 @@ records, manifests and stored tables. That release must reach `serving` with no 
 the package and every run record, and answer every probe with an answer it could have given,
 never an error. A failure fails the gate, and its description says so (`failure from 0.28.3;
 downgrade FAILED`). The plan declares its floor on a line of its own in part 9, `Rollback floor:
-vX.Y.Z` (`**0.28.x**` reads as 0.28.0). The gate reads every plan between the last release and
-the tree's target: `x.y.0` on a `release/<x.y>` branch, where the gate also runs on each push, and
-on `main` the minor after the highest open `release/<x.y>` branch. When the highest of their floors
-is above the last release, the downgrade is skipped, and the gate's description and job summary say which plan declared it
-(`downgrade skipped: rollback floor v0.29.0 declared in docs/plans/0.30.0-plan.md`). A patch has
-no plan and declares no floor: it must stay readable by the release before it.
+vX.Y.Z` (`**0.28.x**` reads as 0.28.0). On a `release/<x.y>` branch, where the gate also runs on
+each push, it reads every plan between the last release and `x.y.0`. When the highest of their
+floors is above the last release, the downgrade is skipped, and the gate's description and job summary say which plan declared it
+(`downgrade skipped: rollback floor v0.29.0 declared in docs/plans/0.30.0-plan.md`). On `main`
+no floor applies and the downgrade always runs: `main` ships patches of the line npm's `latest` is
+on until the minor lands, and a patch must stay readable by the release before it.
 
 Close out: the agent records costs, closes the milestone, files follow-ups, and writes a short
 retrospective of what the plan missed. That feeds the next plan's rubric.

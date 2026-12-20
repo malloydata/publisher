@@ -8,8 +8,6 @@ import {
    floorFor,
    parseRollbackFloor,
    readPlanFloors,
-   releaseBranchRefs,
-   targetForMain,
    targetOfRef,
    type PlanFloor,
 } from "./rollback_floor";
@@ -79,25 +77,20 @@ describe("floorFor", () => {
       { file: "docs/plans/0.30.0-plan.md", release: "0.30.0", floor: "0.29.0" },
    ];
 
-   it("on main, reads only the next planned release above the baseline", () => {
-      // 0.30.0's floor is above 0.28.3, but main is headed for 0.29.0.
-      expect(floorFor("0.28.3", plans)).toEqual({
-         skip: false,
-         floor: plans[1],
-      });
-      expect(floorFor("0.29.0", plans)).toEqual({
-         skip: false,
-         floor: plans[2],
-      });
+   it("on main (no target), applies no floor: the downgrade always runs", () => {
+      // 0.30.0's floor is above 0.28.3, and 0.29.0's above 0.27.4: main's
+      // next release is a patch of the baseline's line all the same.
+      expect(floorFor("0.28.3", plans)).toEqual({ skip: false });
+      expect(floorFor("0.27.4", plans)).toEqual({ skip: false });
    });
 
-   it("skips when the baseline is below the floor", () => {
-      expect(floorFor("0.27.4", [plans[1]])).toEqual({
+   it("skips when the baseline is below a floor up to the target", () => {
+      expect(floorFor("0.27.4", [plans[1]], "0.29.0")).toEqual({
          skip: true,
          floor: plans[1],
          reason: "rollback floor v0.28.0 declared in docs/plans/0.29.0-plan.md",
       });
-      expect(floorFor("0.29.0-rc.1", [plans[2]]).skip).toBe(true);
+      expect(floorFor("0.29.0-rc.1", [plans[2]], "0.30.0").skip).toBe(true);
    });
 
    it("on a release branch, takes the strictest plan up to its target", () => {
@@ -112,9 +105,13 @@ describe("floorFor", () => {
    });
 
    it("runs when nothing above the baseline declares a floor", () => {
-      expect(floorFor("0.30.0", plans)).toEqual({ skip: false });
+      expect(floorFor("0.30.0", plans, "0.30.0")).toEqual({ skip: false });
       expect(
-         floorFor("0.28.3", [{ file: "p", release: "0.29.0" }, plans[2]]),
+         floorFor(
+            "0.28.3",
+            [{ file: "p", release: "0.29.0" }, plans[2]],
+            "0.29.0",
+         ),
       ).toEqual({ skip: false });
    });
 });
@@ -129,61 +126,5 @@ describe("readPlanFloors", () => {
 
    it("reads nothing from a missing directory", () => {
       expect(readPlanFloors("/nonexistent-root")).toEqual([]);
-   });
-});
-
-describe("targetForMain", () => {
-   it("is the minor after the highest release branch", () => {
-      expect(
-         targetForMain([
-            "refs/heads/release/0.29",
-            "refs/heads/release/sdk-0.0.191",
-            "refs/heads/release/0.28",
-         ]),
-      ).toBe("0.30.0");
-      expect(targetForMain(["refs/remotes/origin/release/1.9"])).toBe("1.10.0");
-   });
-
-   it("has none without a minor's release branch", () => {
-      expect(targetForMain([])).toBe(undefined);
-      expect(targetForMain(["refs/heads/release/sdk-0.0.191"])).toBe(undefined);
-   });
-
-   it("on main, takes the highest floor of every plan up to the target", () => {
-      const plans: PlanFloor[] = [
-         {
-            file: "docs/plans/0.29.0-plan.md",
-            release: "0.29.0",
-            floor: "0.28.0",
-         },
-         {
-            file: "docs/plans/0.30.0-plan.md",
-            release: "0.30.0",
-            floor: "0.29.0",
-         },
-         {
-            file: "docs/plans/0.31.0-plan.md",
-            release: "0.31.0",
-            floor: "0.30.0",
-         },
-      ];
-      const target = targetForMain(["refs/heads/release/0.29"]);
-      // release/0.29 is open, so main is headed for 0.30.0: 0.29.0's and
-      // 0.30.0's floors count, 0.31.0's does not.
-      expect(floorFor("0.28.2", plans, target)).toEqual({
-         skip: true,
-         floor: plans[1],
-         reason: "rollback floor v0.29.0 declared in docs/plans/0.30.0-plan.md",
-      });
-      expect(floorFor("0.29.1", plans, target)).toEqual({
-         skip: false,
-         floor: plans[1],
-      });
-   });
-});
-
-describe("releaseBranchRefs", () => {
-   it("answers a list, empty outside a repository", () => {
-      expect(releaseBranchRefs("/nonexistent-root")).toEqual([]);
    });
 });
