@@ -128,6 +128,15 @@ a failure.
 - Never delete a published GitHub Release or a release tag: a tag claims its version for good, and
   the release is the record of what shipped.
 
+## Merge a PR
+
+Merge with `node scripts/release/merge-when-green.mjs [--dry-run] <pr>...`, not `gh pr merge` by hand.
+It pins the head, waits for the required checks, and refuses a PR that touches a
+`.github/CODEOWNERS` path until the code owner approved the pinned head (an approving review on that
+commit, or an owner comment starting `Maintainer review` containing `approved at head <first 10 of
+the sha>`). It merges with `--squash --admin --match-head-commit`, so a push after pinning is
+refused. It exits 1 if any PR was held. It does nothing about labels or releases.
+
 ## Check your work
 
 - `bun run test:scripts` runs the release scripts' specs.

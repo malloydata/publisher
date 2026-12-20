@@ -34,6 +34,13 @@ At a glance:
 Changes to the annotation surface and the API surface need the maintainer's review, enforced by
 [`.github/CODEOWNERS`](../.github/CODEOWNERS), which lists exactly those files.
 
+An agent merges with `node scripts/release/merge-when-green.mjs <pr>...`. It pins each PR's head,
+waits for the required checks, and merges with `--squash --admin --match-head-commit`. If a changed
+file matches a CODEOWNERS pattern it holds the PR until the code owner approved that same head, by a
+review on the commit or by a PR comment that starts with `Maintainer review` and contains
+`approved at head <first 10 characters of the sha>`. A new push makes an old approval void.
+`--dry-run` prints the decisions only.
+
 ## Issues, labels and states
 
 The issue is the queue: an agent picks work up from an issue and reports back on it, and nothing is
