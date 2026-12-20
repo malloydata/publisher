@@ -13,6 +13,9 @@
 #                                                extensions: Console, e2e and
 #                                                integration specs need it)
 #
+# It also installs the clone's pre-push hook (scripts/dev/install-pre-push.sh),
+# which runs test:scripts and prettier before a push; SKIP_PREPUSH=1 skips it.
+#
 # Idempotent. A stamp in node_modules records what the last run saw (bun.lock,
 # package.json, the OpenAPI specs, the Bun version); when none changed it does
 # nothing and returns in under a second. Run it from anywhere in the worktree.
@@ -83,5 +86,7 @@ if [ "$want_build" = 1 ]; then
   echo "worktree-bootstrap: bun run build"
   bun run build
 fi
+
+scripts/dev/install-pre-push.sh || echo "worktree-bootstrap: warning: the pre-push hook was not installed" >&2
 
 echo "worktree-bootstrap: ready (bun $have). Run specs with a path filter, e.g. bun test ./scripts"
