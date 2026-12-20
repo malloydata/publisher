@@ -263,11 +263,16 @@
         "issue": 2227
       },
       "doneCheck": "hold-release set; comment on #2227 that 0.28.1 releases in two hours unless held",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "comment": "https://github.com/malloydata/publisher/issues/2227#issuecomment-7882774817",
+        "releaseAfter": "2026-12-21T18:00:00Z"
+      },
+      "evidence": [
+        "hold-release set on #2227; announced 2026-12-20 ~07:50 UTC; window = two business hours US Mountain from Monday 09:00 MT"
+      ]
     },
     {
       "id": "release",
