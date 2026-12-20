@@ -18,50 +18,79 @@ Branch names write the version without dots: `train/0290` and `release-state/029
 
 ## Every run
 
-1. **Read the ledger.** Fetch `release-state/<minor>` and read the JSON file and the summary. Read the
-   plan's Decisions and Autonomy parts.
+1. **Read the ledger.** Fetch `release-state/<minor>` and read `ledger.json` and `SUMMARY.md`.
+   Read the plan's Decisions and Autonomy parts.
 2. **Pick a step.** Take the first step whose dependencies are `done` and whose status is `pending`,
    or `claimed` with an expired lease. A `blocked` step waits for its answer.
-3. **Claim it.** Set `status: claimed`, your run id, and a lease expiry. Commit with `[skip ci]` and
-   push the ledger branch with an explicit refspec. If the push is rejected, another run moved
-   first: fetch, re-read, pick again.
+3. **Claim it.** Set `status: claimed`, your run id, and a lease expiry for the lease length the
+   process doc's [ledger section](../../../docs/release-process.md#the-ledger) sets. Commit with
+   `[skip ci]` and push the ledger branch with an explicit refspec. If the push is rejected,
+   another run moved first: fetch, re-read, pick again.
 4. **Do it.** Renew the lease while you work. When you take over an expired step, resume from its
    recorded outputs; do not start it again.
 5. **Record it.** Set `done`, `blocked` or `failed`. Record outputs (SHAs, run ids, tags, deploy ids)
-   and evidence (links to CI runs, reviews, health readouts). Update the summary. Commit with
-   `[skip ci]` and push.
+   and evidence (links to CI runs, reviews, health readouts). Regenerate `SUMMARY.md` from the
+   JSON. Commit with `[skip ci]` and push.
 6. **Stop or continue.** Continue with the next ready step. Stop when none is ready, when every lane
    is blocked, or at a cap. Before you stop, post the question digest if one is due.
 
-Proposed ledger shape. The file names, schema and lease length are fixed before the first full
-run; until then use this:
+The ledger's schema. Its files and lease are set in the process doc's
+[ledger section](../../../docs/release-process.md#the-ledger). A patch ledger, as on
+`release-state/0281` and `release-state/0282`:
 
 ```json
 {
-  "release": "0.29.0",
-  "plan": "docs/plans/0.29.0-plan.md",
-  "caps": {
-    "linuxMinutes": 0,
-    "crossPlatformMinutes": 0,
-    "concurrentAgents": 0
-  },
+  "release": "0.28.2",
+  "plan": "this ledger (patch plan; plan review needed: a named exception touches public API shape)",
+  "previous": "0.28.1",
+  "patchGates": "API spec unchanged; no error code, reason value, message text or default changes; consumer plan-diff clean",
+  "caps": { "fixes": 5, "patchesPerDay": 1 },
   "spent": { "linuxMinutes": 0, "crossPlatformMinutes": 0, "toolCalls": 0 },
-  "train": { "branch": "train/0290", "boarded": [] },
+  "namedExceptions": [
+    {
+      "issue": 2783,
+      "pr": 2807,
+      "what": "additive and off unless the host opts in",
+      "approvedBy": "maintainer, 2026-12-19",
+      "adds": "every field, code and setting the fix adds",
+      "consumerRow": "the consumer's confirmation that it tolerates the addition"
+    }
+  ],
   "steps": [
     {
-      "id": "board-2801",
-      "dependsOn": ["kickoff"],
-      "inputs": { "pr": 2801 },
-      "doneCheck": "train tip contains the PR head; train CI green",
+      "id": "fix-2783",
+      "dependsOn": ["0.28.1/release"],
+      "inputs": { "issue": 2783, "pr": 2807, "title": "The fence, opt-in" },
+      "regressionTest": "fence spec: a stale epoch is refused when the host opts in; nothing changes when it does not",
+      "rolloutCheck": "no fence refusals in a deployment that has not opted in",
+      "doneCheck": "test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset",
       "status": "pending",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
       "evidence": []
     }
+  ],
+  "routedOut": [
+    {
+      "to": "0.29.0",
+      "issue": 2815,
+      "why": "changes message text, which fails the patch gates"
+    }
   ]
 }
 ```
+
+- A step may depend on another release's step, written `<version>/<step id>`.
+- `regressionTest` and `rolloutCheck` are on each fix step: the test that reproduces the issue,
+  and the check that confirms the fix downstream (`none beyond CI` when there is none). A
+  platform-sensitive fix step also carries `"crossPlatform": true`.
+- `namedExceptions` lists each fix the maintainer let past a patch gate, with its `adds` list and
+  its `consumerRow`; it is `[]` when there are none. `routedOut` lists each fix moved to another
+  release, and why; it is present only when a fix was routed out.
+- A minor's ledger has the same step shape. At the top level it has `plan` naming
+  `docs/plans/<minor>-plan.md`, CI-minute and concurrent-agent caps, and a train
+  (`"train": { "branch": "train/0290", "boarded": [] }`) in place of `previous` and `patchGates`.
 
 ## Decide, ask, never
 
@@ -108,12 +137,13 @@ answer. Post it once a day, or when every lane is blocked. Write each answer bac
 
 - Never wait on CI. Start a shell watcher that wakes you on a result, and stop.
 - No CI on train steps or ledger commits: `[skip ci]`. Windows and macOS run at checkpoints only.
-- Rerun failed jobs only. Proposed: quarantine a test that flakes twice.
-- Each PR: one full independent review, then delta reviews of its fixes. Whether a person steps in
-  after two delta reviews is open; until it is settled, ask before a third. Proposed until agent
-  cards set model tiers: the strongest model for full reviews of risky code (addressing,
-  durability, locks, storage), a cheaper one for delta reviews, CI triage, docs conflicts and PR
-  descriptions.
+- Rerun failed jobs only. Quarantine a flaky test as the process doc's
+  [Costs](../../../docs/release-process.md#costs) says.
+- Each PR: one full independent review, then delta reviews of its fixes, up to the cap in
+  [Costs](../../../docs/release-process.md#costs). Past it, mark the step `blocked` for the
+  maintainer.
+- Use the model tier [Costs](../../../docs/release-process.md#costs) gives your role and each agent
+  you spawn.
 - Request CodeRabbit once; never wait for it.
 - Add the `cross-platform` label only to platform-sensitive PRs.
 - Record CI minutes and tool calls in the ledger. At a cap, stop and ask.

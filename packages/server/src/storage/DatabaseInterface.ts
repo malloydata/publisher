@@ -589,7 +589,12 @@ export interface Materialization {
  * - `built`: the staging table is complete and its contract read;
  * - `swapping`: the swap onto the served name may be under way;
  * - `swapped`: the served name holds this build (`entry` says what it is);
- * - `failed`: the build stopped; the served name holds what it held before.
+ * - `failed`: the build stopped; the served name holds what it held before;
+ * - `parked`: a settle of a cut-short swap (cut_swap.ts) is moving the table
+ *   at the served name aside to this run's scratch name, then putting a
+ *   backup back; `owes` names both. Written before the first rename, so a
+ *   boot after a crash between them finishes it (target_repair.ts). Never
+ *   on the wire: the run routes answer it as `swapping`.
  */
 export type MaterializationTargetPhase =
    | "planned"
@@ -597,7 +602,8 @@ export type MaterializationTargetPhase =
    | "built"
    | "swapping"
    | "swapped"
-   | "failed";
+   | "failed"
+   | "parked";
 
 /**
  * Where a build's warehouse statements run, so a statement a dead process

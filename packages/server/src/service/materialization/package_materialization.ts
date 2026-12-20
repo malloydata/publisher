@@ -234,6 +234,9 @@ export type PackageMaterializationView = Omit<
    >;
 };
 
+/** No planned extracts: one list, so a memo over it holds. */
+const NO_PLANNED_EXTRACTS: readonly PlannedExtract[] = Object.freeze([]);
+
 export class PackageMaterialization {
    /**
     * The plan, and everything compiled beside it: its derivation, refresh
@@ -1227,7 +1230,8 @@ export class PackageMaterialization {
       try {
          return this.plan.extractPlan;
       } catch {
-         return [];
+         // One empty list, so a memo over it holds while the plan is made.
+         return NO_PLANNED_EXTRACTS;
       }
    }
 
@@ -1562,8 +1566,9 @@ export class PackageMaterialization {
       // The checks read the extracts' entries too (check 9 holds an
       // extract's freshness.max to the schedule as a stored table's), once
       // they are planned; until then the stored entries alone.
+      const extracts = this.plannedExtracts();
       const plan =
-         this.plannedExtracts().length > 0
+         extracts.length > 0
             ? this.plan.servedBuildPlan(stored ?? EMPTY_SERVED_PLAN)
             : stored;
       const facts = this.plan.freshnessFacts;
@@ -1576,6 +1581,7 @@ export class PackageMaterialization {
       if (
          memo &&
          memo.plan === plan &&
+         memo.extracts === extracts &&
          memo.facts === facts &&
          memo.models === models &&
          memo.config === config
@@ -1588,10 +1594,20 @@ export class PackageMaterialization {
          indexFreshnessFactsOf(models, stored, facts),
          warnings.scheduleGapSeconds,
          // The metadata may be a PATCH's, newer than the policy the plan
-         // was derived under: judge the policy in the metadata.
+         // was derived under: judge the policy in the metadata, the
+         // extracts' own freshness.max included, which the extract scan
+         // judged under publisher.json.
          true,
+         extracts,
       );
-      this.freshnessFindingsMemo = { plan, facts, models, config, findings };
+      this.freshnessFindingsMemo = {
+         plan,
+         extracts,
+         facts,
+         models,
+         config,
+         findings,
+      };
       return findings;
    }
 
@@ -1608,6 +1624,7 @@ export class PackageMaterialization {
    private freshnessFindingsMemo:
       | {
            plan: unknown;
+           extracts: unknown;
            facts: unknown;
            models: unknown;
            config: string;
