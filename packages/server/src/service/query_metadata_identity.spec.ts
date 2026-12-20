@@ -31,7 +31,7 @@ import { parsePackageName } from "./identity";
  * fixture-based version of this test would pass no matter what leaked. The
  * three layers exercised here are the ones that ride in the model text, where a
  * leak is actually plausible — the manifest block, the model-file `##`
- * envelope, and the source's own `#@ persist`.
+ * envelope, and the source's own `#(materialize)`.
  */
 describe("query metadata is excluded from persist identity", () => {
    let rootDir: string;
@@ -87,7 +87,7 @@ describe("query metadata is excluded from persist identity", () => {
       const plan = pkg.getBuildPlan();
       const sources = Object.values(plan?.sources ?? {});
       // Guard the guard: an empty plan would make the comparison below vacuous,
-      // and a `#@ persist` Malloy declines to treat as a build root yields
+      // and a `#(materialize)` Malloy declines to treat as a build root yields
       // exactly that.
       expect(sources).toHaveLength(1);
       return sources[0].sourceEntityId as string;
@@ -144,7 +144,7 @@ describe("query metadata is excluded from persist identity", () => {
          expect(source.queryMetadata).toMatchObject({
             team: "finance",
             surface: "marts",
-            // Most specific wins: the source's own `#@ persist` over the
+            // Most specific wins: the source's own `#(materialize)` over the
             // manifest's `tier`.
             tier: "platinum",
          });

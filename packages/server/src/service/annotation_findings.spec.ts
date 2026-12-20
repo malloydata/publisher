@@ -260,25 +260,16 @@ source: daily is raw -> { where: category = $CAT; group_by: category; aggregate:
       { timeout: 30000 },
    );
 
-   it.each([
-      [
-         "a filtered pass-through",
-         `${RAW}#@ persist\nsource: passthrough is duckdb.table('rows.csv') extend { where: a > 0 }\n`,
-      ],
-      [
-         "a table base with a measure",
-         `${RAW}#@ persist\nsource: passthrough is duckdb.table('rows.csv') extend { measure: n is count() }\n`,
-      ],
-   ])(
-      "#@ persist on a table-shaped source loads, read as #(materialize): %s",
-      async (_case, model) => {
-         const pkg = await loadPackage(model);
-         expect(
-            Object.values(pkg.getBuildPlan()?.sources ?? {}).map((s) => [
-               s.name,
-               s.origin,
-            ]),
-         ).toContainEqual(["passthrough", "materialize"]);
+   it(
+      "a bare #@ persist, with the #(materialize) line to write",
+      async () => {
+         const message = await loadError(
+            `${RAW}#@ persist\nsource: passthrough is duckdb.table('rows.csv') extend { where: a > 0 }\n`,
+         );
+         expect(message).toContain(
+            '#@ persist source "passthrough": `#@ persist` on a source is no longer read: write `#(materialize)`',
+         );
+         expect(message).toContain("[persist-retired]");
       },
       { timeout: 30000 },
    );
@@ -312,7 +303,7 @@ describe("a source over author SQL on a managed connection", () => {
       async () => {
          managed();
          const pkg = await loadPackage(
-            `${RAW}#@ persist name="t"\n${ROLLUP}\n`,
+            `${RAW}#(materialize) name="t"\n${ROLLUP}\n`,
          );
          const [warning] = coded(pkg, "materialize-not-built");
          expect(warning).toMatchObject({ severity: "warn", subject: "daily" });
@@ -342,14 +333,14 @@ describe("a source over author SQL on a managed connection", () => {
       async () => {
          managed();
          const pkg = await loadPackage(
-            `${RAW}#@ persist name="s"
+            `${RAW}#(materialize) name="s"
 source: lab_sql is duckdb.sql("""SELECT 'A' AS category""")
 `,
          );
          const [warning] = coded(pkg, "materialize-not-built");
          expect(warning.subject).toBe("lab_sql");
          expect(warning.message).toContain(
-            "cannot be materialized: it is an .sql() source, and its connection",
+            "cannot be materialized: it reads source 'lab_sql', which is an .sql() source, and its connection",
          );
       },
       { timeout: 30000 },
@@ -380,9 +371,9 @@ source: lab_sql is duckdb.sql("""SELECT 'A' AS category""")
       "still plans the same source on a connection that is not managed",
       async () => {
          const pkg = await loadPackage(
-            `${RAW}#@ persist name="t"\n${ROLLUP}\n`,
+            `${RAW}#(materialize) name="t"\n${ROLLUP}\n`,
          );
-         expect(coded(pkg, "persist-not-built")).toEqual([]);
+         expect(coded(pkg, "materialize-not-built")).toEqual([]);
          expect(refusals(pkg)).toEqual([]);
          expect(
             Object.values(pkg.getBuildPlan()?.sources ?? {}).map((s) => s.name),
@@ -423,14 +414,14 @@ describe("annotation findings on a loaded package", () => {
    );
 
    it(
-      "reports nothing for a well-formed persist source",
+      "reports nothing for a well-formed #(materialize) source",
       async () => {
          const pkg = await loadPackage(
-            `${RAW}#@ persist name="t"\n${ROLLUP}\n`,
+            `${RAW}#(materialize) name="t"\n${ROLLUP}\n`,
          );
          expect(
             (pkg.getPackageMetadata().warnings ?? []).filter((w) =>
-               /^(persist|preaggregate)-/.test(w.code ?? ""),
+               /^(persist|materialize|rollup|preaggregate)-/.test(w.code ?? ""),
             ),
          ).toEqual([]);
          expect(formatPublishRejections(pkg)).toBeUndefined();

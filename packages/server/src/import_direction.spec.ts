@@ -10,7 +10,7 @@ import * as path from "path";
  * defined in eslint.config.mjs) two ways:
  *
  *  1. Fixtures: deliberately violating (and deliberately allowed) imports,
- *     linted as if they lived at a path under src/, prove each of R1-R19
+ *     linted as if they lived at a path under src/, prove each of R1-R20
  *     and H5 to H7 fires, and that type-only, non-relative and look-alike imports
  *     do not where the rule allows them.
  *  2. The allowlist is exact: linting the real tree with an EMPTY allowlist
@@ -758,6 +758,37 @@ describe("import-direction rule: fixtures", () => {
          lint(
             "service/environment/package_node.ts",
             `import { C } from "./connection_set";\nimport { I } from "./inputs_coordinator";`,
+         ),
+      ).toEqual([]);
+   });
+
+   it("R20: the hash primitives import nothing from src/", () => {
+      expect(
+         ruleIds(
+            lint(
+               "service/address/digest.ts",
+               `import { compareText } from "../../compare_text";`,
+            ),
+         ),
+      ).toEqual(["R20"]);
+      expect(
+         ruleIds(
+            lint(
+               "service/address/digest.ts",
+               `import type { components } from "../../api";`,
+            ),
+         ),
+      ).toEqual(["R20"]);
+      expect(
+         lint(
+            "service/address/digest.ts",
+            `import { createHash } from "crypto";`,
+         ),
+      ).toEqual([]);
+      expect(
+         lint(
+            "service/materialization/domain/x.ts",
+            `import { sha256Hex } from "../../address/digest";`,
          ),
       ).toEqual([]);
    });

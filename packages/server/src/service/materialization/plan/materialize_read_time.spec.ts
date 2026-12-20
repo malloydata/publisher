@@ -19,7 +19,7 @@ import {
    addressSQL,
    buildSQLOf,
    compilerBuildId,
-   computeSourceEntityId,
+   plannedAddressOf,
 } from "./addressing";
 import {
    compilePackageBuildPlan,
@@ -428,9 +428,6 @@ source: orders is base -> { select: org_id, s } extend { where: org_id = $ORG_ID
             // that table, and still filters no organization.
             const base = sourcesIn(c)[ids.base];
             const manifest = new Manifest();
-            manifest.update(computeSourceEntityId(base, c.connectionDigests), {
-               tableName: "rt_base_table",
-            });
             manifest.update(compilerBuildId(base), {
                tableName: "rt_base_table",
             });
@@ -901,11 +898,7 @@ source: orders is base extend {
             expect(outcome.plan?.refusedSources?.[p!.sourceID]).toBeUndefined();
             expect(
                outcome.databaseSourceEligibility.eligibleEntityIds.has(
-                  computeSourceEntityId(
-                     source!,
-                     c.connectionDigests,
-                     targetsIn(c)?.[p!.sourceID],
-                  ),
+                  plannedAddressOf(c, source!.sourceID, source!),
                ),
             ).toBe(true);
          },

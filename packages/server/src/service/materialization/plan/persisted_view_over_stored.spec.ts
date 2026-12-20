@@ -3,7 +3,7 @@
 
 /**
  * A database persisted view or named query over a database `#(materialize)`
- * source (or its `#@ persist` synonym) is compiled a second time over a copy
+ * source (or its `#(materialize)` synonym) is compiled a second time over a copy
  * of the model that re-roots that source on its build source, so its build
  * reads the source's table.
  */
@@ -11,11 +11,7 @@
 import { describe, expect, it } from "bun:test";
 import { Manifest } from "@malloydata/malloy";
 import { planPackages } from "../../../test_helpers/materialization_fixture";
-import {
-   buildSQLOf,
-   compilerBuildId,
-   computeSourceEntityId,
-} from "./addressing";
+import { buildSQLOf, compilerBuildId, plannedAddressOf } from "./addressing";
 
 const RAW = `##! experimental { persistence }
 source: raw is duckdb.sql("""
@@ -28,9 +24,9 @@ const packages = planPackages();
 describe("a persisted view or query compiled over its upstream's table", () => {
    // `a` is query-shaped: its stored copy renames its build source
    // (`source: a is a__mat`), which Malloy names in the build source's
-   // place. `#@ persist` on it is `#(materialize)`'s synonym, and the two
+   // place. `#(materialize)` on it is `#(materialize)`'s synonym, and the two
    // spellings plan alike.
-   for (const spelling of ["#@ persist", "#(materialize)"]) {
+   for (const spelling of ["#(materialize)", "#(materialize)"]) {
       it(`re-roots a query-shaped ${spelling} source for a view and a query over it`, async () => {
          const { c } = await packages.plan({
             "m.malloy": `${RAW}
@@ -47,7 +43,7 @@ query: q is a -> { group_by: cat; aggregate: total is amt.sum() }
 `,
          });
          const a = Object.values(c.tables).find((t) => t.source.name === "a")!;
-         const aAddress = computeSourceEntityId(a.source, c.connectionDigests);
+         const aAddress = plannedAddressOf(c, a.source.sourceID, a.source);
          const manifest = new Manifest();
          manifest.update(aAddress, { tableName: "os_a_table" });
          manifest.update(compilerBuildId(a.source), {
@@ -164,7 +160,7 @@ source: s is a extend {
       const variant = view!.overStoredBase!;
       expect(variant.rerootedSourceID).toBe(a.source.sourceID);
       expect(variant.pairLeafKeys).toEqual(["leaf:p.pick_id"]);
-      const aAddress = computeSourceEntityId(a.source, c.connectionDigests);
+      const aAddress = plannedAddressOf(c, a.source.sourceID, a.source);
       const manifest = new Manifest();
       manifest.update(aAddress, { tableName: "os_pair_table" });
       manifest.update(compilerBuildId(a.source), {
@@ -313,13 +309,14 @@ describe("a downstream over a join of two stored sources of one build", () => {
    // overwrote the first, and it refused each downstream as
    // `generated_build_failed`, "a Publisher bug worth reporting". At one
    // address they are one table, which each downstream reads. Placed apart
-   // by `name=`, a build could read only one of the two tables in both
-   // places: each downstream is refused, naming them.
+   // by `name=`, they are two tables of the same rows under one key: each
+   // downstream builds, reading one of them (the first by sourceID) in both
+   // places.
    for (const [label, keys, apart] of [
       ["at one address", { a: "", b: "" }, false],
       ["placed apart by name=", { a: ` name="sb_a"`, b: ` name="sb_b"` }, true],
    ] as const) {
-      it(`${apart ? "refuses" : "builds"} a view, a query and a rollup over both tables, ${label}`, async () => {
+      it(`builds a view, a query and a rollup over both tables, ${label}`, async () => {
          const { c } = await packages.plan({
             "m.malloy": `${RAW}
 #(materialize)${keys.a}
@@ -329,11 +326,11 @@ source: b is raw -> { select: cat, amt }
 
 source: j is a extend {
   join_one: b on b.cat = cat
-  #@ persist
+  #(materialize)
   view: by_cat is { group_by: cat; aggregate: t is amt.sum(), t2 is b.amt.sum() }
 }
 
-#@ persist
+#(materialize)
 query: q is j -> { group_by: cat; aggregate: t is amt.sum(), t2 is b.amt.sum() }
 
 source: r is a extend {
@@ -364,20 +361,15 @@ source: jm is a extend { join_one: b on b.cat = cat }
             expect([
                String(pattern),
                (over(pattern)?.upstreamSourceIDs ?? []).map(name).sort(),
-            ]).toEqual([String(pattern), apart ? [] : ["a", "b"]]);
+            ]).toEqual([String(pattern), ["a", "b"]]);
          }
-         // A #(materialize) source over the join at one address reads the
-         // one table. Placed apart, its build reads one table in both places
-         // too: a known gap, not pinned here (sameBuildStoredApart refuses
-         // only views, queries and rollups).
-         if (!apart) {
-            expect(
-               Object.values(c.tables).some((t) => t.source.name === "jm"),
-            ).toBe(true);
-         }
+         // A #(materialize) source over the join builds too, either way.
+         expect(
+            Object.values(c.tables).some((t) => t.source.name === "jm"),
+         ).toBe(true);
          expect(
             (c.annotationFindings ?? [])
-               // The fixture's bare `#@ persist` lines are deprecated; that is not what this pins.
+               // The fixture's bare `#(materialize)` lines are deprecated; that is not what this pins.
                .filter((f) => f.code !== "deprecated-persist")
                .map((f) => ({
                   subject: (f.subject ?? "").replace(/__[0-9a-f]{8}$/, ""),
@@ -386,34 +378,29 @@ source: jm is a extend { join_one: b on b.cat = cat }
                      f.message,
                   ),
                })),
-         ).toEqual(
-            apart
-               ? [
-                    {
-                       subject: "j -> by_cat",
-                       reason: "upstream_table_unusable",
-                       names: true,
-                    },
-                    {
-                       subject: "q",
-                       reason: "upstream_table_unusable",
-                       names: true,
-                    },
-                    {
-                       subject: "r__rollup__cat",
-                       reason: "upstream_table_unusable",
-                       names: true,
-                    },
-                 ]
-               : [],
+         ).toEqual([]);
+         // Placed apart, one address each; at one address, one.
+         const addresses = new Set(
+            ["a", "b"]
+               .map(
+                  (n) =>
+                     Object.entries(c.tables).find(
+                        ([, t]) => t.source.name === n,
+                     )?.[0],
+               )
+               .map((id) => c.addresses?.[id!]),
          );
+         expect(addresses.size).toBe(apart ? 2 : 1);
       });
    }
 });
 
-describe("a persisted view over two stored sources that share one table", () => {
-   // `a` and `b` have one build SQL and no `name=`: one physical table.
-   it("is proven over that table once, never refused", async () => {
+describe("a persisted view over two stored sources of one SQL but two texts", () => {
+   // `a` and `b` compile to one SQL on one connection, but `b` declares a
+   // primary key: two texts, two addresses, two tables of the same rows
+   // under one compiler key. The view is proven, never refused, and its
+   // build reads one of them in both places.
+   it("is proven over their tables, never refused", async () => {
       const { c } = await packages.plan({
          "m.malloy": `##! experimental { persistence }
 source: raw is duckdb.sql("SELECT 1 AS k, 2 AS v")

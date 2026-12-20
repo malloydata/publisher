@@ -25,7 +25,13 @@ import { commitsBetween, lastRelease } from "./git.mjs";
 import { hasToken, repo, request } from "./github.mjs";
 import { nextRelease, npmLatest, planWithAuthors } from "./next-release.mjs";
 import { isShipped, LINES } from "./paths.mjs";
-import { GATES, latestByContext, passed, readStatuses } from "./statuses.mjs";
+import {
+  GATES,
+  GATES_PROSE,
+  latestByContext,
+  passed,
+  readStatuses,
+} from "./statuses.mjs";
 
 export const LABEL = "release-preview";
 export const HOLD = "hold-release";
@@ -131,7 +137,7 @@ export function previewBody({
   if (!gated) {
     ships.push(
       "> [!CAUTION]",
-      `> **Nothing can release.** No commit since ${since} has passed the release gates (macOS, Windows and the main-thread check). Every change below waits.`,
+      `> **Nothing can release.** No commit since ${since} has passed the release gates (${GATES_PROSE}). Every change below waits.`,
       "",
     );
   } else if (!plan.releases.length) {
@@ -141,7 +147,7 @@ export function previewBody({
     );
   } else {
     ships.push(
-      `A release now tags **${short(gated.sha)}**, the newest commit that passed the release gates (macOS, Windows and the main-thread check), and publishes:`,
+      `A release now tags **${short(gated.sha)}**, the newest commit that passed the release gates (${GATES_PROSE}), and publishes:`,
       "",
       "| Package | Last release | Next |",
       "| --- | --- | --- |",
@@ -225,27 +231,16 @@ async function gateRuns() {
   return bySha;
 }
 
-/** The REST path that lists the candidates for the Next release issue. */
-export function issuesPath(repository) {
-  return `/repos/${repository}/issues?state=open&labels=${LABEL}&per_page=10`;
-}
-
-/** The Next release issue among `issues`, or null. */
-export function nextReleaseIssue(issues) {
+async function findIssue() {
+  const issues = await request(
+    "GET",
+    `/repos/${repo()}/issues?state=open&labels=${LABEL}&per_page=10`,
+  );
   return (
     issues.find(
       (issue) => !issue.pull_request && issue.body?.startsWith(MARKER),
     ) ?? null
   );
-}
-
-/** Whether an issue carries the hold-release label. */
-export function isHeld(issue) {
-  return Boolean(issue?.labels?.some((label) => label.name === HOLD));
-}
-
-async function findIssue() {
-  return nextReleaseIssue(await request("GET", issuesPath(repo())));
 }
 
 /**
@@ -307,7 +302,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   }
   if (command === "held") {
     const issue = await findIssue();
-    console.log(`held=${isHeld(issue)}`);
+    const held = Boolean(issue?.labels.some((label) => label.name === HOLD));
+    console.log(`held=${held}`);
   } else if (command === "hold") {
     const issue = await findIssue();
     if (!issue) {

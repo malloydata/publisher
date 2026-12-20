@@ -9,7 +9,7 @@ Copyright (c) Credible Data Inc.
 SPDX-License-Identifier: MIT
 -->
 
-# An unexported `#@ persist` source is refused
+# An unexported `#(materialize)` source is refused
 
 A generated build imports a stored source from its file, so a stored source
 must be exported by its file. `export { r }` leaves `q` out: `q` is refused
@@ -32,10 +32,10 @@ must be exported by its file. `export { r }` leaves `q` out: `q` is refused
 
 source: orders is orders_pg.table('public.uxp_orders')
 
-#@ persist name="uxp_q"
+#(materialize) name="uxp_q"
 source: q is orders -> { group_by: region }
 
-#@ persist name="uxp_r"
+#(materialize) name="uxp_r"
 source: r is orders -> { group_by: order_date }
 
 export { r }

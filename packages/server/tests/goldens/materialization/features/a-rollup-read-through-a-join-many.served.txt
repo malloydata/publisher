@@ -22,7 +22,7 @@ source: lines is lines_raw extend {
 }
 
 #(materialize)
-source: orders is duckdb.virtual('eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb')::orders__served extend {
+source: orders is duckdb.virtual('8188c0727eb7158d3e35a371bc11de1e6039a0770ef307e5d2dc0ba27f067ac6')::orders__served extend {
   private rename:
     id__stored is id
     customer_id__stored is customer_id

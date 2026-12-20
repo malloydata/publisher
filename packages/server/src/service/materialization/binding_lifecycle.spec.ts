@@ -28,6 +28,9 @@ import type {
    ObservedColumns,
 } from "./domain/types";
 import { PlanLifecycle } from "./plan_lifecycle";
+import type { BuildPlan } from "./domain/types";
+import { pin } from "./domain/binding";
+import { unaddressedHandle } from "./binding_lifecycle";
 import type { SimulatedBuild } from "./simulated_build";
 import { resetDeprecatedUsageMetricsForTest } from "../../deprecated_usage_metrics";
 import {
@@ -55,8 +58,11 @@ function recordingSource(answer: () => ObservedColumns) {
    return { source, reads };
 }
 
-/** A lifecycle over the one-source plan, reading through `columns`. */
-async function lifecycle(columns: ObservedColumnsSource) {
+/** A lifecycle over the one-source plan (or `planned`), reading through `columns`. */
+async function lifecycle(
+   columns: ObservedColumnsSource,
+   planned: BuildPlan = makeBuildPlan(),
+) {
    const held: { binding?: BindingLifecycle } = {};
    const plan = new PlanLifecycle(
       {
@@ -67,7 +73,7 @@ async function lifecycle(columns: ObservedColumnsSource) {
       },
       () => held.binding?.publish(),
    );
-   await plan.load(okWorkerPlan(makePlanOutcome({ plan: makeBuildPlan() })));
+   await plan.load(okWorkerPlan(makePlanOutcome({ plan: planned })));
    const binding = new BindingLifecycle({
       owner: {
          packageName: () => "pkg",
@@ -300,7 +306,7 @@ describe("a released lifecycle", () => {
    });
 });
 
-describe("a host's bind counts the deprecated entry fields it sends", () => {
+describe("a host's bind counts a stored entry without a generation", () => {
    let harness: MetricsHarness;
    beforeEach(async () => {
       harness = await startMetricsHarness();
@@ -313,17 +319,17 @@ describe("a host's bind counts the deprecated entry fields it sends", () => {
    const used = (feature: string) =>
       harness.collectCounter("publisher_deprecated_usage_total", { feature });
 
-   it("counts an ignored freshness field and origin: preaggregate on a bind as given, once per entry per bind", async () => {
+   it("counts a stored entry a build wrote that names no generation, once per entry per bind", async () => {
       const { source } = recordingSource(() => READ);
       const b = await lifecycle(source);
+      const built = {
+         ...database()[ADDRESS],
+         builtAt: "2026-12-01T00:00:00.000Z",
+      };
       const sent = {
-         [ADDRESS]: {
-            ...database()[ADDRESS],
-            freshnessWindowSeconds: 3600,
-            origin: "preaggregate",
-         },
-         other: { ...database()[ADDRESS], freshnessFallback: "stale_ok" },
-         plain: database()[ADDRESS],
+         [ADDRESS]: built,
+         current: { ...built, builtAddress: "current", generation: 3 },
+         tableOnly: { tableName: "t_only" },
       } as unknown as FreshnessManifest;
       for (let i = 0; i < 2; i++) {
          await b.bindCompiled({
@@ -332,19 +338,61 @@ describe("a host's bind counts the deprecated entry fields it sends", () => {
             observed: new Map([[ADDRESS, READ]]),
          });
       }
-      expect(await used("entry_freshness_fields")).toBe(4);
-      expect(await used("entry_origin_preaggregate")).toBe(2);
+      expect(await used("stored_entry_without_generation")).toBe(2);
+   });
+});
+
+describe("a refused source declared refuse, with no address", () => {
+   const refused = (fallback: "refuse" | "live", tier = "database") => ({
+      name: "unkeyed",
+      sourceID: "unkeyed@m.malloy",
+      tier,
+      reason: "address_unresolved",
+      message: "its text address could not be computed",
+      freshness: { fallback },
    });
 
-   it("counts nothing for entries that send neither", async () => {
+   it("is refused before any build, load-table-unbuilt, never answered live", async () => {
       const { source } = recordingSource(() => READ);
-      const b = await lifecycle(source);
-      await b.bindCompiled({
-         database: database(),
-         databaseAsGiven: true,
-         observed: new Map([[ADDRESS, READ]]),
+      const b = await lifecycle(
+         source,
+         makeBuildPlan({
+            refusedSources: { "unkeyed@m.malloy": refused("refuse") } as never,
+         }),
+      );
+      await b.bindCompiled({ database: {}, databaseAsGiven: true });
+      const pinned = pin(b.snapshot(), new Date());
+      const held = pinned.store.refused.find((t) =>
+         t.sourceIDs.includes("unkeyed@m.malloy"),
+      );
+      expect(held).toMatchObject({
+         address: unaddressedHandle("unkeyed@m.malloy"),
+         sourceName: "unkeyed",
+         built: false,
+         code: "load-table-unbuilt",
       });
-      expect(await used("entry_freshness_fields")).toBe(0);
-      expect(await used("entry_origin_preaggregate")).toBe(0);
+   });
+
+   it("is left live when its fallback is live, when its refusal is terminal, and to the extract binder when it is an extract", async () => {
+      const { source } = recordingSource(() => READ);
+      const b = await lifecycle(
+         source,
+         makeBuildPlan({
+            refusedSources: {
+               "unkeyed@m.malloy": refused("live"),
+               "ex@m.malloy": {
+                  ...refused("refuse", "extract"),
+                  sourceID: "ex@m.malloy",
+               },
+               "gated@m.malloy": {
+                  ...refused("refuse"),
+                  sourceID: "gated@m.malloy",
+                  reason: "access_filter",
+               },
+            } as never,
+         }),
+      );
+      await b.bindCompiled({ database: {}, databaseAsGiven: true });
+      expect(pin(b.snapshot(), new Date()).store.refused).toEqual([]);
    });
 });

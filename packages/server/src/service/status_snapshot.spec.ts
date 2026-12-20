@@ -285,7 +285,7 @@ describe("/status snapshot", () => {
 
       // A reload that fails to compile: `a` keeps serving, stale.
       fs.writeFileSync(
-         path.join(alpha.getEnvironmentPath(), "a", "model.malloy"),
+         path.join(alpha.packageRoot("a"), "model.malloy"),
          BROKEN,
       );
       await expect(
@@ -293,10 +293,7 @@ describe("/status snapshot", () => {
       ).rejects.toThrow();
       await expectSnapshotEqualsFresh("stale reload");
 
-      fs.writeFileSync(
-         path.join(alpha.getEnvironmentPath(), "a", "model.malloy"),
-         GOOD,
-      );
+      fs.writeFileSync(path.join(alpha.packageRoot("a"), "model.malloy"), GOOD);
       await alpha.getPackage(parsePackageName("a"), true);
       await expectSnapshotEqualsFresh("fixed reload");
 

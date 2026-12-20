@@ -3,14 +3,13 @@
 
 /**
  * Stored sources chained over an extract's reader, on a real server: a
- * `#@ persist` base over the reader and an extension that persists by its
- * own `persist` are refused as `materialize-not-built` (reason
- * `extract_reader_stored`); an extension that
- * writes only `#@ name=` over that base is refused as `upstream_unread`,
- * since its build would read the base's generation-less extract address,
- * which no build writes. None is ever built, a reload plans none of them,
- * and every one answers from the extract's current generation, never from
- * the origin, before and after a refresh.
+ * `#(materialize)` base over the reader and a `#(materialize)` extension of
+ * it are refused as `materialize-not-built` (reason `extract_reader_stored`).
+ * An extension that writes only `#@ name=` over that base stores nothing (a
+ * `#(materialize)` base passes no table to its extensions), so it is not
+ * refused. None is ever built, a reload plans none of them, and every one
+ * answers from the extract's current generation, never from the origin,
+ * before and after a refresh.
  *
  * Opt-in: set PUBLISHER_TEST_POSTGRES_URL to a Postgres server the test may
  * create and drop databases on.
@@ -45,13 +44,13 @@ const MODEL = `##! experimental.persistence
 query: st_q is pg.table('public.orders') -> { select: id, name, amount }
 source: st_reader is st_q extend { measure: revenue is amount.sum() }
 
-#@ persist
+#(materialize)
 source: pbase is st_reader -> { select: id, name, amount }
 
 #@ name="pext_t"
 source: pext is pbase extend { measure: total is amount.sum() }
 
-#@ persist name="pctl_t"
+#(materialize) name="pctl_t"
 source: pctl is pbase extend { measure: total is amount.sum() }
 `;
 
@@ -149,8 +148,8 @@ describe.skipIf(!url)("stored sources chained over an extract's reader", () => {
       const plan = (await (await fetch(`${api()}/build-plan`)).json()) as {
          sources?: Record<string, unknown>;
       };
-      // `#@ persist` on a source warns `deprecated-persist`, and a keyed one
-      // `deprecated-persist-keys`; they are read apart from the refusals.
+      // A positive `#@ persist` warned `deprecated-persist` before 0.28.0;
+      // none is written here, so none is expected.
       const isDeprecation = (code?: string) =>
          code === "deprecated-persist" || code === "deprecated-persist-keys";
       const deprecated = (pkg.warnings ?? [])
@@ -278,20 +277,16 @@ describe.skipIf(!url)("stored sources chained over an extract's reader", () => {
    it("refuses each stored source alone, builds only the extract, and answers every source from its current generation", async () => {
       const expected = {
          warnings: [
-            // `#@ persist` on a source is `#(materialize)`'s synonym.
             ["pbase", "materialize-not-built", "extract_reader_stored"],
             ["pctl", "materialize-not-built", "extract_reader_stored"],
-            ["pext", "materialize-not-built", "upstream_unread"],
          ],
-         deprecated: ["pbase", "pctl", "pext"],
+         deprecated: [],
          planned: ["st_q@m.malloy"],
       };
       const atLoad = await refusals();
       expect(atLoad).toMatchObject(expected);
-      expect(atLoad.pext).toContain(
-         "an extract's address, which no build writes (a reader reads the extract's bound generation), so its table is never built",
-      );
-      expect(atLoad.pext).not.toContain("reload");
+      // pext stores nothing, so nothing refuses it.
+      expect(atLoad.pext).toBe("");
 
       const first = await build();
       expect([first.status, first.entries.map((e) => e.sourceName)]).toEqual([

@@ -55,7 +55,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "cust_b",
-            "tableId": "f234b5b635601c6ab30e41520cbfb0ca5dea189f42b4cf1a6e29af2245250b6a"
+            "tableId": "698964b3b723614ac770da0cadac110c2adf09b8e1598b21220720ff29589d8c"
           }
         ],
         "notConsidered": [],
@@ -73,7 +73,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "f234b5b635601c6ab30e41520cbfb0ca5dea189f42b4cf1a6e29af2245250b6a",
+          "tableId": "698964b3b723614ac770da0cadac110c2adf09b8e1598b21220720ff29589d8c",
           "tableSql": "sha256:0c847fd640c8ac34",
           "tier": "database",
           "via": "served_copy"
@@ -131,7 +131,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "cust_b",
-            "tableId": "f234b5b635601c6ab30e41520cbfb0ca5dea189f42b4cf1a6e29af2245250b6a"
+            "tableId": "698964b3b723614ac770da0cadac110c2adf09b8e1598b21220720ff29589d8c"
           }
         ],
         "notConsidered": [],
@@ -151,7 +151,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "f234b5b635601c6ab30e41520cbfb0ca5dea189f42b4cf1a6e29af2245250b6a",
+          "tableId": "698964b3b723614ac770da0cadac110c2adf09b8e1598b21220720ff29589d8c",
           "tableSql": "sha256:595c02196af47a7a",
           "tier": "database",
           "via": "served_copy"

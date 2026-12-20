@@ -4,7 +4,7 @@
 import { logger } from "../logger";
 import type { components } from "../api";
 import { BuildInstructionsInvalidError, PackageVersionError } from "../errors";
-import { toApiRun } from "../storage/mappers/run";
+import { toApiRun, toApiTarget } from "../storage/mappers/run";
 import {
    BuildInstruction,
    LedgerEntry,
@@ -14,7 +14,7 @@ import {
 import { MaterializationService } from "../service/materialization/run/materialization_service";
 import { VersionRef } from "../service/identity";
 import { isUsableTableName } from "../service/materialization";
-import { isGeneration } from "../service/materialization/domain/extract_generation";
+import { isGeneration } from "../service/materialization/domain/generation";
 import { queryMetadataViolations } from "../service/query_metadata";
 import {
    refuseBuiltinEnvironment,
@@ -358,9 +358,9 @@ export class MaterializationController {
          ...(ref.builtAt !== undefined
             ? { builtAt: referenceInstant(ref.builtAt, "builtAt") }
             : {}),
-         // The upstream entry's generation, carried with the reference and
-         // read for nothing else. One that is not a generation is dropped,
-         // never refused.
+         // The upstream entry's generation, carried with the reference: the
+         // build a downstream's builtFrom and an extract's upstream name.
+         // One that is not a generation is dropped, never refused.
          ...(isGeneration(ref.generation)
             ? { generation: ref.generation }
             : {}),
@@ -505,11 +505,9 @@ export class MaterializationController {
          ...(typeof instruction.reseed === "boolean"
             ? { reseed: instruction.reseed }
             : {}),
-         // The generation this build writes: an extract's, or a stored
-         // table's, written back on its entry. Checked by the run's create
-         // (domain/extract_instructions.ts), which reads
-         // `extract.generation` as an extract's deprecated alias.
-         // deprecation:extract-generation
+         // The generation a table built in generations writes (today an
+         // extract's), checked by the run's create
+         // (domain/extract_instructions.ts).
          ...(instruction.generation !== undefined
             ? { generation: instruction.generation as number }
             : {}),
@@ -530,7 +528,7 @@ export class MaterializationController {
          typeof v === "object" && v !== null && !Array.isArray(v);
       if (!isObject(raw)) {
          throw new BuildInstructionsInvalidError(
-            "Build instruction 'extract' must be an object, as extract: {generation: <n>}",
+            "Build instruction 'extract' must be an object, as extract: {mode: \"full\"}",
          );
       }
       if (raw.base !== undefined && !isObject(raw.base)) {
@@ -647,14 +645,20 @@ export class MaterializationController {
       materializationId: string,
       versionId: VersionRef = VersionRef.LATEST,
    ) {
-      return toApiRun(
-         await this.materializationService.getMaterialization(
-            environmentName,
-            packageName,
-            materializationId,
-            versionId,
-         ),
+      const run = await this.materializationService.getMaterialization(
+         environmentName,
+         packageName,
+         materializationId,
+         versionId,
       );
+      // Each table the run builds and how far its build got: read only for
+      // a run this package and version answer for.
+      const targets =
+         await this.materializationService.getMaterializationTargets(run.id);
+      const answer: ReturnType<typeof toApiRun> & {
+         targets: ReturnType<typeof toApiTarget>[];
+      } = Object.assign(toApiRun(run), { targets: targets.map(toApiTarget) });
+      return answer;
    }
 
    /**

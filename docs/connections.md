@@ -185,9 +185,10 @@ Constraints:
   that read a BigQuery source through DuckDB — DuckDB's `BIGQUERY` secret authenticates with
   a service account key, not a token. Both cases are rejected with an explicit error.
 - If you also set the connection-level `fingerprint`, make it vary with the impersonated
-  identity: the fingerprint replaces the derived connection digest verbatim, and the derived
-  digest already incorporates the impersonation reference precisely so that two environments
-  with different identities never share persisted-table ids.
+  identity: the fingerprint replaces the derived connection digest verbatim. A stored table's
+  address does not read the fingerprint; its connection's stored identity incorporates the
+  impersonation reference, so two environments with different identities never share
+  persisted-table ids.
 
 ## BigQuery table and column descriptions (`dbmeta`)
 
@@ -319,8 +320,8 @@ A sync reaches Publisher in `syncs` of the environment in `publisher.config.json
 ## Storage destinations
 
 An [extract](extracts.md)'s copy is built into, and served from, a
-**storage destination** over its target catalog. A `storage=` declaration names a destination
-too, and is [rewritten into an extract](extracts.md#rewritten-storage-declarations) at load. Destinations are declared in
+**storage destination** over its target catalog. A retired `storage=` declaration names a destination
+too, and [fails the load](extracts.md#retired-storage-declarations), naming the `#(extract)` to write. Destinations are declared in
 `storageDestinations`, a sibling of `connections`:
 
 ```jsonc
@@ -886,8 +887,8 @@ table lock, and each admin catalog read running at once.
   catalog read waits until its own deadline instead, and a load or publish that reaches it answers
   `504 PACKAGE_LOAD_TIMEOUT`. Otherwise it fails with `503
   CONNECTION_POOL_EXHAUSTED` and a `Retry-After`, whose body's `pool` names the connection, the
-  pool's `class` (`query` or `build`), `catalogConnection: true` for a catalog read, `lane` (kept for
-  a release, `metadata` for a catalog read), the pool's size in force (`cap`), its slots in use and
+  pool's `class` (`query` or `build`), `catalogConnection: true` for a catalog read, the pool's size
+  in force (`cap`), its slots in use and
   statements waiting, the wait and its cause. `pool.cause` is a stable value to act on: `breaker`
   (the database refused this connection a login and no other is tried until the `Retry-After`;
   another server would meet the same database, so answer rather than retry elsewhere), `cap` and
@@ -934,10 +935,9 @@ table lock, and each admin catalog read running at once.
 `GET /api/v0/status` reports each connection under `connections` from when its environment loads,
 before any statement, one entry per connection as `{ environment, connection, sessions }`, where
 `sessions` holds its `query` and `build` pools (`open`, `inUse`, `waiting`, `size`, `sizeEffective`),
-its breaker, and its catalog connection's `query` pool and breaker. `databases` is still served for
-a release, now one entry per connection too. The `publisher_db_session*` metrics carry the same
-numbers, labelled by the connection's own name, `class` (`query` or `build`) and `catalog` (`true`
-for the catalog connection), with `lane` kept beside them for a release.
+its breaker, and its catalog connection's `query` pool and breaker. The `publisher_db_session*`
+metrics carry the same numbers, labelled by the connection's own name, `class` (`query` or `build`)
+and `catalog` (`true` for the catalog connection).
 
 **Size it against the database.** Sizing is the host's job; Publisher makes no database-wide check.
 A database's total follows from its connections, the servers that run them and their pool sizes:
@@ -974,6 +974,10 @@ gives that connection's persisted sources new identities, and they are built aga
 build. A connection that sets neither keeps the identity it had before. Together with the build
 bound above, this means raising a timeout that cancelled a build also rebuilds every persisted
 source on a connection without a `fingerprint`.
+
+## The principal and stored tables
+
+A connection's user, role, impersonated service account or auth client is its principal. The principal a connection runs as is not part of a stored table's identity, so one stored table serves every principal on the connection, built with what its first builder could see. A connection whose principals see different rows (warehouse row-level security, masking policies, authorized views) must not use stored tables, or must be split into one connection per visibility class. See [materialization.md](materialization.md#one-stored-table-serves-every-principal-on-a-connection).
 
 ## Credentials in API responses
 

@@ -5,7 +5,7 @@
 -- ==== source order_summary
 -- sourceID: order_summary@<pkg>/persist_warn_test.malloy
 -- connection: duckdb
--- sourceEntityId: fe3ccaa32921132a9eeda4f81bedc33ab70b928054177ea9c7f95732b70eaff9
+-- sourceEntityId: 540d453962c37844bc5cd6731ed8c6094f4d6f4d6c13430ccb5c857d5201d567
 -- compiler key: f99df08ebace64f0c18b9b9015613e5a168b0ad38bf7a246b73c16136198bc0e
 -- build SQL:
 WITH __stage0 AS (

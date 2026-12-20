@@ -123,22 +123,25 @@ a throwaway Postgres in the runner's Docker and a local DuckLake, nightly and on
 `workflow_dispatch`. It is not a pull-request check and nothing depends on it. It runs as one
 job and uploads its logs as an artifact.
 
-`nightly.yml` holds the nightly checks of issue #1897 other than the hammer, one job each, on a
-schedule (06:41 UTC) and `workflow_dispatch`. Its `upgrade` job runs `hammer/upgrade/run.ts`: the
-latest released server builds a fixture package's materializations, then `main`'s build must serve
-them unchanged from the same server root and data. Its `mixed-version` job runs
+`upgrade-test.yml` runs `hammer/upgrade/run.ts`: the latest released server builds a fixture
+package's materializations, then the commit's build must serve them unchanged from the same server
+root and data. `release-gates.yml` calls it as a release gate (see *Publishing*), and it runs by hand
+on `workflow_dispatch`, from npm's `latest` or a given release.
+
+`nightly.yml` holds the nightly checks of issue #1897 other than the hammer and the upgrade test, on a
+schedule (06:41 UTC) and `workflow_dispatch`. Its `mixed-version` job runs
 `hammer/mixed-version/run.ts`, the rolling-deploy direction: `main`'s build writes a manifest and the
 latest released server, bound to it, must serve every stored table from it (its in-process
 counterpart, a frozen copy of the release's manifest loader, runs on every pull request in
-`test:component`). Neither it nor `hammer-nightly.yml` holds a secret or is a pull-request check.
-Each job writes its job summary from a JSON report (`hammer-report.json`, `upgrade-report.json`,
+`test:component`). None of `upgrade-test.yml`, `nightly.yml` and `hammer-nightly.yml` holds a
+secret or is a pull-request check. Each job writes its job summary from a JSON report (`hammer-report.json`, `upgrade-report.json`,
 `mixed-version-report.json`) that is uploaded with the logs (the hammer's on every run, the others'
-when they fail); post a nightly result from that report, never from raw logs.
+when they fail); post a result from that report, never from raw logs.
 
 `store-migrations.yml` is a pull-request check, run only when a pull request changes
 `packages/server/src/storage/**`, the store fixtures or tests, `hammer/store/**`, `hammer/upgrade/**`
 or `hammer/lib/**` (and on `workflow_dispatch`, with an optional release). Its `upgrade` job runs
-`hammer/upgrade/run.ts`, as nightly's does, against the pull request's build; its `downgrade` job runs
+`hammer/upgrade/run.ts`, as the upgrade gate does, against the pull request's build; its `downgrade` job runs
 `hammer/store/downgrade.ts`: the pull request's build writes a store, the latest released server must
 start on it without re-initializing and serve the same, and the pull request's build then reopens it
 without applying a migration. Its `hammer` job runs the `store-migrations` hammer scenarios against the pull
@@ -157,8 +160,16 @@ with the result. It holds no secret but stays on GitHub-hosted
 `ubuntu-latest`, where its absolute budgets were calibrated, and it is **not a required check yet**: its flake rate on PRs decides
 that. It path-filters, which is only safe because it is not required (see below).
 
-One workflow holds real warehouse credentials, and should be treated as such when edited:
-`connection-integration-tests.yml` (the full connection matrix).
+Two workflows hold real warehouse credentials, and each should be treated as such when edited:
+`connection-integration-tests.yml` (the full connection matrix) and `warehouse-conformance.yml`
+(materialization conformance on BigQuery and Snowflake: nightly, on demand, and on a same-repo PR
+carrying the `warehouse-conformance` label). The second uploads an artifact from a public repository,
+so it names the `warehouse-conformance` environments for its secrets (main only, or a reviewer's
+approval for a labelled PR), uploads only the spec's scrubbed report, and fails the job rather than
+upload a file holding any piece of either key or the Snowflake account. The environments protect
+nothing until an admin creates both with those rules and moves the `SNOW_CI_*` secrets into them:
+until then a job naming a missing environment gets an unprotected one created on the fly, and reads
+the repository and organization secrets as before.
 
 Every workflow a pull request triggers shares one `concurrency:` rule: runs for a PR are grouped by
 its number and a new push cancels the one in flight, while every other event (push to `main`,
@@ -338,9 +349,10 @@ it is the merge base and not the tag.
   changeset needs a breaking title; and changesets parse and name real packages. A title it cannot
   read only warns, since the release lists it under Other changes, as a patch.
 - **`release-gates.yml`** runs the gates: `cross-platform` calls `cross-platform-tests.yml` (macOS
-  and Windows) and `main-thread` calls `main-thread-regression.yml`. Both check out `github.sha`, the
-  commit the run started on, and **`mark`** marks that commit `publisher/cross-platform` and
-  `publisher/main-thread` with the result. A cancelled gate leaves no mark, and so does a gate whose
+  and Windows), `main-thread` calls `main-thread-regression.yml`, and `upgrade` calls
+  `upgrade-test.yml`, from npm's `latest`. Each checks out `github.sha`, the commit the run started
+  on, and **`mark`** marks that commit `publisher/cross-platform`, `publisher/main-thread` and
+  `publisher/upgrade` with the result. A cancelled gate leaves no mark, and so does a gate whose
   every job that did not pass, beside the roll-up over them, was cancelled because GitHub found no
   runner for it ("The job was not acquired by Runner of type hosted"): none of them ran a test. A job
   cancelled any other way (a timeout, a person, `concurrency`), or one that failed, marks the gate
@@ -350,7 +362,8 @@ it is the merge base and not the tag.
   the same group and could push it out. The rerun's `mark` then marks the commit. A run with any
   other failure or cancellation in it is never rerun. It runs on a push to
   `main` that ships something or changes a test it runs (its `paths-ignore` is
-  `scripts/release/paths.mjs`'s not-shipped list without the spec and `tests/` patterns) and on
+  `scripts/release/paths.mjs`'s not-shipped list without the spec and `tests/` patterns, and with
+  `hammer/upgrade/` and `hammer/lib/`, which the upgrade gate runs, taken out of `hammer/`) and on
   dispatch. Its workflow-level `concurrency` group (`release-gates-<ref>`,
   `cancel-in-progress: false`) is the debounce: one run at a time, and GitHub keeps at most one pending run, a newer one replacing it, so after a run of
   about 20 minutes the next one tests the newest commit. It does not cancel a run in progress: a
@@ -406,7 +419,7 @@ was staged).
   `main`, and each tarball downloaded from the release must match its recorded integrity. The commit, tags and image
   digest come from the record alone; nothing is staged again. Only drafts the release App created
   count, and drafts are addressed by id (`draft.mjs`), never by tag name. Otherwise it takes the newest of `main`'s last 200
-  first-parent commits since the newest release tag whose gate marks are both successes, and plans it
+  first-parent commits since the newest release tag whose gate marks are all successes, and plans it
   with `next-release.mjs`, counting the notes from the last finished release (so an abandoned
   version's changes are listed) and the version past the newest tag. A dispatch's `version` replaces
   the Publisher line's computed version once `overrideProblems` passes it (an admin, plain `X.Y.Z`,
@@ -494,6 +507,7 @@ its target URL is that run, so a mark's link says which run tested the files.
 |---|---|---|
 | `publisher/cross-platform` | `release-gates.yml` | The macOS and Windows suite passed (or failed) on this commit |
 | `publisher/main-thread` | `release-gates.yml` | The main-thread check passed (or failed) on this commit |
+| `publisher/upgrade` | `release-gates.yml` | The upgrade test, from npm's `latest` to this commit, passed (or failed); its description names that baseline (`success from 0.27.3`), since the result holds only for it; `reuse` reads it, and reuses an upgrade result only when that baseline is npm's `latest` of now |
 | `publisher/canary` | `mark-canary` | This commit's npm canary published, and its version |
 | `publisher/npm` | `mark-release` | This commit was published to npm, and its tags |
 | `publisher/docker` | `mark-release` | This commit's release image was pushed |

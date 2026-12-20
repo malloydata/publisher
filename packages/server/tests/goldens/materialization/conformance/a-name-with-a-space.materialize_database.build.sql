@@ -5,8 +5,8 @@
 -- ==== source spaced
 -- sourceID: spaced@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: ab7413d03101ccc433b90013f48de0df48c21d5097024c169a5d3b0d9b722f44
--- compiler key: ab7413d03101ccc433b90013f48de0df48c21d5097024c169a5d3b0d9b722f44 (the sourceEntityId)
+-- sourceEntityId: dfd0ba7efad88cd3a163974a41ac57a32b9a764728d569618686eeceef97e8f9
+-- compiler key: ab7413d03101ccc433b90013f48de0df48c21d5097024c169a5d3b0d9b722f44
 -- build SQL:
 WITH __stage0 AS (
   SELECT 

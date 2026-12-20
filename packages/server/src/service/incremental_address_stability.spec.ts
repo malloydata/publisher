@@ -3,7 +3,8 @@
 
 // Address stability for the covered_through ledger, against the real compiler.
 //
-// The ledger is keyed by a source's CONTENT ADDRESS (computeSourceEntityId), and
+// The ledger is keyed by a source's CONTENT ADDRESS (its text address,
+// plan/text_addresses.ts, as its package's plan computes it), and
 // every incremental guarantee rests on that key behaving in exactly two ways:
 //
 //   - It must NOT move between a seed and the deltas that follow it. If it did,
@@ -13,17 +14,19 @@
 //     would be applied into a table built from different SQL, silently mixing
 //     two definitions' rows in one table.
 //
-// The dangerous direction is the first one, because the run itself is what could
-// break it: a delta derives its SELECT from the same `PersistSource.getSQL()` the
-// address is computed over, so anything that leaked the range into the source's
-// own SQL would re-address the table on every refresh. These tests build real
-// deltas at real ranges and assert the address does not budge.
+// The address hashes the source's text, never the SQL a delta derives from, so
+// a range never reaches it; these tests build real deltas at real ranges and
+// assert the address does not budge, and that a declaration's keys (which say
+// how to refresh, not what the table holds) leave it alone.
 //
 // Same real-compile harness as incremental_compiler_contract.spec.ts (in-memory
 // DuckDB is the compile target only; the delta is never run here).
 import type { FixedConnectionMap, PersistSource } from "@malloydata/malloy";
-import { beforeAll, describe, expect, it } from "bun:test";
-import { computeSourceEntityId } from "./materialization/plan/addressing";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import {
+   textAddressesOf,
+   textAddressPackages,
+} from "../test_helpers/text_address_packages";
 import {
    deltaSelect,
    type WatermarkBound,
@@ -33,8 +36,9 @@ import {
    duckdbTestConnections,
 } from "../test_helpers/incremental_test_harness";
 
-const DIGESTS = { duckdb: "digest-1" };
 let connections: FixedConnectionMap;
+const packages = textAddressPackages();
+afterAll(() => packages.cleanup());
 
 beforeAll(() => {
    ({ connections } = duckdbTestConnections());
@@ -65,8 +69,10 @@ function date(value: string): WatermarkBound {
 
 /** The address the ledger would be keyed by, for source `mz` of `model`. */
 async function address(model: string): Promise<string> {
-   const { sources } = await compile(model);
-   return computeSourceEntityId(sources.mz, DIGESTS);
+   const addresses = await textAddressesOf(
+      await packages.create({ "m.malloy": model }),
+   );
+   return addresses.mz;
 }
 
 describe("incremental refresh: content-address stability", () => {
@@ -75,12 +81,12 @@ describe("incremental refresh: content-address stability", () => {
       // would, build two deltas at different ranges as two later runs would,
       // then address it again. The ledger key must be byte-identical throughout.
       const { sources } = await compile(MODEL);
-      const seedAddress = computeSourceEntityId(sources.mz, DIGESTS);
+      const seedAddress = await address(MODEL);
 
       const deltaFor = (start: WatermarkBound, end: WatermarkBound) =>
          deltaSelect({
             dialect: "duckdb",
-            // The seed's own SQL, which is also what the address is computed over.
+            // The seed's own SQL.
             sourceSQL: sources.mz.getSQL({ buildManifest: { entries: {} } }),
             watermarkName: "order_date",
             start,
@@ -88,10 +94,10 @@ describe("incremental refresh: content-address stability", () => {
          });
 
       const first = deltaFor(date("2024-01-01"), date("2024-02-01"));
-      expect(computeSourceEntityId(sources.mz, DIGESTS)).toBe(seedAddress);
+      expect(await address(MODEL)).toBe(seedAddress);
 
       const second = deltaFor(date("2024-02-01"), date("2024-03-01"));
-      expect(computeSourceEntityId(sources.mz, DIGESTS)).toBe(seedAddress);
+      expect(await address(MODEL)).toBe(seedAddress);
 
       // Not vacuous: the ranges did reach the delta SQL, they just did not reach
       // the address.
@@ -140,15 +146,5 @@ describe("incremental refresh: content-address stability", () => {
       );
       expect(extraColumn).not.toBe(base);
       expect(filtered).not.toBe(base);
-   });
-
-   it("MOVES when the connection digest changes", async () => {
-      // The digest stands for the connection the table lives in, so the same SQL
-      // against a different warehouse is a different table — and must not read
-      // the other one's boundary.
-      const { sources } = await compile(MODEL);
-      expect(
-         computeSourceEntityId(sources.mz, { duckdb: "digest-2" }),
-      ).not.toBe(computeSourceEntityId(sources.mz, DIGESTS));
    });
 });

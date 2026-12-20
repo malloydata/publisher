@@ -72,7 +72,7 @@ describe("#(materialize) on a view or named query", () => {
    it("carries name= and freshness onto the build", async () => {
       const c = await compiled(
          declared(
-            '#(materialize) name="t1" freshness.window="6h" freshness.fallback="stale_ok"',
+            '#(materialize) name="t1" freshness.window="6h" freshness.fallback="refuse"',
             '#(materialize) name="t2" freshness.window="6h"',
          ),
       );
@@ -88,7 +88,7 @@ describe("#(materialize) on a view or named query", () => {
          [
             "ops__by_carrier__view",
             "t1",
-            expect.objectContaining({ fallback: "stale_ok" }),
+            expect.objectContaining({ fallback: "refuse" }),
          ],
          ["top__query", "t2", expect.anything()],
       ]);

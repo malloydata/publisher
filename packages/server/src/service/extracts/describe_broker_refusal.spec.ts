@@ -17,7 +17,6 @@ import { describeTurnedAwayByBroker } from "./describe_turned_away";
 const refusal = () =>
    ConnectionPoolExhaustedError.forSessions({
       connection: "dbx",
-      lane: "metadata",
       class: "query",
       catalogConnection: true,
       cap: 3,

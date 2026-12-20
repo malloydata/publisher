@@ -366,8 +366,6 @@ export async function claimGeneration(
    address: string,
    generation: number,
    writer: GenerationWriter,
-   /** A generated extract's decision digest, recorded in the tag. */
-   decision?: string,
    /** An incremental extract's boundary, recorded in the tag. */
    boundary?: string | null,
 ): Promise<void> {
@@ -396,7 +394,6 @@ export async function claimGeneration(
          address,
          generation,
          writer.nonce,
-         decision,
          boundary,
       ),
    );
@@ -717,7 +714,6 @@ export function fullGenerationCommit(
             order.planned.address,
             order.generation,
             writer,
-            order.planned.decision,
             watermark
                ? await boundaryOf(session, target, watermark)
                : undefined,

@@ -892,7 +892,8 @@ def main(argv: list[str]) -> int:
             except (SystemExit, Exception):  # noqa: BLE001 -- the note only names the environment
                 pass
         print(f"# the app shows this version only on a server that watches its folder: start it once with "
-              f"eval.py serve truth --set <set> --watch-env {env} --reinit (reference/optimizing-locally.md); a "
+              f"eval.py serve truth --set <set> --watch-env {env}, adding --reinit on a release before 0.28.0 "
+              f"(reference/optimizing-locally.md); a "
               f"server started without --watch-env keeps serving the version it published", file=sys.stderr)
     return 0
 
