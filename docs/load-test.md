@@ -172,7 +172,8 @@ With `--store-postgres`, every fresh server root gets a database of its own on t
 (`store.backend=postgres`), dropped when the run ends. The resources table gains the catalog
 statements per k6 request and the store's peak open connections. After each `scale` step's k6
 run, a serial probe sends each op alone and counts the statements, rows and shared pages each
-request costs, less what the idle server does in the same time. It applies to `--server local`
+request costs, less what the idle server does in the same time. A statement count includes the
+`BEGIN` and `COMMIT` of each transaction, since `pg_stat_statements` counts them as statements. It applies to `--server local`
 only, since 0.25.5 has no Postgres store, and `compare.ts` refuses it, so both sides of a
 comparison read the same kind of store. The search index and other derived tables stay in
 `publisher.db` either way, so what it counts is the catalog of record.

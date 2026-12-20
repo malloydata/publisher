@@ -156,9 +156,9 @@ jobs:
           if [ "$STORE_POSTGRES" = "true" ] && [ -z "$COMPARE" ]; then
             args+=(--store-postgres postgres://pf:pf@127.0.0.1:55432/postgres)
           fi
-          # Word-split on purpose: EXTRA is a list of options.
-          # shellcheck disable=SC2206
-          extra=($EXTRA)
+          # EXTRA is a list of options: split it on whitespace, without
+          # expanding globs.
+          read -ra extra <<< "$EXTRA"
           if [ -n "$COMPARE" ]; then
             bun perf/compare.ts --baseline "$COMPARE" --scenarios scale,tenants "${args[@]}" "${extra[@]}"
           else

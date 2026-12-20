@@ -31,9 +31,10 @@
 #                                           with that file's own cron removed
 #   upgrade         NIGHTLY_UPGRADE         upgrade-test.yml, which release-gates.yml
 #                                           already runs on main
-#   goldens         NIGHTLY_GOLDENS         the characterization goldens gated behind
-#                                           PUBLISHER_TEST_NIGHTLY=true (lifecycle
-#                                           status, registries)
+#   goldens         NIGHTLY_GOLDENS         the characterization goldens (lifecycle
+#                                           status, registries); once #2919 lands
+#                                           they skip unless PUBLISHER_TEST_NIGHTLY
+#                                           is true
 #   released-smoke  NIGHTLY_RELEASED_SMOKE  npx @latest and the :latest image,
 #                                           one REST query and one MCP call
 #                                           (#1897 item 3): not written yet
@@ -208,8 +209,9 @@ jobs:
       - uses: ./.github/actions/setup-workspace
         with:
           restore-cache: "true"
-      # Each spec skips itself unless PUBLISHER_TEST_NIGHTLY is true, so no
-      # other suite runs them.
+      # Once #2919 lands, each spec skips itself unless PUBLISHER_TEST_NIGHTLY
+      # is true, so no other suite runs them; until then they also run in the
+      # server suite.
       - name: Run the goldens
         working-directory: packages/server
         env:

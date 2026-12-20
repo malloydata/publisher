@@ -960,8 +960,9 @@ class Runner {
       const idle = await idleRate(catalog, db, 2000);
       const out: Record<string, CatalogCost> = {};
       for (const [op, make] of Object.entries(ops)) {
-         // One untimed request first, so a cold path is not what is counted.
-         await make(0)();
+         // The same requests untimed first, so no package's cold path is
+         // what is counted.
+         for (let i = 1; i <= k; i++) await make(i)();
          const a = await catalog.snapshot(db);
          const t0 = Date.now();
          let failed = 0;
