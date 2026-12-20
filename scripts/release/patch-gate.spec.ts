@@ -1,0 +1,400 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import {
+  compare,
+  formatReport,
+  parseAllow,
+  PATHS,
+  readTree,
+  runGate,
+  snapshot,
+} from "./patch-gate.mjs";
+
+const SRC = "packages/server/src/";
+
+/** A small tree with one file per surface the gate reads. */
+function tree(overrides: Record<string, string | undefined> = {}) {
+  const base: Record<string, string | undefined> = {
+    [PATHS.api]: [
+      "openapi: 3.1.0",
+      "info:",
+      "  version: v0",
+      "paths:",
+      "  /status:",
+      "    get:",
+      "      summary: The status",
+      "components:",
+      "  schemas:",
+      "    Status:",
+      "      type: object",
+      "",
+    ].join("\n"),
+    [PATHS.golden]: JSON.stringify({
+      "NotFound A": { http: { status: 404, json: { message: "a not found" } } },
+    }),
+    [PATHS.tools]: JSON.stringify({
+      tools: [{ name: "execute_query", description: "Run a query" }],
+    }),
+    [`${PATHS.registry}server.ts`]: [
+      "export const s = [",
+      "  setting({",
+      '    key: "strictPublish",',
+      "    type: boolean(),",
+      "    default: true,",
+      '    description: "Refuse a publish whose load finds an error.",',
+      "  }),",
+      "];",
+      "",
+    ].join("\n"),
+    [`${PATHS.migrations}0001_first.ts`]: "export const up = 1;\n",
+    [`${PATHS.migrations}index.ts`]: 'import "./0001_first";\n',
+    [PATHS.configDoc]: [
+      "# Configuration",
+      "",
+      "Intro text.",
+      "",
+      "## Settings",
+      "",
+      "| Setting | Default | Meaning |",
+      "| --- | --- | --- |",
+      "| `strictPublish` | `true` | Refuse a publish whose load finds an error. |",
+      "",
+    ].join("\n"),
+    [`${SRC}errors.ts`]: [
+      'export type ErrorReason = "NOT_FOUND" | "GONE" | OtherReason;',
+      'export type OtherReason = "OTHER";',
+      "export class GoneError extends Error {",
+      "  constructor(name: string) {",
+      "    super(`The package ${name} is gone and will not come back.`);",
+      "  }",
+      "}",
+      "export const ERROR_TABLE = {",
+      '  gone: { status: 410, reason: "GONE", retry: "none", scope: "all",',
+      '    message: "This resource is gone for good." },',
+      "};",
+      "",
+    ].join("\n"),
+    [`${SRC}service/package.ts`]: [
+      'export const ROUTE_REASONS = ["fresh", "stale"] as const;',
+      'export const GATE_CODES = { a: "gate-a" } as const;',
+      "export function load(name: string) {",
+      '  logger.error("Model compilation failed", {});',
+      "  logLoadFailure(`Error loading package ${name}`);",
+      '  return { code: "load-model-refused", message: "The model was refused: " + name };',
+      "}",
+      "",
+    ].join("\n"),
+    [`${SRC}service/package.spec.ts`]: 'const x = "load-only-in-a-spec";\n',
+  };
+  const files = new Map<string, string>();
+  for (const [file, text] of Object.entries({ ...base, ...overrides })) {
+    if (text !== undefined) files.set(file, text);
+  }
+  return files;
+}
+
+function run(overrides: Record<string, string | undefined>, allow?: string) {
+  return compare(
+    snapshot(tree()),
+    snapshot(tree(overrides)),
+    allow === undefined ? undefined : parseAllow(allow),
+  );
+}
+
+function surface(report: ReturnType<typeof compare>, name: string) {
+  const found = report.surfaces.find((s: { name: string }) => s.name === name);
+  if (!found) throw new Error(`no surface ${name}`);
+  return found;
+}
+
+function ids(items: { id: string }[]) {
+  return items.map((item) => item.id);
+}
+
+function edit(file: string, from: string, to: string) {
+  const text = tree().get(file);
+  if (text === undefined || !text.includes(from))
+    throw new Error(`${file} has no ${from}`);
+  return { [file]: text.replace(from, to) };
+}
+
+describe("patch gate", () => {
+  it("passes a tree against itself", () => {
+    const report = run({});
+    expect(report.pass).toBe(true);
+    expect(report.failing).toBe(0);
+  });
+
+  it("ignores a comment, a reformat and spec files", () => {
+    const report = run({
+      ...edit(
+        `${SRC}errors.ts`,
+        "export type ErrorReason",
+        "// a comment\nexport   type ErrorReason",
+      ),
+      [`${SRC}service/package.spec.ts`]:
+        'const y = "load-another-spec-code";\n',
+    });
+    expect(report.pass).toBe(true);
+  });
+
+  it("fails a removed reason value and a changed API operation", () => {
+    const report = run({
+      ...edit(`${SRC}errors.ts`, '| "GONE" ', ""),
+      ...edit(PATHS.api, "summary: The status", "summary: The server's status"),
+    });
+    expect(report.pass).toBe(false);
+    expect(ids(surface(report, "reasons").removed)).toEqual([
+      "ErrorReason: GONE",
+    ]);
+    const api = surface(report, "api");
+    expect(ids(api.changed)).toEqual(["GET /status"]);
+    expect(api.changed[0].paths).toEqual(["summary"]);
+  });
+
+  it("reports additions apart from changes, and an allow file passes them", () => {
+    const overrides = {
+      ...edit(`${SRC}errors.ts`, '"GONE" |', '"GONE" | "FENCED" |'),
+      ...edit(
+        PATHS.api,
+        "components:",
+        "  /fence:\n    get:\n      summary: Fence\ncomponents:",
+      ),
+    };
+    const failing = run(overrides);
+    expect(failing.pass).toBe(false);
+    expect(ids(surface(failing, "reasons").added)).toEqual([
+      "ErrorReason: FENCED",
+    ]);
+    expect(surface(failing, "reasons").removed).toEqual([]);
+
+    const allowed = run(
+      overrides,
+      JSON.stringify({
+        namedExceptions: [
+          {
+            issue: 1,
+            adds: ["reasons:ErrorReason: FENCED", "api:GET /fence*"],
+          },
+          { issue: 2, adds: "pending: the fix agent lists them" },
+        ],
+      }),
+    );
+    expect(allowed.pass).toBe(true);
+    expect(surface(allowed, "reasons").added[0].allowedBy).toContain("issue 1");
+    expect(allowed.warnings.join("\n")).toContain("issue 2");
+  });
+
+  it("never lets an allow file pass a removal or a change", () => {
+    const report = run(
+      edit(`${SRC}errors.ts`, '| "GONE" ', ""),
+      "reasons:ErrorReason: GONE\n",
+    );
+    expect(report.pass).toBe(false);
+    expect(report.warnings.join("\n")).toContain("matched no addition");
+  });
+
+  it("fails a changed default and only notes a changed description", () => {
+    const defaults = run(
+      edit(`${PATHS.registry}server.ts`, "default: true", "default: false"),
+    );
+    expect(ids(surface(defaults, "settings").changed)).toEqual([
+      "strictPublish",
+    ]);
+    expect(surface(defaults, "settings").changed[0].paths).toEqual(["default"]);
+
+    const prose = run({
+      ...edit(
+        `${PATHS.registry}server.ts`,
+        "finds an error.",
+        "finds any error.",
+      ),
+      ...edit(PATHS.configDoc, "finds an error. |", "finds any error. |"),
+    });
+    expect(prose.pass).toBe(true);
+    expect(surface(prose, "settings").notices).toHaveLength(1);
+    expect(surface(prose, "configuration-doc").notices).toHaveLength(1);
+
+    const docDefault = run(edit(PATHS.configDoc, "| `true` |", "| `false` |"));
+    expect(ids(surface(docDefault, "configuration-doc").changed)).toEqual([
+      "Settings › `strictPublish`",
+    ]);
+  });
+
+  it("diffs the goldens by entry and tool", () => {
+    const report = run({
+      [PATHS.golden]: JSON.stringify({
+        "NotFound A": {
+          http: { status: 404, json: { message: "a was not found" } },
+        },
+        "New B": { http: { status: 409 } },
+      }),
+      [PATHS.tools]: JSON.stringify({ tools: [] }),
+    });
+    const golden = surface(report, "errors-golden");
+    expect(ids(golden.added)).toEqual(["New B"]);
+    expect(golden.changed[0].paths).toEqual(["http.json.message"]);
+    expect(ids(surface(report, "mcp-tools").removed)).toEqual([
+      "execute_query",
+    ]);
+  });
+
+  it("finds load-* codes, *_CODES, code literals and ERROR_TABLE rows", () => {
+    const after = snapshot(tree());
+    const codes = [...after.codes.items.keys()].sort();
+    expect(codes).toEqual([
+      "ERROR_TABLE.gone",
+      "GATE_CODES: a = gate-a",
+      "code: load-model-refused",
+      "load-model-refused",
+    ]);
+    const status = run(edit(`${SRC}errors.ts`, "status: 410", "status: 404"));
+    expect(surface(status, "codes").changed[0]).toMatchObject({
+      id: "ERROR_TABLE.gone",
+      paths: ["status"],
+    });
+  });
+
+  it("finds reasons in unions, references and lists", () => {
+    const reasons = [...snapshot(tree()).reasons.items.keys()].sort();
+    expect(reasons).toEqual([
+      "ErrorReason: GONE",
+      "ErrorReason: NOT_FOUND",
+      "ErrorReason: ⊇ OtherReason",
+      "OtherReason: OTHER",
+      "ROUTE_REASONS: fresh",
+      "ROUTE_REASONS: stale",
+    ]);
+  });
+
+  it("diffs message templates and the log lines a rollout counts", () => {
+    const messages = snapshot(tree()).messages.items;
+    expect(messages.get("log lines › service/package.ts")?.value).toEqual([
+      "Model compilation failed",
+      "Error loading package ${…}",
+    ]);
+    expect(messages.get("errors.ts › GoneError › constructor")?.value).toEqual([
+      "The package ${…} is gone and will not come back.",
+    ]);
+    expect(messages.get("service/package.ts › load › message")?.value).toEqual([
+      "The model was refused: ${…}",
+    ]);
+
+    const reworded = run(
+      edit(`${SRC}errors.ts`, "will not come back", "is not coming back"),
+    );
+    const changed = surface(reworded, "messages").changed;
+    expect(changed).toHaveLength(1);
+    expect(changed[0].before[0]).toContain("will not come back");
+
+    const logs = run(
+      edit(
+        `${SRC}service/package.ts`,
+        '"Model compilation failed"',
+        '"Model compile failed"',
+      ),
+    );
+    expect(ids(surface(logs, "messages").removed)).toEqual([
+      "log lines › service/package.ts: Model compilation failed",
+    ]);
+  });
+
+  it("treats a message moved to a renamed function as a notice", () => {
+    const report = run(
+      edit(`${SRC}errors.ts`, "class GoneError", "class GoneForGoodError"),
+    );
+    expect(report.pass).toBe(true);
+    expect(surface(report, "messages").notices[0].id).toContain("moved");
+  });
+
+  it("counts a new migration and lines added to its index as additions", () => {
+    const report = run({
+      [`${PATHS.migrations}0002_second.ts`]: "export const up = 2;\n",
+      [`${PATHS.migrations}index.ts`]:
+        'import "./0001_first";\nimport "./0002_second";\n',
+    });
+    expect(ids(surface(report, "migrations").added)).toEqual([
+      "0002_second.ts",
+      "index.ts (lines added)",
+    ]);
+    const changed = run({
+      [`${PATHS.migrations}0001_first.ts`]: "export const up = 3;\n",
+    });
+    expect(ids(surface(changed, "migrations").changed)).toEqual([
+      "0001_first.ts",
+    ]);
+  });
+
+  it("reads plain-text and list allow files", () => {
+    expect(
+      parseAllow("# approved\nreasons:A # why\n\n").entries.map(
+        (e) => e.pattern,
+      ),
+    ).toEqual(["reasons:A"]);
+    expect(parseAllow('["codes:x"]').entries).toHaveLength(1);
+    expect(
+      parseAllow('{"allow":["codes:x","nosurface"]}').warnings[0],
+    ).toContain("nosurface");
+  });
+});
+
+describe("patch gate over git", () => {
+  let root: string;
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { cwd: root, encoding: "utf8" });
+  const write = (files: Map<string, string>) => {
+    for (const [file, text] of files) {
+      mkdirSync(path.join(root, path.dirname(file)), { recursive: true });
+      writeFileSync(path.join(root, file), text);
+    }
+  };
+
+  beforeAll(() => {
+    root = mkdtempSync(path.join(tmpdir(), "patch-gate-spec-"));
+    git("init", "-q", "-b", "main");
+    git("config", "user.email", "spec@example.com");
+    git("config", "user.name", "spec");
+    git("config", "commit.gpgsign", "false");
+    write(tree());
+    writeFileSync(path.join(root, "README.md"), "not gated\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "release");
+    git("tag", "v1.0.0");
+    write(tree(edit(`${SRC}errors.ts`, '"GONE" |', '"GONE" | "FENCED" |')));
+    git("commit", "-q", "-am", "patch");
+  });
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  it("reads only the gated files at a commit", () => {
+    const files = readTree("v1.0.0", root);
+    expect(files.has("README.md")).toBe(false);
+    expect(files.get(PATHS.configDoc)).toBe(tree().get(PATHS.configDoc));
+  });
+
+  it("runs between a tag and HEAD", () => {
+    const report = runGate({ prev: "v1.0.0", cwd: root });
+    expect(report.pass).toBe(false);
+    expect(formatReport(report)).toContain("+ ErrorReason: FENCED");
+    expect(() => runGate({ prev: "v9.9.9", cwd: root })).toThrow("v9.9.9");
+  });
+
+  it("exits 1 on a failing gate, 0 with an allow file, 2 on bad input", () => {
+    const script = path.join(import.meta.dir, "patch-gate.mjs");
+    const allow = path.join(root, "allow.txt");
+    writeFileSync(allow, "reasons:ErrorReason: FENCED\n");
+    const cli = (...args: string[]) =>
+      spawnSync("node", [script, ...args], { cwd: root, encoding: "utf8" });
+    expect(cli("v1.0.0").status).toBe(1);
+    const passed = cli("v1.0.0", "HEAD", "--allow", allow, "--json");
+    expect(passed.status).toBe(0);
+    expect(JSON.parse(passed.stdout).pass).toBe(true);
+    expect(cli().status).toBe(2);
+    expect(cli("nope").status).toBe(2);
+  });
+});
