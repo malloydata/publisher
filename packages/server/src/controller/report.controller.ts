@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 import { assertEnvironmentWritable } from "../service/logs/builtin_environment";
-import { createHash } from "node:crypto";
 import { components } from "../api";
 import {
    BadRequestError,
@@ -49,6 +48,7 @@ import {
    VersionRef,
 } from "../service/identity";
 import { NO_MODEL_READ_PARTS } from "../service/model";
+import { sha256Hex } from "../service/address/digest";
 
 type ApiReport = components["schemas"]["Report"];
 type ApiReportManifest = components["schemas"]["ReportManifest"];
@@ -127,8 +127,7 @@ export function reportWriteOutcomeOf(error: Error): {
 }
 
 /** SHA-256 of a file's text, hex: what a caller hands back as `expectedHash`. */
-export const contentHashOf = (text: string): string =>
-   createHash("sha256").update(text, "utf8").digest("hex");
+export const contentHashOf = (text: string): string => sha256Hex(text);
 
 /**
  * A package's reports: two read routes over load-time state, and the builder's

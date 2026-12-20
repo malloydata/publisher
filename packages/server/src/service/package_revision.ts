@@ -1,8 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { createHash, randomUUID } from "crypto";
-import { compareText } from "../compare_text";
+import { randomUUID } from "crypto";
+import { canonicalJson, sha256Hex, sha256Stream } from "./address/digest";
 
 /**
  * Stands in for the sha of a file the load could not read, so it hashes
@@ -22,7 +22,8 @@ export function computeSourceContentSha(
    contentShas: ReadonlyMap<string, string>,
    extra?: string,
 ): string {
-   const hash = createHash("sha256");
+   // Its own NUL framing, kept: the reload receipt clients compare.
+   const hash = sha256Stream();
    for (const relativePath of [...contentShas.keys()].sort()) {
       hash.update(relativePath);
       hash.update("\0");
@@ -30,18 +31,7 @@ export function computeSourceContentSha(
       hash.update("\0");
    }
    if (extra !== undefined) hash.update(`\0extra\0${extra}`);
-   return hash.digest("hex");
-}
-
-/** JSON with object keys sorted at every depth, so equal values serialize equally. */
-export function canonicalJson(value: unknown): string {
-   return JSON.stringify(value, (_key, v: unknown) =>
-      v !== null && typeof v === "object" && !Array.isArray(v)
-         ? Object.fromEntries(
-              Object.entries(v).sort(([a], [b]) => compareText(a, b)),
-           )
-         : v,
-   );
+   return hash.hex();
 }
 
 /** A real `skillSets` and `workflows` declaration is a few KB; past this together they are not read. */
@@ -80,7 +70,7 @@ export function boundedDeclaration(declared: {
    try {
       const text = canonicalJson(value);
       if (text.length <= MANIFEST_DECLARATION_MAX_BYTES) {
-         return { value, sha: createHash("sha256").update(text).digest("hex") };
+         return { value, sha: sha256Hex(text) };
       }
    } catch {
       // Too deep to serialize.
@@ -113,8 +103,9 @@ export function shasOf(
    return found;
 }
 
+/** The sha256 of `value`'s canonical JSON: `digest` with no scheme tag, for a preimage documented without one. */
 export function canonicalSha(value: unknown): string {
-   return createHash("sha256").update(canonicalJson(value)).digest("hex");
+   return sha256Hex(canonicalJson(value));
 }
 
 /**
