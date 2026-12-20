@@ -1311,22 +1311,6 @@ class DuckLakeConnection extends DuckDBConnection {
    }
 }
 
-/**
- * A DuckLake lookup refusing only because its catalog does not exist yet: an
- * attach never creates one, so before the first build the catalog is absent.
- */
-const CATALOG_NOT_CREATED_YET =
-   /creating a new DuckLake is explicitly disabled|DuckLake .*does not exist/i;
-
-/**
- * Whether `error`, from a destination's lookup, says its catalog does not
- * exist yet: no build has created it, and serving never creates one.
- */
-export function isCatalogNotCreatedYet(error: unknown): boolean {
-   const message = error instanceof Error ? error.message : String(error);
-   return CATALOG_NOT_CREATED_YET.test(message);
-}
-
 export type EnvironmentMalloyConfig = {
    malloyConfig: MalloyConfig;
    apiConnections: InternalConnection[];

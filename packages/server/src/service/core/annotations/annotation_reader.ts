@@ -181,33 +181,6 @@ export function routeDeclarations<T extends { text: string }>(
    return out;
 }
 
-/**
- * The offsets in `payload` of each top-level statement that sets `key`
- * (`storage="lake"`, its trailing space included), found by MOTLY's own
- * statement parser, so never inside a quoted value. None when it does not
- * parse.
- */
-export function keyStatementSpans(
-   payload: string,
-   key: string,
-): { start: number; end: number }[] {
-   try {
-      return parseStatements(payload)
-         .filter(
-            (st) =>
-               (st.kind === "setEq" || st.kind === "assignBoth") &&
-               st.path.length === 1 &&
-               st.path[0] === key,
-         )
-         .map((st) => ({
-            start: st.span.begin.offset,
-            end: st.span.end.offset,
-         }));
-   } catch {
-      return [];
-   }
-}
-
 /** The code of {@link deletedKeyResets}' warning. */
 export const ANNOTATION_DELETED_KEY_RESET_CODE = "annotation-deleted-key-reset";
 
