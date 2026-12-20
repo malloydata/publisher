@@ -53,7 +53,9 @@
         "connectionName": "duckdb",
         "dependsOn": {
           "customers_hidden@<pkg>/chained_hidden.malloy": [],
-          "west_spend@<pkg>/chained_hidden.malloy": []
+          "west_spend@<pkg>/chained_hidden.malloy": [
+            "customers_hidden@<pkg>/chained_hidden.malloy"
+          ]
         },
         "order": [
           "customers_hidden@<pkg>/chained_hidden.malloy",
@@ -132,6 +134,25 @@
       },
       "west_spend@<pkg>/chained_hidden.malloy": {
         "buildSourceName": "west_spend__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 46,
+                "line": 17
+              },
+              "start": {
+                "character": 8,
+                "line": 13
+              }
+            },
+            "url": "<pkg>/chained_hidden.malloy"
+          },
+          "mode": {},
+          "path": [],
+          "sourceID": "customers_hidden@<pkg>/chained_hidden.malloy",
+          "sourceName": "customers_hidden"
+        },
         "columns": [
           {
             "column": "segment",
@@ -206,7 +227,9 @@
               "sourceID": "customers_hidden@<pkg>/chained_hidden.malloy"
             },
             {
-              "dependsOn": [],
+              "dependsOn": [
+                "customers_hidden@<pkg>/chained_hidden.malloy"
+              ],
               "sourceID": "west_spend@<pkg>/chained_hidden.malloy"
             }
           ]

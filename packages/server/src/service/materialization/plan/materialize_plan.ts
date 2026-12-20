@@ -3230,7 +3230,8 @@ export function storedParentOf(plan: MaterializePlan): StoredParent {
 
 /**
  * The planned `#@ persist` source a `#@ persist` source's query reads
- * (`b is a -> { … }`, or a query over an extension of `a`), when that source
+ * (`b is a -> { … }`, a query over an extension of `a`, named or written in
+ * place as `b is a extend { … } -> { … }`), when that source
  * stores its own output: its table is what Malloy's own persistence read in
  * `b`'s build. The query may read it through sources between them that are
  * not stored (`mid is a -> { select: * }`, `b is mid -> { … }`): each such
@@ -3247,13 +3248,11 @@ function queryOverSynonym(
    byID: ReadonlyMap<string, MaterializePlan>,
 ): { parent: MaterializePlan; between: string[] } | undefined {
    const between: string[] = [];
-   let base = map.node(plan.sourceID)?.base;
+   let from = map.queryInputSourceID(plan.sourceID);
    for (let hops = 0; hops < MAX_QUERY_HOPS; hops++) {
-      if (!base || base.hop !== "query" || base.sourceID === undefined) {
-         return undefined;
-      }
-      if (queryHopOptsOut(map, base.sourceID)) return undefined;
-      const chain = map.refinementChain(base.sourceID);
+      if (from === undefined) return undefined;
+      if (queryHopOptsOut(map, from)) return undefined;
+      const chain = map.refinementChain(from);
       for (const id of chain) {
          const planned = byID.get(id);
          if (!planned) {
@@ -3267,7 +3266,7 @@ function queryOverSynonym(
             : undefined;
       }
       // No stored source on this segment: carry it, and follow its query.
-      base = map.node(chain[chain.length - 1])?.base;
+      from = map.queryInputSourceID(chain[chain.length - 1]);
    }
    return undefined;
 }
@@ -3687,14 +3686,14 @@ export function crossFileEntries(
       // A query's base in another file: chained only over a `#@ persist`
       // source whose table is its own output (crossFileParents), never
       // refused for it.
-      const base = map.node(plan.sourceID)?.base;
-      if (base?.hop === "query" && base.sourceID !== undefined) {
+      const input = map.queryInputSourceID(plan.sourceID);
+      if (input !== undefined) {
          // The query may read it through unstored query-shaped sources of
          // this file (`mid is a -> { select: * }`), carried in the copy as
          // written (queryOverSynonym): the walk goes on through each one,
          // and they are the path when it does.
          const walked: (TermUse | undefined)[] = [];
-         let from: string | undefined = base.sourceID;
+         let from: string | undefined = input;
          walk: for (
             let hops = 0;
             from !== undefined && hops < MAX_QUERY_HOPS;
@@ -3720,8 +3719,7 @@ export function crossFileEntries(
                if (declares(id)) break walk;
                walked.push(declarationOfID(id));
             }
-            const next = map.node(segment[segment.length - 1])?.base;
-            from = next?.hop === "query" ? next.sourceID : undefined;
+            from = map.queryInputSourceID(segment[segment.length - 1]);
             // A source carried past a query hop is written in the copy, so
             // it must be found in this file's text.
             if (walked.some((d) => d === undefined)) break;
@@ -3856,8 +3854,7 @@ export function chainWithinFile(
          below.push(declaration);
       }
       if (!options.throughQueries) break;
-      const base = map.node(segment[segment.length - 1])?.base;
-      from = base?.hop === "query" ? base.sourceID : undefined;
+      from = map.queryInputSourceID(segment[segment.length - 1]);
    }
    return out;
 }
