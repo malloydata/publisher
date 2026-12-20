@@ -39,7 +39,10 @@ settings in [docs/configuration.md](../../../docs/configuration.md).
 ## Domain model
 
 `src/` owns no domain types of its own; [`service/`](service/README.md) does. The files at this level
-are leaves that every layer imports, kept here so no import cycle forms:
+are shared modules every layer imports. Most are leaves; `config.ts`, `errors.ts`,
+`materialization_metrics.ts` and `utils.ts` also reach into `retrieval/` or `service/`. `api.ts`, the
+API types every layer imports, is generated from `api-doc.yaml` by `bun run generate-api-types` and is
+not checked in.
 
 - **Errors:** [`errors.ts`](errors.ts) (the error classes and how each maps to an HTTP status and a
   client-safe body), [`driver_errors.ts`](driver_errors.ts), [`relation_errors.ts`](relation_errors.ts),
@@ -79,8 +82,12 @@ How a request flows:
    which writes the publisher database. Queries themselves run against each package's own
    connections, not this database.
 
-Dependencies point down that list: `boot` → `routes` → `controller`/`mcp` → `usecases`/`retrieval` →
-`service` → `storage`, with `settings` and the root-level leaves importable from anywhere.
+Dependencies mostly point down that list: `boot` → `routes` → `controller`/`mcp` →
+`usecases`/`retrieval` → `service` → `storage`, with `settings` and the root-level modules importable
+from anywhere. A few edges point up (for example `storage/` imports `service/locks` and
+`service/materialization/domain` types, and `routes/` imports `boot/instrumentation`). The enforced
+rules are the import-direction rules and `IMPORT_DIRECTION_ALLOWLIST` in
+[`../eslint.config.mjs`](../eslint.config.mjs), pinned by [`import_direction.spec.ts`](import_direction.spec.ts).
 [docs/architecture.md](../../../docs/architecture.md) is the longer account.
 
 ## Where to start reading

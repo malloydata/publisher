@@ -4,7 +4,7 @@
 
 One file per MCP tool (or tool family): its input schema, its description (the text an agent reads to choose and call it), and its handler. Each handler checks and shapes arguments, calls a shared service, and turns the result into a tool answer.
 
-What each tool does for an agent is in [AGENTS.md section 3](../../../../../AGENTS.md#3-the-mcp-tools) and [docs/ai-agents.md](../../../../../docs/ai-agents.md#mcp-server-port-4040); this README does not repeat it. Where AGENTS.md and the code differ (AGENTS.md lists `get_agent`, which is not registered; `get_workflow` and `get_skill_set` replace it), docs/ai-agents.md matches the code.
+What each tool does for an agent is in [AGENTS.md section 3](../../../../../AGENTS.md#3-the-mcp-tools) and [docs/ai-agents.md](../../../../../docs/ai-agents.md#mcp-server-port-4040); this README does not repeat it. The registered set is the table below.
 
 This directory does not build the server, wrap calls in telemetry or hold calls to a package URL; that is [`..`](../README.md). It does not run queries, compile, search or load packages: those are `../../usecases`, `../../controller`, `../../retrieval` and `../../service`.
 

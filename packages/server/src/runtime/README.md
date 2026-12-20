@@ -56,8 +56,9 @@ pinned to, and the current colour scheme.
 
 ## Architecture
 
-One immediately invoked function that sets `window.Publisher` and then
-starts three behaviours, each a no-op when it does not apply:
+One immediately invoked function that works out its context and pinned
+version, sets `window.Publisher`, and then starts three behaviours (framing,
+colour scheme, live reload), each a no-op when it does not apply:
 
 - **Context.** The environment and package come from the URL:
   `/environments/<env>/packages/<pkg>/…` (the Console's viewer) or

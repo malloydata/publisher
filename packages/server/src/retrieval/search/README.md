@@ -20,7 +20,7 @@ It does not build the index ([`../index/`](../index/README.md)) or read the mode
 ## Domain model
 
 - **`Target`** and **`Query`** ([`find.ts`](find.ts)): one search target (type, text, example values) and its embedded form.
-- **`Hit`** / **`Hits`** ([`find.ts`](find.ts)): a catalog node ranked for one target, at most `HITS_PER_TARGET` (30) per target.
+- **`Hit`** / **`Hits`** ([`find.ts`](find.ts)): a catalog node ranked for one target, at most `HITS_PER_TARGET` per target.
 - **`SourceGroup`** and **`Offer`** ([`group.ts`](group.ts)): a kept source and the fields it offers each target, its own or through its joins.
 - **`Field`** ([`fields.ts`](fields.ts)): an offered field; a field reached through a join has a `joinedKey` naming the joining source and path.
 - **`RankedSource`** ([`rerank.ts`](rerank.ts)): a kept source in its final order, with its picks, and `unchecked` when its judge call failed.
@@ -34,8 +34,8 @@ It does not build the index ([`../index/`](../index/README.md)) or read the mode
 
 1. **authorize** ([`authorize.ts`](authorize.ts), with [`declared_inputs.ts`](declared_inputs.ts)): the scope, minus deny-all and locked sources; the stored-value filter from the caller's givens; or a refusal.
 2. **build queries** ([`queries.ts`](queries.ts)): one embedding call for every target's text.
-3. **search** ([`find.ts`](find.ts)): for each target, embedding closeness, BM25 keywords and stored-value matches ([`value_match.ts`](value_match.ts)), fused by reciprocal rank.
-4. **group by source** ([`group.ts`](group.ts), [`fields.ts`](fields.ts)): keep at most `KEPT_SOURCES` (7) sources, each offering its own hits and those it reaches by joins (via `../model/reach.ts`, up to 3 deep). Pure.
+3. **search** ([`find.ts`](find.ts)): for each target, up to four ranked lists, fused by reciprocal rank: embedding closeness, BM25 keywords, and stored-value matches by spelling and by meaning ([`value_match.ts`](value_match.ts)).
+4. **group by source** ([`group.ts`](group.ts), [`fields.ts`](fields.ts)): keep at most `KEPT_SOURCES` sources, each offering its own hits and those it reaches by joins (via `../model/reach.ts`). Pure.
 5. **rerank** ([`rerank.ts`](rerank.ts), prompts in [`judge.ts`](judge.ts)): one pick call per kept source and one ordering call, run together under the request's call limit and concurrency pool. A failed call degrades to unjudged top hits with a warning; it never drops its source.
 6. **format** ([`format.ts`](format.ts), [`response.ts`](response.ts)): the cards, `clusters`, `coverage` and warnings, then paged by [`pages.ts`](pages.ts).
 

@@ -27,7 +27,8 @@ does not act on a value; the subsystem that owns the setting does.
 - The section files, each exporting one array of entries:
   [`server.ts`](server.ts) (`port`, `host`, `role`, `frozenConfig`,
   `environments`, …), [`launch.ts`](launch.ts) (`root`, `config`,
-  `useBundledDefault`, `initializeStorage`, `check`, `watchEnvironments`),
+  `useBundledDefault`, `initializeStorage`, `check`, `checkFailOnWarnings`,
+  `watchEnvironments`),
   [`mcp.ts`](mcp.ts), [`admin.ts`](admin.ts), [`query.ts`](query.ts) (query
   limits, `memory.*`, `packageLoad.*`, `snowflake.applicationName`),
   [`sessions.ts`](sessions.ts), [`storage.ts`](storage.ts) (`duckdb.*`,
