@@ -172,6 +172,12 @@ describe("D1: #(secure) takes no payload", () => {
       });
    }
 
+   it("still loads #(secure) followed by a comment", async () => {
+      await expectLoads(
+         `##! experimental { givens }\n#(secure) # set by the gateway\ngiven: ORG :: string\nsource: s is duckdb.sql("""SELECT 1 AS a""")\n`,
+      );
+   });
+
    it("still loads a bare #(secure)", async () => {
       await expectLoads(
          `##! experimental { givens }\n#(secure)\ngiven: ORG :: string\nsource: s is duckdb.sql("""SELECT 1 AS a""")\n`,
@@ -401,6 +407,19 @@ describe("D1: one route per line", () => {
          "own line",
       );
    });
+
+   for (const comment of [
+      "# (nightly)",
+      "# @owner kyle",
+      '# "t" is nightly',
+      "# [by category]",
+   ]) {
+      it(`leaves a plain comment after the payload: ${comment}`, async () => {
+         await expectLoads(
+            `${HEADER}#(materialize) name="t" ${comment}\nsource: s is raw\n`,
+         );
+      });
+   }
 });
 
 describe("D1: freshness durations", () => {

@@ -217,7 +217,10 @@ export function securePayloadFindings(
          return [];
       }
       const [payload = ""] = governancePayloads([note.text], "secure");
-      const written = payload.replace(/\|##?\s*$/, "").trim();
+      // A `#` outside quotes starts a comment MOTLY drops, so
+      // `#(secure) # set by the gateway` declares nothing more.
+      const body = payload.replace(/\|##?\s*$/, "");
+      const written = body.slice(0, commentAt(body)).trim();
       if (written === "") return [];
       return [
          {
@@ -351,6 +354,23 @@ export function oneRoutePerLineCodes(): string[] {
  * `#@` or `#"` that MOTLY reads as the start of a comment. A plain `#`
  * comment does not count. -1 when there is none.
  */
+/** Where a `#` comment starts in a payload, outside quotes, or its length. */
+function commentAt(payload: string): number {
+   let quote: string | undefined;
+   for (let i = 0; i < payload.length; i++) {
+      const c = payload[i];
+      if (quote) {
+         if (c === "\\") i++;
+         else if (c === quote) quote = undefined;
+      } else if (c === '"' || c === "'" || c === "`") {
+         quote = c;
+      } else if (c === "#") {
+         return i;
+      }
+   }
+   return payload.length;
+}
+
 function secondRouteAt(payload: string): number {
    let quote: string | undefined;
    for (let i = 0; i < payload.length; i++) {
@@ -362,7 +382,9 @@ function secondRouteAt(payload: string): number {
          quote = c;
       } else if (c === "\n" || c === "\r") {
          return -1;
-      } else if (c === "#" && /^##?\s*[(@"[{<]/.test(payload.slice(i))) {
+      } else if (c === "#" && /^##?[(@"]/.test(payload.slice(i))) {
+         // Only a glued route opener (`#(`, `##(`, `#@`, `#"`): a spaced
+         // `# (note)` or `# @owner` is a plain comment.
          return i;
       }
    }
