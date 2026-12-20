@@ -30,6 +30,11 @@
  * Effects: destination and warehouse SQL through build-scoped sessions.
  */
 
+import {
+   extractTargetOf,
+   type RunTargets,
+   type TargetCheckpoint,
+} from "./target_checkpoints";
 import type { Connection } from "@malloydata/malloy";
 import { mergeQueryMetadata, type QueryMetadata } from "../../query_metadata";
 import { layerDeclaredQueryMetadata } from "./run_plan";
@@ -39,6 +44,7 @@ import {
 } from "./build_query_tag";
 import { randomUUID } from "node:crypto";
 import { logger } from "../../../logger";
+import { errorCodeOf } from "../../../error_code";
 import { connectionTypeOf } from "../../connection_type";
 import { renameIdentifiers } from "../../extracts/extract_rename";
 import { boundCatalogReads } from "../../managed_catalog_scope";
@@ -170,6 +176,12 @@ export interface ExtractBuildContext {
     */
    buildMetadata?: BuildQueryMetadata;
    /**
+    * The run's record of each generation it writes (target_checkpoints.ts):
+    * `building` before its write, `swapped` with its entry once written.
+    * Absent: nothing is recorded.
+    */
+   targets?: RunTargets;
+   /**
     * A standalone run: an incremental build that cannot extend its base
     * ({@link ExtractReseedError}) is built in full, in the same run, rather
     * than failed (a host reseeds its own).
@@ -265,6 +277,7 @@ export function extractBuilder(
       } as const;
       const started = Date.now();
       let building = false;
+      let checkpoint: TargetCheckpoint | undefined;
       try {
          const blocked = planned.upstreams.find((u) => failed.has(u));
          if (blocked) {
@@ -274,6 +287,8 @@ export function extractBuilder(
          }
          let outcome: ExtractBuildOutcome;
          building = true;
+         checkpoint = context.targets?.of(extractTargetOf(order));
+         await checkpoint?.phase("building");
          // Its address hashes the package files it reads as the load read
          // them: a build that read them since an edit would write rows its
          // address does not name. Checked once the build has read them, in
@@ -317,6 +332,10 @@ export function extractBuilder(
             );
             order = asFullGeneration(order);
             recordIncrementalStep("seed", reseedStepReason(error), "extract");
+            // A full generation writes a table of its own, recorded before
+            // its write as the first was.
+            checkpoint = context.targets?.of(extractTargetOf(order));
+            await checkpoint?.phase("building");
             outcome = await build(order);
          }
          if (planned.incremental && order.mode === "incremental") {
@@ -324,6 +343,7 @@ export function extractBuilder(
          }
          const entry = extractManifestEntry(outcome);
          entries[planned.sourceEntityId] = entry;
+         await recordWritten(checkpoint, entry, planned.sourceEntityId);
          reportSourceBuilt(
             source,
             {
@@ -345,6 +365,7 @@ export function extractBuilder(
          });
       } catch (error) {
          failed.add(target);
+         await checkpoint?.failed();
          const failure = extractFailureOf(order, error);
          failures[planned.sourceEntityId] = failure;
          reportSourceFailed(
@@ -384,6 +405,29 @@ function reseedStepReason(
    return error.reason === "merge_key_invalid"
       ? "merge_key_not_unique"
       : error.reason;
+}
+
+/**
+ * Record an extract generation as written, with its entry
+ * (target_checkpoints.ts). Never throws: the generation is written whatever
+ * comes of the record.
+ */
+async function recordWritten(
+   checkpoint: TargetCheckpoint | undefined,
+   entry: ManifestEntry,
+   sourceEntityId: string,
+): Promise<void> {
+   try {
+      await checkpoint?.phase("swapped", { entry });
+   } catch (err) {
+      logger.warn(
+         "Could not record a written extract generation on its run's targets",
+         {
+            sourceEntityId,
+            code: errorCodeOf(err),
+         },
+      );
+   }
 }
 
 /** `order` as a full generation of the same number: what a standalone run reseeds with. */

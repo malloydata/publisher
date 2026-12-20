@@ -214,9 +214,12 @@ describe.skipIf(!url)("tables of packages that share a schema", () => {
       expect(
          marks.filter((r) => /__summary__p[0-9a-f]{8}$/.test(String(r.name))),
       ).toHaveLength(4);
-      expect(marks.find((r) => r.name === "named_t")?.comment).toBe(
-         // The mark names where the catalog says the table is.
-         `malloy-publisher:table owner=e1%2Fpa table=${warehouse}.public.named_t`,
+      expect(marks.find((r) => r.name === "named_t")?.comment).toMatch(
+         // The mark names where the catalog says the table is, and the
+         // build that wrote it (its stamp, build_stamp.spec.ts).
+         new RegExp(
+            `^malloy-publisher:table owner=e1%2Fpa table=${warehouse}\\.public\\.named_t build=[0-9a-z]{12}:1:t[0-9a-z]{1,8}$`,
+         ),
       );
    });
 
