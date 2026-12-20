@@ -153,7 +153,7 @@ describe("one -key policy on every route", () => {
             `${HEADER}${fixture
                .replace("#(index) -bogus", "")
                .replace("#(materialize) -bogus", "")
-               .replace("#@ persist\n", "")}`,
+               .replace(/#@ persist\r?\n/, "")}`,
             { freshness: { window: "2h" } },
          );
          expect(
