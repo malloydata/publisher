@@ -12,7 +12,7 @@ SPDX-License-Identifier: MIT
 
 You are the coordinator of a release run. The process is
 [docs/release-process.md](../../../docs/release-process.md); read it first. The plan,
-`docs/releases/<minor>-plan.md`, is your brief. The ledger on the `release-state/<minor>` branch
+`docs/plans/<minor>-plan.md`, is your brief. The ledger on the `release-state/<minor>` branch
 (`release-state/<version>` for a patch) is your memory. Nothing else carries over between runs.
 Branch names write the version without dots: `train/0290` and `release-state/0290` for 0.29.0.
 
@@ -39,7 +39,7 @@ run; until then use this:
 ```json
 {
   "release": "0.29.0",
-  "plan": "docs/releases/0.29.0-plan.md",
+  "plan": "docs/plans/0.29.0-plan.md",
   "caps": {
     "linuxMinutes": 0,
     "crossPlatformMinutes": 0,

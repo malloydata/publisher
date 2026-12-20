@@ -66,8 +66,8 @@ public issue cannot reach an npm release with no required human action.
 The plan decides how often the release stops to ask a person. The goal is a plan good enough that a
 minor completes with at most two rounds of questions.
 
-The plan is a file, `docs/releases/<minor>-plan.md`, opened as a PR so its review is on record. Copy
-[releases/TEMPLATE-plan.md](releases/TEMPLATE-plan.md). It has sixteen parts, from scope to the last
+The plan is a file, `docs/plans/<minor>-plan.md`, opened as a PR so its review is on record. Copy
+[plans/TEMPLATE-plan.md](plans/TEMPLATE-plan.md). It has sixteen parts, from scope to the last
 production check, and a rubric. After kickoff it is the record every agent reads. One plan covers a
 minor across both Publisher and its downstream consumer, so it names consumer steps and PR numbers,
 but no deployment cells, customers or metric values. Open: whether plans move to `docs/plans/`, the
