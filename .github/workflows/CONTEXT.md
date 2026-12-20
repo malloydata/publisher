@@ -209,7 +209,7 @@ other jobs are hooks, each off on the schedule until its repository variable is 
 `load-test` (`NIGHTLY_LOAD_TEST`, the load test's regression profile, #2903), `soak`
 (`NIGHTLY_SOAK`, an hour of churn after an hour's baseline), `hammer` (`NIGHTLY_HAMMER`, which calls `hammer-nightly.yml`; set
 it only with that file's own cron removed), `upgrade` (`NIGHTLY_UPGRADE`, which calls
-`upgrade-test.yml`) and `released-smoke` (`NIGHTLY_RELEASED_SMOKE`, a placeholder until it is
+`upgrade-test.yml`), `goldens` (`NIGHTLY_GOLDENS`, the characterization goldens that skip unless `PUBLISHER_TEST_NIGHTLY=true`) and `released-smoke` (`NIGHTLY_RELEASED_SMOKE`, a placeholder until it is
 written). A dispatch can run any of them. Turning one on is setting its variable, with no change to
 the file.
 

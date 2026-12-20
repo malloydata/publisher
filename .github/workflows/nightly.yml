@@ -31,6 +31,9 @@
 #                                           with that file's own cron removed
 #   upgrade         NIGHTLY_UPGRADE         upgrade-test.yml, which release-gates.yml
 #                                           already runs on main
+#   goldens         NIGHTLY_GOLDENS         the characterization goldens gated behind
+#                                           PUBLISHER_TEST_NIGHTLY=true (lifecycle
+#                                           status, registries)
 #   released-smoke  NIGHTLY_RELEASED_SMOKE  npx @latest and the :latest image,
 #                                           one REST query and one MCP call
 #                                           (#1897 item 3): not written yet
@@ -73,6 +76,10 @@ on:
         default: false
       upgrade:
         description: "Run the upgrade test (upgrade-test.yml)"
+        type: boolean
+        default: false
+      goldens:
+        description: "Run the nightly-gated characterization goldens"
         type: boolean
         default: false
       released_smoke:
@@ -188,6 +195,26 @@ jobs:
     uses: ./.github/workflows/upgrade-test.yml
     with:
       from: ${{ inputs.from }}
+
+  goldens:
+    name: characterization goldens (nightly-gated)
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.goldens) || (github.event_name == 'schedule' && vars.NIGHTLY_GOLDENS == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-workspace
+        with:
+          restore-cache: "true"
+      # Each spec skips itself unless PUBLISHER_TEST_NIGHTLY is true, so no
+      # other suite runs them.
+      - name: Run the goldens
+        working-directory: packages/server
+        env:
+          PUBLISHER_TEST_NIGHTLY: "true"
+        run: bun test ./src/service/core/domain_lifecycle_status_characterize.spec.ts ./src/service/server_root/domain_registries_characterize.spec.ts
 
   released-smoke:
     name: released-package smoke (placeholder)
