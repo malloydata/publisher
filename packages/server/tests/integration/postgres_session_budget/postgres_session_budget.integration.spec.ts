@@ -464,15 +464,20 @@ describe.skipIf(!enabled && !required)(
             const status = (await (
                await fetch(`${server.baseUrl}/api/v0/status`)
             ).json()) as {
-               databases?: {
-                  connections: { environment?: string; connection: string }[];
-               }[];
+               connections?: { environment?: string; connection: string }[];
+               databases?: unknown;
             };
             // One entry per connection: nothing is shared per database.
-            expect((status.databases ?? []).map((d) => d.connections)).toEqual([
-               [{ environment: "e1", connection: "pg" }],
-               [{ environment: "e2", connection: "pg" }],
+            expect(
+               (status.connections ?? []).map((c) => ({
+                  environment: c.environment,
+                  connection: c.connection,
+               })),
+            ).toEqual([
+               { environment: "e1", connection: "pg" },
+               { environment: "e2", connection: "pg" },
             ]);
+            expect(status.databases).toBeUndefined();
          });
          // Each connection within its own pools; together at most both.
          expectWithinCap(step, 2);
@@ -603,7 +608,7 @@ describe.skipIf(!enabled && !required)(
                expect(body.reason).toBe("CONNECTION_POOL_EXHAUSTED");
                expect(body.pool).toMatchObject({
                   connection: "pg",
-                  lane: "query",
+                  class: "query",
                   cap: BUDGET.queryPool,
                   inUse: 1,
                });

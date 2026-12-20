@@ -254,7 +254,7 @@ source: redef_db is by_region extend {
 source: redef_view is by_region extend {
   except: region
   dimension: region is category
-  #@ persist
+  #(materialize)
   view: by_redefined is { group_by: region; aggregate: total }
 }
 `;

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * R4 for `#@ persist` on a view (materialization v2, phase 4, P14): with
+ * R4 for `#(materialize)` on a view (materialization v2, phase 4, P14): with
  * PUBLISHER_MATERIALIZE on, a persisted view's table answers a query only
  * when the query calls that view exactly or starts from it, and then its
  * answer equals live. A refinement, a nest, a hand-written look-alike and a
@@ -34,17 +34,17 @@ const model = `source: flights is duckdb.table('fl') extend {
     n is count()
     dist is d.sum()
   # bar_chart
-  #@ persist
+  #(materialize)
   view: by_carrier is { group_by: carrier; aggregate: n, dist }
-  #@ persist
+  #(materialize)
   view: by_month is { group_by: m is ts.month; aggregate: n }
-  #@ persist
+  #(materialize)
   view: two_stage is { group_by: carrier; aggregate: n } -> { select: carrier, n; where: n > 1 }
   #(materialize) name="flights_nested"
   view: nested is { group_by: carrier; nest: by_tenant is { group_by: tenant; aggregate: n } }
-  #@ persist
+  #(materialize)
   view: recent is { where: ts > now - 30 days; group_by: carrier; aggregate: n }
-  #@ persist
+  #(materialize)
   view: top is { group_by: carrier; aggregate: n; limit: 2 }
   view: plain is { group_by: carrier; aggregate: n }
 }
@@ -296,7 +296,7 @@ describe("R4: a persisted view on a gated source", () => {
 const declaringModel = `##! experimental.access_modifiers
 source: flights is duckdb.table('fl') extend {
   measure: n is count()
-  #@ persist
+  #(materialize)
   view: by_carrier is { group_by: carrier; aggregate: n }
   view: by_tenant is { group_by: tenant; aggregate: n }
 }
@@ -304,7 +304,7 @@ source: flights is duckdb.table('fl') extend {
 source: renamed is flights extend { rename: carriers is by_carrier }
 
 source: public_flights is flights include {
-  #@ persist
+  #(materialize)
   public: by_tenant
   public: *
 }

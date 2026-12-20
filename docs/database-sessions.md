@@ -343,7 +343,6 @@ carries `pool`:
 | `connection` | the connection's own name |
 | `class` | `query` or `build`: the pool it asked. A catalog read's is `query` |
 | `catalogConnection` | `true`, present only for a catalog read: refused by the connection's catalog connection |
-| `lane` | kept for the deprecation window beside `class`: `query`, `build`, or `metadata` for a catalog read |
 | `cap` | that pool's size in force (lowered while the breaker holds it down); for a connection test, the login burst |
 | `inUse`, `waiting` | the pool's sessions in use and callers waiting |
 | `waitedMs` | how long this caller waited |
@@ -358,9 +357,6 @@ carries `pool`:
 | `breaker` | the breaker is cooling down, and only a new login could serve it |
 | `login_rate` | the login token bucket is empty |
 | `total` | `sessions.total` is full |
-
-`lane` and `statements` stay listed in the enum for the deprecation window and are never sent; they
-are removed in a later release.
 
 A build or extract the broker refused records the same on its `SourceFailure`: `code:
 "connection_pool_exhausted"`, `retryAfterSeconds` and `pool`, with `retryable: true`. The v1 API's
@@ -605,10 +601,6 @@ with a long-lived attach is listed too, with its reservation and any refusal. Tw
 database are two entries; no credentials appear. A draft connection's throwaway catalog connection
 is not listed.
 
-**`/status.databases`** is still served for the deprecation window, now one entry per connection, its
-catalog connection's sessions counted in, with `cap` and `capEffective` the sums of its pools. It is
-deprecated: read `connections`.
-
 **The `pool` body** on `503 CONNECTION_POOL_EXHAUSTED` is in §5.
 
 **Metrics.** The instrument names are unchanged:
@@ -622,8 +614,7 @@ deprecated: read `connections`.
 
 The `connection` label is the connection's own name. The labels `class` (`query` or `build`) and
 `catalog` (`true` or `false`) say which pool, matching the body, where a catalog read is the `query`
-class on a catalog connection. `lane` is kept beside them for the deprecation window; a dashboard
-filtering `lane="metadata"` moves to `catalog="true"`. `publisher_db_sessions_cap_effective` is per
+class on a catalog connection. `publisher_db_sessions_cap_effective` is per
 pool (labels `connection`, `class`, `catalog`); `publisher_db_sessions_open` has `connection` and
 `catalog`. The metrics carry no environment label.
 

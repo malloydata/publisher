@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A v1 `#@ persist` source declared as a refinement of a named query
+ * A `#(materialize)` source declared as a refinement of a named query
  * (`query: q is base -> { … }`, then `x is q extend { … }`) holds that
  * query's output in its table, as a `->` declaration's does. Through the
  * real host path on DuckDB (publish a version, `PUT …/versions/{v}/manifest`,
@@ -10,15 +10,10 @@
  *
  * - it is answered from its own table: `servedBy.tableId` is its own content
  *   address, and its verdict serves, over a named query of a persisted
- *   source and of a plain one alike. Before this fix the served copy left it as
- *   written for no named reason: its table was built and never read, every
- *   query recomputed it from the table under it, and its verdict pointed at
- *   a `served-copy-not-served` warning that did not exist;
+ *   source and of a plain one alike;
  * - one declared over a refinement that filters (`y is q extend { where: …
- *   }`, then `x is y extend { … }`) stays as written, since its table holds
- *   the query's rows before that filter, and it says so: a
- *   `refinement_left_as_written` warning on its model, and the verdict names
- *   that reason.
+ *   }`, then `x is y extend { … }`) builds that filter into its table, so
+ *   it serves from it too.
  *
  * Each table holds a sentinel no live answer gives (`n` is 100 per row), so
  * a served answer shows which table it read.
@@ -53,11 +48,11 @@ const MODEL_PATH = "engagement.malloy";
 
 const EVENTS = `source: events is duckdb.sql("SELECT 1 AS user_id, DATE '2024-01-01' AS d UNION ALL SELECT 2 AS user_id, DATE '2024-01-08' AS d")`;
 
-/** The shape that was never read: a persist over a named query over a persist. */
+/** A persist over a named query over a persist. */
 const OVER_PERSISTED = `##! experimental.persistence
 ${EVENTS}
 
-#@ persist name="engaged_events"
+#(materialize) name="engaged_events"
 source: engaged_events is events -> { select: user_id, d }
 
 query: _sessionized is engaged_events -> {
@@ -65,7 +60,7 @@ query: _sessionized is engaged_events -> {
   aggregate: n is count()
 }
 
-#@ persist name="user_sessions"
+#(materialize) name="user_sessions"
 source: user_sessions is _sessionized extend {
   measure: total is n.sum()
 }
@@ -80,13 +75,13 @@ query: _sessionized is events -> {
   aggregate: n is count()
 }
 
-#@ persist name="user_sessions"
+#(materialize) name="user_sessions"
 source: user_sessions is _sessionized extend {
   measure: total is n.sum()
 }
 `;
 
-/** Over a refinement of the query that filters: its table lacks that filter. */
+/** Over a refinement of the query that filters. */
 const OVER_FILTERED = `##! experimental.persistence
 ${EVENTS}
 
@@ -97,20 +92,17 @@ query: _sessionized is events -> {
 
 source: _recent is _sessionized extend { where: user_id > 1 }
 
-#@ persist name="user_sessions"
+#(materialize) name="user_sessions"
 source: user_sessions is _recent extend {
   measure: total is n.sum()
 }
 `;
 
-/**
- * A refinement read through a re-rooted base, by design: `sessions_by_user`
- * is left as written and reads `user_sessions`'s table by name.
- */
+/** A refinement of a stored source, itself stored. */
 const THROUGH_BASE = `##! experimental.persistence
 ${EVENTS}
 
-#@ persist name="user_sessions"
+#(materialize) name="user_sessions"
 source: user_sessions is events -> {
   group_by: user_id, d
   aggregate: n is count()
@@ -118,28 +110,27 @@ source: user_sessions is events -> {
   measure: total is n.sum()
 }
 
-#@ persist name="sessions_by_user"
+#(materialize) name="sessions_by_user"
 source: sessions_by_user is user_sessions extend {
   measure: users is count(user_id)
 }
 `;
 
 /**
- * A refinement whose base the copy drops after the prep: `mid` reads a
- * filtering base, so it is refused at the first pass, and `dn`, decided at
- * the prep to read `mid`'s table by name, reads it as written instead.
+ * A refinement over a filtering base (`mid`), and one over that refinement
+ * (`dn`): each table is built with the base's filter applied.
  */
-const BASE_DROPPED = `##! experimental.persistence
+const OVER_FILTERING_BASE = `##! experimental.persistence
 ${EVENTS}
 
 source: _recent is events extend { where: user_id > 1 }
 
-#@ persist name="mid"
+#(materialize) name="mid"
 source: mid is _recent extend {
   measure: c is count()
 }
 
-#@ persist name="dn"
+#(materialize) name="dn"
 source: dn is mid extend {
   measure: c2 is count()
 }
@@ -294,6 +285,14 @@ function verdictOf(pkg: Package, name: string) {
    return found[0];
 }
 
+function planSql(pkg: Package, name: string): string {
+   const found = Object.values(pkg.getBuildPlan()?.sources ?? {}).find(
+      (s) => s.name === name,
+   );
+   if (!found) throw new Error(`${name} is not in the build plan`);
+   return found.sql;
+}
+
 function servedCopyWarnings(pkg: Package) {
    return (
       (pkg.getPackageMetadata().warnings ?? []) as readonly {
@@ -345,32 +344,26 @@ describe("a persist declared as a refinement of a named query", () => {
       }, 300_000);
    }
 
-   it("over a refinement that filters: stays as written, and says why", async () => {
-      const { pkg } = await publishAndBind(OVER_FILTERED);
-      const warnings = servedCopyWarnings(pkg).filter(
-         (w) => w.model === MODEL_PATH && w.subject === "user_sessions",
-      );
-      expect(warnings.map((w) => w.reason)).toEqual([
-         "refinement_left_as_written",
-      ]);
-      const verdict = verdictOf(pkg, "user_sessions");
-      expect(verdict).toMatchObject({ verdict: "live", reason: "served_copy" });
-      expect(
-         verdict.notServedIn?.find((n) => n.model === MODEL_PATH)?.reasons,
-      ).toEqual(["refinement_left_as_written"]);
-      expect(verdict.message).not.toContain("not_rerooted");
-      // Answered live, as written: the filter keeps one row.
+   it("over a refinement that filters: builds the filter into its table, and serves from it", async () => {
+      const { pkg, entityOf } = await publishAndBind(OVER_FILTERED);
+      expect(planSql(pkg, "user_sessions")).toContain('"user_id">1');
+      expect(verdictOf(pkg, "user_sessions").verdict).toBe("serves");
+      expect(servedCopyWarnings(pkg)).toEqual([]);
       const answer = await total(pkg);
-      expect(answer.t).toBe(1);
-      expect(answer.servedBy?.kind ?? "live").toBe("live");
+      expect(answer.t).toBe(200);
+      expect(answer.servedBy).toMatchObject({
+         kind: "materialized",
+         via: "served_copy",
+         tableId: entityOf.user_sessions,
+      });
    }, 300_000);
 });
 
-describe("a persisted refinement the served copy leaves as written", () => {
+describe("a persisted refinement of a stored or filtering base", () => {
    it("over a re-rooted base: serves from its own table, which holds the base's rows", async () => {
-      // `#@ persist` on a source is `#(materialize)`'s synonym: its own table
-      // holds the base query's output, as its base's does, so it is
-      // re-rooted on it rather than read through the base.
+      // A `#(materialize)` source's own table holds the base query's
+      // output, as its base's does, so it is re-rooted on it rather than
+      // read through the base.
       const { pkg, entityOf } = await publishAndBind(THROUGH_BASE);
       expect(verdictOf(pkg, "user_sessions").verdict).toBe("serves");
       expect(verdictOf(pkg, "sessions_by_user").verdict).toBe("serves");
@@ -396,18 +389,12 @@ describe("a persisted refinement the served copy leaves as written", () => {
       });
    }, 300_000);
 
-   it("whose base a later pass dropped: says so, rather than nothing", async () => {
-      const { pkg } = await publishAndBind(BASE_DROPPED);
-      const reasonsOf = (name: string) =>
-         servedCopyWarnings(pkg)
-            .filter((w) => w.model === MODEL_PATH && w.subject === name)
-            .map((w) => w.reason);
-      expect(reasonsOf("mid")).toEqual(["refinement_left_as_written"]);
-      expect(reasonsOf("dn")).toEqual(["refinement_left_as_written"]);
-      const verdict = verdictOf(pkg, "dn");
-      expect(
-         verdict.notServedIn?.find((n) => n.model === MODEL_PATH)?.reasons,
-      ).toEqual(["refinement_left_as_written"]);
-      expect(verdict.message).not.toContain("not_rerooted");
+   it("over a filtering base: each builds the filter into its table, and serves from it", async () => {
+      const { pkg } = await publishAndBind(OVER_FILTERING_BASE);
+      expect(planSql(pkg, "mid")).toContain('"user_id">1');
+      expect(planSql(pkg, "dn")).toContain('"user_id">1');
+      expect(verdictOf(pkg, "mid").verdict).toBe("serves");
+      expect(verdictOf(pkg, "dn").verdict).toBe("serves");
+      expect(servedCopyWarnings(pkg)).toEqual([]);
    }, 300_000);
 });

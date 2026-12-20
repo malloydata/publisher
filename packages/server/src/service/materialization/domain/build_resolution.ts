@@ -211,15 +211,15 @@ export function refusedForConnection(r: UpstreamResolution): boolean {
    return r.state === "refused" && CONNECTION_CODES.has(r.code);
 }
 
-/** A run's upstream entry, as the pin reads it: its table, and its age. */
+/**
+ * A run's upstream entry, as the pin reads it: its table, and its age. The
+ * window is the one a bind stamped on the entry (the host's own
+ * `freshnessWindowSeconds` on a manifest entry is no longer read).
+ */
 type UpstreamEntry = Pick<
    ManifestEntry,
-   | "destination"
-   | "storageDestinationName"
-   | "connectionName"
-   | "dataAsOf"
-   | "freshnessWindowSeconds"
->;
+   "destination" | "storageDestinationName" | "connectionName" | "dataAsOf"
+> & { freshnessWindowSeconds?: number };
 
 /**
  * Why the pin does not admit the upstream entry at `address`: sources on

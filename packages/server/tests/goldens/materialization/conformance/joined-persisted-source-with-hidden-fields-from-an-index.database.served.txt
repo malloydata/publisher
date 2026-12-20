@@ -2,7 +2,7 @@
 
 // ==== <pkg>/dims.malloy
 ##! experimental { persistence access_modifiers }
-##! experimental { virtual_source }
+##! experimental { virtual_source access_modifiers }
 type: customer_dim__served is {
    id::number,
    segment::string,
@@ -11,10 +11,11 @@ type: customer_dim__served is {
 
 import "raw.malloy"
 
-#@ persist name="customer_dim"
-source: customer_dim is duckdb.virtual('3a67691f16f783681e20a6ea8031dad17cea2d2236d82e72ceb8cdd4451ffdcd')::customer_dim__served include { internal: home_region; public: * } extend {
-  private rename:
+#(materialize) name="customer_dim"
+source: customer_dim is duckdb.virtual('3a67691f16f783681e20a6ea8031dad17cea2d2236d82e72ceb8cdd4451ffdcd')::customer_dim__served extend {
+  rename:
     id__stored is id
+} include { public: *; private: id__stored; internal: home_region } extend {
   dimension:
     id is id__stored::"BIGINT"
   primary_key: id
@@ -35,7 +36,7 @@ type: order_facts__served is {
 import "raw.malloy"
 import "dims.malloy"
 
-#@ persist name="order_facts"
+#(materialize) name="order_facts"
 source: order_facts is duckdb.virtual('a3e46628627be45011db7b8660ee0485ab3a02c691bfaaeb2070aa2057535f23')::order_facts__served extend {
   private rename:
     id__stored is id

@@ -88,7 +88,7 @@ export { order_facts, c_only }
       const joined = await servedBy(THROUGH_JOIN);
       expect(joined).toEqual({
          kind: "materialized",
-         // `#@ persist` on a source is `#(materialize)`'s synonym.
+         // `#(materialize)` on a source is `#(materialize)`'s synonym.
          origin: "materialize",
          tier: "database",
          tableId: facts!.tableId,

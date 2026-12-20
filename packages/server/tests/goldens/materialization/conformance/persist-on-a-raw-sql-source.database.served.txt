@@ -9,7 +9,7 @@ type: raw_direct__served is {
    amount::number
 }
 
-#@ persist name="raw_direct"
+#(materialize) name="raw_direct"
 source: raw_direct is duckdb.virtual('4663e962539b02ffeeff99944a944b69100c399f2b8685a04b23f73c050b5515')::raw_direct__served extend {
   measure: total is amount.sum()
 }

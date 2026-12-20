@@ -222,17 +222,15 @@ source: pq is pa extend { dimension: c3 is lower(c2) } -> { group_by: c3 }`);
    );
 
    it(
-      "still builds from the warehouse over a #(materialize) source",
+      "reads a #(materialize) source's table, as one #(materialize) source over another does",
       async () => {
          const p = await planned(`#(materialize) name="pa"
 source: pa is raw -> { group_by: id, c }
 
 #@ persist name="pq"
 source: pq is pa extend { dimension: c2 is upper(c) } -> { group_by: c2 }`);
-         expect(p.dependsOn("pq")).toEqual([]);
-         const sql = p.buildSQL("pq", "pa");
-         expect(sql).toContain("Uptown Station");
-         expect(sql).not.toContain("pa_tbl");
+         expect(p.dependsOn("pq")).toEqual(["pa"]);
+         expect(p.buildSQL("pq", "pa")).toContain("pa_tbl");
       },
       { timeout: 30000 },
    );

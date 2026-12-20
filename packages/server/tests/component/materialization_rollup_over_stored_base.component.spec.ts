@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A database rollup over a database `#@ persist` base builds from the
+ * A database rollup over a database `#(materialize)` base builds from the
  * base's stored table when the run holds it, rather than from the warehouse,
  * and stores the same rows. End to end through a real Environment and
  * MaterializationService on DuckDB:
@@ -62,7 +62,7 @@ const RAW = `duckdb.sql("""
 
 function modelOf(
    rollupLine = '#(rollup) grain=["cat"]',
-   persistLine = "#@ persist",
+   persistLine = "#(materialize)",
 ): string {
    return `##! experimental.persistence
 source: raw is ${RAW}
@@ -104,7 +104,7 @@ type Entry = {
    origin?: string;
 };
 
-describe("a database rollup over a database #@ persist base", () => {
+describe("a database rollup over a database #(materialize) base", () => {
    let root: string;
    let envPath: string;
    let db: DuckDBConnection;
@@ -453,7 +453,7 @@ describe("a database rollup over a database #@ persist base", () => {
       // A rollup over a stored base follows its window: a window of the
       // rollup's own fails the load (freshness-key-on-follower).
       it("rebuilds a carried base of unknown age for the rollup that follows its window, builds the rollup from it, and serves it", async () => {
-         const base = '#@ persist freshness.window="1h"';
+         const base = '#(materialize) freshness.window="1h"';
          await setUp(modelOf('#(rollup) grain=["cat"]', base));
          const first = await build();
          expect(rollupOf(first, "daily").upstreamReuse).toBe("reused");
@@ -477,7 +477,7 @@ describe("a database rollup over a database #@ persist base", () => {
       });
 
       it("rebuilds a carried base past its window, and builds the rollup that follows it from it, so it is served fresh rather than stale on arrival", async () => {
-         const base = '#@ persist freshness.window="8s"';
+         const base = '#(materialize) freshness.window="8s"';
          await setUp(modelOf('#(rollup) grain=["cat"]', base));
          const first = await build();
          const baseAnchor = entryOf(first, "daily").dataAsOf!;
@@ -503,7 +503,7 @@ describe("a database rollup over a database #@ persist base", () => {
       });
 
       it("builds the rollup from a carried base inside its window, anchored at the base", async () => {
-         const base = '#@ persist freshness.window="1h"';
+         const base = '#(materialize) freshness.window="1h"';
          await setUp(modelOf('#(rollup) grain=["cat"]', base));
          const first = await build();
          const baseAnchor = entryOf(first, "daily").dataAsOf!;
@@ -522,7 +522,7 @@ describe("a database rollup over a database #@ persist base", () => {
          const chained = (where: string) => `##! experimental.persistence
 source: raw is ${RAW}
 
-#@ persist freshness.window="1h"
+#(materialize) freshness.window="1h"
 source: daily is raw -> { group_by: cat, sub; aggregate: total is amt.sum() }
 
 #(materialize) freshness.window="1h"
@@ -605,7 +605,7 @@ source: summed is daily extend { ${where}dimension: big is total > 5 }
       // The window does not move the address: the same table, now windowed.
       fs.writeFileSync(
          path.join(envPath, PKG, "m.malloy"),
-         modelOf(undefined, '#@ persist freshness.window="1h"'),
+         modelOf(undefined, '#(materialize) freshness.window="1h"'),
       );
       await env.getPackage(parsePackageName(PKG), true);
       const started = Date.now();
@@ -637,7 +637,7 @@ given: CAT :: string
 source: raw is ${RAW}
 
 #(access_filter) cat = $CAT
-#@ persist
+#(materialize)
 source: daily is raw -> {
   group_by: cat, sub
   aggregate: total is amt.sum()

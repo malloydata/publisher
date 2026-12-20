@@ -178,6 +178,6 @@ export function bothSpellingsProblem(position: ResultPosition): ResultProblem {
          position === "view"
             ? MATERIALIZE_VIEW_INVALID_CODE
             : MATERIALIZE_QUERY_INVALID_CODE,
-      problem: `the ${position === "view" ? "view" : "query"} also carries #@ persist; declare one or the other`,
+      problem: `the ${position === "view" ? "view" : "query"} also carries #@ persist, which is retired; remove the #@ persist line`,
    };
 }

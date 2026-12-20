@@ -113,7 +113,6 @@ describe("retry and scope", () => {
       const pool = (cause: "breaker" | "cap") =>
          new ConnectionPoolExhaustedError("pool", {
             connection: "pg",
-            lane: "query",
             class: "query",
             cap: 1,
             inUse: 1,

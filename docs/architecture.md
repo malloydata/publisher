@@ -138,8 +138,7 @@ and **report**: the caps, the metrics, the access record and the path report, al
 
 **The build path.** A package's load plans it: the load worker compiles each model and plans it in
 `plan/`, which reads each declaration once (`declaration.ts`), plans and compiles each generated
-companion (`#(materialize)` sources, persisted views, rollups, and one per file for its `#@ persist`
-sources), and classifies each planned table's gate where its model compiled. The result is one **table plan** per
+companion (`#(materialize)` sources, persisted views, and rollups), and classifies each planned table's gate where its model compiled. The result is one **table plan** per
 table (`TablePlan`, in `domain/table_plans.ts`), its **kind** (`persist`, `materialize`, `pair`,
 `rollup` or `view`, a persisted named query's table being a `view`'s) fixed by the planner that made
 it, so nothing downstream derives it; a

@@ -15,18 +15,7 @@
       "summary:serves",
       "summary:serves"
     ],
-    "warnings": [
-      {
-        "code": "deprecated-persist",
-        "message": "#@ persist source \"summary\": `#@ persist` on a source is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`); write `#(materialize)` in place of the `#@ persist` line (`#@ -persist` stays valid). A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "subject": "summary"
-      },
-      {
-        "code": "deprecated-persist",
-        "message": "#@ persist source \"summary\": `#@ persist` on a source is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`); write `#(materialize)` in place of the `#@ persist` line (`#@ -persist` stays valid). A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "subject": "summary"
-      }
-    ]
+    "warnings": []
   },
   "queries": [
     {
