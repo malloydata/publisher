@@ -1,7 +1,14 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import {
+  afterAll,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  setDefaultTimeout,
+} from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -848,6 +855,9 @@ describe("the incremental train: pure parts", () => {
 // add, a conflict, add --resume, a delta, main merged in, then replay from a
 // newer main with an empty rerere cache: the replay ends on the train's tree.
 describe("add and replay on a real repository", () => {
+  // Real repositories and dozens of git spawns: bun's 5 s default is too short
+  // on Windows CI. Applies to the tests registered below.
+  setDefaultTimeout(60_000);
   let root: string;
   let origin: string;
   let seed: string;

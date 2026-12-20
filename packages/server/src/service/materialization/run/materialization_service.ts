@@ -803,6 +803,23 @@ export class MaterializationService {
          create: (environmentName, packageName, options) =>
             this.createMaterialization(environmentName, packageName, options),
          stopping: () => this.lifecycle.interrupting,
+         // The locks a reclaim of swept runs rewrites their metadata under
+         // (Reclaimer.underPackageLocks), in the same order.
+         underPackageLocks: async (environmentName, packageName, fn) => {
+            const environment = await this.host.getEnvironment(
+               parseEnvironmentName(environmentName),
+               false,
+            );
+            const environmentId =
+               await this.resolveEnvironmentId(environmentName);
+            return this.withRunLock(
+               environment,
+               environmentId,
+               packageName,
+               undefined,
+               () => this.claims.withTableLock(environmentId, packageName, fn),
+            );
+         },
       });
       const real = this.realCollaborators();
       this.collaborators = {

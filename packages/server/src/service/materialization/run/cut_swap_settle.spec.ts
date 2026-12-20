@@ -17,6 +17,7 @@ import type {
 import { CutSwapUnsettledError } from "../../../errors";
 import type { BuildInstruction } from "../domain/types";
 import { alreadyBuilt } from "./already_built";
+import { finishParkedSettle, type SettleIntent } from "./cut_swap";
 import { classifyBuildError } from "./build_failure_class";
 import {
    backupNameOf,
@@ -99,7 +100,11 @@ async function resend(
       | boolean
       | "unknown"
       | ((generation: number, run?: string) => boolean),
-   options: { generation?: number; targets?: RunTargets } = {},
+   options: {
+      generation?: number;
+      targets?: RunTargets;
+      settleIntent?: SettleIntent;
+   } = {},
 ) {
    const owed: string[][] = [];
    let error: unknown;
@@ -128,6 +133,9 @@ async function resend(
                ? committed(build.generation, build.run)
                : committed,
          ...(options.targets ? { targets: options.targets } : {}),
+         ...(options.settleIntent
+            ? { settleIntent: options.settleIntent }
+            : {}),
          owe: async (names) => {
             owed.push(names);
          },
@@ -396,5 +404,265 @@ describe("a scratch copy an earlier re-send owes", () => {
             owes: ["someone_else"],
          }),
       ]);
+   });
+});
+
+describe("a settle's two renames, recorded before the first (#2808)", () => {
+   /** An intent that logs into the warehouse's statement list, in order. */
+   const loggedIntent = (
+      statements: string[],
+      refuse = false,
+   ): SettleIntent => ({
+      record: async ({ parked, backup }) => {
+         if (refuse) throw new Error("the store refused it");
+         statements.push(`record ${parked} ${backup}`);
+      },
+      clear: async (owes) => {
+         statements.push(`clear ${owes.join(",")}`);
+      },
+   });
+
+   it("records the park and the backup before the first rename, and clears it once the parked build is dropped", async () => {
+      const w = cutAfterRenameIn();
+      const { error } = await resend(w.connection, false, {
+         settleIntent: loggedIntent(w.statements),
+      });
+      expect(error).toBeUndefined();
+      const order = w.statements.filter((s) =>
+         /^(record|clear|ALTER|DROP)/.test(s),
+      );
+      expect(order).toEqual([
+         `record ${SCRATCH} ${BACKUP}`,
+         `ALTER TABLE "${PHYSICAL}" RENAME TO "${SCRATCH}"`,
+         `ALTER TABLE "${BACKUP}" RENAME TO "${PHYSICAL}"`,
+         `DROP TABLE IF EXISTS "${SCRATCH}"`,
+         "clear ",
+      ]);
+   });
+
+   it("moves nothing, refused, when the store does not take the record", async () => {
+      const w = cutAfterRenameIn();
+      const { error, owed } = await resend(w.connection, false, {
+         settleIntent: loggedIntent(w.statements, true),
+      });
+      expect(error).toBeInstanceOf(CutSwapUnsettledError);
+      expect(owed).toEqual([[BACKUP]]);
+      expect(w.tables).toEqual({ [PHYSICAL]: "cut g2", [BACKUP]: "g1" });
+      expect(w.statements.some((s) => s.includes("RENAME"))).toBe(false);
+   });
+
+   it("clears the record once a failed restore puts the parked build back", async () => {
+      const w = cutAfterRenameIn((sql) =>
+         sql.startsWith(`ALTER TABLE "${BACKUP}"`),
+      );
+      await resend(w.connection, false, {
+         settleIntent: loggedIntent(w.statements),
+      });
+      expect(w.statements.at(-1)).toBe(`clear ${BACKUP}`);
+   });
+
+   it("clears the record when the first rename errors and the name still holds its table", async () => {
+      const w = cutAfterRenameIn((sql) =>
+         sql.startsWith(`ALTER TABLE "${PHYSICAL}"`),
+      );
+      const { owed } = await resend(w.connection, false, {
+         settleIntent: loggedIntent(w.statements),
+      });
+      expect(w.statements.at(-1)).toBe(`clear ${BACKUP}`);
+      expect(owed).toEqual([[BACKUP]]);
+      expect(w.tables).toEqual({ [PHYSICAL]: "cut g2", [BACKUP]: "g1" });
+   });
+
+   it("keeps the record when the first rename errors but took effect (a DDL that timed out)", async () => {
+      const w = cutAfterRenameIn();
+      const runSQL = w.connection.runSQL.bind(w.connection);
+      (w.connection as unknown as { runSQL: unknown }).runSQL = async (
+         sql: string,
+      ) => {
+         const result = await runSQL(sql);
+         if (sql === `ALTER TABLE "${PHYSICAL}" RENAME TO "${SCRATCH}"`) {
+            throw new Error("timed out");
+         }
+         return result;
+      };
+      const { owed } = await resend(w.connection, false, {
+         settleIntent: loggedIntent(w.statements),
+      });
+      expect(w.statements.some((s) => s.startsWith("clear"))).toBe(false);
+      expect(owed).toEqual([[SCRATCH, BACKUP]]);
+   });
+
+   it("leaves the record when neither rename can be put right, for a boot to finish", async () => {
+      const w = cutAfterRenameIn(
+         (sql) =>
+            sql.startsWith(`ALTER TABLE "${BACKUP}"`) ||
+            sql.startsWith(`ALTER TABLE "${SCRATCH}"`),
+      );
+      await resend(w.connection, false, {
+         settleIntent: loggedIntent(w.statements),
+      });
+      expect(w.statements.some((s) => s.startsWith("clear"))).toBe(false);
+   });
+});
+
+describe("finishing a settle a crash stopped between its renames", () => {
+   const finish = (
+      tables: Record<string, string>,
+      backup: string | undefined = BACKUP,
+      fails?: (sql: string) => boolean,
+   ) => {
+      const w = warehouse("snowflake", tables, {}, fails);
+      return finishParkedSettle({
+         connection: w.connection,
+         physicalTableName: PHYSICAL,
+         parked: SCRATCH,
+         backup,
+      }).then((r) => ({ ...r, tables: w.tables, statements: w.statements }));
+   };
+
+   it("puts the backup back under the empty name, then drops the parked build", async () => {
+      const r = await finish({ [SCRATCH]: "cut g2", [BACKUP]: "g1" });
+      expect(r).toMatchObject({ done: true, restored: true, owes: [] });
+      expect(r.tables).toEqual({ [PHYSICAL]: "g1" });
+   });
+
+   it("is idempotent: run again over what it left, it changes nothing", async () => {
+      const r = await finish({ [PHYSICAL]: "g1" });
+      expect(r).toMatchObject({ done: true, restored: false, owes: [] });
+      expect(r.tables).toEqual({ [PHYSICAL]: "g1" });
+      expect(r.statements.some((s) => /RENAME|DROP/.test(s))).toBe(false);
+   });
+
+   it("drops the parked build once the backup is back under the name", async () => {
+      const r = await finish({ [PHYSICAL]: "g1", [SCRATCH]: "cut g2" });
+      expect(r).toMatchObject({ done: true, restored: false, owes: [] });
+      expect(r.tables).toEqual({ [PHYSICAL]: "g1" });
+   });
+
+   it("leaves an empty name whose backup another actor took, both owed, for a later load: never the uncommitted parked build over that actor's swap", async () => {
+      const r = await finish({ [SCRATCH]: "cut g2" });
+      expect(r).toMatchObject({
+         done: false,
+         restored: false,
+         owes: [SCRATCH, BACKUP],
+      });
+      expect(r.tables).toEqual({ [SCRATCH]: "cut g2" });
+   });
+
+   it("never puts the parked build back on a record that names no backup: left owed for a later load", async () => {
+      const w = warehouse("snowflake", { [SCRATCH]: "cut g2" });
+      const r = await finishParkedSettle({
+         connection: w.connection,
+         physicalTableName: PHYSICAL,
+         parked: SCRATCH,
+         backup: undefined,
+      });
+      expect(r).toMatchObject({
+         done: false,
+         restored: false,
+         owes: [SCRATCH],
+      });
+      expect(w.tables).toEqual({ [SCRATCH]: "cut g2" });
+   });
+
+   it("changes nothing when the park never happened, and owes the backup still beside the name", async () => {
+      const r = await finish({ [PHYSICAL]: "cut g2", [BACKUP]: "g1" });
+      expect(r).toMatchObject({ done: true, restored: false, owes: [BACKUP] });
+      expect(r.tables).toEqual({ [PHYSICAL]: "cut g2", [BACKUP]: "g1" });
+   });
+
+   it("leaves both, owed, when something else has filled the name beside the backup", async () => {
+      const r = await finish({
+         [PHYSICAL]: "other",
+         [SCRATCH]: "cut g2",
+         [BACKUP]: "g1",
+      });
+      expect(r).toMatchObject({ done: true, owes: [SCRATCH, BACKUP] });
+      expect(Object.keys(r.tables).sort()).toEqual(
+         [PHYSICAL, SCRATCH, BACKUP].sort(),
+      );
+   });
+
+   it("is not done, owing both, when the rename back fails", async () => {
+      const r = await finish(
+         { [SCRATCH]: "cut g2", [BACKUP]: "g1" },
+         BACKUP,
+         (sql) => sql.startsWith("ALTER TABLE"),
+      );
+      expect(r).toMatchObject({
+         done: false,
+         restored: false,
+         owes: [SCRATCH, BACKUP],
+      });
+   });
+});
+
+describe("a settle recorded as under way", () => {
+   it("is not dropped as an owed scratch copy by another run's re-send", async () => {
+      const targets = new RunTargets(
+         {
+            writeMaterializationTarget: async () => {},
+            writeMaterializationTargets: async () => {},
+            listOwingMaterializationTargets: async () => [
+               {
+                  materializationId: "run-b",
+                  sourceEntityId: ADDRESS,
+                  environmentId: "env",
+                  kind: "stored",
+                  address: ADDRESS,
+                  generation: 2,
+                  physicalTableName: PHYSICAL,
+                  stagingTableName: null,
+                  phase: "parked",
+                  statementHandles: null,
+                  entry: null,
+                  deltaRange: null,
+                  owes: [SCRATCH, BACKUP],
+                  updatedAt: new Date(0),
+               },
+            ],
+         },
+         "run-c",
+         "env",
+      );
+      const dropped: string[] = [];
+      await targets.settleOwedScratches(PHYSICAL, async (name) => {
+         dropped.push(name);
+      });
+      expect(dropped).toEqual([]);
+   });
+
+   it("keeps both names when another run's re-send strikes the backup it settled", async () => {
+      const written: unknown[] = [];
+      const targets = new RunTargets(
+         {
+            writeMaterializationTarget: async (t: unknown) => {
+               written.push(t);
+            },
+            writeMaterializationTargets: async () => {},
+            listOwingMaterializationTargets: async () => [
+               {
+                  materializationId: "run-b",
+                  sourceEntityId: ADDRESS,
+                  environmentId: "env",
+                  kind: "stored",
+                  address: ADDRESS,
+                  generation: 2,
+                  physicalTableName: PHYSICAL,
+                  stagingTableName: null,
+                  phase: "parked",
+                  statementHandles: null,
+                  entry: null,
+                  deltaRange: null,
+                  owes: [SCRATCH, BACKUP],
+                  updatedAt: new Date(0),
+               },
+            ],
+         },
+         "run-c",
+         "env",
+      );
+      await targets.strikeOwed(PHYSICAL, [BACKUP]);
+      expect(written).toEqual([]);
    });
 });
