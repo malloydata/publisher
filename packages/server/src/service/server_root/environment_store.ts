@@ -4169,6 +4169,13 @@ export class EnvironmentStore
             ? await this.syncs.apply(environment.getEnvironmentName(), plan)
             : plan.added
          : [];
+      if (added.length > 0) {
+         // Names only: a sync's settings can hold secrets.
+         logger.info("Syncs stored", {
+            environmentName: environment.getEnvironmentName(),
+            added,
+         });
+      }
       const names = read
          ? await this.publishSyncs(environment)
          : [...environment.syncs()];
