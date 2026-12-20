@@ -157,10 +157,10 @@ export class VersionRepository {
             row = await tx.get<Row>(
                // seq: the package's highest plus one (docs/publisher-v1.md,
                // Publish), in this transaction, under the package's lock.
-               `INSERT INTO versions (version_id, environment_id, package_name, dir_name, content_hash, source_location, manifest_path, host_owned, owner, archive_status, archived_at, promoted_at, demoted_at, description, git_commit_sha, git_ref, created_at, updated_at, seq, origin, parent_version, pinned)
+               `INSERT INTO versions (version_id, environment_id, package_name, dir_name, content_hash, source_location, manifest_path, host_owned, owner, archive_status, archived_at, promoted_at, demoted_at, description, git_commit_sha, git_ref, created_at, updated_at, seq, origin, parent_version, pinned, files)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'unarchive', NULL, ?, NULL, ?, NULL, ?, ?, ?,
                         (SELECT coalesce(max(seq), 0) + 1 FROM versions WHERE environment_id = ? AND package_name = ?),
-                        'publish', NULL, false)
+                        'publish', NULL, false, ?)
                 RETURNING *`,
                [
                   versionId,
@@ -181,6 +181,7 @@ export class VersionRepository {
                   now,
                   environmentId,
                   packageName,
+                  version.fileManifest ?? null,
                ],
             );
          } catch (err) {
@@ -541,6 +542,29 @@ export class VersionRepository {
       return mapRow(row);
    }
 
+   /**
+    * Record the file manifest of a version that has none: a version
+    * published before it was kept, its files written to disk again. Never
+    * replaces one.
+    */
+   async setFiles(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+      fileManifest: string,
+   ): Promise<void> {
+      await this.db.run(
+         `UPDATE versions SET revision = coalesce(revision, 1) + 1, files = ?, updated_at = ? WHERE ${KEY} AND files IS NULL`,
+         [
+            fileManifest,
+            new Date().toISOString(),
+            environmentId,
+            packageName,
+            versionId,
+         ],
+      );
+   }
+
    async setRestoreStatus(
       environmentId: string,
       packageName: string,
@@ -670,6 +694,7 @@ function mapRow(row: Row): Version {
             ? String(row.owner).startsWith("host:")
             : row.host_owned == null && row.manifest_path != null),
       owner: text(row.owner),
+      fileManifest: text(row.files),
       restoreStatus: text(row.restore_status) as VersionRestoreStatus | null,
       // The column holds `archive` or `unarchive`.
       archived: row.archive_status === "archive",

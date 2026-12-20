@@ -2137,8 +2137,10 @@ paths:
             and is not a setting, and answers with no `reason`: an `https://`
             `.zip` download passed 2 GiB, or any archive (an `https://`,
             `gs://`, `s3://` or local `.zip`) would expand past 8 GiB or hold
-            more than 100,000 entries. The download or extract stops and
-            nothing is installed.
+            more than 100,000 entries, or a version's links (each copied as
+            its target when the version is made plain) would copy past the
+            same limits. The download, extract or copy stops and nothing is
+            installed.
           content:
             application/json:
               schema:
@@ -5587,6 +5589,9 @@ components:
             also another registered environment's (names that differ only in
             case, on a case-insensitive file system), or holds it, or lies
             inside it. Nothing was removed.
+          * PACKAGE_TREE_CHANGED: the package's files changed while the version
+            was being published (a file swapped for a link or for another file).
+            Nothing was placed; publish again.
           * PACKAGE_NOT_VERSIONED: a package update named a new `location` for a
             package with no versions, which is not installed in place. Publish the
             location as a version instead.
@@ -8892,6 +8897,10 @@ components:
             (`package-agents-not-read`), and a root `skills/` directory that no
             declared skill set reads, which is no longer read
             (`package-skills-dir-not-read`).
+            A published version's link findings, all `warn`: each path its
+            publish removed from the version, a link out of the package, a
+            dangling or looping link, or a special file
+            (`package-link-dropped`; `subject` is the path).
             Deprecated-format findings, all `warn`: each `.malloynb` notebook
             (`model` is its path), and each source a file declares deprecated
             `#(filter)` annotations on (`model` is that file, `subject` the
@@ -14913,6 +14922,9 @@ components:
                 `prod` on a case-insensitive file system), or holds it, or
                 lies inside it; deleting it would
                 delete the other's files, so nothing was removed.
+              * PACKAGE_TREE_CHANGED (409): the package's files changed while
+                the version was being published (a file swapped for a link or
+                for another file); nothing was placed. Publish again.
               * DELETE_INCOMPLETE (503): a package or environment delete, or
                 the delete of a package's last version, could not reclaim what
                 it owns (a build still running, a table whose
@@ -14971,7 +14983,7 @@ components:
             PACKAGE_NOT_FOUND, PACKAGE_FETCH_FAILED, PACKAGE_ARCHIVE_INVALID,
             INVALID_REQUEST,
             VERSION_ARCHIVED, VERSION_REGISTRY_UNBOUND,
-            DELETE_INCOMPLETE, ENVIRONMENT_FOLDER_SHARED,
+            DELETE_INCOMPLETE, ENVIRONMENT_FOLDER_SHARED, PACKAGE_TREE_CHANGED,
             SKILL_SETS_UNAVAILABLE, WORKFLOW_NOT_SERVED, WORKFLOW_NOT_DECLARED,
             SKILL_SET_NOT_SERVED, SKILL_SET_NOT_DECLARED, SIMULATION_ACTIVE,
             ROLE_NOT_SERVING.
