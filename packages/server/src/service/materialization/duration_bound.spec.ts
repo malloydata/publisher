@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Every duration a route reads is at most 3650 days (MAX_DURATION_SECONDS):
+ * Every duration a route reads is at most 24855 days (MAX_DURATION_SECONDS):
  * one written longer fails the load with the route's own `-invalid` code,
  * where it once loaded and later failed the freshness status with a
  * `RangeError`. The status paths read a time past the last a `Date` holds
@@ -68,12 +68,19 @@ async function load(
 }
 
 describe("the duration bound", () => {
-   it("reads 3650 days and refuses anything longer", () => {
-      expect(MAX_DURATION_SECONDS).toBe(3650 * 86_400);
-      expect(freshnessWindowSeconds("3650d")).toBe(MAX_DURATION_SECONDS);
-      expect(freshnessWindowSeconds("87600h")).toBe(MAX_DURATION_SECONDS);
-      expect(freshnessWindowSeconds("521w")).toBe(521 * 604_800);
-      for (const text of ["3651d", "522w", "20000000w", "9007199254740991s"]) {
+   it("reads 24855 days and refuses anything longer", () => {
+      expect(MAX_DURATION_SECONDS).toBe(24_855 * 86_400);
+      expect(MAX_DURATION_SECONDS).toBeLessThanOrEqual(2 ** 31 - 1);
+      expect(freshnessWindowSeconds("24855d")).toBe(MAX_DURATION_SECONDS);
+      expect(freshnessWindowSeconds("596520h")).toBe(MAX_DURATION_SECONDS);
+      expect(freshnessWindowSeconds("3550w")).toBe(3550 * 604_800);
+      for (const text of [
+         "24856d",
+         "3551w",
+         "2147472001s",
+         "20000000w",
+         "9007199254740991s",
+      ]) {
          expect(freshnessWindowSeconds(text)).toBeUndefined();
          expect(durationSeconds(text)).toBeUndefined();
          expect(durationTooLong(text)).toBe(true);
@@ -95,7 +102,7 @@ describe("the duration bound", () => {
    });
 });
 
-describe("a duration longer than 3650 days fails the load", () => {
+describe("a duration longer than 24855 days fails the load", () => {
    const cases: [name: string, model: string, code: string][] = [
       [
          "#(materialize) freshness.window",
@@ -104,7 +111,7 @@ describe("a duration longer than 3650 days fails the load", () => {
       ],
       [
          "#(materialize) freshness.max",
-         `${HEADER}${RAW}#(materialize) freshness.window="1h" freshness.max="3651d"\nsource: s is raw extend { dimension: c2 is category }\n`,
+         `${HEADER}${RAW}#(materialize) freshness.window="1h" freshness.max="24856d"\nsource: s is raw extend { dimension: c2 is category }\n`,
          "materialize-invalid",
       ],
       [
@@ -119,7 +126,7 @@ describe("a duration longer than 3650 days fails the load", () => {
       ],
       [
          "#(rollup) freshness.max",
-         `${HEADER}${RAW}source: s is raw extend {\n  #(rollup) grain=["category"] freshness.window="1h" freshness.max="3651d"\n  measure: t is amount.sum()\n}\n`,
+         `${HEADER}${RAW}source: s is raw extend {\n  #(rollup) grain=["category"] freshness.window="1h" freshness.max="24856d"\n  measure: t is amount.sum()\n}\n`,
          "rollup-invalid",
       ],
       [
@@ -136,15 +143,15 @@ describe("a duration longer than 3650 days fails the load", () => {
          const message = (error as Error).message;
          expect(message).toContain(`[${code}]`);
          expect(message).toMatch(
-            /longer than (3650|the most it takes, 365) days/,
+            /longer than (24855|the most it takes, 365) days/,
          );
       });
    }
 
-   it("loads a window of exactly 3650 days", async () => {
+   it("loads a window of exactly 24855 days", async () => {
       expect(
          await load(
-            `${HEADER}${RAW}#(materialize) freshness.window="3650d"\nsource: s is raw extend { dimension: c2 is category }\n`,
+            `${HEADER}${RAW}#(materialize) freshness.window="24855d"\nsource: s is raw extend { dimension: c2 is category }\n`,
          ),
       ).toBeUndefined();
    });
@@ -157,7 +164,7 @@ describe("a duration longer than 3650 days fails the load", () => {
       });
       expect(error).toBeInstanceOf(PackageManifestError);
       expect((error as PackageManifestError).status).toBe(400);
-      expect((error as Error).message).toContain("longer than 3650 days");
+      expect((error as Error).message).toContain("longer than 24855 days");
    });
 
    it("on #(extract) freshness.window, freshness.max and lookback, as extract-invalid", async () => {
@@ -167,7 +174,7 @@ describe("a duration longer than 3650 days fails the load", () => {
          `#(extract) into="credible.a" freshness.window="20000000w"
 query: a_extract is pg.table('public.t') -> { select: * }
 
-#(extract) into="credible.b" freshness.window="1h" freshness.max="3651d"
+#(extract) into="credible.b" freshness.window="1h" freshness.max="24856d"
 query: b_extract is pg.table('public.t') -> { select: * }
 
 #(extract) into="credible.c" freshness.window="1h" refresh="incremental" watermark="at" merge_key=["id"] lookback="20000000w"
@@ -179,18 +186,18 @@ query: c_extract is pg.table('public.t') -> { select: * }
       expect(findings).toContainEqual([
          "extract-invalid",
          expect.stringContaining(
-            "#(extract) on a_extract: freshness.window= is longer than 3650 days",
+            "#(extract) on a_extract: freshness.window= is longer than 24855 days",
          ),
       ]);
       expect(findings).toContainEqual([
          "extract-invalid",
          expect.stringContaining(
-            "#(extract) on b_extract: freshness.max= is longer than 3650 days",
+            "#(extract) on b_extract: freshness.max= is longer than 24855 days",
          ),
       ]);
       expect(findings).toContainEqual([
          expect.any(String),
-         expect.stringContaining("lookback= is longer than 3650 days"),
+         expect.stringContaining("lookback= is longer than 24855 days"),
       ]);
       expect(scan.declarations).toEqual([]);
    });

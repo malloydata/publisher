@@ -280,13 +280,14 @@ const WINDOW_UNITS: Readonly<Record<string, number>> = {
 };
 
 /**
- * The longest duration any route reads: 3650 days (about ten years). Far
- * past any freshness window, bound, lookback or index window a table needs,
- * and small enough that every date it is added to stays a valid `Date`
- * (which ends about 275,000 years out) and that it fits a 32-bit count of
- * seconds, as a SQL interval written from it must.
+ * The longest duration any route reads: 24855 days (about 68 years), the
+ * largest whole number of days whose seconds fit a signed 32-bit count
+ * (2,147,472,000 <= 2^31 - 1), as a SQL interval written from it must. Every
+ * date it is added to stays a valid `Date` (which ends about 275,000 years
+ * out). Nothing a package could load before this bound is refused by it but
+ * what no interval could hold; a tighter one may come in a minor release.
  */
-export const MAX_DURATION_SECONDS = 3650 * 86_400;
+export const MAX_DURATION_SECONDS = 24_855 * 86_400;
 
 /** A duration's count and unit as written, before any bound. */
 function writtenDurationSeconds(text: string): number | undefined {
@@ -321,8 +322,8 @@ export function durationTooLong(text: string): boolean {
 
 /** Why a duration longer than {@link MAX_DURATION_SECONDS} is refused, after the key it is written on. */
 export const DURATION_TOO_LONG_PROBLEM =
-   "is longer than 3650 days, the longest duration any route reads: write " +
-   '3650d or less, such as "30d"';
+   "is longer than 24855 days, the longest duration any route reads: write " +
+   '24855d or less, such as "30d"';
 
 /**
  * Why a `freshness.window=` value is refused, as a declaration's message
