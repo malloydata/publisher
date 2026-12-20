@@ -15,15 +15,26 @@
 // a later release can drop them and still be rolled back to this one. 0.28.x
 // only deletes from them, so it opens the store as it is.
 
+import { tableExists } from "./introspect";
 import type { Migration } from "./migration";
 
 export const emptyRetiredTables: Migration = {
    id: 33,
    name: "empty_retired_tables",
    compatibleWithPrior: true,
-   statements: [
-      "DELETE FROM entity_embeddings",
-      "DELETE FROM entity_keyphrases",
-      "DELETE FROM incremental_ledger",
-   ],
+   // Each DELETE is issued by `run`, guarded.
+   statements: [],
+   // A table already dropped by hand is skipped: the shape check accepts its
+   // absence, so the boot goes on rather than failing on a raw SQL error.
+   run: async (tx) => {
+      for (const table of [
+         "entity_embeddings",
+         "entity_keyphrases",
+         "incremental_ledger",
+      ]) {
+         if (await tableExists(tx, table)) {
+            await tx.run(`DELETE FROM ${table}`);
+         }
+      }
+   },
 };

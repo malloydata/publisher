@@ -530,6 +530,15 @@ describe("0033: the retired tables", () => {
       // The release before 0033 declares the tables, so they must stay.
       expect((await migrate(db, MIGRATIONS.slice(0, 32))).applied).toEqual([]);
    });
+
+   it("skips a retired table the store no longer holds", async () => {
+      const db = await store();
+      await migrate(db, MIGRATIONS.slice(0, 32));
+      await db.run("DROP TABLE entity_keyphrases");
+      expect((await migrate(db)).applied).toEqual([
+         "0033_empty_retired_tables",
+      ]);
+   });
 });
 
 describe("a migration changed after a store applied it", () => {

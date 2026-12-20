@@ -159,7 +159,8 @@ re-addressed; never compare one across the upgrade.
 0.28.3 empties three tables no release since 0.27.0 reads (migration `0033_empty_retired_tables`):
 `entity_embeddings`, `entity_keyphrases` and `incremental_ledger`. Every 0.28.x opens the store
 afterwards. A server rolled back past 0.28.0 to 0.26.x would find `incremental_ledger` empty, so each
-incremental source seeds in full once. 0.30.0 drops the tables, and rolls back no further than 0.28.3
+incremental source seeds in full once. 0.30.0 drops the tables; 0.28.3 is the first release that serves a store without them, so it is the oldest
+release 0.30.0 rolls back to
 ([#2844](https://github.com/malloydata/publisher/issues/2844)).
 
 ### The run store
