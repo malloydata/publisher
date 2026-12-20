@@ -109,23 +109,31 @@ const login = (s) => String(s ?? "").replace(/^@/, "").toLowerCase();
  * Team owners (`@org/team`) cannot be checked here and never count.
  */
 export function approvedAtHead({ owners, head, reviews, comments }) {
+  if (!owners.length) return null;
   const people = new Set(
     owners.filter((o) => !o.includes("/")).map(login),
   );
   const short = head.slice(0, 10);
-  const review = (reviews ?? []).some(
-    (r) =>
-      people.has(login(r.author?.login)) &&
-      r.state === "APPROVED" &&
-      r.commit?.oid === head,
+  // Each person's latest decisive review counts: a later CHANGES_REQUESTED voids an earlier approval.
+  const latest = new Map();
+  for (const r of reviews ?? []) {
+    if (r.state === "COMMENTED" || r.state === "PENDING") continue;
+    latest.set(login(r.author?.login), r);
+  }
+  const review = [...latest].some(
+    ([who, r]) => people.has(who) && r.state === "APPROVED" && r.commit?.oid === head,
   );
   if (review) return "review";
-  const comment = (comments ?? []).some(
-    (c) =>
+  const phrase = new RegExp(`(?<![\\w-])approved at head ${short}(?![0-9a-f])`);
+  const comment = (comments ?? []).some((c) => {
+    const body = String(c.body ?? "");
+    return (
       people.has(login(c.author?.login)) &&
-      String(c.body ?? "").startsWith("Maintainer review") &&
-      String(c.body).includes(`approved at head ${short}`),
-  );
+      body.startsWith("Maintainer review") &&
+      phrase.test(body) &&
+      !/\b(not|dis|un)\s*approved\b/i.test(body)
+    );
+  });
   return comment ? "comment" : null;
 }
 
@@ -140,7 +148,9 @@ export function checksVerdict(checks) {
   const newest = new Map();
   for (const c of checks) {
     const seen = newest.get(c.name);
-    if (!seen || String(c.startedAt ?? "") >= String(seen.startedAt ?? "")) {
+    // A queued run has no real start time; it is the newest.
+    const t = (x) => (!x.startedAt || x.startedAt.startsWith("0001") ? "9999" : x.startedAt);
+    if (!seen || t(c) >= t(seen)) {
       newest.set(c.name, c);
     }
   }
@@ -162,8 +172,11 @@ export function ghRun(args) {
   return { status: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
 }
 
-function ghJson(gh, args) {
+function ghJson(gh, args, { okStatuses = [0] } = {}) {
   const r = gh(args);
+  if (!okStatuses.includes(r.status) && !r.stdout) {
+    throw new Error(`gh ${args.join(" ")} exited ${r.status}: ${r.stderr}`.trim());
+  }
   try {
     return JSON.parse(r.stdout || "null");
   } catch {
@@ -192,7 +205,7 @@ export function decide({ gh, rules, pr, pinned }) {
   const checks = ghJson(gh, [
     "pr", "checks", String(pr), "--required",
     "--json", "name,bucket,state,startedAt",
-  ]);
+  ], { okStatuses: [0, 1, 8] });
   const v = checksVerdict(checks ?? []);
   if (v.state === "fail") {
     return { action: "skip", why: `required check failed: ${v.names.join("; ")}` };
@@ -203,19 +216,29 @@ export function decide({ gh, rules, pr, pinned }) {
       why: v.names.length ? `required checks pending: ${v.names.join("; ")}` : "no required checks reported yet",
     };
   }
-  const files = (gh(["pr", "diff", String(pr), "--name-only"]).stdout || "")
-    .split("\n")
-    .filter(Boolean);
+  // Every changed path, and a rename's old path too, so moving a file out of an owned path is caught.
+  const listed = gh([
+    "api", "--paginate", `repos/{owner}/{repo}/pulls/${pr}/files`,
+    "--jq", '.[] | [.filename, (.previous_filename // "")] | @tsv',
+  ]);
+  if (listed.status !== 0 || !listed.stdout.trim()) {
+    return { action: "skip", why: `could not list changed files (gh exited ${listed.status}); refused` };
+  }
+  const files = listed.stdout.split("\n").flatMap((l) => l.split("\t")).filter(Boolean);
   const owned = ownedFiles(rules, files);
   if (owned.length) {
     const owners = [...new Set(owned.flatMap((o) => o.owners))];
     const { reviews, comments } = view(gh, pr, "reviews,comments");
-    if (!approvedAtHead({ owners, head: pinned, reviews, comments })) {
-      const shown = owned.slice(0, 3).map((o) => o.file).join(", ");
+    // Each owned file needs one of its own owners.
+    const unapproved = owned.filter(
+      (o) => !approvedAtHead({ owners: o.owners, head: pinned, reviews, comments }),
+    );
+    if (unapproved.length) {
+      const shown = unapproved.slice(0, 3).map((o) => o.file).join(", ");
       return {
         action: "skip",
         why:
-          `touches code-owned paths (${shown}${owned.length > 3 ? ", ..." : ""}): needs ${owners.join(" or ")}'s ` +
+          `touches code-owned paths (${shown}${unapproved.length > 3 ? ", ..." : ""}): needs ${owners.join(" or ")}'s ` +
           `approval at ${pinned.slice(0, 10)} (a review on that commit, or a "Maintainer review" comment ` +
           `containing "approved at head ${pinned.slice(0, 10)}"); not merged`,
       };
@@ -229,8 +252,13 @@ export function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--dry-run") out.dryRun = true;
-    else if (a === "--interval") out.interval = Number(argv[++i]);
-    else if (/^\d+$/.test(a)) out.prs.push(Number(a));
+    else if (a === "--interval") {
+      out.interval = Number(argv[++i]);
+      if (!(out.interval > 0)) throw new Error("--interval needs a positive number of seconds");
+    }
+    else if (/^\d+$/.test(a)) {
+      if (!out.prs.includes(Number(a))) out.prs.push(Number(a));
+    }
     else throw new Error(`unknown argument: ${a}`);
   }
   if (!out.prs.length) throw new Error("usage: merge-when-green.mjs [--dry-run] [--interval <s>] <pr>...");
@@ -250,8 +278,14 @@ export async function mergeWhenGreen({
   while (pending.length) {
     const next = [];
     for (const pr of pending) {
-      const d = decide({ gh, rules, pr, pinned: pinned.get(pr) });
+      let d;
+      try {
+        d = decide({ gh, rules, pr, pinned: pinned.get(pr) });
+      } catch (e) {
+        d = { action: "skip", why: `error: ${e.message}` };
+      }
       if (d.action === "wait" && !dryRun) {
+        log(`${pr} waiting: ${d.why}`);
         next.push(pr);
         continue;
       }

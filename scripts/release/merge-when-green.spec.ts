@@ -65,6 +65,18 @@ describe("approvedAtHead", () => {
     const c = comment(`Maintainer review: approved at head ${HEAD.slice(0, 10)}.`);
     expect(approvedAtHead({ owners, head: HEAD, reviews: [], comments: [c] })).toBe("comment");
   });
+  it("a later CHANGES_REQUESTED voids an earlier approval", () => {
+    const rs = [review(HEAD), review(HEAD, "CHANGES_REQUESTED")];
+    expect(approvedAtHead({ owners, head: HEAD, reviews: rs, comments: [] })).toBeNull();
+  });
+  it("refuses a negated comment", () => {
+    for (const body of [
+      `Maintainer review: NOT approved at head ${HEAD.slice(0, 10)}`,
+      `Maintainer review: disapproved at head ${HEAD.slice(0, 10)}`,
+    ]) {
+      expect(approvedAtHead({ owners, head: HEAD, reviews: [], comments: [comment(body)] })).toBeNull();
+    }
+  });
   it("refuses a comment at an old head, without the prefix, or by someone else", () => {
     const cs = [
       comment(`Maintainer review: approved at head ${OLD.slice(0, 10)}`),
@@ -87,6 +99,10 @@ describe("checksVerdict", () => {
     const v = checksVerdict([c("a", "cancel", "2026-12-20T09:00:00Z"), c("a", "pass", "2026-12-20T10:00:00Z")]);
     expect(v.state).toBe("pass");
   });
+  it("a queued rerun is newer than an old pass", () => {
+    const v = checksVerdict([c("a", "pass"), { name: "a", bucket: "pending", startedAt: "0001-01-01T00:00:00Z" }]);
+    expect(v.state).toBe("pending");
+  });
   it("counts a cancelled newest run as a failure", () => {
     expect(checksVerdict([c("a", "pass", "2026-12-20T09:00:00Z"), c("a", "cancel", "2026-12-20T10:00:00Z")]).state).toBe("fail");
   });
@@ -100,6 +116,7 @@ type Fixture = {
   reviews?: unknown[];
   comments?: unknown[];
   mergeStatus?: number;
+  filesStatus?: number;
 };
 
 /** A fake gh answering from recorded JSON; records the merge calls. */
@@ -114,7 +131,11 @@ function fakeGh(fx: Fixture, headSequence?: string[]) {
       merges.push(args);
       return { status: fx.mergeStatus ?? 0, stdout: "", stderr: "" };
     }
-    if (sub === "diff") return { status: 0, stdout: (fx.files ?? []).join("\n"), stderr: "" };
+    if (args[0] === "api") {
+      return fx.filesStatus
+        ? { status: fx.filesStatus, stdout: "", stderr: "406" }
+        : { status: 0, stdout: (fx.files ?? []).map((f) => (f.includes("<-") ? f.split("<-").join("\t") : `${f}\t`)).join("\n"), stderr: "" };
+    }
     if (sub === "checks") return { status: 8, stdout: JSON.stringify(fx.checks ?? []), stderr: "" };
     if (fields === "headRefOid") return out({ headRefOid: headSequence?.[views++] ?? fx.head ?? HEAD });
     if (fields === "state,headRefOid") return out({ state: fx.state ?? "OPEN", headRefOid: headSequence?.[Math.min(views, headSequence.length - 1)] ?? fx.head ?? HEAD });
@@ -169,6 +190,21 @@ describe("mergeWhenGreen", () => {
     const comments = [{ author: { login: "kylenesbit" }, body: `Maintainer review: approved at head ${OLD.slice(0, 10)}` }];
     const r = await run({ checks: pass, files: [".github/CODEOWNERS"], comments });
     expect(r.merges).toEqual([]);
+  });
+  it("refuses when the changed files cannot be listed", async () => {
+    const r = await run({ checks: pass, files: [], filesStatus: 1 });
+    expect(r.merges).toEqual([]);
+    expect(r.lines).toContain("could not list changed files");
+  });
+  it("holds a PR that renames a file out of an owned path", async () => {
+    const r = await run({ checks: pass, files: ["notes/x.md<-docs/givens.md"] });
+    expect(r.merges).toEqual([]);
+  });
+  it("needs an owner for each owned file", async () => {
+    const comments = [{ author: { login: "kylenesbit" }, body: `Maintainer review: approved at head ${HEAD.slice(0, 10)}` }];
+    const r = await run({ checks: pass, files: [".github/CODEOWNERS", "docs/authorize.md"], comments });
+    expect(r.merges).toEqual([]);
+    expect(r.lines).toContain("docs/authorize.md");
   });
   it("refuses a head that moved since pinning", async () => {
     const r = await run({ checks: pass, files: ["README.md"] }, { heads: [HEAD, OLD] });
