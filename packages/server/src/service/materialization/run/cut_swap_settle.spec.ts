@@ -549,7 +549,7 @@ describe("finishing a settle a crash stopped between its renames", () => {
       expect(r.tables).toEqual({ [SCRATCH]: "cut g2" });
    });
 
-   it("puts the parked build back under an empty name when no backup was recorded", async () => {
+   it("never puts the parked build back on a record that names no backup: left owed for a later load", async () => {
       const w = warehouse("snowflake", { [SCRATCH]: "cut g2" });
       const r = await finishParkedSettle({
          connection: w.connection,
@@ -557,8 +557,12 @@ describe("finishing a settle a crash stopped between its renames", () => {
          parked: SCRATCH,
          backup: undefined,
       });
-      expect(r).toMatchObject({ done: true, restored: true, owes: [] });
-      expect(w.tables).toEqual({ [PHYSICAL]: "cut g2" });
+      expect(r).toMatchObject({
+         done: false,
+         restored: false,
+         owes: [SCRATCH],
+      });
+      expect(w.tables).toEqual({ [SCRATCH]: "cut g2" });
    });
 
    it("changes nothing when the park never happened, and owes the backup still beside the name", async () => {
@@ -626,5 +630,39 @@ describe("a settle recorded as under way", () => {
          dropped.push(name);
       });
       expect(dropped).toEqual([]);
+   });
+
+   it("keeps both names when another run's re-send strikes the backup it settled", async () => {
+      const written: unknown[] = [];
+      const targets = new RunTargets(
+         {
+            writeMaterializationTarget: async (t: unknown) => {
+               written.push(t);
+            },
+            writeMaterializationTargets: async () => {},
+            listOwingMaterializationTargets: async () => [
+               {
+                  materializationId: "run-b",
+                  sourceEntityId: ADDRESS,
+                  environmentId: "env",
+                  kind: "stored",
+                  address: ADDRESS,
+                  generation: 2,
+                  physicalTableName: PHYSICAL,
+                  stagingTableName: null,
+                  phase: "parked",
+                  statementHandles: null,
+                  entry: null,
+                  deltaRange: null,
+                  owes: [SCRATCH, BACKUP],
+                  updatedAt: new Date(0),
+               },
+            ],
+         },
+         "run-c",
+         "env",
+      );
+      await targets.strikeOwed(PHYSICAL, [BACKUP]);
+      expect(written).toEqual([]);
    });
 });

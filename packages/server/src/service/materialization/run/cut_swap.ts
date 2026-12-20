@@ -471,10 +471,13 @@ export async function finishParkedSettle(args: {
       return { done: false, restored: false, owes: recorded };
    }
    let restored = false;
-   if (!served && !hasBackup && hasParked && backup !== undefined) {
+   if (!served && !hasBackup && hasParked) {
       // The backup was taken by another actor, which may be between its
       // own two renames (a runner's swap): putting the uncommitted parked
       // build in now could serve it over that swap. Left for a later load.
+      // A record that names no backup is read the same way: a settle
+      // always records both, so the parked build is never put back on a
+      // degraded record.
       logger.warn(
          "A cut-short settle's backup is gone and its table's name is empty; left for a later load",
          { physicalTableName: physical, parked, backup },

@@ -142,10 +142,13 @@ export async function repairInterruptedRun(args: {
       // What this attempt leaves owed in the warehouse, reported on the
       // target (`owes`) while the repair is owed.
       const owes: string[] = [];
+      // The phase the repair leaves it in: a parked settle it finished is a
+      // swap again, never written back as parked.
+      const ended = { phase: target.phase };
       try {
          const done =
             target.kind === "extract" ||
-            (await repairStoredTarget(target, run, args, owes));
+            (await repairStoredTarget(target, run, args, owes, ended));
          if (done) {
             await store.writeMaterializationTarget({
                ...key,
@@ -166,7 +169,7 @@ export async function repairInterruptedRun(args: {
       }
       if (owes.length > 0) {
          await store
-            .writeMaterializationTarget({ ...key, phase: target.phase, owes })
+            .writeMaterializationTarget({ ...key, phase: ended.phase, owes })
             .catch(() => undefined);
       }
    }
@@ -179,6 +182,7 @@ async function repairStoredTarget(
    run: Materialization,
    args: Parameters<typeof repairInterruptedRun>[0],
    owes: string[],
+   ended: { phase: MaterializationTarget["phase"] },
 ): Promise<boolean> {
    const handles = target.statementHandles;
    if (!handles) return false;
@@ -215,6 +219,7 @@ async function repairStoredTarget(
       if (!finished.done) return false;
       // What is left is read again as the swap it settled.
       phase = "swapping";
+      ended.phase = phase;
    }
    // Its own statements only (its run tag, its backend): no table changes.
    if (phase === "building") {

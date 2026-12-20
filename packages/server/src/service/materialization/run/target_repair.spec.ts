@@ -614,6 +614,24 @@ describe("a settle a crash stopped between its two renames (#2808)", () => {
       expect(w.tables).toEqual({ [PARKED]: "cut" });
    });
 
+   it("is written back as a swap, never as parked, when a step after the finish leaves it owed", async () => {
+      // Another run's staging table at the name: the repair stays owed
+      // after its finish put the backup back.
+      const w = fakeWarehouse(
+         "snowflake",
+         { [PARKED]: "cut", [CUT_BACKUP]: "previous", [STAGING]: "theirs" },
+         () => undefined,
+         { [STAGING]: "malloy-publisher:table owner=other" },
+      );
+      const { outcome, writes } = await repair(parkedTarget(), w.connection, {
+         committed: false,
+      });
+      expect(outcome).toBe("owed");
+      expect(w.tables).toEqual({ [PHYSICAL]: "previous", [STAGING]: "theirs" });
+      expect(writes.map((x) => x.phase)).not.toContain("parked");
+      expect(writes.at(-1)).toMatchObject({ phase: "swapping" });
+   });
+
    it("stays recorded, owing both, when the rename back fails", async () => {
       const w = fakeWarehouse(
          "snowflake",

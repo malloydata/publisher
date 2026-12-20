@@ -308,6 +308,9 @@ export class RunTargets {
                physicalTableName,
             })) ?? [];
          for (const t of owing) {
+            // A settle still recorded as under way keeps both names: its
+            // run's own repair reads them (target_repair.ts).
+            if (t.phase === "parked") continue;
             const left = (t.owes ?? []).filter((n) => !names.includes(n));
             if (left.length === (t.owes ?? []).length) continue;
             await this.store.writeMaterializationTarget({
