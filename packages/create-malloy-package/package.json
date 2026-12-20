@@ -41,6 +41,8 @@
       "format": "bunx prettier --write --parser typescript '{src,scripts,tests}/**/*.ts'",
       "pretest": "cd ../skills && bun run build",
       "test": "bun test ./src",
+      "pretest:drift": "cd ../skills && bun run build",
+      "test:drift": "bun test ./src/scaffold.spec.ts -t 'against packages/server'",
       "pretest:e2e": "cd ../skills && bun run build",
       "test:e2e": "bun test --timeout 180000 ./tests/e2e"
    },

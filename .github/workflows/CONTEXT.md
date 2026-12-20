@@ -274,7 +274,9 @@ without shards. The connection, image-scan, store-migration and skills-npm jobs 
 workflows lists `ready_for_review` in its `pull_request` types, so marking the PR ready starts the full
 run on the same head; its check runs replace the draft run's. The queue never reuses a draft run because
 named jobs a draft skips (`Docker smoke test`, `dlt child contract`, the Linux groups, the Playwright
-shards) are not `success` there, so keep such a job in each `checks:` list. A `cross-platform` label still
+shards) are not `success` there, so keep such a job in each `checks:` list. `Lint and check formatting`
+also runs the drift tier (`bun run test:drift`, the specs that cross-check the whole codebase), so a
+draft catches a stale code map, ratchet or generated reference. A `cross-platform` label still
 runs macOS and Windows on a draft. A heavy new `pull_request` workflow follows the same pattern.
 
 One step of `npx test`, the dlt-sync lifecycle against this build, is scoped by the gate job's `dlt_live`
