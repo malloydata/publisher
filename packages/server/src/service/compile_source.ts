@@ -220,7 +220,8 @@ async function denyHiddenAsNotQueryable<T>(
 /** What /compile needs from the Environment it runs in. */
 export interface CompileSourceHost {
    environmentName: string;
-   environmentPath: string;
+   /** Where the unversioned package is read: its source directory when watched. */
+   packageRoot(packageName: string): string;
    withPackageLock<T>(packageName: string, fn: () => Promise<T>): Promise<T>;
    /** Load (or return) the package; the caller already holds its lock. */
    loadPackageLocked(packageName: string): Promise<Package>;
@@ -571,7 +572,7 @@ async function openCompileContext(
    // path-injection sanitizer recognises.
    const packagePath = versioned
       ? versioned.getPackagePath()
-      : safeJoinUnderRoot(host.environmentPath, packageName);
+      : host.packageRoot(packageName);
    const modelPath = safeJoinUnderRoot(packagePath, modelName);
    // "append": a virtual file beside the model (so relative imports resolve)
    // holding the model plus the source. "file" (and "package" with a

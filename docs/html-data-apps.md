@@ -360,8 +360,8 @@ check the browser console first -- it names `frame-ancestors`.
 ## Live reload
 
 When the server runs with `--watch-env <env>` (or `PUBLISHER_WATCH_ENVIRONMENTS=<env>`),
-Publisher mounts that environment's local-directory packages in place and watches
-them. Editing a `.malloy` file recompiles the package and refreshes every open page;
+Publisher serves that environment's local-directory packages from their source
+directories, where they are, and watches them. Editing a `.malloy` file recompiles the package and refreshes every open page;
 editing a file under `public/` refreshes only the open pages that loaded it, so a page
 keeps its filters when some other file in `public/` changes. The runtime subscribes to a
 server-sent-events stream and reloads the page when a change concerns it; this is automatic for any
