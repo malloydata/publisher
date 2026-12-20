@@ -255,6 +255,17 @@ release that can still serve what this release wrote.
 Close out: the agent records costs, closes the milestone, files follow-ups, and writes a short
 retrospective of what the plan missed. That feeds the next plan's rubric.
 
+### Process review
+
+After every significant release, the agent proposes improvements to this process. A significant
+release is every minor, and any patch that hit friction on the way: a red `main` after a merge, a
+re-approval, a broken or bypassed check, a rule exception, or a step that had to be redone. The
+agent lists what cost time, from the ledger and the release's PRs, and brings each proposed change
+to the maintainer as one decision with a recommendation. An accepted change lands in this document,
+the agent rules or the tooling the same day; a declined one is recorded with its reason, so it is
+not proposed again without new evidence. Agents also propose a fix between releases when an
+incident costs the train time, rather than waiting for the review.
+
 ## 4. Patch releases
 
 Problems found after a release are fixed by agents and shipped as patches: a short plan, a fix PR
@@ -305,6 +316,8 @@ once, labels the issue `needs-info`, and closes it after 14 days without a reply
 5. **Confirm.** The rollout checks for the fixed issues run as for a minor. When they pass, the
    patch agent hands each issue to the rollout agent, which closes it with a link to the release and
    tells the reporter.
+6. **Review the process.** If the patch hit friction, the agent runs the
+   [process review](#process-review) before the next patch starts.
 
 ### Limits
 
