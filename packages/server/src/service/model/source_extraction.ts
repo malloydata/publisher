@@ -285,13 +285,20 @@ export function extractSourcesFromModelDef(
    // that Malloy routes elsewhere, so nothing would enforce it. Refused first,
    // so the author sees the spelling error rather than a downstream one.
    const nearMissAuthorize: string[] = [];
-   // The same positions' notes, for the empty-gate refusal, which names
-   // where each was written.
-   const sweptNotes: AnnotationNote[] = [];
-   const sweep = (notes: readonly AnnotationNote[]) => {
-      sweptNotes.push(...notes);
+   // A source's own notes, the one place a gate is enforced, for the
+   // empty-gate refusal, which names where each was written. A gate anywhere
+   // else (a field, a join line, a `query:`) is refused as misplaced, with or
+   // without a condition, so it is left to that refusal.
+   const sourceLevelNotes: AnnotationNote[] = [];
+   const sweep = (
+      sourceNotes: readonly AnnotationNote[],
+      otherNotes: readonly AnnotationNote[] = [],
+   ) => {
+      sourceLevelNotes.push(...sourceNotes);
       nearMissAuthorize.push(
-         ...collectAuthorizeNearMissesAllRoutes(notes.map((note) => note.text)),
+         ...collectAuthorizeNearMissesAllRoutes(
+            [...sourceNotes, ...otherNotes].map((note) => note.text),
+         ),
       );
    };
    // Roots of the near-miss sweep, extended below by derivation hops.
@@ -307,12 +314,12 @@ export function extractSourcesFromModelDef(
             considerNoteOwner(authorizeNoteDeclaredBy, note, struct);
          }
       }
-      sweep([
-         ...ownLevelNotes(struct.annotations),
+      sweep(
+         ownLevelNotes(struct.annotations),
          // A near miss one line too low is doubly unenforced, and the
          // spelling is the more actionable of the two mistakes to report.
-         ...struct.fields.flatMap((field) => ownLevelNotes(field.annotations)),
-      ]);
+         struct.fields.flatMap((field) => ownLevelNotes(field.annotations)),
+      );
    }
    // Inline `SourceDef` registry entries can be reachable from a join while
    // absent from `contents`. Without them here, such a source would count as
@@ -334,28 +341,28 @@ export function extractSourcesFromModelDef(
             );
          }
       }
-      sweep([
-         ...ownLevelNotes((entry as StructDef).annotations),
-         ...(entry as StructDef).fields.flatMap((field) =>
+      sweep(
+         ownLevelNotes((entry as StructDef).annotations),
+         (entry as StructDef).fields.flatMap((field) =>
             ownLevelNotes(field.annotations),
          ),
-      ]);
+      );
    }
    // A named query's own notes: a gate is never read there, so a misspelled
    // one is as unenforced as anywhere, and the near-miss scan leaves every
    // gate spelling to this refusal.
    for (const obj of Object.values(modelDef.contents)) {
       if (obj.type !== "query") continue;
-      sweep(ownLevelNotes(obj.annotations));
+      sweep([], ownLevelNotes(obj.annotations));
    }
    // A struct reached only by a derivation hop (a `query_source`'s imported
    // base, a composite member) still has its gate read by
    // `effectiveAncestorGateExprs`, so sweep it for near misses too.
    for (const struct of derivedStructsReachable(sweptStructs, modelDef)) {
-      sweep([
-         ...ownLevelNotes(struct.annotations),
-         ...struct.fields.flatMap((field) => ownLevelNotes(field.annotations)),
-      ]);
+      sweep(
+         ownLevelNotes(struct.annotations),
+         struct.fields.flatMap((field) => ownLevelNotes(field.annotations)),
+      );
    }
    // The model's `##` notes at every level of its import lineage, as the
    // `##(authorize)` refusal below reads them.
@@ -363,8 +370,9 @@ export function extractSourcesFromModelDef(
       ...collectAuthorizeNearMissesAllRoutes([...modelNotes]),
    );
    assertNoAuthorizeNearMisses(nearMissAuthorize);
-   // A gate with no condition is refused before any reader parses it.
-   assertNoEmptyGates(sweptNotes);
+   // A gate with no condition on a source is refused before any reader
+   // parses it.
+   assertNoEmptyGates(sourceLevelNotes);
 
    // See the return type's docs for these two maps.
    const authorizeOwnNotes: AuthorizeOwnNotesMap = new Map();
