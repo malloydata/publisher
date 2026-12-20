@@ -79,6 +79,19 @@ const SHAPES: [
       "in a query stage (before `nest:`)",
    ],
    [
+      "in a run: query's stage",
+      (gate) => `${HEADER}run: raw -> {\n  ${gate}\n  group_by: category\n}\n`,
+      5,
+      "in a query stage (before `group_by:`)",
+   ],
+   [
+      "in a view nested in a run: query",
+      (gate) =>
+         `${HEADER}run: raw -> {\n  group_by: amount\n  nest: x is {\n    ${gate}\n    group_by: category\n  }\n}\n`,
+      7,
+      "in a query stage (before `group_by:`)",
+   ],
+   [
       "before run:",
       (gate) => `${HEADER}${gate}\nrun: raw -> { group_by: category }\n`,
       4,
@@ -104,6 +117,15 @@ describe("a gate where no gate is read", () => {
          });
       }
    }
+
+   it("reports a view's stage gate once when a run: reuses the view", async () => {
+      const error = await load(
+         `${HEADER}source: s is raw extend {\n  view: v is {\n    #(authorize) $ROLE = 'a'\n    group_by: category\n  }\n}\nrun: s -> v\n`,
+      );
+      expect(error).toBeInstanceOf(BadRequestError);
+      expect((error as Error).message.split("\n")).toHaveLength(1);
+      expect((error as Error).message).toContain("model.malloy line 6:");
+   });
 
    it("still loads a gate on a source whose views and queries have stages", async () => {
       expect(
