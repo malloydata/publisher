@@ -197,7 +197,7 @@ describe("mergeWhenGreen", () => {
     expect(r.lines).toContain("could not list changed files");
   });
   it("holds a PR that renames a file out of an owned path", async () => {
-    const r = await run({ checks: pass, files: ["notes/x.md<-docs/givens.md"] });
+    const r = await run({ checks: pass, files: ["notes/x.md<-.github/CODEOWNERS"] });
     expect(r.merges).toEqual([]);
   });
   it("needs an owner for each owned file", async () => {
