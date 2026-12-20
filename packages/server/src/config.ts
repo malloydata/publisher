@@ -104,6 +104,7 @@ type FilesystemPath =
    | `~/${string}`;
 type GcsPath = `gs://${string}`;
 type ApiConnection = components["schemas"]["Connection"];
+type ApiSync = components["schemas"]["Sync"];
 export type Theme = components["schemas"]["Theme"];
 
 /**
@@ -143,6 +144,7 @@ export type Environment = {
    packages: Package[];
    connections?: Connection[];
    storageDestinations?: Connection[];
+   syncs?: ApiSync[];
 };
 
 /**
@@ -185,6 +187,8 @@ export type ProcessedEnvironment = {
     * validates destinations in `processStorageDestinations`.
     */
    storageDestinations: ApiConnection[];
+   /** Present only when the file declares `syncs`; checked when the environment is written. */
+   syncs?: ApiSync[];
 };
 
 export type ProcessedPublisherConfig = {
@@ -213,6 +217,18 @@ export interface MemoryGovernorConfig {
    stuckReadinessAfterMs: number;
    /** How long readiness fails on a stuck governor before the process exits. `0` keeps it running, unready. */
    stuckExitAfterMs: number;
+}
+
+/**
+ * How long a shutdown waits for the materialization runs in this process:
+ * to finish on their own (`shutdown.runDrainSeconds`), then, once
+ * interrupted, to unwind (`shutdown.runCancelSeconds`).
+ */
+export function runShutdownWaits(): { drainMs: number; cancelMs: number } {
+   return {
+      drainMs: settings.get("shutdown.runDrainSeconds") * 1000,
+      cancelMs: settings.get("shutdown.runCancelSeconds") * 1000,
+   };
 }
 
 /**
@@ -1047,6 +1063,11 @@ export interface MaterializationSchedulerConfig {
     * scheduler's own MAX_FIRES_PER_TICK unless a test sets it.
     */
    maxFiresPerTick?: number;
+   /**
+    * Most runs the scheduler's own fires hold in flight at once
+    * (`materialization.schedulerMaxRuns`); `0` or unset: no cap.
+    */
+   maxRuns?: number;
 }
 
 /**
@@ -1065,6 +1086,7 @@ export const getMaterializationSchedulerConfig =
       }
       return {
          tickIntervalMs: settings.get("materialization.schedulerIntervalMs"),
+         maxRuns: settings.get("materialization.schedulerMaxRuns"),
       };
    };
 
@@ -1905,6 +1927,9 @@ export const getProcessedPublisherConfig = (
          storageDestinations: Array.isArray(environment.storageDestinations)
             ? (environment.storageDestinations as ApiConnection[])
             : [],
+         ...(environment.syncs === undefined
+            ? {}
+            : { syncs: environment.syncs as ApiSync[] }),
          ...(resolvedTheme ? { theme: resolvedTheme } : {}),
       });
    }

@@ -185,9 +185,10 @@ Constraints:
   that read a BigQuery source through DuckDB — DuckDB's `BIGQUERY` secret authenticates with
   a service account key, not a token. Both cases are rejected with an explicit error.
 - If you also set the connection-level `fingerprint`, make it vary with the impersonated
-  identity: the fingerprint replaces the derived connection digest verbatim, and the derived
-  digest already incorporates the impersonation reference precisely so that two environments
-  with different identities never share persisted-table ids.
+  identity: the fingerprint replaces the derived connection digest verbatim. A stored table's
+  address does not read the fingerprint; its connection's stored identity incorporates the
+  impersonation reference, so two environments with different identities never share
+  persisted-table ids.
 
 ## BigQuery table and column descriptions (`dbmeta`)
 
@@ -283,11 +284,44 @@ Materialized data always lands as **Parquet** in the storage bucket (Publisher d
 
 The storage credential reaches only the catalog's data path. Publisher scopes the DuckDB secret it creates to `bucketUrl` (or, when the config leaves it out, to the path the catalog recorded), and on S3 turns off DuckDB's fallback to the host's `AWS_*` keys, so a read of any other object through this connection is unsigned. DuckDB's Azure extension has no such fallback: an Azure read no secret covers is unsigned, whatever `AZURE_*` variables the host sets. See [What the storage credential reaches](ducklake.md#what-the-storage-credential-reaches).
 
+## Syncs (`syncs`)
+
+A sync is a [dlt](https://dlthub.com) source with its settings and credentials, held by the environment: `syncs` is a sibling of `connections` and `storageDestinations`, keyed by `(environment, name)`. No connection holds one, and deleting a connection leaves the syncs. A sync is a record of its own, not part of any connection's configuration, and its name is the lake schema its streams land in. Nothing runs a sync yet.
+
+```json
+{
+  "name": "shop_env",
+  "connections": [{ "name": "lake", "type": "ducklake", "managed": true, "ducklakeConnection": { "…": "…" } }],
+  "syncs": [
+    {
+      "name": "stripe",
+      "source": "builtin:stripe",
+      "package": "shop",
+      "settings": { "start_date": "2024-01-01" },
+      "secrets": { "api_key": "${STRIPE_API_KEY}" }
+    }
+  ]
+}
+```
+
+- `name` is lowercase letters, digits and underscores, starting with a letter, at most 63 characters, and not `main`, `memory`, `system`, `temp`, `information_schema`, `pg_catalog`, `materialized` or `staging`.
+- `source` is `builtin:<name>`, a source the dlt child ships (`stripe`, `github` or `url`; the name rule is `[a-z][a-z0-9_]*`). Anything else is refused with a 400 whose message names `source`: a path, `..`, an absolute path, and a file source (`<name>.py:<function>`), which arrives with the hosted dlt child. A write may change `source`, and the stored sync takes the new one with none of its stored secrets, since a credential was given for the source it was given to: the entry sends the ones the new source needs.
+- `package` is the package that owns the sync, a package name, required on a new sync (a 400 without, or with an empty one; a config file that omits it fails to load). It is not a secret and a read returns it. Nothing reads it yet: it is what later lets a declaration refuse a sync another package owns.
+- `settings` is an object of non-secret settings, returned on a read as written. A key that names a credential (`password`, `token`, `api_key`, …) is refused whatever it holds; so is a string, of any length, under a key that contains one or anywhere below one, in an object or a list (`stripe_api_key`, `db_password`, `dbpassword`, `api_tokens: ["…"]`), while a number or flag there (`bypass_cache: true`) is allowed. A short list of harmless compounds (`token_type`, `max_tokens`, `tokenizer`, `sasl_mechanism`, `cookie_domain`, `cookie_path`, `compass_mode`, `bypass_cache`, `bypass_ssl`, `passenger_type`, `cookie_name`, `token_location`, `api_key_location`, `api_key_in`, `credential_type`, `authorization_type`, `private_key_format` and `sasl_mechanisms`, in any spelling that normalises the same) is allowed with any value; the list is `HARMLESS_KEYS` in `packages/server/src/service/sync_service.ts`. `token_url` and `access_token_url` are allowed when they hold an http(s) URL. An object hint in a dlt `columns` map keyed by a column name that contains a secret's name (`password_hash: {"data_type": "text"}`) is allowed; a column named as a secret (`password`), or a string directly under a column name, is refused. A string that a redaction pass would mask (a token, a `password=…`, an `Authorization` value: any `Bearer …`, or a token-shaped `Basic …`, `Digest …` or `Token …`), a `value`, `header_value` or `val` beside a `name`, `key`, `header`, `header_name` or `param` that contains a secret's name, in any case (`{"name": "X-Api-Key", "value": …}`), the second of a pair whose first item contains a secret's name (`["X-Api-Key", …]`) when the pair is a list item or its name is hyphenated, or, under a key ending in `header` or `headers`, when its name is a credential's exact name (`Authorization`), and a URL with a query string, userinfo or fragment (`https://user:pw@host/…`, `user:pw@host`, `…?token=…`, `…#access_token=…`; a drive-letter path such as `C:/exports/x@1.csv` is not one) are refused too. Each is a 400 naming the key and pointing to `secrets`. The check is best-effort: redaction knows the shapes it knows and not a provider's own token prefix such as `sk_live_` or `ghp_`, so a credential belongs in `secrets` whatever the key.
+- `secrets` is an object of credentials under the keys the source reads, whatever they are called but `__proto__`, `constructor` and `prototype` (a 400: a secret under one could not be stored). A value is at least 8 characters (use the source's API token or a longer secret) and at most 128 KiB less 64 bytes, the values total at most 1 MiB once merged with the stored ones, and none holds a NUL byte: a run of the sync, which arrives with the hosted dlt child, is to hand each one to its child as an environment variable and to refuse any event field that holds one, which a shorter value would make impossible to tell from the data it guards. They are stored in the store's `secrets` table, named by the sync's `secret_ref`, and never in the sync's own row. They are write-only like a connection's credentials: no read returns them, `withheldFields` lists them (`secrets.account_sid`), and no log line or error message carries them.
+- A sync has no `configEtag`: an entry that carries one is refused with a 400 naming it as a field a sync does not define. A serving push carries no secrets, so a host has no credential to see converge.
+
+Secrets merge as a connection's credentials do ([how an update treats a credential it cannot read](#credentials-in-api-responses)): an entry that leaves `secrets` out (or sends `{}`) keeps them, one that sends a key replaces that key, an empty key is cleared, `secrets: null` clears them all, and a read sent back keeps them. An entry that changes `source` is the exception: it starts with no stored secrets. Removing a sync is accepted: it deletes the sync's stored secrets and leaves the tables it landed. The posture is a connection's: write access to a sync is as good as read access to its secrets, so a deployment that gates reads and writes separately should gate sync writes as tightly as it gates credential reads (the last paragraph of that section).
+
+A sync reaches Publisher in `syncs` of the environment in `publisher.config.json`, or in `syncs` of an environment `POST` or `PATCH`. A `syncs` list the config file declares replaces the environment's syncs when the environment is first created from the file (a first boot, or `--init`) and at a reload alike, as a push's does: a sync it leaves out is removed with its secrets. A restart that finds the environment in the store keeps its stored syncs, as it keeps its connections and storage destinations, so a file edited to `syncs: []` takes effect at a reload. A file that declares none leaves the stored syncs as they are. A push to a running environment writes its `syncs`, `connections`, `storageDestinations` and `readme` in one transaction: if the store cannot save it, the request answers a `ConnectionSaveError` and none of it changed, and repeating the request converges. A connection or storage destination entry that carries `syncs` is refused with a 400. In a push, a `syncs` list replaces the environment's syncs; an entry merges into its stored sync by `name`, as a connection entry does: a `source` or `settings` it leaves out is kept, an entry that is exactly `{name}` keeps the sync whole, `settings: null` clears them, a new sync needs a `source` and a `package` (400 without), an entry that leaves out `secrets` keeps them, a key sent replaces that secret, a key sent as an empty string or `null` removes it, and `secrets: null` removes them all. Leaving `syncs` out keeps the syncs as they are. The environment's own `GET`, `POST` and `PATCH` show each sync without its `secrets`; `/status` and the environment list omit syncs.
+
+**The sync's schema.** A [managed](ducklake.md) DuckLake connection reads a sync's streams from the schema the sync is named for, which the connection lists in `readableSchemas`. When a storage destination writes the same catalog, Publisher creates that schema if it is missing, as the environment loads and when a push adds the sync, before the managed connection attaches. It never alters a schema that exists. A schema that cannot be created is logged, and Publisher tries again on the next load or the next push that carries `syncs`, `connections` or `storageDestinations`.
+
 ## Storage destinations
 
 An [extract](extracts.md)'s copy is built into, and served from, a
-**storage destination** over its target catalog. A `storage=` declaration names a destination
-too, and is [rewritten into an extract](extracts.md#rewritten-storage-declarations) at load. Destinations are declared in
+**storage destination** over its target catalog. A retired `storage=` declaration names a destination
+too, and [fails the load](extracts.md#retired-storage-declarations), naming the `#(extract)` to write. Destinations are declared in
 `storageDestinations`, a sibling of `connections`:
 
 ```jsonc
@@ -853,8 +887,8 @@ table lock, and each admin catalog read running at once.
   catalog read waits until its own deadline instead, and a load or publish that reaches it answers
   `504 PACKAGE_LOAD_TIMEOUT`. Otherwise it fails with `503
   CONNECTION_POOL_EXHAUSTED` and a `Retry-After`, whose body's `pool` names the connection, the
-  pool's `class` (`query` or `build`), `catalogConnection: true` for a catalog read, `lane` (kept for
-  a release, `metadata` for a catalog read), the pool's size in force (`cap`), its slots in use and
+  pool's `class` (`query` or `build`), `catalogConnection: true` for a catalog read, the pool's size
+  in force (`cap`), its slots in use and
   statements waiting, the wait and its cause. `pool.cause` is a stable value to act on: `breaker`
   (the database refused this connection a login and no other is tried until the `Retry-After`;
   another server would meet the same database, so answer rather than retry elsewhere), `cap` and
@@ -901,10 +935,9 @@ table lock, and each admin catalog read running at once.
 `GET /api/v0/status` reports each connection under `connections` from when its environment loads,
 before any statement, one entry per connection as `{ environment, connection, sessions }`, where
 `sessions` holds its `query` and `build` pools (`open`, `inUse`, `waiting`, `size`, `sizeEffective`),
-its breaker, and its catalog connection's `query` pool and breaker. `databases` is still served for
-a release, now one entry per connection too. The `publisher_db_session*` metrics carry the same
-numbers, labelled by the connection's own name, `class` (`query` or `build`) and `catalog` (`true`
-for the catalog connection), with `lane` kept beside them for a release.
+its breaker, and its catalog connection's `query` pool and breaker. The `publisher_db_session*`
+metrics carry the same numbers, labelled by the connection's own name, `class` (`query` or `build`)
+and `catalog` (`true` for the catalog connection).
 
 **Size it against the database.** Sizing is the host's job; Publisher makes no database-wide check.
 A database's total follows from its connections, the servers that run them and their pool sizes:
@@ -942,11 +975,15 @@ build. A connection that sets neither keeps the identity it had before. Together
 bound above, this means raising a timeout that cancelled a build also rebuilds every persisted
 source on a connection without a `fingerprint`.
 
+## The principal and stored tables
+
+A connection's user, role, impersonated service account or auth client is its principal. The principal a connection runs as is not part of a stored table's identity, so one stored table serves every principal on the connection, built with what its first builder could see. A connection whose principals see different rows (warehouse row-level security, masking policies, authorized views) must not use stored tables, or must be split into one connection per visibility class. See [materialization.md](materialization.md#one-stored-table-serves-every-principal-on-a-connection).
+
 ## Credentials in API responses
 
 A connection's credentials are write-only. `password`, `connectionString`, `serviceAccountKeyJson`,
 `privateKey`, `privateKeyPass`, `token`, `oauthClientSecret`, `accessToken`, `peakaKey`,
-`secretAccessKey`, `sessionToken`, `secret`, `clientSecret`, `sasUrl` and a DuckDB connection's `setupSQL` are accepted when you create
+`secretAccessKey`, `sessionToken`, `secret`, `clientSecret`, `sasUrl`, a DuckDB connection's `setupSQL` and a [sync](#syncs-syncs)'s `secrets` are accepted when you create
 or update a connection, and no read returns them. The connection, environment and status endpoints
 return the non-secret fields only: host, port, database, user, region, an object store's key ID, a
 bastion's public host key.

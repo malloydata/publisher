@@ -8,15 +8,6 @@
         "outcome": "malformed",
         "route": "materialize",
         "subject": "by_region"
-      },
-      {
-        "code": "deprecated-persist",
-        "message": "#@ persist source \"by_region\": `#@ persist` on a source is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`)",
-        "model": "per.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize)` in place of the `#@ persist` line (`#@ -persist` stays valid). A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "by_region"
       }
     ],
     "builds": [],

@@ -39,11 +39,11 @@ source: raw is warehouse.sql("""
   SELECT * FROM (VALUES ('a', 1.0), ('a', 2.0), ('b', 4.0)) AS t(cat, amt)
 """)
 
-#@ persist
+#(materialize)
 source: daily is raw -> { group_by: cat; aggregate: total is amt.sum() }
 `;
 
-const DOWNSTREAM = `#@ persist
+const DOWNSTREAM = `#(materialize)
 source: summed is daily -> { group_by: cat; aggregate: grand is total.sum() }
 `;
 

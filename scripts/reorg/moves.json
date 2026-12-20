@@ -1,0 +1,4277 @@
+{
+ "dirMoves": [
+  {
+   "phase": "M2",
+   "from": "service/binding/",
+   "to": "service/environment/binding/"
+  },
+  {
+   "phase": "M2",
+   "from": "package_load/",
+   "to": "service/package/load/"
+  },
+  {
+   "phase": "M3",
+   "from": "service/governance/ir/",
+   "to": "service/model/ir/"
+  },
+  {
+   "phase": "M4",
+   "from": "service/dialects/sql/",
+   "to": "service/materialization/run/sql/"
+  },
+  {
+   "phase": "M4",
+   "from": "service/dialects/",
+   "to": "service/connections/types/"
+  }
+ ],
+ "files": [
+  {
+   "phase": "M1",
+   "kind": "file",
+   "from": "admin_server.ts",
+   "to": "boot/admin_server.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "spec-cross",
+   "from": "api_route_parity.spec.ts",
+   "to": "routes/api_route_parity.spec.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "file",
+   "from": "app_services.ts",
+   "to": "routes/app_services.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "spec-named",
+   "from": "authorize_bypass_header.spec.ts",
+   "to": "routes/authorize_bypass_header.spec.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "file",
+   "from": "authorize_bypass_header.ts",
+   "to": "routes/authorize_bypass_header.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "spec-cross",
+   "from": "authorize_bypass_wiring.spec.ts",
+   "to": "routes/authorize_bypass_wiring.spec.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "file",
+   "from": "check_signals.ts",
+   "to": "boot/check_signals.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "spec-named",
+   "from": "check.spec.ts",
+   "to": "boot/check.spec.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "file",
+   "from": "check.ts",
+   "to": "boot/check.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "spec-named",
+   "from": "cli_args.spec.ts",
+   "to": "boot/cli_args.spec.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "file",
+   "from": "cli_args.ts",
+   "to": "boot/cli_args.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "spec-named",
+   "from": "controller/manifest_location.spec.ts",
+   "to": "service/versions/manifest_location.spec.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "file",
+   "from": "controller/manifest_location.ts",
+   "to": "service/versions/manifest_location.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "spec-named",
+   "from": "deprecated_usage_metrics.spec.ts",
+   "to": "deprecations/deprecated_usage_metrics.spec.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "file",
+   "from": "deprecated_usage_metrics.ts",
+   "to": "deprecations/deprecated_usage_metrics.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "file",
+   "from": "deprecation_notes.ts",
+   "to": "deprecations/deprecation_notes.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "spec-named",
+   "from": "filter_deprecation.spec.ts",
+   "to": "deprecations/filter_deprecation.spec.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "file",
+   "from": "filter_deprecation.ts",
+   "to": "deprecations/filter_deprecation.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "spec-named",
+   "from": "frame_ancestors.spec.ts",
+   "to": "routes/frame_ancestors.spec.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "file",
+   "from": "frame_ancestors.ts",
+   "to": "routes/frame_ancestors.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "spec-named",
+   "from": "get_context_metrics.spec.ts",
+   "to": "retrieval/search/get_context_metrics.spec.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "file",
+   "from": "get_context_metrics.ts",
+   "to": "retrieval/search/get_context_metrics.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "spec-named",
+   "from": "heap_check.spec.ts",
+   "to": "boot/heap_check.spec.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "file",
+   "from": "heap_check.ts",
+   "to": "boot/heap_check.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "file",
+   "from": "host_origin_guard.ts",
+   "to": "routes/host_origin_guard.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "spec-named",
+   "from": "instrumentation_wiring.spec.ts",
+   "to": "boot/instrumentation_wiring.spec.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "file",
+   "from": "instrumentation.ts",
+   "to": "boot/instrumentation.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "spec-cross",
+   "from": "legacy_load_deadline.spec.ts",
+   "to": "routes/legacy_load_deadline.spec.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "spec-named",
+   "from": "legacy_package_name.spec.ts",
+   "to": "routes/legacy_package_name.spec.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "file",
+   "from": "legacy_package_name.ts",
+   "to": "routes/legacy_package_name.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "spec-named",
+   "from": "listen.spec.ts",
+   "to": "boot/listen.spec.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "file",
+   "from": "listen.ts",
+   "to": "boot/listen.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "spec-named",
+   "from": "llm_metrics.spec.ts",
+   "to": "retrieval/llm/llm_metrics.spec.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "file",
+   "from": "llm_metrics.ts",
+   "to": "retrieval/llm/llm_metrics.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "file",
+   "from": "load_and_exit.ts",
+   "to": "boot/load_and_exit.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "file",
+   "from": "main_server.ts",
+   "to": "boot/main_server.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "spec-named",
+   "from": "mcp_config.spec.ts",
+   "to": "boot/mcp_config.spec.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "file",
+   "from": "mcp_config.ts",
+   "to": "boot/mcp_config.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "spec-named",
+   "from": "node_version_check.spec.ts",
+   "to": "boot/node_version_check.spec.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "file",
+   "from": "node_version_check.ts",
+   "to": "boot/node_version_check.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "file",
+   "from": "package_load/unreturned_plan_findings.ts",
+   "to": "service/materialization/domain/unreturned_plan_findings.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "spec-named",
+   "from": "rate_limit.spec.ts",
+   "to": "routes/rate_limit.spec.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "file",
+   "from": "rate_limit.ts",
+   "to": "routes/rate_limit.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "file",
+   "from": "retrieval/defaults.ts",
+   "to": "settings/registry/retrieval_defaults.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "file",
+   "from": "retrieval/llm/provider_names.ts",
+   "to": "settings/registry/provider_names.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "file",
+   "from": "retrieval/model/package_catalog.ts",
+   "to": "mcp/package_catalog.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "spec-named",
+   "from": "route_params.spec.ts",
+   "to": "routes/route_params.spec.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "file",
+   "from": "route_params.ts",
+   "to": "routes/route_params.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "spec-named",
+   "from": "server_apis.spec.ts",
+   "to": "boot/server_apis.spec.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "file",
+   "from": "server_apis.ts",
+   "to": "boot/server_apis.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "file",
+   "from": "server-old.ts",
+   "to": "routes/server-old.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "file",
+   "from": "server.ts",
+   "to": "boot/server.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "file",
+   "from": "service/duckdb_fatal.ts",
+   "to": "duckdb_fatal.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "spec-named",
+   "from": "service/http_retry.spec.ts",
+   "to": "http_retry.spec.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "file",
+   "from": "service/http_retry.ts",
+   "to": "http_retry.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "spec-cross",
+   "from": "service/package_scope.spec.ts",
+   "to": "package_scope.spec.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "spec-named",
+   "from": "service/sessions/timeouts.spec.ts",
+   "to": "settings/registry/timeouts.spec.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "file",
+   "from": "service/sessions/timeouts.ts",
+   "to": "settings/registry/timeouts.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "spec-named",
+   "from": "service/source_identity.spec.ts",
+   "to": "service/core/source_identity.spec.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "file",
+   "from": "service/source_identity.ts",
+   "to": "service/core/source_identity.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "spec-cross",
+   "from": "service/status_boot_id.spec.ts",
+   "to": "status_boot_id.spec.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "spec-named",
+   "from": "spa_fallback.spec.ts",
+   "to": "routes/spa_fallback.spec.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "file",
+   "from": "spa_fallback.ts",
+   "to": "routes/spa_fallback.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "spec-named",
+   "from": "stream_helpers.spec.ts",
+   "to": "controller/stream_helpers.spec.ts"
+  },
+  {
+   "phase": "M1",
+   "kind": "file",
+   "from": "stream_helpers.ts",
+   "to": "controller/stream_helpers.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "authorize_metrics.spec.ts",
+   "to": "service/governance/authorize_metrics.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "authorize_metrics.ts",
+   "to": "service/governance/authorize_metrics.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "controller/versioned_patch.spec.ts",
+   "to": "service/package/versioned_patch.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "controller/versioned_patch.ts",
+   "to": "service/package/versioned_patch.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "health.spec.ts",
+   "to": "service/server_root/health.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "health.ts",
+   "to": "service/server_root/health.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "json_utils.spec.ts",
+   "to": "service/query/json_utils.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "json_utils.ts",
+   "to": "service/query/json_utils.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "package_state_metrics.spec.ts",
+   "to": "service/server_root/package_state_metrics.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "package_state_metrics.ts",
+   "to": "service/server_root/package_state_metrics.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "query_cap_metrics.spec.ts",
+   "to": "service/query/query_cap_metrics.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "query_cap_metrics.ts",
+   "to": "service/query/query_cap_metrics.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "query_concurrency.spec.ts",
+   "to": "service/query/query_concurrency.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "query_concurrency.ts",
+   "to": "service/query/query_concurrency.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "query_request_timeout.spec.ts",
+   "to": "service/query/query_request_timeout.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "query_request_timeout.ts",
+   "to": "service/query/query_request_timeout.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "query_timeout.spec.ts",
+   "to": "service/query/query_timeout.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "query_timeout.ts",
+   "to": "service/query/query_timeout.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "report_metrics.spec.ts",
+   "to": "service/reports/report_metrics.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "report_metrics.ts",
+   "to": "service/reports/report_metrics.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-hand",
+   "from": "service/access_record_audit.spec.ts",
+   "to": "service/governance/access_record_audit.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/access_record_goldens.spec.ts",
+   "to": "service/governance/access_record_goldens.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/access_record_routes.spec.ts",
+   "to": "service/governance/access_record_routes.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/access_record.spec.ts",
+   "to": "service/governance/access_record.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/access_record.ts",
+   "to": "service/governance/access_record.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/annotation_findings_codes.spec.ts",
+   "to": "service/package/annotation_findings_codes.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/annotation_findings.spec.ts",
+   "to": "service/package/annotation_findings.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/annotation_ownership.spec.ts",
+   "to": "service/package/annotation_ownership.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/annotation_size.spec.ts",
+   "to": "service/compile/annotation_size.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/annotation_size.ts",
+   "to": "service/compile/annotation_size.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/array_query_governance.spec.ts",
+   "to": "service/query/array_query_governance.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/authorize_gate_walk.spec.ts",
+   "to": "service/package/authorize_gate_walk.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/authorize_grammar.spec.ts",
+   "to": "service/governance/authorize_grammar.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/authorize_grammar.ts",
+   "to": "service/governance/authorize_grammar.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/authorize_lock.spec.ts",
+   "to": "service/governance/authorize_lock.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/authorize_lock.ts",
+   "to": "service/governance/authorize_lock.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/authorize_routes.ts",
+   "to": "service/governance/authorize_routes.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/authorize.spec.ts",
+   "to": "service/governance/authorize.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/authorize.ts",
+   "to": "service/governance/authorize.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/azure_blob.ts",
+   "to": "service/package_sources/azure_blob.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/bind_status_truth.spec.ts",
+   "to": "service/package/bind_status_truth.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/bound_manifest_identity.spec.ts",
+   "to": "service/query/bound_manifest_identity.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/build_statement.ts",
+   "to": "service/governance/build_statement.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/built_address_bind_guard.spec.ts",
+   "to": "service/query/built_address_bind_guard.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/caller_annotation_guard.spec.ts",
+   "to": "service/governance/caller_annotation_guard.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/caller_joins.spec.ts",
+   "to": "service/governance/caller_joins.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/caller_joins.ts",
+   "to": "service/governance/caller_joins.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/catalog_admin.spec.ts",
+   "to": "service/admin/catalog_admin.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/catalog_admin.ts",
+   "to": "service/admin/catalog_admin.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/classification_findings.ts",
+   "to": "service/governance/classification_findings.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/classification_report.ts",
+   "to": "service/package/classification_report.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/classification_summary.spec.ts",
+   "to": "service/package/classification_summary.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/classification_summary.ts",
+   "to": "service/package/classification_summary.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/classification.spec.ts",
+   "to": "service/governance/classification.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/classification.ts",
+   "to": "service/governance/classification.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/column_note_append.spec.ts",
+   "to": "service/environment/column_note_append.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/compile_dashboard_lint.spec.ts",
+   "to": "service/environment/compile_dashboard_lint.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/compile_document.spec.ts",
+   "to": "service/compile/compile_document.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/compile_document.ts",
+   "to": "service/compile/compile_document.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/compile_extract_declaration.spec.ts",
+   "to": "service/environment/compile_extract_declaration.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/compile_fatal_text.spec.ts",
+   "to": "service/environment/compile_fatal_text.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/compile_fragment_techniques.spec.ts",
+   "to": "service/environment/compile_fragment_techniques.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/compile_given_values.spec.ts",
+   "to": "service/environment/compile_given_values.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/compile_restriction.spec.ts",
+   "to": "service/compile/compile_restriction.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/compile_restriction.ts",
+   "to": "service/compile/compile_restriction.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/compile_scopes.spec.ts",
+   "to": "service/environment/compile_scopes.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/compile_source.ts",
+   "to": "service/compile/compile_source.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/composite_row_filter.ts",
+   "to": "service/governance/composite_row_filter.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/configured_publish_retry.spec.ts",
+   "to": "service/package/configured_publish_retry.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/configured_publish_retry.ts",
+   "to": "service/package/configured_publish_retry.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/customer_gate_shapes.spec.ts",
+   "to": "service/query/customer_gate_shapes.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/dashboard_join_lint.spec.ts",
+   "to": "service/package/dashboard_join_lint.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/delete_forgets_everything.spec.ts",
+   "to": "service/package/delete_forgets_everything.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/discovery_lock.spec.ts",
+   "to": "service/governance/discovery_lock.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/discovery_lock.ts",
+   "to": "service/governance/discovery_lock.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/domain_registries_characterize.spec.ts",
+   "to": "service/server_root/domain_registries_characterize.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/drill_metadata_served.spec.ts",
+   "to": "service/governance/drill_metadata_served.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/drill_metadata.spec.ts",
+   "to": "service/query/drill_metadata.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/drill_metadata.ts",
+   "to": "service/query/drill_metadata.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-hand",
+   "from": "service/drill_probe.spec.ts",
+   "to": "service/query/drill_probe.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/dry_run_text_address.spec.ts",
+   "to": "service/environment/dry_run_text_address.spec.ts",
+   "added": "2026-12-19"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/duckdb_eviction.spec.ts",
+   "to": "service/query/duckdb_eviction.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/entities/access_gates.spec.ts",
+   "to": "service/governance/access_gates.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/entities/access_gates.ts",
+   "to": "service/governance/access_gates.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/entities/test_support.ts",
+   "to": "test_helpers/entities_support.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/environment_add_validate.spec.ts",
+   "to": "service/environment/environment_add_validate.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/environment_admission.spec.ts",
+   "to": "service/environment/environment_admission.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/environment_compile.spec.ts",
+   "to": "service/environment/environment_compile.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/environment_connections_persist.spec.ts",
+   "to": "service/environment/environment_connections_persist.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/environment_content_manifest.spec.ts",
+   "to": "service/environment/environment_content_manifest.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/environment_create_release.spec.ts",
+   "to": "service/environment/environment_create_release.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/environment_credentialed_manifest.spec.ts",
+   "to": "service/environment/environment_credentialed_manifest.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/environment_delete_fail_closed.spec.ts",
+   "to": "service/server_root/environment_delete_fail_closed.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/environment_delete_shared_folder.spec.ts",
+   "to": "service/server_root/environment_delete_shared_folder.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/environment_install_no_manifest.spec.ts",
+   "to": "service/environment/environment_install_no_manifest.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/environment_install_restore.spec.ts",
+   "to": "service/environment/environment_install_restore.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/environment_land_syncs.spec.ts",
+   "to": "service/environment/environment_land_syncs.spec.ts",
+   "added": "2026-12-19"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/environment_local_store_restore.spec.ts",
+   "to": "service/server_root/environment_local_store_restore.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/environment_manifest_bind_retry.spec.ts",
+   "to": "service/environment/environment_manifest_bind_retry.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/environment_manifest_bind_transient_read.spec.ts",
+   "to": "service/environment/environment_manifest_bind_transient_read.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/environment_manifest_scope.spec.ts",
+   "to": "service/environment/environment_manifest_scope.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/environment_name_case.spec.ts",
+   "to": "service/server_root/environment_name_case.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/environment_node.ts",
+   "to": "service/server_root/environment_node.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/environment_package_loaded_hook.spec.ts",
+   "to": "service/environment/environment_package_loaded_hook.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/environment_ports.ts",
+   "to": "service/server_root/environment_ports.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/environment_simulation.spec.ts",
+   "to": "service/environment/environment_simulation.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/environment_store_add_binding.spec.ts",
+   "to": "service/server_root/environment_store_add_binding.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/environment_store_anchoring.spec.ts",
+   "to": "service/server_root/environment_store_anchoring.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/environment_store_clone.spec.ts",
+   "to": "service/server_root/environment_store_clone.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/environment_store_config_errors.spec.ts",
+   "to": "service/server_root/environment_store_config_errors.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/environment_store_config_versions.spec.ts",
+   "to": "service/server_root/environment_store_config_versions.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/environment_store_create_refusals.spec.ts",
+   "to": "service/server_root/environment_store_create_refusals.spec.ts",
+   "added": "2026-12-19"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/environment_store_env_lock.spec.ts",
+   "to": "service/server_root/environment_store_env_lock.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/environment_store_frozen_boot.spec.ts",
+   "to": "service/server_root/environment_store_frozen_boot.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/environment_store_lazy_start.spec.ts",
+   "to": "service/server_root/environment_store_lazy_start.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/environment_store_reload_lock.spec.ts",
+   "to": "service/server_root/environment_store_reload_lock.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/environment_store_remote_publish_retry.spec.ts",
+   "to": "service/server_root/environment_store_remote_publish_retry.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/environment_store_rows_missing.spec.ts",
+   "to": "service/server_root/environment_store_rows_missing.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/environment_store_sync_lock.spec.ts",
+   "to": "service/server_root/environment_store_sync_lock.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/environment_store_unconfigured.spec.ts",
+   "to": "service/server_root/environment_store_unconfigured.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/environment_store_unusable.spec.ts",
+   "to": "service/server_root/environment_store_unusable.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/environment_store_unzip.spec.ts",
+   "to": "service/package_sources/environment_store_unzip.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/environment_store_version_cleanup.spec.ts",
+   "to": "service/server_root/environment_store_version_cleanup.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/environment_store.spec.ts",
+   "to": "service/server_root/environment_store.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/environment_store.ts",
+   "to": "service/server_root/environment_store.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/environment_syncs.spec.ts",
+   "to": "service/environment/environment_syncs.spec.ts",
+   "added": "2026-12-19"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/environment_update_target.spec.ts",
+   "to": "service/server_root/environment_update_target.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/environment_versioned_manifest.spec.ts",
+   "to": "service/environment/environment_versioned_manifest.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/environment_versions.spec.ts",
+   "to": "service/environment/environment_versions.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/environment_watch_by_location.spec.ts",
+   "to": "service/environment/environment_watch_by_location.spec.ts",
+   "added": "2026-12-19"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/environment_write_model_file.spec.ts",
+   "to": "service/environment/environment_write_model_file.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/environment.ts",
+   "to": "service/environment/environment.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/extract_finding_detail_paths.spec.ts",
+   "to": "service/environment/extract_finding_detail_paths.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/extract_findings_boot_publish.spec.ts",
+   "to": "service/server_root/extract_findings_boot_publish.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/filter_binding_guard_reroot.spec.ts",
+   "to": "service/governance/filter_binding_guard_reroot.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/filter_binding_guard.spec.ts",
+   "to": "service/governance/filter_binding_guard.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/filter_binding_guard.ts",
+   "to": "service/governance/filter_binding_guard.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/filter_bypass.spec.ts",
+   "to": "service/governance/filter_bypass.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/filter_note_warnings.spec.ts",
+   "to": "service/package/filter_note_warnings.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/filter_note_warnings.ts",
+   "to": "service/package/filter_note_warnings.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/filter_shipped_differential.spec.ts",
+   "to": "service/governance/filter_shipped_differential.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/filter.spec.ts",
+   "to": "service/governance/filter.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/filter.ts",
+   "to": "service/governance/filter.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/freshness_v1_checks.spec.ts",
+   "to": "service/environment/freshness_v1_checks.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/gate_classification.ts",
+   "to": "service/governance/gate_classification.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/gate_dimension.spec.ts",
+   "to": "service/governance/gate_dimension.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/gate_dimension.ts",
+   "to": "service/governance/gate_dimension.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-hand",
+   "from": "service/gate_load_warnings.spec.ts",
+   "to": "service/governance/gate_load_warnings.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/gate_proof_precedence.spec.ts",
+   "to": "service/governance/gate_proof_precedence.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/gate_registry_walk.spec.ts",
+   "to": "service/governance/gate_registry_walk.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/gate_registry_walk.ts",
+   "to": "service/governance/gate_registry_walk.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/gate_renamed_given.spec.ts",
+   "to": "service/governance/gate_renamed_given.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/gate_walk_differential.spec.ts",
+   "to": "service/governance/gate_walk_differential.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/given_required.spec.ts",
+   "to": "service/governance/given_required.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/given_type.spec.ts",
+   "to": "service/governance/given_type.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/given_type.ts",
+   "to": "service/governance/given_type.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/given.spec.ts",
+   "to": "service/governance/given.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/given.ts",
+   "to": "service/governance/given.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/implicit_metadata_schema_postgres.spec.ts",
+   "to": "service/environment/implicit_metadata_schema_postgres.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/index_query_guard.ts",
+   "to": "service/query/index_query_guard.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/inherited_filter_reason.spec.ts",
+   "to": "service/governance/inherited_filter_reason.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/inherited_filter_reasons.ts",
+   "to": "service/governance/inherited_filter_reasons.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/inline_extend_access_filter.spec.ts",
+   "to": "service/governance/inline_extend_access_filter.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/join_bypass.spec.ts",
+   "to": "service/package/join_bypass.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/join_bypass.ts",
+   "to": "service/package/join_bypass.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-hand",
+   "from": "service/latest_moved_listeners.spec.ts",
+   "to": "service/environment/latest_moved_listeners.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/legacy_format_warnings.spec.ts",
+   "to": "service/package/legacy_format_warnings.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/load_error_codes.spec.ts",
+   "to": "service/server_root/load_error_codes.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/load_error_fatal_text.spec.ts",
+   "to": "service/server_root/load_error_fatal_text.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/location_in_messages.spec.ts",
+   "to": "service/package/location_in_messages.spec.ts",
+   "added": "2026-12-19"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/malloy_annotation_invariants.spec.ts",
+   "to": "service/governance/malloy_annotation_invariants.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/malloy_lexer_differential.spec.ts",
+   "to": "service/governance/malloy_lexer_differential.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/malloynb_settings.spec.ts",
+   "to": "service/package/malloynb_settings.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/manifest_bound_status.spec.ts",
+   "to": "service/query/manifest_bound_status.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/manifest_rebind_unchanged.spec.ts",
+   "to": "service/environment/manifest_rebind_unchanged.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/materialization_load_policy.spec.ts",
+   "to": "service/server_root/materialization_load_policy.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/materialization/domain/live_big_integers.spec.ts",
+   "to": "service/query/live_big_integers.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/materialization/domain/live_big_integers.ts",
+   "to": "service/query/live_big_integers.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/materialization/domain/live_float4.spec.ts",
+   "to": "service/query/live_float4.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/materialization/domain/live_float4.ts",
+   "to": "service/query/live_float4.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/materialization/run/storage_table_load.spec.ts",
+   "to": "service/admin/storage_table_load.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/materialization/run/storage_table_load.ts",
+   "to": "service/admin/storage_table_load.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/model_admits_source.spec.ts",
+   "to": "service/package/model_admits_source.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/model_capability_wait.spec.ts",
+   "to": "service/package/model_capability_wait.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/model_def_text.spec.ts",
+   "to": "service/package/model_def_text.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/model_limits.spec.ts",
+   "to": "service/query/model_limits.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/model_limits.ts",
+   "to": "service/query/model_limits.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/model_load_parity.spec.ts",
+   "to": "service/package/model_load_parity.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/model_query_compile.ts",
+   "to": "service/query/model_query_compile.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/model_query_model_reuse.spec.ts",
+   "to": "service/package/model_query_model_reuse.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/model_query_request.ts",
+   "to": "service/query/model_query_request.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/model_report_facts_memo.spec.ts",
+   "to": "service/package/model_report_facts_memo.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/model_served_copy_outcomes.spec.ts",
+   "to": "service/package/model_served_copy_outcomes.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/model_served_copy_rebind.spec.ts",
+   "to": "service/package/model_served_copy_rebind.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/model_serving_extract_refusals.spec.ts",
+   "to": "service/query/model_serving_extract_refusals.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/model_serving_query_names.spec.ts",
+   "to": "service/query/model_serving_query_names.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/model_serving.spec.ts",
+   "to": "service/query/model_serving.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/model_serving.ts",
+   "to": "service/query/model_serving.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/model_storage_serve_givens.spec.ts",
+   "to": "service/package/model_storage_serve_givens.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/model_storage_serve_joins.spec.ts",
+   "to": "service/package/model_storage_serve_joins.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/model_storage_serve_lift_isolation.spec.ts",
+   "to": "service/package/model_storage_serve_lift_isolation.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/model_storage_serve.spec.ts",
+   "to": "service/package/model_storage_serve.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/model.spec.ts",
+   "to": "service/package/model.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/model.ts",
+   "to": "service/package/model.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/named_query_derivation.spec.ts",
+   "to": "service/query/named_query_derivation.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/nested_field_classes.spec.ts",
+   "to": "service/query/nested_field_classes.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/notebook_cell_carries.spec.ts",
+   "to": "service/governance/notebook_cell_carries.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/notebook_cell_governance.spec.ts",
+   "to": "service/governance/notebook_cell_governance.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/notebook_cells.spec.ts",
+   "to": "service/governance/notebook_cells.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/notebook_filter_deprecation_warning.spec.ts",
+   "to": "service/package/notebook_filter_deprecation_warning.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/notebook_format.spec.ts",
+   "to": "service/package/notebook_format.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/notebook_layout.spec.ts",
+   "to": "service/governance/notebook_layout.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/notebook_query_info_memo.spec.ts",
+   "to": "service/governance/notebook_query_info_memo.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/notebook_unhydrated_cell.spec.ts",
+   "to": "service/package/notebook_unhydrated_cell.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/package_compile_once.spec.ts",
+   "to": "service/package/package_compile_once.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/package_delete_version_locks.spec.ts",
+   "to": "service/environment/package_delete_version_locks.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/package_extract_query_metadata.spec.ts",
+   "to": "service/package/package_extract_query_metadata.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/package_identity_main_thread.spec.ts",
+   "to": "service/package/package_identity_main_thread.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/package_lifecycle_characterization.spec.ts",
+   "to": "service/package/package_lifecycle_characterization.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/package_lifecycle.spec.ts",
+   "to": "service/package/package_lifecycle.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/package_lifecycle.ts",
+   "to": "service/package/package_lifecycle.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/package_load_cancel.spec.ts",
+   "to": "service/package/package_load_cancel.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/package_load_gates.ts",
+   "to": "service/package/package_load_gates.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/package_load_probe_cancel.spec.ts",
+   "to": "service/package/package_load_probe_cancel.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/package_load_setup_crash.spec.ts",
+   "to": "service/server_root/package_load_setup_crash.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/package_load_status.spec.ts",
+   "to": "service/package/package_load_status.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/package_lock_case_fold.spec.ts",
+   "to": "service/environment/package_lock_case_fold.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/package_memory_governor.spec.ts",
+   "to": "service/package/package_memory_governor.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/package_memory_governor.ts",
+   "to": "service/package/package_memory_governor.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/package_node.ts",
+   "to": "service/environment/package_node.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/package_patch_gates.spec.ts",
+   "to": "service/package/package_patch_gates.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/package_patch.ts",
+   "to": "service/package/package_patch.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/package_quote_bound_tables.spec.ts",
+   "to": "service/package/package_quote_bound_tables.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/package_quote_connection_guard.spec.ts",
+   "to": "service/package/package_quote_connection_guard.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/package_race.spec.ts",
+   "to": "service/environment/package_race.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/package_rebind_gated.spec.ts",
+   "to": "service/package/package_rebind_gated.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/package_rebind_unchanged.spec.ts",
+   "to": "service/package/package_rebind_unchanged.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/package_recompile_keeps_model.spec.ts",
+   "to": "service/package/package_recompile_keeps_model.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/package_registry.spec.ts",
+   "to": "service/environment/package_registry.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/package_reload_extract_adoption.spec.ts",
+   "to": "service/package/package_reload_extract_adoption.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/package_reload_safety.spec.ts",
+   "to": "service/package/package_reload_safety.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/package_reload_window.spec.ts",
+   "to": "service/package/package_reload_window.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/package_retrieval_settings.spec.ts",
+   "to": "service/package/package_retrieval_settings.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/package_retrieval_settings.ts",
+   "to": "service/package/package_retrieval_settings.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/package_rollback.spec.ts",
+   "to": "service/environment/package_rollback.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/package_sandbox.spec.ts",
+   "to": "service/package/package_sandbox.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/package_unbound_given.spec.ts",
+   "to": "service/package/package_unbound_given.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/package_workflows.spec.ts",
+   "to": "service/package/package_workflows.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/package_write_one_row.spec.ts",
+   "to": "service/package/package_write_one_row.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/package.spec.ts",
+   "to": "service/package/package.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/package.ts",
+   "to": "service/package/package.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/persistence_policy.spec.ts",
+   "to": "service/environment/persistence_policy.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/plain_given_gate.spec.ts",
+   "to": "service/query/plain_given_gate.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/plan_refresh_connection_edits.spec.ts",
+   "to": "service/environment/plan_refresh_connection_edits.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/plan_refresh_install.spec.ts",
+   "to": "service/environment/plan_refresh_install.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/plan_refresh_queue.ts",
+   "to": "service/environment/plan_refresh_queue.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/preaggregate_variants.spec.ts",
+   "to": "service/package/preaggregate_variants.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/preaggregation_gate.spec.ts",
+   "to": "service/environment/preaggregation_gate.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/preaggregation_seams.spec.ts",
+   "to": "service/environment/preaggregation_seams.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/publish_checks.ts",
+   "to": "service/package/publish_checks.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/query_ceiling.spec.ts",
+   "to": "service/package/query_ceiling.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/query_execution.ts",
+   "to": "service/query/query_execution.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/query_fatal_text.spec.ts",
+   "to": "service/query/query_fatal_text.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/query_metadata_identity.spec.ts",
+   "to": "service/environment/query_metadata_identity.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/query_path_chain.spec.ts",
+   "to": "service/query/query_path_chain.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/query_path_telemetry.spec.ts",
+   "to": "service/query/query_path_telemetry.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/query_resources_exhausted.spec.ts",
+   "to": "service/query/query_resources_exhausted.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/query_router.spec.ts",
+   "to": "service/query/query_router.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/query_router.ts",
+   "to": "service/query/query_router.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/query_serving_malloy.spec.ts",
+   "to": "service/query/query_serving_malloy.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/query_serving.spec.ts",
+   "to": "service/query/query_serving.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/query_serving.ts",
+   "to": "service/query/query_serving.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/query_target.spec.ts",
+   "to": "service/query/query_target.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/query_target.ts",
+   "to": "service/query/query_target.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/raw_table_facts.ts",
+   "to": "service/package/raw_table_facts.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/readme_write_out_of_space.spec.ts",
+   "to": "service/server_root/readme_write_out_of_space.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/recheck_join_stale.spec.ts",
+   "to": "service/environment/recheck_join_stale.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-hand",
+   "from": "service/reload_all_models_callers_ratchet.spec.ts",
+   "to": "service/package/reload_all_models_callers_ratchet.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/reload_refetches_schemas.spec.ts",
+   "to": "service/server_root/reload_refetches_schemas.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/report_discovery_telemetry.spec.ts",
+   "to": "service/environment/report_discovery_telemetry.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/report_given_order.spec.ts",
+   "to": "service/package/report_given_order.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/report_listing_crlf.spec.ts",
+   "to": "service/environment/report_listing_crlf.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/report_tile_layout_findings.spec.ts",
+   "to": "service/environment/report_tile_layout_findings.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/report_tile_one_query.spec.ts",
+   "to": "service/environment/report_tile_one_query.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/request_overlay.spec.ts",
+   "to": "service/compile/request_overlay.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/request_overlay.ts",
+   "to": "service/compile/request_overlay.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/resolve_environment.ts",
+   "to": "service/materialization/run/resolve_environment.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/restricted_mode.spec.ts",
+   "to": "service/governance/restricted_mode.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/result_records.spec.ts",
+   "to": "service/query/result_records.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/result_records.ts",
+   "to": "service/query/result_records.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/rollup_freshness.spec.ts",
+   "to": "service/query/rollup_freshness.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/run_error_status.spec.ts",
+   "to": "service/package/run_error_status.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/run_model_query.ts",
+   "to": "usecases/run_model_query.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/shipped_clinical_records.spec.ts",
+   "to": "service/query/shipped_clinical_records.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/shipped_example_surface.spec.ts",
+   "to": "service/governance/shipped_example_surface.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/simulation_records.spec.ts",
+   "to": "service/environment/simulation_records.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/single_run_statement.spec.ts",
+   "to": "service/governance/single_run_statement.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/sql_embed_gates.spec.ts",
+   "to": "service/governance/sql_embed_gates.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/sql_embed_gates.ts",
+   "to": "service/governance/sql_embed_gates.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/status_during_publish.spec.ts",
+   "to": "service/server_root/status_during_publish.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/status_materialization_scheduler.spec.ts",
+   "to": "service/materialization/run/status_materialization_scheduler.spec.ts",
+   "added": "2026-12-19"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/status_per_version.spec.ts",
+   "to": "service/package/status_per_version.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/status_snapshot.spec.ts",
+   "to": "service/environment/status_snapshot.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/status_snapshot.ts",
+   "to": "service/environment/status_snapshot.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/storage_data_path_guard.spec.ts",
+   "to": "service/admin/storage_data_path_guard.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/store_rows_missing_crash_windows.spec.ts",
+   "to": "service/server_root/store_rows_missing_crash_windows.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/store_rows_missing.spec.ts",
+   "to": "service/server_root/store_rows_missing.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/store_rows_missing.ts",
+   "to": "service/server_root/store_rows_missing.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/stored_address_files.ts",
+   "to": "service/package/stored_address_files.ts",
+   "added": "2026-12-19"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/stored_address_port.spec.ts",
+   "to": "service/package/stored_address_port.spec.ts",
+   "added": "2026-12-19"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/stored_address_port.ts",
+   "to": "service/package/stored_address_port.ts",
+   "added": "2026-12-19"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/stored_data_missing.spec.ts",
+   "to": "service/query/stored_data_missing.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/stored_table_connection_guard_postgres.spec.ts",
+   "to": "service/query/stored_table_connection_guard_postgres.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/stored_tables_under_contract.spec.ts",
+   "to": "service/query/stored_tables_under_contract.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/stored_upstream_connection_guard_postgres.spec.ts",
+   "to": "service/query/stored_upstream_connection_guard_postgres.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/surface_view.spec.ts",
+   "to": "service/governance/surface_view.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/surface_view.ts",
+   "to": "service/governance/surface_view.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/sync_name_parity.spec.ts",
+   "to": "service/syncs/sync_name_parity.spec.ts",
+   "added": "2026-12-19"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/sync_names.ts",
+   "to": "service/syncs/sync_names.ts",
+   "added": "2026-12-19"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/sync_schemas_postgres.spec.ts",
+   "to": "service/syncs/sync_schemas_postgres.spec.ts",
+   "added": "2026-12-19"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/sync_schemas.spec.ts",
+   "to": "service/syncs/sync_schemas.spec.ts",
+   "added": "2026-12-19"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/sync_schemas.ts",
+   "to": "service/syncs/sync_schemas.ts",
+   "added": "2026-12-19"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/sync_service.ts",
+   "to": "service/syncs/sync_service.ts",
+   "added": "2026-12-19"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/theme_store.spec.ts",
+   "to": "service/server_root/theme_store.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/theme_store.ts",
+   "to": "service/server_root/theme_store.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/transient_retry.spec.ts",
+   "to": "service/package/transient_retry.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/transient_retry.ts",
+   "to": "service/package/transient_retry.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/unversioned_build_copy.spec.ts",
+   "to": "service/environment/unversioned_build_copy.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/unversioned_manifest_locations.spec.ts",
+   "to": "service/environment/unversioned_manifest_locations.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/version_manifest_location.spec.ts",
+   "to": "service/package/version_manifest_location.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-cross",
+   "from": "service/version_model_refused.spec.ts",
+   "to": "service/environment/version_model_refused.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/version_slot.ts",
+   "to": "service/environment/version_slot.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "spec-named",
+   "from": "service/workload_shape.spec.ts",
+   "to": "service/governance/workload_shape.spec.ts"
+  },
+  {
+   "phase": "M2",
+   "kind": "file",
+   "from": "service/workload_shape.ts",
+   "to": "service/governance/workload_shape.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "api_resource.ts",
+   "to": "service/core/api_resource.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "data_styles.ts",
+   "to": "service/model/data_styles.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/annotation_facts.spec.ts",
+   "to": "service/core/annotations/annotation_facts.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/annotation_facts.ts",
+   "to": "service/core/annotations/annotation_facts.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-cross",
+   "from": "service/annotation_key_deletion.spec.ts",
+   "to": "service/reports/annotation_key_deletion.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/annotation_near_miss_package.spec.ts",
+   "to": "service/model/annotation_near_miss_package.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/annotation_near_miss.spec.ts",
+   "to": "service/model/annotation_near_miss.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/annotation_near_miss.ts",
+   "to": "service/model/annotation_near_miss.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/annotation_placement.spec.ts",
+   "to": "service/core/annotations/annotation_placement.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/annotation_placement.ts",
+   "to": "service/core/annotations/annotation_placement.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/annotation_reader.spec.ts",
+   "to": "service/core/annotations/annotation_reader.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/annotation_reader.ts",
+   "to": "service/core/annotations/annotation_reader.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/annotation_reference.spec.ts",
+   "to": "service/core/annotations/annotation_reference.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/annotation_reference.ts",
+   "to": "service/core/annotations/annotation_reference.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-cross",
+   "from": "service/annotation_route_enforcement.spec.ts",
+   "to": "service/model/annotation_route_enforcement.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-hand",
+   "from": "service/annotation_route_ratchet.spec.ts",
+   "to": "service/core/annotations/annotation_route_ratchet.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-cross",
+   "from": "service/annotation_statement_notes.spec.ts",
+   "to": "service/model/annotation_statement_notes.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/annotations.spec.ts",
+   "to": "service/core/annotations/annotations.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/annotations.ts",
+   "to": "service/core/annotations/annotations.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-cross",
+   "from": "service/artifact_tag_parity.spec.ts",
+   "to": "service/reports/artifact_tag_parity.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/author_sql_inventory.spec.ts",
+   "to": "service/model/author_sql_inventory.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/author_sql_inventory.ts",
+   "to": "service/model/author_sql_inventory.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/background_work.spec.ts",
+   "to": "service/core/background_work.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/background_work.ts",
+   "to": "service/core/background_work.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/bounded_sql_writes_refused.spec.ts",
+   "to": "service/core/bounded_sql_writes_refused.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/bounded_sql.spec.ts",
+   "to": "service/core/bounded_sql.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/bounded_sql.ts",
+   "to": "service/core/bounded_sql.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-cross",
+   "from": "service/build_plan_connection_refresh.spec.ts",
+   "to": "service/core/build_plan_connection_refresh.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-cross",
+   "from": "service/build_plan.spec.ts",
+   "to": "service/core/build_plan.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/column_note.ts",
+   "to": "service/core/annotations/column_note.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/compile_facts.ts",
+   "to": "service/model/compile_facts.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/dbmeta_note.spec.ts",
+   "to": "service/core/annotations/dbmeta_note.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/dbmeta_note.ts",
+   "to": "service/core/annotations/dbmeta_note.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/deadline.spec.ts",
+   "to": "service/core/deadline.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/deadline.ts",
+   "to": "service/core/deadline.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-cross",
+   "from": "service/domain_lifecycle_status_characterize.spec.ts",
+   "to": "service/core/domain_lifecycle_status_characterize.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-cross",
+   "from": "service/domain_lock_trace_characterize.spec.ts",
+   "to": "service/core/domain_lock_trace_characterize.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/durable_file.ts",
+   "to": "service/core/durable_file.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/event_loop_yield.spec.ts",
+   "to": "service/core/event_loop_yield.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/event_loop_yield.ts",
+   "to": "service/core/event_loop_yield.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/experimental_dialects.ts",
+   "to": "service/model/experimental_dialects.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-hand",
+   "from": "service/exports_probe.spec.ts",
+   "to": "service/model/exports_probe.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/identity.spec.ts",
+   "to": "service/core/identity.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/identity.ts",
+   "to": "service/core/identity.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/index_note.spec.ts",
+   "to": "service/core/annotations/index_note.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/index_note.ts",
+   "to": "service/core/annotations/index_note.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/lexer_corpus.ts",
+   "to": "service/core/lexer_corpus.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-cross",
+   "from": "service/load_error_paths.spec.ts",
+   "to": "service/core/load_error_paths.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/malloy_lexer_core.spec.ts",
+   "to": "service/core/malloy_lexer_core.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/malloy_lexer_core.ts",
+   "to": "service/core/malloy_lexer_core.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-hand",
+   "from": "service/malloy_text_ratchet.spec.ts",
+   "to": "service/core/malloy_text_ratchet.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/malloy_text.spec.ts",
+   "to": "service/core/malloy_text.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/malloy_text.ts",
+   "to": "service/core/malloy_text.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-cross",
+   "from": "service/misplaced_join_note_identity.spec.ts",
+   "to": "service/model/misplaced_join_note_identity.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/model_annotation_findings.spec.ts",
+   "to": "service/model/model_annotation_findings.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/model_annotation_findings.ts",
+   "to": "service/model/model_annotation_findings.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-cross",
+   "from": "service/model_annotation_import_fold.spec.ts",
+   "to": "service/model/model_annotation_import_fold.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-cross",
+   "from": "service/model_annotations_differential.spec.ts",
+   "to": "service/core/annotations/model_annotations_differential.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/model_info_persist.spec.ts",
+   "to": "service/model/model_info_persist.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/model_info.spec.ts",
+   "to": "service/model/model_info.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/model_info.ts",
+   "to": "service/model/model_info.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/model_load_checks.ts",
+   "to": "service/model/model_load_checks.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/model_notebook_cell.ts",
+   "to": "service/model/model_notebook_cell.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/model_policy.spec.ts",
+   "to": "service/package/model_policy.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/model_policy.ts",
+   "to": "service/model/model_policy.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/model_projection.spec.ts",
+   "to": "service/model/model_projection.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/model_projection.ts",
+   "to": "service/model/model_projection.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/model_runtime_written.spec.ts",
+   "to": "service/model/model_runtime_written.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/model_runtime.ts",
+   "to": "service/model/model_runtime.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/motly_route_tag.spec.ts",
+   "to": "service/core/annotations/motly_route_tag.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/motly_sdk_parity.spec.ts",
+   "to": "service/core/annotations/motly_sdk_parity.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/motly.ts",
+   "to": "service/core/annotations/motly.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/notebook_lint.spec.ts",
+   "to": "service/reports/notebook_lint.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/notebook_lint.ts",
+   "to": "service/reports/notebook_lint.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/notebook_reader.spec.ts",
+   "to": "service/reports/notebook_reader.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/notebook.ts",
+   "to": "service/reports/notebook.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/old_key_forms.spec.ts",
+   "to": "service/core/annotations/old_key_forms.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/old_key_forms.ts",
+   "to": "service/core/annotations/old_key_forms.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/overlay_key.spec.ts",
+   "to": "service/core/overlay_key.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/overlay_key.ts",
+   "to": "service/core/overlay_key.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/package_load_deadline.spec.ts",
+   "to": "service/core/package_load_deadline.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/package_load_deadline.ts",
+   "to": "service/core/package_load_deadline.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/package_manifest.spec.ts",
+   "to": "service/core/package_manifest.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/package_manifest.ts",
+   "to": "service/core/package_manifest.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-cross",
+   "from": "service/package_name_case.spec.ts",
+   "to": "service/core/package_name_case.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/package_revision.spec.ts",
+   "to": "service/core/package_revision.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/package_revision.ts",
+   "to": "service/core/package_revision.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/physical_table_reads.spec.ts",
+   "to": "service/model/physical_table_reads.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/physical_table_reads.ts",
+   "to": "service/model/physical_table_reads.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/probe_compiler.spec.ts",
+   "to": "service/model/probe_compiler.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/probe_compiler.ts",
+   "to": "service/model/probe_compiler.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-cross",
+   "from": "service/query_metadata_typed_model_source.spec.ts",
+   "to": "service/model/query_metadata_typed_model_source.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/query_text_accepts.spec.ts",
+   "to": "service/core/query_text_accepts.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/query_text_calls.spec.ts",
+   "to": "service/core/query_text_calls.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/query_text.spec.ts",
+   "to": "service/core/query_text.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/query_text.ts",
+   "to": "service/core/query_text.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/quoting_catalog_path.spec.ts",
+   "to": "service/core/quoting_catalog_path.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/quoting_identifier.spec.ts",
+   "to": "service/core/quoting_identifier.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/quoting_injection.spec.ts",
+   "to": "service/core/quoting_injection.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/quoting_sql_string.spec.ts",
+   "to": "service/core/quoting_sql_string.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/quoting.spec.ts",
+   "to": "service/core/quoting.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/quoting.ts",
+   "to": "service/core/quoting.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/registry_keys.ts",
+   "to": "service/core/registry_keys.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/render_tag_findings_cache.spec.ts",
+   "to": "service/model/render_tag_findings_cache.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/render_tag_findings_cache.ts",
+   "to": "service/model/render_tag_findings_cache.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/render_tag_targets.spec.ts",
+   "to": "service/model/render_tag_targets.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/render_tag_targets.ts",
+   "to": "service/model/render_tag_targets.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-cross",
+   "from": "service/report_discovery_drops.spec.ts",
+   "to": "service/reports/report_discovery_drops.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/report_layout_parity.spec.ts",
+   "to": "service/reports/report_layout_parity.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/report_manifest.spec.ts",
+   "to": "service/reports/report_manifest.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/report_manifest.ts",
+   "to": "service/reports/report_manifest.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/report_root_index_case.spec.ts",
+   "to": "service/reports/report_root_index_case.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-cross",
+   "from": "service/report_tile_givens.spec.ts",
+   "to": "service/reports/report_tile_givens.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/report.spec.ts",
+   "to": "service/reports/report.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/report.ts",
+   "to": "service/reports/report.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/reserved_catalog_names.spec.ts",
+   "to": "service/core/reserved_catalog_names.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/reserved_catalog_names.ts",
+   "to": "service/core/reserved_catalog_names.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/retired_preaggregate.spec.ts",
+   "to": "service/core/annotations/retired_preaggregate.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/retired_preaggregate.ts",
+   "to": "service/core/annotations/retired_preaggregate.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/rollup_note.ts",
+   "to": "service/core/annotations/rollup_note.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-cross",
+   "from": "service/rollup_placement_key.spec.ts",
+   "to": "service/core/annotations/rollup_placement_key.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-cross",
+   "from": "service/route_class_differential.spec.ts",
+   "to": "service/core/annotations/route_class_differential.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/simulation.spec.ts",
+   "to": "service/core/simulation.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/simulation.ts",
+   "to": "service/core/simulation.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/source_extraction_infos.spec.ts",
+   "to": "service/model/source_extraction_infos.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/source_extraction.ts",
+   "to": "service/model/source_extraction.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-cross",
+   "from": "service/source_given_probe.spec.ts",
+   "to": "service/reports/source_given_probe.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-cross",
+   "from": "service/source_namespace.spec.ts",
+   "to": "service/model/source_namespace.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/translator_error.spec.ts",
+   "to": "service/model/translator_error.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/translator_error.ts",
+   "to": "service/model/translator_error.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/unresolved_table_problem.spec.ts",
+   "to": "service/model/unresolved_table_problem.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/unresolved_table_problem.ts",
+   "to": "service/model/unresolved_table_problem.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/variant_copy.ts",
+   "to": "service/core/variant_copy.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-cross",
+   "from": "service/version_scope_ownership.spec.ts",
+   "to": "service/core/version_scope_ownership.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "spec-named",
+   "from": "service/view_call.spec.ts",
+   "to": "service/core/view_call.spec.ts"
+  },
+  {
+   "phase": "M3",
+   "kind": "file",
+   "from": "service/view_call.ts",
+   "to": "service/core/view_call.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "build_plan_indexes_contract.spec.ts",
+   "to": "service/materialization/plan/build_plan_indexes_contract.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "build_plan_omitted_sources_contract.spec.ts",
+   "to": "service/materialization/plan/build_plan_omitted_sources_contract.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "ducklake_version.spec.ts",
+   "to": "service/connections/types/ducklake_version.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "ducklake_version.ts",
+   "to": "service/connections/types/ducklake_version.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "mark_rule_contract.spec.ts",
+   "to": "service/materialization/domain/mark_rule_contract.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "never_live_contract.spec.ts",
+   "to": "service/materialization/domain/never_live_contract.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "query_metadata_metrics.ts",
+   "to": "service/connections/query_metadata_metrics.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/azure_introspection.ts",
+   "to": "service/connections/azure_introspection.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/azure_paths.spec.ts",
+   "to": "service/connections/azure_paths.spec.ts",
+   "added": "2026-12-19"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/azure_paths.ts",
+   "to": "service/connections/azure_paths.ts",
+   "added": "2026-12-19"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/bigquery_request_timeout.spec.ts",
+   "to": "service/connections/bigquery_request_timeout.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/bigquery_request_timeout.ts",
+   "to": "service/connections/bigquery_request_timeout.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/bigquery_table_get.ts",
+   "to": "service/connections/bigquery_table_get.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/bigquery_truncation.spec.ts",
+   "to": "service/connections/bigquery_truncation.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/bigquery_truncation.ts",
+   "to": "service/connections/bigquery_truncation.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/build_targets_address_equality.spec.ts",
+   "to": "service/materialization/plan/build_targets_address_equality.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/build_targets_corpus.spec.ts",
+   "to": "service/materialization/plan/build_targets_corpus.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/build_targets_given_binding.spec.ts",
+   "to": "service/connections/build_targets_given_binding.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/cloud_storage_secret.ts",
+   "to": "service/connections/cloud_storage_secret.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/connection_azure_sas.spec.ts",
+   "to": "service/connections/connection_azure_sas.spec.ts",
+   "added": "2026-12-19"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/connection_config.spec.ts",
+   "to": "service/connections/connection_config.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/connection_config.ts",
+   "to": "service/connections/connection_config.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/connection_delete_recreate.spec.ts",
+   "to": "usecases/connection_delete_recreate.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/connection_digest_peers.spec.ts",
+   "to": "service/connections/connection_digest_peers.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/connection_digest_peers.ts",
+   "to": "service/connections/connection_digest_peers.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/connection_digest_readers.spec.ts",
+   "to": "service/connections/connection_digest_readers.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/connection_edit_lock.spec.ts",
+   "to": "usecases/connection_edit_lock.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/connection_federation.spec.ts",
+   "to": "service/connections/connection_federation.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/connection_fingerprint.spec.ts",
+   "to": "service/connections/connection_fingerprint.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/connection_public_view.spec.ts",
+   "to": "service/connections/connection_public_view.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/connection_public_view.ts",
+   "to": "service/connections/connection_public_view.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/connection_service.spec.ts",
+   "to": "usecases/connection_service.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/connection_service.ts",
+   "to": "usecases/connections.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/connection_type_remote.spec.ts",
+   "to": "service/connections/connection_type_remote.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/connection_type.spec.ts",
+   "to": "service/connections/connection_type.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/connection_type.ts",
+   "to": "service/connections/connection_type.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/connection_write_call_log.spec.ts",
+   "to": "service/connections/connection_write_call_log.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/connection.spec.ts",
+   "to": "service/connections/connection.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/connection.ts",
+   "to": "service/connections/connection.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/db_utils.spec.ts",
+   "to": "service/connections/db_utils.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/db_utils.ts",
+   "to": "service/connections/db_utils.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/destination_duckdb_resources.spec.ts",
+   "to": "service/duckdb/destination_duckdb_resources.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/destination_overlap.spec.ts",
+   "to": "service/connections/destination_overlap.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/destination_overlap.ts",
+   "to": "service/connections/destination_overlap.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/destination_session_pool_ducklake.spec.ts",
+   "to": "service/duckdb/destination_session_pool_ducklake.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/destination_session_pool.spec.ts",
+   "to": "service/duckdb/destination_session_pool.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/destination_session_pool.ts",
+   "to": "service/duckdb/destination_session_pool.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/destination_sessions.spec.ts",
+   "to": "service/duckdb/destination_sessions.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/destination_sessions.ts",
+   "to": "service/duckdb/destination_sessions.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/domain_hashed_names_golden.spec.ts",
+   "to": "service/extracts/domain_hashed_names_golden.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/duckdb_attached_system_schema.spec.ts",
+   "to": "service/duckdb/duckdb_attached_system_schema.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/duckdb_connection_parity.spec.ts",
+   "to": "service/connections/duckdb_connection_parity.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/duckdb_hard_close.spec.ts",
+   "to": "service/duckdb/duckdb_hard_close.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/duckdb_hard_close.ts",
+   "to": "service/duckdb/duckdb_hard_close.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/duckdb_instance_caps.ts",
+   "to": "service/duckdb/duckdb_instance_caps.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-hand",
+   "from": "service/duckdb_instance_isolation.spec.ts",
+   "to": "service/duckdb/duckdb_instance_isolation.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/duckdb_instance_lane.spec.ts",
+   "to": "service/duckdb/duckdb_instance_lane.spec.ts",
+   "added": "2026-12-19"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/duckdb_instance_memory.spec.ts",
+   "to": "service/duckdb/duckdb_instance_memory.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/duckdb_instance_memory.ts",
+   "to": "service/duckdb/duckdb_instance_memory.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/duckdb_instance_sharing.spec.ts",
+   "to": "service/duckdb/duckdb_instance_sharing.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/duckdb_instance_sharing.ts",
+   "to": "service/duckdb/duckdb_instance_sharing.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/duckdb_introspection.ts",
+   "to": "service/duckdb/duckdb_introspection.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/duckdb_isolation_scope.spec.ts",
+   "to": "service/connections/duckdb_isolation_scope.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/duckdb_lockdown.spec.ts",
+   "to": "service/duckdb/duckdb_lockdown.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/duckdb_lockdown.ts",
+   "to": "service/duckdb/duckdb_lockdown.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/duckdb_memory_budget.spec.ts",
+   "to": "service/duckdb/duckdb_memory_budget.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/duckdb_memory_budget.ts",
+   "to": "service/duckdb/duckdb_memory_budget.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/duckdb_memory_release.spec.ts",
+   "to": "service/duckdb/duckdb_memory_release.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/duckdb_memory_release.ts",
+   "to": "service/duckdb/duckdb_memory_release.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-hand",
+   "from": "service/duckdb_open_transaction_close_postgres.spec.ts",
+   "to": "service/duckdb/duckdb_open_transaction_close_postgres.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/duckdb_open_transaction.ts",
+   "to": "service/duckdb/duckdb_open_transaction.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/duckdb_pending_move_restart.spec.ts",
+   "to": "usecases/duckdb_pending_move_restart.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/duckdb_session_setup.ts",
+   "to": "service/duckdb/duckdb_session_setup.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/duckdb_spill.ts",
+   "to": "service/duckdb/duckdb_spill.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/duckdb_statement_cancel.spec.ts",
+   "to": "service/duckdb/duckdb_statement_cancel.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/duckdb_statement_gate.spec.ts",
+   "to": "service/duckdb/duckdb_statement_gate.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/duckdb_statement_gate.ts",
+   "to": "service/duckdb/duckdb_statement_gate.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/duckdb_stream_stall.spec.ts",
+   "to": "service/duckdb/duckdb_stream_stall.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/ducklake_attach_race_postgres.spec.ts",
+   "to": "service/duckdb/ducklake_attach_race_postgres.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/ducklake_attach_race.spec.ts",
+   "to": "service/duckdb/ducklake_attach_race.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/ducklake_attach_text.spec.ts",
+   "to": "service/connections/ducklake_attach_text.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/ducklake_catalog_sessions_postgres.spec.ts",
+   "to": "service/connections/ducklake_catalog_sessions_postgres.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/ducklake_catalog_unavailable.ts",
+   "to": "service/duckdb/ducklake_catalog_unavailable.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/ducklake_data_path.spec.ts",
+   "to": "service/connections/ducklake_data_path.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/ducklake_first_attach.spec.ts",
+   "to": "service/connections/types/ducklake_first_attach.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/ducklake_in_memory.spec.ts",
+   "to": "service/connections/ducklake_in_memory.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/ducklake_init_race.spec.ts",
+   "to": "service/connections/ducklake_init_race.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/ducklake_inlining_postgres.spec.ts",
+   "to": "service/connections/ducklake_inlining_postgres.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/ducklake_lazy_attach.spec.ts",
+   "to": "service/connections/ducklake_lazy_attach.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/ducklake_managed_attach.spec.ts",
+   "to": "service/connections/types/ducklake_managed_attach.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/ducklake_row_group_bound.spec.ts",
+   "to": "service/connections/types/ducklake_row_group_bound.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/ducklake_secret_renewal.spec.ts",
+   "to": "service/connections/ducklake_secret_renewal.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/ducklake_table_path.spec.ts",
+   "to": "service/connections/ducklake_table_path.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/ducklake_target_file_size.spec.ts",
+   "to": "service/connections/types/ducklake_target_file_size.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/extension_fetch_policy.spec.ts",
+   "to": "service/connections/extension_fetch_policy.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/extracts/databricks_build_session.spec.ts",
+   "to": "service/materialization/run/databricks_build_session.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/extracts/databricks_build_session.ts",
+   "to": "service/materialization/run/databricks_build_session.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/extracts/databricks_type.ts",
+   "to": "service/materialization/domain/databricks_type.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/extracts/duckdb_type.ts",
+   "to": "service/materialization/domain/duckdb_type.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/extracts/snowflake_session.spec.ts",
+   "to": "service/connections/types/snowflake_session.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/extracts/snowflake_session.ts",
+   "to": "service/connections/types/snowflake_session.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/extracts/staged_origin_read.spec.ts",
+   "to": "service/materialization/run/staged_origin_read.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/extracts/staged_origin_read.ts",
+   "to": "service/materialization/run/staged_origin_read.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/extracts/staged_origin_refusal.ts",
+   "to": "service/materialization/run/staged_origin_refusal.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/extracts/trino_row_stream.spec.ts",
+   "to": "service/materialization/run/trino_row_stream.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/extracts/trino_row_stream.ts",
+   "to": "service/materialization/run/trino_row_stream.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/extracts/trino_session.spec.ts",
+   "to": "service/connections/types/trino_session.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/extracts/trino_session.ts",
+   "to": "service/connections/types/trino_session.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/extracts/trino_type.ts",
+   "to": "service/materialization/domain/trino_type.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/gcp_impersonation.ts",
+   "to": "service/connections/gcp_impersonation.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/gcs_s3_utils.spec.ts",
+   "to": "service/connections/gcs_s3_utils.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/gcs_s3_utils.ts",
+   "to": "service/connections/gcs_s3_utils.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/google_credentials.spec.ts",
+   "to": "service/connections/google_credentials.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/google_credentials.ts",
+   "to": "service/connections/google_credentials.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/incremental_address_stability.spec.ts",
+   "to": "service/materialization/run/incremental_address_stability.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/incremental_compiler_contract.spec.ts",
+   "to": "service/materialization/plan/incremental_compiler_contract.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/incremental_dml_semantics.spec.ts",
+   "to": "service/materialization/run/incremental_dml_semantics.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/index_upstreams_golden.spec.ts",
+   "to": "service/connections/index_upstreams_golden.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/index_upstreams.spec.ts",
+   "to": "service/connections/index_upstreams.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/introspection_helpers.ts",
+   "to": "service/connections/introspection_helpers.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/introspection_sql.spec.ts",
+   "to": "service/connections/introspection_sql.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/introspection_sql.ts",
+   "to": "service/connections/introspection_sql.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/managed_catalog_scope_postgres.spec.ts",
+   "to": "service/connections/managed_catalog_scope_postgres.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/managed_catalog_scope.spec.ts",
+   "to": "service/connections/managed_catalog_scope.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/managed_catalog_scope.ts",
+   "to": "service/connections/managed_catalog_scope.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/materialization_summary_package.spec.ts",
+   "to": "service/connections/materialization_summary_package.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/mysql_session_guard.spec.ts",
+   "to": "service/connections/mysql_session_guard.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/mysql_session_guard.ts",
+   "to": "service/connections/mysql_session_guard.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/package_sandbox_use.spec.ts",
+   "to": "service/duckdb/package_sandbox_use.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/package_sandbox_use.ts",
+   "to": "service/duckdb/package_sandbox_use.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/passthrough_read.spec.ts",
+   "to": "service/materialization/run/passthrough_read.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/persist_bakes_contract.spec.ts",
+   "to": "service/materialization/plan/persist_bakes_contract.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/pg_attach_credentials_postgres.spec.ts",
+   "to": "service/connections/pg_attach_credentials_postgres.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/pg_attach_secret.spec.ts",
+   "to": "service/connections/pg_attach_secret.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/pg_client_config.spec.ts",
+   "to": "service/connections/pg_client_config.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/postgres_conninfo.spec.ts",
+   "to": "service/connections/postgres_conninfo.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/postgres_conninfo.ts",
+   "to": "service/connections/postgres_conninfo.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/preaggregation_grain_semantics.spec.ts",
+   "to": "service/materialization/plan/preaggregation_grain_semantics.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/proxy.ts",
+   "to": "service/connections/proxy.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/query_metadata.spec.ts",
+   "to": "service/connections/query_metadata.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/query_metadata.ts",
+   "to": "service/connections/query_metadata.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/record_column_type.ts",
+   "to": "service/connections/record_column_type.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/record_columns.spec.ts",
+   "to": "service/connections/record_columns.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/remote_path_dot_segments.spec.ts",
+   "to": "service/connections/remote_path_dot_segments.spec.ts",
+   "added": "2026-12-19"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/same_catalog_tables.spec.ts",
+   "to": "service/connections/same_catalog_tables.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/same_catalog_tables.ts",
+   "to": "service/connections/same_catalog_tables.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/secret_free_digest.spec.ts",
+   "to": "service/connections/secret_free_digest.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/secret_free_digest.ts",
+   "to": "service/connections/secret_free_digest.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/serve_verdict_package.spec.ts",
+   "to": "service/connections/serve_verdict_package.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/session_resource_limits.spec.ts",
+   "to": "service/duckdb/session_resource_limits.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/single_select.spec.ts",
+   "to": "service/duckdb/single_select.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/single_select.ts",
+   "to": "service/duckdb/single_select.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/snowflake_connection.spec.ts",
+   "to": "service/connections/snowflake_connection.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/snowflake_connection.ts",
+   "to": "service/connections/snowflake_connection.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/sqlserver_connection.spec.ts",
+   "to": "service/connections/sqlserver_connection.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/sqlserver_connection.ts",
+   "to": "service/connections/sqlserver_connection.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/statement_cancel.ts",
+   "to": "service/connections/statement_cancel.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/statement_timing.spec.ts",
+   "to": "service/duckdb/statement_timing.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/statement_timing.ts",
+   "to": "service/duckdb/statement_timing.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/statement_usage.spec.ts",
+   "to": "service/connections/statement_usage.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/statement_usage.ts",
+   "to": "service/connections/statement_usage.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/status_unrecoverable.spec.ts",
+   "to": "service/connections/status_unrecoverable.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/storage_destination_compile.spec.ts",
+   "to": "service/connections/storage_destination_compile.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/storage_destination_tables.spec.ts",
+   "to": "service/connections/storage_destination_tables.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/storage_destinations.spec.ts",
+   "to": "service/connections/storage_destinations.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-named",
+   "from": "service/storage_read.spec.ts",
+   "to": "service/duckdb/storage_read.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "file",
+   "from": "service/storage_read.ts",
+   "to": "service/duckdb/storage_read.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/strict_miss_contract.spec.ts",
+   "to": "service/materialization/run/strict_miss_contract.spec.ts"
+  },
+  {
+   "phase": "M4",
+   "kind": "spec-cross",
+   "from": "service/sync_view.spec.ts",
+   "to": "service/connections/sync_view.spec.ts",
+   "added": "2026-12-19"
+  }
+ ]
+}

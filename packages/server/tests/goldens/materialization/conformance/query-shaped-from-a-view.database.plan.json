@@ -1,30 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 28,
-              "line": 10
-            },
-            "start": {
-              "character": 0,
-              "line": 10
-            }
-          },
-          "url": "<pkg>/m.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"from_view\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "m.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"from_view\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "from_view"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "duckdb",
@@ -67,7 +43,6 @@
         "persist": {
           "name": "from_view"
         },
-        "persistSynonym": true,
         "sourceID": "from_view@<pkg>/m.malloy",
         "sourceName": "from_view",
         "storedColumns": [
@@ -102,15 +77,7 @@
       "from_view@<pkg>/m.malloy": "m.malloy"
     }
   },
-  "loadWarnings": [
-    {
-      "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"from_view\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`); write `#(materialize) name=\"from_view\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-      "model": "m.malloy",
-      "severity": "warn",
-      "subject": "from_view"
-    }
-  ],
+  "loadWarnings": [],
   "wirePlan": {
     "graphs": [
       {
@@ -130,6 +97,7 @@
     "refusedSources": {},
     "sources": {
       "from_view@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "from_view"
         },
@@ -160,9 +128,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "4250ea814a3dff950753ae0c1d232c25465baaa30ddfe31fc97e7db31327e426",
+        "sourceEntityId": "40929d95cdf41c202514229eb3aab49117bc0864a393753e94f0178948c95877",
         "sourceID": "from_view@<pkg>/m.malloy",
-        "sql": "sha256:d8e62dafc58844a2"
+        "sql": "sha256:2b62e7772c2f87d5"
       }
     }
   }

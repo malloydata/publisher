@@ -55,7 +55,6 @@ import {
 import type { LookupConnection } from "@malloydata/malloy/connection";
 import { AxiosError } from "axios";
 import { AsyncLocalStorage } from "async_hooks";
-import { createHash } from "crypto";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
@@ -215,8 +214,10 @@ import {
    sessionsPerDestination as destinationSessionsPerDestination,
 } from "./destination_sessions";
 import { openProxy, type ProxyEndpoint } from "./proxy";
+import { azureQualifiedPath } from "./azure_paths";
 import { quoteIdentifier, TablePath } from "./quoting";
 import { runSQLBounded } from "./bounded_sql";
+import { canonicalJson, sha256Hex, short } from "./address/digest";
 
 // One DuckDB instance per database file (duckdb_instance_sharing.ts).
 installDuckDBInstanceSharing();
@@ -471,6 +472,8 @@ export function isExpiredCredentialError(error: unknown): boolean {
 async function attachAzureStorage(
    connection: DuckDBConnection,
    attachedDb: AttachedDatabase,
+   owner: AttachmentOwner,
+   siblings: readonly AttachedDatabase[],
 ): Promise<void> {
    if (!attachedDb.azureConnection) {
       throw new Error(
@@ -485,7 +488,7 @@ async function attachAzureStorage(
    if (allowPrefix) allowForLockdown(connection, allowPrefix);
 
    // Extensions are loaded once in attachDatabasesToDuckDB.
-   const secretName = sanitizeSecretName(`azure_${attachedDb.name}`);
+   const secretName = azureSecretName(owner, attachedDb.name ?? "");
 
    let createSecretCommand: string;
 
@@ -506,6 +509,42 @@ async function attachAzureStorage(
       const escapedClientSecret = escapeSQL(config.clientSecret);
       const escapedAccountName = escapeSQL(config.accountName);
 
+      // Scoped, as a SAS attachment's is, to the attachment's account and
+      // directory: an unscoped secret would sign every `az://` read on the
+      // instance, another attachment's account included.
+      const dir = azureAllowPrefix(config.fileUrl);
+      const scope = dir
+         ? azureQualifiedPath(dir, config.accountName)
+         : undefined;
+      if (!scope) {
+         logger.warn(
+            `Azure file URL for ${attachedDb.name} names no container, or has a '.' or '..' segment; no secret is created and its blobs cannot be read as tables`,
+         );
+         return;
+      }
+      allowForLockdown(connection, scope);
+      // The file URL's own spelling too, when the azure extension reads it
+      // (`az://`, `abfss://`): author SQL written in it kept reading through
+      // this secret when it had no scope. Not when another service principal
+      // of this connection spells the same directory alike: DuckDB would sign
+      // it with whichever secret sorts first, so it gets no credential and
+      // the account-qualified path is the way to read it. An `https://` URL
+      // is httpfs's, and was never signed by it.
+      const scopes = [scope];
+      const ownSpelling = azureExtensionSpelling(config.fileUrl);
+      const sharedSpelling = siblings.some(
+         (other) =>
+            other !== attachedDb &&
+            other.type === "azure" &&
+            other.azureConnection?.authType === "service_principal" &&
+            azureExtensionSpelling(
+               other.azureConnection.fileUrl,
+            )?.toLowerCase() === ownSpelling?.toLowerCase(),
+      );
+      if (ownSpelling && ownSpelling !== scope && !sharedSpelling) {
+         scopes.push(ownSpelling);
+      }
+
       createSecretCommand = `
          CREATE OR REPLACE SECRET ${secretName} (
             TYPE azure,
@@ -513,7 +552,8 @@ async function attachAzureStorage(
             TENANT_ID '${escapedTenantId}',
             CLIENT_ID '${escapedClientId}',
             CLIENT_SECRET '${escapedClientSecret}',
-            ACCOUNT_NAME '${escapedAccountName}'
+            ACCOUNT_NAME '${escapedAccountName}',
+            SCOPE [${scopes.map((prefix) => `'${escapeSQL(prefix)}'`).join(", ")}]
          );
       `;
    } else if (config.authType === "sas_token") {
@@ -523,11 +563,24 @@ async function attachAzureStorage(
          );
       }
 
-      // httpfs reads the HTTPS SAS URL directly; no secret is needed.
-      logger.info(
-         `Azure SAS token configured for: ${attachedDb.name} (no secret needed, using direct URL)`,
-      );
-      return;
+      // The token lives in a secret scoped to the attachment's directory, so
+      // a model reads `az://` paths that carry no `sig=`: a table path is
+      // compiled into the SQL and the model, and answered back.
+      const scope = azureSasSecretScope(config.sasUrl);
+      if (!scope) {
+         logger.warn(
+            `Azure SAS URL for ${attachedDb.name} names no container, or has a '.' or '..' segment; no secret is created and its blobs cannot be read as tables`,
+         );
+         return;
+      }
+      allowForLockdown(connection, scope.path);
+      createSecretCommand = `
+         CREATE OR REPLACE SECRET ${secretName} (
+            TYPE azure,
+            CONNECTION_STRING '${escapeSQL(`AccountName=${scope.account};BlobEndpoint=${scope.endpoint};SharedAccessSignature=${scope.token}`)}',
+            SCOPE '${escapeSQL(scope.path)}'
+         );
+      `;
    } else {
       throw new Error(
          `Unsupported Azure auth type: ${config.authType} for: ${attachedDb.name}`,
@@ -555,16 +608,7 @@ async function attachAzureStorage(
  * that did not touch it, failing queries in flight against it.
  */
 export function attachmentDigest(config: object): string {
-   const canonical = JSON.stringify(config, (_key, value: unknown) =>
-      value !== null && typeof value === "object" && !Array.isArray(value)
-         ? Object.fromEntries(
-              Object.entries(value as Record<string, unknown>).sort(
-                 ([a], [b]) => (a < b ? -1 : a > b ? 1 : 0),
-              ),
-           )
-         : value,
-   );
-   return createHash("sha256").update(canonical).digest("hex");
+   return sha256Hex(canonicalJson(config));
 }
 
 /**
@@ -580,13 +624,19 @@ async function attachDatabasesToDuckDB(
    attachedDatabases: AttachedDatabase[],
    connectionName: string,
    generation: number,
+   environmentName?: string,
 ): Promise<void> {
+   const owner: AttachmentOwner = {
+      environment: environmentName ?? "",
+      connection: connectionName,
+   };
    // The object-storage types attach here; a database type attaches by its
    // registry entry.
    const storageAttachHandlers = {
       gcs: attachCloudStorage,
       s3: attachCloudStorage,
-      azure: attachAzureStorage,
+      azure: (connection: DuckDBConnection, attachedDb: AttachedDatabase) =>
+         attachAzureStorage(connection, attachedDb, owner, attachedDatabases),
    };
 
    // Generic attach session: autoinstall follows the deployment policy.
@@ -619,7 +669,12 @@ async function attachDatabasesToDuckDB(
             // An earlier generation attached it and this one no longer
             // declares it.
             try {
-               await detachAttachment(duckdbConnection, name, recorded.type);
+               await detachAttachment(
+                  duckdbConnection,
+                  name,
+                  recorded.type,
+                  owner,
+               );
                held.delete(name);
             } catch (error) {
                // Kept in the record, so the next generation tries again.
@@ -656,7 +711,12 @@ async function attachDatabasesToDuckDB(
                   // Attached by an earlier generation with other settings:
                   // replace it, or the edit would not take effect until a
                   // restart.
-                  await detachAttachment(duckdbConnection, name, recorded.type);
+                  await detachAttachment(
+                     duckdbConnection,
+                     name,
+                     recorded.type,
+                     owner,
+                  );
                   held.delete(name);
                } else if (await isDatabaseAttached(duckdbConnection, name)) {
                   held.set(
@@ -732,6 +792,7 @@ async function detachAttachment(
    duckdbConnection: DuckDBConnection,
    name: string,
    type: string,
+   owner: AttachmentOwner,
 ): Promise<void> {
    await duckdbConnection.runSQL(
       `DETACH DATABASE IF EXISTS ${quoteIdentifier(name, "duckdb")};`,
@@ -740,9 +801,11 @@ async function detachAttachment(
    const attached = connectionDialectOf(type)?.attached;
    const secret = attached
       ? attached.secretName?.(name)
-      : type === "gcs" || type === "s3" || type === "azure"
-        ? sanitizeSecretName(`${type}_${name}`)
-        : undefined;
+      : type === "azure"
+        ? azureSecretName(owner, name)
+        : type === "gcs" || type === "s3"
+          ? sanitizeSecretName(`${type}_${name}`)
+          : undefined;
    if (secret !== undefined) {
       await duckdbConnection.runSQL(`DROP SECRET IF EXISTS ${secret};`);
    }
@@ -784,8 +847,87 @@ function buildAzureFileUrl(
 }
 
 /**
+ * A service principal's file URL directory, as written, when DuckDB's azure
+ * extension reads that spelling (`az://`, `azure://`, `abfss://`): the
+ * prefix author SQL may name it by. Compared lower-cased.
+ */
+function azureExtensionSpelling(
+   fileUrl: string | undefined,
+): string | undefined {
+   const dir = azureAllowPrefix(fileUrl);
+   return dir && /^(?:az|azure|abfss?):\/\//i.test(dir) ? dir : undefined;
+}
+
+/** The environment and connection an attachment belongs to. */
+export interface AttachmentOwner {
+   environment: string;
+   connection: string;
+}
+
+/**
+ * An Azure attachment's secret name, unique to its environment, connection
+ * and attachment: readable, with a digest of the three so two owners whose
+ * names sanitize alike still get two secrets.
+ */
+export function azureSecretName(owner: AttachmentOwner, name: string): string {
+   // Its own preimage, kept: it names a DuckDB secret.
+   const digest = short(
+      sha256Hex(canonicalJson([owner.environment, owner.connection, name])),
+      12,
+   );
+   return sanitizeSecretName(
+      `azure_${owner.environment}_${owner.connection}_${name}_${digest}`,
+   );
+}
+
+/**
+ * A SAS attachment's secret: the account, the blob endpoint, the token, and
+ * the fully qualified `az://<account host>/<container>/<dir>/` it is scoped
+ * to (the SAS URL's own directory, its account included). Undefined when the
+ * URL names no container.
+ */
+function azureSasSecretScope(
+   sasUrl: string,
+):
+   | { account: string; endpoint: string; token: string; path: string }
+   | undefined {
+   const query = sasUrl.indexOf("?");
+   const token = query >= 0 ? sasUrl.slice(query + 1) : "";
+   const host = /^https?:\/\/([^/?#]+)/i.exec(sasUrl);
+   const dir = azureAllowPrefix(sasUrl);
+   const path = dir ? azureQualifiedPath(dir) : undefined;
+   if (!host || !path) return undefined;
+   return {
+      account: host[1].split(".")[0].toLowerCase(),
+      endpoint: `${host[0]}/`,
+      token,
+      path,
+   };
+}
+
+/**
+ * Where a model's `<attachment>.<blob>` table is read, as a DuckDB string
+ * literal: the blob's fully qualified `az://` path, which its attachment's
+ * scoped secret signs (for a SAS attachment, never the signed URL, whose
+ * `sig=` would be compiled into the SQL).
+ */
+function azureTablePath(
+   azureConn: ApiAzureConnection,
+   blobName: string,
+): string {
+   const url = buildAzureFileUrl(azureConn, blobName);
+   const read = azureQualifiedPath(url.split("?")[0], azureConn.accountName);
+   if (!read) {
+      throw new Error(
+         `Cannot read Azure blob ${blobName}: its path has a '.' or '..' segment, or its attachment's URL names no container or account`,
+      );
+   }
+   return `'${escapeSQL(read)}'`;
+}
+
+/**
  * Resolves Azure attached-database table paths: `azure_schema.blob_name` in
- * fetchTableSchema becomes the real Azure URL for the azure/httpfs extension.
+ * fetchTableSchema becomes a quoted path the azure extension reads.
  */
 class AzureDuckDBConnection extends DuckDBConnection {
    private azureDatabases: AttachedDatabase[];
@@ -815,10 +957,7 @@ class AzureDuckDBConnection extends DuckDBConnection {
          );
 
          if (azureDb) {
-            const azureUrl = buildAzureFileUrl(
-               azureDb.azureConnection!,
-               blobName,
-            );
+            const azureUrl = azureTablePath(azureDb.azureConnection!, blobName);
             logger.debug("Resolved Azure table path", {
                original: tablePath,
                resolved: azureUrl,
@@ -2105,6 +2244,7 @@ export function buildEnvironmentMalloyConfig(
             metadata.attachedDatabases,
             connectionName,
             generation,
+            metadata.environmentName,
          );
          // Evict a rejected run so a later lookup can retry: every attach handler
          // reaches the network, and a cached failure would make one transient
@@ -3300,7 +3440,6 @@ async function testDuckDBConnection(
             case "azure": {
                const azureConfig = attachedDb.azureConnection;
                if (azureConfig?.authType === "sas_token") {
-                  // SAS token is embedded in the URL — no DuckDB secret is created.
                   if (!azureConfig.sasUrl) {
                      throw new Error(
                         `Azure SAS token URL is missing for: ${attachedDb.name}`,

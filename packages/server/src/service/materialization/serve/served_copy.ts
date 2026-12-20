@@ -989,13 +989,12 @@ export function rerootDeclaration(
    if (renames === undefined) return undefined;
    const columns = r.columns ?? [];
    const redefined = timeframedColumns(columns, reserved);
-   // A cast column the inverse renames give an old name back cannot be read
-   // under its stored name after them: it is cast in a block of its own just
-   // ahead of them, and the renames then rename the cast field.
+   // A redefined column (a native cast, a faithful cast, a timeframe) the
+   // inverse renames give an old name back cannot be read under its stored
+   // name after them: it is redefined in a block of its own just ahead of
+   // them, and the renames then rename the redefined field.
    const renamedBack = inverselyRenamedColumns(kept, renamedStore);
-   const early = redefined.filter(
-      (c) => c.nativeCast !== undefined && renamedBack.has(c.name),
-   );
+   const early = redefined.filter((c) => renamedBack.has(c.name));
    const timeframed = redefined.filter((c) => !early.includes(c));
    const joinRenames = inlinedJoinRenames(inlined, [
       ...(r.reservedNames ?? []),
@@ -1081,7 +1080,7 @@ export function rerootDeclaration(
    // which would fail the whole served copy and send every source in the
    // model live: refuse this source's re-root alone instead. A pair table's renames go ahead of the include (above).
    if (ahead && renames !== "") return undefined;
-   // A hidden cast column renamed back would need its private name read
+   // A hidden redefined column renamed back would need its private name read
    // past the block that defines it: left to its fallback.
    if (early.some((c) => c.access !== undefined)) return undefined;
    const castAhead =

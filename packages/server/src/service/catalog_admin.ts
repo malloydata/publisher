@@ -19,7 +19,7 @@
 import { isDuckDBOutOfMemory } from "../driver_errors";
 import { settings } from "../settings";
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
-import { createHash, randomUUID } from "crypto";
+import { randomUUID } from "crypto";
 import { Client, type QueryConfig } from "pg";
 import type { components } from "../api";
 import { BadRequestError, ConflictError } from "../errors";
@@ -62,6 +62,7 @@ import {
 import {
    cleanupStorageFiles,
    dropStorageTable,
+   schemaExists,
 } from "./materialization/run/storage_admin";
 import { parseS3Endpoint } from "./gcs_s3_utils";
 import { canonicalSha } from "./package_revision";
@@ -106,6 +107,7 @@ import {
    parseOwnedTableComment,
    readDuckLakeTableStats,
 } from "./materialization";
+import { sha256Hex, short } from "./address/digest";
 
 type ApiConnection = components["schemas"]["Connection"];
 type DucklakeStorage = NonNullable<
@@ -978,11 +980,19 @@ export class CatalogAdmin {
             // before the statement it guards, as a load checks its table lock
             // before its commit.
             await assertHeld();
+            // A sync or destination declared since admission owns the schema now; checked in memory, in the tick the drop is sent.
+            this.refuseDestinationSchema(name, schema);
             await s.runSQL(
                `DROP SCHEMA IF EXISTS ${q(name)}.${q(schema)} CASCADE`,
             );
          }),
       );
+      // A landing that ran while the drop was in flight recorded a receipt for a schema the drop then removed.
+      const lake = this.connection(name, undefined);
+      for (const environment of this.environments?.getLoadedEnvironments() ??
+         []) {
+         environment.forgetLanded(lake, schema);
+      }
       logger.info("Dropped a schema from a DuckLake catalog", {
          catalog: name,
          schema,
@@ -1629,7 +1639,7 @@ export class CatalogAdmin {
       arrival?: Arrival<T>,
    ): Promise<T> {
       const key = tableLockName(catalog, schema, table);
-      const tag = `publisher-load:${createHash("sha256").update(key).digest("hex").slice(0, 16)}`;
+      const tag = `publisher-load:${short(sha256Hex(key), 16)}`;
       let lost = false;
       let locked = false;
       let client: Client;
@@ -1673,9 +1683,7 @@ export class CatalogAdmin {
          // Hashed here, since the statement below cannot take a bind parameter and must carry no request text.
          const lockId = BigInt.asIntN(
             64,
-            BigInt(
-               `0x${createHash("sha256").update(`arrive:${key}:${keyDigest}`).digest("hex").slice(0, 16)}`,
-            ),
+            BigInt(`0x${short(sha256Hex(`arrive:${key}:${keyDigest}`), 16)}`),
          );
          try {
             // Both timeouts are session state: statement_timeout is lifted so a role's own cannot cut the wait, and the implicit transaction rolls both back on a failed wait.
@@ -2186,7 +2194,8 @@ export class CatalogAdmin {
       if (body && Object.keys(body).length > 0) {
          throw badRequest("The request takes no body.");
       }
-      this.refuseDestinationSchema(name, schema);
+      // A compaction changes no row, so a sync's schema is allowed.
+      this.refuseDestinationSchema(name, schema, { syncs: false });
       return this.admitted(name, schema, table, undefined, async (lock) => {
          const { pg, pgAfterCommit, assertLockHeld, fence, tag } = lock;
          if (!(await liveTableExists(pg, name, schema, table))) {
@@ -2529,8 +2538,28 @@ export class CatalogAdmin {
       }
    }
 
+   /** A sync's schema is the one its landed tables are to go in, so an admin write there is refused, in memory, from the environments' configured syncs. */
+   private refuseSyncSchema(catalog: string, schema: string): void {
+      const lake = this.connection(catalog, undefined);
+      for (const environment of this.environments?.getLoadedEnvironments() ??
+         []) {
+         if (environment.syncSchemasIn(lake).includes(schema.toLowerCase())) {
+            throw new CatalogAdminError(
+               409,
+               "SCHEMA_IS_DESTINATION",
+               `'${schema}' is a sync's schema: environment '${environment.getEnvironmentName()}' declares a sync of that name, whose tables land there, so tables you write belong in another schema, created with PUT /catalogs/{catalog}/schemas/{schema}.`,
+            );
+         }
+      }
+   }
+
    /** A person's table in a destination's build schema would feed the incompatible-table rebuild and be served as the build's, and dropping the schema would remove every build table. */
-   private refuseDestinationSchema(catalog: string, schema: string): void {
+   private refuseDestinationSchema(
+      catalog: string,
+      schema: string,
+      { syncs = true }: { syncs?: boolean } = {},
+   ): void {
+      if (syncs) this.refuseSyncSchema(catalog, schema);
       const lake = this.connection(catalog, undefined);
       for (const environment of this.environments?.getLoadedEnvironments() ??
          []) {
@@ -3199,7 +3228,7 @@ function idempotencyKeyDigest(key: string | undefined): string | undefined {
          `'Idempotency-Key' must be 1 to ${MAX_IDEMPOTENCY_KEY} characters.`,
       );
    }
-   return createHash("sha256").update(key).digest("hex");
+   return sha256Hex(key);
 }
 
 /** A page position as a list's `after`: opaque to the caller, a snapshot id to this server. */
@@ -3688,19 +3717,6 @@ function refuseReserved(schema: string, hint = ""): void {
          `'${schema}' is a reserved schema name${hint}.`,
       );
    }
-}
-
-async function schemaExists(
-   session: DuckDBConnection,
-   catalog: string,
-   schema: string,
-): Promise<boolean> {
-   const found = await rows(
-      session,
-      `SELECT 1 FROM duckdb_schemas() WHERE database_name = '${escapeSQL(catalog)}' ` +
-         `AND schema_name = '${escapeSQL(schema)}'`,
-   );
-   return found.length > 0;
 }
 
 async function requireSchema(

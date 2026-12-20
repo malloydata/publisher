@@ -9,9 +9,9 @@
  * One fixture per shape the design names: the motivating extension of a
  * persisted source, a persisted source itself, joins at depth 1 and 2,
  * query stages (#2187's inline extension under a stage among them), `%{}`
- * embeds, `#(materialize)` tables reached only through a join, rollups, and every shape that must fail closed: a composite
- * anywhere, a given-reading persisted upstream, an upstream the plan
- * refuses.
+ * embeds, `#(materialize)` tables reached only through a join, rollups, a
+ * composite anywhere (which must fail closed), and a given-reading upstream
+ * the plan refuses (which has no table, so it lists nothing).
  */
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import { Malloy, Model as MalloyModel } from "@malloydata/malloy";
@@ -276,7 +276,7 @@ source: orders is ${ROWS} extend {
    it("lists a persisted join's table when the source's where: reads an optional given and that join", async () => {
       const plan = await load(`##! experimental { persistence givens }
 given: REGION :: string is null
-#@ persist name="accounts_t"
+#(materialize) name="accounts_t"
 source: accounts is ${ACCOUNTS} -> { select: * }
 
 source: orders is ${ROWS} extend {
@@ -289,26 +289,24 @@ source: orders is ${ROWS} extend {
       expect(
          entry(plan, "orders", "region_label").readsSourceEntityIds,
       ).toEqual([idOf(plan, "accounts")]);
-      // Today's compile keeps the join with the given unset, so A1 records
-      // it too. Were it simplified away, the struct walk (A2) still lists
-      // it: a reach computed with nothing recorded finds the same table.
+      // Malloy's lookups never see a `#(materialize)` table (it is not
+      // `persistent`), so A1 records nothing and the struct walk binds
+      // nothing; the declared reach lists it.
       const [dimension] = loaded!.pkg["indexedDimensions"];
-      expect(dimension.recorded).toEqual({
-         buildIds: [idOf(plan, "accounts")],
+      expect(dimension.recorded).toEqual({ buildIds: [] });
+      const [walked] = indexReaches([dimension], {
+         modelDefOf: (p) => loaded!.pkg.getModel(p)?.getModelDef(),
+         plan: loaded!.pkg.getBuildPlan(),
+         compilerKeys: planState().compilerKeys,
+         connectionDigests: planState().connectionDigests,
+         declaredSource: (id) => loaded!.pkg["mz"]["declaredSource"](id),
+         storesNothing: false,
       });
-      const [walked] = indexReaches(
-         [{ ...dimension, recorded: { buildIds: [] } }],
-         {
-            modelDefOf: (p) => loaded!.pkg.getModel(p)?.getModelDef(),
-            plan: loaded!.pkg.getBuildPlan(),
-            compilerKeys: planState().compilerKeys,
-            connectionDigests: planState().connectionDigests,
-            declaredSource: (id) => loaded!.pkg["mz"]["declaredSource"](id),
-            storesNothing: false,
-         },
-      );
       expect(walked.reach).toMatchObject({
-         bound: [{ sourceID: expect.stringMatching(/^accounts@/) }],
+         bound: [],
+         reachable: expect.arrayContaining([
+            expect.stringMatching(/^accounts@/),
+         ]),
       });
    });
 
@@ -339,10 +337,10 @@ source: joined is ${ROWS} extend {
       ).toBeNull();
    });
 
-   it("is null for a persisted upstream whose relation reads a given (its build is refused)", async () => {
+   it("lists nothing for a persisted upstream whose relation reads a given: its build is refused, so it has no table", async () => {
       const plan = await load(`##! experimental { persistence givens }
 given: REGION :: string is 'east'
-#@ persist name="scoped_t"
+#(materialize) name="scoped_t"
 source: scoped is ${ROWS} -> { where: region = $REGION; select: * }
 
 source: scoped_live is scoped extend {
@@ -351,13 +349,18 @@ source: scoped_live is scoped extend {
 }
 `);
       expect(
+         Object.keys(plan.refusedSources ?? {}).some((id) =>
+            id.startsWith("scoped@"),
+         ),
+      ).toBe(true);
+      expect(
          entry(plan, "scoped_live", "region_label").readsSourceEntityIds,
-      ).toBeNull();
+      ).toEqual([]);
    });
 
-   it("records, at load, the build ID the plan files each table under", async () => {
+   it("records no build ID at load for a #(materialize) table, and lists it by the declared reach", async () => {
       const plan = await load(`${FLAG}
-#@ persist name="orders_t"
+#(materialize) name="orders_t"
 source: orders is ${ROWS} -> { select: * }
 
 source: orders_live is orders extend {
@@ -366,7 +369,10 @@ source: orders_live is orders extend {
 }
 `);
       const recorded = loaded!.pkg["indexedDimensions"].map((d) => d.recorded);
-      expect(recorded).toEqual([{ buildIds: [idOf(plan, "orders")] }]);
+      expect(recorded).toEqual([{ buildIds: [] }]);
+      expect(
+         entry(plan, "orders_live", "region_label").readsSourceEntityIds,
+      ).toEqual([idOf(plan, "orders")]);
    });
 
    it("is [] for an index that reads no planned table", async () => {
@@ -390,9 +396,9 @@ source: orders_live is orders extend {
       });
    });
 
-   it("is null when a persisted struct's connection has no digest the plan addressed by", async () => {
+   it("reaches a #(materialize) table without the connection digests Malloy's persistent structs need", async () => {
       const plan = await load(`${FLAG}
-#@ persist name="orders_t"
+#(materialize) name="orders_t"
 source: orders is ${ROWS} -> { select: * }
 source: orders_live is orders extend {
    #(index)
@@ -410,7 +416,13 @@ source: orders_live is orders extend {
          declaredSource: (id) => loaded!.pkg["mz"]["declaredSource"](id),
          storesNothing: false,
       });
-      expect(reach.reach).toEqual({ unknown: "digest_missing" });
+      expect(reach.reach).toEqual({
+         bound: [],
+         reachable: [
+            expect.stringMatching(/^orders@/),
+            expect.stringMatching(/^orders_live@/),
+         ],
+      });
    });
 });
 
@@ -529,9 +541,9 @@ describe("the query-shape promise", () => {
 #(secure)
 given: TENANT :: string
 
-#@ persist name="orders_t"
+#(materialize) name="orders_t"
 source: orders_base is ${ROWS} -> { select: * }
-#@ persist name="accounts_t"
+#(materialize) name="accounts_t"
 source: accounts is ${ACCOUNTS} -> { select: * }
 
 #(access_filter) region = $TENANT
@@ -553,7 +565,11 @@ source: orders is orders_base extend {
       const e = entry(plan, "orders", "region_label");
       expect(e.requiredFilterDimensions).toEqual(["region"]);
       const listed = new Set(e.readsSourceEntityIds ?? []);
-      expect(listed.size).toBeGreaterThan(0);
+      // The served copy re-roots both `#(materialize)` tables, the join's
+      // included, so both are listed.
+      expect([...listed].sort()).toEqual(
+         [idOf(plan, "orders_base"), idOf(plan, "accounts")].sort(),
+      );
       const keys = planState().compilerKeys;
       const byBuildId = new Map<string, string>();
       for (const s of Object.values(plan.sources ?? {})) {
@@ -592,6 +608,8 @@ source: orders is orders_base extend {
             }
          }
       }
-      expect(checked).toBeGreaterThan(0);
+      // Malloy's own manifest never sees a `#(materialize)` table (it is not
+      // `persistent`): every substitution is the served copy's, listed above.
+      expect(checked).toBe(0);
    });
 });

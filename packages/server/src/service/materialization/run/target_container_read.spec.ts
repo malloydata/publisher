@@ -468,7 +468,6 @@ describe("DuckDB: duckdb_schemas()", () => {
 describe("a build's container precheck", () => {
    const refused = ConnectionPoolExhaustedError.forSessions({
       connection: "pg",
-      lane: "metadata",
       class: "query",
       catalogConnection: true,
       cap: 5,

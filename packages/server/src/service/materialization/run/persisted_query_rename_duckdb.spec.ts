@@ -42,7 +42,7 @@ const WAREHOUSE = {
 const MODEL = [
    "##! experimental.persistence",
    `source: base is warehouse.sql("SELECT 'fresh' AS who")`,
-   "#@ persist",
+   "#(materialize)",
    "query: top is base -> { group_by: who }",
    "",
 ].join("\n");
@@ -185,12 +185,12 @@ describe("a persisted named query's table name", () => {
          [
             "##! experimental.persistence",
             `source: orders is warehouse.sql("SELECT 'view' AS who") extend {`,
-            "  #@ persist",
+            "  #(materialize)",
             "  view: top is { group_by: who }",
             "}",
-            "#@ persist",
+            "#(materialize)",
             `source: orders_top is warehouse.sql("SELECT 'source' AS who") -> { group_by: who }`,
-            "#@ persist",
+            "#(materialize)",
             `query: orders__top is warehouse.sql("SELECT 'query' AS who") -> { group_by: who }`,
             "",
          ].join("\n"),

@@ -60,6 +60,7 @@ import type { BuildPlanPackage } from "./domain/plan_input";
 import {
    collisionGateLines,
    freshnessGateFindings,
+   freshnessGateLines,
    invalidFindingLines,
    loadGateText,
    nearMissGateLines,
@@ -70,6 +71,7 @@ import type { FreshnessCheckFinding } from "./plan/freshness_checks";
 import { incrementalPolicyAdvisories } from "./plan/incremental_policy";
 import type { PersistNameProblem } from "./domain/package_plan";
 import type { PlannedExtract } from "./domain/extract_generation";
+import { entryGeneration } from "./domain/generation";
 import { type Snapshot } from "./domain/binding";
 import { type ServeVerdict } from "./serve/serve_verdict";
 import { withDeclaredFreshness } from "./domain/freshness";
@@ -231,6 +233,9 @@ export type PackageMaterializationView = Omit<
       (typeof BINDING_VIEW_MEMBERS)[number]
    >;
 };
+
+/** No planned extracts: one list, so a memo over it holds. */
+const NO_PLANNED_EXTRACTS: readonly PlannedExtract[] = Object.freeze([]);
 
 export class PackageMaterialization {
    /**
@@ -830,9 +835,8 @@ export class PackageMaterialization {
 
    /**
     * The package schedule when this server's scheduler arms it, else
-    * undefined: the scheduler is off, a host owns the binding (a manifest
-    * location, or one bound before), or the persistence policy disarms it
-    * (a schedule beside a window).
+    * undefined: the scheduler is off, or {@link scheduleDisarmedReason}
+    * names why it is not armed.
     */
    private armedSchedule(
       schedule: string | null | undefined,
@@ -840,37 +844,61 @@ export class PackageMaterialization {
       if (!schedule || getMaterializationSchedulerConfig() === null) {
          return undefined;
       }
-      if (this.hostOwned) return undefined;
       try {
-         const metadata = this.owner.metadata();
-         if (metadata.manifestLocation) return undefined;
-         if (this.persistencePolicyWarnings().length > 0) return undefined;
-         // A published version arms a package-scoped schedule only while it
-         // is its package's `latest`; a version-scoped one, always
-         // (schedule_eligibility.ts, as the scheduler reads it). Until the
-         // version rows are read, which version that is is not known, so no
-         // package-scoped due time is claimed.
-         const versionId = this.owner.versionId();
-         if (versionId !== undefined) {
-            const scope = scopeOf(metadata.scope, metadata.materialization);
-            if (scope === null) return undefined;
-            const packageName = this.owner.packageName();
-            const versions = this.deploymentFacts?.versionsOf?.(packageName);
-            if (
-               scope !== "version" &&
-               (versions === undefined ||
-                  scheduledVersions(
-                     versions.filter((v) => !v.archived),
-                     (name) => this.deploymentFacts?.latestOf?.(name),
-                  ).get(packageName)?.versionId !== versionId)
-            ) {
-               return undefined;
-            }
-         }
+         // Until the version rows are read, which version is `latest` is
+         // not known, so no package-scoped due time is claimed.
+         return this.disarmedReason() === undefined ? schedule : undefined;
       } catch {
          return undefined;
       }
-      return schedule;
+   }
+
+   /**
+    * Why a scheduler would not arm this package's declared schedule, read
+    * from the package alone; undefined when it would. `host_owned`: a host
+    * owns the binding (a manifest location, or one bound before).
+    * `invalid_policy`: the persistence policy disarms it (a schedule beside
+    * a window). `not_latest`: a published version that is not its package's
+    * `latest`, under a package-scoped schedule, which arms only for
+    * `latest`; a version-scoped one arms on every version
+    * (schedule_eligibility.ts, as the scheduler reads it). Until the
+    * version rows are read, which version is `latest` is not known: no
+    * reason is given, and the scheduler's own sweep answers. Throws when
+    * the package's metadata cannot be read.
+    */
+   scheduleDisarmedReason():
+      | "host_owned"
+      | "invalid_policy"
+      | "not_latest"
+      | undefined {
+      const reason = this.disarmedReason();
+      return reason === "latest_unknown" ? undefined : reason;
+   }
+
+   /** {@link scheduleDisarmedReason}, with an unread `latest` named. */
+   private disarmedReason():
+      | "host_owned"
+      | "invalid_policy"
+      | "not_latest"
+      | "latest_unknown"
+      | undefined {
+      if (this.hostOwned) return "host_owned";
+      const metadata = this.owner.metadata();
+      if (metadata.manifestLocation) return "host_owned";
+      if (this.persistencePolicyWarnings().length > 0) return "invalid_policy";
+      const versionId = this.owner.versionId();
+      if (versionId === undefined) return undefined;
+      const scope = scopeOf(metadata.scope, metadata.materialization);
+      if (scope === null) return "invalid_policy";
+      if (scope === "version") return undefined;
+      const packageName = this.owner.packageName();
+      const versions = this.deploymentFacts?.versionsOf?.(packageName);
+      if (versions === undefined) return "latest_unknown";
+      const latest = scheduledVersions(
+         versions.filter((v) => !v.archived),
+         (name) => this.deploymentFacts?.latestOf?.(name),
+      ).get(packageName)?.versionId;
+      return latest === versionId ? undefined : "not_latest";
    }
 
    /**
@@ -949,7 +977,7 @@ export class PackageMaterialization {
       if (!accepts.call(this.owner, entries, extract)) return 0;
       let generation = 0;
       for (const entry of entries) {
-         const g = entry.extract?.generation;
+         const g = entryGeneration(entry);
          if (
             typeof g === "number" &&
             g > generation &&
@@ -1202,7 +1230,8 @@ export class PackageMaterialization {
       try {
          return this.plan.extractPlan;
       } catch {
-         return [];
+         // One empty list, so a memo over it holds while the plan is made.
+         return NO_PLANNED_EXTRACTS;
       }
    }
 
@@ -1514,17 +1543,20 @@ export class PackageMaterialization {
    /**
     * The freshness checks' findings (plan/freshness_checks.ts) over the
     * plan in force, its facts, the package's `materialization` and its
-    * models' `#(index)` dimensions, as package warnings: each warns for one
-    * release before it fails the load.
+    * models' `#(index)` dimensions that only warn: a structural chain link.
+    * Every other one fails the load ({@link loadGateText}), so one here was
+    * found after the gate, and is a warning too.
     */
    freshnessCheckWarnings(): ApiPackageWarning[] {
-      return warnings.freshnessCheckWarnings(this.freshnessCheckFindings());
+      return warnings.freshnessCheckWarnings(this.freshnessCheckFindings(), {
+         servedLate: true,
+      });
    }
 
    /**
-    * The findings behind {@link freshnessCheckWarnings}, each with whether
-    * it fails the load once the checks are enforced (a structural chain
-    * link never does). None while the plan is failed: a package whose plan
+    * The findings behind {@link freshnessCheckWarnings} and the load gate,
+    * each with whether it fails the load (a structural chain link never
+    * does). None while the plan is failed: a package whose plan
     * fails is not checked. Over the stored entries and the planned
     * extracts: the plan the memo holds changes when either does.
     */
@@ -1534,8 +1566,9 @@ export class PackageMaterialization {
       // The checks read the extracts' entries too (check 9 holds an
       // extract's freshness.max to the schedule as a stored table's), once
       // they are planned; until then the stored entries alone.
+      const extracts = this.plannedExtracts();
       const plan =
-         this.plannedExtracts().length > 0
+         extracts.length > 0
             ? this.plan.servedBuildPlan(stored ?? EMPTY_SERVED_PLAN)
             : stored;
       const facts = this.plan.freshnessFacts;
@@ -1548,6 +1581,7 @@ export class PackageMaterialization {
       if (
          memo &&
          memo.plan === plan &&
+         memo.extracts === extracts &&
          memo.facts === facts &&
          memo.models === models &&
          memo.config === config
@@ -1559,15 +1593,38 @@ export class PackageMaterialization {
          materialization,
          indexFreshnessFactsOf(models, stored, facts),
          warnings.scheduleGapSeconds,
+         // The metadata may be a PATCH's, newer than the policy the plan
+         // was derived under: judge the policy in the metadata, the
+         // extracts' own freshness.max included, which the extract scan
+         // judged under publisher.json.
+         true,
+         extracts,
       );
-      this.freshnessFindingsMemo = { plan, facts, models, config, findings };
+      this.freshnessFindingsMemo = {
+         plan,
+         extracts,
+         facts,
+         models,
+         config,
+         findings,
+      };
       return findings;
+   }
+
+   /**
+    * The enforceable freshness findings, one coded line each, or "" when
+    * there is none: the freshness part of {@link loadGateText}, which a
+    * PATCH that edits the policy is judged by.
+    */
+   formatFreshnessGateText(): string {
+      return freshnessGateLines(this.freshnessCheckFindings()).join("\n");
    }
 
    /** {@link freshnessCheckFindings}' last answer, and what it was over. */
    private freshnessFindingsMemo:
       | {
            plan: unknown;
+           extracts: unknown;
            facts: unknown;
            models: unknown;
            config: string;
@@ -1607,10 +1664,13 @@ export class PackageMaterialization {
     * The load gate's text, or "" when the package is valid: the one text
     * (plan/load_gate_text.ts) over this load's plan, its models' own lines
     * and the raw text's `name=` problems, the same a run over the files, a
-    * re-derivation and a package compile read off the plan they derive.
+    * re-derivation and a package compile read off the plan they derive;
+    * then each enforceable freshness finding ({@link freshnessCheckFindings}),
+    * which reads the package's `materialization` too, as a package compile
+    * does (`loadVerdictOfPlan`).
     */
    loadGateText(nameProblems: readonly PersistNameProblem[]): string {
-      return loadGateText(
+      const plan = loadGateText(
          {
             plan: this.plan.buildPlan,
             annotationFindings: this.plan.annotationFindings,
@@ -1627,6 +1687,9 @@ export class PackageMaterialization {
             versionScoped: this.plan.versionOwnsTables(),
          },
       );
+      return [plan, ...freshnessGateLines(this.freshnessCheckFindings())]
+         .filter(Boolean)
+         .join("\n");
    }
 
    /** Each model's misspelled materialization routes, one line each. */

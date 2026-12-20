@@ -9,8 +9,8 @@
  *
  * The drift is made after the build with a real `ALTER TABLE`, and the
  * table's types are then read from its warehouse as a package's bind reads
- * them (`observeDatabaseColumns`), for each mechanism: `#(materialize)`,
- * `#@ persist` and a rollup.
+ * them (`observeDatabaseColumns`), for each mechanism: `#(materialize)` over a
+ * table, a query-shaped `#(materialize)` and a rollup.
  *
  * | Column | Live      | Stored      |
  * | ------ | --------- | ----------- |
@@ -21,10 +21,10 @@
  * | flag   | BOOLEAN   | INTEGER     |
  * | d2     | DATE      | TIMESTAMP   |
  *
- * A `#(materialize)` or `#@ persist` table that no longer matches the
- * contract its build recorded is not bound, so every query answers live. A
- * rollup whose column drifted is read through a typed source, so only a
- * query reading that column answers live
+ * A `#(materialize)` table that no longer matches the contract its build
+ * recorded is not bound, so every query answers live. A rollup whose column
+ * drifted is read through a typed source, so only a query reading that
+ * column answers live
  * (database_table_drift_substituted.component.spec.ts holds every drift kind
  * on a rollup, a persisted view and a persisted query).
  */
@@ -72,14 +72,14 @@ source: ${name} is ev extend {
       materialize: true,
    },
    {
-      label: "#@ persist",
+      label: "query-shaped #(materialize)",
       model: (name: string, measure: string) =>
-         `#@ persist
+         `#(materialize)
 source: ${name} is ev -> { select: * } extend {
   measure: total is ${measure}
 }
 `,
-      materialize: false,
+      materialize: true,
    },
 ] as const;
 

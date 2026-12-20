@@ -133,11 +133,13 @@ describe("a rebind of the same manifest", () => {
       expect(reloads.mock.calls.length).toBe(packageCompiles);
       expect(copyCount()).toBe(copyCompiles);
       expect(pkg.getModel("m.malloy")).toBe(model);
-      expect(pkg.materialization().binding.getBuildManifestEntries()).toEqual({
-         [Object.keys(manifest("x"))[0]]: expect.objectContaining({
-            tableName: expect.stringContaining("summary_a"),
-         }),
-      });
+      // Under its address, and the key the compiler files it by.
+      const entries = pkg.materialization().binding.getBuildManifestEntries();
+      expect(Object.keys(entries ?? {})).toContain(
+         Object.keys(manifest("x"))[0],
+      );
+      expect(Object.keys(entries ?? {})).toHaveLength(2);
+      expect(JSON.stringify(entries).match(/summary_a/g)).toHaveLength(2);
 
       // A real change over a bound package: one package compile, and one
       // served-copy compile (not one over the old tables, discarded, then

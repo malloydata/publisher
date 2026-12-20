@@ -19,6 +19,43 @@ import type { EnvironmentName } from "./identity";
 
 type ApiEnvironment = components["schemas"]["Environment"];
 type ApiServerStatus = components["schemas"]["ServerStatus"];
+type ApiPackageMaterializationSchedule =
+   components["schemas"]["PackageMaterializationSchedule"];
+type ApiMaterializationSchedulerStatus =
+   components["schemas"]["MaterializationSchedulerStatus"];
+
+/**
+ * The standalone materialization scheduler, as a package's resource reads
+ * it. Attached to the store only while a scheduler runs.
+ */
+export interface MaterializationScheduleReader {
+   /**
+    * Where it holds one package's or version's schedule; `cron` is the one
+    * the package declares.
+    */
+   scheduleStatus(
+      target: {
+         environmentName: string;
+         packageName: string;
+         versionId?: string;
+      },
+      cron: string,
+   ): ApiPackageMaterializationSchedule;
+   /**
+    * What its last sweep recorded for one package's or version's schedule;
+    * undefined when no sweep has reached it.
+    */
+   recordedSchedule(
+      target: {
+         environmentName: string;
+         packageName: string;
+         versionId?: string;
+      },
+      cron: string,
+   ): ApiPackageMaterializationSchedule | undefined;
+   /** Its bounds and its schedules by state, for `/status`. */
+   schedulerStatus(): ApiMaterializationSchedulerStatus;
+}
 
 /**
  * The body of `GET /status` and `get_status`: the API schema, with the fields
@@ -96,10 +133,14 @@ export interface EnvironmentAdmin extends EnvironmentCatalog {
       payload: ApiEnvironment,
    ): Promise<Environment>;
    deleteEnvironment(environmentName: string): Promise<Environment | undefined>;
+   /** The environment as the routes answer it, with its syncs in their public view. */
+   serializeEnvironment(environment: Environment): Promise<ApiEnvironment>;
 }
 
 /** Package publish and delete, for the package routes. */
 export interface PackageAdmin extends PackageLookup, ConfigFreezeReader {
+   /** The running scheduler; undefined when none runs. */
+   materializationScheduler?(): MaterializationScheduleReader | undefined;
    /** Returns the ids of the versions it deleted (see deletePackage). */
    deletePackageFromDatabase(
       environmentName: string,

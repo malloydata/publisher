@@ -220,7 +220,8 @@ async function denyHiddenAsNotQueryable<T>(
 /** What /compile needs from the Environment it runs in. */
 export interface CompileSourceHost {
    environmentName: string;
-   environmentPath: string;
+   /** Where the unversioned package is read: its source directory when watched. */
+   packageRoot(packageName: string): string;
    withPackageLock<T>(packageName: string, fn: () => Promise<T>): Promise<T>;
    /** Load (or return) the package; the caller already holds its lock. */
    loadPackageLocked(packageName: string): Promise<Package>;
@@ -571,7 +572,7 @@ async function openCompileContext(
    // path-injection sanitizer recognises.
    const packagePath = versioned
       ? versioned.getPackagePath()
-      : safeJoinUnderRoot(host.environmentPath, packageName);
+      : host.packageRoot(packageName);
    const modelPath = safeJoinUnderRoot(packagePath, modelName);
    // "append": a virtual file beside the model (so relative imports resolve)
    // holding the model plus the source. "file" (and "package" with a
@@ -1598,6 +1599,39 @@ function finalQueryIsCallers(
    return (queryList?.length ?? 0) > 0;
 }
 
+/**
+ * The SQL serving runs for append-scope text a stored table answers, routed
+ * by the served model as the query route routes it (`Model.routedSql`), or
+ * undefined when it answers live, so the compile's own SQL stands. The
+ * compile's runtime substitutes only what Malloy's build manifest names,
+ * never a table the served copy reads. Only at "append", where the caller's
+ * text is an ad-hoc query on the served model; a whole file is not the
+ * model serving runs, and an extract's re-rooted view call already reads
+ * its stored copy.
+ */
+async function servedSql(
+   ctx: CompileContext,
+   rerootedViewCall: boolean,
+): Promise<string | undefined> {
+   if (ctx.scope !== "append" || rerootedViewCall) return undefined;
+   if (ctx.source === undefined || !plansAnyTable(ctx.pkg)) return undefined;
+   const served = ctx.pkg.getModel(ctx.modelName);
+   if (!served?.getModelDef()) return undefined;
+   try {
+      return await served.routedSql(ctx.source, ctx.givens);
+   } catch (error) {
+      // A bad given is the caller's error, as in the compile's own SQL.
+      if (isRuntimeGivenError(error)) throw error;
+      // Only a preview: one the served model cannot route keeps the
+      // compile's own SQL rather than failing a compile that succeeded.
+      logger.debug("compile.served_sql.fell_back_to_live", {
+         modelPath: ctx.modelName,
+         error: error instanceof Error ? error.message : String(error),
+      });
+      return undefined;
+   }
+}
+
 async function compileVirtualFile(
    ctx: CompileContext,
    /** A notebook's model: the virtual file extends it rather than loading alone. */
@@ -1725,7 +1759,9 @@ async function compileVirtualFile(
       if (includeSql && hasRunnable && (governed || queryMaterializer)) {
          try {
             if (governed) {
+               // Compiled first, so a bad given is refused as before.
                sql = await compiledSQL(governed, { givens });
+               sql = (await servedSql(ctx, rerooted !== undefined)) ?? sql;
             } else if (queryMaterializer) {
                // The SQL is withheld, but its givens are still bound, as
                // the SQL's compile would bind them: a given with no value
@@ -2089,6 +2125,7 @@ async function loadPackageInWorker(ctx: CompileContext) {
          ...(ctx.pkg.getVersionId() !== undefined
             ? { publishedVersion: true }
             : {}),
+         ...ctx.pkg.storedAddressVersion(),
          // The lint below reports the entities' findings, as a reload does.
          withEntities: true,
          replacement:

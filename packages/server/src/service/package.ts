@@ -95,6 +95,8 @@ import {
 } from "./connection_type";
 import { UnknownConnectionKeys } from "./address/stored_identity";
 import { storedAddressPortOf } from "./stored_address_port";
+import type { VersionFiles } from "./versions/package_content_hash";
+import { droppedEntryWarnings } from "./versions/version_file_hashes";
 import {
    readTargetContainers,
    readUpstreamSchemas,
@@ -117,7 +119,6 @@ import {
    targetContainerKey,
    type TargetContainerReadings,
 } from "./materialization/domain/target_containers";
-import { createHash } from "crypto";
 import * as fs from "fs/promises";
 import { realpathSync } from "fs";
 import * as path from "path";
@@ -409,6 +410,7 @@ import {
    inheritSessionCapConnections,
    sessionCapFindingsOf,
 } from "./sessions/cap_findings";
+import { sha256Hex } from "./address/digest";
 
 type ApiDatabase = components["schemas"]["Database"];
 type ApiModel = components["schemas"]["Model"];
@@ -1776,21 +1778,14 @@ export class Package implements LoadGatedPackage {
    }
 
    /**
-    * Remove a staged package directory whose load failed. Never a watch-mode
-    * symlink: removing it would unmount the package on a half-typed save until
-    * a restart. Never throws.
+    * Remove a staged package directory whose load failed: one the caller
+    * created, never a package's own folder or a watched source directory
+    * (see `cleanupDirectoryOnFailure`). Never throws.
     */
    private static async removeFailedPackageDirectory(
       packagePath: string,
    ): Promise<void> {
       try {
-         const stat = await fs.lstat(packagePath).catch(() => null);
-         if (stat?.isSymbolicLink()) {
-            logger.info(
-               `Skipping cleanup of symlinked package path on failure: ${packagePath}`,
-            );
-            return;
-         }
          await fs.rm(packagePath, { recursive: true, force: true });
          logger.info(`Cleaned up failed package directory: ${packagePath}`);
       } catch (cleanupError) {
@@ -2310,6 +2305,16 @@ export class Package implements LoadGatedPackage {
             withEntities: true,
             readWorkflows: { bundledSkillNames: BUNDLED_SKILL_NAMES },
             ...(versionId !== undefined ? { publishedVersion: true } : {}),
+            ...(versionId !== undefined
+               ? {
+                    version: {
+                       versionId,
+                       ...(inputs?.versionFiles
+                          ? { files: inputs.versionFiles }
+                          : {}),
+                    },
+                 }
+               : {}),
             ...(refreshSchemas ? { refreshSchemas: true } : {}),
             // A published version's inferred contract, captured from what
             // this compile reads (docs/inputs.md, §2).
@@ -2527,6 +2532,8 @@ export class Package implements LoadGatedPackage {
          modelPolicy,
       );
       pkg.dryRun = dryRun;
+      // What its tables' addresses fold for its files, as its load's did.
+      pkg.versionFiles = inputs?.versionFiles;
       pkg.compiledFrom = pkg.compiledFromOf(models, outcome.fileDigests);
       pkg.refreshesUpstreamSchemas = refreshSchemas;
       pkg.inputs = inputs?.contract
@@ -3322,10 +3329,38 @@ export class Package implements LoadGatedPackage {
          environmentName: this.environmentName,
          packageName: this.packageName,
          versionId: this.getVersionId(),
-         // No store keeps a version's file hashes yet: a published version
-         // folds its id wherever a source reads one of its files.
+         ...(this.versionFiles ? { files: this.versionFiles } : {}),
          unknownKeys: this.unknownConnectionKeys,
       });
+   }
+
+   /**
+    * The file manifest the published version it is was published with
+    * (`versions.files`); none for a version published before it was kept,
+    * whose sources fold its id.
+    */
+   private versionFiles: VersionFiles | undefined;
+
+   /** Set the manifest its version was published with. */
+   public useVersionFiles(files: VersionFiles | undefined): void {
+      this.versionFiles = files;
+   }
+
+   /**
+    * The version a load of it is, with its file manifest, for the load's
+    * text addresses (`LoadPackageRequest.version`); none when unversioned.
+    */
+   public storedAddressVersion(): {
+      version?: { versionId: string; files?: VersionFiles };
+   } {
+      const versionId = this.getVersionId();
+      if (versionId === undefined) return {};
+      return {
+         version: {
+            versionId,
+            ...(this.versionFiles ? { files: this.versionFiles } : {}),
+         },
+      };
    }
 
    /** See `BuildPlanPackage.plansProxiesAsHost`. */
@@ -4030,6 +4065,9 @@ export class Package implements LoadGatedPackage {
             ) ?? []),
          ...(this.workflows.skillsDirNotRead ? [SKILLS_DIR_NOT_READ] : []),
          ...(this.locationRefWarning ? [this.locationRefWarning] : []),
+         // What its publish removed from its tree: a link out of it,
+         // dangling or looping, or a special file.
+         ...droppedEntryWarnings(this.versionFiles),
          ...this.workflows.warnings,
          // A long-lived DuckDB attach on a database too small for one.
          ...sessionCapFindingsOf(this.malloyConfig).map(
@@ -4058,9 +4096,8 @@ export class Package implements LoadGatedPackage {
             : []),
          // Legal but probably unintended, e.g. a typo'd merge_key=.
          ...this.mz.incrementalPolicyAdvisories(),
-         // Freshness settings that contradict each other (freshness v1):
-         // each warns for one release, then fails the load.
-         // deprecation:freshness-check-warnings
+         // A freshness chain link that is only structural (freshness v1);
+         // every other freshness finding fails the load.
          ...this.mz.freshnessCheckWarnings(),
          ...materializationConfigWarnings({
             declarations: this.queryMetadataDeclarations(),
@@ -4141,6 +4178,7 @@ export class Package implements LoadGatedPackage {
                ...(this.getVersionId() !== undefined
                   ? { publishedVersion: true }
                   : {}),
+               ...this.storedAddressVersion(),
                // Behind publishes, reloads and compiles: a connection edit's
                // re-derivations never hold a user's load up for more than
                // the one already running.
@@ -4499,6 +4537,11 @@ export class Package implements LoadGatedPackage {
    /** See {@link PackageMaterialization.persistencePolicyWarnings}. */
    public persistencePolicyWarnings(): string[] {
       return this.mz.persistencePolicyWarnings();
+   }
+
+   /** See {@link PackageMaterialization.formatFreshnessGateText}. */
+   public formatFreshnessGateText(): string {
+      return this.mz.formatFreshnessGateText();
    }
 
    /** See {@link PackageMaterialization.formatInvalidPersistencePolicy}. */
@@ -5727,10 +5770,7 @@ export class Package implements LoadGatedPackage {
             const text = await fs
                .readFile(new URL(url), "utf8")
                .catch(() => undefined);
-            if (
-               text === undefined ||
-               createHash("sha256").update(text).digest("hex") !== digest
-            ) {
+            if (text === undefined || sha256Hex(text) !== digest) {
                return false;
             }
          }
@@ -5795,10 +5835,7 @@ export class Package implements LoadGatedPackage {
             const text = await fs
                .readFile(new URL(url), "utf8")
                .catch(() => undefined);
-            if (
-               text === undefined ||
-               createHash("sha256").update(text).digest("hex") !== digest
-            ) {
+            if (text === undefined || sha256Hex(text) !== digest) {
                return false;
             }
          }
@@ -5827,10 +5864,7 @@ export class Package implements LoadGatedPackage {
          const digest = digests.get(canonicalPath(file));
          if (digest === undefined) return false;
          const text = await fs.readFile(file, "utf8").catch(() => undefined);
-         if (
-            text === undefined ||
-            createHash("sha256").update(text).digest("hex") !== digest
-         ) {
+         if (text === undefined || sha256Hex(text) !== digest) {
             return false;
          }
       }

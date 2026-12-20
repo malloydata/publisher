@@ -308,6 +308,35 @@ export interface DialectFacts {
     */
    readOnly: boolean;
    /**
+    * Its connector carries a statement's query metadata beside the
+    * statement (a BigQuery job label, a Snowflake `QUERY_TAG`), not as a
+    * leading SQL comment in its text, so tagging a statement leaves its
+    * text, and a result cache keyed by it, as they were.
+    */
+   nativeQueryTag: boolean;
+   /**
+    * How a build statement a dead process left running is found and
+    * cancelled (run/orphan_statements.ts): `in_process` (it died with the
+    * process: DuckDB), `backend` (a Postgres backend, by its pid, start and
+    * `application_name`), `job_labels` (BigQuery jobs, by the run's label),
+    * `query_tag` (Snowflake queries, by the run's `QUERY_TAG`). Undefined:
+    * it cannot be, and a staging table it may write stays owed.
+    */
+   orphanStatements:
+      | "in_process"
+      | "backend"
+      | "job_labels"
+      | "query_tag"
+      | undefined;
+   /**
+    * A staging table's CTAS and the comment that stamps its build run as one
+    * statement string, committed together (Postgres's simple query protocol
+    * runs a multi-statement string as one transaction): no crash leaves a
+    * complete staging table without its stamp. Elsewhere the stamp is
+    * written right after the CTAS (database_build_strategy.ts).
+    */
+   stampsWithCreate: boolean;
+   /**
     * The name an author would recognize in a message, where Malloy's is not
     * it (`standardsql (BigQuery)`). Undefined: Malloy's own.
     */
@@ -351,6 +380,9 @@ const NONE: DialectRow = Object.freeze({
    containerCatalog: undefined,
    caseSensitiveCollationNames: false,
    readOnly: false,
+   nativeQueryTag: false,
+   orphanStatements: undefined,
+   stampsWithCreate: false,
    displayName: undefined,
 });
 
@@ -364,6 +396,7 @@ export const CAPABILITIES: Record<DialectName, DialectRow> = {
       incrementalTargetDml: true,
       merge: true,
       transactionalSwap: true,
+      orphanStatements: "in_process",
       relationProbe: true,
       tableOwnership: true,
       nestedColumns: true,
@@ -383,6 +416,8 @@ export const CAPABILITIES: Record<DialectName, DialectRow> = {
    }),
    postgres: Object.freeze({
       ...NONE,
+      orphanStatements: "backend",
+      stampsWithCreate: true,
       caseSensitiveCollationNames: true,
       containerCatalog: "pg_namespace",
       naiveWatermarkExact: true,
@@ -424,7 +459,9 @@ export const CAPABILITIES: Record<DialectName, DialectRow> = {
    }),
    standardsql: Object.freeze({
       ...NONE,
+      orphanStatements: "job_labels",
       displayName: "standardsql (BigQuery)",
+      nativeQueryTag: true,
       decodedTablePath: true,
       naiveWatermarkExact: true,
       bytewiseStringCompare: true,
@@ -452,6 +489,8 @@ export const CAPABILITIES: Record<DialectName, DialectRow> = {
    }),
    snowflake: Object.freeze({
       ...NONE,
+      orphanStatements: "query_tag",
+      nativeQueryTag: true,
       containerCatalog: "schemata",
       naiveWatermarkExact: true,
       bytewiseStringCompare: true,

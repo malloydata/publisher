@@ -5,8 +5,8 @@
 -- ==== source line_totals
 -- sourceID: line_totals@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: 31a18323a69306c9fbffb933cc967780fa76d52875d8acf21548991c45f31816
--- compiler key: 31a18323a69306c9fbffb933cc967780fa76d52875d8acf21548991c45f31816 (the sourceEntityId)
+-- sourceEntityId: abf8d89af7bd0ab869af26f3a5c2ccb9c6330599404139aa2f1970eb29452b17
+-- compiler key: 31a18323a69306c9fbffb933cc967780fa76d52875d8acf21548991c45f31816
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -42,8 +42,8 @@ FROM __stage0 as base
 -- ==== source segment_totals
 -- sourceID: segment_totals@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: b23aac1dbb6d26baf32516b16ab8c3292dc0d6095ffb4bdb354ebf614eb8e206
--- compiler key: b23aac1dbb6d26baf32516b16ab8c3292dc0d6095ffb4bdb354ebf614eb8e206 (the sourceEntityId)
+-- sourceEntityId: 0d3e2ff16df54f58e279851454cb1e42a29c6354e5455bf9961d80aa20095e7e
+-- compiler key: b23aac1dbb6d26baf32516b16ab8c3292dc0d6095ffb4bdb354ebf614eb8e206
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -80,8 +80,8 @@ FROM __stage0 as base
 -- ==== source with_lines
 -- sourceID: with_lines@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: 4fdc1f71fde2e75f144819b490bd3b432a0253f77143d86000817fe0bcaeab0e
--- compiler key: 4fdc1f71fde2e75f144819b490bd3b432a0253f77143d86000817fe0bcaeab0e (the sourceEntityId)
+-- sourceEntityId: dd24eacaeea8a5051a1312c9fbdab0ed0f88f12d2b27d3c043f959642013f034
+-- compiler key: 4fdc1f71fde2e75f144819b490bd3b432a0253f77143d86000817fe0bcaeab0e
 -- build SQL:
 WITH __stage0 AS (
   SELECT 

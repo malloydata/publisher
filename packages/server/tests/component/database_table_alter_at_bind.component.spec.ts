@@ -11,7 +11,7 @@
  * did not read the warehouse (`observed` undefined) answers `"9.0"` and
  * fails here.
  *
- * Every mechanism: `#(materialize)`, `#@ persist` and a `#(rollup)`
+ * Every mechanism: `#(materialize)`, `#(materialize)` and a `#(rollup)`
  * rollup, on DuckDB, and on Postgres when `PUBLISHER_TEST_POSTGRES_URL`
  * names one.
  */

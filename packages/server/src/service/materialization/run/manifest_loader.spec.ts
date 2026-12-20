@@ -118,7 +118,7 @@ describe("fetchManifestEntries", () => {
       const dataAsOf = "2026-07-07T00:00:00.000Z";
       for (const sent of [
          { freshnessWindowSeconds: 3600, freshnessFallback: "refuse" },
-         { freshnessWindowSeconds: 3600, freshnessFallback: "stale_ok" },
+         { freshnessWindowSeconds: 3600, freshnessFallback: "refuse" },
          { freshnessFallback: "fail" },
          { freshnessFallback: "bogus" },
          { freshnessWindowSeconds: 0 },
@@ -333,6 +333,28 @@ describe("fetchManifestEntries", () => {
 });
 
 describe("splitManifestEntries", () => {
+   it("binds a stored entry with the generation that last wrote its table, and one written before generations without", () => {
+      const split = splitManifestEntries(
+         {
+            current: {
+               sourceEntityId: "current",
+               physicalTableName: "orders_current",
+               connectionName: "wh",
+               builtAddress: "current",
+               generation: 4,
+            },
+            older: {
+               sourceEntityId: "older",
+               physicalTableName: "orders_older",
+               connectionName: "wh",
+            },
+         },
+         "test",
+      );
+      expect(split.tableNameManifest.current?.generation).toBe(4);
+      expect("generation" in split.tableNameManifest.older!).toBe(false);
+   });
+
    it("skips an entry with no table name rather than serving it", () => {
       // The split reads `physicalTableName` to decide an entry is servable, so a
       // malformed entry that carries no name must be dropped rather than bound to

@@ -79,6 +79,7 @@
     "refusedSources": {},
     "sources": {
       "daily@<hammer>/orch/orch.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "orch_daily"
         },
@@ -107,7 +108,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "17a629ec5ccb534877e0182a75e58dd0faf9746e158cecbdd41df78a977f8fa0",
+        "sourceEntityId": "c850d540088b61f9db02c44bd1d93c3981c71751c704e816ab98b2084b8f02ee",
         "sourceID": "daily@<hammer>/orch/orch.malloy",
         "sql": "sha256:323f6a4a4ee8b5f2"
       }

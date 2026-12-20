@@ -16,7 +16,7 @@
  *   a measure that reads a time (an hour extracted in the build's zone), and either read through a join.
  *
  * Each runs in four zones (one with a 45-minute offset), with the joining
- * source live and stored by `#@ persist`, for `#(rollup)`, and every answer
+ * source live and stored by `#(materialize)`, for `#(rollup)`, and every answer
  * equals live.
  */
 
@@ -94,7 +94,7 @@ source: lines is duckdb.table('orders_tz') extend {
 }
 ${
    stored
-      ? `#@ persist
+      ? `#(materialize)
 source: cats is duckdb.table('cats_tz') -> { select: * } extend {`
       : `source: cats is duckdb.table('cats_tz') extend {`
 }
@@ -212,6 +212,7 @@ for (const route of Object.keys(ROUTES) as (keyof typeof ROUTES)[]) {
                files: { "m.malloy": model(route, stored) },
                seedSql,
                preaggregate: true,
+               materialize: stored,
             });
          });
          afterAll(async () => {

@@ -5,8 +5,8 @@
 -- ==== source gated_mat
 -- sourceID: gated_mat@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb
--- compiler key: eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb (the sourceEntityId)
+-- sourceEntityId: 1194f349a460bf5449e2f98f85d78e2e0b15627ebf0edd4a1c81aaa918283149
+-- compiler key: eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb
 -- build SQL:
 SELECT 
    base."id" as "id",
@@ -31,8 +31,8 @@ FROM (
 -- ==== source locked_mat
 -- sourceID: locked_mat@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb
--- compiler key: eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb (the sourceEntityId)
+-- sourceEntityId: 6a3db7d11d658930e8501ef2a78f5c573747731f63c7a6c25e9cce76a4b15af7
+-- compiler key: eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb
 -- build SQL:
 SELECT 
    base."id" as "id",
@@ -57,8 +57,8 @@ FROM (
 -- ==== source by_column__rollup__region_status__5f704d70
 -- sourceID: by_column__rollup__region_status__5f704d70@<pkg>/m.malloy.preaggregate.malloy
 -- connection: duckdb
--- sourceEntityId: 39eda9310e4be81c33824b2ad31f408ba67139cd58a825e6023c8abbd56e0d60
--- compiler key: 39eda9310e4be81c33824b2ad31f408ba67139cd58a825e6023c8abbd56e0d60 (the sourceEntityId)
+-- sourceEntityId: 7cb2ab126c930000b6f75a8f509016485dc210e9adc12299f908a183bdf4e789
+-- compiler key: 39eda9310e4be81c33824b2ad31f408ba67139cd58a825e6023c8abbd56e0d60
 -- build SQL:
 SELECT 
    base."region" as "region",
@@ -79,8 +79,8 @@ ORDER BY 3 desc NULLS LAST
 -- ==== source by_lock__rollup__status__eb4380b4
 -- sourceID: by_lock__rollup__status__eb4380b4@<pkg>/m.malloy.preaggregate.malloy
 -- connection: duckdb
--- sourceEntityId: 938641dc81f1620e036cdeb2408fe5eb9c87bb833bf074a38a84d1ae3406ec20
--- compiler key: 938641dc81f1620e036cdeb2408fe5eb9c87bb833bf074a38a84d1ae3406ec20 (the sourceEntityId)
+-- sourceEntityId: 39db575a1f1e5287801446ef8cd9815d356bdfcbefd2e4c0132d4dd1a056b75f
+-- compiler key: 938641dc81f1620e036cdeb2408fe5eb9c87bb833bf074a38a84d1ae3406ec20
 -- build SQL:
 SELECT 
    base."status" as "status",

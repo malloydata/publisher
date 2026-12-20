@@ -104,7 +104,7 @@ describe("#(rollup) in a package", () => {
          switchOn(true);
          const pkg = await loadPackage({
             "m.malloy": `##! experimental.persistence
-#@ persist
+#(materialize)
 source: daily is duckdb.sql("SELECT 10 AS amount, 'A' AS category") -> {
   group_by: category
   aggregate: amount_sum is amount.sum()

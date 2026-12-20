@@ -23,6 +23,7 @@
 import type { Connection } from "@malloydata/malloy";
 import type { QueryMetadata } from "../../query_metadata";
 import type { ExtractDescribedColumn } from "../../extracts/extract_types";
+import { enterSessionScope } from "../../sessions/scope";
 import {
    stageOriginRead,
    StagedOriginRefusedError,
@@ -138,6 +139,7 @@ export async function buildStagedGeneration(
                writer,
             ),
          );
+         enterSessionScope({ waitSignal: undefined }); // committed: its confirm finishes
          return await confirmDelta(site, order, committed);
       }
       const readStarted = new Date();
@@ -145,6 +147,7 @@ export async function buildStagedGeneration(
       const schema = await onSession((session) =>
          writeFull(order, site, session, select, read, writer, readStarted),
       );
+      enterSessionScope({ waitSignal: undefined }); // written: its confirm finishes
       return { ...(await confirmedWithRowCount(site, order)), schema };
    } finally {
       await staging.remove();

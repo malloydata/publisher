@@ -10,6 +10,7 @@ import {
    getExtensionFetchPolicy,
    isDuckdbSetupSqlAllowed,
 } from "../config";
+import { noteDeprecated } from "../deprecation_notes";
 import { BadRequestError } from "../errors";
 import {
    postgresStatementTimeoutMs,
@@ -35,6 +36,7 @@ import {
    queryMetadataBudgetWarning,
    queryMetadataViolations,
 } from "./query_metadata";
+import { canonicalJson } from "./address/digest";
 
 type ApiConnection = components["schemas"]["Connection"];
 type AttachedDatabase = components["schemas"]["AttachedDatabase"];
@@ -461,11 +463,6 @@ export function connectionPoolSizes(api: {
    };
 }
 
-/** The warning a connection that sets `sessionLimit` gets: it no longer sizes anything. */
-export function sessionLimitIgnoredMessage(name: string | undefined): string {
-   return `Connection '${name}' sets sessionLimit, which is ignored: pools are per connection now. Size this connection with queryPoolSize and buildPoolSize, or every connection with sessions.queryPoolSize and sessions.buildPoolSize. sessionLimit is refused in a later release.`;
-}
-
 /**
  * A connection's session fields (docs/database-sessions.md): `queryPoolSize`
  * and `buildPoolSize`, whole numbers of sessions of at least 1;
@@ -496,10 +493,12 @@ function validateSessionFields(connection: ApiConnection): void {
             `Connection '${connection.name}' has sessionLimit ${JSON.stringify(limit)}: expected a whole number of sessions, at least 1.`,
          );
       }
-      // Warned at each load of the connection, as the other config
-      // warnings here are: no module state remembers it.
-      logger.warn(sessionLimitIgnoredMessage(connection.name), {
-         connection: connection.name,
+      // Counted and warned at each load of the connection, as the other
+      // config warnings here are: no module state remembers it.
+      // deprecation:connection-session-limit
+      noteDeprecated("connection_session_limit", {
+         vars: { connection: String(connection.name) },
+         fields: { connection: connection.name },
       });
    }
    const build: unknown = connection.buildStatementTimeoutMs;
@@ -930,33 +929,12 @@ export function storageDestinationsEqual(
  * process happens to run under.
  */
 function canonicalDestinationList(destinations: ApiConnection[]): string {
-   return JSON.stringify(
-      [...destinations]
-         .sort((left, right) =>
-            (left.name ?? "") < (right.name ?? "") ? -1 : 1,
-         )
-         .map(canonicalizeJsonValue),
+   // Arrays keep their order: within a connection config an array's order is part of its meaning.
+   return canonicalJson(
+      [...destinations].sort((left, right) =>
+         (left.name ?? "") < (right.name ?? "") ? -1 : 1,
+      ),
    );
-}
-
-/**
- * Rewrites a JSON value with every object's keys in sorted order, so
- * `JSON.stringify` of the result depends only on content. Arrays keep their
- * order: within a connection config an array's order is part of its meaning.
- */
-function canonicalizeJsonValue(value: unknown): unknown {
-   if (Array.isArray(value)) {
-      return value.map(canonicalizeJsonValue);
-   }
-   if (value === null || typeof value !== "object") {
-      return value;
-   }
-   const entries = value as Record<string, unknown>;
-   const sorted: Record<string, unknown> = {};
-   for (const key of Object.keys(entries).sort()) {
-      sorted[key] = canonicalizeJsonValue(entries[key]);
-   }
-   return sorted;
 }
 
 /**

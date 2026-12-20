@@ -340,6 +340,7 @@ async function instructedRun(
                   sourceID: source.sourceID,
                   sourceEntityId: id,
                   physicalTableName: table,
+                  generation: 1,
                   realization: "COPY",
                },
             ] as never,
@@ -697,12 +698,13 @@ describe("a version's manifestLocation is its registry row's", () => {
 
 describe("a host manifest that still carries retired values", () => {
    // A host's stored entries, echoed back by a control plane that predates
-   // 0.25.0: the freshness trio with any value (a stored table's freshness is
-   // its declaration's alone, so these are neither read nor refused), and an
-   // entry under the deprecated `origin: "preaggregate"`, which still binds
-   // (tier_vocabulary.spec.ts pins that it is read as `rollup`).
+   // 0.25.0: the freshness trio, keys no entry has, with any value (a stored
+   // table's freshness is its declaration's alone, so these are neither read
+   // nor refused), and an entry under the removed `origin: "preaggregate"`,
+   // an origin nothing reads: it still binds by its address, as its plan
+   // says (tier_vocabulary.spec.ts pins that it is no longer a rollup).
    const RETIRED: Record<string, unknown>[] = [
-      { freshnessWindowSeconds: 3600, freshnessFallback: "stale_ok" },
+      { freshnessWindowSeconds: 3600, freshnessFallback: "refuse" },
       { freshnessFallback: "bogus", freshnessMaxSeconds: null },
       { freshnessWindowSeconds: "3600", freshnessMaxSeconds: -1 },
       { freshnessFallback: 7, freshnessWindowSeconds: null },
@@ -828,6 +830,7 @@ describe("a local run of a host-bound package or version", () => {
          sourceID: source.sourceID,
          sourceEntityId: id,
          physicalTableName: "summary_twice",
+         generation: 1,
          realization: "COPY",
       };
       const refused = await materializationService()

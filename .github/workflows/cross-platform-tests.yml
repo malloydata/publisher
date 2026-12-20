@@ -11,9 +11,9 @@
 #   protection.
 # - `macos_windows` (cross-platform-nightly.yml on a PR labelled
 #   `cross-platform` and on dispatch; release-gates.yml's gate on main): the
-#   whole suite on each OS, split the same way into seven jobs: the server
-#   suites in shards (four on Windows, two on macOS) and the client suites in
-#   a job of their own on Windows and in the first server shard on macOS. The
+#   whole suite on each OS, split the same way into eight jobs: the server
+#   suites in shards (four on Windows, three on macOS) and the client suites in
+#   a job of their own on Windows and in the last server shard on macOS. The
 #   `Platform: (macOS, Windows)` job needs every one of them, and
 #   release-gates.yml marks the commit from it.
 #
@@ -38,6 +38,14 @@ on:
         description: >-
           build.yml's test gate skips (.github/actions/test-gate): the Linux
           groups skip and the `Platform: (ubuntu-latest)` gate passes.
+        type: boolean
+        required: false
+        default: false
+      unit_only:
+        description: >-
+          build.yml on a draft pull request: only the server unit shards run;
+          the other Linux groups skip and `Platform: (ubuntu-latest)` passes
+          when the unit shards did.
         type: boolean
         required: false
         default: false
@@ -87,7 +95,7 @@ jobs:
 
   linux_server_component:
     name: "Linux: server component (${{ matrix.shard }}/3)"
-    if: inputs.linux && !inputs.skip_tests
+    if: inputs.linux && !inputs.skip_tests && !inputs.unit_only
     strategy:
       fail-fast: false
       matrix:
@@ -103,10 +111,12 @@ jobs:
           restore-cache: ${{ inputs.restore_cache }}
       # Component specs: real DuckDB, compiler and worker pool, but no fixed
       # ports.
+      # Quarantined specs are skipped here and run in `linux_quarantined`.
       - name: Run server component tests
         run: |
           cp packages/server/tests/shard-timings.json "$RUNNER_TEMP/shard-timings.json"
-          bun run --cwd packages/server test:component \
+          quarantined=$(bun scripts/ci/quarantine.mjs ignore-args)
+          bun run --cwd packages/server test:component $quarantined \
             --shard=${{ matrix.shard }}/3 \
             --timings="$RUNNER_TEMP/shard-timings.json" --update-timings
         shell: bash
@@ -140,7 +150,8 @@ jobs:
       - name: Run server unit tests
         run: |
           cp packages/server/tests/shard-timings.json "$RUNNER_TEMP/shard-timings.json"
-          bun run --cwd packages/server test:coverage --serial \
+          quarantined=$(bun scripts/ci/quarantine.mjs ignore-args)
+          bun run --cwd packages/server test:coverage --serial $quarantined \
             --shard=${{ matrix.shard }}/2 \
             --timings="$RUNNER_TEMP/shard-timings.json" --update-timings
         shell: bash
@@ -164,7 +175,7 @@ jobs:
 
   linux_server_integration:
     name: "Linux: server integration"
-    if: inputs.linux && !inputs.skip_tests
+    if: inputs.linux && !inputs.skip_tests && !inputs.unit_only
     runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
@@ -180,12 +191,60 @@ jobs:
       # friends) skip here, as they always have, and run against a Postgres
       # service in connection-integration-tests.yml.
       - name: Run server integration tests
-        run: bun run --cwd packages/server test:integration --serial
+        run: |
+          quarantined=$(bun scripts/ci/quarantine.mjs ignore-args)
+          bun run --cwd packages/server test:integration --serial $quarantined
+        shell: bash
+
+  # The flake quarantine (CONTEXT.md, Flake quarantine): the server specs
+  # listed in packages/server/tests/quarantine.json, which the jobs above skip.
+  # They still run and report here, but this job always passes and is not
+  # among the `Platform: (ubuntu-latest)` gate's needs, so a quarantined spec
+  # never fails required CI, and `continue-on-error` keeps a hang or a setup
+  # failure from failing the workflow run. A failure is a warning annotation and a line in
+  # the job summary. With nothing listed it stops after the checkout.
+  linux_quarantined:
+    name: "Linux: quarantined tests (not required)"
+    if: inputs.linux && !inputs.skip_tests && !inputs.unit_only
+    # A hang, a setup failure or a timeout must not turn the workflow run red
+    # either: train.mjs reads the run's conclusion.
+    continue-on-error: true
+    runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: "true"
+      - name: Read the quarantine list
+        id: list
+        run: |
+          count=$(jq '.files | length' packages/server/tests/quarantine.json)
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+          echo "$count quarantined spec file(s)."
+        shell: bash
+      - uses: ./.github/actions/setup-workspace
+        if: steps.list.outputs.count != '0'
+        with:
+          restore-cache: ${{ inputs.restore_cache }}
+      - name: Run quarantined server tests
+        if: steps.list.outputs.count != '0'
+        timeout-minutes: 20
+        run: |
+          failed=""
+          for suite in unit component integration; do
+            bun scripts/ci/quarantine.mjs run "$suite" || failed="$failed $suite"
+          done
+          if [ -n "$failed" ]; then
+            echo "::warning::Quarantined tests failed in:$failed (not required; see the flaky issues in packages/server/tests/quarantine.json)"
+            echo "Quarantined tests failed in:$failed. Not required." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Every quarantined test passed. A spec that keeps passing can leave quarantine." >> "$GITHUB_STEP_SUMMARY"
+          fi
         shell: bash
 
   linux_clients:
     name: "Linux: SDK, Console, skills, examples, scripts, CLI, scaffolder"
-    if: inputs.linux && !inputs.skip_tests
+    if: inputs.linux && !inputs.skip_tests && !inputs.unit_only
     runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
@@ -276,10 +335,15 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
           SKIP: ${{ inputs.skip_tests }}
+          UNIT_ONLY: ${{ inputs.unit_only }}
         run: |
           if [ "$SKIP" = "true" ]; then
             echo "Skipped by build.yml's test gate."
             exit 0
+          fi
+          if [ "$UNIT_ONLY" = "true" ]; then
+            echo "A draft pull request: only the server unit shards ran."
+            NEEDS=$(echo "$NEEDS" | jq '{linux_server_unit}')
           fi
           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           failed=$(echo "$NEEDS" | jq -r '[to_entries[] | select(.value.result != "success") | .key] | join(", ")')
@@ -293,7 +357,7 @@ jobs:
   #
   # The whole suite on each OS, split like the Linux suite so a run waits about
   # as long as its slowest job rather than the sum: the server suites in
-  # shards, four on Windows and two on macOS, and the client suites beside
+  # shards, four on Windows and three on macOS, and the client suites beside
   # them. In one job per OS the server suites alone took 40 (Windows) to 51
   # (macOS) minutes. Not on
   # every PR: it runs on main as it moves, as a release gate
@@ -301,10 +365,13 @@ jobs:
   # (cross-platform-nightly.yml). Never on Credible's runners, which are Linux
   # x64 only.
   #
-  # One matrix, seven jobs. Windows runs the client suites in a job of their
-  # own beside its four server shards. macOS runs them in the server shard
-  # that finishes sooner, shard 1 (about two minutes on top of its tests), so
-  # a run takes two macOS runners, not three: GitHub's hosted macOS capacity
+  # One matrix, eight jobs. Windows runs the client suites in a job of their
+  # own beside its four server shards. macOS runs them in the last of its
+  # three server shards (about two minutes on top of its tests), so a run
+  # takes three macOS runners, not four. With two shards the first, which
+  # carried the client suites, ran past its 45 minutes and was cancelled
+  # while passing (run 50580033404); three shards put each near 20 minutes.
+  # GitHub's hosted macOS capacity
   # is the scarcer, and a macOS job that waits too long for a runner is
   # cancelled ("The job was not acquired by Runner of type hosted"). An entry
   # with `clients` runs the client steps; one with a `shard` runs that server
@@ -320,8 +387,8 @@ jobs:
     name: "Platform: (${{ matrix.os }}) ${{ matrix.suites }}"
     if: inputs.macos_windows
     # Shard counts from measured runs: a Windows runner took about 45
-    # minutes of server tests in all, a macOS one about 20. Each shard runs
-    # its share of all three layers side by side, so aim each at about ten
+    # minutes of server tests in all, a macOS one about 60. Each shard runs
+    # its share of all three layers side by side, so aim each at about twenty
     # minutes of tests behind its two to four minutes of setup. Fewer macOS
     # jobs also matter on their own: the free plan runs five macOS jobs at a
     # time across the organization.
@@ -334,8 +401,9 @@ jobs:
           - { os: windows-latest, shard: 2, of: 4, suites: "server (2/4)" }
           - { os: windows-latest, shard: 3, of: 4, suites: "server (3/4)" }
           - { os: windows-latest, shard: 4, of: 4, suites: "server (4/4)" }
-          - { os: macos-latest, shard: 1, of: 2, clients: true, suites: "server (1/2), SDK, Console, skills, examples, scripts, CLI" }
-          - { os: macos-latest, shard: 2, of: 2, suites: "server (2/2)" }
+          - { os: macos-latest, shard: 1, of: 3, suites: "server (1/3)" }
+          - { os: macos-latest, shard: 2, of: 3, suites: "server (2/3)" }
+          - { os: macos-latest, shard: 3, of: 3, clients: true, suites: "server (3/3), SDK, Console, skills, examples, scripts, CLI" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.shard && 45 || 30 }}
 
@@ -495,16 +563,18 @@ jobs:
           SHARD: ${{ matrix.shard }}/${{ matrix.of }}
         run: |
           timings=tests/shard-timings.json
+          # The flake quarantine: listed specs are skipped (CONTEXT.md).
+          quarantined=$(bun scripts/ci/quarantine.mjs ignore-args)
           unit_log="$RUNNER_TEMP/server-unit-tests.log"
-          bun run --cwd packages/server test:unit --serial \
+          bun run --cwd packages/server test:unit --serial $quarantined \
             --shard="$SHARD" --timings="$timings" > "$unit_log" 2>&1 &
           unit_pid=$!
           component_log="$RUNNER_TEMP/server-component-tests.log"
-          bun run --cwd packages/server test:component \
+          bun run --cwd packages/server test:component $quarantined \
             --shard="$SHARD" --timings="$timings" > "$component_log" 2>&1 &
           component_pid=$!
 
-          if bun run --cwd packages/server test:integration --serial --shard="$SHARD"; then
+          if bun run --cwd packages/server test:integration --serial $quarantined --shard="$SHARD"; then
             integration_status=0
           else
             integration_status=$?

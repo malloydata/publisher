@@ -54,7 +54,6 @@
 
 import type { GivenValue } from "@malloydata/malloy";
 import { readDueAt, type ValueRefresh } from "./value_refresh";
-import { createHash } from "crypto";
 import { QueryTimeoutError, ServiceUnavailableError } from "../../errors";
 import { logger } from "../../logger";
 import type { PackageLookup } from "../../service/environment_ports";
@@ -77,6 +76,7 @@ import type { DocParts } from "./doc_parts";
 import { dot } from "./vectors";
 import { type DesiredRow, type RowDiffSpec, writeRowDiff } from "./row_diff";
 import { withPackageSandboxUse } from "../../service/package_sandbox_use";
+import { canonicalJson, sha256Hex } from "../../service/address/digest";
 
 /** One stored value of one dimension. */
 export interface IndexedValue {
@@ -1161,7 +1161,8 @@ async function connectionsDigest(read: {
          (key, value: unknown) =>
             key && CREDENTIAL_KEY.test(key) ? undefined : value,
       );
-      return createHash("sha256").update(text, "utf8").digest("hex");
+      // Its own JSON, kept: a stored value read's key, in the order the environment lists its connections.
+      return sha256Hex(text);
    } catch (error) {
       // Unknown: a key no stored read matches, so every read runs again.
       logger.warn(
@@ -1185,21 +1186,18 @@ function readKeyOf(
    connections: string,
    boundData: string,
 ): string {
-   return createHash("sha256")
-      .update(
-         JSON.stringify([
-            readDefinition,
-            node.modelPaths[0],
-            node.source,
-            node.name,
-            cap,
-            (partitionKey ?? []).map((p) => [p.column, p.type]),
-            connections,
-            ...(boundData ? [boundData] : []),
-         ]),
-         "utf8",
-      )
-      .digest("hex");
+   return sha256Hex(
+      canonicalJson([
+         readDefinition,
+         node.modelPaths[0],
+         node.source,
+         node.name,
+         cap,
+         (partitionKey ?? []).map((p) => [p.column, p.type]),
+         connections,
+         ...(boundData ? [boundData] : []),
+      ]),
+   );
 }
 
 /** The package's stored reads, by dimension and givens. Empty when unreadable. */

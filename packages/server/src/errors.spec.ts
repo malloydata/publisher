@@ -60,15 +60,12 @@ describe("internalErrorToHttpError", () => {
          "queue_full",
          "cap",
          "breaker",
-         "lane",
-         "statements",
          "login_rate",
          "total",
       ] as const) {
          for (const waitedMs of [0, 10_000]) {
             const message = noFreeDatabaseSessionMessage({
                connection: "pg",
-               lane: "query",
                class: "query",
                cap: 5,
                inUse: 5,
@@ -89,7 +86,6 @@ describe("internalErrorToHttpError", () => {
       // A connection test's cap is the login burst, not a pool's size.
       const pool = {
          connection: "pg",
-         lane: "metadata" as const,
          class: "query" as const,
          catalogConnection: true as const,
          cap: 1,
@@ -114,7 +110,6 @@ describe("internalErrorToHttpError", () => {
    it("answers the session broker's refusal 503 with Retry-After and its account of the wait", () => {
       const pool = {
          connection: "pg",
-         lane: "metadata" as const,
          class: "query" as const,
          catalogConnection: true as const,
          cap: 5,
@@ -1564,7 +1559,7 @@ describe("databaseBusyMarker", () => {
          // (the GRANT … WITH MAX_USER_CONNECTIONS form).
          "User 'reader' has exceeded the 'max_user_connections' resource (current value: 10)",
          // This server's session cap, built by the code the connection uses.
-         `Error fetching schema for etl.persons: ${noFreeDatabaseSessionMessage({ connection: "pg", lane: "metadata", class: "query", catalogConnection: true, cap: 10, inUse: 10, waiting: 1, waitedMs: 10000, cause: "cap" })}`,
+         `Error fetching schema for etl.persons: ${noFreeDatabaseSessionMessage({ connection: "pg", class: "query", catalogConnection: true, cap: 10, inUse: 10, waiting: 1, waitedMs: 10000, cause: "cap" })}`,
          // An error's string form, as a driver that keeps only the text gives it.
          "Error: Too many connections",
          "Error fetching schema for etl.persons: Error: out of shared memory",
@@ -1610,7 +1605,6 @@ describe("databaseRefusedRead", () => {
       for (const message of [
          noFreeDatabaseSessionMessage({
             connection: "pg",
-            lane: "metadata",
             class: "query",
             catalogConnection: true,
             cap: 10,

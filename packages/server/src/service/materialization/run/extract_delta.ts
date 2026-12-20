@@ -351,7 +351,6 @@ export async function commitDelta(
          planned.address,
          order.generation,
          writer,
-         planned.decision,
          await boundaryOf(session, target, w),
       );
       claimed = true;
