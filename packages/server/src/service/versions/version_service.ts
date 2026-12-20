@@ -525,6 +525,8 @@ export interface PublishResult<P> {
    version: Version;
    /** False for a re-load of a version this server already had. */
    created: boolean;
+   /** Whether this publish moved the package's `latest` to the version. */
+   promoted?: boolean;
 }
 
 /** One package's registry rows, as request paths read them. */
@@ -1024,10 +1026,12 @@ export class VersionService<P = unknown> {
       const result = await (host.withPackageWrite
          ? host.withPackageWrite(timed)
          : timed());
-      logger.info("Package version published", {
+      // A placement of a version already held (every boot's) at debug.
+      logger[result.created ? "info" : "debug"]("Package version published", {
          packageName,
          versionId: result.version.versionId,
          created: result.created,
+         latest: result.promoted === true,
       });
       return result;
    }
@@ -1422,7 +1426,12 @@ export class VersionService<P = unknown> {
          // publisher.json: its first version clears it, so the package reads
          // as its latest version's until a request sets one.
          host.onVersionLoaded?.(packageName, loaded, committed.promoted);
-         return { loaded, version: committed.version, created: true };
+         return {
+            loaded,
+            version: committed.version,
+            created: true,
+            promoted: committed.promoted,
+         };
       });
    }
 
@@ -1712,6 +1721,7 @@ export class VersionService<P = unknown> {
                options.description,
             );
          }
+         let promoted = false;
          if (options.promotion === "on-publish") {
             const moved = await this.registry.setLatestVersion(
                this.environmentId,
@@ -1720,6 +1730,7 @@ export class VersionService<P = unknown> {
                (current) => current === null,
             );
             if (moved) {
+               promoted = true;
                this.latestSeen.set(packageName, versionId);
                this.noteLatestWritten(packageName, versionId);
                await host.latestMoved?.(packageName, versionId);
@@ -1735,6 +1746,7 @@ export class VersionService<P = unknown> {
                   versionId,
                )) ?? version,
             created: false,
+            promoted,
          };
       } catch (error) {
          // The placement failed, and its contract location is put back: a
@@ -2155,15 +2167,10 @@ export class VersionService<P = unknown> {
       // or one and a publish, of different scopes would each pass it before
       // the other's row commits. The package's lock, taken before the
       // version's as such a publish takes it, makes check and commit one step.
-      const updated =
-         !archived && (await this.latestOf(packageName)) === null
-            ? await host.withPackageLock(packageName, write)
-            : await write();
-      logger.info(
-         archived ? "Package version archived" : "Package version unarchived",
-         { packageName, versionId },
-      );
-      return updated;
+      if (!archived && (await this.latestOf(packageName)) === null) {
+         return host.withPackageLock(packageName, write);
+      }
+      return write();
    }
 
    /** {@link setArchived}'s write, under the version's lock. */
@@ -2230,6 +2237,13 @@ export class VersionService<P = unknown> {
                });
             }
          }
+         // Only a real change: one already in that state returned above.
+         logger.info(
+            archived
+               ? "Package version archived"
+               : "Package version unarchived",
+            { packageName, versionId },
+         );
          return updated;
       });
    }

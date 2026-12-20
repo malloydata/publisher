@@ -1586,6 +1586,8 @@ describe("version transition logs", () => {
       await svc.setLatest(PKG, "2.0.0");
       await svc.setArchived(PKG, "1.0.0", true);
       await svc.setArchived(PKG, "1.0.0", false);
+      // Already in service: no change, so no line.
+      await svc.setArchived(PKG, "1.0.0", false);
       await svc.setLatest(PKG, "1.0.0");
       await svc.deleteVersion(PKG, "2.0.0");
       const transitions = (
@@ -1594,11 +1596,21 @@ describe("version transition logs", () => {
       expect(transitions).toEqual([
          [
             "Package version published",
-            { packageName: PKG, versionId: "1.0.0", created: true },
+            {
+               packageName: PKG,
+               versionId: "1.0.0",
+               created: true,
+               latest: true,
+            },
          ],
          [
             "Package version published",
-            { packageName: PKG, versionId: "2.0.0", created: true },
+            {
+               packageName: PKG,
+               versionId: "2.0.0",
+               created: true,
+               latest: false,
+            },
          ],
          ["Package latest moved", { packageName: PKG, versionId: "2.0.0" }],
          ["Package version archived", { packageName: PKG, versionId: "1.0.0" }],
