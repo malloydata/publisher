@@ -272,6 +272,14 @@ jobs:
       # wrong release, so their specs run on every PR here.
       - name: Run script tests
         run: bun run test:scripts
+      # The drift tier: the specs that cross-check the whole codebase (code
+      # maps, ratchets, generated references, goldens, the API and MCP
+      # surfaces, doc links), which fail when an unrelated file changes without
+      # updating them. A targeted local run misses them, so they run here, in
+      # the quick tier a draft gets, and authors run the same command before
+      # every push (docs/release-process.md, "For PR authors").
+      - name: Run drift specs
+        run: bun run test:drift
       # The skills ship Python that no other suite touches: the ledger contract
       # (event types and the grandfathering of legacy shapes), the retrieval
       # scorer, the contamination check, the REST parse. It is

@@ -202,6 +202,10 @@ Runners are shared by every PR, `main` and the gates, so CI spends them only on 
 - Add upgrade rows under the existing sections of the release's upgrade guide. Never create the
   file.
 - Keep a PR as a draft until its full review is done. Drafts run the quick tier only.
+- Run `bun run test:drift` before every push, beside the specs for what you changed. It runs the
+  specs that cross-check the whole codebase (code maps, ratchets, generated references, goldens, the
+  API and MCP surfaces, doc links), which fail when a file they do not name changes without updating
+  them, so a targeted run misses them. It takes under a minute locally, and the quick tier runs it too.
 - Stack a PR on another only when it needs that code.
 - After your PR boards, tell the coordinator before you push, and batch fixes into one push.
 - Add the `cross-platform` label for changes to processes, signals, file paths, links or locks.
