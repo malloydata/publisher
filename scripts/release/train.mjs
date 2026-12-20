@@ -18,6 +18,8 @@
 //   train.mjs checkpoint [--sha <ref>] [--branch …] [--dir …]
 //   train.mjs replay [--execute] [--checkpoint <commit|tree>] [--accept-gates <run-id>] [--main <b>] [--branch …] [--dir …]
 //   train.mjs bisect --test "<command>" [--execute] [--good <ref>] [--branch …] [--dir …]
+//   train.mjs drop <pr> [--to train/<v>-next] [--to-dir <d>] [--branch …] [--dir …]
+//   train.mjs drop --resume --branch train/<v>-next [--dir …]
 //
 // `bisect` finds the first commit of the train's first-parent history since
 // the last green checkpoint (or --good) whose tree fails `--test`, a shell
@@ -26,6 +28,19 @@
 // commit is named by its boarding. The default is a dry run: it lists the
 // candidates and the runs a search takes. --execute runs the test on the tip
 // first, then halves the range, assuming the checkpoint passed.
+//
+// `drop` takes a boarded PR off the train without touching the train: it
+// rebuilds the train's first-parent history from its base in a scratch
+// worktree, skipping that PR's boardings, re-merging every other boarding and
+// main merge with the train's own message, cherry-picking its other commits,
+// and carrying each commit's own resolution (rerere, taught by the train's
+// merges, repeats the conflicts). It writes the result to a new local branch,
+// train/<v>-next by default, with a manifest of its own and no checkpoint,
+// verifies it (every kept head in, the dropped one out, and the tree differs
+// from the train's only where the dropped PR changed files), and prints the
+// push. A conflict the train never had stops it: resolve it in the worktree
+// it names, then `drop --resume --branch train/<v>-next`. The train/<v>-next
+// branch replaces train/<v> only once its CI is green (docs/release-process.md).
 //
 // `--accept-gates <run-id>` is the maintainer's waiver of the macOS/Windows
 // gate for one replay: it names a release-gates run on the checkpoint whose
@@ -674,7 +689,7 @@ export function renderMarkdown(m) {
   return `${out.join("\n")}\n`;
 }
 
-// ------------------------------------------------- bisect: pure parts
+// ------------------------------------------------- bisect and drop: pure parts
 
 /** What one commit of the train's first-parent history is, for a person:
  * the boarding (or build step) it made, a merge of something else (main), or
@@ -720,6 +735,43 @@ export function firstFailing(n, passes) {
  * halvings. */
 export function bisectRuns(n) {
   return n ? 1 + Math.ceil(Math.log2(n)) : 0;
+}
+
+/** The branch a rebuilt train is written to: train/<v>-next. */
+export function nextBranch(branch) {
+  return `${branch.replace(/-next$/, "")}-next`;
+}
+
+/** The train's manifest after a rebuild that dropped `pr`: its boardings and
+ * steps without that PR, each moved to the commit `moved` maps its old one
+ * to (with that commit's tree), steps renumbered, no checkpoint (none
+ * tested this tree), and where it came from. */
+export function droppedManifest(m, { branch, pr, moved, tip, tipTree, at }) {
+  const move = (x) => {
+    const to = moved.get(x.commit);
+    return to ? { ...x, commit: to.commit, tree: to.tree } : x;
+  };
+  const out = {
+    ...m,
+    branch,
+    status: m.status === "built" ? "built" : "boarding",
+    steps: (m.steps ?? [])
+      .filter((s) => s.pr !== pr)
+      .map(move)
+      .map((s, i) => ({ ...s, step: i + 1 })),
+    boardings: (m.boardings ?? []).filter((b) => b.pr !== pr).map(move),
+    checkpoints: [],
+    tip,
+    rebuiltFrom: { branch: m.branch, tip: m.tip ?? m.head, dropped: pr, at },
+  };
+  if (m.head) {
+    out.head = tip;
+    out.headTree = tipTree;
+  }
+  for (const k of ["replayed", "replayWorktree", "conflict", "pending", "landed", "rebuild"]) {
+    delete out[k];
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------- the effects
@@ -2074,7 +2126,7 @@ export class Train {
     return { status: "landed", replay: r };
   }
 
-  // ------------------------------------------------- bisect
+  // ------------------------------------------------- bisect and drop
 
   /** The train's first-parent history `from`..`to`, oldest first:
    * [{ commit, parents }]. */
@@ -2188,6 +2240,305 @@ export class Train {
       rmSync(scratch, { recursive: true, force: true });
       this.sh("git", ["worktree", "prune"], { allowFail: true });
     }
+  }
+
+  /** `drop <pr>`: rebuilds the train without one PR, onto a new branch. */
+  drop({ pr, to, toDir, now = () => new Date() }) {
+    const m = this.load();
+    if (m.pending) throw new Error(`boarding #${m.pending.pr} is unfinished`);
+    if (m.status === "landed") throw new Error("the train has landed");
+    const tip = m.tip ?? m.head;
+    const shas = [
+      ...(m.steps ?? []).filter((s) => s.pr === pr).map((s) => s.prHead),
+      ...(m.boardings ?? []).filter((b) => b.pr === pr).map((b) => b.sha),
+    ];
+    if (!shas.length) throw new Error(`#${pr} is not on ${m.branch}`);
+    const next = to ?? nextBranch(m.branch);
+    if (!/^train\//.test(next)) throw new Error(`--to must name a train/ branch (got ${next})`);
+    if (next === m.branch) {
+      throw new Error(`${m.branch} is already a rebuilt train; name the new branch with --to`);
+    }
+    if (
+      this.sh("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${next}`], {
+        allowFail: true,
+      }).status === 0
+    ) {
+      throw new Error(`${next} exists here; delete it or name another with --to`);
+    }
+    this.git("fetch", "--quiet", "origin");
+    if (this.git("ls-remote", "--heads", "origin", `refs/heads/${next}`)) {
+      throw new Error(`${next} exists on origin; name another with --to`);
+    }
+    const kept = boardingOrder(m).filter((e) => e.pr !== pr);
+    for (const e of kept) {
+      for (const d of shas) {
+        if (this.isAncestor(d, e.prHead)) {
+          throw new Error(
+            `#${e.pr} at ${e.prHead.slice(0, 12)} contains #${pr}'s ${d.slice(0, 12)} (stacked on it); drop it too, or rebase it`,
+          );
+        }
+      }
+    }
+    const history = this.history(m.base.sha, tip);
+    const { deltas, resolved } = this.carried(m, m.base.sha, tip);
+    const scratch = mkdtempSync(path.join(tmpdir(), "train-drop-"));
+    const wt = path.join(scratch, "wt");
+    this.git("worktree", "add", "--quiet", "--detach", wt, m.base.sha);
+    let learned;
+    try {
+      learned = this.learn(wt, m.base.sha, tip);
+      this.git("-C", wt, "checkout", "-q", "--detach", m.base.sha);
+    } catch (error) {
+      this.sh("git", ["worktree", "remove", "--force", wt], { allowFail: true });
+      rmSync(scratch, { recursive: true, force: true });
+      throw error;
+    }
+    // Beside this train's manifest, unless --to-dir names another place.
+    const t = new Train({
+      sh: this.sh,
+      log: this.log,
+      run: this.run,
+      branch: next,
+      dir: toDir ?? path.join(path.dirname(this.dir), next.replace(/[^\w.-]+/g, "-")),
+    });
+    const state = {
+      ...droppedManifest(m, {
+        branch: next,
+        pr,
+        moved: new Map(),
+        tip: null,
+        tipTree: null,
+        at: now().toISOString(),
+      }),
+      status: "rebuilding",
+      rebuild: {
+        from: { branch: m.branch, tip, manifest: m },
+        dropped: pr,
+        droppedShas: shas,
+        wt,
+        history,
+        next: 0,
+        moved: {},
+        skipped: [],
+        deltas,
+        resolved: [...resolved],
+        learned,
+      },
+    };
+    t.save(state);
+    this.log(
+      `# rebuilding ${m.branch} without #${pr} as ${next}: ${history.length} commits from the base, ${learned} resolutions taught to rerere`,
+    );
+    return t.rebuildLoop(state);
+  }
+
+  /** `drop --resume`: after a conflict was resolved in the rebuild's worktree. */
+  dropResume() {
+    const state = this.load();
+    if (state.status !== "rebuilding" || !state.rebuild) {
+      throw new Error(`nothing to resume: ${this.branch} is ${state.status}`);
+    }
+    const r = state.rebuild;
+    const g = (...a) => this.git("-C", r.wt, ...a);
+    if (g("diff", "--name-only", "--diff-filter=U")) {
+      throw new Error(`files are still unmerged in ${r.wt}; resolve and \`git add\` them`);
+    }
+    const h = r.history[r.next];
+    const message = this.git("log", "-1", "--format=%B", h.commit);
+    const inProgress = (ref) =>
+      this.sh("git", ["-C", r.wt, "rev-parse", "--verify", "--quiet", ref], {
+        allowFail: true,
+      }).status === 0;
+    if (inProgress("MERGE_HEAD") || inProgress("CHERRY_PICK_HEAD")) {
+      g(...RERERE, "commit", "--quiet", "--no-verify", "--allow-empty", "-m", message);
+    }
+    const head = g("rev-list", "--parents", "-n", "1", "HEAD").split(" ");
+    const want = h.parents.length === 2 ? h.parents[1] : null;
+    if (want ? head[2] !== want : head.length !== 2) {
+      throw new Error(
+        `HEAD in ${r.wt} is not the rebuild of ${h.commit.slice(0, 12)}; commit its resolution there`,
+      );
+    }
+    this.log(`# resolved ${h.commit.slice(0, 12)} by hand`);
+    this.finishOne(state, h, "hand");
+    return this.rebuildLoop(state);
+  }
+
+  /** Records history entry `h` as rebuilt at the worktree's HEAD, with its
+   * carried resolution applied. */
+  finishOne(state, h, by) {
+    const r = state.rebuild;
+    const i = r.history.indexOf(h);
+    const carried = r.deltas.filter((d) => d.commit === h.commit);
+    const label = describeCommit(state, h.commit, h.parents);
+    const files = this.applyCarried(
+      r.wt,
+      { step: i + 1, pr: label.pr ?? "-" },
+      carried,
+      path.dirname(r.wt),
+    );
+    r.moved[h.commit] = {
+      commit: this.git("-C", r.wt, "rev-parse", "HEAD"),
+      tree: this.git("-C", r.wt, "rev-parse", "HEAD^{tree}"),
+      by,
+      carried: files,
+    };
+    r.next = i + 1;
+    this.save(state);
+  }
+
+  rebuildLoop(state) {
+    const r = state.rebuild;
+    const g = (...a) => this.git("-C", r.wt, ...a);
+    const resolved = new Map(r.resolved);
+    const dropped = new Set(r.droppedShas);
+    for (let i = r.next; i < r.history.length; i++) {
+      const h = r.history[i];
+      const label = describeCommit(state, h.commit, h.parents);
+      if (h.parents.length === 2 && dropped.has(h.parents[1])) {
+        r.skipped.push(h.commit);
+        r.next = i + 1;
+        this.save(state);
+        this.log(`#   ${i + 1}. skip ${h.commit.slice(0, 12)}: the dropped #${r.dropped}`);
+        continue;
+      }
+      const message = this.git("log", "-1", "--format=%B", h.commit);
+      const ours = g("rev-parse", "HEAD");
+      let res;
+      let by = null;
+      if (h.parents.length === 2) {
+        res = this.sh(
+          "git",
+          ["-C", r.wt, ...RERERE, "merge", "--no-ff", "--no-edit", "-m", message, h.parents[1]],
+          { allowFail: true },
+        );
+        if (res.status !== 0) {
+          const byTrain = this.resolveKnown(r.wt, resolved, ours, h.parents[1]);
+          if (byTrain.length) by = "train";
+          if (rerereResolved(`${res.out}\n${res.err}`).length) by = by ?? "rerere";
+        }
+      } else {
+        res = this.sh(
+          "git",
+          ["-C", r.wt, ...RERERE, "cherry-pick", "--allow-empty", "--keep-redundant-commits", h.commit],
+          { allowFail: true },
+        );
+      }
+      if (res.status !== 0) {
+        const files = g("diff", "--name-only", "--diff-filter=U").split("\n").filter(Boolean);
+        if (files.length) {
+          r.next = i;
+          this.save(state);
+          this.log(
+            [
+              `CONFLICT rebuilding ${h.commit.slice(0, 12)} (${label.what}) without #${r.dropped}:`,
+              ...files.map((f) => `  ${f}`),
+              `Resolve them in ${r.wt} and \`git add\` them, then:`,
+              `  node scripts/release/train.mjs drop --resume --branch ${state.branch}`,
+            ].join("\n"),
+          );
+          return { status: "conflict", files, worktree: r.wt };
+        }
+        const inMerge =
+          this.sh("git", ["-C", r.wt, "rev-parse", "--verify", "--quiet", "MERGE_HEAD"], {
+            allowFail: true,
+          }).status === 0;
+        if (!inMerge) {
+          throw new Error(`rebuilding ${h.commit.slice(0, 12)}: git failed\n${res.err}`);
+        }
+        g(...RERERE, "commit", "--quiet", "--no-verify", "-m", message);
+      }
+      this.finishOne(state, h, by);
+      this.log(
+        `#   ${i + 1}. ${h.commit.slice(0, 12)} → ${r.moved[h.commit].commit.slice(0, 12)} ${label.what}` +
+          (by ? ` (resolved as the ${by === "train" ? "train did" : "train's rerere did"})` : ""),
+      );
+    }
+    return this.finishRebuild(state);
+  }
+
+  /** Points the new branch at the rebuild, writes its manifest and verifies
+   * it. */
+  finishRebuild(state) {
+    const r = state.rebuild;
+    const tip = this.git("-C", r.wt, "rev-parse", "HEAD");
+    const tipTree = this.git("-C", r.wt, "rev-parse", "HEAD^{tree}");
+    const from = r.from.manifest;
+    const moved = new Map(Object.entries(r.moved));
+    const m = droppedManifest(from, {
+      branch: state.branch,
+      pr: r.dropped,
+      moved,
+      tip,
+      tipTree,
+      at: state.rebuiltFrom.at,
+    });
+    m.rebuiltFrom = { ...m.rebuiltFrom, skipped: r.skipped, learned: r.learned };
+    this.git("branch", state.branch, tip);
+    this.sh("git", ["worktree", "remove", "--force", r.wt], { allowFail: true });
+    rmSync(path.dirname(r.wt), { recursive: true, force: true });
+    this.sh("git", ["worktree", "prune"], { allowFail: true });
+    this.save(m);
+    const problems = this.verifyDrop(m, from, r);
+    if (problems.hard.length) {
+      for (const p of problems.hard) this.log(`FAILED: ${p}`);
+      throw new Error(
+        `${state.branch} does not verify; it is left unpushed for a look (delete it with git branch -D ${state.branch})`,
+      );
+    }
+    for (const w of problems.warn) this.log(`warning: ${w}`);
+    this.log(
+      [
+        `rebuilt ${from.branch} without #${r.dropped} as ${state.branch}: tip ${tip.slice(0, 12)}, tree ${tipTree.slice(0, 12)}; verified`,
+        `manifest: ${this.file}`,
+        "next (the tip is a [skip ci] boarding, so dispatch its CI):",
+        `  git push origin refs/heads/${state.branch}:refs/heads/${state.branch}`,
+        `  gh workflow run build.yml --ref ${state.branch}`,
+        `Once it is green, ${state.branch} replaces ${from.branch} (docs/release-process.md).`,
+      ].join("\n"),
+    );
+    return { status: "rebuilt", branch: state.branch, tip, tree: tipTree, warnings: problems.warn };
+  }
+
+  /** What is wrong with a rebuild: `hard` fails it; `warn` is for a person. */
+  verifyDrop(m, from, r) {
+    const hard = [];
+    const warn = [];
+    const tip = m.tip;
+    if (this.git("rev-parse", `refs/heads/${m.branch}`) !== tip) {
+      hard.push(`${m.branch} is not at the manifest's tip`);
+    }
+    for (const e of boardingOrder(m)) {
+      if (!this.isAncestor(e.prHead, tip)) {
+        hard.push(`#${e.pr} at ${e.prHead.slice(0, 12)} is not on the rebuilt train`);
+      }
+    }
+    for (const d of r.droppedShas) {
+      if (this.isAncestor(d, tip)) hard.push(`the dropped #${r.dropped}'s ${d.slice(0, 12)} is still on it`);
+    }
+    const kept = r.history.filter((h) => !r.skipped.includes(h.commit));
+    const missing = kept.filter((h) => !r.moved[h.commit]);
+    if (missing.length) hard.push(`${missing.length} commits were not rebuilt`);
+    // The rebuilt train differs from the train only where the dropped PR
+    // changed files; anything else came from a resolution, for a person to read.
+    const own = new Set();
+    for (const d of r.droppedShas) {
+      const mb = this.git("merge-base", from.base.sha, d);
+      for (const f of this.git("diff", "--name-only", "-z", mb, d).split("\0").filter(Boolean)) {
+        own.add(f);
+      }
+    }
+    const changed = this.git("diff", "--name-only", "-z", r.from.tip, tip)
+      .split("\0")
+      .filter(Boolean);
+    const outside = changed.filter((f) => !own.has(f));
+    if (outside.length) {
+      warn.push(
+        `the rebuild differs from ${from.branch} outside #${r.dropped}'s files (a resolution changed): ${outside.join(", ")}`,
+      );
+    }
+    if (!changed.length) warn.push(`the rebuild's tree is ${from.branch}'s: #${r.dropped} changed nothing on it`);
+    return { hard, warn };
   }
 
   costs(runIds, { record = false } = {}) {
@@ -2319,6 +2670,25 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         execute: flag("execute"),
         good: option("good"),
       });
+    } else if (command === "drop") {
+      const r = flag("resume")
+        ? train.dropResume()
+        : train.drop({
+            pr: (() => {
+              const arg = process.argv
+                .slice(3)
+                .find(
+                  (a, i, all) =>
+                    !a.startsWith("--") &&
+                    !["--to", "--to-dir", "--branch", "--dir"].includes(all[i - 1]),
+                );
+              if (!arg) throw new Error("drop takes a PR number: drop <pr>");
+              return parsePrs(arg)[0];
+            })(),
+            to: option("to"),
+            toDir: option("to-dir"),
+          });
+      if (r.status === "conflict") process.exit(2);
     } else if (command === "costs") {
       train.costs(
         String(option("runs") ?? "")
