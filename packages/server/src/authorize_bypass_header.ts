@@ -3,7 +3,8 @@
 
 import { recordAuthorizeBypassPreviousSecret } from "./authorize_metrics";
 import { settings } from "./settings";
-import { createHash, timingSafeEqual } from "node:crypto";
+import { timingSafeEqual } from "node:crypto";
+import { sha256Bytes } from "./service/address/digest";
 
 /**
  * Request header carrying an authorize bypass, for trusted data-management
@@ -48,8 +49,7 @@ export interface HeaderCarrier {
  * digest first and the digests are compared.
  */
 const secretsMatch = (presented: string, configured: string): boolean => {
-   const digest = (value: string): Buffer =>
-      createHash("sha256").update(value, "utf8").digest();
+   const digest = (value: string): Buffer => sha256Bytes(value);
    return timingSafeEqual(digest(presented), digest(configured));
 };
 

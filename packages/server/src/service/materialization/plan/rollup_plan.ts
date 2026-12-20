@@ -95,7 +95,6 @@ import { basePersistNamespace } from "./rollup_base";
 import { rowFilterOnComposite } from "../../composite_row_filter";
 import { collectEntryPointGates } from "../../gate_classification";
 import { rowFilterFieldsRedefined } from "../../filter_binding_guard";
-import { createHash } from "node:crypto";
 import { ownLevelNotes, type AnnotationNote } from "../../annotations";
 import {
    declaredFieldNotes,
@@ -181,6 +180,7 @@ import {
 } from "../../governance/ir/source_graph";
 import { fieldNotes } from "../text/field_notes";
 import { grainColumnOf, grainPathOf } from "../domain/rollup_grain";
+import { sha256Hex, short } from "../../address/digest";
 
 /** The route `#(rollup)` is on. */
 const ROLLUP_ROUTE = "rollup";
@@ -553,12 +553,9 @@ function byCodepoint(a: string, b: string): number {
    return a < b ? -1 : a > b ? 1 : 0;
 }
 
-/** A short digest, for names. */
+/** A short digest, for names: its own NUL framing, kept, since it names a table. */
 function digest(parts: readonly string[]): string {
-   return createHash("sha256")
-      .update(parts.join("\u0000"))
-      .digest("hex")
-      .slice(0, 8);
+   return short(sha256Hex(parts.join("\u0000")), 8);
 }
 
 /** How much of the grain goes in the readable part of the name. */
