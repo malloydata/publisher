@@ -336,10 +336,10 @@ describe("patch gate", () => {
     );
     const failing = run(optional);
     expect(ids(surface(failing, "api").added)).toEqual([
-      "components.schemas.Status#properties",
+      "components.schemas.Status#properties.x",
     ]);
     expect(
-      run(optional, "api:components.schemas.Status#properties\n").pass,
+      run(optional, "api:components.schemas.Status#properties.x\n").pass,
     ).toBe(true);
 
     const listed = compare(
@@ -364,6 +364,26 @@ describe("patch gate", () => {
       parseAllow("api:*\n"),
     );
     expect(listed.pass).toBe(false);
+
+    // A new key that tightens what was valid is a change, whatever the allow file says.
+    for (const tightening of [
+      "      required: [a]",
+      "      additionalProperties: false",
+      "      enum: [x]",
+      "      maxLength: 3",
+      "      properties:\n        x:\n          type: string\n      required: [x]",
+    ]) {
+      const report = run(
+        edit(
+          PATHS.api,
+          "      type: object",
+          `      type: object\n${tightening}`,
+        ),
+        "api:*\n",
+      );
+      expect(report.pass).toBe(false);
+      expect(surface(report, "api").changed).toHaveLength(1);
+    }
     expect(surface(listed, "api").changed[0].paths).toEqual([
       "required.1 (added element)",
     ]);

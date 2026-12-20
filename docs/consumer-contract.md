@@ -90,10 +90,10 @@ additions it names, never a removal or a change, and warns about an entry that m
 The allow file is a JSON list of ids, `{ "allow": [...] }`, a release ledger whose
 `namedExceptions[].adds` are lists of ids, or plain text with one id per line. An `adds` that is
 still a sentence allows nothing, and the gate warns. An id is `<surface>:<item>` as the report
-prints it, and `*` matches any run of characters. A key added inside an existing item, such as an
-optional property of a schema or of an MCP tool's input, is its own addition, `<item>#<path>`; an
-element added to a list inside one (a new `required` or `enum` entry) is a change, which no allow
-file passes. One addition usually shows on several surfaces, so list them all. A new opt-in setting
+prints it, and `*` matches any run of characters. A new optional property inside an existing spec
+item or MCP tool, or a new key of a golden entry's response, is its own addition,
+`<item>#<path>`. Anything that tightens what was valid (a new `required` entry or block, `enum`,
+`maxLength`, `additionalProperties: false`) is a change, which no allow file passes. One addition usually shows on several surfaces, so list them all. A new opt-in setting
 with a new reason value and an optional request field, for example:
 
 ```text

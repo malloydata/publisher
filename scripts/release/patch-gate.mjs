@@ -11,9 +11,9 @@
 // (an API operation, a reason value, a setting's default, a message text) and
 // the two sets are compared. A removed or changed item always fails. An added
 // item fails unless an --allow file names it: a maintainer-approved named
-// exception is additive, so only additions can be allowed. A key added inside
-// an API operation, schema, golden entry or tool is an addition too, named
-// `<id>#<path>`. Prose (a setting's description, the Meaning column of
+// exception is additive, so only additions can be allowed. A new optional
+// property inside an API item or tool, or a new key of a golden response, is
+// an addition too, named `<id>#<path>`. Prose (a setting's description, the Meaning column of
 // docs/configuration.md) and a new message text are notices and never fail; a
 // new counted log line fails.
 //
@@ -827,6 +827,41 @@ function onlyInserts(before, after) {
 /** Surfaces where a key added inside an item counts as an addition. */
 const FIELD_ADDITIVE = new Set(["api", "api-v1", "mcp-tools", "errors-golden"]);
 
+/**
+ * The key paths a differing path adds, or null when it is not purely an
+ * addition. In a golden entry, any new key of a response adds. In a spec or a
+ * tool, only a new optional property does (`….properties.<name>`, not named in
+ * its object's `required`); a new `properties` block counts as its members. A
+ * new `required`, `enum`, `maxLength` or `additionalProperties` key tightens
+ * what was valid, so it is a change.
+ */
+function addedKeys(surfaceName, diffPath, value) {
+  if (!diffPath.endsWith(" (added)")) return null;
+  const keyPath = diffPath.slice(0, -" (added)".length);
+  if (surfaceName === "errors-golden") return [keyPath];
+  const parts = keyPath.split(".");
+  const at = (segments) => segments.reduce((node, part) => node?.[part], value);
+  let names;
+  let ownerParts;
+  if (parts.at(-1) === "properties") {
+    const block = at(parts);
+    if (!block || typeof block !== "object" || Array.isArray(block))
+      return null;
+    names = Object.keys(block);
+    ownerParts = parts.slice(0, -1);
+  } else if (parts.length >= 2 && parts.at(-2) === "properties") {
+    names = [parts.at(-1)];
+    ownerParts = parts.slice(0, -2);
+  } else {
+    return null;
+  }
+  const owner = at(ownerParts);
+  const required = Array.isArray(owner?.required) ? owner.required : [];
+  if (names.length === 0 || names.some((n) => required.includes(n)))
+    return null;
+  return names.map((n) => [...ownerParts, "properties", n].join("."));
+}
+
 /** Compare one surface: { added, removed, changed, notices }. */
 export function compareSurface(name, before, after) {
   const added = [];
@@ -906,10 +941,13 @@ export function compareSurface(name, before, after) {
     // `<id>#<path>`. An element added to a list (`required`, `enum`) is not.
     if (
       FIELD_ADDITIVE.has(name) &&
-      paths.every((p) => p.endsWith(" (added)"))
+      paths.length > 0 &&
+      paths.every((p) => addedKeys(name, p, entry.value) !== null)
     ) {
       for (const p of paths) {
-        added.push({ id: `${id}#${p.slice(0, -" (added)".length)}` });
+        for (const key of addedKeys(name, p, entry.value)) {
+          added.push({ id: `${id}#${key}` });
+        }
       }
       continue;
     }
