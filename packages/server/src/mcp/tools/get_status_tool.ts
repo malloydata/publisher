@@ -146,6 +146,10 @@ export function registerGetStatusTool(
                      ...(materialization.length > 0 && { materialization }),
                   };
                }),
+            ...(!scope &&
+               status.materializationScheduler !== undefined && {
+                  materializationScheduler: status.materializationScheduler,
+               }),
             ...(status.emptyReason !== undefined && {
                emptyReason: status.emptyReason,
             }),
