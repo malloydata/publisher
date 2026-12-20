@@ -53,6 +53,8 @@ bun install
 bun run build && bun run start                          # same ports
 ```
 
+In a fresh git worktree, `scripts/dev/worktree-bootstrap.sh` checks Bun's version, installs, and generates the API types the specs import (`--build` also builds). Run it before the first local spec.
+
 In Docker, with a `publisher.config.json` in the current directory (copy [`packages/server/publisher.config.example.duckdb.json`](packages/server/publisher.config.example.duckdb.json) to serve the same example packages):
 
 ```bash
