@@ -76,6 +76,7 @@ import { ACCESS_FILTER_ROUTE } from "./authorize_routes";
 import { sameNotePosition } from "../core/annotations/annotations";
 import { hiddenAccess } from "../model/ir/compiled_model";
 import type { InheritedFilterReason } from "../../inherited_filter_reasons";
+import { errMessage } from "../../utils";
 export {
    INHERITED_FILTER_REASONS,
    type InheritedFilterReason,
@@ -2744,7 +2745,7 @@ export class InheritedFilterUnverifiedError extends Error {
       condition: FilterCondition,
       declaring: SourceDef | undefined,
    ): InheritedFilterUnverifiedError {
-      const message = err instanceof Error ? err.message : String(err);
+      const message = errMessage(err);
       const at = firstFieldUsageLocation(condition);
       const sourceID = (declaring as { sourceID?: unknown } | undefined)
          ?.sourceID;

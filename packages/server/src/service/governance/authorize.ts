@@ -64,6 +64,7 @@ import {
    parseAuthorizeGrammarBody,
 } from "./authorize_grammar";
 import { assertTestSeam } from "../../test_seam";
+import { errMessage } from "../../utils";
 
 /**
  * A caller-text pattern for an `authorize` annotation, and deliberately a
@@ -1254,7 +1255,7 @@ export async function validateAuthorizeProbes(
                exprs,
             );
          } catch (err) {
-            const detail = err instanceof Error ? err.message : String(err);
+            const detail = errMessage(err);
             // Own-vs-inherited is decided PER ROUTE.
             const ownNotes = ownNotesOf.get(sourceName)?.get(route) ?? [];
             if (ownNotes.length === 0) {
