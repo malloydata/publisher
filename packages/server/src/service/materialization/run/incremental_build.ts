@@ -1688,6 +1688,9 @@ export async function refreshOneSourceIncrementally(params: {
       sourceName: persistSource.name,
    });
    if (!outcome.applied) return undefined;
+   // Committed: the reads below finish too. The clear inside
+   // applyIncrementalStep does not reach this caller's scope.
+   enterSessionScope({ waitSignal: undefined });
 
    // A delta or skip leaves the existing table serving; it must still enter the
    // build manifest, or a downstream source in this run would recompute it from
