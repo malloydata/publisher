@@ -22,8 +22,8 @@ Branch names write the version without dots: `train/0290` and `release-state/029
    Read the plan's Decisions and Autonomy parts.
 2. **Pick a step.** Take the first step whose dependencies are `done` and whose status is `pending`,
    or `claimed` with an expired lease. A `blocked` step waits for its answer.
-3. **Claim it.** Set `status: claimed`, your run id, and a lease expiry, as long as the process
-   doc's [ledger section](../../../docs/release-process.md#the-ledger) sets. Commit with
+3. **Claim it.** Set `status: claimed`, your run id, and a lease expiry for the lease length the
+   process doc's [ledger section](../../../docs/release-process.md#the-ledger) sets. Commit with
    `[skip ci]` and push the ledger branch with an explicit refspec. If the push is rejected,
    another run moved first: fetch, re-read, pick again.
 4. **Do it.** Renew the lease while you work. When you take over an expired step, resume from its
@@ -82,12 +82,15 @@ The ledger's schema. Its files and lease are set in the process doc's
 ```
 
 - A step may depend on another release's step, written `<version>/<step id>`.
-- `regressionTest` and `rolloutCheck` are per step: the test that reproduces the issue, and the
-  check that confirms the fix downstream (`none beyond CI` when there is none).
+- `regressionTest` and `rolloutCheck` are on each fix step: the test that reproduces the issue,
+  and the check that confirms the fix downstream (`none beyond CI` when there is none). A
+  platform-sensitive fix step also carries `"crossPlatform": true`.
 - `namedExceptions` lists each fix the maintainer let past a patch gate, with its `adds` list and
-  its `consumerRow`. `routedOut` lists each fix moved to another release, and why.
-- A minor's ledger has the same keys, with `plan` naming `docs/plans/<minor>-plan.md`, CI-minute
-  and concurrent-agent caps, and a train: `"train": { "branch": "train/0290", "boarded": [] }`.
+  its `consumerRow`; it is `[]` when there are none. `routedOut` lists each fix moved to another
+  release, and why; it is present only when a fix was routed out.
+- A minor's ledger has the same step shape. At the top level it has `plan` naming
+  `docs/plans/<minor>-plan.md`, CI-minute and concurrent-agent caps, and a train
+  (`"train": { "branch": "train/0290", "boarded": [] }`) in place of `previous` and `patchGates`.
 
 ## Decide, ask, never
 

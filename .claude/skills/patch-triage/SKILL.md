@@ -63,10 +63,9 @@ acceptance belongs to the community usher, a separate agent, not to you.
 
    A consumer may classify failures by message text and forward only known reason values, so a
    change that looks harmless here can break it. A fix that fails a gate goes to the next minor.
-   A fix that would touch dependencies, lockfiles, workflows, or build and publish configuration is
-   not an automatic patch
-   ([Issues, labels and states](../../../docs/release-process.md#issues-labels-and-states)): hand
-   it to a person.
+   An automatic patch's scope is limited further, as the process doc's
+   [Issues, labels and states](../../../docs/release-process.md#issues-labels-and-states) says: a
+   fix outside it goes to a person.
 
 4. **Merge.** You may merge a fix PR to `main` only when its review passed, its CI is green, and its
    changeset is a patch. This is the one exception to "never merge to `main`". Merge one PR at a
@@ -97,6 +96,6 @@ acceptance belongs to the community usher, a separate agent, not to you.
 
 Never wait on CI; a shell watcher resumes you on a result. One full review per PR, then delta
 reviews of its fixes, up to the cap in the process doc's
-[Costs](../../../docs/release-process.md#costs), which also gives the triage and fix agents' model
+[Costs](../../../docs/release-process.md#costs); a review past it goes to the maintainer. Costs also gives the triage and fix agents' model
 tiers and the rule for a test that flakes twice. Rerun failed jobs only. Request CodeRabbit once and
 never wait for it.

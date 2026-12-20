@@ -105,7 +105,8 @@ lists where the code disagrees. One engineer may do all three for a small plan.
 ### Review before kickoff
 
 1. **Engineer review.** A second engineer marks the rubric on the plan PR, including the three
-   design reviews. The maintainer may review a plan they own alone, with no second engineer. The
+   design reviews. The maintainer may review a plan they own alone and mark the rubric themselves,
+   with no second engineer. The
    author revises until every row passes. The train starts only when every row passes. This is the
    first of two human reviews; the second is the merge into `main` (section 3).
 2. **Agent dry run.** A fresh agent reads the plan and the code it touches, and lists every question
@@ -292,10 +293,11 @@ once, labels the issue `needs-info`, and closes it after 14 days without a reply
   message text or default changes ([consumer-contract.md](consumer-contract.md) maps them). The
   consumer's plan-diff against the patch is clean. A consumer may classify some failures by message
   text and forward only known reason values, so a change that looks harmless here can break it. A
-  fix that fails a gate goes to the next minor. A named exception needs the maintainer's approval:
-  it is additive and opt-in (such as an optional request field and one new error code, off unless
-  the host sends it), named in the plan, and carries a consumer row showing the consumer tolerates
-  it.
+  fix that fails a gate goes to the next minor. An automatic patch's scope is limited further, as
+  [Issues, labels and states](#issues-labels-and-states) says. A named exception needs the
+  maintainer's approval: it is additive and opt-in (such as an optional request field and one new
+  error code, off unless the host sends it), named in the plan, and carries a consumer row showing
+  the consumer tolerates it.
 - At most one patch a day, and at most five fixes in one.
 - A fix that fails its rollout check is reverted in the next patch. A second failed fix for the same
   issue goes to a person.
@@ -385,16 +387,16 @@ The phases run hours or days apart, in separate agent runs. None can rely on ano
   done, do it, record the result, then stop or take the next.
 - **Where it lives.** The plan merges to `main` with the plan PR. The ledger lives on a
   `release-state/<minor>` branch, such as `release-state/0290` (`release-state/<version>` for a
-  patch, such as `release-state/0281`),
-  committed with `[skip ci]`, so its history is the audit trail and writes never start CI. The
-  tracking issue mirrors a summary for people and carries the question digests. The train manifest
+  patch, such as `release-state/0281`), committed with `[skip ci]`, so its history is the audit
+  trail and writes never start CI. The tracking issue mirrors a summary for people and carries the
+  question digests. The train manifest
   is part of the ledger. One ledger covers both repositories: the consumer's steps are rows in it,
   with the consumer PR, the release brief and the health readouts as evidence. The repository is
   public, so the plan and the ledger carry no deployment cell names, customer names or metric
   values; those live in the consumer's private records, linked by reference.
 - **Its files.** The ledger is `ledger.json`, with a readable `SUMMARY.md` generated from it, at
   the root of that branch. Its schema is the `release-run` skill's: the steps, plus a
-  regression test and a rollout check per step, and per release the patch gates, the named
+  regression test and a rollout check per fix step, and per release the patch gates, the named
   exceptions (each with its adds list and consumer row) and the fixes routed out to another release.
   A validator is planned.
 
@@ -429,4 +431,5 @@ Most of the cost was in waiting and in re-running work nobody needed.
 - **Model tiers.** Opus 5.5 for full reviews of risky code (addressing, durability, locks, storage),
   the release coordinator and the fix agents. Sonnet 5.5 for delta reviews, the daily triage,
   CI-failure triage, docs conflicts and PR descriptions. Scripts with no model for watchers, gate
-  checks and the replay. Each agent's card carries its tier.
+  checks and the replay. Any other agent uses the tier its card gives. Each agent's card carries
+  its tier.
