@@ -6,7 +6,7 @@ Patch gates: API spec unchanged; no error code, reason value, message text or de
 
 ## Routed out
 
-- #2795 to 0.28.4: the warehouse conformance job still needs a BigQuery scratch dataset (maintainer, 2026-12-20).
+- #2795 to 0.29.0: blocked on BigQuery access (#2887); milestone Backlog; the conformance suite runs Snowflake only until then; 0.29.0 is the earliest it could land (maintainer, 2026-12-20).
 
 ## Steps
 

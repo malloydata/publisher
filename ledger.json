@@ -223,9 +223,9 @@
   ],
   "routedOut": [
     {
-      "to": "0.28.4",
+      "to": "0.29.0",
       "issue": 2795,
-      "why": "the warehouse conformance job still needs a BigQuery scratch dataset (maintainer, 2026-12-20)"
+      "why": "blocked on BigQuery access (#2887); milestone Backlog; the conformance suite runs Snowflake only until then; 0.29.0 is the earliest it could land (maintainer, 2026-12-20)"
     }
   ]
 }
