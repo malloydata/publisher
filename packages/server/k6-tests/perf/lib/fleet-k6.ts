@@ -264,8 +264,10 @@ export function rpcOk(body: string): boolean {
       } catch {
          continue;
       }
-      if (msg.error !== undefined || !msg.result || msg.result.isError)
-         return false;
+      if (msg.error !== undefined) return false;
+      // A notification or progress event ahead of the response: keep reading.
+      if (!msg.result) continue;
+      if (msg.result.isError) return false;
       for (const c of msg.result.content ?? []) {
          const text = c.resource?.text ?? c.text;
          if (!text || !text.startsWith("{")) continue;

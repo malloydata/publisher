@@ -239,21 +239,25 @@ export function buildCompare(old: LoadedRun, cur: LoadedRun): string {
    const tenantPair = pairs.find(([, n]) => n.scenario === "tenants");
    if (tenantPair) {
       const [o, n] = tenantPair;
-      const worst = (cur.ops.get(n) ?? [])
+      const compared = (cur.ops.get(n) ?? [])
          .filter((r) => r.tags.tier && r.count > 0)
          .map((r) => {
             const or = findOp(old.ops.get(o) ?? [], r.tags.op!, {
                tier: r.tags.tier!,
             });
-            return or && or.p95 > 0 && r.p95 - or.p95 >= 5 ? r.p95 / or.p95 : 1;
+            if (!or || or.p95 <= 0) return undefined;
+            return r.p95 - or.p95 >= 5 ? r.p95 / or.p95 : 1;
          })
-         .reduce((a, b) => Math.max(a, b), 0);
+         .filter((v): v is number => v !== undefined);
+      const worst = compared.length > 0 ? Math.max(...compared) : undefined;
       const rssOld = o.samples["server_rss_bytes"]?.max;
       const rssNew = n.samples["server_rss_bytes"]?.max;
       verdicts.push([
          "T4 tenants p95 new/old ≤ 1.2 for every op and tier (within 5 ms holds)",
-         `worst ${worst.toFixed(2)}×`,
-         worst <= 1.2 ? "holds" : "FAILS",
+         worst === undefined
+            ? "no op pair to compare"
+            : `worst ${worst.toFixed(2)}×`,
+         worst === undefined ? "no data" : worst <= 1.2 ? "holds" : "FAILS",
       ]);
       verdicts.push([
          "T4 RSS peak new < old",
