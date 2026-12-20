@@ -23,7 +23,7 @@ let observedStore: LoadedEnvironmentsReader | null = null;
 
 /** What each `state` of `publisher_packages` counts; docs/configuration.md quotes it. */
 export const PACKAGES_GAUGE_DESCRIPTION =
-   "Package copies and packages by state, summed over environments. Label: state. 'serving' counts compiled copies in memory: each unversioned package copy plus each loaded published version, so two loaded versions of one package count 2. 'failed' counts packages whose load failed. 'stale' counts packages serving the model from before a reload or recompile that did not take.";
+   "Package copies and packages by state, summed over environments. Label: state. 'serving' counts compiled copies in memory: each unversioned package copy plus each loaded published version, so two loaded versions of one package count 2. 'failed' counts packages whose load failed. 'stale' counts packages serving an older model than their files: a reload failed, or a recompile kept a file's last good model because a table under it changed. A stale package also counts as serving.";
 
 const packagesGauge = lazyInstrument(() => {
    const gauge = publisherMeter().createObservableGauge("publisher_packages", {

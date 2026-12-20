@@ -85,6 +85,7 @@ describe("package state metrics", () => {
          .split("\n")
          .find((line) => line.startsWith("| `publisher_packages{state}`"));
       expect(row).toBeDefined();
+      // The description holds no "|", so the row splits into its cells.
       const cells = row!.split("|").map((cell) => cell.trim());
       expect(cells[3]).toBe(PACKAGES_GAUGE_DESCRIPTION);
    });
