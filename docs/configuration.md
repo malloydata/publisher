@@ -457,7 +457,7 @@ It is built in the background, one package at a time across the whole server, be
 provider and its rate limit are shared. A reload does not repeat work: every model call and every
 embedding is stored by content, so a package that changed nothing costs none. `#(agent-hidden)` and
 `##(agent-hidden)` have no effect: a marked source is indexed and served like any other, and the
-mark warns `deprecated-agent-hidden`. To keep a source from agents, leave it out of `index.malloy`'s
+mark warns `agent-hidden-retired` (0.30.0 fails the load on it). To keep a source from agents, leave it out of `index.malloy`'s
 `export { … }` ([discovery-and-access.md](discovery-and-access.md)), which also makes it
 unqueryable by name.
 
