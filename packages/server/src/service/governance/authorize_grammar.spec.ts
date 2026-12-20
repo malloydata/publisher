@@ -5,7 +5,7 @@
 // cause, and a source's notes -> coherence verdict. Then the two IR-level
 // refusals (fan-out join paths, retired-route markers), which need a real
 // compiled model. That each refusal is reached from a real `Model.create` is
-// pinned in tests/component/authorize/load_validation.spec.ts.
+// pinned in tests/component/authorize/load_validation.component.spec.ts.
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,

@@ -13,7 +13,7 @@
  *
  * Every assertion is on rows or on the thrown error, never on a parse: a
  * test that only checks the model loaded passes just as happily when a lock
- * grafts a filter instead. What loads at all is `load_validation.spec.ts`.
+ * grafts a filter instead. What loads at all is `load_validation.component.spec.ts`.
  */
 import { describe, expect, it } from "bun:test";
 import { BadRequestError } from "../../../src/errors";
