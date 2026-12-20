@@ -68,6 +68,7 @@ import type { QueryMetadata } from "../../connections/query_metadata";
 import { resolveEnvironmentId } from "./resolve_environment";
 import { refuseUnderSimulation, simulationActive } from "../../core/simulation";
 import {
+   committedAt,
    isVersionOwnedRun,
    newestServingEntries,
    readsRun,
@@ -268,11 +269,6 @@ function renamedKey(
       storageDestinationName: previousDestinationOf(t),
       physicalTableName: t.previousName,
    });
-}
-
-/** When a committed run committed; the serving line is ordered by it. */
-function committedAt(m: Materialization): number {
-   return (m.completedAt ?? m.createdAt).getTime();
 }
 
 /**

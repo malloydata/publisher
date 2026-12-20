@@ -74,6 +74,7 @@ import type {
    QueryLevelField,
 } from "../../model/ir/prepared_query";
 import { assertTestSeam } from "../../../test_seam";
+import { backtickedName } from "../../core/malloy_text";
 
 /** One join of the query's source that a rollup of its joined source can answer through. */
 export interface JoinRollupBranch {
@@ -265,11 +266,6 @@ function refusalOf(
    return {};
 }
 
-/** A name as a refusal message shows it, in backticks. */
-function quotedName(name: string): string {
-   return "`" + name + "`";
-}
-
 /**
  * Why a join that invokes its source with arguments other than its
  * declaration's defaults (`segs(k is 'q')`) cannot read that source's rollup,
@@ -285,7 +281,7 @@ function boundArgumentsDetail(
    const bound = argumentsOtherThanDefaults(join.arguments, declaration);
    if (bound.length === 0) return undefined;
    const named = parseSourceID(join.sourceID ?? "")?.name ?? join.name;
-   const params = bound.map(quotedName).join(", ");
+   const params = bound.map(backtickedName).join(", ");
    return (
       `\`${join.name}\` joins \`${named}\` with arguments (${params}), and the ` +
       `rollup of \`${named}\` was built over it as declared, at its default ` +

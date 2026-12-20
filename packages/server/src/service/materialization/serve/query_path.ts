@@ -30,7 +30,7 @@
  */
 
 import { verdictReasonFacts } from "./serve_verdict";
-import { fieldAt } from "../../model/ir/fields";
+import { fieldAt, isAggregateExpression } from "../../model/ir/fields";
 import { parseSourceID } from "../../core/source_identity";
 import { recordedTimezoneOf } from "../../model/ir/compiled_model";
 import type { components } from "../../../api";
@@ -1341,11 +1341,16 @@ export function queryShapeOf(
                ]);
                continue;
             }
-            (isAggregate(def) ? measures : grouped).add(at(f.path));
+            (isAggregateExpression(def?.expressionType)
+               ? measures
+               : grouped
+            ).add(at(f.path));
          } else if (f.type === "turtle") {
             visitStage(f.pipeline?.[0], root, prefix);
          } else if (f.e !== undefined) {
-            const into = isAggregate(f) ? measures : grouped;
+            const into = isAggregateExpression(f.expressionType)
+               ? measures
+               : grouped;
             for (const path of fieldPathsIn(f.e)) into.add(at(path.split(".")));
          }
       }
@@ -1365,11 +1370,6 @@ export function queryShapeOf(
       measures: [...measures],
       ...(typeof tz === "string" && tz !== "" ? { timeZone: tz } : {}),
    };
-}
-
-function isAggregate(field: IrField | undefined): boolean {
-   const t = field?.expressionType;
-   return t === "aggregate" || t === "ungrouped_aggregate";
 }
 
 /** The struct a path of joins leads to (the root itself for an empty path). */

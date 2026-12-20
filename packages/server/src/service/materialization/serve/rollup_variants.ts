@@ -120,7 +120,11 @@ import { fileURLToPath, pathToFileURL } from "url";
 import { EMPTY_BUILD_MANIFEST } from "@malloydata/malloy";
 import type { ModelConnectionInput } from "../../model/model_runtime";
 import { overlayKey } from "../../core/overlay_key";
-import { doubleQuotedString, identifier } from "../../core/malloy_text";
+import {
+   backtickedName,
+   doubleQuotedString,
+   identifier,
+} from "../../core/malloy_text";
 import {
    argumentsOtherThanDefaults,
    fieldNameReads,
@@ -2221,11 +2225,6 @@ function chainBelow(
    return (at < 0 ? chain : chain.slice(0, at)).map((id) => map.node(id)?.def);
 }
 
-/** A name as a decline message shows it, in backticks. */
-function quotedName(name: string): string {
-   return "`" + name + "`";
-}
-
 /**
  * Why a query on a source cannot read the rollups of `baseDef`, the source
  * they aggregate, because the source, or any source between it and the base
@@ -2257,7 +2256,7 @@ export function boundArgumentsDecline(
       ),
    ];
    if (bound.length === 0) return undefined;
-   const params = bound.map(quotedName).join(", ");
+   const params = bound.map(backtickedName).join(", ");
    return new LegDecline(
       "rollup_grain_too_coarse",
       `the query's source invokes \`${baseName}\` with arguments (${params}), ` +

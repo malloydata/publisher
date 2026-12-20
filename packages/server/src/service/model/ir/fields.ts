@@ -48,6 +48,11 @@ export function isRealJoin(f: { join?: unknown; type?: unknown }): boolean {
    );
 }
 
+/** Whether a compiled expression type is an aggregate (a measure). */
+export function isAggregateExpression(t: unknown): boolean {
+   return t === "aggregate" || t === "ungrouped_aggregate";
+}
+
 /** A compiled struct's fields, none when it holds no list of them. */
 export function fieldsOf<F = NamedField>(struct: unknown): F[] {
    const fields = (struct as { fields?: unknown } | null | undefined)?.fields;
