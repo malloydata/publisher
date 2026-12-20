@@ -68,6 +68,7 @@ describe("buildOneSource: incremental refresh", () => {
       strategy: "range_replace",
       physicalTableName: "orders_v1",
       connectionName: "wh",
+      addressScheme: "publisher-stored/1",
       advancedBy: "run-0",
    } as LedgerEntry;
 
@@ -245,6 +246,7 @@ describe("buildOneSource: incremental refresh", () => {
          watermark: "order_date",
          strategy: "range_replace",
          sourceEntityId: "abcdef1234567890",
+         addressScheme: "publisher-stored/1",
          // The run that changed the table.
          advancedBy: "run-1",
       });
@@ -537,6 +539,7 @@ describe("buildOneSource: incremental refresh", () => {
          watermark: "order_date",
          strategy: "range_replace",
          sourceEntityId: "abcdef1234567890",
+         addressScheme: "publisher-stored/1",
       };
 
       it("advances from the caller's entry while a DIFFERENT bound boundary sits unread", async () => {
@@ -678,6 +681,17 @@ describe("buildOneSource: incremental refresh", () => {
             { ...ENTRY, sourceEntityId: "some-older-address" },
          ],
       ];
+
+      it("reseeds, never fails, from an entry recorded before the text address", async () => {
+         const runSQL = probeAwareRunSQL();
+         const { addressScheme: _scheme, ...before } = ENTRY;
+         const { context } = incrementalContext({
+            ledger: [{ ...before, sourceEntityId: "an-address-under-0.27" }],
+         });
+         const entry = await callBuildOneSource({ runSQL, context });
+         expect(entry.refresh).toBe("full");
+         expect(entry.ledger?.addressScheme).toBe("publisher-stored/1");
+      });
 
       for (const [what, entry] of invalid) {
          it(`fails the run when the supplied entry ${what}`, async () => {

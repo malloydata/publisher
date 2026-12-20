@@ -24,6 +24,7 @@
  * Effects: the delta's SQL in the warehouse; logs and counts each step.
  */
 
+import { STORED_ADDRESS_SCHEME } from "../../address/stored_address";
 import { captureDatabaseContract } from "./column_contract_capture";
 import { builtTableSchema } from "./database_schema_capture";
 import type { Connection as ReadConnectionSource } from "@malloydata/malloy";
@@ -161,7 +162,13 @@ export interface IncrementalRunContext {
     */
    malformedCallerLedger?: ReadonlyMap<
       string,
-      { defect: string; reasonCode?: "lineage_changed" | "table_renamed" }
+      {
+         defect: string;
+         reasonCode?:
+            | "lineage_changed"
+            | "address_scheme_changed"
+            | "table_renamed";
+      }
    >;
    /**
     * The `lateRows` the package's bound manifest reports, by content address:
@@ -265,6 +272,7 @@ const KNOWN_LEDGER_KEYS: ReadonlySet<string> = new Set([
    "mergeKeys",
    "strategy",
    "sourceEntityId",
+   "addressScheme",
 ]);
 
 /** The keys of a wire ledger entry this release does not know, or undefined. */
@@ -319,6 +327,9 @@ export function indexCallerLedger(
             derivedStrategy: entry.strategy,
             physicalTableName: entry.physicalTableName,
             connectionName: entry.connectionName,
+            ...(typeof entry.addressScheme === "string"
+               ? { addressScheme: entry.addressScheme }
+               : {}),
             ...(extensions ? { extensions } : {}),
          },
       );
@@ -1302,6 +1313,7 @@ export function ledgerFields(
             : {}),
          strategy: lineage.strategy,
          sourceEntityId: lineage.sourceEntityId,
+         addressScheme: STORED_ADDRESS_SCHEME,
       },
    };
 }

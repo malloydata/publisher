@@ -5,8 +5,8 @@
 -- ==== source customer_dim
 -- sourceID: customer_dim@<pkg>/dims.malloy
 -- connection: duckdb
--- sourceEntityId: d14b4a5efb2857d27e71fe2eaae8c5206671492506854fc37a6bfa2c53f2528e
--- compiler key: d14b4a5efb2857d27e71fe2eaae8c5206671492506854fc37a6bfa2c53f2528e (the sourceEntityId)
+-- sourceEntityId: 3a67691f16f783681e20a6ea8031dad17cea2d2236d82e72ceb8cdd4451ffdcd
+-- compiler key: d14b4a5efb2857d27e71fe2eaae8c5206671492506854fc37a6bfa2c53f2528e
 -- build SQL:
 SELECT 
    base."id" as "id",
@@ -21,8 +21,8 @@ FROM (
 -- ==== source order_facts
 -- sourceID: order_facts@<pkg>/facts.malloy
 -- connection: duckdb
--- sourceEntityId: f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee
--- compiler key: f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee (the sourceEntityId)
+-- sourceEntityId: a3e46628627be45011db7b8660ee0485ab3a02c691bfaaeb2070aa2057535f23
+-- compiler key: f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee
 -- build SQL:
 SELECT 
    base."id" as "id",

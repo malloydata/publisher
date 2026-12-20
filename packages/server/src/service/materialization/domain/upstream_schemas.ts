@@ -3,30 +3,25 @@
 
 /**
  * The warehouse column types of the tables a persist source's build reads,
- * as one package load read them from each warehouse's catalog, and what a
- * source's content address folds in from them, so a table retyped upstream
- * moves the address of every source that reads it and its table is rebuilt.
+ * as one package load read them from each warehouse's catalog. A source's
+ * text address folds in the columns it reads (service/address/
+ * stored_address.ts, `upstreamFold`), so a table retyped upstream moves the
+ * address of every source that reads it and its table is rebuilt.
  *
  * A reading is per table, keyed by connection and the table path as the
  * model writes it ({@link upstreamTableKey}): its columns with their native
  * types (`NUMERIC(12,4)`, `FLOAT64`, `DOUBLE`), or why it holds none
  * ({@link UnreadReason}): what the catalog holds (`not_found`, `ambiguous`,
  * `unparseable`), or a failed read with no earlier reading of the table
- * known. Each folds a fixed text: the same table read the same way folds the
- * same text, so a failure never moves an address back and forth between
- * loads.
- *
- * A source whose tables cannot be known (`reads` omitted: an `.sql()`
- * source, a raw SQL expression, an unresolved reference in its lineage)
- * folds nothing, and keeps the address its SQL alone gives it.
+ * known. A failed read gives the sources that read the table no address
+ * until a read succeeds.
  *
  * Pure, and plain data, so it crosses the package-load worker.
  */
 
 import type { Connection } from "@malloydata/malloy";
 import type { components } from "../../../api";
-import { spelledNative } from "./native_type";
-import { isFailedRead, type UnreadReason } from "./types";
+import type { UnreadReason } from "./types";
 
 /** One table's columns as its warehouse's catalog names their types. */
 export type UpstreamTableSchema = components["schemas"]["UpstreamTableSchema"];
@@ -247,64 +242,9 @@ export function upstreamTableKey(table: UpstreamTable): string {
 }
 
 /**
- * Whether `sql` names the column `name`: as a word, case-blind, quoted or
- * not. Over-inclusive on purpose (a string literal or an alias of that name
- * counts too): a column it misses would leave a retype of it unseen.
- */
-function namesColumn(sql: string, name: string): boolean {
-   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-   return new RegExp(`(^|[^A-Za-z0-9_])${escaped}($|[^A-Za-z0-9_])`, "i").test(
-      sql,
-   );
-}
-
-/**
- * What the content address of a source reading `reads` with build SQL `sql`
- * folds in: each table it reads with its reading, keeping only the columns
- * the SQL names (sorted by name), so a column it does not read (one added,
- * dropped or retyped beside it) leaves its address alone. Undefined, so the
- * address is its SQL's alone, when the tables cannot be known (`reads`
- * undefined) or none of them has a reading (a plan derived without reading
- * any, which only a spec does).
- */
-export function upstreamSchemaFold(
-   reads: readonly UpstreamTable[] | undefined,
-   readings: UpstreamSchemaReadings | undefined,
-   sql: string,
-): string | undefined {
-   if (!reads || !readings) return undefined;
-   const parts: unknown[] = [];
-   for (const table of reads) {
-      const reading = readings[upstreamTableKey(table)];
-      if (!reading) continue;
-      parts.push([
-         table.connectionName,
-         table.table,
-         "unread" in reading
-            ? foldedUnread(reading.unread)
-            : reading.columns
-                 .filter((c) => namesColumn(sql, c.name))
-                 .map((c) => [c.name, spelledNative(c.nativeType)])
-                 .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
-      ]);
-   }
-   return parts.length === 0 ? undefined : JSON.stringify(parts);
-}
-
-/**
- * The text an unread table folds into an address. Fixed: a change moves the
- * address of every source that reads such a table. Every failed read folds
- * one text, whatever failed.
- */
-function foldedUnread(reason: UnreadReason): string {
-   if (isFailedRead(reason)) return "read_failed";
-   return reason === "unparseable" ? "no_catalog" : reason;
-}
-
-/**
  * The tables a build of a source reading `reads` read, with their readings,
  * as a manifest entry records them (`ManifestEntry.upstreamSchemas`).
- * Undefined when the address folded none ({@link upstreamSchemaFold}).
+ * Undefined when none of them has a reading.
  */
 export function upstreamSchemasOf(
    reads: readonly UpstreamTable[] | undefined,

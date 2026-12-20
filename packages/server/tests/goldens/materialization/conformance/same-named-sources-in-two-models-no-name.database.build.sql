@@ -5,8 +5,8 @@
 -- ==== source summary
 -- sourceID: summary@<pkg>/a.malloy
 -- connection: duckdb
--- sourceEntityId: 29824ca9cc0d97d7e28a17d8bf3586eb937dd7e2e8de3585a3f3415d42bb3fd3
--- compiler key: 29824ca9cc0d97d7e28a17d8bf3586eb937dd7e2e8de3585a3f3415d42bb3fd3 (the sourceEntityId)
+-- sourceEntityId: 5a6a86382485ffe04ab15bc1fd2ddb169599adcd09ab099d7fe6ba91428642ac
+-- compiler key: 29824ca9cc0d97d7e28a17d8bf3586eb937dd7e2e8de3585a3f3415d42bb3fd3
 -- build SQL:
 SELECT 
    base."region" as "region",
@@ -27,8 +27,8 @@ ORDER BY 2 desc NULLS LAST
 -- ==== source summary
 -- sourceID: summary@<pkg>/b.malloy
 -- connection: duckdb
--- sourceEntityId: 16482181baf5fb53a84c99ab0dc9d66ece79526da60885db3ea36f7c9c0617b7
--- compiler key: 16482181baf5fb53a84c99ab0dc9d66ece79526da60885db3ea36f7c9c0617b7 (the sourceEntityId)
+-- sourceEntityId: 7190b2776cd3b0f4babe920cf3a911265bae4cac37785444acfcf855aa861e39
+-- compiler key: 16482181baf5fb53a84c99ab0dc9d66ece79526da60885db3ea36f7c9c0617b7
 -- build SQL:
 SELECT 
    base."region" as "region",

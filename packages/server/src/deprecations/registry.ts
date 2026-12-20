@@ -712,6 +712,24 @@ export const DEPRECATIONS = [
          "read as a stored value (a PATCH writes it there too), so a load cannot tell content from a request",
       docs: "docs/security-posture.md",
    },
+
+   // ── Time-boxed: transitional at the address flip, removed in 0.29.0 ───────
+   {
+      id: "address-leftover-sweep",
+      kind: "deprecation",
+      surface: "manifest",
+      oldForm:
+         "a staging or backup copy a 0.27 build left under a stored table's old address, which the 0.28 leftover sweep drops",
+      replacement:
+         "none: every stored table has its text address from 0.28.0, and a build drops its own copies",
+      stage: "accepted",
+      deprecatedIn: "0.28.0",
+      removeIn: "0.29.0",
+      uses: [],
+      uncountedBecause:
+         "nothing sends it: a crashed 0.27 build left it, and each drop is counted as a reclaim",
+      docs: "docs/upgrading-to-0.28.md",
+   },
 ] as const satisfies readonly Deprecation[];
 
 /** A register entry's id. */

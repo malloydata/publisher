@@ -5,8 +5,8 @@
 -- ==== source totals
 -- sourceID: totals@<hammer>/v1r/v1r.malloy
 -- connection: orders_pg
--- sourceEntityId: a7384ce325a9dee91415a382bc56f636eb74c5dbb71d8f894aab2edaf99e5258
--- compiler key: a7384ce325a9dee91415a382bc56f636eb74c5dbb71d8f894aab2edaf99e5258 (the sourceEntityId)
+-- sourceEntityId: 29f2e1de496683320a29e341335c6883558dbdf20522b69477799d3b5b104a3f
+-- compiler key: a7384ce325a9dee91415a382bc56f636eb74c5dbb71d8f894aab2edaf99e5258
 -- build SQL:
 SELECT 
    base."total" as "total"

@@ -5,8 +5,8 @@
 -- ==== source deals
 -- sourceID: deals@<hammer>/frpw/frpw.malloy
 -- connection: orders_pg
--- sourceEntityId: 2485b1a18bf2d06376435e605ab6484e9e53eb88ad3e65e135be3ea92a1b37fc
--- compiler key: 2485b1a18bf2d06376435e605ab6484e9e53eb88ad3e65e135be3ea92a1b37fc (the sourceEntityId)
+-- sourceEntityId: 54ca58635fb51e88db51ea97550bebd1b351c559c0f86a5ccd7df0f813683941
+-- compiler key: 2485b1a18bf2d06376435e605ab6484e9e53eb88ad3e65e135be3ea92a1b37fc
 -- build SQL:
 SELECT 
    base."amount" as "amount",
@@ -19,8 +19,8 @@ FROM public.frpw_deals as base
 -- sourceID: w@<hammer>/frpw/frpw.malloy
 -- connection: orders_pg
 -- reads: deals@<hammer>/frpw/frpw.malloy
--- sourceEntityId: ad677b226dc500eab6e8a8d135cc323ac8e9313e4cae1ba3574055908a467b2f
--- compiler key: ad677b226dc500eab6e8a8d135cc323ac8e9313e4cae1ba3574055908a467b2f (the sourceEntityId)
+-- sourceEntityId: 4d2ce8ce1ec284eebb073a76e5bef910073328990532fd46c4acd2d4e5d4d46c
+-- compiler key: ad677b226dc500eab6e8a8d135cc323ac8e9313e4cae1ba3574055908a467b2f
 -- build SQL:
 WITH __stage0 AS (
   SELECT 

@@ -12,7 +12,7 @@
  */
 
 import type { FileEntry } from "../address/digest";
-import { globRe } from "../extracts/extract_binding";
+import { globRe } from "../extracts/glob_re";
 import type { DroppedEntry } from "./normalize_package_tree";
 import type { VersionFiles } from "./package_content_hash";
 

@@ -5,8 +5,8 @@
 -- ==== source daily
 -- sourceID: daily@<hammer>/iie/iie.malloy
 -- connection: orders_pg
--- sourceEntityId: ac1cb5568b19bda1d9472ea4e97ec242e757ea623b8155df506cea8602f06df2
--- compiler key: ac1cb5568b19bda1d9472ea4e97ec242e757ea623b8155df506cea8602f06df2 (the sourceEntityId)
+-- sourceEntityId: b55733ef64bbcdca76a06f41f8d1b04e644324c983651cf91567b7808aceb822
+-- compiler key: ac1cb5568b19bda1d9472ea4e97ec242e757ea623b8155df506cea8602f06df2
 -- build SQL:
 SELECT 
    base."region_id" as "region_id",
@@ -18,8 +18,8 @@ ORDER BY 2 desc NULLS LAST
 -- ==== source regions_kept
 -- sourceID: regions_kept@<hammer>/iie/iie.malloy
 -- connection: orders_pg
--- sourceEntityId: 040a61d03225555b2a8bc5216a1b0bbd245b84185b194929736b1eeb664fd11f
--- compiler key: 040a61d03225555b2a8bc5216a1b0bbd245b84185b194929736b1eeb664fd11f (the sourceEntityId)
+-- sourceEntityId: eeca43cb99d4267a11027c6b734c8ad71f3a354af3acb481de3982ec98520be6
+-- compiler key: 040a61d03225555b2a8bc5216a1b0bbd245b84185b194929736b1eeb664fd11f
 -- build SQL:
 SELECT 
    base."region" as "region",
@@ -30,8 +30,8 @@ FROM public.iie_regions as base
 -- sourceID: rollup@<hammer>/iie/iie.malloy
 -- connection: orders_pg
 -- reads: daily@<hammer>/iie/iie.malloy
--- sourceEntityId: 33a0a8a71a03697f7e667ee6b75e9c0a964f7608fb06f7717431b5f1ce167150
--- compiler key: 33a0a8a71a03697f7e667ee6b75e9c0a964f7608fb06f7717431b5f1ce167150 (the sourceEntityId)
+-- sourceEntityId: 05d3cce0decdc003d8632f9ca9e68a1a5d1ef22cf3f52b141bb85403ab6cb838
+-- compiler key: 33a0a8a71a03697f7e667ee6b75e9c0a964f7608fb06f7717431b5f1ce167150
 -- build SQL:
 WITH __stage0 AS (
   SELECT 

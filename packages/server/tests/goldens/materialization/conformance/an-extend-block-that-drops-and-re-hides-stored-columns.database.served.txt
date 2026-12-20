@@ -17,7 +17,7 @@ type: dropped__served is {
 import "raw.malloy"
 
 #@ persist name="dropped"
-source: dropped is duckdb.virtual('8c98767eac2f2caa728cf31081e45f40c637955c2a62deaea2247369207b6792')::dropped__served extend {
+source: dropped is duckdb.virtual('314b7859c49cc4e5abf79ae22ad66703c09f1be551f4c06c0e8109679dc71ada')::dropped__served extend {
   private rename:
     id__stored is id
   dimension:
@@ -27,7 +27,7 @@ source: dropped is duckdb.virtual('8c98767eac2f2caa728cf31081e45f40c637955c2a62d
 }
 
 #@ persist name="rehidden"
-source: rehidden is duckdb.virtual('d14b4a5efb2857d27e71fe2eaae8c5206671492506854fc37a6bfa2c53f2528e')::rehidden__served extend {
+source: rehidden is duckdb.virtual('14148769f22c738ef58ca63c7597d59bde11acd377c2401a200a0223e0b729c4')::rehidden__served extend {
   rename: region_raw is home_region
 } include { internal: region_raw; public: * } extend {
   private rename:

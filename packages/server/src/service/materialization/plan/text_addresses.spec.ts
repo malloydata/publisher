@@ -114,4 +114,46 @@ describe("textAddressesOf", () => {
             "it reads virtual() source v1 on connection duckdb, which cannot be keyed",
       });
    });
+
+   it("gives no address to a table whose upstream catalog read failed, never one folded over the failure", () => {
+      const key = JSON.stringify(["duckdb", "o"]);
+      for (const unread of [
+         "connection_failed",
+         "timed_out",
+         "catalog_query_failed",
+         "not_read",
+      ] as const) {
+         expect(
+            textAddressesOf(
+               {
+                  tables: TABLES,
+                  addressReads: READS,
+                  upstreamSchemas: { [key]: { unread } },
+               },
+               INPUTS,
+            )[ID],
+         ).toEqual({
+            untextable:
+               'the columns of "o" on connection duckdb, which its build reads, could not be read',
+         });
+      }
+   });
+
+   it("addresses a table whose upstream the catalog holds no columns for, by that answer", () => {
+      const key = JSON.stringify(["duckdb", "o"]);
+      const at = (upstreamSchemas: object) =>
+         textAddressesOf(
+            {
+               tables: TABLES,
+               addressReads: READS,
+               upstreamSchemas: upstreamSchemas as never,
+            },
+            INPUTS,
+         )[ID];
+      const notFound = at({ [key]: { unread: "not_found" } });
+      expect(notFound).toMatch(/^[0-9a-f]{64}$/);
+      expect(notFound).not.toBe(
+         at({ [key]: { columns: [{ name: "id", nativeType: "INTEGER" }] } }),
+      );
+   });
 });

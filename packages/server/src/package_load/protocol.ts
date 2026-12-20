@@ -35,6 +35,7 @@
  * fail-closed deny.
  */
 
+import type { VersionFiles } from "../service/versions/package_content_hash";
 import type { IndexFreshnessFact } from "../service/materialization/domain/freshness_facts";
 import type { CheckFile, VersionContract } from "../service/inputs/contract";
 import type { FindingDraft } from "../service/inputs/binding_check";
@@ -234,6 +235,13 @@ export interface ConnectionMetadata {
    movesTo?: { destination: string; schemas: string[] };
    digest: string;
    /**
+    * The connection's `storedIdentity/1`, read on the main thread from the
+    * connection as built (`connectionStoredIdentity`), which its stored
+    * tables' text addresses hash; absent when it could not be read, so they
+    * have none.
+    */
+   storedIdentity?: string;
+   /**
     * Identifies the main thread's connection instance, so the worker's schema
     * cache is dropped when an edit replaces it. The digest alone does not
     * change on every edit.
@@ -331,6 +339,13 @@ export interface LoadPackageRequest {
     * Absent: unversioned, whose `name=`s are written as given.
     */
    publishedVersion?: boolean;
+   /**
+    * The published version it is, and the file manifest it was published
+    * with, which its stored tables' text addresses fold for the files they
+    * read (`storedAddressPortOf`), as a run's plan folds them. Absent:
+    * unversioned, whose files fold by path.
+    */
+   version?: { versionId: string; files?: VersionFiles };
    /**
     * Plan each `publisher` proxy as the host connection it stands for
     * (`CompiledBuildPlan.proxiedConnections`). Decided on the main thread

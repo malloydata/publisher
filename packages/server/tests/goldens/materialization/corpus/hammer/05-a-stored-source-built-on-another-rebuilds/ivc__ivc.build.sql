@@ -5,8 +5,8 @@
 -- ==== source batch_totals
 -- sourceID: batch_totals@<hammer>/ivc/ivc.malloy
 -- connection: orders_pg
--- sourceEntityId: 98a9b66e913464c7653ea2b213b70a5e0b49a6224e5820587102347c6fd459be
--- compiler key: 98a9b66e913464c7653ea2b213b70a5e0b49a6224e5820587102347c6fd459be (the sourceEntityId)
+-- sourceEntityId: 887f46643ddf1c62214622ad35ab84c7116f15e250367cd6966941da6e8b1983
+-- compiler key: 98a9b66e913464c7653ea2b213b70a5e0b49a6224e5820587102347c6fd459be
 -- build SQL:
 SELECT 
    base."batch" as "batch",
@@ -19,8 +19,8 @@ ORDER BY 2 desc NULLS LAST
 -- sourceID: doubled@<hammer>/ivc/ivc.malloy
 -- connection: orders_pg
 -- reads: batch_totals@<hammer>/ivc/ivc.malloy
--- sourceEntityId: 9d7e97a0b40f210d3911745033de9529cf5282b33f3eb0f9159568015c305bdf
--- compiler key: 9d7e97a0b40f210d3911745033de9529cf5282b33f3eb0f9159568015c305bdf (the sourceEntityId)
+-- sourceEntityId: c26b83d55aecbc3d7a6371ddc149efddc400d07210dab50d04a963175f248dc9
+-- compiler key: 9d7e97a0b40f210d3911745033de9529cf5282b33f3eb0f9159568015c305bdf
 -- build SQL:
 WITH __stage0 AS (
   SELECT 

@@ -5,8 +5,8 @@
 -- ==== source counts
 -- sourceID: counts@<hammer>/ujp/ujp.malloy
 -- connection: orders_pg
--- sourceEntityId: e0c8608d950cd1f4e05681cf328f0e8220dce2ad4498722787626adba3fb9772
--- compiler key: e0c8608d950cd1f4e05681cf328f0e8220dce2ad4498722787626adba3fb9772 (the sourceEntityId)
+-- sourceEntityId: ad34f08f11f8889248e923861e58996fc8ba4ec09eab1401439931fd5b8b9a8b
+-- compiler key: e0c8608d950cd1f4e05681cf328f0e8220dce2ad4498722787626adba3fb9772
 -- build SQL:
 SELECT 
    base."order_date" as "order_date",
@@ -18,8 +18,8 @@ ORDER BY 1 desc NULLS LAST
 -- ==== source daily
 -- sourceID: daily@<hammer>/ujp/ujp.malloy
 -- connection: orders_pg
--- sourceEntityId: 9e2946c24d93348533d887f4a1a76b78f6f3f4489f71eb0efec8d704340d4cd9
--- compiler key: 9e2946c24d93348533d887f4a1a76b78f6f3f4489f71eb0efec8d704340d4cd9 (the sourceEntityId)
+-- sourceEntityId: a578c6f28fa94ebddbb342a0ea276a277ed47b7c5045b913cd75c087011f4195
+-- compiler key: 9e2946c24d93348533d887f4a1a76b78f6f3f4489f71eb0efec8d704340d4cd9
 -- build SQL:
 SELECT 
    base."order_date" as "order_date",
@@ -32,8 +32,8 @@ ORDER BY 1 desc NULLS LAST
 -- sourceID: rollup@<hammer>/ujp/ujp.malloy
 -- connection: orders_pg
 -- reads: daily@<hammer>/ujp/ujp.malloy
--- sourceEntityId: 6296e0159a81ea1436716846404c383f0d729e331a186229bbea5e9755e0e784
--- compiler key: 6296e0159a81ea1436716846404c383f0d729e331a186229bbea5e9755e0e784 (the sourceEntityId)
+-- sourceEntityId: d4878adc54a8135338b99dc227aa294e91ae6ac1194b9709b6fa608a18b6e8e4
+-- compiler key: 6296e0159a81ea1436716846404c383f0d729e331a186229bbea5e9755e0e784
 -- build SQL:
 WITH __stage0 AS (
   SELECT 

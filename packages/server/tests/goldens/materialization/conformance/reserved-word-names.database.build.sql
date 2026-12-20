@@ -5,8 +5,8 @@
 -- ==== source month
 -- sourceID: month@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: b1c24636d6f3b6c816d73f62633897d22a6daddc3b0713245fb2a83c0861cb48
--- compiler key: b1c24636d6f3b6c816d73f62633897d22a6daddc3b0713245fb2a83c0861cb48 (the sourceEntityId)
+-- sourceEntityId: bd9f274664239c6c275f76053cc6830cd5fbd0e80794638fdc8319f3f85e15a4
+-- compiler key: b1c24636d6f3b6c816d73f62633897d22a6daddc3b0713245fb2a83c0861cb48
 -- build SQL:
 SELECT 
    EXTRACT(month FROM base."order_date") as "month",
@@ -27,8 +27,8 @@ ORDER BY 3 desc NULLS LAST
 -- ==== source order
 -- sourceID: order@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: ddeab0253bd9657798b023c29fabb35badff349b5ffe3f3fd2e14f144ba0e635
--- compiler key: ddeab0253bd9657798b023c29fabb35badff349b5ffe3f3fd2e14f144ba0e635 (the sourceEntityId)
+-- sourceEntityId: 42e6fd01a7132d5e4e00c3787286f32d714011ffbc815ef2fc8030849a851094
+-- compiler key: ddeab0253bd9657798b023c29fabb35badff349b5ffe3f3fd2e14f144ba0e635
 -- build SQL:
 SELECT 
    base."order" as "order",
