@@ -5,8 +5,8 @@
 -- ==== source cart_rows
 -- sourceID: cart_rows@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: e12bf1e1b807417625a7648c73111597f4d49379378e6807b8a8bb105f5ae6a4
--- compiler key: e12bf1e1b807417625a7648c73111597f4d49379378e6807b8a8bb105f5ae6a4 (the sourceEntityId)
+-- sourceEntityId: 77b4a8d7bb7ec35f53eff1576c42c41cba39ea26265d74bf9081077c7c8908f7
+-- compiler key: e12bf1e1b807417625a7648c73111597f4d49379378e6807b8a8bb105f5ae6a4
 -- build SQL:
 SELECT 
    base."id" as "id",
@@ -23,8 +23,8 @@ FROM (
 -- ==== source cart_totals
 -- sourceID: cart_totals@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: f734c3563b12fd25b86140398e9bcb346743a0084a7084114939be168e329271
--- compiler key: f734c3563b12fd25b86140398e9bcb346743a0084a7084114939be168e329271 (the sourceEntityId)
+-- sourceEntityId: ce2da4c76a39c77b40ab9dc2512ef22be53a853bced4fcd74cec47233aae8c3c
+-- compiler key: f734c3563b12fd25b86140398e9bcb346743a0084a7084114939be168e329271
 -- build SQL:
 SELECT 
    base."id" as "id",

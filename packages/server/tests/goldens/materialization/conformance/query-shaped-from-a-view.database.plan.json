@@ -130,6 +130,7 @@
     "refusedSources": {},
     "sources": {
       "from_view@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "from_view"
         },
@@ -160,7 +161,7 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "4250ea814a3dff950753ae0c1d232c25465baaa30ddfe31fc97e7db31327e426",
+        "sourceEntityId": "40929d95cdf41c202514229eb3aab49117bc0864a393753e94f0178948c95877",
         "sourceID": "from_view@<pkg>/m.malloy",
         "sql": "sha256:d8e62dafc58844a2"
       }

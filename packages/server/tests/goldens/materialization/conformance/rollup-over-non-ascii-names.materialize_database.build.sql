@@ -5,8 +5,8 @@
 -- ==== source bestellungen__rollup______83ff97ff
 -- sourceID: bestellungen__rollup______83ff97ff@<pkg>/m.malloy.preaggregate.malloy
 -- connection: duckdb
--- sourceEntityId: d670287e216cd08c509b60bdc2522c5aca3f578822c264f6556c51d147200323
--- compiler key: d670287e216cd08c509b60bdc2522c5aca3f578822c264f6556c51d147200323 (the sourceEntityId)
+-- sourceEntityId: f51a0e0bed775d1b4e17532525846c071be0a0aa6b64d7cab30266441d0f3868
+-- compiler key: d670287e216cd08c509b60bdc2522c5aca3f578822c264f6556c51d147200323
 -- build SQL:
 SELECT 
    base."region" as "地域",

@@ -3,8 +3,8 @@
 
 /**
  * Each planned table's text address (`publisher-stored/1`,
- * service/address/stored_address.ts), computed beside today's address: the
- * plan carries it, nothing reads it until the flip.
+ * service/address/stored_address.ts): the address every plan, build, bind
+ * and serve path keys its table by (plan/addressing.ts).
  *
  * Per table, the plan supplies what only the plan knows: which compiled
  * source its build reads (for the upstream fold) and which definition its
@@ -39,6 +39,7 @@ import type {
    PersistedViewName,
 } from "../domain/package_plan";
 import type { TablePlan } from "../domain/table_plans";
+import { isFailedRead } from "../domain/types";
 import {
    type UpstreamSchemaReadings,
    upstreamTableKey,
@@ -46,7 +47,7 @@ import {
 
 /** What one planned table's build reads, from its model's compile. */
 export interface AddressReads {
-   reads: SourceColumnRead[];
+   reads: readonly SourceColumnRead[];
    /**
     * The named source a query source's query reads, an input written in
     * place followed to the source it refines (`SourceMap.queryInputSourceID`),
@@ -66,6 +67,8 @@ interface Declared {
    rollup?: { grain: string[]; measures: string[] };
    /** A `#(materialize)` source's annotation content keys, canonical. */
    materialize?: MaterializeContent;
+   /** A persisted view's source and view, by name. */
+   view?: { source: string; view: string };
 }
 
 function declaredOf(
@@ -107,6 +110,7 @@ function declaredOf(
             return {
                reads: view.sourceName,
                text: `${view.sourceName}.${view.viewName}`,
+               view: { source: view.sourceName, view: view.viewName },
             };
          }
          const query = names.persistedQueries[sourceID];
@@ -279,9 +283,36 @@ function packageFilesRead(
    return [...files.values()];
 }
 
-/** Why a table has no text address. */
-export interface Untextable {
-   untextable: string;
+export type { Untextable } from "./addressing";
+import type { Untextable } from "./addressing";
+
+/**
+ * The text of a view its source re-annotates through `include:` (`source: s2
+ * is s include { #(materialize) public: v }`) but an ancestor declares: the
+ * re-annotating source's own text, whose ancestors hold the view's body,
+ * with the view's name. Undefined unless an ancestor of that text declares
+ * a view of that name, so a view no text holds stays untextable.
+ */
+function inheritedViewText(
+   modelPath: string,
+   declared: Declared,
+   texts: ReadonlyMap<string, StoredTextData>,
+): (StoredTextData & { inheritedView: string }) | undefined {
+   if (!declared.view) return undefined;
+   const { source, view } = declared.view;
+   const own = texts.get(storedTextKey(modelPath, source));
+   if (!own) return undefined;
+   const ancestors = new Set(own.ancestors.map(([name]) => name));
+   const declares = [...texts.keys()].some((key) => {
+      const [, name] = JSON.parse(key) as [string, string];
+      const dot = name.lastIndexOf(".");
+      return (
+         dot > 0 &&
+         name.slice(dot + 1) === view &&
+         ancestors.has(name.slice(0, dot))
+      );
+   });
+   return declares ? { ...own, kind: "view", inheritedView: view } : undefined;
 }
 
 /** Each planned table's text address, or why it has none, by sourceID. */
@@ -306,11 +337,12 @@ export function textAddressesOf(
       const declared = declaredOf(sourceID, table, names);
       const connectionName = table.source.connectionName;
       const identity = inputs.identities[connectionName];
-      const text: StoredTextData | undefined =
+      const text: (StoredTextData & { inheritedView?: string }) | undefined =
          declared && table.modelPath !== undefined
-            ? inputs.port.texts.get(
+            ? (inputs.port.texts.get(
                  storedTextKey(table.modelPath, declared.text),
-              )
+              ) ??
+              inheritedViewText(table.modelPath, declared, inputs.port.texts))
             : undefined;
       if (!declared || !text) {
          out[sourceID] = { untextable: "its declaration's text was not read" };
@@ -357,6 +389,30 @@ export function textAddressesOf(
       if (unrecorded) {
          out[sourceID] = {
             untextable: `the output of its read ${unrecorded.handle} was not recorded`,
+         };
+         continue;
+      }
+      // A table whose catalog read failed has no columns to fold: its
+      // address is not known until a read succeeds (`upstream_unread`
+      // refuses it), never one folded over the failure.
+      const failed = reads.reads.find((read) => {
+         if (read.kind !== "table") return false;
+         const reading =
+            plan.upstreamSchemas?.[
+               upstreamTableKey({
+                  connectionName: read.connectionName,
+                  table: read.handle,
+               })
+            ];
+         return (
+            reading !== undefined &&
+            "unread" in reading &&
+            isFailedRead(reading.unread)
+         );
+      });
+      if (failed) {
+         out[sourceID] = {
+            untextable: `the columns of "${failed.handle}" on connection ${failed.connectionName}, which its build reads, could not be read`,
          };
          continue;
       }

@@ -5,8 +5,8 @@
 -- ==== source daily
 -- sourceID: daily@<hammer>/mzv2/mzv2.malloy
 -- connection: orders_pg
--- sourceEntityId: 6440e1ed280c34031a7f4baa6e6de67ebc3cc582dd6174d4f4b572a9cc7e0ce4
--- compiler key: 6440e1ed280c34031a7f4baa6e6de67ebc3cc582dd6174d4f4b572a9cc7e0ce4 (the sourceEntityId)
+-- sourceEntityId: 0306ea1305bdfce66517b67bb1775523c3f422603d127765c2648df869c3e5be
+-- compiler key: 6440e1ed280c34031a7f4baa6e6de67ebc3cc582dd6174d4f4b572a9cc7e0ce4
 -- build SQL:
 WITH __stage0 AS (
   SELECT 

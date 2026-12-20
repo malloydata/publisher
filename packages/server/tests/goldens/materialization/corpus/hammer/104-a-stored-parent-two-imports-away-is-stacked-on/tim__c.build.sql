@@ -5,8 +5,8 @@
 -- ==== source daily
 -- sourceID: daily@<hammer>/tim/a.malloy
 -- connection: orders_pg
--- sourceEntityId: 77d1ee2d60220500033e17b15b7fe81dd68320356a8d460ec224f14100d5b3a6
--- compiler key: 77d1ee2d60220500033e17b15b7fe81dd68320356a8d460ec224f14100d5b3a6 (the sourceEntityId)
+-- sourceEntityId: b0d7ff2027cd73560ec85e744eb007615a50a8f75460c97cbfe1af60ef9fb216
+-- compiler key: 77d1ee2d60220500033e17b15b7fe81dd68320356a8d460ec224f14100d5b3a6
 -- build SQL:
 SELECT 
    base."order_date" as "order_date",
@@ -19,8 +19,8 @@ ORDER BY 1 desc NULLS LAST
 -- sourceID: weekly@<hammer>/tim/b.malloy
 -- connection: orders_pg
 -- reads: daily@<hammer>/tim/a.malloy
--- sourceEntityId: 5ec6ceb979baf8d955182e10cc2e660837d7b414db4f0eaba3c68a51a87ece53
--- compiler key: 5ec6ceb979baf8d955182e10cc2e660837d7b414db4f0eaba3c68a51a87ece53 (the sourceEntityId)
+-- sourceEntityId: 3cd68d4ff59a1ab66b412a75e0fe232f93272dfe111f1e4981140f75a1c91471
+-- compiler key: 5ec6ceb979baf8d955182e10cc2e660837d7b414db4f0eaba3c68a51a87ece53
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -48,8 +48,8 @@ ORDER BY 1 desc NULLS LAST
 -- sourceID: monthly@<hammer>/tim/c.malloy
 -- connection: orders_pg
 -- reads: weekly@<hammer>/tim/b.malloy
--- sourceEntityId: 19a9328779b479a8922795b566ec8567a394b0b8983c3002cc38597017f06390
--- compiler key: 19a9328779b479a8922795b566ec8567a394b0b8983c3002cc38597017f06390 (the sourceEntityId)
+-- sourceEntityId: 71c788217de426eb5f8ad58e2aa48b1460d18dcefc6249b1f9f134949968494c
+-- compiler key: 19a9328779b479a8922795b566ec8567a394b0b8983c3002cc38597017f06390
 -- build SQL:
 WITH __stage0 AS (
   SELECT 

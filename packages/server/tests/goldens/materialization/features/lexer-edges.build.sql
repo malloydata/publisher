@@ -5,8 +5,8 @@
 -- ==== source café
 -- sourceID: café@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: 906722090c9ae623e7254ab13cf1d687ac6d844df492f8397cdae8f437d09bbe
--- compiler key: 906722090c9ae623e7254ab13cf1d687ac6d844df492f8397cdae8f437d09bbe (the sourceEntityId)
+-- sourceEntityId: 4e081b786c33dd59be75dd1ec6a6edfcc52ce4127044c5c4d86e13de7ca9ee5d
+-- compiler key: 906722090c9ae623e7254ab13cf1d687ac6d844df492f8397cdae8f437d09bbe
 -- build SQL:
 SELECT 
    base."region" as "region",
@@ -26,8 +26,8 @@ ORDER BY 2 desc NULLS LAST
 -- ==== source via_sql
 -- sourceID: via_sql@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: 2405df3b7488da9e3e7d9cdeedb73b54628640971bb8f1bb5af19c95e29c6ede
--- compiler key: 2405df3b7488da9e3e7d9cdeedb73b54628640971bb8f1bb5af19c95e29c6ede (the sourceEntityId)
+-- sourceEntityId: 3fa59124aa4620aedbaa2c2a8ac68247147f0decbdb41b0d91a335acdb0a4a68
+-- compiler key: 2405df3b7488da9e3e7d9cdeedb73b54628640971bb8f1bb5af19c95e29c6ede
 -- build SQL:
 SELECT 
    base."region" as "region",
@@ -51,8 +51,8 @@ ORDER BY 2 desc NULLS LAST
 -- ==== source 注文
 -- sourceID: 注文@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: f82b7a7c65d7a942ab50f90ce47c7d11515bc1234214e9c8e799d4dfe78ac652
--- compiler key: f82b7a7c65d7a942ab50f90ce47c7d11515bc1234214e9c8e799d4dfe78ac652 (the sourceEntityId)
+-- sourceEntityId: 69bbd69bdce3e98002c5d5ba4fafc726830b84d674552ca1dc95161addfa3bac
+-- compiler key: f82b7a7c65d7a942ab50f90ce47c7d11515bc1234214e9c8e799d4dfe78ac652
 -- build SQL:
 SELECT 
    base."id" as "id",

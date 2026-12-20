@@ -200,6 +200,7 @@
     "refusedSources": {},
     "sources": {
       "orders_base@<pkg>/multi_level.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "orders_base"
         },
@@ -228,7 +229,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "1bb28858164cefd3a2649fb9cb621d7d9f68d5389410c61e7701a3b891f6d911",
+        "sourceEntityId": "7e8b77732d06a2df896aac9526438eb30e53fbf1c8f279711b6bff8dd43a0217",
         "sourceID": "orders_base@<pkg>/multi_level.malloy",
         "sql": "sha256:9ef1424a8fa233c7",
         "upstreamSchemas": [
@@ -250,6 +251,7 @@
         ]
       },
       "orders_rollup@<pkg>/multi_level.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "orders_rollup"
         },
@@ -274,7 +276,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "ae2e931a995f7c0422af9e9930b2a6012974e4ba5ae5ce6bb59261c6c6f0cdd2",
+        "sourceEntityId": "1c346e36efbf285074a59af152c2719d4ce7bcb9d0f0b7657801caf0320c13b3",
         "sourceID": "orders_rollup@<pkg>/multi_level.malloy",
         "sql": "sha256:a64e6c9f91637058",
         "upstreamSchemas": [

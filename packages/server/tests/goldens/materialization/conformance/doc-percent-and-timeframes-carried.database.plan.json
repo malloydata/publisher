@@ -148,6 +148,7 @@
     "refusedSources": {},
     "sources": {
       "monthly@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "monthly"
         },
@@ -186,7 +187,7 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "513e827245f13473e04bf62e6047e330cedd1e27f39aa4cb3b1c245a62de04dc",
+        "sourceEntityId": "900c3415112d66ee83433e7b9baf467a388212e414256e4ebe28df8abc851883",
         "sourceID": "monthly@<pkg>/m.malloy",
         "sql": "sha256:66a70d0fec36cb34"
       }

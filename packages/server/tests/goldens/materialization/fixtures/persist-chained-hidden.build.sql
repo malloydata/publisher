@@ -5,8 +5,8 @@
 -- ==== source customers_hidden
 -- sourceID: customers_hidden@<pkg>/chained_hidden.malloy
 -- connection: duckdb
--- sourceEntityId: e201ceaf6812d2eb1a1fd36a43cee466300f3540098013c0d0eb24d60a75f064
--- compiler key: e201ceaf6812d2eb1a1fd36a43cee466300f3540098013c0d0eb24d60a75f064 (the sourceEntityId)
+-- sourceEntityId: 946ecab8d076fbfc4328d92d8d936cfd6df65ea15edf1fee6b0efe8e2ecf96b4
+-- compiler key: e201ceaf6812d2eb1a1fd36a43cee466300f3540098013c0d0eb24d60a75f064
 -- build SQL:
 SELECT 
    base."id" as "id",
@@ -25,8 +25,8 @@ FROM (
 -- sourceID: west_spend@<pkg>/chained_hidden.malloy
 -- connection: duckdb
 -- reads: customers_hidden@<pkg>/chained_hidden.malloy
--- sourceEntityId: f00b9c12fbf1334a5f57a674598c3026223c7009fb28793e4a1b12e121aa4572
--- compiler key: f00b9c12fbf1334a5f57a674598c3026223c7009fb28793e4a1b12e121aa4572 (the sourceEntityId)
+-- sourceEntityId: cd9336c15efa0c092d5b96ad4f94a916de3b977d592066d3c5ea099f14b15b5c
+-- compiler key: f00b9c12fbf1334a5f57a674598c3026223c7009fb28793e4a1b12e121aa4572
 -- build SQL:
 WITH __stage0 AS (
   SELECT 

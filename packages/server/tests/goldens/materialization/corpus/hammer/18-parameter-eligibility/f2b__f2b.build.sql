@@ -5,8 +5,8 @@
 -- ==== source high_value_daily
 -- sourceID: high_value_daily@<hammer>/f2b/f2b.malloy
 -- connection: orders_pg
--- sourceEntityId: 9e7034eac87bf441508559fc4279c17b73797315b568c870a3bba385b02f6d4b
--- compiler key: 9e7034eac87bf441508559fc4279c17b73797315b568c870a3bba385b02f6d4b (the sourceEntityId)
+-- sourceEntityId: 003f6c66b6dbacab049aaad589c861fc8076f47e5ba067e8889936370ada636a
+-- compiler key: 9e7034eac87bf441508559fc4279c17b73797315b568c870a3bba385b02f6d4b
 -- build SQL:
 WITH __stage0 AS (
   SELECT 

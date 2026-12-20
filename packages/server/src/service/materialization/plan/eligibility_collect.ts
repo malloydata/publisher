@@ -554,7 +554,7 @@ export function collectDatabaseSourceEligibility(
          if (database !== undefined) throw database;
          if (shared !== undefined) throw new Error(shared);
       } catch (err) {
-         // Gated BEFORE computeSourceEntityId: the gate never addresses the
+         // Gated BEFORE it is addressed: the gate never addresses the
          // source, so it refuses cleanly even when addressing would throw.
          let sourceEntityId: string;
          try {
@@ -630,7 +630,7 @@ function refusalOf(
  * What the eligibility gates decide for one planned table in the wire plan:
  * its refusal, if any, and whether it stays in `sources`.
  *
- * Decided BEFORE computeSourceEntityId(), which fails for a refused source.
+ * Decided BEFORE the source is addressed, which fails for a refused source.
  * Mirrors the build path: the database gate admits a resolved,
  * fully-attributed gate.
  *

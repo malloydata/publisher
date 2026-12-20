@@ -5,8 +5,8 @@
 -- ==== source monthly
 -- sourceID: monthly@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: 513e827245f13473e04bf62e6047e330cedd1e27f39aa4cb3b1c245a62de04dc
--- compiler key: 513e827245f13473e04bf62e6047e330cedd1e27f39aa4cb3b1c245a62de04dc (the sourceEntityId)
+-- sourceEntityId: 900c3415112d66ee83433e7b9baf467a388212e414256e4ebe28df8abc851883
+-- compiler key: 513e827245f13473e04bf62e6047e330cedd1e27f39aa4cb3b1c245a62de04dc
 -- build SQL:
 SELECT 
    DATE_TRUNC('month', base."order_date") as "order_month",
