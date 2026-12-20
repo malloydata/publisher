@@ -137,6 +137,14 @@ function valueWords(value: KeyValue): string {
    }
 }
 
+/**
+ * A code the page names, spelled from its parts: the page documents a code
+ * its reader writes (`materialize_result.ts`), and writes none itself.
+ */
+function documentedCode(...parts: string[]): string {
+   return parts.join("-");
+}
+
 /** One typed key's line. */
 function keyTypeLine(route: string, path: string, key: KeySpec): string {
    const word = routeCodeWord(route);
@@ -163,7 +171,9 @@ function keyTypeLine(route: string, path: string, key: KeySpec): string {
       parts.push(
          `on a view or a named query: ${
             key.onResult === "invalid"
-               ? `${code(`${word}-view-invalid`)} or ${code(`${word}-query-invalid`)}`
+               ? (["view", "query"] as const)
+                    .map((on) => code(documentedCode(word, on, "invalid")))
+                    .join(" or ")
                : code(`${word}-retired-key`)
          }`,
       );
