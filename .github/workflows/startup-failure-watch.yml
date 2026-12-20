@@ -47,24 +47,31 @@ jobs:
           set -euo pipefail
           repo="$GITHUB_REPOSITORY"
           flagged=$(mktemp)
+          # Read into a variable first: a failed listing then stops the job,
+          # where inside a process substitution it would look like "none
+          # qualify" and close the issue.
+          workflows=$(gh api --paginate "repos/$repo/actions/workflows?per_page=100" \
+            --jq '.workflows[] | select(.state == "active") | [.id, .path, .name] | @tsv')
+          [ -n "$workflows" ] || { echo "::error::No workflows listed."; exit 1; }
           while IFS=$'\t' read -r id path name; do
             # Completed runs only: one still queued says nothing yet. Fewer
             # than RUNS runs is too little history to call.
             runs=$(gh api "repos/$repo/actions/workflows/$id/runs?status=completed&per_page=$RUNS" \
               --jq '.workflow_runs')
+            jq -e . <<<"$runs" >/dev/null # a malformed response aborts
             if jq -e --argjson n "$RUNS" \
               'length == $n and all(.[]; .conclusion == "startup_failure")' \
               <<<"$runs" >/dev/null; then
               jq -r --arg path "$path" --arg name "$name" --argjson n "$RUNS" \
-                '"- `\($path)` (\($name)): the last \($n) runs all failed at startup, newest " + .[0].html_url' \
+                '"- `\($path)` (`\($name)`): the last \($n) runs all failed at startup, newest " + .[0].html_url' \
                 <<<"$runs" >>"$flagged"
             fi
-          done < <(gh api --paginate "repos/$repo/actions/workflows?per_page=100" \
-            --jq '.workflows[] | select(.state == "active") | [.id, .path, .name] | @tsv')
+          done <<<"$workflows"
 
-          existing=$(gh issue list --repo "$repo" --state open --limit 100 \
-            --search "\"$TITLE\" in:title" --json number,title \
-            --jq "[.[] | select(.title == \"$TITLE\")][0].number // empty")
+          # Listed, not searched: search lags, and a lag would duplicate.
+          existing=$(gh issue list --repo "$repo" --state open --limit 200 \
+            --json number,title \
+            | jq -r --arg t "$TITLE" '[.[] | select(.title == $t)][0].number // empty')
 
           if [ ! -s "$flagged" ]; then
             echo "No workflow's last $RUNS runs all failed at startup."
@@ -88,7 +95,7 @@ jobs:
 
           if [ -n "$existing" ]; then
             if [ "$(gh issue view "$existing" --repo "$repo" --json body --jq .body)" != "$(cat "$body")" ]; then
-              gh issue edit "$existing" --repo "$repo" --body-file "$body"
+              gh api -X PATCH "repos/$repo/issues/$existing" -F body=@"$body" >/dev/null
             fi
           else
             gh issue create --repo "$repo" --title "$TITLE" --body-file "$body"
