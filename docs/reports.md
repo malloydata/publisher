@@ -461,7 +461,7 @@ for a narrative: a question framed in prose, a query that answers it, the next q
 |##
 import { order_items, products } from "storefront.malloy"
 
-#(description="Narrow to one product category")
+#(doc) Narrow to one product category
 # label="Category" control="select" suggest { source="products" dimension="category" }
 given: CATEGORY :: filter<string> is f''
 
@@ -596,11 +596,10 @@ given: SINCE :: date is @2023-01-01
 for its type. A value a given's type cannot read, such as `asdf` for a `filter<boolean>`, is refused with a
 `400` that names the given and quotes the parser's reason.
 
-A sixth tag, `description="…"`, is the control's helper text: `# description="…"` is its documented
-form and publishes to the API as `Given.description`, but the Console's control does not render it yet.
-The deprecated `#(description="…")` still renders as helper text under the control, and draws a compile
-diagnostic, that the prefix "is not a well-formed route", for any multi-word value
-([givens.md](givens.md#annotations)).
+The control's helper text is the given's description, a `#(doc)` note above the declaration, as on any
+other object. The older `# description="…"` tag and the deprecated `#(description="…")` are still read
+when there is no `#(doc)`; the second draws a compile diagnostic, that the prefix "is not a well-formed
+route", for any multi-word value ([givens.md](givens.md#annotations)).
 
 **Which controls appear is decided per report**, by which givens its tiles reference. Declaring ten and
 referencing two shows two, so a declaration nothing binds shows nothing, silently.
