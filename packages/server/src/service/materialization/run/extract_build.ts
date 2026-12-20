@@ -114,6 +114,7 @@ import {
 import type { OriginDescribe } from "../host";
 import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 import type { OriginRowStream } from "../../extracts/staged_origin_read";
+import { enterSessionScope } from "../../sessions/scope";
 import {
    buildGeneration,
    createTableAndDescribe,
@@ -755,6 +756,9 @@ async function buildFromOrigin(
          if (applied === undefined) throw error;
          afterCommitFailed(order, error);
       });
+      // Committed (or settled): the reads that confirm it finish, a stop no
+      // longer ending their wait for a session (the scope's `waitSignal`).
+      enterSessionScope({ waitSignal: undefined });
       return confirmDelta(site, order, applied!);
    }
    const commit = fullGenerationCommit(
@@ -774,6 +778,9 @@ async function buildFromOrigin(
       await commit.settle(error);
       return undefined;
    });
+   // Committed (or settled): the reads that confirm it finish, a stop no
+   // longer ending their wait for a session (the scope's `waitSignal`).
+   enterSessionScope({ waitSignal: undefined });
    const confirmed = await confirmedApart(site, order, async () => ({}));
    return {
       ...confirmed,
@@ -880,6 +887,9 @@ async function buildChained(
       // records no schema, as a staged build's does.
       return [];
    });
+   // Committed (or settled): the reads that confirm it finish, a stop no
+   // longer ending their wait for a session (the scope's `waitSignal`).
+   enterSessionScope({ waitSignal: undefined });
    if (!Array.isArray(written)) return confirmDelta(site, order, written);
    return { ...(await confirmedWithRowCount(site, order)), schema: written };
 }

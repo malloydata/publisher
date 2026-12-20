@@ -151,4 +151,41 @@ describe.skipIf(!URL)("builds past a Postgres connection's build pool", () => {
          PKGS.map((p) => [p, "MANIFEST_FILE_READY", null]),
       );
    }, 90_000);
+
+   it("ends a stopped build's queued wait at once, and leaves the builds holding the pool to commit (#2786)", async () => {
+      const running = (
+         service as unknown as { runningAbortControllers: Map<string, unknown> }
+      ).runningAbortControllers;
+      const create = (p: string) =>
+         service.createMaterialization(ENV, p, {
+            forceRefresh: true,
+            trigger: "scheduler",
+         });
+      // Two builds hold the `build` pool's two sessions for 3 s each.
+      const holding = [await create("pa"), await create("pb")];
+      await new Promise((r) => setTimeout(r, 500));
+      const queued = await create("pc");
+      await new Promise((r) => setTimeout(r, 300));
+      const stoppedAt = Date.now();
+      await service.stopMaterialization(ENV, "pc", queued.id);
+      const deadline = Date.now() + 60_000;
+      while (running.has(queued.id)) {
+         if (Date.now() > deadline) throw new Error("the run never settled");
+         await new Promise((r) => setTimeout(r, 20));
+      }
+      // Before the holders' statements end: its wait, not a session, ended it.
+      expect(Date.now() - stoppedAt).toBeLessThan(1_500);
+      expect((await repo.getMaterializationById(queued.id))?.status).toBe(
+         "CANCELLED",
+      );
+      while (holding.some((c) => running.has(c.id))) {
+         if (Date.now() > deadline) throw new Error("runs never settled");
+         await new Promise((r) => setTimeout(r, 50));
+      }
+      for (const c of holding) {
+         expect((await repo.getMaterializationById(c.id))?.status).toBe(
+            "MANIFEST_FILE_READY",
+         );
+      }
+   }, 90_000);
 });

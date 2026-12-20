@@ -101,11 +101,17 @@ An interactive caller waits `sessions.waitMs` (default 10 s); a package load, a 
 wait until their own deadline ([§4](#4-the-catalog-connection)). A materialization or extract
 build's statement waits as long as a build statement may run (`sessions.buildStatementTimeoutMs`,
 60 min by default; with `0`, without limit), so builds past a connection's `build` pool queue and
-are admitted as others finish, rather than failing. Stopping the run ends the wait of a materialized
-table's build statement; any other statement of a stopped build waits until a session comes free.
-The longer wait covers every statement of the build, its catalog reads too, except a read that keeps
-its own shorter deadline. A run stopped, or past `materialization.runTimeoutSeconds`, while such a
-statement waits keeps its place until the wait ends. An interactive caller past its wait
+are admitted as others finish, rather than failing. Stopping the run, or its passing
+`materialization.runTimeoutSeconds`, ends the wait of every statement of the build still queued for a
+session when it lands, an extract's origin read and its attach included, so the run gives up its
+place under the scheduler's cap without waiting for a session. It cancels nothing already given a
+session but the statements that carry the run's signal ([materialization.md](materialization.md)). A
+statement that asks after the stop (the build's cleanup, such as dropping its staging table, or a read
+between two of the build's own checks for a stop) waits as before. Once the
+build writes its table (the swap onto its served name, an incremental delta's commit, an extract's
+commit), the reads after it finish: a stop no longer ends a wait there. The
+longer wait covers every statement of the build, its catalog reads too, except a read that keeps its
+own shorter deadline. An interactive caller past its wait
 fails with `503 CONNECTION_POOL_EXHAUSTED` ([§5](#5-admission-the-queue-and-refusal)); a load or a
 publish that reaches its deadline answers `504 PACKAGE_LOAD_TIMEOUT` (§13), and a bind's read its own
 timeout.

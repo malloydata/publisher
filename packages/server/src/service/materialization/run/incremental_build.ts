@@ -59,6 +59,7 @@ import {
    type MarkRule,
 } from "../domain/watermark";
 import { errMessage } from "../../../utils";
+import { enterSessionScope } from "../../sessions/scope";
 import {
    applyDeltaScript,
    countLateRows,
@@ -1197,6 +1198,10 @@ export async function applyIncrementalStep(params: {
       }
       return { applied: false };
    }
+   // Committed: the reads after it finish, a stop no longer ending their
+   // wait for a session (the scope's `waitSignal`), as a full build's after
+   // its swap.
+   enterSessionScope({ waitSignal: undefined });
    // A merge no statement guard checks (Snowflake) is checked after it
    // commits: a table left repeating a key records no boundary, so the next
    // run rebuilds it in full.
@@ -1683,6 +1688,9 @@ export async function refreshOneSourceIncrementally(params: {
       sourceName: persistSource.name,
    });
    if (!outcome.applied) return undefined;
+   // Committed: the reads below finish too. The clear inside
+   // applyIncrementalStep does not reach this caller's scope.
+   enterSessionScope({ waitSignal: undefined });
 
    // A delta or skip leaves the existing table serving; it must still enter the
    // build manifest, or a downstream source in this run would recompute it from
