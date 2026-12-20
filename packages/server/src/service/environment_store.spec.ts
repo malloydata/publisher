@@ -333,6 +333,20 @@ const projectName = "organizationName-projectName";
 
 let sandbox: sinon.SinonSandbox;
 
+/** A store that watches `environmentName`, as `--watch-env` makes one. */
+function watchedStore(
+   serverRootPath: string,
+   environmentName: string,
+): EnvironmentStore {
+   return withSettings(
+      {
+         cwd: serverRootPath,
+         env: { PUBLISHER_WATCH_ENVIRONMENTS: environmentName },
+      },
+      () => new EnvironmentStore(serverRootPath, { storageManager }),
+   );
+}
+
 describe("EnvironmentStore Service", () => {
    let environmentStore: EnvironmentStore;
 
@@ -794,8 +808,7 @@ describe("EnvironmentStore Service", () => {
       // environment's); a published version is immutable and answers a
       // reload unchanged. So the environment is mounted in place, and the
       // break lands in the package's own source.
-      const store = new EnvironmentStore(serverRootPath, { storageManager });
-      store.markInPlace(projectName);
+      const store = watchedStore(serverRootPath, projectName);
       startedStore(store);
       await store.finishedInitialization;
       expect((await store.getStatus()).loadErrors).toBeUndefined();
@@ -867,8 +880,7 @@ describe("EnvironmentStore Service", () => {
       const instances: unknown[] = [];
       // Mounted in place, as a watched environment is: only such a package
       // recompiles on a reload (a published version answers it unchanged).
-      const store = new EnvironmentStore(serverRootPath, { storageManager });
-      store.markInPlace(projectName);
+      const store = watchedStore(serverRootPath, projectName);
       startedStore(store);
       store.setPackageLoadedHook((environmentName, pkg) => {
          loaded.push({ environmentName, packageName: pkg.getPackageName() });
@@ -1085,13 +1097,9 @@ describe("EnvironmentStore Service", () => {
          }),
       );
 
-      // Mounted in place, as a watched environment is: the one mount whose
-      // root is the environment directory itself. Elsewhere a local package is
-      // published without a mount, and a remote one mounts into `.staging`.
-      const newEnvironmentStore = new EnvironmentStore(serverRootPath, {
-         storageManager,
-      });
-      newEnvironmentStore.markInPlace(projectName);
+      // Watched: its local packages are served from their sources, where
+      // they are, so nothing is placed for them and nothing is cleaned up.
+      const newEnvironmentStore = watchedStore(serverRootPath, projectName);
       startedStore(newEnvironmentStore);
       await newEnvironmentStore.finishedInitialization;
 
@@ -1102,9 +1110,10 @@ describe("EnvironmentStore Service", () => {
          .catch(() => {});
 
       const envDir = path.join(serverRootPath, "publisher_data", projectName);
-      // The environment directory and the healthy sibling must both survive.
+      // The environment directory and the healthy sibling's source must both
+      // survive.
       expect(existsSync(envDir)).toBe(true);
-      expect(existsSync(path.join(envDir, "good"))).toBe(true);
+      expect(existsSync(path.join(good, "publisher.json"))).toBe(true);
    });
 
    it("should not report an environment that is serving even if its database sync fails", async () => {
@@ -1846,10 +1855,7 @@ describe("EnvironmentStore Service", () => {
       // Mounted in place, as a watched environment is: only such a package
       // is fixed where it is served and re-added (a published version is
       // immutable; it is fixed by publishing another).
-      const newEnvironmentStore = new EnvironmentStore(serverRootPath, {
-         storageManager,
-      });
-      newEnvironmentStore.markInPlace(projectName);
+      const newEnvironmentStore = watchedStore(serverRootPath, projectName);
       startedStore(newEnvironmentStore);
       await newEnvironmentStore.finishedInitialization;
 
@@ -1863,11 +1869,7 @@ describe("EnvironmentStore Service", () => {
       // Fix the package where the environment actually reads it, then re-add
       // it. A package that is serving must not still be reported as failed.
       writeFileSync(
-         path.join(
-            environment.metadata.location as string,
-            badPackageName,
-            "publisher.json",
-         ),
+         path.join(environment.packageRoot(badPackageName), "publisher.json"),
          JSON.stringify({ name: badPackageName }),
       );
       await environment.addPackage(badPackageName);
