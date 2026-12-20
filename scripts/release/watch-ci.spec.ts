@@ -4,6 +4,7 @@
 import { describe, expect, it } from "bun:test";
 import {
   EXIT,
+  failureNotes,
   fromCheckRun,
   fromStatus,
   github,
@@ -83,6 +84,63 @@ describe("github", () => {
         .checks("abc")
         .map((c: { state: string }) => c.state),
     ).toEqual(["pass", "pass"]);
+  });
+});
+
+describe("failed specs in a failed check", () => {
+  it("keeps only failure annotations and cuts a long list", () => {
+    const raw = [
+      {
+        annotation_level: "failure",
+        path: "a.spec.ts",
+        start_line: 3,
+        message: "it breaks: AssertionError",
+      },
+      { annotation_level: "notice", path: "x", message: "ignored" },
+      { annotation_level: "failure", path: ".github", message: "no file" },
+    ];
+    expect(failureNotes(raw)).toEqual([
+      "a.spec.ts:3 it breaks: AssertionError",
+      "no file",
+    ]);
+    const many = Array.from({ length: 25 }, (_, i) => ({
+      annotation_level: "failure",
+      message: `m${i}`,
+    }));
+    const cut = failureNotes(many);
+    expect(cut).toHaveLength(21);
+    expect(cut.at(-1)).toBe("… and 5 more");
+  });
+
+  it("reads them from the check run's annotations", () => {
+    const seen: string[][] = [];
+    const gh = (args: string[]) => {
+      seen.push(args);
+      return `${JSON.stringify({ annotation_level: "failure", path: "b.spec.ts", start_line: 1, message: "boom" })}\n`;
+    };
+    expect(github(gh).annotations(42)).toEqual(["b.spec.ts:1 boom"]);
+    expect(seen[0][2]).toContain("check-runs/42/annotations");
+  });
+
+  it("prints them under the failed check", () => {
+    const r = {
+      result: "fail",
+      target: "#1",
+      sha: "c".repeat(40),
+      total: 1,
+      pending: [],
+      failed: [
+        {
+          name: "unit",
+          detail: "failure",
+          url: "https://x/unit",
+          notes: ["a.spec.ts:3 boom"],
+        },
+      ],
+    };
+    expect(report(r as never)).toContain(
+      "  unit: failure https://x/unit\n    a.spec.ts:3 boom",
+    );
   });
 });
 

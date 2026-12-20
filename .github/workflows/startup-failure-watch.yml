@@ -1,0 +1,103 @@
+# Copyright (c) Credible Data Inc.
+# SPDX-License-Identifier: MIT
+
+# Names the workflows that cannot start. A run that ends in `startup_failure`
+# (an invalid workflow file, a bad `if:` expression, a permission the caller
+# does not grant) shows no check on a pull request and sends no failure mail,
+# so nothing surfaces it: label-community.yml failed at startup on 18 of 18
+# runs (#2836) before anyone noticed.
+#
+# Every six hours this lists each active workflow whose last RUNS completed
+# runs all concluded `startup_failure`, and opens, or updates, ONE issue
+# titled TITLE naming them. When none qualifies, it closes that issue. It is a
+# workflow of its own, not a job in release-gates-catchup.yml, because the
+# catch-up exits early while `hold-release` is set and a hold must not hide
+# this. If this file itself fails at startup, nothing here can say so; that is
+# the one case a person has to notice.
+
+name: Startup failure watch
+
+on:
+  schedule:
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: startup-failure-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    name: Report workflows that fail at startup
+    if: github.repository == 'malloydata/publisher'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      issues: write
+    steps:
+      - name: List the workflows whose recent runs all failed at startup
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNS: "5"
+          TITLE: "Workflows are failing at startup"
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          flagged=$(mktemp)
+          # Read into a variable first: a failed listing then stops the job,
+          # where inside a process substitution it would look like "none
+          # qualify" and close the issue.
+          workflows=$(gh api --paginate "repos/$repo/actions/workflows?per_page=100" \
+            --jq '.workflows[] | select(.state == "active") | [.id, .path, .name] | @tsv')
+          [ -n "$workflows" ] || { echo "::error::No workflows listed."; exit 1; }
+          while IFS=$'\t' read -r id path name; do
+            # Completed runs only: one still queued says nothing yet. Fewer
+            # than RUNS runs is too little history to call.
+            runs=$(gh api "repos/$repo/actions/workflows/$id/runs?status=completed&per_page=$RUNS" \
+              --jq '.workflow_runs')
+            jq -e . <<<"$runs" >/dev/null # a malformed response aborts
+            if jq -e --argjson n "$RUNS" \
+              'length == $n and all(.[]; .conclusion == "startup_failure")' \
+              <<<"$runs" >/dev/null; then
+              jq -r --arg path "$path" --arg name "$name" --argjson n "$RUNS" \
+                '"- `\($path)` (`\($name)`): the last \($n) runs all failed at startup, newest " + .[0].html_url' \
+                <<<"$runs" >>"$flagged"
+            fi
+          done <<<"$workflows"
+
+          # Listed, not searched: search lags, and a lag would duplicate.
+          existing=$(gh issue list --repo "$repo" --state open --limit 200 \
+            --json number,title \
+            | jq -r --arg t "$TITLE" '[.[] | select(.title == $t)][0].number // empty')
+
+          if [ ! -s "$flagged" ]; then
+            echo "No workflow's last $RUNS runs all failed at startup."
+            if [ -n "$existing" ]; then
+              gh issue close "$existing" --repo "$repo" \
+                --comment "No workflow's last $RUNS runs all failed at startup now."
+            fi
+            exit 0
+          fi
+
+          sort -o "$flagged" "$flagged"
+          body=$(mktemp)
+          {
+            echo "These workflows' last $RUNS runs all ended in \`startup_failure\`. A startup failure shows no check on a pull request, so nothing else reports it. Open the newest run for the reason, usually a workflow-file syntax or expression error or a permission the workflow asks for and the repository denies."
+            echo
+            cat "$flagged"
+            echo
+            echo "Kept current by \`.github/workflows/startup-failure-watch.yml\`, which closes this issue when no workflow qualifies."
+          } >"$body"
+          cat "$body"
+
+          if [ -n "$existing" ]; then
+            if [ "$(gh issue view "$existing" --repo "$repo" --json body --jq .body)" != "$(cat "$body")" ]; then
+              gh api -X PATCH "repos/$repo/issues/$existing" -F body=@"$body" >/dev/null
+            fi
+          else
+            gh issue create --repo "$repo" --title "$TITLE" --body-file "$body"
+          fi
+        shell: bash

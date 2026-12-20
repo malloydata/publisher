@@ -6,7 +6,18 @@ import { spawnSync } from "node:child_process";
 import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { findCycle, isPatch, LEASE_MS, summary, validate } from "./ledger.mjs";
+import {
+  claim,
+  commitCommand,
+  findCycle,
+  isPatch,
+  LEASE_MS,
+  LedgerError,
+  markDone,
+  routeOut,
+  summary,
+  validate,
+} from "./ledger.mjs";
 
 // The two live patch ledgers, as release-state/0281 and release-state/0282
 // held them when the schema was fixed: both must validate, and the summary
@@ -210,5 +221,213 @@ describe("the CLI", () => {
     );
     expect(cli("summary", dir, "--check").status).toBe(0);
     expect(cli("nonsense").status).toBe(1);
+  });
+});
+
+describe("the write commands", () => {
+  const base = live[1].ledger; // 0.28.2: plan-review pending, no dependencies
+  const step = (l: any, id: string) => l.steps.find((s: any) => s.id === id);
+
+  it("claim takes a pending step for a two-hour lease", () => {
+    const l = claim(base, "plan-review", { by: "run-7", now });
+    expect(step(l, "plan-review")).toMatchObject({
+      status: "claimed",
+      claimedBy: "run-7",
+      leaseUntil: new Date(now.getTime() + LEASE_MS).toISOString(),
+    });
+    expect(validate(l, { now }).problems).toEqual([]);
+    expect(step(base, "plan-review").status).toBe("pending");
+  });
+
+  it("claim refuses a live claim by another, lets the owner renew and a lapsed one be taken", () => {
+    const held = claim(base, "plan-review", { by: "a", now });
+    expect(() => claim(held, "plan-review", { by: "b", now })).toThrow(
+      /claimed by a/,
+    );
+    const later = new Date(now.getTime() + LEASE_MS + 1);
+    expect(
+      step(claim(held, "plan-review", { by: "b", now: later }), "plan-review")
+        .claimedBy,
+    ).toBe("b");
+    expect(
+      step(claim(held, "plan-review", { by: "a", now: later }), "plan-review")
+        .leaseUntil,
+    ).toBe(new Date(later.getTime() + LEASE_MS).toISOString());
+  });
+
+  it("claim refuses a done step, an unknown step and a missing --by", () => {
+    const done = markDone(base, "plan-review");
+    expect(() => claim(done, "plan-review", { by: "a", now })).toThrow(
+      /is done/,
+    );
+    expect(() => claim(base, "nope", { by: "a", now })).toThrow(/no step/);
+    expect(() => claim(base, "plan-review", { by: "", now })).toThrow(
+      LedgerError,
+    );
+  });
+
+  it("done records pr, merge and commit under outputs, with evidence, and frees the claim", () => {
+    const held = claim(base, "plan-review", { by: "a", now });
+    const l = markDone(held, "plan-review", {
+      pr: "2807",
+      merge: "abc1234",
+      commit: "def5678",
+      evidence: ["CI green", "review passed"],
+    });
+    expect(step(l, "plan-review")).toMatchObject({
+      status: "done",
+      claimedBy: null,
+      leaseUntil: null,
+      outputs: { pr: 2807, mergeCommit: "abc1234", commit: "def5678" },
+      evidence: ["CI green", "review passed"],
+    });
+    expect(validate(l, { now }).problems).toEqual([]);
+  });
+
+  it("done refuses a bad PR or SHA, and a repeat", () => {
+    expect(() => markDone(base, "plan-review", { pr: "x" })).toThrow(/PR/);
+    expect(() => markDone(base, "plan-review", { merge: "zz" })).toThrow(/SHA/);
+    expect(() => markDone(base, "plan-review", { evidence: [" "] })).toThrow(
+      /evidence/,
+    );
+    const l = markDone(base, "plan-review");
+    expect(() => markDone(l, "plan-review")).toThrow(/already done/);
+  });
+
+  it("done tolerates a step with no outputs or evidence, and respects a live claim", () => {
+    const bare = copy(base);
+    delete step(bare, "plan-review").outputs;
+    delete step(bare, "plan-review").evidence;
+    const l = markDone(bare, "plan-review", { pr: "3", evidence: ["x"] });
+    expect(step(l, "plan-review").outputs.pr).toBe(3);
+    const held = claim(base, "plan-review", { by: "a", now });
+    expect(() => markDone(held, "plan-review", { by: "b", now })).toThrow(
+      /claimed by a/,
+    );
+    expect(() => markDone(held, "plan-review", { now })).toThrow(/--by a/);
+    expect(
+      step(markDone(held, "plan-review", { by: "a", now }), "plan-review")
+        .status,
+    ).toBe("done");
+    const later = new Date(now.getTime() + LEASE_MS + 1);
+    expect(
+      step(markDone(held, "plan-review", { now: later }), "plan-review").status,
+    ).toBe("done");
+  });
+
+  it("route-out records the fix, and refuses a duplicate or a bad target", () => {
+    const l = routeOut(base, "2999", {
+      to: "0.29.0",
+      why: "changes a message",
+    });
+    expect(l.routedOut.at(-1)).toEqual({
+      to: "0.29.0",
+      issue: 2999,
+      why: "changes a message",
+    });
+    expect(validate(l, { now }).problems).toEqual([]);
+    expect(() => routeOut(l, "2999", { to: "0.29.0", why: "x" })).toThrow(
+      /already routed/,
+    );
+    expect(() => routeOut(base, "1", { to: "next", why: "x" })).toThrow(/--to/);
+    expect(() => routeOut(base, "1", { to: "0.28.2", why: "x" })).toThrow(
+      /this release/,
+    );
+    expect(() => routeOut(base, "1", { to: "0.29.0", why: "" })).toThrow(
+      /--why/,
+    );
+    expect(() => routeOut(base, "abc", { to: "0.29.0", why: "x" })).toThrow(
+      /issue number/,
+    );
+  });
+
+  it("commitCommand follows the skill's chain, with the branch from the release", () => {
+    const c = commitCommand(base, "/tmp/it's", "x done");
+    expect(c).toContain("push origin HEAD:refs/heads/release-state/0282");
+    expect(c).toContain("-m 'ledger: x done [skip ci]'");
+    expect(c).toContain("'/tmp/it'\\''s'");
+  });
+});
+
+describe("the write commands, from the CLI", () => {
+  const cli = (...args: string[]) =>
+    spawnSync("node", [path.join(import.meta.dir, "ledger.mjs"), ...args], {
+      encoding: "utf8",
+    });
+  const fresh = () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "ledger-spec-"));
+    cpSync(path.join(FIXTURES, "0282"), dir, { recursive: true });
+    return dir;
+  };
+
+  it("claim, done and route-out rewrite both files and print the commit command", () => {
+    const dir = fresh();
+    const t = now.toISOString();
+    let r = cli("claim", "plan-review", "--by", "run-7", dir, "--now", t);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("release-state/0282");
+    expect(r.stdout).toContain("ledger: claim plan-review [skip ci]");
+    r = cli(
+      "done",
+      "plan-review",
+      "--by",
+      "run-7",
+      "--pr",
+      "12",
+      "--evidence",
+      "ok",
+      dir,
+      "--now",
+      t,
+    );
+    expect(r.status).toBe(0);
+    r = cli(
+      "route-out",
+      "2999",
+      "--to",
+      "0.29.0",
+      "--why",
+      "message text",
+      dir,
+    );
+    expect(r.status).toBe(0);
+    const l = JSON.parse(readFileSync(path.join(dir, "ledger.json"), "utf8"));
+    expect(l.steps[0]).toMatchObject({ status: "done", outputs: { pr: 12 } });
+    expect(l.routedOut.at(-1).issue).toBe(2999);
+    expect(cli("validate", dir, "--now", t).status).toBe(0);
+    expect(cli("summary", dir, "--check").status).toBe(0);
+    expect(readFileSync(path.join(dir, "SUMMARY.md"), "utf8")).toContain(
+      "#2999 to 0.29.0",
+    );
+  });
+
+  it("writes nothing when the result would not validate", () => {
+    const dir = fresh();
+    const before = readFileSync(path.join(dir, "ledger.json"), "utf8");
+    // merge-2783 depends on fix-2783 and plan-review, neither done.
+    const r = cli("done", "merge-2783", dir);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("nothing written");
+    expect(readFileSync(path.join(dir, "ledger.json"), "utf8")).toBe(before);
+  });
+
+  it("takes a value that starts with --, and prints an absolute path", () => {
+    const dir = fresh();
+    const r = cli("done", "plan-review", "--evidence", "--odd", dir);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain(`git -C '${path.resolve(dir)}'`);
+    const l = JSON.parse(readFileSync(path.join(dir, "ledger.json"), "utf8"));
+    expect(l.steps[0].evidence).toEqual(["--odd"]);
+  });
+
+  it("exits 1 with a message on a missing flag value or unknown flag", () => {
+    const dir = fresh();
+    expect(cli("claim", "plan-review", dir).status).toBe(1);
+    expect(cli("done", "plan-review", "--pr").stderr).toContain(
+      "needs a value",
+    );
+    expect(cli("done", "plan-review", "--bogus", "1", dir).stderr).toContain(
+      "unknown flag",
+    );
   });
 });
