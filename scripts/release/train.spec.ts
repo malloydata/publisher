@@ -506,6 +506,7 @@ describe("small parts", () => {
       acceptedGates(
         run([
           base[0],
+          base[1],
           job(
             "Gate (main thread) / main-thread regression",
             "completed",
