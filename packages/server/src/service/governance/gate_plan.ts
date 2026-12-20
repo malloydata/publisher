@@ -6,11 +6,11 @@
  * `#(access_filter)` gates apply to a struct as an entry point, per route, and
  * where each was read. Three consumers read it through thin adapters:
  *
- *  - `collectEntryPointGates` (`../gate_classification.ts`): the request path,
+ *  - `collectEntryPointGates` (`./gate_classification.ts`): the request path,
  *    what enforcement decides and grafts;
- *  - `gateExprsForRoute` (`../gate_registry_walk.ts`): package load, what
+ *  - `gateExprsForRoute` (`./gate_registry_walk.ts`): package load, what
  *    `source_extraction.ts` validates and reports per source;
- *  - `resolveGates` (`../entities/access_gates.ts`): the value index, over raw
+ *  - `resolveGates` (`./access_gates.ts`): the value index, over raw
  *    `structDef` JSON.
  *
  * The walk, per route, with its own `seen` set (struct identity) and its own
@@ -51,8 +51,8 @@ import {
    type AnnotationNote,
    type AnnotationsDef,
 } from "../annotations";
-import { collectAuthorizeExprsForRoute } from "../authorize";
-import { CANONICAL_AUTHORIZE_ROUTES } from "../authorize_routes";
+import { collectAuthorizeExprsForRoute } from "./authorize";
+import { CANONICAL_AUTHORIZE_ROUTES } from "./authorize_routes";
 import {
    resolveCompositeResolvedBase,
    resolveDeclaredSource,

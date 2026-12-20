@@ -42,7 +42,7 @@ import {
    withDuckDBIsolationScope,
    heldDownConnections,
 } from "./duckdb_instance_sharing";
-import { Package } from "./package";
+import { Package } from "./package/package";
 
 installDuckDBInstanceSharing();
 

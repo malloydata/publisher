@@ -11,7 +11,7 @@
 import { afterAll, describe, expect, it } from "bun:test";
 import * as fs from "fs/promises";
 import * as path from "path";
-import { getPackageLoadPool } from "../../../package_load/package_load_pool";
+import { getPackageLoadPool } from "../../package/load/package_load_pool";
 import { tempBuildPlanPackages } from "../../../test_helpers/incremental_test_harness";
 import { usePackageLoadPool } from "../../../test_helpers/temp_package";
 import { textAddressPackages } from "../../../test_helpers/text_address_packages";

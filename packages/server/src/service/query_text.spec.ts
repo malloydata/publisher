@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it, spyOn } from "bun:test";
-import { derivationTerminals } from "./caller_joins";
+import { derivationTerminals } from "./governance/caller_joins";
 import {
    extractRunQueryCall,
    extractRunViewCall,

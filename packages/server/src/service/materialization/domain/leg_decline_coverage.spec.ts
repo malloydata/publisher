@@ -16,7 +16,7 @@ import { declineOfCode } from "./leg_decline";
 
 const SERVE_DIR = path.join(__dirname, "../serve");
 /** Where the router turns a refusal into a decline, outside the legs. */
-const QUERY_SERVING = path.join(__dirname, "../../query_serving.ts");
+const QUERY_SERVING = path.join(__dirname, "../../query/query_serving.ts");
 
 /** Each non-spec source file that may throw or build a leg decline. */
 function sources(): { file: string; text: string }[] {

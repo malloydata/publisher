@@ -50,7 +50,7 @@ import {
 } from "../../../src/retrieval/llm/embedding_provider";
 import { RetrievalRegistry } from "../../../src/retrieval/registry";
 import { RetrievalService } from "../../../src/retrieval/service";
-import type { EnvironmentCatalog } from "../../../src/service/environment_ports";
+import type { EnvironmentCatalog } from "../../../src/service/server_root/environment_ports";
 import { DuckDBConnection } from "../../../src/storage/duckdb/DuckDBConnection";
 import {
    createCatalogTables,

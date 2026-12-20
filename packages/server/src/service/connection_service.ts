@@ -13,9 +13,9 @@ import type {
    ConnectionRecord,
    ResourceRepository,
 } from "../storage/DatabaseInterface";
-import type { ConnectionAdmin } from "./environment_ports";
+import type { ConnectionAdmin } from "./server_root/environment_ports";
 import { parseEnvironmentName } from "./identity";
-import { refuseNestedSyncs } from "./sync_service";
+import { refuseNestedSyncs } from "./syncs/sync_service";
 
 type ApiConnection = components["schemas"]["Connection"];
 type ReleaseCallback = () => Promise<void>;

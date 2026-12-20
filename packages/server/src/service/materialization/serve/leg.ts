@@ -11,7 +11,7 @@
  * `{ kind, applies, attempt }` and nothing more: `applies` is pure and
  * compiles nothing; `attempt` resolves with a {@link LegAnswer} or throws a
  * `LegDecline` (domain/leg_decline.ts). A leg does not know the gate policy or
- * the router: the query pipeline (`variantsOf` in `service/query_serving.ts`)
+ * the router: the query pipeline (`variantsOf` in `service/query/query_serving.ts`)
  * asks the policy before an attempt, by leg kind, and after it, over the
  * bindings the answer read, and it reads the decline's code itself.
  *
@@ -40,9 +40,9 @@ import type {
    QueryMaterializer,
    VirtualMap,
 } from "@malloydata/malloy";
-import type { GraftScope } from "../../gate_classification";
+import type { GraftScope } from "../../governance/gate_classification";
 import { isRuntimeGivenError } from "../../governance/givens";
-import type { ConsideredVariant } from "../../query_router";
+import type { ConsideredVariant } from "../../query/query_router";
 import {
    type Binding,
    type KeyedTable,

@@ -64,7 +64,7 @@ import { COLUMN_COMPARE_VALUE, readColumnNote } from "../column_note";
 import { lastQueryMetadataWrite } from "../old_key_forms";
 import { QUERY_METADATA_INVALID_CODE } from "../materialization/domain/query_metadata_group";
 import { parseMalloynb } from "../deprecated/malloynb";
-import { CANONICAL_AUTHORIZE_ROUTES } from "../authorize_routes";
+import { CANONICAL_AUTHORIZE_ROUTES } from "../governance/authorize_routes";
 import {
    extractMaxBelowPackageWindowMessage,
    FRESHNESS_WINDOW_PROBLEM,

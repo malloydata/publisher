@@ -38,7 +38,7 @@ import type {
    CatalogDatabase,
    EnvironmentPeek,
    PackageLookup,
-} from "../../service/environment_ports";
+} from "../../service/server_root/environment_ports";
 import { logger } from "../../logger";
 import { settings } from "../../settings";
 import { LlmMeter } from "../llm/llm_calls";
@@ -63,7 +63,7 @@ import {
    fcjVectorProgressOf,
    kickFcjBuild,
 } from "../index/engine_state";
-import type { AccessIdentity } from "../../service/access_record";
+import type { AccessIdentity } from "../../service/governance/access_record";
 import type { FcjIndex } from "../index/index_build";
 import type { RetrievalRegistry } from "../registry";
 import { FCJ_RESULT_TTL_MS, type HeldResult } from "./held_results";

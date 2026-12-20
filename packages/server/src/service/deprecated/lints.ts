@@ -17,8 +17,8 @@ import {
    type DeprecatedFeature,
 } from "../../deprecations/deprecated_usage_metrics";
 import { deprecatedRouteCode } from "../annotation_reader";
-import { FILTER_ROUTE } from "../filter";
-import type { Model } from "../model";
+import { FILTER_ROUTE } from "../governance/filter";
+import type { Model } from "../package/model";
 import { isMalloynbPath } from "./malloynb";
 
 type ApiPackageWarning = NonNullable<

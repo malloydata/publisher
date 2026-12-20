@@ -22,7 +22,7 @@ import { ConnectionController } from "../../src/controller/connection.controller
 import { StorageAccessDeniedError } from "../../src/errors";
 import { logger } from "../../src/logger";
 import { buildEnvironmentMalloyConfig } from "../../src/service/connection";
-import type { ConnectionAdmin } from "../../src/service/environment_ports";
+import type { ConnectionAdmin } from "../../src/service/server_root/environment_ports";
 import {
    DESTINATION,
    loseCatalog,

@@ -111,11 +111,11 @@ const INVENTORY: Record<string, string> = {
    "service/materialization/serve/source_capability.ts": `${ROUTE} (collation probes, through catalog_io under the metadata lane)`,
    // Route, through a catalog read function that routes itself.
    "controller/connection.controller.ts": `${ROUTE} (an extract origin's describe, through describeExtractColumns)`,
-   "service/environment.ts": `${ROUTE} (an extract origin's describe, through describeExtractColumns)`,
-   "service/package.ts": `${ROUTE} (an extract origin's describe, through describeExtractColumns)`,
+   "service/environment/environment.ts": `${ROUTE} (an extract origin's describe, through describeExtractColumns)`,
+   "service/package/package.ts": `${ROUTE} (an extract origin's describe, through describeExtractColumns)`,
    "service/materialization/binding_lifecycle.ts": `${ROUTE} (a bind's column reads, through observedDatabaseColumns)`,
    "service/materialization/index.ts": `${ROUTE} (re-exports readUpstreamSchemas, which routes)`,
-   "service/compile_source.ts": `${ROUTE} (hands the load pool readUpstreamSchemas and readTargetContainers, through the materialization facade; each routes itself)`,
+   "service/compile/compile_source.ts": `${ROUTE} (hands the load pool readUpstreamSchemas and readTargetContainers, through the materialization facade; each routes itself)`,
    "service/materialization/run/column_contract_capture.ts": `${ROUTE} (a built table's columns and collations, through readOneTable)`,
    "service/materialization/run/database_build_strategy.ts": `${ROUTE} (the native-type capture, through capturedNativeSchema)`,
    "service/materialization/run/incremental_build.ts": `${ROUTE} (the native-type capture, through capturedNativeSchema)`,
@@ -160,7 +160,7 @@ const INVENTORY: Record<string, string> = {
       "unbrokered: DuckLake metadata on its DuckDB session",
    "service/same_catalog_tables.ts":
       "unbrokered: the DuckLake current-snapshot listing, on DuckDB",
-   "service/catalog_admin.ts":
+   "service/admin/catalog_admin.ts":
       "unbrokered: the admin API's catalog database, on its own client (database-sessions.md §9)",
    "service/duckdb_introspection.ts": "unbrokered: DuckDB",
    "service/duckdb_lockdown.ts": "unbrokered: DuckDB",

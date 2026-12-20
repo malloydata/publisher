@@ -6,12 +6,18 @@
 // credential has nothing of anyone's to serve.
 import "./instrumentation";
 import { assertDuckDBResourceConfig } from "../config";
-import { markReady, registerSignalHandlers } from "../health";
+import {
+   markReady,
+   registerSignalHandlers,
+} from "../service/server_root/health";
 import { getPrometheusMetricsHandler } from "./instrumentation";
 import { logger } from "../logger";
 import { logListening, longTimeouts } from "./listen";
 import { createAdminApp, resolveAdminAllowedHosts } from "../routes/admin";
-import { CatalogAdmin, catalogAdminConfig } from "../service/catalog_admin";
+import {
+   CatalogAdmin,
+   catalogAdminConfig,
+} from "../service/admin/catalog_admin";
 import { removeStaleBuildDirs } from "../service/materialization";
 import { settings } from "../settings";
 

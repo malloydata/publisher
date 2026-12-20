@@ -48,7 +48,7 @@ import { activeName } from "../../governance/ir/fields";
 import { parseSourceID } from "../../core/source_identity";
 import { VIEW_AUTHOR_COPY_SUFFIX } from "../../variant_copy";
 import { VariantCompileCache } from "./variant_compile_cache";
-import { surfaceOf } from "../../surface_view";
+import { surfaceOf } from "../../governance/surface_view";
 import { runTargetName } from "./run_target";
 import type {
    ModelDef,
@@ -58,7 +58,10 @@ import type {
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { logger } from "../../../logger";
-import type { GraftRuntime, GraftScope } from "../../gate_classification";
+import type {
+   GraftRuntime,
+   GraftScope,
+} from "../../governance/gate_classification";
 import {
    readPreparedQuery,
    resolveStructRefSource,

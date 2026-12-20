@@ -3,8 +3,8 @@
 
 import type { Relationship } from "@malloydata/malloy-interfaces";
 import type { GivenValue } from "@malloydata/malloy";
-import type { Package } from "../../service/package";
-import type { ClassifiedInput } from "../../service/classification";
+import type { Package } from "../../service/package/package";
+import type { ClassifiedInput } from "../../service/governance/classification";
 
 /**
  * The most sources one call may return. Shared by the parameter schema, the

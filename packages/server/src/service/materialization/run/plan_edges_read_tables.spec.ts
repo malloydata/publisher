@@ -20,8 +20,8 @@
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as path from "path";
-import { unrecordedAudit } from "../../access_record";
-import { __setPackageLoadPoolForTests } from "../../../package_load/package_load_pool";
+import { unrecordedAudit } from "../../governance/access_record";
+import { __setPackageLoadPoolForTests } from "../../package/load/package_load_pool";
 import type {
    Materialization,
    ResourceRepository,
@@ -34,7 +34,7 @@ import {
    disposeTempStorage,
 } from "../../../test_helpers/temp_storage";
 import { serviceOverEnvironment } from "../../../test_helpers/materialization_service_harness";
-import { Environment } from "../../environment";
+import { Environment } from "../../environment/environment";
 import { parsePackageName } from "../../identity";
 import { MaterializationService } from "./materialization_service";
 

@@ -30,7 +30,7 @@ import {
    type PackageUrlScope,
 } from "./package_scope";
 import { InvalidArgumentError } from "../errors";
-import { accessIdentityOf } from "../service/access_record";
+import { accessIdentityOf } from "../service/governance/access_record";
 import type { QueryUseCase } from "../usecases/query";
 import { compareText } from "../compare_text";
 import {

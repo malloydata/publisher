@@ -12,7 +12,7 @@ import { describe, expect, it, spyOn } from "bun:test";
 import { logger } from "../../logger";
 import * as compile from "./plan/build_plan_compile";
 import { BuildPlanRefreshingError } from "../../errors";
-import type { LoadPackageOutcome } from "../../package_load/package_load_pool";
+import type { LoadPackageOutcome } from "../package/load/package_load_pool";
 import {
    failedWorkerPlan,
    makePlanOutcome,

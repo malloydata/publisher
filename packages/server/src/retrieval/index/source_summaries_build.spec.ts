@@ -22,8 +22,8 @@ import * as os from "os";
 import * as path from "path";
 import { ChatModelSlot } from "../llm/chat_model_slot";
 import { setRetrievalConfig } from "../config";
-import type { Package } from "../../service/package";
-import type { PackageRetrievalSettings } from "../../service/package_retrieval_settings";
+import type { Package } from "../../service/package/package";
+import type { PackageRetrievalSettings } from "../../service/package/package_retrieval_settings";
 import {
    scriptedChat,
    summaryReply,

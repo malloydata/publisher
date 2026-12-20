@@ -29,7 +29,7 @@ import {
    ReportNotFoundError,
 } from "../../errors";
 import { queryVersionRefOf } from "../../routes/route_params";
-import { accessIdentityOf } from "../../service/access_record";
+import { accessIdentityOf } from "../../service/governance/access_record";
 import { VersionRef } from "../../service/identity";
 import { settings } from "../../settings";
 import { SERVER_VERSION } from "../../version";

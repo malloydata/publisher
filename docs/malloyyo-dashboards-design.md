@@ -44,7 +44,7 @@ a shortcut for those, not an inventory of the design:
 | Part of the design                        | Lives in                                                                                                |
 | ----------------------------------------- | ------------------------------------------------------------------------------------------------------- |
 | Given control contract, wire half         | the control fields on `Given` in `api-doc.yaml`                                                         |
-| Given control contract, derived from tags | `readGivenControlSpec` in `packages/server/src/service/given.ts`                                        |
+| Given control contract, derived from tags | `readGivenControlSpec` in `packages/server/src/service/governance/given.ts`                                        |
 | `dashboards/` discovery and the manifest  | `packages/server/src/service/report_manifest.ts`                                                        |
 | The artifact / MOTLY tag primitives       | `packages/server/src/service/motly.ts`                                                                  |
 | The dashboard REST surface                | `packages/server/src/controller/dashboard.controller.ts`, plus its `dashboards` paths in `api-doc.yaml` |
@@ -632,7 +632,7 @@ covers **tables only**, in both products, since chart marks have no cell to mark
 _dimension_, and Malloy carries a dimension's annotations through to the query result's output
 field — so the tag is already on the clicked field, and resolution is a browser-side read of it
 (`components/drill/resolveDrill.ts`). That property is the load-bearing one, so it is pinned
-against the real compiler in `packages/server/src/service/drill_probe.spec.ts` and again on the
+against the real compiler in `packages/server/src/service/query/drill_probe.spec.ts` and again on the
 served response in the dashboards integration suite; if a Malloy upgrade stopped propagating
 dimension annotations, drill would stop firing everywhere at once and those tests are what would
 say so.

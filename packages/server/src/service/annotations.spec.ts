@@ -9,7 +9,7 @@ import {
    modelAnnotations,
    ownModelNotes,
 } from "./annotations";
-import { containsAuthorizeAnnotationTag } from "./authorize";
+import { containsAuthorizeAnnotationTag } from "./governance/authorize";
 
 // Minimal `ModelDef` carrying only what `modelAnnotations` reads: `modelID`
 // and the `modelAnnotations` registry (modelID → { ownNotes, inheritsFrom }).

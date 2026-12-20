@@ -19,8 +19,8 @@ import {
 import type {
    ConfigFreezeReader,
    PackageLookup,
-} from "../service/environment_ports";
-import type { Package } from "../service/package";
+} from "../service/server_root/environment_ports";
+import type { Package } from "../service/package/package";
 import type { VersionService } from "../service/versions/version_service";
 import { toApiVersion } from "../storage/mappers/version";
 import { parseEnvironmentName } from "../service/identity";

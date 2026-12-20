@@ -1,8 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import type { PackageLookup } from "../service/environment_ports";
-import type { Package } from "../service/package";
+import type { PackageLookup } from "../service/server_root/environment_ports";
+import type { Package } from "../service/package/package";
 import {
    parseEnvironmentName,
    parsePackageName,

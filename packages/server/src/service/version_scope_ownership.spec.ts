@@ -12,7 +12,7 @@ import { DuckDBConnection } from "../storage/duckdb/DuckDBConnection";
 import { createDuckDBRepository } from "../storage/duckdb/DuckDBRepository";
 import { initializeSchema } from "../storage/duckdb/schema";
 import { writePackageFiles } from "../test_helpers/temp_package";
-import { Environment } from "./environment";
+import { Environment } from "./environment/environment";
 import { parsePackageName, VersionRef } from "./identity";
 import { declaredPackageScope, readPackageManifest } from "./package_manifest";
 import type { ServingReader } from "./materialization/domain/serving_line";

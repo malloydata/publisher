@@ -4,10 +4,10 @@
 import { components } from "../api";
 import { BuildPlanRefreshingError, modelNotQueryable } from "../errors";
 import { logger } from "../logger";
-import type { PackageLookup } from "../service/environment_ports";
+import type { PackageLookup } from "../service/server_root/environment_ports";
 import { withAnnotationFacts } from "../service/annotation_facts";
-import { lockedForCaller } from "../service/discovery_lock";
-import { isUnconditionalDenyAuthorize } from "../service/entities/access_gates";
+import { lockedForCaller } from "../service/governance/discovery_lock";
+import { isUnconditionalDenyAuthorize } from "../service/governance/access_gates";
 import { malloyIdentifiers } from "../service/query_text";
 import { parseSourceID } from "../service/core/source_identity";
 import type { GivenValue } from "@malloydata/malloy";
@@ -16,7 +16,7 @@ import {
    ALL_MODEL_READ_PARTS,
    type Model,
    type ModelReadParts,
-} from "../service/model";
+} from "../service/package/model";
 import { loadedPackage } from "./loaded_package";
 
 type ApiModel = components["schemas"]["Model"];

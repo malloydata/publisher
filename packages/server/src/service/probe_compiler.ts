@@ -42,7 +42,7 @@
  *
  * Runs on the package-load worker, inside the build plan: it imports only
  * `./malloy_text` and `./governance/ir/prepared_query`, neither of which
- * imports `service/model.ts`, so governance code may call it too.
+ * imports `service/package/model.ts`, so governance code may call it too.
  */
 
 import type { PreparedResult } from "@malloydata/malloy";

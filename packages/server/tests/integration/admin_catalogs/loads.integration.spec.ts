@@ -32,7 +32,7 @@ import {
    CatalogAdminError,
    type Load,
    type LoadNoOp,
-} from "../../../src/service/catalog_admin";
+} from "../../../src/service/admin/catalog_admin";
 import {
    attachDuckLakeReadOnly,
    attachDuckLakeReadWrite,
@@ -49,7 +49,7 @@ import {
    defineStorageTable,
    mergeStatements,
    mergeStorageTable,
-} from "../../../src/service/materialization/run/storage_table_load";
+} from "../../../src/service/admin/storage_table_load";
 import { startFaultProxy, type FaultProxy } from "./fault_proxy";
 import { SUPERUSER, superuser } from "./superuser";
 

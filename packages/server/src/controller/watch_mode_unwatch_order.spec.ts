@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import type { PackageLookup } from "../service/environment_ports";
+import type { PackageLookup } from "../service/server_root/environment_ports";
 import { fakeOf } from "../test_helpers/store_fakes";
 import { WatchModeController } from "./watch-mode.controller";
 

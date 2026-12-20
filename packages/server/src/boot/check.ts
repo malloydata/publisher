@@ -34,7 +34,7 @@ import { type TemporaryLoadMode, withTemporaryLoad } from "./load_and_exit";
 import { logger } from "../logger";
 import { redactSecrets } from "../redaction";
 import { externalEnv, Settings } from "../settings";
-import type { EnvironmentStore } from "../service/environment_store";
+import type { EnvironmentStore } from "../service/server_root/environment_store";
 import type { MaterializationSummary } from "../service/materialization";
 
 type LoadError = NonNullable<
@@ -314,7 +314,7 @@ async function failedPackageFindings(
    );
    if (!environment || !packageDir) return [fallback];
    try {
-      const { Package } = await import("../service/package");
+      const { Package } = await import("../service/package/package");
       const models = await Package.compileErrorsOf(
          environmentName,
          packageName,

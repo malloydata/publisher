@@ -19,7 +19,7 @@ import {
    type SchemaField,
 } from "./introspection_helpers";
 import { sqlLiteralForType } from "./introspection_sql";
-import { ApiConnection } from "./model";
+import { ApiConnection } from "./package/model";
 import { RECORD_COLUMN_TYPE } from "./record_column_type";
 import { inMetadataLane, withStatementDeadline } from "./sessions/scope";
 

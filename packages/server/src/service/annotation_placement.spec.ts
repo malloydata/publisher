@@ -20,7 +20,7 @@ import {
    unparseableRouteFindings,
 } from "./annotation_placement";
 import { PUBLISHER_ROUTES } from "./annotation_reader";
-import { nearMissLogMessages } from "./compile_source";
+import { nearMissLogMessages } from "./compile/compile_source";
 import { testFileURL } from "../test_helpers/test_file_url";
 
 const duckdb = new DuckDBConnection("duckdb");

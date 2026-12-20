@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { parseSourceID } from "../../service/core/source_identity";
-import { isUnconditionalDenyAuthorize } from "../../service/entities/access_gates";
+import { isUnconditionalDenyAuthorize } from "../../service/governance/access_gates";
 import { isGeneratedExtractName } from "../../service/extracts/extract_scan";
 import { isOnRoute, payloadsOnRoute } from "../../service/annotation_reader";
 import { hasEnvReference, warnEnvReferenceDropped } from "../../service/motly";
@@ -11,8 +11,8 @@ import { fileURLToPath } from "url";
 import { parseAnnotation } from "@malloydata/malloy-tag";
 import type { Relationship } from "@malloydata/malloy-interfaces";
 import type { ModelDef } from "@malloydata/malloy";
-import type { PackageLookup } from "../../service/environment_ports";
-import { Package } from "../../service/package";
+import type { PackageLookup } from "../../service/server_root/environment_ports";
+import { Package } from "../../service/package/package";
 import { gateOf } from "../../service/governance/gate";
 import { identifier, MALLOY_BARE_KEYWORDS } from "../../service/malloy_text";
 import {
@@ -21,7 +21,7 @@ import {
    readClassification,
    readSourceClassifications,
    type FieldClassification,
-} from "../../service/classification";
+} from "../../service/governance/classification";
 import { logger } from "../../logger";
 import { entityRowKey, KEY_SEPARATOR } from "../index/embedding_index";
 import { compareText } from "../../compare_text";

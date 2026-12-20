@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
-import { Environment } from "./environment";
+import { Environment } from "./environment/environment";
 import { isReportEligiblePath, reportWritePathProblem } from "./report";
 import { writePackageFiles } from "../test_helpers/temp_package";
 import { parsePackageName } from "./identity";

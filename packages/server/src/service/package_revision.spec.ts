@@ -7,8 +7,8 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { servingIdentityOutcome } from "../test_helpers/serving_identity";
-import { Model } from "./model";
-import { Package } from "./package";
+import { Model } from "./package/model";
+import { Package } from "./package/package";
 import {
    boundedDeclaration,
    canonicalSha,

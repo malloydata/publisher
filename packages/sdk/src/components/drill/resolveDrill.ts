@@ -13,7 +13,7 @@
  * That propagation is the premise the whole design rests on, and NOTHING IN THIS
  * PR pins it: the specs here drive a hand-built tag stub, deliberately, because
  * what they test is the grammar. It is pinned against the real compiler by
- * `packages/server/src/service/drill_probe.spec.ts`, which arrives with the
+ * `packages/server/src/service/query/drill_probe.spec.ts`, which arrives with the
  * dashboard slice of this split rather than here. If a Malloy upgrade stopped
  * propagating dimension annotations, drill would go quiet everywhere at once and
  * this slice's tests would all still pass.

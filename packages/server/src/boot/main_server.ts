@@ -36,7 +36,7 @@ import {
    setCatalogReachableProbe,
    setMemoryStuckProbe,
    type StoreCloser,
-} from "../health";
+} from "../service/server_root/health";
 import { logListening, longTimeouts, querySocketTimeoutMs } from "./listen";
 import { getPrometheusMetricsHandler } from "./instrumentation";
 import { logger } from "../logger";
@@ -61,7 +61,10 @@ import {
 } from "../config";
 import { setRetrievalConfig } from "../retrieval/config";
 import { checkHeapConfiguration } from "./heap_check";
-import { meterQuerySlots, QuerySlots } from "../query_concurrency";
+import {
+   meterQuerySlots,
+   QuerySlots,
+} from "../service/query/query_concurrency";
 import { RetrievalRegistry } from "../retrieval/registry";
 import { nativePoolSize } from "../service/statement_timing";
 import { RetrievalService } from "../retrieval/service";
@@ -76,7 +79,7 @@ import {
    mcpEndpoint,
    resolveClientHost,
 } from "./mcp_config";
-import { observePackageStates } from "../package_state_metrics";
+import { observePackageStates } from "../service/server_root/package_state_metrics";
 import {
    observeDuckDBAbandonedInstances,
    observeDuckDBInstances,
@@ -92,7 +95,7 @@ import {
    removeAbandonedInstanceDirectories,
    removeRetiredSharedSecretDirectory,
 } from "../service/duckdb_lockdown";
-import { EnvironmentStore } from "../service/environment_store";
+import { EnvironmentStore } from "../service/server_root/environment_store";
 import { removeStaleBuildDirs } from "../service/materialization";
 import { MaterializationScheduler } from "../service/materialization/run/materialization_scheduler";
 import {
@@ -100,7 +103,7 @@ import {
    simulationWatchFailure,
    simulationWatchRefusal,
 } from "../service/simulation";
-import type { Environment } from "../service/environment";
+import type { Environment } from "../service/environment/environment";
 import {
    environmentKeyOf,
    type EnvironmentKey,
@@ -120,10 +123,13 @@ import { locks } from "../service/locks";
 import {
    inFlightProbe,
    PackageMemoryGovernor,
-} from "../service/package_memory_governor";
-import { ThemeStore } from "../service/theme_store";
+} from "../service/package/package_memory_governor";
+import { ThemeStore } from "../service/server_root/theme_store";
 import { createAdminApp, resolveAdminAllowedHosts } from "../routes/admin";
-import { CatalogAdmin, catalogAdminConfig } from "../service/catalog_admin";
+import {
+   CatalogAdmin,
+   catalogAdminConfig,
+} from "../service/admin/catalog_admin";
 import { createMainApp } from "../routes/main_app";
 import { createMcpApp } from "../routes/mcp";
 import type { AppServices } from "../routes/app_services";
@@ -700,7 +706,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    // the boot rather than the first package load, possibly hours later.
    {
       const { getPackageLoadPool } = await import(
-         "../package_load/package_load_pool"
+         "../service/package/load/package_load_pool"
       );
       getPackageLoadPool();
    }

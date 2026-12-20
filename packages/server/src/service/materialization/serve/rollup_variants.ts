@@ -88,7 +88,7 @@
  */
 
 import { compileFacts } from "../../compile_facts";
-import { surfaceOf } from "../../surface_view";
+import { surfaceOf } from "../../governance/surface_view";
 import { activeName, fieldNameOf } from "../../governance/ir/fields";
 import { mkSourceID, parseSourceID } from "../../core/source_identity";
 import type { RollupQuery } from "./rollup_gates";
@@ -177,8 +177,11 @@ import {
    type JoinRollupBranch,
 } from "./join_rollup";
 import { compileDeclaringFileVariant } from "./declaring_file_variant";
-import type { GraftRuntime, GraftScope } from "../../gate_classification";
-import { type EnforcedGates } from "../../access_record";
+import type {
+   GraftRuntime,
+   GraftScope,
+} from "../../governance/gate_classification";
+import { type EnforcedGates } from "../../governance/access_record";
 import { sameGateSet } from "../../governance/query_governor";
 import { type ColumnCast } from "./stored_typed_source";
 import { alteredColumnsDetail } from "./view_variants";

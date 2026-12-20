@@ -14,9 +14,9 @@ import {
 } from "../errors";
 import { buildEnvironmentMalloyConfig } from "./connection";
 import { ConnectionService } from "./connection_service";
-import { Environment } from "./environment";
+import { Environment } from "./environment/environment";
 import { fakeOf } from "../test_helpers/store_fakes";
-import type { ConnectionAdmin } from "./environment_ports";
+import type { ConnectionAdmin } from "./server_root/environment_ports";
 import { sessionTotals } from "../test_helpers/session_totals";
 
 type ApiConnection = components["schemas"]["Connection"];

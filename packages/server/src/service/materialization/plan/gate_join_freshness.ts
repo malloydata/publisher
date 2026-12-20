@@ -35,7 +35,7 @@
 import { parseSourceID } from "../../core/source_identity";
 import type { ModelDef, SourceDef } from "@malloydata/malloy";
 import type { components } from "../../../api";
-import { collectEntryPointGates } from "../../gate_classification";
+import { collectEntryPointGates } from "../../governance/gate_classification";
 import { fieldNameReads } from "../../governance/ir/source_graph";
 import { malloyPaths } from "../../query_text";
 import type { DatabaseSourceEligibility } from "../domain/package_plan";

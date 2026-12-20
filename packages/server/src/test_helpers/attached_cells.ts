@@ -9,7 +9,7 @@
  * cells.
  */
 
-import type { Model, RunnableNotebookCell } from "../service/model";
+import type { Model, RunnableNotebookCell } from "../service/package/model";
 
 const FIELD = "runnableNotebookCells";
 

@@ -76,7 +76,7 @@ const KNOWN: Record<string, number> = {
    "src/test_helpers/fatal_session_fixture.ts": 2,
    "src/test_helpers/open_transaction_close_fixture.ts": 1,
    // Older specs: adopt withRolledBackTransaction when touched.
-   "src/service/catalog_admin.spec.ts": 1,
+   "src/service/admin/catalog_admin.spec.ts": 1,
    "src/service/connection.spec.ts": 1,
    "src/service/duckdb_hard_close.spec.ts": 1,
    "src/service/extracts/extract_malloy_sql.spec.ts": 1,

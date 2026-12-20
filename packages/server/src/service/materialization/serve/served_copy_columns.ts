@@ -16,7 +16,7 @@ import {
    readSourceClassifications,
    type FieldClassification,
    type IrField,
-} from "../../classification";
+} from "../../governance/classification";
 import {
    hiddenAccess,
    queryTimezoneOf,

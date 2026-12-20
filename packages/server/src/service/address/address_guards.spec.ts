@@ -163,7 +163,7 @@ describe("only the address module produces an address", () => {
 describe("no build reads a caller's givens", () => {
    it("calls getBuildTargets only through buildTargetsOf", () => {
       expect([...callsOf("getBuildTargets").keys()]).toEqual([
-         "service/build_statement.ts",
+         "service/governance/build_statement.ts",
       ]);
    });
 

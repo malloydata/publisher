@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { UnknownConnectionKeys } from "../service/address/stored_identity";
-import { storedAddressPortOf } from "../service/stored_address_port";
+import { storedAddressPortOf } from "../service/package/stored_address_port";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,

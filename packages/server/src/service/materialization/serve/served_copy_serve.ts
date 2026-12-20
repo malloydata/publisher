@@ -19,7 +19,7 @@ import {
    surfaceOf,
    callerModelDef,
    currentSurfaceRule,
-} from "../../surface_view";
+} from "../../governance/surface_view";
 import {
    activeName,
    fieldNameOf,
@@ -46,11 +46,11 @@ import {
    collectEntryPointGates,
    type GraftRuntime,
    type GraftScope,
-} from "../../gate_classification";
+} from "../../governance/gate_classification";
 import {
    classificationNotKept,
    gateDeclaringSourceResolves,
-} from "../../filter_binding_guard";
+} from "../../governance/filter_binding_guard";
 import { realpath } from "fs/promises";
 import * as path from "path";
 import { extractRerooterOf } from "../../extracts/extract_rerooter";
@@ -107,8 +107,11 @@ import {
    declaredStageBase,
    keptAncestorChainOrDeclared,
 } from "../text/kept_ancestors";
-import { classificationFindingsBySource } from "../../classification_findings";
-import { readSourceClassifications, type IrField } from "../../classification";
+import { classificationFindingsBySource } from "../../governance/classification_findings";
+import {
+   readSourceClassifications,
+   type IrField,
+} from "../../governance/classification";
 import { LegDecline, type ServedCopyDeclineCode } from "../domain/leg_decline";
 import { compiledTextReader } from "../../../utils";
 import type {

@@ -38,8 +38,8 @@
  * a target's first field.
  */
 
-import type { AccessIdentity } from "../../service/access_record";
-import type { PackageLookup } from "../../service/environment_ports";
+import type { AccessIdentity } from "../../service/governance/access_record";
+import type { PackageLookup } from "../../service/server_root/environment_ports";
 import type { ValueFetcher } from "./values";
 import { matchValues } from "./value_match";
 import {

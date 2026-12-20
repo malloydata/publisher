@@ -19,9 +19,9 @@ import { join } from "path";
 import {
    CatalogAdmin,
    CatalogAdminError,
-} from "../../../src/service/catalog_admin";
-import type { Environment } from "../../../src/service/environment";
-import type { LoadedEnvironmentsReader } from "../../../src/service/environment_ports";
+} from "../../../src/service/admin/catalog_admin";
+import type { Environment } from "../../../src/service/environment/environment";
+import type { LoadedEnvironmentsReader } from "../../../src/service/server_root/environment_ports";
 import { fakeOf } from "../../../src/test_helpers/store_fakes";
 import {
    attachDuckLakeReadOnly,

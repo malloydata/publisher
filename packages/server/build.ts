@@ -23,7 +23,7 @@ const result = await build({
    entrypoints: [
       "./src/boot/server.ts",
       "./src/boot/instrumentation.ts",
-      "./src/package_load/package_load_worker.ts",
+      "./src/service/package/load/package_load_worker.ts",
    ],
    outdir: "./dist",
    target: "node",

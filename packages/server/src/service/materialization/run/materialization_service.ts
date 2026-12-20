@@ -63,7 +63,7 @@ import {
    parsePackageName,
    VersionRef,
 } from "../../identity";
-import { resolveEnvironmentId } from "../../resolve_environment";
+import { resolveEnvironmentId } from "./resolve_environment";
 import { refuseUnderSimulation, simulationActive } from "../../simulation";
 import {
    isVersionOwnedRun,

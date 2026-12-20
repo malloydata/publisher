@@ -18,7 +18,7 @@ import os from "os";
 import path from "path";
 import { logger } from "../logger";
 import { Settings } from "../settings";
-import type { EnvironmentStore } from "../service/environment_store";
+import type { EnvironmentStore } from "../service/server_root/environment_store";
 
 /** What a one-shot mode supplies to {@link withTemporaryLoad}. */
 export interface TemporaryLoadMode {
@@ -199,14 +199,16 @@ export async function withTemporaryLoad<T>(
       Settings.install(pinnedLoadSettings(loaded, root, configPath));
       const { prepareBoot } = await import("./main_server");
       const { assertDuckDBResourceConfig } = await import("../config");
-      const { EnvironmentStore } = await import("../service/environment_store");
+      const { EnvironmentStore } = await import(
+         "../service/server_root/environment_store"
+      );
       prepareBoot();
       assertDuckDBResourceConfig();
       return await body(new EnvironmentStore(root));
    } finally {
       try {
          const { getPackageLoadPool } = await import(
-            "../package_load/package_load_pool"
+            "../service/package/load/package_load_pool"
          );
          await getPackageLoadPool().shutdown();
       } catch {

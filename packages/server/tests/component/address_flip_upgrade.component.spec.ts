@@ -40,10 +40,10 @@ import * as path from "path";
 import { SourceRefusedError } from "../../src/errors";
 import { logger } from "../../src/logger";
 import { resetMaterializationTelemetryForTesting } from "../../src/materialization_metrics";
-import { __setPackageLoadPoolForTests } from "../../src/package_load/package_load_pool";
-import { unrecordedAudit } from "../../src/service/access_record";
+import { __setPackageLoadPoolForTests } from "../../src/service/package/load/package_load_pool";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
 import { STORED_ADDRESS_SCHEME } from "../../src/service/address/stored_address";
-import { Environment } from "../../src/service/environment";
+import { Environment } from "../../src/service/environment/environment";
 import { parsePackageName } from "../../src/service/identity";
 import type { ManifestEntry } from "../../src/service/materialization/domain/types";
 import {
@@ -52,8 +52,8 @@ import {
 } from "../../src/service/materialization/run/build_table_names";
 import type { MaterializationService } from "../../src/service/materialization/run/materialization_service";
 import { runStoreBindingResolverFor } from "../../src/service/materialization/run/run_history";
-import { QueryPrivileges } from "../../src/service/model_query_request";
-import type { Package } from "../../src/service/package";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
+import type { Package } from "../../src/service/package/package";
 import type {
    Materialization,
    ResourceRepository,

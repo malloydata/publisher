@@ -10,7 +10,7 @@
  */
 
 import type { ModelMaterializer, QueryMaterializer } from "@malloydata/malloy";
-import type { GraftRuntime } from "../../gate_classification";
+import type { GraftRuntime } from "../../governance/gate_classification";
 import type { FlatPair } from "../../governance/ir/pair_flat_query";
 import type { readPreparedQuery } from "../../governance/ir/prepared_query";
 import type { Binding } from "../domain/binding";

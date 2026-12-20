@@ -21,7 +21,7 @@ import type {
 import type { StoredAddressInputs } from "../service/materialization/plan/text_addresses";
 import { compilePackageBuildPlan } from "../service/materialization/plan/build_plan_compile";
 import { readUpstreamSchemas } from "../service/materialization/run/upstream_schema_read";
-import { storedAddressPortOf } from "../service/stored_address_port";
+import { storedAddressPortOf } from "../service/package/stored_address_port";
 import {
    hashPackageTreeWithFiles,
    type VersionFiles,

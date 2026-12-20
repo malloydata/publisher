@@ -9,7 +9,7 @@ import * as os from "os";
 import * as path from "path";
 import request from "supertest";
 import { DuckDBInstanceUnrecoverableError } from "../errors";
-import { registerHealthEndpoints } from "../health";
+import { registerHealthEndpoints } from "./server_root/health";
 import { kill } from "../test_helpers/duckdb_fatal_fake";
 import { holdDownConnection } from "../test_helpers/held_down_connection";
 import { installSettings } from "../test_helpers/settings_env";
@@ -25,7 +25,10 @@ import {
    heldDownConnections,
    withDuckDBIsolationScope,
 } from "./duckdb_instance_sharing";
-import { EnvironmentStore, unrecoverableEntries } from "./environment_store";
+import {
+   EnvironmentStore,
+   unrecoverableEntries,
+} from "./server_root/environment_store";
 import { parseEnvironmentName } from "./identity";
 
 /**

@@ -8,7 +8,7 @@
  * through the seam's own entry point, so a seam that stops counting fails
  * here rather than reading as "nobody uses it" on the day it is deleted.
  * A package load's counts are pinned on a real package in
- * `service/report_discovery_telemetry.spec.ts`.
+ * `service/environment/report_discovery_telemetry.spec.ts`.
  */
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import express from "express";
@@ -33,7 +33,7 @@ import {
    recordDeprecatedManifestKeys,
    recordSkillsDirNotRead,
 } from "../service/deprecated/manifest_keys";
-import type { Model } from "../service/model";
+import type { Model } from "../service/package/model";
 import { linesMentioning } from "../test_helpers/log_lines";
 import { buildRouteApp } from "../test_helpers/route_app";
 import {
@@ -44,7 +44,7 @@ import { fakeOf } from "../test_helpers/store_fakes";
 import type {
    EnvironmentAdmin,
    PackageAdmin,
-} from "../service/environment_ports";
+} from "../service/server_root/environment_ports";
 import { testRetrieval } from "../test_helpers/test_retrieval";
 
 describe("publisher_deprecated_usage_total", () => {

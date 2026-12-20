@@ -56,7 +56,7 @@ import { mcpConfigEnabled } from "../boot/mcp_config";
 import {
    getPackageLoadSchemaCacheBytes,
    getPackageLoadWorkerCount,
-} from "../package_load/package_load_pool";
+} from "../service/package/load/package_load_pool";
 import {
    getDimensionValueSettings,
    loadedRetrievalConfig,
@@ -64,10 +64,10 @@ import {
    type RetrievalLlmConfig,
 } from "../retrieval/config";
 import { EMBEDDING_BATCH_TIMEOUT_MS } from "../settings/registry/retrieval_defaults";
-import { callerHeaderName } from "../service/access_record";
-import { catalogAdminConfig } from "../service/catalog_admin";
+import { callerHeaderName } from "../service/governance/access_record";
+import { catalogAdminConfig } from "../service/admin/catalog_admin";
 import { sessionsPerDestination } from "../service/destination_sessions";
-import { formatReadinessLine } from "../service/environment_store";
+import { formatReadinessLine } from "../service/server_root/environment_store";
 import { allowUnverifiedHostKey } from "../service/proxy";
 import { brokerLimitsFromSettings } from "../service/sessions/instance";
 import { laneSettingsSQL } from "../service/sessions/postgres_sessions";

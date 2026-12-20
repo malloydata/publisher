@@ -18,8 +18,8 @@ import {
    EmbeddingProvider,
    _setEmbeddingProviderForTests,
 } from "../retrieval/llm/embedding_provider";
-import type { Environment } from "../service/environment";
-import type { EnvironmentCatalog } from "../service/environment_ports";
+import type { Environment } from "../service/environment/environment";
+import type { EnvironmentCatalog } from "../service/server_root/environment_ports";
 import { RetrievalRegistry } from "../retrieval/registry";
 import { RetrievalService } from "../retrieval/service";
 import type { RetryPolicy } from "../http_retry";

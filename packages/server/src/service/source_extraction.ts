@@ -38,20 +38,20 @@ import {
    type AuthorizeMapGroup,
    type AuthorizeOwnNotesMap,
    type MisplacedAuthorizeAnnotation,
-} from "./authorize";
+} from "./governance/authorize";
 import {
    CANONICAL_AUTHORIZE_ROUTES,
    ACCESS_FILTER_ROUTE,
    AUTHORIZE_ROUTE,
-} from "./authorize_routes";
+} from "./governance/authorize_routes";
 import { sourceInfoOf } from "./model_info";
 import {
    parseFilterNotes,
    servedFilters,
    sourceFilterNotes,
    type FilterDefinition,
-} from "./filter";
-import { gateGroupsForRoute } from "./gate_registry_walk";
+} from "./governance/filter";
+import { gateGroupsForRoute } from "./governance/gate_registry_walk";
 import { derivedStructsReachable } from "./governance/ir/source_graph";
 
 /** A `#(filter)` definition enriched with the dimension's Malloy type. */

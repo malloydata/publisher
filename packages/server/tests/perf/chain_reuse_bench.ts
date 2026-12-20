@@ -18,8 +18,8 @@ import { DuckDBConnection as MalloyDuckDBConnection } from "@malloydata/db-duckd
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { Environment } from "../../src/service/environment";
-import type { EnvironmentStore } from "../../src/service/environment_store";
+import { Environment } from "../../src/service/environment/environment";
+import type { EnvironmentStore } from "../../src/service/server_root/environment_store";
 import { parsePackageName } from "../../src/service/identity";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
 import { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";

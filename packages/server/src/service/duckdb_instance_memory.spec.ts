@@ -21,7 +21,7 @@ import {
    openDuckDBInstances,
    withDuckDBIsolationScope,
 } from "./duckdb_instance_sharing";
-import { Package } from "./package";
+import { Package } from "./package/package";
 import {
    PACKAGE_SANDBOX_IDLE_AFTER_MS,
    packageSandboxLastQuery,

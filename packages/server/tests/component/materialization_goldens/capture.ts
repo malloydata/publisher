@@ -17,7 +17,7 @@
  */
 
 import { spyOn } from "bun:test";
-import { PackageLoadPool } from "../../../src/package_load/package_load_pool";
+import { PackageLoadPool } from "../../../src/service/package/load/package_load_pool";
 import * as fs from "fs";
 import { fileURLToPath } from "url";
 import { type CompiledBuildPlan } from "../../../src/service/materialization/plan/build_plan";

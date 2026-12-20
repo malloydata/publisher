@@ -39,7 +39,7 @@ import { logger } from "../../logger";
 import { safeJoinUnderRoot } from "../../path_safety";
 import { settings } from "../../settings";
 import { registerPublisherOwnedDuckDBFile } from "../connection_config";
-import type { Environment } from "../environment";
+import type { Environment } from "../environment/environment";
 import { LocalSink, lookedUpEachTime, type SqlRunner } from "./local_sink";
 import type { LogSink } from "./log_store";
 import { logStoreExporter } from "./log_store_exporter";

@@ -34,9 +34,9 @@ import {
    sandboxedDuckDBOptions,
    tokenizeDuckDBSQL,
 } from "./duckdb_lockdown";
-import { unrecordedAudit } from "./access_record";
-import { QueryPrivileges } from "./model_query_request";
-import { Package } from "./package";
+import { unrecordedAudit } from "./governance/access_record";
+import { QueryPrivileges } from "./query/model_query_request";
+import { Package } from "./package/package";
 
 const ENV_KEY = "AKIA_LOCKDOWN_ENV_KEY";
 const ENV_SECRET = "lockdown-env-secret-value";

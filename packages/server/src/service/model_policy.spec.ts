@@ -9,14 +9,14 @@ import {
    writeTempPackage,
 } from "../test_helpers/temp_package";
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
-import { unrecordedAudit } from "./access_record";
+import { unrecordedAudit } from "./governance/access_record";
 import { NotQueryableError } from "../errors";
 import {
    Model,
    ModelPolicy,
    PackageModelPolicy,
    QueryPrivileges,
-} from "./model";
+} from "./package/model";
 
 const MODEL = `source: orders is duckdb.sql("select 1 as id") extend {
    view: v is { aggregate: n is count() }

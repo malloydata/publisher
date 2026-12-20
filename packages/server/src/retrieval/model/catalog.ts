@@ -49,7 +49,7 @@ import {
 import {
    accessFilterTerms,
    isUnconditionalDenyAuthorize,
-} from "../../service/entities/access_gates";
+} from "../../service/governance/access_gates";
 import { sha256Hex } from "../../service/address/digest";
 
 type NodeKind = Entity["kind"];

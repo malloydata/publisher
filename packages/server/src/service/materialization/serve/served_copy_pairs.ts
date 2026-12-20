@@ -15,9 +15,9 @@ import {
    buildRowLevelProbe,
    gateFilterText,
    liftProbeFilterCondition,
-} from "../../authorize";
-import type { FieldClassification } from "../../classification";
-import { collectEntryPointGates } from "../../gate_classification";
+} from "../../governance/authorize";
+import type { FieldClassification } from "../../governance/classification";
+import { collectEntryPointGates } from "../../governance/gate_classification";
 import { hiddenAccess } from "../../governance/ir/compiled_model";
 import {
    flatPairQueryVerdict,

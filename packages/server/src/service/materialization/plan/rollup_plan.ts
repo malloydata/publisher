@@ -92,9 +92,9 @@ import {
 } from "../domain/gate_refusal";
 import { byReadCost } from "../domain/read_cost";
 import { basePersistNamespace } from "./rollup_base";
-import { rowFilterOnComposite } from "../../composite_row_filter";
-import { collectEntryPointGates } from "../../gate_classification";
-import { rowFilterFieldsRedefined } from "../../filter_binding_guard";
+import { rowFilterOnComposite } from "../../governance/composite_row_filter";
+import { collectEntryPointGates } from "../../governance/gate_classification";
+import { rowFilterFieldsRedefined } from "../../governance/filter_binding_guard";
 import { ownLevelNotes, type AnnotationNote } from "../../annotations";
 import {
    declaredFieldNotes,
@@ -105,7 +105,7 @@ import {
 import {
    AUTHORIZE_ROUTE,
    canonicalAuthorizeRoute,
-} from "../../authorize_routes";
+} from "../../governance/authorize_routes";
 import { stripMalloyCommentsAndLiterals } from "../../malloy_lexer_core";
 import {
    ROLLUP_INVALID_CODE,

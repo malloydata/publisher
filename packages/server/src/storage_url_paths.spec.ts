@@ -13,7 +13,7 @@ import { describe, expect, it } from "bun:test";
 import { CompileController } from "./controller/compile.controller";
 import { internalErrorToHttpError, ModelCompilationError } from "./errors";
 import { readPackageCatalog } from "./mcp/package_catalog";
-import { EnvironmentStore } from "./service/environment_store";
+import { EnvironmentStore } from "./service/server_root/environment_store";
 import { notServed } from "./service/materialization/run/manifest_committer";
 import { redactConnectionSecrets } from "./service/materialization/run/connection_redaction";
 import { fakeOf } from "./test_helpers/store_fakes";

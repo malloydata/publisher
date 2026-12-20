@@ -14,7 +14,10 @@
 import { activeName } from "../../governance/ir/fields";
 import type { SourceDelta } from "../../governance/ir/source_graph";
 import type { queryShapeOf } from "./query_path";
-import { enforcedGatesOf, type EnforcedGates } from "../../access_record";
+import {
+   enforcedGatesOf,
+   type EnforcedGates,
+} from "../../governance/access_record";
 import { givenWhereCodes } from "../../governance/ir/compiled_model";
 import {
    readPreparedQuery,

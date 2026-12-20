@@ -31,7 +31,7 @@ import {
    boundSlotHold,
    type QuerySlotHandle,
    type QuerySlots,
-} from "../query_concurrency";
+} from "../service/query/query_concurrency";
 import {
    type AccessIdentity,
    type AccessRecordBase,
@@ -39,13 +39,13 @@ import {
    recordRefusal,
    runUnrecorded,
    withAccessRecord,
-} from "../service/access_record";
-import type { Environment } from "../service/environment";
-import type { PackageLookup } from "../service/environment_ports";
-import type { FilterParams } from "../service/filter";
-import type { Model } from "../service/model";
-import type { Package } from "../service/package";
-import { isAdHocRequest } from "../service/query_target";
+} from "../service/governance/access_record";
+import type { Environment } from "../service/environment/environment";
+import type { PackageLookup } from "../service/server_root/environment_ports";
+import type { FilterParams } from "../service/governance/filter";
+import type { Model } from "../service/package/model";
+import type { Package } from "../service/package/package";
+import { isAdHocRequest } from "../service/query/query_target";
 import {
    buildQueryMetadataInput,
    parseQueryClass,
@@ -54,8 +54,8 @@ import {
    type QueryMetadata,
 } from "../service/query_metadata";
 import type { VersionRef } from "../service/identity";
-import { resolveQueryModel, runModelQuery } from "../service/run_model_query";
-import { assertAnnotationsWithinLimits } from "../service/annotation_size";
+import { resolveQueryModel, runModelQuery } from "./run_model_query";
+import { assertAnnotationsWithinLimits } from "../service/compile/annotation_size";
 
 /** What a query asks for, and of whom, as either transport received it. */
 export interface QueryCommand {

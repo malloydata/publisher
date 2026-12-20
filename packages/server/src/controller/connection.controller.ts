@@ -42,20 +42,20 @@ import {
    UnconfiguredConnectionError,
 } from "../errors";
 import { errorCodeOf } from "../error_code";
-import { bigIntReplacer } from "../json_utils";
-import { recordQueryCapExceeded } from "../query_cap_metrics";
+import { bigIntReplacer } from "../service/query/json_utils";
+import { recordQueryCapExceeded } from "../service/query/query_cap_metrics";
 import { logger } from "../logger";
 import { assertBodyNamesPath, assertSafePackageName } from "../path_safety";
 import { redactLocation, redactSecrets } from "../redaction";
 import {
    isDatabaseStatementTimeout,
    runWithQueryTimeout,
-} from "../query_timeout";
+} from "../service/query/query_timeout";
 import { raceStatementAbort } from "../service/statement_cancel";
 import {
    type AccessIdentity,
    withAccessRecord,
-} from "../service/access_record";
+} from "../service/governance/access_record";
 import { testConnectionConfig } from "../service/connection";
 import {
    connectionDialectOf,
@@ -130,9 +130,9 @@ import {
    type QueryClass,
    type QueryMetadata,
 } from "../service/query_metadata";
-import type { Environment } from "../service/environment";
-import type { QuerySlotHandle } from "../query_concurrency";
-import type { ConnectionAdmin } from "../service/environment_ports";
+import type { Environment } from "../service/environment/environment";
+import type { QuerySlotHandle } from "../service/query/query_concurrency";
+import type { ConnectionAdmin } from "../service/server_root/environment_ports";
 import {
    isStreamingConnection,
    streamSqlWithBudget,

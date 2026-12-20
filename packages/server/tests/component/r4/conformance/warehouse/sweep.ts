@@ -18,7 +18,7 @@ import type { Connection } from "@malloydata/malloy";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { Environment } from "../../../../../src/service/environment";
+import { Environment } from "../../../../../src/service/environment/environment";
 import { discoverTargets, sweepScratch, WAREHOUSE_CONNECTION } from "./targets";
 
 async function main(): Promise<number> {

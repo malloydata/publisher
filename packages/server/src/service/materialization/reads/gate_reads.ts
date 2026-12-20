@@ -23,11 +23,11 @@ import type {
 import {
    ACCESS_FILTER_ROUTE,
    canonicalAuthorizeRoute,
-} from "../../authorize_routes";
+} from "../../governance/authorize_routes";
 import {
    collectEntryPointGates,
    type GateEntry,
-} from "../../gate_classification";
+} from "../../governance/gate_classification";
 import {
    readPreparedQuery,
    resolveStructRefSource,

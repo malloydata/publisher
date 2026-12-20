@@ -18,10 +18,10 @@ import {
    loadTempPackage,
    writePackageFiles,
 } from "../test_helpers/temp_package";
-import { Environment } from "./environment";
+import { Environment } from "./environment/environment";
 import { parsePackageName } from "./identity";
-import type { Model } from "./model";
-import type { Package } from "./package";
+import type { Model } from "./package/model";
+import type { Package } from "./package/package";
 import * as readsModule from "./physical_table_reads";
 import {
    isPublisherTableName,

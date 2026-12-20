@@ -18,13 +18,13 @@ import path from "path";
 import {
    PackageLoadPool,
    __setPackageLoadPoolForTests,
-} from "../package_load/package_load_pool";
+} from "./package/load/package_load_pool";
 import { installSettings } from "../test_helpers/settings_env";
 import { writePackageFiles } from "../test_helpers/temp_package";
 import { testFileURL } from "../test_helpers/test_file_url";
 import { MalloyError } from "@malloydata/malloy";
 import { buildEnvironmentMalloyConfig } from "./connection";
-import { Environment } from "./environment";
+import { Environment } from "./environment/environment";
 import { explainUnresolvedTables } from "./unresolved_table_problem";
 
 const ORDERS = `

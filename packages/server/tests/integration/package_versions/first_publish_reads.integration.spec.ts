@@ -17,7 +17,7 @@ import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { Package } from "../../../src/service/package";
+import { Package } from "../../../src/service/package/package";
 import { RestE2EEnv, startRestE2E } from "../../harness/rest_e2e";
 import { parseEnvironmentName } from "../../../src/service/identity";
 

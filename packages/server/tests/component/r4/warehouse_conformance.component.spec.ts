@@ -40,7 +40,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { Environment } from "../../../src/service/environment";
+import { Environment } from "../../../src/service/environment/environment";
 import { judge, type Verdict } from "./conformance/warehouse/compare";
 import { createFixtureTables } from "./conformance/warehouse/fixture_data";
 import {

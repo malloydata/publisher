@@ -21,9 +21,9 @@ import {
    recordServeVerdictsDuration,
 } from "../../materialization_metrics";
 import { errorCodeOf } from "../../error_code";
-import type { Model } from "../model";
+import type { Model } from "../package/model";
 import type { Version } from "../../storage/DatabaseInterface";
-import { collectEntryPointGates } from "../gate_classification";
+import { collectEntryPointGates } from "../governance/gate_classification";
 import { structsReachedFrom } from "../governance/ir/source_graph";
 import { keepsGatesWhenReadExact } from "./domain/admission";
 import type { TableRead } from "./domain/gate_policy";

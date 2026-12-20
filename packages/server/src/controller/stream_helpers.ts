@@ -19,8 +19,8 @@ import type {
 } from "@malloydata/malloy";
 
 import { PayloadTooLargeError } from "../errors";
-import { bigIntReplacer } from "../json_utils";
-import { recordQueryCapExceeded } from "../query_cap_metrics";
+import { bigIntReplacer } from "../service/query/json_utils";
+import { recordQueryCapExceeded } from "../service/query/query_cap_metrics";
 
 /** Runtime check and type narrow for streaming-capable connections. */
 export function isStreamingConnection(

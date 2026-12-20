@@ -22,7 +22,7 @@ import {
    sandboxedDuckDBOptions,
 } from "../../src/service/duckdb_lockdown";
 import { authorSqlInventory } from "../../src/service/author_sql_inventory";
-import { Environment } from "../../src/service/environment";
+import { Environment } from "../../src/service/environment/environment";
 import { parsePackageName } from "../../src/service/identity";
 import { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
 import { createDuckDBRepository } from "../../src/storage/duckdb/DuckDBRepository";

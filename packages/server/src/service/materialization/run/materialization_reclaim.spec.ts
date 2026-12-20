@@ -7,7 +7,7 @@ import {
    internalErrorToHttpError,
    UnconfiguredConnectionError,
 } from "../../../errors";
-import { unrecordedAudit } from "../../access_record";
+import { unrecordedAudit } from "../../governance/access_record";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
@@ -22,8 +22,8 @@ import { DuckDBConnection } from "../../../storage/duckdb/DuckDBConnection";
 import { createDuckDBRepository } from "../../../storage/duckdb/DuckDBRepository";
 import type { ResourceRepository } from "../../../storage/DatabaseInterface";
 import { failInterruptedMaterializations } from "../../../storage/StorageManager";
-import { Environment } from "../../environment";
-import { EnvironmentStore } from "../../environment_store";
+import { Environment } from "../../environment/environment";
+import { EnvironmentStore } from "../../server_root/environment_store";
 import { installSettings } from "../../../test_helpers/settings_env";
 import { logger } from "../../../logger";
 import {

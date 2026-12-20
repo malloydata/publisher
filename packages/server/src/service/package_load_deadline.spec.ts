@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { Package } from "./package";
+import { Package } from "./package/package";
 import {
    ConnectionPoolExhaustedError,
    internalErrorToHttpError,
@@ -20,7 +20,7 @@ import { codesOfLines } from "./annotation_reader";
 import {
    setTransientRetryPolicyForTesting,
    TransientRetries,
-} from "./transient_retry";
+} from "./package/transient_retry";
 import {
    commitLoad,
    enterLoadPhase,
@@ -34,7 +34,7 @@ import {
    waitUnlessAborted,
    withPackageLoadDeadline,
 } from "./package_load_deadline";
-import { loadOutcomeOrThrow } from "./package_load_gates";
+import { loadOutcomeOrThrow } from "./package/package_load_gates";
 import {
    currentSessionScope,
    inMetadataLane,
