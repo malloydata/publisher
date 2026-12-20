@@ -1,0 +1,192 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * Every duration a route reads is at most 3650 days (MAX_DURATION_SECONDS):
+ * one written longer fails the load with the route's own `-invalid` code,
+ * where it once loaded and later failed the freshness status with a
+ * `RangeError`. The status paths read a time past the last a `Date` holds
+ * as unreported, never as a throw.
+ */
+
+import { afterEach, describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import {
+   BadRequestError,
+   errorMapping,
+   PackageManifestError,
+} from "../../errors";
+import { writePackageFiles } from "../../test_helpers/temp_package";
+import { Environment } from "../environment/environment";
+import { scanExtracts } from "../extracts/extract_scan";
+import {
+   durationSeconds,
+   durationTooLong,
+   freshnessWindowSeconds,
+   MAX_DURATION_SECONDS,
+} from "./domain/freshness";
+import { tableFreshnessStatus } from "./freshness_status";
+
+const dirs: string[] = [];
+
+afterEach(() => {
+   for (const dir of dirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+   }
+});
+
+function tempDir(): string {
+   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "duration-bound-"));
+   dirs.push(dir);
+   return dir;
+}
+
+const HEADER = `##! experimental { persistence }\n`;
+const RAW = `source: raw is duckdb.sql("""SELECT 1 AS amount, 'A' AS category, TIMESTAMP '2024-01-01' AS at""")\n`;
+
+/** Load `model` as a package's only file; the error it fails with, if any. */
+async function load(
+   model: string,
+   manifest: Record<string, unknown> = { name: "pkg", version: "1.0.0" },
+): Promise<unknown> {
+   const envPath = path.join(tempDir(), "env");
+   fs.mkdirSync(envPath, { recursive: true });
+   writePackageFiles(
+      path.join(envPath, "pkg"),
+      { "model.malloy": model },
+      { manifest },
+   );
+   try {
+      const env = await Environment.create("testEnv", envPath, []);
+      await env.addPackage("pkg");
+      return undefined;
+   } catch (error) {
+      return error;
+   }
+}
+
+describe("the duration bound", () => {
+   it("reads 3650 days and refuses anything longer", () => {
+      expect(MAX_DURATION_SECONDS).toBe(3650 * 86_400);
+      expect(freshnessWindowSeconds("3650d")).toBe(MAX_DURATION_SECONDS);
+      expect(freshnessWindowSeconds("87600h")).toBe(MAX_DURATION_SECONDS);
+      expect(freshnessWindowSeconds("521w")).toBe(521 * 604_800);
+      for (const text of ["3651d", "522w", "20000000w", "9007199254740991s"]) {
+         expect(freshnessWindowSeconds(text)).toBeUndefined();
+         expect(durationSeconds(text)).toBeUndefined();
+         expect(durationTooLong(text)).toBe(true);
+      }
+      // Not a duration at all is not "too long".
+      for (const text of ["0h", "soon", "1.5h", ""]) {
+         expect(durationTooLong(text)).toBe(false);
+      }
+   });
+
+   it("leaves a due time past the last a Date holds unreported, without throwing", () => {
+      const status = tableFreshnessStatus({
+         window: "20000000w",
+         bound: { dataAsOf: "2024-01-01T00:00:00.000Z" } as never,
+         now: new Date("2024-01-02T00:00:00.000Z"),
+      });
+      expect(status.freshnessWindow).toBe("20000000w");
+      expect(status.nextDueAt).toBeUndefined();
+   });
+});
+
+describe("a duration longer than 3650 days fails the load", () => {
+   const cases: [name: string, model: string, code: string][] = [
+      [
+         "#(materialize) freshness.window",
+         `${HEADER}${RAW}#(materialize) freshness.window="20000000w"\nsource: s is raw extend { dimension: c2 is category }\n`,
+         "materialize-invalid",
+      ],
+      [
+         "#(materialize) freshness.max",
+         `${HEADER}${RAW}#(materialize) freshness.window="1h" freshness.max="3651d"\nsource: s is raw extend { dimension: c2 is category }\n`,
+         "materialize-invalid",
+      ],
+      [
+         "#(materialize) lookback",
+         `${HEADER}${RAW}#(materialize) refresh="incremental" watermark="at" merge_key=["category"] lookback="20000000w"\nsource: s is raw extend { dimension: c2 is category }\n`,
+         "materialize-invalid",
+      ],
+      [
+         "#(rollup) freshness.window",
+         `${HEADER}${RAW}source: s is raw extend {\n  #(rollup) grain=["category"] freshness.window="20000000w"\n  measure: t is amount.sum()\n}\n`,
+         "rollup-invalid",
+      ],
+      [
+         "#(index) freshness.window",
+         `${RAW}source: s is raw extend {\n  #(index) freshness.window="20000000w"\n  dimension: c2 is category\n}\n`,
+         "index-invalid",
+      ],
+   ];
+   for (const [name, model, code] of cases) {
+      it(`on ${name}, as ${code}`, async () => {
+         const error = await load(model);
+         expect(error).toBeInstanceOf(BadRequestError);
+         expect(errorMapping(error).status).toBe(400);
+         const message = (error as Error).message;
+         expect(message).toContain(`[${code}]`);
+         expect(message).toMatch(
+            /longer than (3650|the most it takes, 365) days/,
+         );
+      });
+   }
+
+   it("loads a window of exactly 3650 days", async () => {
+      expect(
+         await load(
+            `${HEADER}${RAW}#(materialize) freshness.window="3650d"\nsource: s is raw extend { dimension: c2 is category }\n`,
+         ),
+      ).toBeUndefined();
+   });
+
+   it("in publisher.json's materialization.freshness.window, as a 400", async () => {
+      const error = await load(`${RAW}`, {
+         name: "pkg",
+         version: "1.0.0",
+         materialization: { freshness: { window: "20000000w" } },
+      });
+      expect(error).toBeInstanceOf(PackageManifestError);
+      expect((error as PackageManifestError).status).toBe(400);
+      expect((error as Error).message).toContain("longer than 3650 days");
+   });
+
+   it("on #(extract) freshness.window, freshness.max and lookback, as extract-invalid", async () => {
+      const dir = tempDir();
+      fs.writeFileSync(
+         path.join(dir, "m.malloy"),
+         `#(extract) into="credible.a" freshness.window="20000000w"
+query: a_extract is pg.table('public.t') -> { select: * }
+
+#(extract) into="credible.b" freshness.window="1h" freshness.max="3651d"
+query: b_extract is pg.table('public.t') -> { select: * }
+
+#(extract) into="credible.c" freshness.window="1h" refresh="incremental" watermark="at" merge_key=["id"] lookback="20000000w"
+query: c_extract is pg.table('public.t') -> { select: * }
+`,
+      );
+      const scan = await scanExtracts({ packagePath: dir });
+      const findings = scan.findings.map((f) => [f.code, f.message]);
+      expect(findings).toContainEqual([
+         "extract-invalid",
+         expect.stringContaining(
+            "#(extract) on a_extract: freshness.window has a freshness.window= that is longer than 3650 days",
+         ),
+      ]);
+      expect(findings).toContainEqual([
+         "extract-invalid",
+         expect.stringContaining(
+            "#(extract) on b_extract: freshness.max has a freshness.max= that is longer than 3650 days",
+         ),
+      ]);
+      expect(findings).toContainEqual([
+         expect.any(String),
+         expect.stringContaining("lookback= is longer than 3650 days"),
+      ]);
+      expect(scan.declarations).toEqual([]);
+   });
+});

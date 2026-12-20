@@ -1409,7 +1409,8 @@ past its bound. An [extract](extracts.md#the-build-plan) takes no `fallback`: it
 answer, so past its bound its readers are refused.
 
 - **`freshness.window`** is how old the table's data may be: a whole number and one unit, `s`, `m`,
-  `h`, `d` or `w` (`90s`, `30m`, `24h`, `7d`). A table is aged from the instant its data is as of
+  `h`, `d` or `w` (`90s`, `30m`, `24h`, `7d`), at most 3650 days, as every duration is (a longer
+  one fails the load with the route's `-invalid` code). A table is aged from the instant its data is as of
   (the start of the run that built it), not from when the build finished. Age equal to the window is
   still fresh.
 - **`freshness.max`** is the table's bound: past it the table loses its binding. The declaration

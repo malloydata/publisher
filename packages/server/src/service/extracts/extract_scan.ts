@@ -69,8 +69,11 @@ import { QUERY_METADATA_INVALID_CODE } from "../materialization/domain/query_met
 import { parseMalloynb } from "../deprecated/malloynb";
 import { CANONICAL_AUTHORIZE_ROUTES } from "../governance/authorize_routes";
 import {
+   DURATION_TOO_LONG_PROBLEM,
+   durationTooLong,
    extractMaxBelowPackageWindowMessage,
    FRESHNESS_WINDOW_PROBLEM,
+   freshnessKeyProblem,
    freshnessWindowSeconds,
 } from "../materialization/domain/freshness";
 import type { ExtractPackageWindowMax } from "../materialization/domain/extract_generation";
@@ -3415,7 +3418,9 @@ function readIncremental(
             !/^\d+(\.\d+)?$/.test(text))
       ) {
          fail(
-            'lookback= is a positive duration for a date or timestamp watermark (a whole number and one unit, s, m, h, d or w, such as lookback="2d"), or a number in the column\'s own units for a numeric one, such as lookback=100',
+            text !== undefined && durationTooLong(text)
+               ? `lookback= ${DURATION_TOO_LONG_PROBLEM}`
+               : 'lookback= is a positive duration for a date or timestamp watermark (a whole number and one unit, s, m, h, d or w, such as lookback="2d"), or a number in the column\'s own units for a numeric one, such as lookback=100',
          );
       } else {
          lookback = text;
@@ -3508,14 +3513,21 @@ function readDeclaration(
       tag.has("freshness", "window") &&
       (window === undefined || freshnessWindowSeconds(window) === undefined)
    ) {
-      fail("extract-invalid", `freshness.window ${FRESHNESS_WINDOW_PROBLEM}`);
+      fail(
+         "extract-invalid",
+         window !== undefined && durationTooLong(window)
+            ? `freshness.window ${freshnessKeyProblem("window", window)}`
+            : `freshness.window ${FRESHNESS_WINDOW_PROBLEM}`,
+      );
    }
    const max = tag.text("freshness", "max");
    if (tag.has("freshness", "max")) {
       if (max === undefined || freshnessWindowSeconds(max) === undefined) {
          fail(
             "extract-invalid",
-            `freshness.max ${FRESHNESS_WINDOW_PROBLEM.replaceAll("freshness.window", "freshness.max")}`,
+            max !== undefined && durationTooLong(max)
+               ? `freshness.max ${freshnessKeyProblem("max", max)}`
+               : `freshness.max ${FRESHNESS_WINDOW_PROBLEM.replaceAll("freshness.window", "freshness.max")}`,
          );
       }
    }

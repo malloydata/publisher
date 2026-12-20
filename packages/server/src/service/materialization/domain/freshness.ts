@@ -220,6 +220,7 @@ export const FRESHNESS_KEYS: ReadonlySet<string> = new Set([
 /**
  * Why one `freshness` key's value is refused, or undefined when it reads:
  * a window that is not a positive duration ({@link freshnessWindowSeconds}),
+ * one longer than {@link MAX_DURATION_SECONDS},
  * or a fallback other than `live` or `refuse` (the retired `fail` and
  * `stale_ok` named as such). The one
  * value grammar every route that takes the group reads.
@@ -232,6 +233,9 @@ export function freshnessKeyProblem(
    const readable =
       typeof value === "string" && freshnessWindowSeconds(value) !== undefined;
    if (readable) return undefined;
+   if (typeof value === "string" && durationTooLong(value)) {
+      return `has a freshness.${key}= that ${DURATION_TOO_LONG_PROBLEM}`;
+   }
    return key === "max" ? FRESHNESS_MAX_PROBLEM : FRESHNESS_WINDOW_PROBLEM;
 }
 
@@ -276,17 +280,49 @@ const WINDOW_UNITS: Readonly<Record<string, number>> = {
 };
 
 /**
- * A declared `freshness.window` in seconds: a positive whole number and one
- * unit (`90s`, `30m`, `24h`, `7d`, `2w`). Undefined for any other text, which
- * a standalone run cannot age a table by.
+ * The longest duration any route reads: 3650 days (about ten years). Far
+ * past any freshness window, bound, lookback or index window a table needs,
+ * and small enough that every date it is added to stays a valid `Date`
+ * (which ends about 275,000 years out) and that it fits a 32-bit count of
+ * seconds, as a SQL interval written from it must.
  */
-export function freshnessWindowSeconds(window: string): number | undefined {
-   const match = /^\s*(\d+)\s*([smhdw])\s*$/.exec(window);
+export const MAX_DURATION_SECONDS = 3650 * 86_400;
+
+/** A duration's count and unit as written, before any bound. */
+function writtenDurationSeconds(text: string): number | undefined {
+   const match = /^\s*(\d+)\s*([smhdw])\s*$/.exec(text);
    if (!match) return undefined;
    const count = Number(match[1]);
    if (!Number.isSafeInteger(count) || count <= 0) return undefined;
    return count * WINDOW_UNITS[match[2]];
 }
+
+/**
+ * A declared `freshness.window` in seconds: a positive whole number and one
+ * unit (`90s`, `30m`, `24h`, `7d`, `2w`), at most
+ * {@link MAX_DURATION_SECONDS}. Undefined for any other text, which a
+ * standalone run cannot age a table by.
+ */
+export function freshnessWindowSeconds(window: string): number | undefined {
+   const seconds = writtenDurationSeconds(window);
+   return seconds !== undefined && seconds <= MAX_DURATION_SECONDS
+      ? seconds
+      : undefined;
+}
+
+/**
+ * Whether `text` is written as a duration (a positive whole number and one
+ * unit) longer than {@link MAX_DURATION_SECONDS}, which every route refuses.
+ */
+export function durationTooLong(text: string): boolean {
+   const seconds = writtenDurationSeconds(text);
+   return seconds !== undefined && seconds > MAX_DURATION_SECONDS;
+}
+
+/** Why a duration longer than {@link MAX_DURATION_SECONDS} is refused, after the key it is written on. */
+export const DURATION_TOO_LONG_PROBLEM =
+   "is longer than 3650 days, the longest duration any route reads: write " +
+   '3650d or less, such as "30d"';
 
 /**
  * Why a `freshness.window=` value is refused, as a declaration's message
@@ -309,8 +345,9 @@ export const DURATION_UNIT_TEXT = "s, m, h, d or w";
 /**
  * A declared duration in seconds (`lookback=`): the one duration grammar,
  * as a window is written, a positive whole number and one unit letter
- * (`90m`, `36h`, `2d`). Undefined for any other text; a word unit
- * (`"2 days"`) is an old key form the load refuses with its rewrite.
+ * (`90m`, `36h`, `2d`), at most {@link MAX_DURATION_SECONDS}. Undefined
+ * for any other text; a word unit (`"2 days"`) is an old key form the load
+ * refuses with its rewrite.
  */
 export function durationSeconds(text: string): number | undefined {
    return freshnessWindowSeconds(text);

@@ -28,7 +28,8 @@ has none. Every annotation that carries a freshness or a schedule today:
 ### 2.1 The keys and a table's states
 
 - **`freshness.window`** is how old the table's data may get: a whole number and one unit, `s`, `m`,
-  `h`, `d` or `w`. Age counts from the table's `dataAsOf`, the start of the run that built it.
+  `h`, `d` or `w`, at most 3650 days (a longer one fails the load with the route's `-invalid`
+  code). Age counts from the table's `dataAsOf`, the start of the run that built it.
 - **`freshness.max`** is the bound. With none, the bound is twice the window, except that a rollup
   over a stored base that writes no `freshness.max` takes that base table's bound. It is read from
   the table's own declaration only (or, for that rollup, its base's), never from the model file or

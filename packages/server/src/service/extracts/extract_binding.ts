@@ -1455,6 +1455,10 @@ export class ExtractBoundConnection implements Connection {
          const facts = extractFreshnessFacts(declaration, served.dataAsOf);
          const expired = state.expired === true;
          const bound = freshnessBoundSeconds(facts);
+         // A time past the last a `Date` holds has no ISO form: left
+         // unreported rather than failing the whole status.
+         const expiresAt =
+            bound === undefined ? undefined : new Date(asOf + bound * 1000);
          const lagging =
             manifestGeneration !== undefined &&
             manifestGeneration !== served.generation;
@@ -1469,8 +1473,8 @@ export class ExtractBoundConnection implements Connection {
             ...(served.incremental && served.snapshot !== undefined
                ? { snapshot: served.snapshot }
                : {}),
-            ...(bound !== undefined
-               ? { expiresAt: new Date(asOf + bound * 1000).toISOString() }
+            ...(expiresAt && !Number.isNaN(expiresAt.getTime())
+               ? { expiresAt: expiresAt.toISOString() }
                : {}),
             ...(state.problem
                ? { problem: state.problem }
