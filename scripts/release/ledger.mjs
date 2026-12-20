@@ -21,7 +21,7 @@
 // `except` records a named exception when the maintainer approves it, with its
 // `adds` as patch-gate ids, so the gate's --allow reads them from the ledger.
 // `run` records one agent run against the PR it worked on; with --usage-from
-// it sums the token usage of a Claude Code transcript (only the four totals
+// it sums the token usage of a Claude Code transcript (only the five totals
 // are written, never the transcript's content or path). `cost` prices the
 // recorded runs per PR and per kind.
 //
@@ -797,7 +797,8 @@ export function recordRun(
 
 // Dollars per million tokens, from Anthropic's list prices as of 2026-12-20.
 // A five-minute cache write is billed at 1.25 times the input price and a
-// one-hour one at 2 times; a cache read at 0.1 times.
+// one-hour one at 2 times. A cache read is listed at 0.05 times input for
+// these models; 0.1 times is only the fallback for a row that omits it.
 // --prices <file> replaces this table: the same shape, keyed by model id. A
 // row needs `input`; a missing field takes its ratio to `input` (output 5x).
 export const DEFAULT_PRICES = {
