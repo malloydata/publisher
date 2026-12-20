@@ -106,11 +106,15 @@
       ],
       "inputs": {},
       "doneCheck": "release gate marks on main's head (upgrade, main-thread; cross-platform where a fix is platform-sensitive)",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "commit": "2e09900b1f"
+      },
+      "evidence": [
+        "release-gates run 50649598938 on 2e09900b1f: publisher/cross-platform, main-thread, upgrade all success; 2026-12-20"
+      ]
     },
     {
       "id": "announce",
@@ -121,11 +125,15 @@
         "issue": 2227
       },
       "doneCheck": "hold-release set; comment on #2227 that 0.28.2 releases in two hours unless held",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "comment": "https://github.com/malloydata/publisher/issues/2227#issuecomment-7890665803"
+      },
+      "evidence": [
+        "hold-release on #2227; announced 2026-12-20; window ends Monday 2026-12-21 ~18:00 UTC (one patch a day after 0.28.1 at 12:37 UTC 12-20)"
+      ]
     },
     {
       "id": "release",
