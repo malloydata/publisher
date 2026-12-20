@@ -16,7 +16,7 @@ Patch gates: API spec unchanged; no error code, reason value, message text or de
 | fix-2784 | 0.28.1/release | done | test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset |
 | fix-2795 | 0.28.1/release | pending | BigQuery leg runs against the scratch dataset; rows and expectations pass; review passed; CI green |
 | fix-2789 | 0.28.1/release | pending | reorg script applied; full suite and layer rules green; review passed; no API, message or default change |
-| merge-2784 | fix-2784 | pending | squash-merged at the reviewed head; main moved; issue In release |
+| merge-2784 | fix-2784 | done | squash-merged at the reviewed head; main moved; issue In release |
 | merge-2795 | fix-2795 | pending | squash-merged at the reviewed head; main moved |
 | merge-2789 | fix-2789, merge-2784, merge-2795 | pending | squash-merged at the reviewed head, last; main moved |
 | gates-on-main | merge-2784, merge-2795, merge-2789 | pending | release gate marks on main's head (upgrade, main-thread; cross-platform where a fix is platform-sensitive) |

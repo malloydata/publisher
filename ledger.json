@@ -85,11 +85,15 @@
         "pr": 2820
       },
       "doneCheck": "squash-merged at the reviewed head; main moved; issue In release",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "mergeCommit": "9284a41146"
+      },
+      "evidence": [
+        "squash-merged at reviewed head 0ccf87828a; required checks green; 2026-12-20"
+      ]
     },
     {
       "id": "merge-2795",
