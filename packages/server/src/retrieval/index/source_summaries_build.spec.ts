@@ -32,8 +32,6 @@ import {
 import { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import {
    createCatalogTables,
-   createEntityEmbeddingsTable,
-   createEntityKeyphrasesTable,
    createSourceSummariesTable,
 } from "../../storage/duckdb/schema";
 import { KEY_SEPARATOR, type EmbeddableEntity } from "./embedding_index";
@@ -55,11 +53,8 @@ beforeAll(async () => {
    db = new DuckDBConnection(path.join(tempDir, "test.db"));
    await db.initialize();
    await createSourceSummariesTable(db);
-   // deletePackageEmbeddings also clears the engine's tables and the tables
-   // an earlier release wrote.
+   // deletePackageEmbeddings also clears the engine's tables.
    await createCatalogTables(db);
-   await createEntityEmbeddingsTable(db);
-   await createEntityKeyphrasesTable(db);
 });
 
 afterAll(async () => {

@@ -9,6 +9,15 @@
 //   ledger.mjs validate [<ledger.json or its directory>] [--now <ISO time>]
 //   ledger.mjs summary  [<ledger.json or its directory>] [--check]
 //
+//   ledger.mjs claim <step> --by <name> [<dir>] [--now <ISO time>]
+//   ledger.mjs done <step> [--pr N] [--merge <sha>] [--commit <sha>] [--evidence <text>]... [<dir>]
+//   ledger.mjs route-out <issue> --to <version> --why <text> [<dir>]
+//
+// The three write commands change ledger.json, refuse a change that would not
+// validate (nothing is written then), rewrite SUMMARY.md, and print the commit
+// and push command the release-run skill's "Every ledger write" gives. They
+// never commit or push themselves.
+//
 // `validate` checks the file against the schema below and exits 1, listing
 // every problem, when it does not hold: run it before each ledger commit, so a
 // malformed write never reaches the branch. `summary` writes SUMMARY.md beside
@@ -436,22 +445,218 @@ export function ledgerPath(arg = ".") {
     : arg;
 }
 
+/** A refused write: the message names what to fix. */
+export class LedgerError extends Error {}
+
+const SHA = /^[0-9a-f]{7,40}$/i;
+
+function stepNamed(ledger, id) {
+  const step = (ledger.steps ?? []).find((s) => s.id === id);
+  if (!step) {
+    throw new LedgerError(
+      `no step "${id}"; the steps are ${(ledger.steps ?? []).map((s) => s.id).join(", ")}`,
+    );
+  }
+  return step;
+}
+
+/** The ledger with `step` claimed by `by` for a lease from `now`. A pending
+ * step, or one whose lease has expired, may be claimed; the claimant renews
+ * its own live claim. */
+export function claim(ledger, id, { by, now = new Date() }) {
+  if (!isText(by)) throw new LedgerError("claim needs --by <name>");
+  const next = structuredClone(ledger);
+  const step = stepNamed(next, id);
+  if (step.status === "claimed") {
+    const live = step.leaseUntil && Date.parse(step.leaseUntil) > now.getTime();
+    if (live && step.claimedBy !== by) {
+      throw new LedgerError(
+        `step ${id} is claimed by ${step.claimedBy} until ${step.leaseUntil}`,
+      );
+    }
+  } else if (step.status !== "pending") {
+    throw new LedgerError(`step ${id} is ${step.status}, not pending`);
+  }
+  step.status = "claimed";
+  step.claimedBy = by;
+  step.leaseUntil = new Date(now.getTime() + LEASE_MS).toISOString();
+  return next;
+}
+
+/** The ledger with `step` done: its claim cleared, `pr`, `mergeCommit` and
+ * `commit` recorded under outputs (where the schema keeps them), and each
+ * `evidence` text appended. */
+export function markDone(
+  ledger,
+  id,
+  { pr, merge, commit, evidence = [], by, now = new Date() } = {},
+) {
+  const next = structuredClone(ledger);
+  const step = stepNamed(next, id);
+  if (step.status === "done")
+    throw new LedgerError(`step ${id} is already done`);
+  // One writer per step: a live claim by another run is not this run's to close.
+  if (
+    step.status === "claimed" &&
+    step.leaseUntil &&
+    Date.parse(step.leaseUntil) > now.getTime() &&
+    step.claimedBy !== by
+  ) {
+    throw new LedgerError(
+      `step ${id} is claimed by ${step.claimedBy} until ${step.leaseUntil}; pass --by ${step.claimedBy} to record it as that run`,
+    );
+  }
+  step.outputs ??= {};
+  step.evidence ??= [];
+  if (pr !== undefined) {
+    if (!/^\d+$/.test(String(pr)) || Number(pr) < 1) {
+      throw new LedgerError(`--pr ${pr} is not a PR number`);
+    }
+    step.outputs.pr = Number(pr);
+  }
+  for (const [flag, key, value] of [
+    ["--merge", "mergeCommit", merge],
+    ["--commit", "commit", commit],
+  ]) {
+    if (value === undefined) continue;
+    if (!SHA.test(String(value))) {
+      throw new LedgerError(`${flag} ${value} is not a commit SHA`);
+    }
+    step.outputs[key] = value;
+  }
+  for (const e of evidence) {
+    if (!isText(e)) throw new LedgerError("--evidence needs text");
+    step.evidence.push(e);
+  }
+  step.status = "done";
+  step.claimedBy = null;
+  step.leaseUntil = null;
+  return next;
+}
+
+/** The ledger with fix `issue` recorded as routed out to release `to`. */
+export function routeOut(ledger, issue, { to, why }) {
+  if (!/^\d+$/.test(String(issue)) || Number(issue) < 1) {
+    throw new LedgerError(`${issue} is not an issue number`);
+  }
+  if (!VERSION.test(String(to))) {
+    throw new LedgerError("route-out needs --to <version>, such as 0.29.0");
+  }
+  if (!isText(why)) throw new LedgerError("route-out needs --why <text>");
+  if (to === ledger.release) {
+    throw new LedgerError(
+      `#${issue} cannot be routed out to ${to}, this release`,
+    );
+  }
+  const next = structuredClone(ledger);
+  next.routedOut ??= [];
+  if (next.routedOut.some((r) => r.issue === Number(issue))) {
+    throw new LedgerError(`#${issue} is already routed out`);
+  }
+  next.routedOut.push({ to, issue: Number(issue), why });
+  return next;
+}
+
+/** The commit-and-push command the release-run skill gives for a ledger write. */
+export function commitCommand(ledger, dir, what) {
+  const v = ledger.release.replaceAll(".", "");
+  const q = (x) => `'${String(x).replaceAll("'", "'\\''")}'`;
+  return [
+    `git -C ${q(dir)} add ledger.json SUMMARY.md &&`,
+    `  git -C ${q(dir)} commit -m ${q(`ledger: ${what} [skip ci]`)} &&`,
+    `  git -C ${q(dir)} push origin HEAD:refs/heads/release-state/${v}`,
+  ].join("\n");
+}
+
+const WRITE_COMMANDS = ["claim", "done", "route-out"];
+const VALUE_FLAGS = [
+  "now",
+  "by",
+  "pr",
+  "merge",
+  "commit",
+  "evidence",
+  "to",
+  "why",
+];
+
+/** Split argv into positionals and flags; --evidence may repeat. */
+function parseArgs(rest) {
+  const positional = [];
+  const flags = {};
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i];
+    if (a === "--check") flags.check = true;
+    else if (a.startsWith("--")) {
+      const name = a.slice(2);
+      if (!VALUE_FLAGS.includes(name))
+        throw new LedgerError(`unknown flag ${a}`);
+      const value = rest[++i];
+      if (value === undefined) {
+        throw new LedgerError(`${a} needs a value`);
+      }
+      if (name === "evidence") (flags.evidence ??= []).push(value);
+      else flags[name] = value;
+    } else positional.push(a);
+  }
+  return { positional, flags };
+}
+
+function write(command, ledger, positional, flags, now) {
+  const [first, dir] = positional;
+  if (!first)
+    throw new LedgerError(
+      `${command} needs a ${command === "route-out" ? "issue number" : "step"}`,
+    );
+  let next;
+  let what;
+  if (command === "claim") {
+    next = claim(ledger, first, { by: flags.by, now });
+    what = `claim ${first}`;
+  } else if (command === "done") {
+    next = markDone(ledger, first, {
+      pr: flags.pr,
+      merge: flags.merge,
+      commit: flags.commit,
+      evidence: flags.evidence,
+      by: flags.by,
+      now,
+    });
+    what = `${first} done`;
+  } else {
+    next = routeOut(ledger, first, flags);
+    what = `route #${first} out to ${flags.to}`;
+  }
+  return { next, what, dir: dir ?? "." };
+}
+
 function main(argv) {
   const [command, ...rest] = argv;
-  const opt = (name) => {
-    const i = rest.indexOf(`--${name}`);
-    return i === -1 ? undefined : rest[i + 1];
-  };
-  const positional = rest.filter(
-    (a, i) => !a.startsWith("--") && rest[i - 1] !== "--now",
-  );
-  if (command !== "validate" && command !== "summary") {
+  if (!["validate", "summary", ...WRITE_COMMANDS].includes(command)) {
     console.error(
-      "usage: ledger.mjs validate|summary [<ledger.json or dir>] [--now <ISO>] [--check]",
+      "usage: ledger.mjs validate|summary [<ledger.json or dir>] [--now <ISO>] [--check]\n" +
+        "       ledger.mjs claim <step> --by <name> [<dir>]\n" +
+        "       ledger.mjs done <step> [--pr N] [--merge <sha>] [--commit <sha>] [--evidence <text>] [<dir>]\n" +
+        "       ledger.mjs route-out <issue> --to <version> --why <text> [<dir>]",
     );
     return 1;
   }
-  const file = ledgerPath(positional[0] ?? ".");
+  let parsed;
+  try {
+    parsed = parseArgs(rest);
+  } catch (error) {
+    console.error(`ledger: ${error.message}`);
+    return 1;
+  }
+  const { positional, flags } = parsed;
+  const now = flags.now ? new Date(flags.now) : new Date();
+  if (Number.isNaN(now.getTime())) {
+    console.error(`ledger: --now ${flags.now} is not a time`);
+    return 1;
+  }
+  const writing = WRITE_COMMANDS.includes(command);
+  const target = writing ? positional[1] : positional[0];
+  const file = ledgerPath(target ?? ".");
   let ledger;
   try {
     ledger = JSON.parse(readFileSync(file, "utf8"));
@@ -459,12 +664,34 @@ function main(argv) {
     console.error(`ledger: cannot read ${file}: ${error.message}`);
     return 1;
   }
-  if (command === "validate") {
-    const now = opt("now") ? new Date(opt("now")) : new Date();
-    if (Number.isNaN(now.getTime())) {
-      console.error(`ledger: --now ${opt("now")} is not a time`);
+  if (writing) {
+    let result;
+    try {
+      result = write(command, ledger, positional, flags, now);
+    } catch (error) {
+      if (!(error instanceof LedgerError)) throw error;
+      console.error(`ledger: ${error.message}`);
       return 1;
     }
+    const { problems } = validate(result.next, { now });
+    if (problems.length) {
+      console.error(
+        `${command} would leave ${file} not holding; nothing written:`,
+      );
+      for (const p of problems) console.error(`  ${p}`);
+      return 1;
+    }
+    const dir = path.dirname(file);
+    writeFileSync(file, `${JSON.stringify(result.next, null, 2)}\n`);
+    writeFileSync(path.join(dir, "SUMMARY.md"), summary(result.next));
+    console.log(`wrote ${file} and SUMMARY.md; commit and push with:\n`);
+    console.log(commitCommand(result.next, path.resolve(dir), result.what));
+    console.log(
+      "\nIf the push is rejected, fetch and re-read: a rejected claim is never rebased (release-run skill, 'Every ledger write').",
+    );
+    return 0;
+  }
+  if (command === "validate") {
     const { problems, warnings } = validate(ledger, { now });
     for (const w of warnings) console.error(`warning: ${w}`);
     if (problems.length) {
@@ -479,19 +706,19 @@ function main(argv) {
     console.error(`${file} does not hold; run validate`);
     return 1;
   }
-  const target = path.join(path.dirname(file), "SUMMARY.md");
+  const out = path.join(path.dirname(file), "SUMMARY.md");
   const text = summary(ledger);
-  if (rest.includes("--check")) {
-    const have = existsSync(target) ? readFileSync(target, "utf8") : "";
+  if (flags.check) {
+    const have = existsSync(out) ? readFileSync(out, "utf8") : "";
     if (have !== text) {
-      console.error(`${target} is stale: run ledger.mjs summary`);
+      console.error(`${out} is stale: run ledger.mjs summary`);
       return 1;
     }
-    console.log(`${target} is current`);
+    console.log(`${out} is current`);
     return 0;
   }
-  writeFileSync(target, text);
-  console.log(`wrote ${target}`);
+  writeFileSync(out, text);
+  console.log(`wrote ${out}`);
   return 0;
 }
 

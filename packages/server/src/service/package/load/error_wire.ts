@@ -3,6 +3,7 @@
 
 import { MalloyError } from "@malloydata/malloy";
 import {
+   BadRequestError,
    errnoWireFields,
    ModelCompilationError,
    PackageManifestError,
@@ -48,6 +49,19 @@ function serializeErrorShape(error: unknown): SerializedError {
          ...(error.status !== 424 ? { manifestStatus: error.status } : {}),
       };
    }
+   // Only the class itself: a subclass carries a kind of its own the wire
+   // does not keep.
+   if (
+      error instanceof BadRequestError &&
+      Object.getPrototypeOf(error) === BadRequestError.prototype
+   ) {
+      return {
+         name: error.name,
+         message: error.message,
+         stack: error.stack,
+         isBadRequest: true,
+      };
+   }
    if (error instanceof Error) {
       return {
          name: error.name,
@@ -80,6 +94,12 @@ export function deserializeError(serialized: SerializedError): Error {
       );
       if (serialized.stack) wrapped.stack = serialized.stack;
       return wrapped;
+   }
+   if (serialized.isBadRequest) {
+      const badRequest = new BadRequestError(serialized.message);
+      if (serialized.stack) badRequest.stack = serialized.stack;
+      if (serialized.errno) Object.assign(badRequest, serialized.errno);
+      return badRequest;
    }
    if (serialized.isManifestError) {
       const manifestError = new PackageManifestError(

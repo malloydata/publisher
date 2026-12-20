@@ -284,12 +284,17 @@ once, labels the issue `needs-info`, and closes it after 14 days without a reply
 3. **Merge.** The agent merges a fix PR to `main` only when its review passed, its CI is green, and
    its changeset is a patch. Patches merge one PR at a time. If a minor's train is running, `main` is
    merged into it as usual.
-4. **Announce, then release.** Once the gates pass on `main`, the agent posts on the "Next release"
-   issue, with `hold-release` set, that the patch, with its fixes, releases in two hours unless
-   someone holds it. When the window ends it removes the hold, and the next scheduled run releases
-   the newest marked commit, which is the patch. It sets the hold again if a minor's train is being
-   replayed or another patch is queued. The two hours are business hours, US Mountain time, so a
-   patch never releases overnight unseen. The maintainer may lift the hold early for an urgent fix.
+4. **Announce, then release.** Once the gates pass on `main`, the agent records the gated commit's
+   full sha in the ledger, as the `outputs.commit` of its `gates-on-main` step. It then posts on the
+   "Next release" issue, with `hold-release` set, that the patch, with its fixes, releases in two
+   hours unless someone holds it. When the window ends it removes the hold, and the release is the
+   commit the ledger names, never "the newest marked commit": a repository admin dispatches the
+   `Release` workflow with `-f commit=<sha>`. The plan refuses a commit that is not on `main`'s
+   first-parent line since the last release, or that lacks the three gate marks (unless `skip_gates`); a dispatch while `hold-release` is set, or while an older tagged release is unfinished, fails rather than releasing something else. `main` keeps moving
+   during the window: the patch's notes and version count only the changes up to that commit, and a
+   later merge waits for the next patch or minor. The agent sets the hold again if a minor's train is being replayed or another
+   patch is queued. The two hours are business hours, US Mountain time, so a patch never releases
+   overnight unseen. The maintainer may lift the hold early for an urgent fix.
 5. **Confirm.** The rollout checks for the fixed issues run as for a minor. When they pass, the
    patch agent hands each issue to the rollout agent, which closes it with a link to the release and
    tells the reporter.
@@ -410,7 +415,8 @@ The phases run hours or days apart, in separate agent runs. None can rely on ano
   regression test and a rollout check per fix step, and per release the patch gates, the named
   exceptions (each with its adds list and consumer row) and the fixes routed out to another release.
   `scripts/release/ledger.mjs validate` runs before every ledger push, and a failure stops the
-  push; `ledger.mjs summary` regenerates `SUMMARY.md`
+  push; `ledger.mjs summary` regenerates `SUMMARY.md`; `claim`, `done` and `route-out` make
+  the common edits and print the commit command
   ([the chain](../.claude/skills/release-run/SKILL.md#every-ledger-write)).
 - **Each agent records its own step.** Before it exits, the agent working a step writes that step's
   outputs, evidence and status into the ledger, under its lease. CI is watched by

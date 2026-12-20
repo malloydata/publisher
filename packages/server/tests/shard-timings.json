@@ -1142,7 +1142,6 @@
     "src/storage/duckdb/RunHistoryCache.spec.ts": 2146,
     "src/storage/duckdb/StorageDestinationRepository.spec.ts": 989,
     "src/storage/duckdb/VersionRepository.spec.ts": 6228,
-    "src/storage/duckdb/entity_embeddings_schema.spec.ts": 282,
     "src/storage/duckdb/init_keeps_retrieval.spec.ts": 1112,
     "src/storage/duckdb/legacy_schema_migration.spec.ts": 696,
     "src/storage/duckdb/repositories.spec.ts": 1482,

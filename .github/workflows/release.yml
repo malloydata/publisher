@@ -68,6 +68,10 @@ on:
         description: "release only: the Publisher version to release, such as 0.19.1, in place of the computed one (repo admins only)"
         type: string
         required: false
+      commit:
+        description: "release only: the commit to release, such as the one a patch ledger's gates-on-main step names, in place of the newest one whose gate marks pass (repo admins only)"
+        type: string
+        required: false
       tag:
         description: "abandon: the release tag to give up on, such as v0.19.5. set-latest: the release to point latest at, such as v0.19.4 or @malloy-publisher/skills@0.1.66"
         type: string
@@ -118,6 +122,7 @@ jobs:
           SCHEDULE: ${{ github.event.schedule }}
           TASK: ${{ inputs.task }}
           VERSION: ${{ inputs.version }}
+          COMMIT: ${{ inputs.commit }}
         run: |
           set -euo pipefail
           task=""
@@ -139,6 +144,10 @@ jobs:
           esac
           if [ -n "$VERSION" ] && [ "$task" != release ]; then
             echo "::error title=Release::version is for task=release only, not $task"
+            exit 1
+          fi
+          if [ -n "$COMMIT" ] && [ "$task" != release ]; then
+            echo "::error title=Release::commit is for task=release only, not $task"
             exit 1
           fi
           # The gates run from release-gates.yml as main moves.
@@ -567,14 +576,15 @@ jobs:
           HELD: ${{ steps.hold.outputs.held }}
           SKIP_GATES: ${{ inputs.skip_gates }}
           VERSION: ${{ inputs.version }}
+          COMMIT: ${{ inputs.commit }}
         run: |
           set -euo pipefail
           case "$HELD" in
             true)
               # A chosen version is a deliberate release now; a hold refuses
               # it loudly rather than ending green with nothing released.
-              if [ -n "$VERSION" ]; then
-                echo "::error title=Release::releases are held: the Next release issue carries the hold-release label, so version $VERSION is not released. Remove the label, then dispatch again."
+              if [ -n "$VERSION" ] || [ -n "$COMMIT" ]; then
+                echo "::error title=Release::releases are held: the Next release issue carries the hold-release label, so ${VERSION:+version $VERSION }${COMMIT:+commit $COMMIT }is not released. Remove the label, then dispatch again."
                 exit 1
               fi
               echo "::notice title=Release::The Next release issue carries hold-release; nothing is released."
@@ -612,6 +622,22 @@ jobs:
             fi
             echo "::warning title=Release::version: releasing Publisher $VERSION in place of the computed version, started by $who"
             set -- "$@" --version "$VERSION" --actor "$who"
+          fi
+          # The commit to release, chosen in place of the newest marked one.
+          # The script refuses one that is off main's line or lacks its marks.
+          if [ -n "$COMMIT" ]; then
+            if ! [[ "$COMMIT" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
+              echo "::error title=Release::commit is not a git sha"
+              exit 1
+            fi
+            who="$GITHUB_TRIGGERING_ACTOR"
+            permission="$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$who/permission" --jq .permission)"
+            if [ "$permission" != "admin" ]; then
+              echo "::error title=Release::commit is for repository admins; $who has $permission"
+              exit 1
+            fi
+            echo "::notice title=Release::commit: releasing $COMMIT, started by $who"
+            set -- "$@" --commit "$COMMIT" --actor "$who"
           fi
           node scripts/release/release-candidate.mjs \
             --creator "$EVIDENCE_BOT" --out release-plan --staged staged-npm "$@"

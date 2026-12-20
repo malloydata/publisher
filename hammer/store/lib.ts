@@ -404,7 +404,6 @@ export async function query(
 export type StoreDump = Record<string, Record<string, unknown>[]>;
 
 const SKIP_TABLES = new Set([
-   "entity_embeddings",
    "catalog_embeddings",
    "value_embeddings",
    "workload_log",
