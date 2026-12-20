@@ -18,7 +18,17 @@
       "pr": 2807,
       "what": "the fence: additive and off unless the host opts in",
       "approvedBy": "maintainer, 2026-12-19",
-      "adds": "pending: the fix agent lists every field, code and setting",
+      "adds": [
+        "request field buildInstructions.fence",
+        "422 reason FENCE_STALE",
+        "SourceFailure.code fence_stale",
+        "metadata.fence echo",
+        "DuckLake commit tag key fence",
+        "publisher_fences table in the written table's schema (Postgres, DuckDB)",
+        "nullable host_fence column, migration 0033 (rollback-safe, stays NULL unless fenced)",
+        "warn log: unfenced run over an address a fenced run wrote",
+        "no new settings or defaults"
+      ],
       "consumerRow": "pending: the consumer confirms it tolerates the addition"
     },
     {
@@ -56,10 +66,17 @@
       "rolloutCheck": "no fence refusals in a deployment that has not opted in",
       "doneCheck": "test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset",
       "status": "claimed",
-      "claimedBy": "fix agent (coordinator session)",
-      "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "claimedBy": "coordinator",
+      "leaseUntil": "2026-12-20T09:00:00Z",
+      "outputs": {
+        "pr": 2807,
+        "head": "36c4169795f407c65885d4b55df8fb6472bc6bab"
+      },
+      "evidence": [
+        "test-first: fence specs cannot load on main (new module); 30 pass with PR incl. Postgres",
+        "review: no blockers; fixes applied",
+        "CI pending"
+      ]
     },
     {
       "id": "fix-2814",
@@ -74,8 +91,8 @@
       "regressionTest": "auth spec: with tokens unset nothing changes; with tokens set, a request without one answers 401",
       "rolloutCheck": "no 401s in a deployment that has not set tokens",
       "doneCheck": "test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset",
-      "status": "claimed",
-      "claimedBy": "fix agent (coordinator session)",
+      "status": "pending",
+      "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
       "evidence": []
