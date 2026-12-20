@@ -142,10 +142,10 @@ describe("an extract's generations", () => {
          physicalTableName: `${address}__g1`,
          connectionName: "wh",
          destination,
+         generation: 1,
          extract: {
             target: `m.${address}`,
             address,
-            generation: 1,
             snapshot,
          },
       }) as ManifestEntry;
@@ -204,7 +204,6 @@ describe("supersededGenerations", () => {
          extract: {
             target: "m.orders",
             address,
-            generation: g,
             snapshot: 100 + g,
             ...(base !== undefined ? { base: { generation: base } } : {}),
          },
@@ -290,7 +289,7 @@ describe("supersededGenerations", () => {
       const odd = {
          ...gen(1),
          generation: undefined,
-         extract: { ...gen(1).extract!, generation: undefined },
+         extract: { ...gen(1).extract! },
       } as ManifestEntry;
       const runs = line([odd], [gen(2)], [gen(3)], [gen(4)]);
       expect(tables(supersededGenerations(runs, "4", LATER))).toEqual([[2]]);

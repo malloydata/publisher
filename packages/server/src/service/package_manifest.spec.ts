@@ -341,11 +341,11 @@ describe("service/package_manifest", () => {
       it("extracts a full freshness block verbatim", () => {
          expect(
             parsePackageMaterialization({
-               freshness: { window: "24h", fallback: "stale_ok" },
+               freshness: { window: "24h", fallback: "refuse" },
             }),
          ).toEqual({
             schedule: null,
-            freshness: { window: "24h", fallback: "stale_ok" },
+            freshness: { window: "24h", fallback: "refuse" },
             queryMetadata: null,
          });
       });
@@ -405,7 +405,14 @@ describe("service/package_manifest", () => {
          ).toThrow(
             'materialization.freshness in publisher.json: `freshness.fallback="fail"` is no longer supported: remove it, or use "live" or "refuse"',
          );
-         for (const fallback of ["live", "refuse", "stale_ok"] as const) {
+         expect(() =>
+            parsePackageMaterialization({
+               freshness: { fallback: "stale_ok" },
+            }),
+         ).toThrow(
+            'materialization.freshness in publisher.json: `freshness.fallback="stale_ok"` is no longer supported: write freshness.fallback="refuse"',
+         );
+         for (const fallback of ["live", "refuse"] as const) {
             expect(
                parsePackageMaterialization({ freshness: { fallback } }),
             ).toEqual({

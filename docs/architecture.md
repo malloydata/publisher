@@ -138,8 +138,7 @@ and **report**: the caps, the metrics, the access record and the path report, al
 
 **The build path.** A package's load plans it: the load worker compiles each model and plans it in
 `plan/`, which reads each declaration once (`declaration.ts`), plans and compiles each generated
-companion (`#(materialize)` sources, persisted views, rollups, and one per file for its `#@ persist`
-sources), and classifies each planned table's gate where its model compiled. The result is one **table plan** per
+companion (`#(materialize)` sources, persisted views, and rollups), and classifies each planned table's gate where its model compiled. The result is one **table plan** per
 table (`TablePlan`, in `domain/table_plans.ts`), its **kind** (`persist`, `materialize`, `pair`,
 `rollup` or `view`, a persisted named query's table being a `view`'s) fixed by the planner that made
 it, so nothing downstream derives it; a
@@ -182,6 +181,14 @@ shrink.
 
 The module's [README](../packages/server/src/service/materialization/README.md) has the glossary, and
 each layer's README lists its modules and what reads them.
+
+## Hashing
+
+Every hash, digest and identity the server derives is built from five primitives: one hash function and one
+canonical encoding (`service/address/digest.ts`), the per-version file manifest, the connection's stored identity
+(`storedIdentity/1`), the source text closure and the frozen type spelling (`addressSpelling/1`).
+[design/hashing.md](design/hashing.md) lists them, which hash composes from which, and the hashes that keep a
+preimage of their own and why. `hash_ratchet.spec.ts` holds new code to them.
 
 ## Domain model and locks
 

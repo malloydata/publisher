@@ -39,7 +39,7 @@ export interface TemporaryLoadMode {
  * The settings a one-shot mode loads under: the startup's, with the server
  * root moved to `root` (a fresh temporary directory), the config pinned to
  * the file the startup found, and nothing that would read state or touch the
- * source (the bundled default, `--init`, watch-mode symlinks) on. The catalog
+ * source (the bundled default, `--init`, watch mode) on. The catalog
  * is the temporary root's own publisher.db, never a Postgres catalog the
  * startup names (`store.postgresUrl`): that is a running server's state.
  */

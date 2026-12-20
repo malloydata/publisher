@@ -25,9 +25,10 @@
  * split it. That holds for extracts too: a query's statements read the
  * generations its snapshot holds, never ones bound after it was pinned. The pinned compiler manifest is never undefined.
  *
- * The pin resolves each handle once ({@link PinnedStore}): bound (fresh or
- * stale), live, or refused. From those resolutions it builds the relation
- * map Publisher would hand Malloy ({@link RelationMap}), keyed by
+ * The pin resolves each handle once ({@link PinnedStore}), by the resolver
+ * a build's pin also uses, under serving's policy (`resolver.ts`): bound
+ * (fresh or stale), live, or refused. From those resolutions it builds the
+ * relation map Publisher would hand Malloy ({@link RelationMap}), keyed by
  * `source:<sourceID>` and `table:<connection>:<path>`, never by a build
  * hash. A translator delivers the map through today's paths: the build
  * manifest filed under Malloy's compiler keys ({@link PinnedStore.file}),
@@ -61,6 +62,15 @@ import type {
    ManifestEntry,
 } from "./types";
 import type { ColumnContract } from "./column_contract";
+import {
+   NO_OVERLAY,
+   refusedCode,
+   resolve as resolveHandle,
+   SERVING_POLICY,
+   type Candidate,
+   type RefusedCode,
+   type ResolverFacts,
+} from "./resolver";
 import type { components } from "../../../api";
 
 /** What a stored table holds, from the plan: never read off a name. */
@@ -245,31 +255,38 @@ export function extractHandle(address: string): Handle {
    return address.startsWith(STORED) ? `extract:${address}` : address;
 }
 
-/** One handle's facts in the binding store. */
+/**
+ * One handle's facts in the binding store, one shape for stored tables and
+ * extracts alike: its kind, its address and the bound manifest entries,
+ * each naming the generation it is (an entry written before stored
+ * generations names none). `kind` stays for the physical write and the
+ * per-mechanism outcome.
+ */
 export type HandleEntry =
-   | {
-        readonly kind: "stored";
-        readonly address: string;
-        /** Its bound database manifest entry, when one is bound. */
-        readonly entry?: FreshnessAwareManifestEntry;
-        /** The bindings that read it (the served copy's tables). */
-        readonly bindings: readonly Binding[];
-        /**
-         * Planned with a `freshness.fallback` that refuses live (`refuse`, or
-         * the retired `stale_ok`), with the sources it stores: whether or
-         * not a table is bound for it now (none built yet, withdrawn for
-         * drift or an incompatibility, or expired). A query that reaches one
-         * of those sources while no table of it serves is refused, never
-         * answered live (docs/inputs.md, §5).
-         */
-        readonly refusing?: RefusingTable;
-     }
-   | {
-        readonly kind: "extract";
-        readonly address: string;
-        /** The bound manifest entries naming its generation, in bind order. */
-        readonly entries: readonly ManifestEntry[];
-     };
+   | HandleFacts<"stored", FreshnessAwareManifestEntry>
+   | HandleFacts<"extract", ManifestEntry>;
+
+/** {@link HandleEntry} for one kind, whose entries are of type `E`. */
+interface HandleFacts<K extends "stored" | "extract", E> {
+   readonly kind: K;
+   readonly address: string;
+   /**
+    * Its bound manifest entries, in bind order: a stored table's one, when
+    * one is bound (none otherwise); an extract's generations bound.
+    */
+   readonly entries: readonly E[];
+   /** The bindings that read it (the served copy's tables); none for an extract. */
+   readonly bindings: readonly Binding[];
+   /**
+    * A stored table planned with a `freshness.fallback` that refuses live
+    * (`refuse`), with the sources it stores:
+    * whether or not a table is bound for it now (none built yet, withdrawn
+    * for drift or an incompatibility, or expired). A query that reaches one
+    * of those sources while no table of it serves is refused, never
+    * answered live (docs/inputs.md, §5). Never set on an extract's.
+    */
+   readonly refusing?: RefusingTable;
+}
 
 /** A planned stored table whose fallback refuses live (see {@link HandleEntry}). */
 export interface RefusingTable {
@@ -339,9 +356,7 @@ function handlesOf(
          handles.set(handle, {
             kind: "stored",
             address,
-            ...(entries[address] !== undefined
-               ? { entry: entries[address] }
-               : {}),
+            entries: entries[address] !== undefined ? [entries[address]] : [],
             bindings: bindings.filter((b) => b.virtualHandle === address),
             ...(refused ? { refusing: refused } : {}),
          });
@@ -374,6 +389,7 @@ function handlesOf(
          address,
          entries:
             known?.kind === "extract" ? [...known.entries, entry] : [entry],
+         bindings: [],
       });
    }
    return handles;
@@ -462,12 +478,6 @@ export interface Pinned {
    /** The binding store resolved at {@link asOf}: one decision, one map. */
    readonly store: PinnedStore;
 }
-
-/** Why no table of a stored handle whose fallback refuses live serves. */
-export type RefusedCode =
-   | "load-table-expired"
-   | "load-table-unbuilt"
-   | "load-table-withdrawn";
 
 /** One handle's resolution at the pin. */
 export type Resolution =
@@ -687,6 +697,40 @@ export function pin(snapshot: Snapshot, asOf: Date): Pinned {
 }
 
 /**
+ * The binding store's stored handles as the resolver's facts: each one's
+ * bindings, then its bound database entry, aged at the pin by `stateOf` and
+ * `entryStateOf`, with its refusing mark: the plan's, or `built` when a
+ * binding's own stamped fallback refuses. Serving's bind admitted every
+ * table, so the pin admits each one. An extract's handle holds no stored
+ * table: its readers resolve it from its catalog
+ * (`extract_resolution.ts`).
+ */
+export function storeFacts(
+   snapshot: Snapshot,
+   stateOf: (b: Binding) => Freshness,
+   entryStateOf: (id: string) => Freshness | undefined,
+): ResolverFacts<never> {
+   return {
+      at(handle) {
+         const h = snapshot.handles.get(handle);
+         if (h?.kind !== "stored") return undefined;
+         const tables: Candidate<never>[] = h.bindings.map((b) => ({
+            age: () => stateOf(b),
+         }));
+         if (h.entries[0] !== undefined) {
+            tables.push({ age: () => entryStateOf(h.address)! });
+         }
+         const refusing =
+            h.refusing ??
+            (h.bindings.some((b) => refusesPastBound(b.freshnessFallback))
+               ? { built: true }
+               : undefined);
+         return { tables, ...(refusing ? { refusing } : {}) };
+      },
+   };
+}
+
+/**
  * The binding store of `snapshot` at `asOf`: each stored handle resolved
  * once, the refusals read admission enforces, the relation map, and the
  * compiler keys in conflict.
@@ -698,42 +742,20 @@ function pinStore(
    manifest: () => BuildManifest,
 ): PinnedStore {
    const resolutions = new Map<string, Resolution>();
+   const facts = storeFacts(snapshot, stateOf, entryStateOf);
    const resolve = (address: string): Resolution => {
       let r = resolutions.get(address);
       if (r) return r;
-      const h = snapshot.handles.get(storedHandle(address));
-      const bindings = h?.kind === "stored" ? h.bindings : [];
-      const entry = h?.kind === "stored" ? h.entry : undefined;
-      const states = [
-         ...bindings.map(stateOf),
-         ...(entry !== undefined ? [entryStateOf(address)!] : []),
-      ];
-      const served = states.filter(readable);
-      if (served.length > 0) {
-         r = {
-            state: "bind",
-            freshness: served.includes("fresh") ? "fresh" : "stale",
-         };
-      } else {
-         // A planned refusing table, or a binding whose own stamped
-         // fallback refuses, as well as one the plan lists.
-         const refusing =
-            h?.kind === "stored"
-               ? (h.refusing ??
-                 (bindings.some((b) => refusesPastBound(b.freshnessFallback))
-                    ? { built: true }
-                    : undefined))
-               : undefined;
-         r = refusing
-            ? {
-                 state: "refused",
-                 code: refusedCode(
-                    refusing,
-                    bindings.length > 0 || entry !== undefined,
-                 ),
-              }
-            : { state: "live" };
+      const resolved = resolveHandle(
+         storedHandle(address),
+         facts,
+         NO_OVERLAY,
+         SERVING_POLICY,
+      );
+      if (resolved.state === "refused" && resolved.code === "upstream-moved") {
+         throw new Error("serving's policy has no drift check");
       }
+      r = resolved;
       resolutions.set(address, r);
       return r;
    };
@@ -841,21 +863,6 @@ function refusalAt(
 }
 
 /**
- * Why no table of refusing `table` serves: never built
- * (`load-table-unbuilt`), built and taken out of serving for drift or an
- * incompatibility (`load-table-withdrawn`), or bound and past its bound
- * (`load-table-expired`).
- */
-export function refusedCode(
-   table: { built?: boolean; withdrawn?: boolean },
-   held: boolean,
-): RefusedCode {
-   if (held) return "load-table-expired";
-   if (table.withdrawn || table.built) return "load-table-withdrawn";
-   return "load-table-unbuilt";
-}
-
-/**
  * The stored half of the relation map, keyed by `source:<sourceID>` for
  * every source a stored handle stores, from its resolution: a bound handle
  * to its table, a refused one refused, any other live. A source two
@@ -872,7 +879,8 @@ function relationMapOf(
    for (const h of snapshot.handles.values()) {
       if (h.kind !== "stored") continue;
       const r = resolve(h.address);
-      const table = h.entry?.tableName ?? h.bindings[0]?.tablePath ?? h.address;
+      const table =
+         h.entries[0]?.tableName ?? h.bindings[0]?.tablePath ?? h.address;
       const connection = h.bindings[0]?.connectionName ?? "";
       const entry: RelationEntry =
          r.state === "bind"

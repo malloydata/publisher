@@ -928,6 +928,7 @@ describe("versions schema upgrade", () => {
          "parent_version",
          "pinned",
          "owner",
+         "files",
       ]);
 
       const repo = createDuckDBRepository(db);

@@ -35,7 +35,7 @@ source: base is duckdb.table('data/orders.csv') include { private: id; internal:
 
 #(access_filter) region in $GROUPS
 #(materialize)
-source: orders is duckdb.virtual('e3123e46ca09ab86ce28636d7ffe05042025dc5cda562c3786bcf0b9c4ad9ca6')::orders__served extend {
+source: orders is duckdb.virtual('26b5d87479f6c2f5fd13e2765525f7fa8a1c02e19ed24a8e58dc1980ef525497')::orders__served extend {
   rename:
     customer_id__stored is customer_id
     order__stored is order
@@ -52,7 +52,7 @@ source: orders is duckdb.virtual('e3123e46ca09ab86ce28636d7ffe05042025dc5cda562c
 }
 
 #(materialize)
-source: wide is duckdb.virtual('096ef4223a870d93cbadb8d536e5ec94269c97c6aef6b62e8b89622774d48605')::wide__served extend {
+source: wide is duckdb.virtual('5b3443bc163ff5ff6a79ec0c5053fa09f0f9504af9c522ae51e717844101cd17')::wide__served extend {
   rename:
     id__stored is id
     customer_id__stored is customer_id

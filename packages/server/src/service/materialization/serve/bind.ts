@@ -38,7 +38,7 @@ import {
 } from "../domain/column_contract";
 import {
    spelledNativeType,
-   isZonedTimestamp,
+   holdsZonedTimestamp,
    capturedOfNative,
    storedColumnsOfOutput,
    storedMalloyType,
@@ -361,21 +361,24 @@ export function deriveDatabaseServeBindings(args: {
 /**
  * A database `#(materialize)` table's columns: the plan's, typed as Malloy
  * declares them (a truncation's `DATE`, which the warehouse may hold as a
- * timestamp), and each zoned timestamp the build captured, which the plan
- * cannot spell, as it captured it. No
- * other captured column is added: one the plan leaves out has no faithful
- * declaration. With no capture (a table built before it), the plan's alone.
+ * timestamp), and each column the build captured that holds a zoned
+ * timestamp (one, or a list or struct of them), as it captured it. The plan
+ * cannot spell those: whether a warehouse stores a `timestamptz` with its
+ * zone is known only from the table, and the served copy declares it a
+ * `timestamptz` only where it does. No other captured column is added: one
+ * the plan leaves out has no faithful declaration. With no capture (a table
+ * built before it), the plan's alone; with the plan's columns unknown, undefined.
  */
 function plannedWithCaptured(
    planned: StoredColumn[] | undefined,
    captured: StoredColumn[] | undefined,
 ): StoredColumn[] | undefined {
-   if (!planned?.length) return planned;
+   if (!planned) return planned;
    const named = new Set(planned.map((c) => c.name));
    return [
       ...planned,
       ...(captured ?? []).filter(
-         (c) => !named.has(c.name) && isZonedTimestamp(c.type),
+         (c) => !named.has(c.name) && holdsZonedTimestamp(c.type),
       ),
    ];
 }
@@ -488,12 +491,14 @@ export interface WidenedTable {
 
 /**
  * One bound table that no longer matches its column contract, which the bind
- * left out (it answers live): the generation it judged (`tableName`, and the
- * `builtAt` it compared against), what changed, and which columns.
+ * left out (it answers live): the generation it judged (`tableName`, its
+ * `generation` and the `builtAt` it compared against), what changed, and
+ * which columns.
  */
 export interface IncompatibleTable {
    sourceEntityId: string;
    tableName: string;
+   generation?: number;
    builtAt?: string;
    code: IncompatibleCode;
    columns: string[];
@@ -620,6 +625,9 @@ export function applyObservedColumns(args: {
       const tableOf = {
          sourceEntityId: id,
          tableName: entry.tableName,
+         ...(entry.generation !== undefined
+            ? { generation: entry.generation }
+            : {}),
          ...(entry.builtAt ? { builtAt: entry.builtAt } : {}),
       };
       if (!verdict.ok) {

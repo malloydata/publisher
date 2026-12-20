@@ -1170,3 +1170,126 @@ describe("a persisted named query's table", () => {
       expect(r.renamed).toEqual([]);
    });
 });
+
+describe("a table kept under a sticky name, across the address flip", () => {
+   // `summary` (now at a1) was built under 0.27 at another address, at a
+   // name a moved file left it: no entry at a1, so it builds at its fresh
+   // name, and the old table is recorded replaced, found by its identity.
+   const STICKY = "pa__old_file__summary__p12345678";
+   const before = (over: Partial<ManifestEntry> = {}): ManifestEntry =>
+      ({
+         ...prior(STICKY, "old-a1"),
+         sourceName: "summary",
+         ...over,
+      }) as ManifestEntry;
+   const fresh = () =>
+      names(deriveSelfInstructions(compiled(), undefined, {}, undefined, PKG))
+         .a1;
+
+   it("records the old table replaced by the source's fresh one", () => {
+      const r = deriveSelfInstructions(
+         compiled(),
+         undefined,
+         { "old-a1": before() },
+         undefined,
+         PKG,
+      );
+      expect(names(r).a1).toBe(fresh());
+      expect(r.renamed).toEqual([
+         expect.objectContaining({
+            sourceEntityId: "a1",
+            sourceName: "summary",
+            previousName: STICKY,
+            physicalTableName: fresh(),
+         }),
+      ]);
+   });
+
+   it("finds nothing for an entry under the text address, an extract's, another source's, an author's name, or two of them", () => {
+      const cases: Record<string, ManifestEntry>[] = [
+         { "old-a1": before({ addressScheme: "publisher-stored/1" }) },
+         { "old-a1": before({ extract: { address: "x-a1" } as never }) },
+         { "old-a1": before({ sourceName: "other" }) },
+         { "old-a1": before({ physicalTableName: "summary_by_hand" }) },
+         {
+            "old-a1": before(),
+            "old-b1": before({
+               sourceEntityId: "old-b1",
+               physicalTableName: "pa__x__summary__p87654321",
+            }),
+         },
+      ];
+      for (const entries of cases) {
+         const r = deriveSelfInstructions(
+            compiled(),
+            undefined,
+            entries,
+            undefined,
+            PKG,
+         );
+         expect(r.renamed).toEqual([]);
+      }
+   });
+
+   describe("where another model plans a source of the same name", () => {
+      // An entry records no model, so only the package and file segments of
+      // its readable name (`pa__<file>__…`) tell the two apart.
+      const withTwin = (twinModel: string): CompiledBuildPlan => {
+         const base = compiled();
+         const twin = fakeSource({ name: "summary", sourceEntityId: "b1" });
+         // The planned source itself, so its build target is still known.
+         (twin as { sourceID: string }).sourceID = "summary@other";
+         return {
+            ...base,
+            tables: {
+               ...base.tables,
+               "summary@other": {
+                  kind: "persist",
+                  source: twin,
+                  modelPath: twinModel,
+               },
+            },
+            builds: [
+               ...base.builds,
+               { ...base.builds[0], order: ["summary@other"] },
+            ],
+         };
+      };
+      const run = (plan: CompiledBuildPlan, table: string) =>
+         deriveSelfInstructions(
+            plan,
+            undefined,
+            { "old-a1": before({ physicalTableName: table }) },
+            undefined,
+            PKG,
+         ).renamed;
+      const own = "pa__sales__old_summary__p12345678";
+
+      it("matches only a name whose file segment is this source's model", () => {
+         const plan = withTwin("models/other.malloy");
+         // A moved file's name carries neither model: nothing is claimed.
+         expect(run(plan, STICKY)).toEqual([]);
+         // A renamed source's name carries its own model: only it claims it.
+         expect(run(plan, own)).toEqual([
+            expect.objectContaining({
+               sourceEntityId: "a1",
+               previousName: own,
+            }),
+         ]);
+         expect(run(plan, "pa__other__old_summary__p12345678")).toEqual([
+            expect.objectContaining({ sourceEntityId: "b1" }),
+         ]);
+      });
+
+      it("never matches the model's name in another segment of the name", () => {
+         const plan = withTwin("models/other.malloy");
+         expect(run(plan, "pa__x__sales__p12345678")).toEqual([]);
+         expect(run(plan, "sales__x__summary__p12345678")).toEqual([]);
+      });
+
+      it("claims nothing when the two models' files read alike", () => {
+         // One basename in two directories: one file segment for both.
+         expect(run(withTwin("other/sales.malloy"), own)).toEqual([]);
+      });
+   });
+});

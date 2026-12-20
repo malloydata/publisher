@@ -1,30 +1,23 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// The address-equality guard: the compiler's artifact id must equal ours.
+// The key-equality guard: the compiler's artifact id must equal the key
+// Publisher files a table under for it.
 //
 // `Runtime.getBuildTargets()` supersedes the deprecated `Model.getBuildPlan()`,
-// and reports TABLES where the old API reported SOURCES. The port is mechanical
-// only if the two agree about a table's ADDRESS, because that address is not an
-// internal detail — it is the manifest key, the serve binding's `virtualHandle`,
-// and the key an incremental refresh's covered_through ledger is stored under. A
-// port that moved addresses would orphan every built table and every boundary at
-// once, silently: the tables still exist, nothing looks up their new keys, and
-// each source re-seeds forever.
-//
+// and reports TABLES where the old API reported SOURCES. A table's address is
+// its text address, which reads no SQL; but every manifest handed to the
+// compiler files each entry also under the compiler's own key
+// (`compilerBuildId`), and the compiler substitutes a table by that key alone.
 // So, for every target `getBuildTargets` returns and every source that mapped
 // onto it:
 //
-//     target.buildId === computeSourceEntityId(source, connectionDigests)
+//     target.buildId === compilerBuildId(source)
+//                    === makeDigest(connectionDigest, addressSQL(source))
 //
-// `BuildTarget.buildId` is documented as "a hash of the connection digest and
-// `sql`" over a fully-inlined, substitution-free `sql`; `computeSourceEntityId`
-// is `source.makeBuildId(digest, source.getSQL())` under the same no-options
-// invariant. This asserts they are in fact the same number.
-//
-// Kept permanently rather than run once and deleted. It is cheap, and a later
-// compiler bump is exactly the event that could move an address without anything
-// else failing — which is the failure this file exists to make loud.
+// Kept permanently rather than run once and deleted. A later compiler bump
+// that moved the key without anything else failing would leave every stored
+// table unread, answered live; this file makes that loud.
 //
 // It also pins the multi-source case, which is the whole reason the new API
 // exists: `#@ persist` is an annotation, so an `extend` inherits it while
@@ -39,7 +32,6 @@ import { makeDigest } from "@malloydata/malloy";
 import {
    addressSQL,
    compilerBuildId,
-   computeSourceEntityId,
    plannedSources,
 } from "./materialization/plan/addressing";
 import { buildTargetOf } from "./materialization/plan/addressing";
@@ -105,16 +97,14 @@ async function buildTargets(model = MODEL) {
    return targets;
 }
 
-describe("address equality: getBuildTargets vs computeSourceEntityId", () => {
-   it("THE GUARD: every source's entity id equals its target's buildId", async () => {
+describe("key equality: getBuildTargets vs compilerBuildId", () => {
+   it("THE GUARD: every source's compiler key equals its target's buildId", async () => {
       const { connections: builds } = await buildTargets();
       const checked: string[] = [];
       for (const build of builds) {
          for (const target of build.targets) {
             for (const source of target.sources) {
-               expect(computeSourceEntityId(source, connectionDigests)).toBe(
-                  target.buildId,
-               );
+               expect(compilerBuildId(source)).toBe(target.buildId);
                checked.push(source.name);
             }
          }

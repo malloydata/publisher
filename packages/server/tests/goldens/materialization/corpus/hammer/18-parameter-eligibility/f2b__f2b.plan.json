@@ -79,6 +79,7 @@
     "refusedSources": {},
     "sources": {
       "high_value_daily@<hammer>/f2b/f2b.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "f2b_high_value_daily"
         },
@@ -107,7 +108,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "9e7034eac87bf441508559fc4279c17b73797315b568c870a3bba385b02f6d4b",
+        "sourceEntityId": "003f6c66b6dbacab049aaad589c861fc8076f47e5ba067e8889936370ada636a",
         "sourceID": "high_value_daily@<hammer>/f2b/f2b.malloy",
         "sql": "sha256:6a8c0795e5b95725"
       }

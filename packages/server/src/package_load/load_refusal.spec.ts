@@ -79,7 +79,7 @@ source: nb_orders is orders extend {
       "a.malloy": `##! experimental.persistence
 import "raw.malloy"
 
-#@ persist name=bare_name
+#(materialize) name=bare_name
 source: by_category is orders -> { group_by: category }
 `,
       "b.malloy": `import "raw.malloy"
@@ -89,6 +89,34 @@ source: by_region is orders -> { group_by: region }
 
 #(materialize) refresh=sometimes
 source: by_amount is orders -> { group_by: amount }
+`,
+   },
+   "an invalid annotation and a freshness key on a follower": {
+      "raw.malloy": RAW,
+      "m.malloy": `##! experimental.persistence
+import "raw.malloy"
+
+#@ persits
+source: by_region is orders -> { group_by: region }
+
+#(materialize) freshness.window="1h"
+source: by_category is orders -> { group_by: category }
+#@ freshness.window="30m"
+source: ext is by_category extend { dimension: z is 1 }
+`,
+   },
+   "an invalid annotation and an #(index) refresh=": {
+      "raw.malloy": RAW,
+      "m.malloy": `##! experimental.persistence
+import "raw.malloy"
+
+#@ persits
+source: by_region is orders -> { group_by: region }
+
+source: idx is orders extend {
+  #(index) refresh="full"
+  dimension: cat is category
+}
 `,
    },
    "refused author SQL, ahead of an invalid annotation": {
@@ -178,8 +206,41 @@ describe("a load its invalid annotations refuse", () => {
 
          expect(after).toEqual(before);
          expect((after as { message: string }).message).not.toBe("");
+         if (name.includes("freshness") || name.includes("#(index)")) {
+            // The freshness line comes after the plan's, as on the main thread.
+            expect((after as { message: string }).message).toMatch(
+               /\[freshness-[a-z-]+\]/,
+            );
+         }
       }, 60000);
    }
+
+   it("leaves a package with a schedule to the main thread, which reads its gaps", async () => {
+      const worker = await usePool();
+      const { message } = (await refusalOf(
+         {
+            "publisher.json": JSON.stringify({
+               name: "pkg",
+               scope: "version",
+               materialization: { schedule: "0 0 * * *" },
+            }),
+            "raw.malloy": RAW,
+            "m.malloy": `##! experimental.persistence
+import "raw.malloy"
+
+#@ persits
+source: by_region is orders -> { group_by: region }
+
+#(materialize) freshness.max="2h"
+source: by_category is orders -> { group_by: category }
+`,
+         },
+         "scheduled",
+      )) as { message: string };
+      expect(worker).toEqual([false]);
+      expect(message).toContain("[materialization-near-miss]");
+      expect(message).toContain("[freshness-max-below-schedule-gap]");
+   }, 60000);
 
    it("checks a notebook cell's #(rollup) keys, which no planner reads there", async () => {
       await usePool();

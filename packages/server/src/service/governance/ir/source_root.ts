@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * What a compiled source is rooted on, as the retired `storage=` rewrite and
- * a hand-written `#(extract)` read it (`service/extracts/storage_rewrite.ts`):
+ * What a compiled source is rooted on, as a hand-written `#(extract)` reads
+ * it (`service/extracts/storage_rewrite.ts`):
  * a query or `.sql()` read (`isQueryShaped`), a table, or anything else; and
  * what the definition a copy is built on holds that a copy of its rows
  * cannot carry.

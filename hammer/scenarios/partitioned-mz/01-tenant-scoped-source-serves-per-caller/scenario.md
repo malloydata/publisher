@@ -46,7 +46,7 @@ given:
 
 source: raw is orders_pg.sql('SELECT order_id, org_id, amount FROM public.tsp_orders')
 
-#@ persist name="tsp_orders_t"
+#(materialize) name="tsp_orders_t"
 source: orders is raw -> { select: * } extend {
   where: org_id = $ORG_ID
 }

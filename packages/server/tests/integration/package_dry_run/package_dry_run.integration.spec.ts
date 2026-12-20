@@ -300,7 +300,7 @@ source: raw is ${MZ_ROWS}
 #(materialize)
 source: whole is raw extend { dimension: small is amount < 6 }
 
-#@ persist refresh="incremental" watermark="id"
+#(materialize) refresh="incremental" watermark="id"
 source: inc is raw -> { group_by: id, category; calculate: prev is lag(id) }
 
 source: totals is raw extend {
@@ -352,7 +352,7 @@ source: totals is raw extend {
          serves: "after_build",
       });
       expect(byName.inc).toMatchObject({
-         kind: "materialize", // `#@ persist` on a source is `#(materialize)`'s synonym.
+         kind: "materialize", // `#(materialize)` on a source is `#(materialize)`'s synonym.
          state: "refused",
          serves: "not_judged",
       });

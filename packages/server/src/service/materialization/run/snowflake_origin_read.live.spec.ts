@@ -408,8 +408,8 @@ query: inc_tz is inc -> { select: ID, NTZ, LTZ, TZ }
                      ? base.physicalTableName
                      : `${p.address}__g${generation}`,
                   destination: "lake",
+                  generation,
                   extract: {
-                     generation,
                      ...(base
                         ? {
                              mode: "incremental" as const,

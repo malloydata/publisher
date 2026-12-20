@@ -235,8 +235,8 @@ Each is removed, kept with the mechanism as its stated reason, or open. Paths ar
   carrying its `ExtractStatus`.
 - **Divergence 3. Instruction: the generation is the instruction's and the entry's own** (removed in
   0.25.0, the generation only). `BuildInstruction.generation` and `ManifestEntry.generation` name
-  it for every kind built in generations; v0 reads `extract.generation` as a deprecated alias for
-  one release, and v1 has no alias (`materialization/domain/extract_instructions.ts`;
+  it for every kind built in generations; v0 read `extract.generation` as a deprecated alias until
+  0.28.0, and v1 never had one (`materialization/domain/extract_instructions.ts`;
   `namedGeneration` in `materialization/domain/extract_generation.ts`). The fixed table name and the destination stay the extract's, below.
 - **Divergence 4. Run: one walk of the build graph** (removed in 0.25.0). A run walks its tables once
   (`materialization/run/run_walk.ts`), a builder per mechanism (the stored tables' in

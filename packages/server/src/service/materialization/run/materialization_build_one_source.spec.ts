@@ -54,6 +54,7 @@ describe("buildOneSource", () => {
       const instruction: BuildInstruction = {
          sourceEntityId: "abcdef1234567890",
          materializedTableId: "mt-1",
+         generation: 1,
          physicalTableName,
          realization: "COPY",
       };
@@ -170,9 +171,9 @@ describe("buildOneSource", () => {
       // DuckDB: the served table is dropped and replaced in one transaction,
       // so no reader finds the name missing.
       expect(sql).toEqual([
-         'DROP TABLE IF EXISTS "orders_v1_abcdef123456"',
-         'CREATE TABLE "orders_v1_abcdef123456" AS (SELECT * FROM t)',
-         'BEGIN TRANSACTION;\nDROP TABLE IF EXISTS "orders_v1";\nALTER TABLE "orders_v1_abcdef123456" RENAME TO "orders_v1";\nCOMMIT;',
+         'DROP TABLE IF EXISTS "orders_v1_abcdef12g001"',
+         'CREATE TABLE "orders_v1_abcdef12g001" AS (SELECT * FROM t)',
+         'BEGIN TRANSACTION;\nDROP TABLE IF EXISTS "orders_v1";\nALTER TABLE "orders_v1_abcdef12g001" RENAME TO "orders_v1";\nCOMMIT;',
          // Then the built table's column types (database_native_types.ts).
          'DESCRIBE "orders_v1"',
       ]);
@@ -196,11 +197,11 @@ describe("buildOneSource", () => {
 
       const sql = runSQL.getCalls().map((c) => c.args[0] as string);
       expect(sql).toEqual([
-         'DROP TABLE IF EXISTS "MY_SCHEMA"."orders_v1_abcdef123456"',
-         'CREATE TABLE "MY_SCHEMA"."orders_v1_abcdef123456" AS (SELECT * FROM t)',
+         'DROP TABLE IF EXISTS "MY_SCHEMA"."orders_v1_abcdef12g001"',
+         'CREATE TABLE "MY_SCHEMA"."orders_v1_abcdef12g001" AS (SELECT * FROM t)',
          // Snowflake: renamed aside, the new table renamed in, the old dropped.
          'ALTER TABLE "MY_SCHEMA"."orders_v1" RENAME TO "MY_SCHEMA"."orders_v1_oabcdef12345"',
-         'ALTER TABLE "MY_SCHEMA"."orders_v1_abcdef123456" RENAME TO "MY_SCHEMA"."orders_v1"',
+         'ALTER TABLE "MY_SCHEMA"."orders_v1_abcdef12g001" RENAME TO "MY_SCHEMA"."orders_v1"',
          'DROP TABLE IF EXISTS "MY_SCHEMA"."orders_v1_oabcdef12345"',
          "SELECT table_catalog, table_schema, table_name, column_name, data_type, numeric_precision, numeric_scale FROM information_schema.columns WHERE table_name = 'orders_v1' AND table_schema = 'MY_SCHEMA' ORDER BY ordinal_position",
       ]);
@@ -223,7 +224,7 @@ describe("buildOneSource", () => {
          "ALTER TABLE `mydataset`.`orders_v1` RENAME TO `orders_v1_oabcdef12345`",
       );
       expect(sql[3]).toBe(
-         "ALTER TABLE `mydataset`.`orders_v1_abcdef123456` RENAME TO `orders_v1`",
+         "ALTER TABLE `mydataset`.`orders_v1_abcdef12g001` RENAME TO `orders_v1`",
       );
    });
 
@@ -236,7 +237,7 @@ describe("buildOneSource", () => {
          "create boom",
       );
       expect(runSQL.lastCall.args[0]).toBe(
-         'DROP TABLE IF EXISTS "orders_v1_abcdef123456"',
+         'DROP TABLE IF EXISTS "orders_v1_abcdef12g001"',
       );
    });
 
@@ -253,7 +254,7 @@ describe("buildOneSource", () => {
          await expect(
             callBuildOneSource({ runSQL }, "orders_v1"),
          ).rejects.toThrow("create boom");
-         const leaks = linesMentioning(errorSpy, "orders_v1_abcdef123456");
+         const leaks = linesMentioning(errorSpy, "orders_v1_abcdef12g001");
          expect(leaks).toHaveLength(1);
          expect(String(leaks[0][0])).toContain("physical leak");
       } finally {
@@ -261,7 +262,7 @@ describe("buildOneSource", () => {
       }
       expect(runSQL.callCount).toBe(3);
       expect(runSQL.lastCall.args[0]).toBe(
-         'DROP TABLE IF EXISTS "orders_v1_abcdef123456"',
+         'DROP TABLE IF EXISTS "orders_v1_abcdef12g001"',
       );
    });
 
@@ -277,7 +278,7 @@ describe("buildOneSource", () => {
          "Build cancelled",
       );
       expect(runSQL.lastCall.args[0]).toBe(
-         'DROP TABLE IF EXISTS "orders_v1_abcdef123456"',
+         'DROP TABLE IF EXISTS "orders_v1_abcdef12g001"',
       );
    });
 
@@ -293,10 +294,10 @@ describe("buildOneSource", () => {
 
       const sql = runSQL.getCalls().map((c) => c.args[0] as string);
       expect(sql).toEqual([
-         "DROP TABLE IF EXISTS `ds`.`orders_v1_abcdef123456`",
-         "CREATE TABLE `ds`.`orders_v1_abcdef123456` AS (SELECT * FROM t)",
+         "DROP TABLE IF EXISTS `ds`.`orders_v1_abcdef12g001`",
+         "CREATE TABLE `ds`.`orders_v1_abcdef12g001` AS (SELECT * FROM t)",
          "ALTER TABLE `ds`.`orders_v1` RENAME TO `orders_v1_oabcdef12345`",
-         "ALTER TABLE `ds`.`orders_v1_abcdef123456` RENAME TO `orders_v1`",
+         "ALTER TABLE `ds`.`orders_v1_abcdef12g001` RENAME TO `orders_v1`",
          "DROP TABLE IF EXISTS `ds`.`orders_v1_oabcdef12345`",
          "SELECT column_name, data_type FROM `ds`.INFORMATION_SCHEMA.COLUMNS WHERE table_name = 'orders_v1' ORDER BY ordinal_position",
       ]);
@@ -351,6 +352,7 @@ describe("buildOneSource", () => {
          instruction: {
             sourceEntityId: "downdowndowndown",
             materializedTableId: "mt",
+            generation: 1,
             physicalTableName: "down_v1",
             realization: "COPY",
          },
@@ -396,7 +398,7 @@ describe("buildOneSource", () => {
          .getCalls()
          .map((c) => c.args[0] as string)
          .find((s) => s.startsWith("CREATE TABLE"))!;
-      expect(created).toContain('"schema"."orders_base_abcdef123456"');
+      expect(created).toContain('"schema"."orders_base_abcdef12g001"');
    });
 });
 
@@ -534,6 +536,7 @@ describe("buildOneSource reports upstreamReuse from the manifest it substituted 
       const instruction: BuildInstruction = {
          sourceEntityId: "addr-rollup",
          materializedTableId: "mt-1",
+         generation: 1,
          physicalTableName: "rollup_mz",
          realization: "COPY",
       };

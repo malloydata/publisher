@@ -30,11 +30,13 @@
 
 import fs from "fs";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { PostgresConnection } from "@malloydata/db-postgres";
 import { VersionStore } from "../../../src/service/versions/version_store";
 import { MaterializationRepository } from "../../../src/storage/duckdb/MaterializationRepository";
 import { VersionRepository } from "../../../src/storage/duckdb/VersionRepository";
 import { StorageManager } from "../../../src/storage/StorageManager";
 import { RunLifecycle } from "../../../src/service/materialization/run/run_lifecycle";
+import { MaterializationTargetRepository } from "../../../src/storage/duckdb/MaterializationTargetRepository";
 
 /**
  * Packages to leave unversioned: `<environment>:<name>,<name>`. A package row
@@ -79,6 +81,72 @@ if (seed) {
             ],
          );
       }
+   };
+}
+
+/**
+ * Two runners on one Postgres warehouse (the `race` cases): each process
+ * runs this preload with its own settings. `CRASH_RENAME_ASIDE` makes a
+ * Postgres connection swap by renaming aside, as a warehouse whose DDL is
+ * not transactional does (`SWAP_RENAMES_ASIDE`). `CRASH_HOLD_AT=race-cut`
+ * holds a swap of a `race…_t` table after its second rename, before the
+ * backup's drop. `CRASH_PAUSE_AT` names the points a process stops at,
+ * printing `CRASH_HELD <point>`, until the spec writes
+ * `<CRASH_ARM_FILE>.release-<point>`:
+ *
+ * - `b-before-swap`: before the swap of `race1_t` moves it aside;
+ * - `a-in-repair:<table>`: when a repair (or anything else) first probes a
+ *   run's backup name beside `<table>`;
+ * - `b-after-start-drop:<table>`: after a build's first `DROP` of
+ *   `<table>`'s staging name.
+ */
+const pauses = new Set(
+   (process.env.CRASH_PAUSE_AT ?? "").split(",").filter((p) => p !== ""),
+);
+if (process.env.CRASH_RENAME_ASIDE) {
+   (PostgresConnection.prototype as unknown as Record<symbol, unknown>)[
+      Symbol.for("publisher.swapRenamesAside")
+   ] = true;
+   const pg = PostgresConnection.prototype as unknown as {
+      runSQL: (sql: string, options?: unknown) => Promise<unknown>;
+   };
+   const runSQL = pg.runSQL;
+   const reached = new Set<string>();
+   const pause = async (point: string) => {
+      if (!pauses.has(point) || reached.has(point)) return;
+      reached.add(point);
+      process.stderr.write(`CRASH_HELD ${point}\n`);
+      const release = `${process.env.CRASH_ARM_FILE}.release-${point}`;
+      while (!fs.existsSync(release)) {
+         await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+   };
+   pg.runSQL = async function (this: unknown, sql: string, options?: unknown) {
+      const text = sql.trim();
+      if (/^ALTER TABLE "race1_t" RENAME TO "race1_t_o[0-9a-f]+"$/.test(text)) {
+         await pause("b-before-swap");
+      }
+      const probe =
+         /^SELECT 1 FROM "(race\d_t)_o[0-9a-f]{11}" WHERE 1 = 0$/.exec(text);
+      if (probe) await pause(`a-in-repair:${probe[1]}`);
+      const result = await runSQL.call(this, sql, options);
+      if (
+         process.env.CRASH_HOLD_AT === "race-cut" &&
+         process.env.CRASH_ARM_FILE &&
+         fs.existsSync(process.env.CRASH_ARM_FILE) &&
+         /^ALTER TABLE "(race\d_t)_[0-9a-f]{8}g[0-9a-z]{3}" RENAME TO "\1"$/.test(
+            text,
+         )
+      ) {
+         process.stderr.write("CRASH_HELD race-cut\n");
+         return never;
+      }
+      const drop =
+         /^DROP TABLE IF EXISTS "(race\d_t)_[0-9a-f]{8}g[0-9a-z]{3}"$/.exec(
+            text,
+         );
+      if (drop) await pause(`b-after-start-drop:${drop[1]}`);
+      return result;
    };
 }
 
@@ -193,6 +261,28 @@ if (boundary) {
       "run-file-ready",
       (a, r) => a[1] === "MANIFEST_FILE_READY" && r !== null,
    );
+   // A delta whose range and generation are recorded, held before its
+   // script runs.
+   after(
+      MaterializationTargetRepository.prototype,
+      "write",
+      "run-delta-before-commit",
+      (a) => {
+         const write = a[0] as { phase?: string; deltaRange?: unknown };
+         return write.phase === "building" && write.deltaRange !== undefined;
+      },
+   );
+   // An extract generation written, and recorded so, before the run's
+   // manifest commits.
+   after(
+      MaterializationTargetRepository.prototype,
+      "write",
+      "run-extract-before-manifest",
+      (a) => {
+         const write = a[0] as { phase?: string; kind?: string };
+         return write.phase === "swapped" && write.kind === "extract";
+      },
+   );
    // A run of two targets, held once the first has been swapped onto its
    // served name and before the second is built.
    // A run whose build statement has started, which the spec then stops
@@ -201,12 +291,18 @@ if (boundary) {
    if (
       boundary === "run-between-targets" ||
       boundary === "run-sigterm" ||
-      boundary === "run-interrupt"
+      boundary === "run-interrupt" ||
+      boundary === "run-mid-swap-aside"
    ) {
       const common = Object.getPrototypeOf(DuckDBConnection.prototype) as {
          runSQL: (sql: string, options?: unknown) => Promise<unknown>;
       };
       const runSQL = common.runSQL;
+      if (boundary === "run-mid-swap-aside") {
+         (common as unknown as Record<symbol, unknown>)[
+            Symbol.for("publisher.swapRenamesAside")
+         ] = true;
+      }
       common.runSQL = async function (
          this: unknown,
          sql: string,
@@ -224,6 +320,22 @@ if (boundary) {
             process.stderr.write(`CRASH_HELD ${boundary}\n`);
          }
          const result = await runSQL.call(this, sql, options);
+         // DuckDB swaps by two renames here (below), as a warehouse whose
+         // DDL is not transactional does; this is the state a kill between
+         // them leaves: the served table moved aside to the run's backup
+         // name, the new one still under its staging name, and nothing at
+         // the served name.
+         if (
+            boundary === "run-mid-swap-aside" &&
+            !held &&
+            armFile &&
+            fs.existsSync(armFile) &&
+            /^ALTER TABLE "aside_t" RENAME TO "aside_t_o[0-9a-f]{11}"$/.test(
+               sql.trim(),
+            )
+         ) {
+            await hold("run-mid-swap-aside");
+         }
          if (/RENAME TO\s+"?between_a"?\s*;?/i.test(sql)) {
             await hold("run-between-targets");
          }

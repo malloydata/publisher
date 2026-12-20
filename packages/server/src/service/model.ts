@@ -62,7 +62,7 @@ import { type RenderTagTarget, renderTagTargets } from "./render_tag_targets";
 import { modelInfoOf } from "./model_info";
 import { logger } from "../logger";
 import { readPackageURL } from "../utils";
-import { type QueryAudit } from "./access_record";
+import { type QueryAudit, previewUnrecorded } from "./access_record";
 import {
    type Binding,
    EMPTY_SNAPSHOT,
@@ -569,10 +569,14 @@ export class Model {
       planSourceRollups,
       rollupGateEnforcedAtRead,
    });
-   /** {@link sourceChains}, keyed by the model it was read from. */
+   /**
+    * {@link sourceChains}, keyed by the model it was read from and the
+    * served copy's context its declared ancestors are read under.
+    */
    private sourceChainCache:
       | {
            modelDef: ModelDef | undefined;
+           context: unknown;
            chains: ReadonlyMap<string, readonly string[]>;
         }
       | undefined;
@@ -3808,6 +3812,26 @@ export class Model {
    }
 
    /**
+    * The SQL serving runs for caller query text when a stored table answers
+    * it (ModelServing.routedSql), or undefined when it answers live: what
+    * `/compile`'s `includeSql` shows for text appended to this model. Not the
+    * query boundary, which `/compile` does not apply; every gate applies.
+    */
+   public async routedSql(
+      query: string,
+      givens: QueryRequest["givens"],
+   ): Promise<string | undefined> {
+      if (this.modelType !== "model" || this.isNotebook()) return undefined;
+      return previewUnrecorded((audit) =>
+         this.serving.routedSql(
+            audit,
+            { query, ...(givens ? { givens } : {}) },
+            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+         ),
+      );
+   }
+
+   /**
     * Refuse a request whose value for one of this model's `filter<T>` givens
     * does not parse, with a 400 naming the given and the parser's reason. Run
     * by a query and a notebook cell after their authorize gate, so a denied
@@ -4113,19 +4137,41 @@ export class Model {
    /**
     * Every source's `sourceID` chain in this model, by the source's own: the
     * queried source's chain and the path report's `notConsidered`. Read once
-    * per compile ({@link prepareServedCopy} reads it at load).
+    * per compile ({@link prepareServedCopy} reads it at load). A source
+    * built on a stored source this model holds no node for (an import of an
+    * import, which Malloy records no edge for) has that ancestor on its
+    * chain too, after the ones Malloy records, as the served copy reaches it.
     */
    private sourceChains(): ReadonlyMap<string, readonly string[]> {
       const modelDef = this.modelDef;
+      const context = this.servedCopyContext;
       const cached = this.sourceChainCache;
-      if (cached && cached.modelDef === modelDef) return cached.chains;
+      if (
+         cached &&
+         cached.modelDef === modelDef &&
+         cached.context === context
+      ) {
+         return cached.chains;
+      }
+      const declared = new Map<string, string[]>();
+      if (modelDef && context) {
+         for (const [ancestor, named] of this.declaredAncestors()) {
+            for (const id of named) {
+               declared.set(id, [...(declared.get(id) ?? []), ancestor]);
+            }
+         }
+      }
       const chains = new Map<string, readonly string[]>();
       for (const entry of Object.values(modelDef?.contents ?? {})) {
          if (!isSourceDef(entry)) continue;
          const chain = sourceChain(entry, modelDef);
-         if (chain[0] && !chains.has(chain[0])) chains.set(chain[0], chain);
+         if (!chain[0] || chains.has(chain[0])) continue;
+         const beyond = (declared.get(chain[0]) ?? []).filter(
+            (id) => !chain.includes(id),
+         );
+         chains.set(chain[0], [...chain, ...beyond]);
       }
-      this.sourceChainCache = { modelDef, chains };
+      this.sourceChainCache = { modelDef, context, chains };
       return chains;
    }
 
