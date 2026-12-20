@@ -57,8 +57,11 @@ acceptance belongs to the community usher, a separate agent, not to you.
    Windows and macOS (`cross-platform` label) if it is platform-sensitive.
 3. **Check the patch gates** against the previous release (the checks are in
    [docs/consumer-contract.md](../../../docs/consumer-contract.md)):
-   - the API spec is unchanged;
-   - no error code, reason value, message text or default changes;
+   - run `node scripts/release/patch-gate.mjs <previous tag> --allow <the ledger>` on the fix's
+     head, and again on `main` before announcing; it must exit 0. It fails on any change to the API
+     spec, an error code, a reason value, a message text or a default, and on any addition the
+     ledger's `namedExceptions[].adds` does not list. Record its `--json` output as the step's
+     evidence;
    - the consumer's plan-diff against the patch is clean.
 
    A consumer may classify failures by message text and forward only known reason values, so a

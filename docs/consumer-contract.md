@@ -49,23 +49,66 @@ without access to that repository.
 
 ## Checking a patch
 
-Compare the patch with the previous release tag on the surfaces above:
+Run the patch gate against the previous release tag:
 
 ```bash
-PREV=v0.28.0   # the previous release tag
-git diff --stat "$PREV"..HEAD -- \
-  api-doc.yaml api-doc.v1.yaml \
-  packages/server/src/testdata/errors_mapping.golden.json \
-  packages/server/src/mcp/testdata/tools_list.golden.json \
-  packages/server/src/settings/registry/ \
-  packages/server/src/storage/migrations/ \
-  docs/configuration.md
+node scripts/release/patch-gate.mjs v0.28.0          # the previous release tag; head defaults to HEAD
+node scripts/release/patch-gate.mjs v0.28.0 <head> --allow ledger.json   # the release-state/<version> ledger
+node scripts/release/patch-gate.mjs v0.28.0 --json   # for an agent or the ledger's evidence
 ```
 
-An empty diff passes this part of the gate. A non-empty one fails it unless a reviewer confirms the
-change is not visible to a consumer, such as a comment. Reason types, warning codes and message
-texts in `src/errors.ts` and `src/service/` need a reviewer's read of the diff, because they are not
-all pinned by a golden file. The consumer's own plan-diff against the patch is the last check.
+It reads both trees from git, so it needs no checkout of the tag and runs from any directory of
+the repository. It compares them on every surface in the table above:
 
-TODO: a script that runs this comparison and also diffs the `*Reason` unions and `load-*` codes,
-so the gate needs no reading.
+- the two API specs, by operation, component and top-level key;
+- `errors_mapping.golden.json` by entry and `tools_list.golden.json` by tool, naming the fields that
+  changed, every `message` among them;
+- the settings registry, by key: a changed type, default, kind, alias or secret fails, while a
+  changed `description` or `notes` is a notice;
+- `docs/configuration.md`, by table row: a changed default, variable or flag fails, while the
+  Meaning column and the text outside the tables are notices;
+- the store migrations, by file: a new migration, and lines added to the index and checksum files,
+  are additions; any edit to a shipped migration is a change;
+- the deprecation register, by entry id: a changed stage, version or counted use fails, a changed
+  description is a notice;
+- from the server's TypeScript (parsed, so a comment or a reformat changes nothing): every `*Reason`
+  union and `*_REASONS` list, each `reason: "…"` literal and `reason` property typed as a union, the
+  `load-*` codes, the `*_CODES` constants, each `code: "…"` literal, and each `ERROR_TABLE` row's
+  status, reason, retry and scope;
+- message texts: the two log lines above wherever they occur, and the prose templates in
+  `src/errors.ts`, `src/mcp/error_messages.ts`, `src/mcp/malloy_error_text.ts` and `src/service/`,
+  keyed by the declaration that holds them. A reworded or removed text fails, and so does a new
+  counted log line. A new text, or one that only moved to another declaration, is a notice: it
+  breaks no matcher of the old ones.
+
+It prints added, removed and changed items per surface, and exits 1 when any removal or change, or
+any addition not on an allow list, is found; 0 when none is; 2 when it could not run. Additions are
+listed apart, because a maintainer-approved named exception is additive. `--allow <file>` passes the
+additions it names, never a removal or a change, and warns about an entry that matched nothing.
+`--all` lists every item rather than the first fifteen per list.
+
+The allow file is a JSON list of ids, `{ "allow": [...] }`, a release ledger whose
+`namedExceptions[].adds` are lists of ids, or plain text with one id per line. An `adds` that is
+still a sentence allows nothing, and the gate warns. An id is `<surface>:<item>` as the report
+prints it, and `*` matches any run of characters. A new optional property inside an existing spec
+item or MCP tool, or a new key of a golden entry's response, is its own addition,
+`<item>#<path>`. Anything that tightens what was valid (a new `required` entry or block, `enum`,
+`maxLength`, `additionalProperties: false`) is a change, which no allow file passes. One addition usually shows on several surfaces, so list them all. A new opt-in setting
+with a new reason value and an optional request field, for example:
+
+```text
+settings:auth.bearerTokens
+configuration-doc:Environment variables & CLI flags › `auth.bearerTokens`
+reasons:ErrorReason: UNAUTHENTICATED
+reasons:reason: UNAUTHENTICATED
+errors-golden:UnauthenticatedError
+api:components.schemas.Error#properties.auth
+```
+
+Run the gate once without `--allow` and copy the ids it prints.
+
+What it cannot check: behavior that no listed file records (a status chosen at runtime outside the
+error table, a message built far from where it is sent, a default computed in code rather than the
+registry, although docs/configuration.md's Default column still shows the computed default), message
+texts outside the files above (`src/mcp/tools/`, `src/controller/`) and texts shorter than twelve
+characters, and the consumer's own plan-diff against the patch, which is still the last check.
