@@ -1,56 +1,103 @@
-# `materialization/text/`
+# text
+
+## Purpose
 
 Reads and writes Malloy source text without knowing what materialization
 means: a statement-level lexer, readers that place a declaration or a
-definition in a file, the edits that blank or rewrite one, and the source map
-of a compiled model. Every reader that cannot place what it is asked for
-returns `undefined`, never a guess, and generated text is written through
+definition in a file, the edits that blank or rewrite one, the companion files
+a build or a read declares a source with, and the source map of a compiled
+model. Every reader that cannot place what it is asked for returns
+`undefined`, never a guess. Generated text is written through
 `service/core/malloy_text.ts`'s emitters.
 
-## Modules
+It decides nothing about what to build or serve: planning is
+[`../plan/`](../plan/README.md), building [`../run/`](../run/README.md),
+serving [`../serve/`](../serve/README.md). It never runs SQL.
 
-| Module                 | Responsibility                                                                                                                                                                                                                                                          | Read by                                                                                                                                                                                |
-| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `key_check_text.ts`    | The Malloy text of every key check (`keyCheckPipeline`) and of a key's type probe, each writing its kind's NULL rule                                                                                                                                                    | the build file generator, the rollup planner and its compile                                                                                                                           |
-| `malloy_lexer.ts`      | The statement lexer the rewriters read the author's files with: a thin layer over the one Malloy lexer core (`service/core/malloy_lexer_core.ts`, shared with the caller-text reader) that adds brackets and their depth; its token API is internal to the text readers | every module here; `plan/` (`materialize_build_copy.ts`, `materialize_read_time.ts`); `serve/` (the served copy and its containment)                                                   |
-| `declaration_text.ts`  | Where a top-level source declaration's name ends and its trailing `extend { … }` run begins                                                                                                                                                                             | `plan/` (`materialize_build_copy.ts`, `materialize_read_time.ts`, `stored_base_copy.ts`), `serve/` (the served copy, `declaring_file_variant.ts`), `kept_ancestors.ts`, `read_text.ts` |
-| `definition_cut.ts`    | Where one definition lies in a file, with its annotations, so a rewrite can leave it out                                                                                                                                                                                | `inlined_join_text.ts`                                                                                                                                                                 |
-| `pair_reroot.ts`       | A pair table's source re-rooted as a join over its one stored table, for a downstream built over it: a view, query or extension table                                                                                                                                   | `materialize_build_copy.ts`                                                                                                                                                            |
-| `inlined_join_text.ts` | The text that stands an inlined join_one's stored columns in for the join                                                                                                                                                                                               | the re-root rewriter (`serve/served_copy.ts`), the rollup variant text, the materialize build copy                                                                                     |
-| `kept_ancestors.ts`    | The bases whose trailing `extend` runs a re-root keeps                                                                                                                                                                                                                  | the served copy (`served_copy_serve.ts`); the build side decides its own chain (see the module's header)                                                                               |
-| `field_notes.ts`       | A compiled field's annotation lines, written again on a field Publisher generates                                                                                                                                                                                       | the rollup synthesis, the served copy, the rollup and view legs                                                                                                                        |
-| `persist_blanking.ts`  | The author's files with every source-level `#@` note blanked, by the compiler's spans                                                                                                                                                                                   | `generated_files.ts`                                                                                                                                                                   |
-| `generated_files.ts`   | The Compiler port: compiles generated text over a package's author files and an overlay, never running it; reads an author file as the compile reads it; maps a failed companion to the sources it leaves out                                                           | every companion compiler in `plan/` and the build plan, `serve/declaring_file_variant.ts`, the facade (`index.ts`), `package_files.ts`                                                 |
-| `package_files.ts`     | The Compiler port over a package's files on disk, through the server's model runtime; kept apart so the load worker never loads it                                                                                                                                      | the build plan on the main thread, the served copy, the rollup and view legs                                                                                                           |
-| `source_map.ts`        | One read-only description of a model's sources, and the one walk of a source's chain                                                                                                                                                                                    | plan, run and serve; `model.ts` and `query_serving.ts`                                                                                                                                 |
-| `persist_build_ids.ts` | The build ID Malloy files a persistent struct's table under, the walk that finds every struct marked persistent beneath a compiled struct, and whether a composite source is among them                                                                                 | read admission (`serve/`), the index reach in `plan/`                                                                                                                                  |
-| `author_model.ts`      | One view of a compiled author model for code that reads its text: sources by name, a sourceID index, declaration and file text                                                                                                                                          | the build (`run/source_build.ts`), the served copy, `serve/bindings.ts`                                                                                                                |
-| `read_text.ts`         | The Malloy that declares a source over a stored table: the persisted-view and rollup build companions, a rollup's merged measures, the companion URLs, and the notes a variant carries onto a view                                                                      | the companion compilers in `plan/`, the rollup and view legs (`serve/`)                                                                                                                |
+## Interface
 
-## Dependency rule
+Inside `materialization/`, `plan/`, `run/`, `serve/` and the facade import
+these files directly. Outside, rule R10 allows only `index.ts` and `domain/`;
+the one exception is `SourceMap` and `sourceChain` from
+[`source_map.ts`](./source_map.ts), read by `service/package/model.ts` and
+`service/query/query_serving.ts` under entries in
+`packages/server/materialization_allowlists.mjs` that are meant to go away.
 
-May import: itself, `domain/`, `model/ir`, `service/core/malloy_text.ts`,
-`service/core/overlay_key.ts`, `service/core/annotations/annotation_reader.ts`,
-`service/core/annotations/annotations.ts`, `service/model/model_runtime.ts`,
-`service/core/malloy_lexer_core.ts`, `service/core/source_identity.ts` and
-`service/model/compile_facts.ts` (rule R6). It reads the compiled IR only through
-`model/ir`. Only `generated_files.ts` and `package_files.ts` compile: they are the
-module's only makers of a Malloy runtime (`layer_rules.spec.ts` checks it), over the
-package's files or a runtime factory a host hands it, and it never runs SQL.
-Every other module here is handed its text or its file reader.
+| File                   | Main exports                                                                                                  | Read by                                                                                                                |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `source_map.ts`        | `SourceMap`, `SourceNode`, `sourceChain`, `reachableSourceIDs`, `reachPersisted`                              | plan, run, serve, the facade; `package/model.ts`, `query/query_serving.ts`                                             |
+| `generated_files.ts`   | `GeneratedFiles`, `companionFailure`, `companionOmissions`, `declaredInModel`                                 | `index.ts`, the companion compilers in `plan/`, `serve/declaring_file_variant.ts`, `package_files.ts`                  |
+| `package_files.ts`     | `packageFiles`, `servedPackageFiles`                                                                          | `plan/build_plan_compile.ts`; `serve/` (`declaring_file_variant.ts`, `rollup_variants.ts`, `served_copy_serve.ts`)     |
+| `read_text.ts`         | persisted-view and rollup companion files and URLs, `rollupBuildCopyText`, `emitMeasureExpr`, `viewNoteTexts` | plan, run, serve, the facade                                                                                           |
+| `declaration_text.ts`  | `declarationSpans`, `TextEdit`, `applyEdits`, the dimension, rename and `except:` rewrites                    | `plan/` (materialize build copy, compile, read time, stored base copy); `serve/` (served copy, declaring-file variant) |
+| `malloy_lexer.ts`      | `isName`, `offsetOf`, a bracket-aware layer over `core/malloy_lexer_core.ts`                                  | every text reader here; `plan/materialize_build_copy.ts`, `plan/materialize_read_time.ts`; the served copy in `serve/` |
+| `key_check_text.ts`    | `keyCheckPipeline`, `keyTypeProbePipeline`                                                                    | `plan/build_file_generator.ts`, `plan/rollup_plan.ts`, `plan/rollup_compile.ts`                                        |
+| `inlined_join_text.ts` | the text that stands an inlined join_one's stored columns in for the join                                     | `plan/materialize_build_copy.ts`, `serve/served_copy.ts`, `serve/rollup_variant_text.ts`                               |
+| `kept_ancestors.ts`    | `keptAncestorChain`, `confirmedAncestors`: the bases whose trailing `extend` runs a re-root keeps             | `serve/served_copy_serve.ts`                                                                                           |
+| `pair_reroot.ts`       | `pairRerootJoins`, `pairRerootBase`: a pair's source re-rooted over its stored table                          | `plan/materialize_build_copy.ts`                                                                                       |
+| `field_notes.ts`       | `fieldNotes`, `noteSource`: a compiled field's annotations, written again on a generated field                | `plan/rollup_plan.ts`; serve's served copy, rollup and view variants                                                   |
+| `persist_blanking.ts`  | the author's files with every source-level `#@` note blanked                                                  | `generated_files.ts`, `plan/materialize_compile.ts`                                                                    |
+| `persist_build_ids.ts` | `buildIdOf`, `persistentStructs`, `scanStruct`                                                                | `plan/index_upstreams.ts`, `serve/admission_lookup.ts`                                                                 |
+| `author_model.ts`      | a compiled author model read for its text: sources by name, declaration and file text                         | `run/source_build.ts`, `serve/bindings.ts`, `serve/served_copy_serve.ts`                                               |
+| `definition_cut.ts`    | `definitionCutAt`: where one definition lies in a file, with its annotations                                  | `inlined_join_text.ts`                                                                                                 |
 
-## The Compiler port
+## Domain model
+
+This directory owns no records. Its working types:
+
+- **`SourceMap` / `SourceNode`** ([`source_map.ts`](./source_map.ts)): a
+  model's declarations by `sourceID`, with a per-model name index. It is
+  built once per compiled model and memoized on the `ModelDef`'s identity.
+  `sourceChain` is the one walk of a source's extend chain.
+- **`GeneratedFiles`** ([`generated_files.ts`](./generated_files.ts)): the
+  Compiler port, described below. `CompanionFailure` names what a failed
+  companion compile leaves out.
+- **`TextEdit`** ([`declaration_text.ts`](./declaration_text.ts)): a span
+  and its replacement; rewrites return a list of these and `applyEdits`
+  applies them.
+
+The materialization concepts the text expresses (stored tables, rollups,
+persisted views) are defined in [`../README.md`](../README.md#domain-model)
+and [`docs/materialization.md`](../../../../../../docs/materialization.md).
+
+## Architecture
+
+### The Compiler port
 
 `GeneratedFiles` is how plan, run and serve compile text they generate. A
-caller writes its files into an overlay, keyed as the compiler asks for them,
-and compiles an entry file over the author's package; a generated file's
-`import` of the author's model resolves because it is served at a URL beside
-it, while it never appears among the package's models. A companion that fails
-reports what it leaves out through `companionOmissions`, one reason per
-companion kind.
+caller writes its files into an overlay, keyed as the compiler asks for
+them, and compiles an entry file over the author's package. A generated
+file's `import` of the author's model resolves because it is served at a URL
+beside it, while it never appears among the package's models. A companion
+that fails reports what it leaves out through `companionOmissions`.
+`GeneratedFiles.over` takes a runtime factory: a host's (the load worker's)
+or the package's files on disk (`package_files.ts`). `package_files.ts` is
+kept apart so the load worker never loads it.
 
-## Where things are added
+`generated_files.ts` and `package_files.ts` are the only files in
+`materialization/` that make a Malloy runtime (`../layer_rules.spec.ts`
+checks it). Every other file here is handed its text or its file reader.
 
-A new rewrite is a text edit here, written through `malloy_text.ts`; a new
-reader of a declaration's shape goes beside `declaration_text.ts`, on the
-lexer, so two writers never disagree about which text a statement holds.
+### Readers and rewriters
+
+`malloy_lexer.ts` is the statement lexer every text reader uses, so two
+readers never disagree about which text a statement holds. A new reader of a
+declaration's shape goes beside `declaration_text.ts`, on the lexer.
+
+### State and dependencies
+
+The only state is `SourceMap`'s per-model memo (a `WeakMap`). No locks, no
+persistence, no settings (rule H6), no logging (rule H5).
+
+Imports (rule R6): itself, `domain/`, `model/ir`, `core/malloy_text.ts`,
+`core/overlay_key.ts`, `core/annotations/annotation_reader.ts`,
+`core/annotations/annotations.ts`, `model/model_runtime.ts`,
+`core/malloy_lexer_core.ts`, `core/source_identity.ts` and
+`model/compile_facts.ts`. It reads the compiled IR only through `model/ir`.
+
+## Where to start reading
+
+1. [`source_map.ts`](./source_map.ts)
+2. [`generated_files.ts`](./generated_files.ts)
+3. [`declaration_text.ts`](./declaration_text.ts)
+4. [`read_text.ts`](./read_text.ts)

@@ -1,158 +1,152 @@
-# service/
+# service
 
-The server's domain: what Publisher serves, how it is loaded, bound, queried and materialized, and the
-locks that keep it consistent. The design of record is
-[`docs/design/server-domain.md`](../../../../docs/design/server-domain.md); this file is the entry point
-for learning that model through the code. It says what each concept is, in the design's words, and
-**where its code lives on `main` today**, which is often not where the design's module map
-([§4.1](../../../../docs/design/server-domain.md#41-module-map)) puts it.
+## Purpose
 
-**Read this first:** most of the Environment aggregate still lives in a few large files at the top of
-this directory, not in a directory of its own. `environment.ts` (about 12,800 lines) holds the
-`Environment` class and with it the connection set, the binding sites, the input re-checks, the
-package workspace and the status projection that §4.1 plans as separate modules. `environment_store.ts`
-(about 5,100) is the Server root, `package.ts` (about 7,400) the Copy, and `model.ts` (about 4,800) the
-compiled model. Around them sit about 170 smaller top-level files, grouped by nothing but their names;
-none of §4.1's new directories (`environment/`, `core/`) exists yet.
+The server's domain: what Publisher serves, and how it is loaded, bound, queried, governed and
+materialized. The design of record is [`docs/design/server-domain.md`](../../../../docs/design/server-domain.md).
+`service/` holds no loose files: each concept has a directory.
 
-## The model in brief
+It does not speak a protocol. The REST controllers are in [`../controller/`](../controller/), the MCP
+tools in [`../mcp/`](../mcp/), Express wiring in [`../routes/`](../routes/), and the use cases they share
+in [`../usecases/`](../usecases/). Process start and wiring are in [`../boot/`](../boot/). The store's
+drivers and records are in [`../storage/`](../storage/), settings in [`../settings/`](../settings/), and
+the retrieval index behind `get_context` in [`../retrieval/`](../retrieval/).
 
-**The tree** ([§1.1](../../../../docs/design/server-domain.md#11-the-tree-sd-k-d1)):
-Server root → Environment → Package → Version → Copy. `EnvironmentNode` and `PackageNode` carry
-`life: creating | live | deleting | dead`
-([§1.2](../../../../docs/design/server-domain.md#12-identities-registries-and-object-life-sd-k-d2)).
-A `VersionSlot` has no `life`: its `PackageNode` makes it when first asked and drops it once it is
-idle (`releaseSlot`, `releaseIdleSlots`); a Copy has none either.
+## Interface
 
-| Concept                     | What it is                                                                           | Where it lives today                                                                                                                                                                                                                                                                                                             |
-| --------------------------- | ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Server root**             | the environment registry, the store, boot and config                                 | `environment_store.ts` (`EnvironmentStore`); `environment_node.ts` (`EnvironmentRegistry`, `EnvironmentNode`: the `server` and `environment` locks); `registry_keys.ts` (`EnvironmentKey`, `PackageKey` codecs); `environment_ports.ts` (the narrow roles adapters take); `store_rows_missing.ts` (boot check); `theme_store.ts` |
-| **Environment**             | one environment: its packages, connections, destinations, and everything per version | `environment.ts` (`Environment`). Not yet split: see "The Environment today" below                                                                                                                                                                                                                                               |
-| **Package** (`PackageNode`) | a package name in an environment: its version slots, `scope`, `latest`, lifecycle    | `package_node.ts` (`PackageNode`, `PackageRegistry`: the `packages`, `package` and `packagePlacement` locks); `package_lifecycle.ts` (`PackageLifecycle`, `PackageLoadTracker`); `latest` and the version rules in `versions/version_service.ts`                                                                                 |
-| **Version** (`VersionSlot`) | one version, or an unversioned package's one copy: row, files, owner, runtime state  | `version_slot.ts` (`VersionSlot`, `VersionPhase`, `LEGAL_FROM`, the `versionSlot` and `versionSlotFiles` locks); `versions/` (rows, files, the resident-copy cache, the owner)                                                                                                                                                   |
-| **Copy**                    | a compiled package value, swapped freely; the `Package` class                        | `package.ts` (`Package`), with `package_load_*.ts`, `package_manifest.ts`, `package_memory_governor.ts`; one `Model` (`model.ts`) per model file; compilation runs in `../package_load/` (the load worker)                                                                                                                       |
+Most subdirectories are modules with declared public files, listed in `MODULE_PUBLIC`
+([`module_public.mjs`](../../module_public.mjs), lint rule R21). A file outside a module imports only
+those. `core/`, `model/`, `governance/`, `reports/` and `deprecated/` are open libraries: every file is
+public, and the layer rules hold them instead. `environment/` and `materialization/` declare their
+surfaces in their own lint rules (R18 and R10 in [`eslint.config.mjs`](../../eslint.config.mjs)).
 
-A Copy is not an aggregate. The resident copy of a version is `VersionCache.peek`
-(`versions/version_cache.ts`), never mirrored on the slot.
+The main doors, by caller:
 
-**The VersionSlot** ([§1.5](../../../../docs/design/server-domain.md#15-the-versionslots-runtime-state-and-the-binding)).
-The per-version state that used to be maps on `Environment` is now fields of `VersionSlot`: `inputs`
-(applied generation, last verdicts, host refusals, re-check timers), `retries`, `bindAttempts`,
-`builds`, `copies`, `owner`. `apply(event)` is the only mutator of its phase, checked against `LEGAL_FROM`, and also applies the
-cleanup events (`recordDiscarded`, `packageRetired`, `hostMarkCleared`, `delete`); `environment.ts`
-writes `inputs.*`, `retries` and `builds.inFlight` directly. Not a v1 Slot:
-a VersionSlot is always one version, whatever the package's `scope`.
+- `boot/`, `controller/`, `mcp/` and `usecases/` reach the server root through
+  [`server_root/environment_store.ts`](./server_root/environment_store.ts) (`EnvironmentStore`) and the
+  narrow roles in [`server_root/environment_ports.ts`](./server_root/environment_ports.ts). A few still
+  import `service/environment/environment` directly; those are allowlisted R16 violations in
+  `eslint.config.mjs`, to be removed.
+- Queries run through [`query/model_serving.ts`](./query/model_serving.ts); `/compile` through
+  [`compile/compile_source.ts`](./compile/compile_source.ts).
+- Materialization is entered through [`materialization/index.ts`](./materialization/index.ts) and
+  `materialization/domain/`.
+- `retrieval/` reads compiled packages through `package/` (`Package`, `Model`) and
+  `server_root/environment_ports.ts`, the access controls through `governance/`, and its manifest
+  settings through [`package/package_retrieval_settings.ts`](./package/package_retrieval_settings.ts).
 
-**The run aggregate** ([§1.6](../../../../docs/design/server-domain.md#16-the-run-aggregate-and-the-host-contract)).
-A materialization run, its lease, its abort and its tables. In `materialization/run/`:
-`run_lifecycle.ts` (`VALID_TRANSITIONS`, cancellation, the settle), `materialization_service.ts`,
-`table_claims.ts` (`TableClaims`: write and drop claims, run metadata, the `tableSet` lock),
-`table_ownership.ts` (the `tableName` lock), `reclaimer.ts`, `manifest_committer.ts`. The TableSet is
-a term of the model only; its state stays in `TableClaims`.
+Each child README names its own entry points and callers.
 
-**Ownership** ([§1.4](../../../../docs/design/server-domain.md#14-ownership)). Who controls a version:
-`standalone` or `host:<id>`. `versions/version_owner.ts` (`VersionOwner`, `ownerPolicy`) and the
-`VersionSlot.owner` field; `Environment` still answers host ownership in several places
-(`isHostOwned` in `environment.ts`).
+## Domain model
 
-**Binding**. What a loaded copy serves: the database tables its models compile over and the extract
-generations they read. `binding/` (`BindingCoordinator`, the one writer; `BIND_POLICY`, one row per bind
-site; `binding_sources.ts`); the per-copy facts in `materialization/binding_lifecycle.ts`; the binding
-records in `inputs/binding_record.ts`. The bind sites themselves are still mostly methods of
-`Environment` ([§4.2](../../../../docs/design/server-domain.md#42-seams), "Binding").
+The tree is Server root → Environment → Package → Version → Copy
+([§1.1](../../../../docs/design/server-domain.md#11-the-tree-sd-k-d1)).
 
-**Inputs and contracts** ([`docs/inputs.md`](../../../../docs/inputs.md)). A version's input contracts
-and the binding check that holds each input to its contract: `inputs/`. The re-checks and refused-input
-timers that act on a version are `Environment` methods over `VersionSlot.inputs`.
+| Concept                     | What it is                                                                      | Where                                                                                                    |
+| --------------------------- | ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| **Server root**             | the environment registry, the store, boot and config                            | [`server_root/`](./server_root/README.md) (`EnvironmentStore`, `EnvironmentRegistry`, `EnvironmentNode`) |
+| **Environment**             | one environment: its packages, connections, destinations, per-version state     | [`environment/`](./environment/README.md) (`Environment`)                                                |
+| **Package** (`PackageNode`) | a package name in an environment: its version slots, `latest`, lifecycle        | `environment/package_node.ts`                                                                            |
+| **Version** (`VersionSlot`) | one version, or an unversioned package's one copy: phase, inputs, builds, owner | `environment/version_slot.ts`; rows, files, cache and owner in [`versions/`](./versions/README.md)       |
+| **Copy**                    | a compiled package value; the `Package` class and its `Model`s                  | [`package/`](./package/README.md); compilation runs in the load worker, `package/load/`                  |
 
-**Materialization** ([`docs/materialization.md`](../../../../docs/materialization.md),
-[`docs/extracts.md`](../../../../docs/extracts.md)). Stored tables and extracts: `materialization/`
-(its own README is the domain model of record) and `extracts/`.
+`EnvironmentNode` and `PackageNode` carry `life: creating | live | deleting | dead` (`Life`, in
+`environment/version_slot.ts`). A `VersionSlot` moves through `VersionPhase`, checked against
+`LEGAL_FROM`. The resident copy of a version is held by `VersionCache` (`versions/version_cache.ts`),
+not by the slot.
 
-**Sessions** ([`docs/database-sessions.md`](../../../../docs/database-sessions.md)). Database sessions,
-pooled per connection by the broker: `sessions/`. DuckDB's own instances and sessions (one instance per
-file, the lockdown, the statement gate, destination sessions, memory) are the top-level `duckdb_*.ts`,
-`destination_session*.ts` and `statement_*.ts` files.
+The rest of the model, each with its own README: binding (`environment/binding/`), inputs and their
+contracts (`inputs/`, [`docs/inputs.md`](../../../../docs/inputs.md)), stored tables and extracts
+(`materialization/`, `extracts/`, [`docs/materialization.md`](../../../../docs/materialization.md),
+[`docs/extracts.md`](../../../../docs/extracts.md)), access control (`governance/`), database sessions
+(`sessions/`, [`docs/database-sessions.md`](../../../../docs/database-sessions.md)), and connections
+(`connections/`).
 
-**Connections and governance.** A connection's build, config and type are `connection.ts`,
-`connection_config.ts`, `connection_type.ts` and `dialects/` (one module per connection type). Access
-control is split between `governance/` (the gate record, givens, the query governor, `ir/`) and
-top-level files: `authorize*.ts`, `gate_*.ts`, `filter_binding_guard.ts`, `caller_joins.ts`,
-`classification*.ts`, `surface_view.ts`, `access_record.ts`.
+## Architecture
 
-**The query path.** `model.ts` (`Model.runQuery`) → `model_serving.ts` (the pipeline) →
-`query_serving.ts` and `query_router.ts` (which leg answers) → `query_execution.ts` (run and serialize).
-`run_model_query.ts` is the part REST and MCP share. `/compile` is `compile_source.ts`.
+### Subdirectories
 
-### The Environment today
+| Directory                                         | Holds                                                                                       |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| [`server_root/`](./server_root/README.md)         | the environment registry, the store, boot checks, health, the theme row                     |
+| [`admin/`](./admin/README.md)                     | the admin API's domain: DuckLake catalogs and table loads                                   |
+| [`environment/`](./environment/README.md)         | the Environment aggregate, `PackageNode`, `VersionSlot`, and `binding/`                     |
+| [`package/`](./package/README.md)                 | the Copy: `Package`, `Model`, lifecycle, gates, PATCH, memory governor, the load worker     |
+| [`versions/`](./versions/README.md)               | version rows, files, the resident-copy cache, the owner                                     |
+| [`package_sources/`](./package_sources/README.md) | where a package's files come from (local, git, HTTPS, GCS, S3, Azure)                       |
+| [`compile/`](./compile/README.md)                 | `/compile`: caller-submitted text compiled against a package                                |
+| [`query/`](./query/README.md)                     | the query path once a model resolves: pipeline, routing, execution, limits, timeouts        |
+| [`model/`](./model/README.md)                     | compiling one model file, its load checks, and `ir/`, the compiled-IR reader                |
+| [`governance/`](./governance/README.md)           | gates, givens, filters, classification, the access record                                   |
+| [`reports/`](./reports/README.md)                 | what makes a file a report: `## artifact`, manifest, lint                                   |
+| [`entities/`](./entities/README.md)               | what a compiled model file exposes, for discovery                                           |
+| [`materialization/`](./materialization/README.md) | stored tables: plan, build, serve                                                           |
+| [`extracts/`](./extracts/README.md)               | `#(extract)`: describing origins, binding readers                                           |
+| [`inputs/`](./inputs/README.md)                   | input contracts and the binding check                                                       |
+| [`address/`](./address/README.md)                 | stored-table addresses and the hash primitives                                              |
+| [`connections/`](./connections/README.md)         | connection build, config, credentials, metadata; `types/` is one module per connection type |
+| [`duckdb/`](./duckdb/README.md)                   | Publisher's DuckDB instances: lockdown, session setup, memory, the statement gate           |
+| [`sessions/`](./sessions/README.md)               | database sessions pooled per connection by the broker                                       |
+| [`syncs/`](./syncs/README.md)                     | an environment's dlt syncs                                                                  |
+| [`skills/`](./skills/README.md)                   | bundled and package skills                                                                  |
+| [`logs/`](./logs/README.md)                       | the log store and the built-in logs environment                                             |
+| [`deprecated/`](./deprecated/README.md)           | retired formats still read (`.malloynb`, `explores`, retired manifest keys)                 |
+| [`core/`](./core/README.md)                       | leaf utilities: Malloy text, identity, quoting, deadlines; `annotations/`                   |
+| [`locks/`](./locks/README.md)                     | `Lock`, ranks, the test-only held set                                                       |
 
-`Environment` composes what §4.1 plans as separate modules. Where each planned seam is now:
+The layering, top to bottom, is the plan in
+[`docs/design/server-structure.md` §2](../../../../docs/design/server-structure.md#2-target-tree):
+`server_root/` and `admin/`, then `environment/`, then `package/` and `compile/`, then `query/`, then
+the subdomains (`materialization/`, `extracts/`, `inputs/`, `versions/`, `connections/`, `duckdb/`,
+`sessions/` and the rest), then `model/`, `governance/` and `reports/`, then `core/`, with `locks/`
+at the bottom.
 
-| Planned (§4.1, §4.2)                                | Today                                                                                                                                        |
-| --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `package_node.ts`, `version_slot.ts`                | built, as top-level files                                                                                                                    |
-| `plan_refresh_queue.ts` (`PlanRefreshQueue`)        | built, top-level; `Environment` holds one                                                                                                    |
-| `binding/` (`BindingCoordinator`, `BindingSources`) | built as `service/environment/binding/`; the bind sites that call it are still mostly `Environment` methods                                              |
-| `connection_set.ts` (`ConnectionSet`)               | not built: `apiConnections`, `destinations`, both Malloy configs, `connectionGeneration` and the `connections` lock are `Environment` fields |
-| `inputs_coordinator.ts`                             | not built: `recheckVersion` and the refused-recheck timers are `Environment` methods                                                         |
-| `package_workspace.ts`                              | not built: staging, swap, rollback and model-file writes are `Environment` methods                                                           |
-| `status_projection.ts`                              | partly: `status_snapshot.ts` holds the version rows; the rest is `Environment` methods                                                       |
+### Locks
 
-## Locks
+The ranks are `LOCK_RANKS` in [`locks/ranks.ts`](./locks/ranks.ts)
+([§2.1](../../../../docs/design/server-domain.md#21-ranks)). A lock is a `Lock` (or `KeyedLock`) field on
+what it guards, taken with `run(fn)` or `acquire()`, nesting by hand in rank order. Top to bottom:
 
-The ranks are in `locks/ranks.ts` ([§2.1](../../../../docs/design/server-domain.md#21-ranks)); a lock
-is a `Lock` field on what it guards, and each owner takes it with `lock.run(fn)` or `acquire()`,
-nesting by hand in rank order. Of `locks/index.ts`, only `locks.detach` has production callers;
-`locks.with` and `locks.within` are exercised only by `locks.spec.ts`. Top to bottom: `server` 5 (`EnvironmentRegistry`),
-`environment` 10 (`EnvironmentNode`), `connections` 20 (a field of `Environment`), `packages` 25
-(`PackageRegistry`), `package` 30 and `packagePlacement` 47 (`PackageNode`), `versionSlot` 40 and
-`versionSlotFiles` 45 (`VersionSlot`), `tableSet` 50 (`TableClaims`, keyed by package), `tableName` 60
-(`table_ownership.ts`, keyed by `leafKey`), `themeStore` 85, `storeConn` 95 (`storage/`) and
-`statementGate` 96 (`duckdb_statement_gate.ts`). A lock is taken only while every lock held has a lower
-rank; peers of one rank go in key order. Under test, `locks/held.ts` throws `LockOrderError` on any
-other nest; nothing of it runs in production. The Postgres advisory locks (`adminSchema`,
-`adminTable`) and the admission slots are not ranked here.
+| Lock               | Rank | Owner                                                        |
+| ------------------ | ---: | ------------------------------------------------------------ |
+| `server`           |    5 | `EnvironmentRegistry` (`server_root/environment_node.ts`)    |
+| `environment`      |   10 | `EnvironmentNode` (`server_root/environment_node.ts`)        |
+| `connections`      |   20 | `Environment` (`environment/environment.ts`)                 |
+| `packages`         |   25 | `PackageRegistry` (`environment/package_node.ts`)            |
+| `package`          |   30 | `PackageNode`                                                |
+| `versionSlot`      |   40 | `VersionSlot`                                                |
+| `versionSlotFiles` |   45 | `VersionSlot`                                                |
+| `packagePlacement` |   47 | `PackageNode`                                                |
+| `tableSet`         |   50 | `TableClaims` (`materialization/run/table_claims.ts`), keyed |
+| `tableName`        |   60 | `materialization/run/table_ownership.ts`, keyed              |
+| `themeStore`       |   85 | `server_root/theme_store.ts`                                 |
+| `duckdbInstance`   |   93 | `duckdb/duckdb_lockdown.ts`, keyed by instance               |
+| `storeConn`        |   95 | the store's DuckDB and Postgres drivers (`../storage/`)      |
+| `statementGate`    |   96 | `duckdb/duckdb_statement_gate.ts`                            |
 
-## Subdirectories
+A lock is taken only while every lock held has a lower rank, or the same rank in key order. Under test, `locks/held.ts` throws
+`LockOrderError` on any other nest. The Postgres advisory locks and the admission slots are not ranked
+here.
 
-| Directory                                         | Holds                                                                 |
-| ------------------------------------------------- | --------------------------------------------------------------------- |
-| [`binding/`](./environment/binding/README.md)                 | the one writer of what a loaded copy serves, and its bind policy      |
-| [`deprecated/`](./deprecated/README.md)           | retired formats still read (`.malloynb`, `explores`)                  |
-| [`dialects/`](./connections/types/README.md)               | the connection-type registry, one module per type                     |
-| [`entities/`](./entities/README.md)               | what a compiled model file exposes, for discovery                     |
-| [`extracts/`](./extracts/README.md)               | `#(extract)`: describing origins, binding readers                     |
-| [`governance/`](./governance/README.md)           | gates, givens, the query governor, the compiled-IR readers (`ir/`)    |
-| [`inputs/`](./inputs/README.md)                   | input contracts and the binding check                                 |
-| [`locks/`](./locks/README.md)                     | `Lock`, ranks, the acquisition point, the test-only held set          |
-| [`logs/`](./logs/README.md)                       | the log store and the built-in logs environment                       |
-| [`materialization/`](./materialization/README.md) | stored tables and extract builds, and serving from them               |
-| [`package_sources/`](./package_sources/README.md) | where a package's files come from (local, git, GCS, S3, Azure, HTTPS) |
-| [`sessions/`](./sessions/README.md)               | the session broker                                                    |
-| [`skills/`](./skills/README.md)                   | bundled and package skills                                            |
-| [`versions/`](./versions/README.md)               | version rows, files, the resident-copy cache, the owner               |
+### Rules
 
-## Seams and rules
+The import graph is held by the `publisher/import-direction` lint rule (`eslint.config.mjs`), with
+[`../import_direction.spec.ts`](../import_direction.spec.ts) and
+[`../import_cycles.spec.ts`](../import_cycles.spec.ts):
 
-The import graph is held by the `publisher/import-direction` lint rule (`IMPORT_DIRECTION_RULES` in
-`packages/server/eslint.config.mjs`) and `src/import_cycles.spec.ts`
-([§4.3](../../../../docs/design/server-domain.md#43-layering)). For this directory:
+- Nothing here imports an adapter (`mcp/`, `controller/`, `routes/`) (R1) or `retrieval/` (R4).
+- An adapter never imports `service/environment` (R16), apart from the allowlisted pairs.
+- `core/` imports only `core/`, `materialization/domain`, `settings/`, `locks/` and a few leaves (R15), apart from three allowlisted pairs ([`core/README.md`](./core/README.md)).
+- `materialization/` never imports `versions/` (R17); outside it, import only its `index.ts` and
+  `domain/` (R10).
+- Only `locks/` imports `async-mutex` (R19).
+- `address/digest.ts` imports nothing from `src/` (R20).
+- New module-level state is refused (`publisher/module-state`, shrink-only allowlist).
 
-- Nothing here imports an adapter (`mcp/`, `controller/`, `routes/`) or `retrieval/` (R1, R4).
-- An adapter reaches the environment through `environment_ports.ts`, never `environment.ts` (R16;
-  today's exceptions are allowlisted). R18 already guards the planned `service/environment/`
-  directory, which does not exist yet.
-- Only `locks/` imports `async-mutex` (R19). New module-level state is refused
-  (`publisher/module-state`, `module_state_allowlist.mjs`, shrink-only).
-- Outside `materialization/`, import only its `index.ts` and `domain/` (R10).
-- There is no value-import cycle; the directory graph's largest cycle is pinned in
-  `import_cycles.spec.ts`.
+## Where to start reading
 
-## Where the design is ahead of the code
-
-The design's own status lines lag `main` in places: `version_slot.ts`, `package_node.ts`,
-`environment_node.ts`, `registry_keys.ts`, `locks/` and lint rules R15 to R19 exist. What is still only
-planned: the `environment/` and `core/` directories, `ConnectionSet`, the inputs coordinator, the
-package workspace, composite 1's lock release and the after-release events
-([§3](../../../../docs/design/server-domain.md#3-composites-and-events)). See
-[what is on main and what is planned](../../../../docs/design/server-domain.md#what-is-on-main-and-what-is-planned).
+1. [`server_root/environment_store.ts`](./server_root/environment_store.ts): boot and the environment registry.
+2. [`environment/environment.ts`](./environment/environment.ts) with
+   [`environment/version_slot.ts`](./environment/version_slot.ts): one environment and one version's state.
+3. [`package/package.ts`](./package/package.ts): the compiled Copy.
+4. [`query/model_serving.ts`](./query/model_serving.ts): how a query is answered.
