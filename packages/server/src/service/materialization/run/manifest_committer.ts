@@ -26,7 +26,7 @@ import {
    newestIncrementalEntries,
    rebuiltSince,
    type WrittenGeneration,
-   writtenGenerationsIn,
+   generationsRecordedBy,
    ServingReader,
    newestServingEntries,
    SUPERSEDED_TABLES_KEY,
@@ -509,10 +509,10 @@ export class ManifestCommitter {
    }
 
    /**
-    * Every generation (domain/serving_line.ts, writtenGenerationsIn) every
-    * run of the package but `excludeId` wrote, whatever its status: its
-    * write records' and those of the targets a reclaim dropped, committed or
-    * not, which a standalone run mints past.
+    * Every generation (domain/serving_line.ts, generationsRecordedBy) every
+    * run of the package but `excludeId` recorded, whatever its status: its
+    * write records', those of the targets a reclaim dropped, and those its
+    * manifest names, committed or not, which a standalone run mints past.
     */
    async writtenGenerations(
       environmentId: string,
@@ -524,7 +524,7 @@ export class ManifestCommitter {
          [];
       return list
          .filter((m) => m.id !== excludeId)
-         .flatMap((m) => writtenGenerationsIn(m.metadata ?? null));
+         .flatMap((m) => generationsRecordedBy(m));
    }
 
    /**
