@@ -76,6 +76,7 @@ import {
    tableNamesIn,
    WRITES_TABLES_KEY,
    withWriteTargets,
+   withForgottenGenerations,
    writeTargetsIn,
    type WriteTarget,
 } from "../domain/serving_line";
@@ -2039,10 +2040,17 @@ export class Reclaimer {
       );
       const current = await this.repository.getMaterializationById(m.id);
       if (!current) return;
-      const kept = writeTargetsIn(current.metadata ?? null).filter(
-         (t) => !dropped.has(recordedTableKey(t)),
+      const targets = writeTargetsIn(current.metadata ?? null);
+      const kept = targets.filter((t) => !dropped.has(recordedTableKey(t)));
+      // A dropped table is forgotten, its generation is not: a standalone
+      // run's minter still mints past the number it was written at.
+      const metadata = withWriteTargets(
+         withForgottenGenerations(
+            current.metadata ?? null,
+            targets.filter((t) => dropped.has(recordedTableKey(t))),
+         ),
+         kept,
       );
-      const metadata = withWriteTargets(current.metadata ?? null, kept);
       if (owed.length === 0) metadata[SWEPT_RECLAIMED_KEY] = true;
       await this.repository.updateMaterialization(m.id, { metadata });
       if (owed.length > 0 && !deadline.aborted) {

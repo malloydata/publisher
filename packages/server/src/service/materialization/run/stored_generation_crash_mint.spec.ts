@@ -28,8 +28,9 @@ import { serviceOverEnvironment } from "../../../test_helpers/materialization_se
 import { Environment } from "../../environment";
 import { parsePackageName } from "../../identity";
 import type { ManifestEntry } from "../domain/types";
-import { writeRecordsIn } from "../domain/serving_line";
+import { writeRecordsIn, writtenGenerationsIn } from "../domain/serving_line";
 import { MaterializationService } from "./materialization_service";
+import { INTERRUPTED_RUN_ERROR } from "../../../storage/DatabaseInterface";
 
 const ENV = "e1";
 const ENV_ID = "env-1";
@@ -43,6 +44,11 @@ const MODEL = `source: ev is warehouse.table('ev')
 
 #(materialize) name="sg_full"
 source: ev_full is ev extend {
+  measure: total is amt.sum()
+}
+
+#(materialize)
+source: ev_auto is ev extend {
   measure: total is amt.sum()
 }
 
@@ -173,7 +179,7 @@ describe("a standalone run's generation after a build that swapped in and never 
       failNextCommit();
       const crashed = await standalone("ev_full", { forceRefresh: true });
       expect(crashed.status).toBe("FAILED");
-      // It recorded the generation it wrote before it built.
+      // Its write records name the generation it wrote.
       expect(
          writeRecordsIn(crashed.metadata ?? null).filter(
             (r) => r.sourceEntityId === address,
@@ -198,6 +204,39 @@ describe("a standalone run's generation after a build that swapped in and never 
       expect(crashed.status).toBe("FAILED");
 
       const next = entryOf(await standalone("ev_full"), "ev_full");
+      expect(next.generation).toBe(2);
+   }, 120_000);
+
+   it("never mints it again after the restart's reclaim drops the table and forgets its record", async () => {
+      // A Publisher-named table no committed run names: the reclaim of a
+      // swept run drops it, and forgets the target that recorded it.
+      failNextCommit();
+      const crashed = await standalone("ev_auto");
+      expect(crashed.status).toBe("FAILED");
+      // As the startup sweep settles a run the process died in.
+      await repo.updateMaterialization(crashed.id, {
+         error: INTERRUPTED_RUN_ERROR,
+      } as never);
+      await (
+         service as unknown as {
+            reclaimSweptRunTables: (env: string, pkg: string) => Promise<void>;
+         }
+      ).reclaimSweptRunTables(ENV, "pa");
+      const reclaimed = await repo.getMaterializationById(crashed.id);
+      // The reclaim dropped the table and forgot its target, not its number.
+      expect(writeRecordsIn(reclaimed?.metadata ?? null)).toEqual([]);
+      expect(writtenGenerationsIn(reclaimed?.metadata ?? null)).toEqual([
+         { address: await addressOf("ev_auto"), generation: 1 },
+      ]);
+      const crashedTable = writeRecordsIn(crashed.metadata ?? null)[0]!
+         .physicalTableName;
+      const warehouse = await env.getMalloyConnection("warehouse");
+      const listed = await warehouse.runSQL(
+         `SELECT count(*) AS n FROM information_schema.tables WHERE table_name = '${crashedTable}'`,
+      );
+      expect(Number(listed.rows[0]!.n)).toBe(0);
+
+      const next = entryOf(await standalone("ev_auto"), "ev_auto");
       expect(next.generation).toBe(2);
    }, 120_000);
 
