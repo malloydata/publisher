@@ -710,7 +710,9 @@ with secrets.
 ## 6. How agents run it
 
 Each agent has one job, one trigger and the least access that job needs. They hand work to each
-other only through issues and ledger steps.
+other only through issues and ledger steps. Every agent that commits, pushes or opens a PR follows
+the [`factory-agent-rules`](../.claude/skills/factory-agent-rules/SKILL.md) skill (worktrees,
+pushes, reviews, wording, who merges), so a brief links it instead of restating the rules.
 
 | Agent               | Trigger                                     | Does                                                                                            |
 | ------------------- | ------------------------------------------- | ----------------------------------------------------------------------------------------------- |

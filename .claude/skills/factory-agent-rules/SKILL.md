@@ -1,0 +1,79 @@
+---
+name: factory-agent-rules
+description: The working rules every delegated agent follows when it changes this repository - a scratch worktree, explicit-refspec pushes, no stash or force-push, local review before the first push, one fresh independent review, neutral public wording, and who merges and approves. Read it before the first edit of any task that will commit, push or open a PR, and point a brief here instead of restating the rules. Not for reviewing (pr-review) or running a release (release-run).
+---
+
+<!--
+Copyright (c) Credible Data Inc.
+SPDX-License-Identifier: MIT
+-->
+
+# Rules for agents that change this repository
+
+A brief may tighten these. It never loosens one. When a rule stops the task, finish the rest and
+name the blocked step in your report.
+
+## Where you work
+
+- **Work only in a scratch worktree.** Make one under your scratchpad, never in the maintainer's
+  checkout: `git worktree add -b <branch> --no-track <dir> origin/<base>`. `--no-track` matters:
+  a branch that tracks `origin/main` can push to `main`.
+- **Bootstrap it** before running anything: `scripts/dev/worktree-bootstrap.sh`. It installs the
+  dependencies, the generated types and the clone's pre-push checks.
+- **Never `git stash`.** The stash is shared by every worktree of the clone, including the
+  maintainer's; pop the wrong entry and their work is gone. Use a temporary commit or a patch file.
+- **Base on `main`.** Do not stack a draft on an unmerged release PR unless the code cannot compile
+  without it; then say so, with the PR number, in the body.
+
+## Pushing
+
+- **Never push to `main`**, and never force-push. Push with an explicit refspec:
+  `git push origin HEAD:refs/heads/<branch>`.
+- **Review locally before the first push**, then push once per round of fixes, not once per fix.
+  Each push costs CI runners.
+- **Let the pre-push checks run** (`test:scripts`, prettier on changed files). `SKIP_PREPUSH=1` is
+  for a person who knows why a check fails, not a way past a red one.
+- **Full suites run in PR CI.** Locally, run only the specs your change touches.
+
+## Reviews
+
+- **One fresh, independent review before you surface the PR**: a new agent given the diff and the
+  goal, not your conclusions. Fix its findings, or say in the PR why not.
+- **CodeRabbit never blocks.** Request it at most once; when it is rate-limited or silent, go on.
+
+## Merging, where a merge is yours to make
+
+- **Every required check named in the ruleset must be present and passing at the head.** Read the
+  names from the ruleset, not from `gh pr checks --required`, which lists only checks that have
+  reported. Re-running a failed job removes the required aggregate check until it reports again,
+  so a PR can look all green while required jobs are still queued.
+- **Merge the head you reviewed.** Confirm the PR's head SHA is the one that passed.
+
+## Public wording
+
+The repository is public.
+
+- No deployment names, customer names or metric values; link private evidence by reference.
+- No security framing for a fix ("vulnerability", "exploit", "bypass") until its advisory is
+  approved. Describe the behavior that changed.
+
+## Repo-specific (Publisher)
+
+- **Commit trailers**, in this order, on every commit (the DCO check needs the first, and its email
+  must match the commit author):
+
+  ```
+  Signed-off-by: Kyle Nesbit <kjnesbit@ms2.co>
+  Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+  ```
+
+- **PR bodies** end with `🤖 Generated with [Claude Code](https://claude.com/claude-code)`.
+- **The maintainer owns two surfaces.** A change to the annotation surface or the API surface
+  ([`.github/CODEOWNERS`](../../../.github/CODEOWNERS)), or to the release rules, needs the
+  maintainer's own review: start the PR body with `Needs maintainer review: <what>`.
+- **Merges go through `node scripts/release/merge-when-green.mjs <pr>`**, which applies the merging
+  rules above, including the code owner's approval at the head.
+- **You never merge and never approve.** Do not merge a PR, and do not post a "Maintainer review"
+  approval comment. Only the maintainer's main session does either, after the maintainer's own yes.
+  The one exception is the patch agent's fix merge in
+  [the release process](../../../docs/release-process.md#the-patch-flow).
