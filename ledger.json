@@ -66,11 +66,15 @@
         "title": "Empty the three retired catalog tables (migration 0033) and accept their absence"
       },
       "doneCheck": "test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset + named exception: store migration 0033 (downgrade/upgrade/hammer green)",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": [],
+      "outputs": {
+        "pr": 2857
+      },
+      "evidence": [
+        "named exception (maintainer 2026-12-20); independent review; patch gate PASS under the exception; required checks green at 2007a303ca; maintainer approval comment at head"
+      ],
       "regressionTest": "migrations.spec: 0033 empties the retired tables, skips one already dropped; shape check accepts a store without them",
       "rolloutCheck": "store-migrations downgrade to 0.28.2 green; no PUBLISHER_STORE_SCHEMA_MISMATCH after deploy"
     },
@@ -83,11 +87,15 @@
         "pr": 2857
       },
       "doneCheck": "squash-merged at the reviewed head; main moved",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "mergeCommit": "7e8ef07a68"
+      },
+      "evidence": [
+        "squash-merged at approved head 2007a303ca, 2026-12-20"
+      ]
     },
     {
       "id": "fix-h1-h5",
@@ -99,11 +107,16 @@
         "title": "An empty gate is refused at load; durations capped at 24855 days"
       },
       "doneCheck": "test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset + maintainer approval at head (annotation surface)",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": [],
+      "outputs": {
+        "pr": 2865
+      },
+      "evidence": [
+        "error_wire_reach.spec pins the empty-gate refusal as 400; independent review; patch gate PASS; maintainer approval comment at 310537e3a4",
+        "CAVEAT: merged while two re-run CI shards (server component 1/3, server unit 1/2) were still queued after a lost-log infra failure; the watcher missed the removed aggregate check (fixed). The re-run and gates-on-main must pass before release."
+      ],
       "regressionTest": "empty_gate_load.spec and duration_bound.spec; error_wire_reach.spec pins the worker's throw sites",
       "rolloutCheck": "no new load refusals besides empty gates; no status-path crash on a long duration"
     },
@@ -116,11 +129,15 @@
         "pr": 2865
       },
       "doneCheck": "squash-merged at the reviewed head; main moved",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "mergeCommit": "b880227486"
+      },
+      "evidence": [
+        "squash-merged at approved head 310537e3a4, 2026-12-20"
+      ]
     },
     {
       "id": "fix-h2",

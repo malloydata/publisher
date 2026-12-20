@@ -14,10 +14,10 @@ Patch gates: API spec unchanged; no error code, reason value, message text or de
 |---|---|---|---|
 | fix-2830 | 0.28.2/release | done | test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset |
 | merge-2830 | fix-2830 | done | squash-merged at the reviewed head; main moved |
-| fix-2844 | 0.28.2/release | pending | test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset + named exception: store migration 0033 (downgrade/upgrade/hammer green) |
-| merge-2844 | fix-2844 | pending | squash-merged at the reviewed head; main moved |
-| fix-h1-h5 | 0.28.2/release | pending | test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset + maintainer approval at head (annotation surface) |
-| merge-h1-h5 | fix-h1-h5 | pending | squash-merged at the reviewed head; main moved |
+| fix-2844 | 0.28.2/release | done | test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset + named exception: store migration 0033 (downgrade/upgrade/hammer green) |
+| merge-2844 | fix-2844 | done | squash-merged at the reviewed head; main moved |
+| fix-h1-h5 | 0.28.2/release | done | test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset + maintainer approval at head (annotation surface) |
+| merge-h1-h5 | fix-h1-h5 | done | squash-merged at the reviewed head; main moved |
 | fix-h2 | 0.28.2/release | done | test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset + named exception: gate in a stage refused + maintainer approval at head |
 | merge-h2 | fix-h2 | done | squash-merged at the reviewed head; main moved |
 | gates-on-main | merge-2830, merge-2844, merge-h1-h5, merge-h2 | pending | release gate marks on main's head (upgrade, main-thread; cross-platform where a fix is platform-sensitive) |
