@@ -16,8 +16,7 @@ run. [CONTRIBUTING.md](../CONTRIBUTING.md) covers contributions from outside the
 stated in one of these files, and the others link to it.
 
 Branch names write a version without its dots: the train for 0.28.0 is `train/0280`, and its ledger
-is on `release-state/0280`. A rebuilt train is `train/0280-next`, which replaces `train/0280` once
-it is verified; `scripts/release/train.mjs` accepts any `train/` branch.
+is on `release-state/0280`.
 
 At a glance:
 
@@ -273,16 +272,14 @@ once, labels the issue `needs-info`, and closes it after 14 days without a reply
    the fix. Each PR gets one full independent review and the PR test tier, plus Windows and macOS if
    it is platform-sensitive.
 3. **Merge.** The agent merges a fix PR to `main` only when its review passed, its CI is green, and
-   its changeset is a patch. Patches merge one PR at a time. Patches are held only while a minor's
-   train is being replayed to `main` and released, not while it is being built: during the build,
-   `main` is merged into the train as usual.
+   its changeset is a patch. Patches merge one PR at a time. If a minor's train is running, `main` is
+   merged into it as usual.
 4. **Announce, then release.** Once the gates pass on `main`, the agent posts on the "Next release"
    issue, with `hold-release` set, that the patch, with its fixes, releases in two hours unless
    someone holds it. When the window ends it removes the hold, and the next scheduled run releases
    the newest marked commit, which is the patch. It sets the hold again if a minor's train is being
-   replayed to `main` and released, or another patch is queued. The two hours are business hours,
-   US Mountain time, so a patch never releases overnight unseen. The maintainer may lift the hold
-   early for an urgent fix.
+   replayed or another patch is queued. The two hours are business hours, US Mountain time, so a
+   patch never releases overnight unseen. The maintainer may lift the hold early for an urgent fix.
 5. **Confirm.** The rollout checks for the fixed issues run as for a minor. When they pass, the
    patch agent hands each issue to the rollout agent, which closes it with a link to the release and
    tells the reporter.
