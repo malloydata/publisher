@@ -90,6 +90,17 @@ function tree(overrides: Record<string, string | undefined> = {}) {
       "}",
       "",
     ].join("\n"),
+    [PATHS.deprecations]: [
+      "export const DEPRECATIONS = [",
+      '  { id: "old-flag", stage: "warned", removeIn: "1.0.0", oldForm: "`--old`" },',
+      "];",
+      "",
+    ].join("\n"),
+    [`${SRC}service/serve.ts`]: [
+      'export interface Verdict { reason: "contract_missing" | "incompatible" }',
+      'export const v = { reason: "off_surface" };',
+      "",
+    ].join("\n"),
     [`${SRC}service/package.spec.ts`]: 'const x = "load-only-in-a-spec";\n',
   };
   const files = new Map<string, string>();
@@ -270,6 +281,10 @@ describe("patch gate", () => {
       "OtherReason: OTHER",
       "ROUTE_REASONS: fresh",
       "ROUTE_REASONS: stale",
+      "reason: GONE",
+      "reason: contract_missing",
+      "reason: incompatible",
+      "reason: off_surface",
     ]);
   });
 
@@ -313,6 +328,97 @@ describe("patch gate", () => {
     expect(surface(report, "messages").notices[0].id).toContain("moved");
   });
 
+  it("lets an allow file name a field added inside an item, never a new list element", () => {
+    const optional = edit(
+      PATHS.api,
+      "      type: object",
+      "      type: object\n      properties:\n        x:\n          type: string",
+    );
+    const failing = run(optional);
+    expect(ids(surface(failing, "api").added)).toEqual([
+      "components.schemas.Status#properties",
+    ]);
+    expect(
+      run(optional, "api:components.schemas.Status#properties\n").pass,
+    ).toBe(true);
+
+    const listed = compare(
+      snapshot(
+        tree(
+          edit(
+            PATHS.api,
+            "      type: object",
+            "      type: object\n      required: [a]",
+          ),
+        ),
+      ),
+      snapshot(
+        tree(
+          edit(
+            PATHS.api,
+            "      type: object",
+            "      type: object\n      required: [a, b]",
+          ),
+        ),
+      ),
+      parseAllow("api:*\n"),
+    );
+    expect(listed.pass).toBe(false);
+    expect(surface(listed, "api").changed[0].paths).toEqual([
+      "required.1 (added element)",
+    ]);
+  });
+
+  it("finds reason values on properties and in inline unions", () => {
+    const report = run(edit(`${SRC}service/serve.ts`, ' | "incompatible"', ""));
+    expect(ids(surface(report, "reasons").removed)).toEqual([
+      "reason: incompatible",
+    ]);
+  });
+
+  it("reports a new message text as a notice, and a new log line as an addition", () => {
+    const text = run(
+      edit(
+        `${SRC}errors.ts`,
+        "    super(",
+        '    const why = "A second message about the package.";\n    super(',
+      ),
+    );
+    expect(text.pass).toBe(true);
+    expect(surface(text, "messages").notices[0].id).toContain("new text");
+    const log = run(
+      edit(
+        `${SRC}service/package.ts`,
+        "  return {",
+        '  logger.warn("Model compilation failed again");\n  return {',
+      ),
+    );
+    expect(log.pass).toBe(false);
+  });
+
+  it("keys repeated rows of the settings reference apart", () => {
+    const doc =
+      tree().get(PATHS.configDoc) +
+      "\n## Roles\n\n| Route | Role |\n| --- | --- |\n| GET | serve |\n| GET | build |\n";
+    const after = doc.replace("| GET | serve |", "| GET | admin |");
+    const report = compare(
+      snapshot(tree({ [PATHS.configDoc]: doc })),
+      snapshot(tree({ [PATHS.configDoc]: after })),
+    );
+    expect(ids(surface(report, "configuration-doc").changed)).toEqual([
+      "Roles › GET",
+    ]);
+  });
+
+  it("diffs the deprecation register by entry", () => {
+    const report = run(
+      edit(PATHS.deprecations, 'removeIn: "1.0.0"', 'removeIn: "0.29.0"'),
+    );
+    expect(ids(surface(report, "deprecations").changed)).toEqual(["old-flag"]);
+    const prose = run(edit(PATHS.deprecations, "`--old`", "`--older`"));
+    expect(prose.pass).toBe(true);
+  });
+
   it("counts a new migration and lines added to its index as additions", () => {
     const report = run({
       [`${PATHS.migrations}0002_second.ts`]: "export const up = 2;\n",
@@ -322,6 +428,12 @@ describe("patch gate", () => {
     expect(ids(surface(report, "migrations").added)).toEqual([
       "0002_second.ts",
       "index.ts (lines added)",
+    ]);
+    const edited = run({
+      [`${PATHS.migrations}0001_first.ts`]: "drop();\nexport const up = 1;\n",
+    });
+    expect(ids(surface(edited, "migrations").changed)).toEqual([
+      "0001_first.ts",
     ]);
     const changed = run({
       [`${PATHS.migrations}0001_first.ts`]: "export const up = 3;\n",
@@ -382,6 +494,13 @@ describe("patch gate over git", () => {
     expect(report.pass).toBe(false);
     expect(formatReport(report)).toContain("+ ErrorReason: FENCED");
     expect(() => runGate({ prev: "v9.9.9", cwd: root })).toThrow("v9.9.9");
+    const empty = git(
+      "commit-tree",
+      "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+      "-m",
+      "empty",
+    ).trim();
+    expect(() => runGate({ prev: empty, cwd: root })).toThrow("api-doc.yaml");
   });
 
   it("exits 1 on a failing gate, 0 with an allow file, 2 on bad input", () => {
@@ -396,5 +515,20 @@ describe("patch gate over git", () => {
     expect(JSON.parse(passed.stdout).pass).toBe(true);
     expect(cli().status).toBe(2);
     expect(cli("nope").status).toBe(2);
+    // From a subdirectory, with the allow file named relative to it.
+    const sub = path.join(root, "packages/server");
+    const fromSub = spawnSync("node", [script, "v1.0.0"], {
+      cwd: sub,
+      encoding: "utf8",
+    });
+    expect(fromSub.status).toBe(1);
+    expect(fromSub.stdout).toContain("+ ErrorReason: FENCED");
+    writeFileSync(path.join(sub, "allow.txt"), "reasons:ErrorReason: FENCED\n");
+    const allowedSub = spawnSync(
+      "node",
+      [script, "v1.0.0", "--allow", "allow.txt"],
+      { cwd: sub, encoding: "utf8" },
+    );
+    expect(allowedSub.status).toBe(0);
   });
 });

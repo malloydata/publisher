@@ -11,9 +11,11 @@
 // (an API operation, a reason value, a setting's default, a message text) and
 // the two sets are compared. A removed or changed item always fails. An added
 // item fails unless an --allow file names it: a maintainer-approved named
-// exception is additive, so only additions can be allowed. Prose (a setting's
-// description, the Meaning column of docs/configuration.md) is reported as a
-// notice and never fails.
+// exception is additive, so only additions can be allowed. A key added inside
+// an API operation, schema, golden entry or tool is an addition too, named
+// `<id>#<path>`. Prose (a setting's description, the Meaning column of
+// docs/configuration.md) and a new message text are notices and never fail; a
+// new counted log line fails.
 //
 // Exit status: 0 the gate passes, 1 it fails, 2 the command could not run.
 
@@ -34,6 +36,7 @@ export const PATHS = {
   tools: `${SRC}mcp/testdata/tools_list.golden.json`,
   registry: `${SRC}settings/registry/`,
   migrations: `${SRC}storage/migrations/`,
+  deprecations: `${SRC}deprecations/registry.ts`,
   configDoc: "docs/configuration.md",
 };
 
@@ -46,7 +49,11 @@ export const SURFACES = [
   ["settings", "Settings registry (keys, types, defaults)"],
   ["configuration-doc", "Settings reference (docs/configuration.md)"],
   ["migrations", "Store migrations"],
-  ["reasons", "Reason values (*Reason unions, *_REASONS lists)"],
+  ["deprecations", "Deprecations (src/deprecations/registry.ts)"],
+  [
+    "reasons",
+    "Reason values (*Reason unions, *_REASONS lists, reason literals)",
+  ],
   ["codes", "Codes (load-* codes, *_CODES, code literals, ERROR_TABLE rows)"],
   ["messages", "Message texts (log lines, refusal and warning templates)"],
 ];
@@ -146,18 +153,17 @@ export function resolveCommit(rev, cwd) {
 
 /** Every gated file at a commit, as a Map of path to text. */
 export function readTree(commit, cwd) {
-  const listed = git(
-    ["ls-tree", "-r", "-z", "--format=%(objectname) %(path)", commit],
-    cwd,
-  )
+  // --full-tree: paths from the repository root wherever the command runs.
+  const listed = git(["ls-tree", "-r", "-z", "--full-tree", commit], cwd)
     .toString()
     .split("\0")
     .filter(Boolean)
     .map((line) => {
-      const space = line.indexOf(" ");
-      return { sha: line.slice(0, space), file: line.slice(space + 1) };
+      const tab = line.indexOf("\t");
+      const [, type, sha] = line.slice(0, tab).split(" ");
+      return { type, sha, file: line.slice(tab + 1) };
     })
-    .filter(({ file }) => isGatedPath(file));
+    .filter(({ type, file }) => type === "blob" && isGatedPath(file));
   const files = new Map();
   if (listed.length === 0) return files;
   const out = git(
@@ -199,7 +205,10 @@ export function differingPaths(a, b, prefix = "", out = [], limit = 8) {
     const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
     for (const key of keys) {
       const sub = prefix ? `${prefix}.${key}` : key;
-      if (!(key in a)) out.push(`${sub} (added)`);
+      if (!(key in a))
+        out.push(
+          Array.isArray(b) ? `${sub} (added element)` : `${sub} (added)`,
+        );
       else if (!(key in b)) out.push(`${sub} (removed)`);
       else if (stable(a[key]) !== stable(b[key]))
         differingPaths(a[key], b[key], sub, out, limit);
@@ -352,6 +361,51 @@ export function settingsSurface(files) {
   return surface;
 }
 
+/** Fields of a deprecation entry that are prose: a change is a notice. */
+const DEPRECATION_PROSE = new Set([
+  "oldForm",
+  "replacement",
+  "waitsOn",
+  "uncountedBecause",
+  "docs",
+  "note",
+]);
+
+/** The deprecation register: one item per entry, by id. */
+export function deprecationsSurface(text) {
+  const surface = emptySurface();
+  if (text === undefined) return surface;
+  const T = ts();
+  const sf = T.createSourceFile(
+    PATHS.deprecations,
+    text,
+    T.ScriptTarget.Latest,
+    true,
+  );
+  const visit = (node) => {
+    if (T.isObjectLiteralExpression(node)) {
+      const fields = {};
+      const prose = {};
+      let id;
+      for (const prop of node.properties) {
+        if (!T.isPropertyAssignment(prop)) continue;
+        const name = prop.name.getText(sf);
+        const value = collapse(prop.initializer.getText(sf));
+        if (name === "id") id = literalText(prop.initializer);
+        else (DEPRECATION_PROSE.has(name) ? prose : fields)[name] = value;
+      }
+      if (id !== undefined && "stage" in fields) {
+        surface.items.set(id, { value: fields });
+        surface.prose.set(id, { value: prose });
+        return;
+      }
+    }
+    T.forEachChild(node, visit);
+  };
+  visit(sf);
+  return surface;
+}
+
 /** docs/configuration.md: one item per table row, keyed by heading and first cell. */
 export function configDocSurface(text) {
   const surface = emptySurface();
@@ -376,7 +430,10 @@ export function configDocSurface(text) {
         continue;
       }
       if (cells.every((cell) => /^:?-+:?$/.test(cell))) continue;
-      const id = `${heading} › ${cells[0]}`;
+      let id = `${heading} › ${cells[0]}`;
+      for (let n = 2; surface.items.has(id); n++) {
+        id = `${heading} › ${cells[0]} #${n}`;
+      }
       const fields = {};
       const prose = {};
       cells.slice(1).forEach((cell, i) => {
@@ -559,12 +616,12 @@ export function sourceSurfaces(files) {
             literalText(member.literal) !== undefined
           ) {
             reasons.items.set(`${node.name.text}: ${member.literal.text}`, {
-              value: short,
+              value: "",
             });
           } else if (T.isTypeReferenceNode(member)) {
             reasons.items.set(
               `${node.name.text}: ⊇ ${collapse(member.getText(sf))}`,
-              { value: short },
+              { value: "" },
             );
           }
         }
@@ -579,13 +636,13 @@ export function sourceSurfaces(files) {
         // *_REASONS lists.
         if (/(REASONS?|Reasons?)$/.test(variable)) {
           for (const member of constantMembers(node.initializer)) {
-            reasons.items.set(`${variable}: ${member}`, { value: short });
+            reasons.items.set(`${variable}: ${member}`, { value: "" });
           }
         }
         // *_CODES lists.
         if (/CODES?$/.test(variable)) {
           for (const member of constantMembers(node.initializer)) {
-            codes.items.set(`${variable}: ${member}`, { value: short });
+            codes.items.set(`${variable}: ${member}`, { value: "" });
           }
         }
         // The error table's status, reason, retry and scope per kind.
@@ -622,6 +679,35 @@ export function sourceSurfaces(files) {
         codes.items.set(`code: ${literalText(node.initializer)}`, {
           value: "",
         });
+      }
+
+      // `reason: "…"` literals, and `reason:` properties typed as a union.
+      if (
+        T.isPropertyAssignment(node) &&
+        node.name.getText(sf) === "reason" &&
+        literalText(node.initializer) !== undefined &&
+        CODE_LITERAL.test(literalText(node.initializer))
+      ) {
+        reasons.items.set(`reason: ${literalText(node.initializer)}`, {
+          value: "",
+        });
+      }
+      if (
+        (T.isPropertySignature(node) || T.isPropertyDeclaration(node)) &&
+        node.name.getText(sf) === "reason" &&
+        node.type
+      ) {
+        const members = T.isUnionTypeNode(node.type)
+          ? node.type.types
+          : [node.type];
+        for (const member of members) {
+          if (
+            T.isLiteralTypeNode(member) &&
+            literalText(member.literal) !== undefined
+          ) {
+            reasons.items.set(`reason: ${member.literal.text}`, { value: "" });
+          }
+        }
       }
 
       // load-* literals anywhere.
@@ -701,6 +787,7 @@ export function snapshot(files) {
     settings: settingsSurface(files),
     "configuration-doc": configDocSurface(files.get(PATHS.configDoc)),
     migrations: migrationsSurface(files),
+    deprecations: deprecationsSurface(files.get(PATHS.deprecations)),
     reasons,
     codes,
     messages,
@@ -736,6 +823,9 @@ function onlyInserts(before, after) {
   for (const line of fresh) if (i < old.length && line === old[i]) i++;
   return i === old.length;
 }
+
+/** Surfaces where a key added inside an item counts as an addition. */
+const FIELD_ADDITIVE = new Set(["api", "api-v1", "mcp-tools", "errors-golden"]);
 
 /** Compare one surface: { added, removed, changed, notices }. */
 export function compareSurface(name, before, after) {
@@ -777,7 +867,13 @@ export function compareSurface(name, before, after) {
     }
     for (const { key, gone, come } of diffs) {
       if (gone.length === 0) {
-        for (const text of come) added.push({ id: `${key}: ${text}` });
+        // A new text breaks no matcher of the old ones, so it is a notice;
+        // a new log line is not, since a rollout check counts log lines.
+        for (const text of come) {
+          if (key.startsWith("log lines ›"))
+            added.push({ id: `${key}: ${text}` });
+          else notices.push({ id: `new text: ${key}: ${text}` });
+        }
       } else if (come.length === 0) {
         for (const text of gone) removed.push({ id: `${key}: ${text}` });
       } else {
@@ -794,13 +890,32 @@ export function compareSurface(name, before, after) {
     }
     const old = before.items.get(id);
     if (stable(old.value) === stable(entry.value)) continue;
-    if (name === "migrations" && onlyInserts(old.text, entry.text)) {
+    // A new migration registers itself in the index and checksum files; a
+    // shipped numbered migration is never edited, so any edit is a change.
+    if (
+      name === "migrations" &&
+      !/^\d+_/.test(id) &&
+      onlyInserts(old.text, entry.text)
+    ) {
       added.push({ id: `${id} (lines added)` });
+      continue;
+    }
+    const paths = differingPaths(old.value, entry.value, "", [], Infinity);
+    // A key added to an object of a spec, a golden entry or a tool (an
+    // optional field, say) is an addition, which an allow file can name as
+    // `<id>#<path>`. An element added to a list (`required`, `enum`) is not.
+    if (
+      FIELD_ADDITIVE.has(name) &&
+      paths.every((p) => p.endsWith(" (added)"))
+    ) {
+      for (const p of paths) {
+        added.push({ id: `${id}#${p.slice(0, -" (added)".length)}` });
+      }
       continue;
     }
     changed.push({
       id,
-      paths: differingPaths(old.value, entry.value),
+      paths: paths.slice(0, 8),
       before: old.value,
       after: entry.value,
     });
@@ -1023,6 +1138,8 @@ export function runGate({
   allowFiles = [],
   cwd = process.cwd(),
 }) {
+  // Allow files are named relative to where the command runs.
+  allowFiles = allowFiles.map((file) => path.resolve(cwd, file));
   const prevSha = resolveCommit(prev, cwd);
   const headSha = resolveCommit(head, cwd);
   const allow = { entries: [], warnings: [] };
@@ -1031,8 +1148,17 @@ export function runGate({
     allow.entries.push(...parsed.entries);
     allow.warnings.push(...parsed.warnings);
   }
-  const before = snapshot(readTree(prevSha, cwd));
-  const after = snapshot(readTree(headSha, cwd));
+  const trees = [prevSha, headSha].map((sha) => readTree(sha, cwd));
+  for (const [i, files] of trees.entries()) {
+    // A floor: a tree with no API spec means the gate is reading the wrong
+    // repository or paths, and would otherwise pass on two empty snapshots.
+    if (!files.has(PATHS.api)) {
+      throw new Error(
+        `${[prev, head][i]} has no ${PATHS.api}; is this the Publisher repository?`,
+      );
+    }
+  }
+  const [before, after] = trees.map(snapshot);
   return { prev, head, prevSha, headSha, ...compare(before, after, allow) };
 }
 

@@ -57,8 +57,8 @@ node scripts/release/patch-gate.mjs v0.28.0 <head> --allow ledger.json   # the r
 node scripts/release/patch-gate.mjs v0.28.0 --json   # for an agent or the ledger's evidence
 ```
 
-It reads both trees from git, so it needs no checkout of the tag, and compares them on every
-surface in the table above:
+It reads both trees from git, so it needs no checkout of the tag and runs from any directory of
+the repository. It compares them on every surface in the table above:
 
 - the two API specs, by operation, component and top-level key;
 - `errors_mapping.golden.json` by entry and `tools_list.golden.json` by tool, naming the fields that
@@ -67,25 +67,48 @@ surface in the table above:
   changed `description` or `notes` is a notice;
 - `docs/configuration.md`, by table row: a changed default, variable or flag fails, while the
   Meaning column and the text outside the tables are notices;
-- the store migrations, by file;
+- the store migrations, by file: a new migration, and lines added to the index and checksum files,
+  are additions; any edit to a shipped migration is a change;
+- the deprecation register, by entry id: a changed stage, version or counted use fails, a changed
+  description is a notice;
 - from the server's TypeScript (parsed, so a comment or a reformat changes nothing): every `*Reason`
-  union and `*_REASONS` list, the `load-*` codes, the `*_CODES` constants, each `code: "…"` literal
-  and each `ERROR_TABLE` row's status, reason, retry and scope;
+  union and `*_REASONS` list, each `reason: "…"` literal and `reason` property typed as a union, the
+  `load-*` codes, the `*_CODES` constants, each `code: "…"` literal, and each `ERROR_TABLE` row's
+  status, reason, retry and scope;
 - message texts: the two log lines above wherever they occur, and the prose templates in
   `src/errors.ts`, `src/mcp/error_messages.ts`, `src/mcp/malloy_error_text.ts` and `src/service/`,
-  keyed by the declaration that holds them. A text that only moved to another declaration is a
-  notice.
+  keyed by the declaration that holds them. A reworded or removed text fails, and so does a new
+  counted log line. A new text, or one that only moved to another declaration, is a notice: it
+  breaks no matcher of the old ones.
 
 It prints added, removed and changed items per surface, and exits 1 when any removal or change, or
 any addition not on an allow list, is found; 0 when none is; 2 when it could not run. Additions are
 listed apart, because a maintainer-approved named exception is additive. `--allow <file>` passes the
-additions it names, never a removal or a change, and warns about an entry that matched nothing. The
-file is a JSON list of ids, `{ "allow": [...] }`, a release ledger whose `namedExceptions[].adds`
-are lists of ids, or plain text with one id per line. An id is `<surface>:<item>` as the report
-prints it (`reasons:ErrorReason: FENCE_STALE`, `settings:auth.bearerTokens`), and `*` matches any
-run of characters. `--all` lists every item rather than the first fifteen per list.
+additions it names, never a removal or a change, and warns about an entry that matched nothing.
+`--all` lists every item rather than the first fifteen per list.
+
+The allow file is a JSON list of ids, `{ "allow": [...] }`, a release ledger whose
+`namedExceptions[].adds` are lists of ids, or plain text with one id per line. An `adds` that is
+still a sentence allows nothing, and the gate warns. An id is `<surface>:<item>` as the report
+prints it, and `*` matches any run of characters. A key added inside an existing item, such as an
+optional property of a schema or of an MCP tool's input, is its own addition, `<item>#<path>`; an
+element added to a list inside one (a new `required` or `enum` entry) is a change, which no allow
+file passes. One addition usually shows on several surfaces, so list them all. A new opt-in setting
+with a new reason value and an optional request field, for example:
+
+```text
+settings:auth.bearerTokens
+configuration-doc:Environment variables & CLI flags › `auth.bearerTokens`
+reasons:ErrorReason: UNAUTHENTICATED
+reasons:reason: UNAUTHENTICATED
+errors-golden:UnauthenticatedError
+api:components.schemas.Error#properties.auth
+```
+
+Run the gate once without `--allow` and copy the ids it prints.
 
 What it cannot check: behavior that no listed file records (a status chosen at runtime outside the
 error table, a message built far from where it is sent, a default computed in code rather than the
-registry), message texts outside the files above, and the consumer's own plan-diff against the
-patch, which is still the last check.
+registry, although docs/configuration.md's Default column still shows the computed default), message
+texts outside the files above (`src/mcp/tools/`, `src/controller/`) and texts shorter than twelve
+characters, and the consumer's own plan-diff against the patch, which is still the last check.
