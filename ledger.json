@@ -232,11 +232,18 @@
       ],
       "inputs": {},
       "doneCheck": "release gate marks on main's head (upgrade, main-thread; cross-platform where a fix is platform-sensitive)",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "commit": "6665a58fb1065ca21fa60244bf5a34a3dea53658",
+        "run": "50689172623"
+      },
+      "evidence": [
+        "publisher/upgrade=success",
+        "publisher/main-thread=success",
+        "publisher/cross-platform=failure (macOS server 1/3 and 2/3 only; Windows passed) — waived by the maintainer 2026-12-20, release with skip_gates pinned to this commit"
+      ]
     },
     {
       "id": "announce",
@@ -292,7 +299,7 @@
       "issue": 2844,
       "pr": 2857,
       "approvedBy": "maintainer",
-      "what": "empty the three dead catalog tables in a patch (store migration 0033) \u2014 approved 2026-12-20",
+      "what": "empty the three dead catalog tables in a patch (store migration 0033) — approved 2026-12-20",
       "consumerRow": "tolerated (service session, 2026-12-20; private record)",
       "adds": [
         "migrations:0033_empty_retired_tables.ts",
