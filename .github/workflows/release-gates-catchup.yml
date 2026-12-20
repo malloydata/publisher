@@ -3,13 +3,17 @@
 
 # Starts the release gates on main's head when a push that changed what they
 # test never started them. release-gates.yml runs on a push to main, but GitHub
-# starts no run for a push whose head commit message says `[skip ci]` anywhere
-# (a squash merge's message is its PR's commit messages, prose included), and
+# starts no run for a push whose head commit message holds a CI-skip marker
+# anywhere (`[skip ci]`, `[ci skip]`, `[no ci]`, `[skip actions]`,
+# `[actions skip]`, or a `skip-checks: true` trailer; a squash merge's message
+# is its PR's commit messages, prose included), and
 # a later push that changes only `paths-ignore` files starts none either, since
 # the filter reads only that push's own diff. So a change could sit on main
 # untested by macOS and Windows until the next push that shipped something:
 # #2800's squash quoted `[skip ci]`, the pushes after it were docs and CI, and
 # its Windows failure was found by pull requests' cross-platform runs instead.
+# Nothing here reads commit messages, so it does not depend on which marker
+# skipped a push: it reads only the marks and the diff.
 #
 # Every hour this finds the newest first-parent commit of main that carries a
 # `publisher/cross-platform` mark (passed or failed, it was tested) and lists
@@ -18,6 +22,12 @@
 # running (that one will test a newer commit), it dispatches release-gates.yml
 # on main, at most once per head. A dispatch on main marks the commit it
 # tests, as a push does. Only the evidence App's marks count (release.yml).
+#
+# Not while the "Next release" issue carries `hold-release`: a train replay
+# lands its steps on main under the hold, every one but the last skipping CI
+# on purpose (docs/release-process.md, "Release"), and a dispatch on an
+# intermediate tree would hold the release-gates group while the last step's
+# run, which reuses the checkpoint, waits behind it.
 
 name: Release gates catch-up
 
@@ -42,6 +52,8 @@ jobs:
     permissions:
       contents: read
       statuses: read
+      # The Next release issue's labels (preview.mjs held).
+      issues: read
       # `gh workflow run`, and listing the gate runs.
       actions: write
     steps:
@@ -55,6 +67,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # Fails closed: a hold that cannot be read counts as a hold.
+          held=$(node scripts/release/preview.mjs held) || held="held=true"
+          if [ "$held" != "held=false" ]; then
+            echo "Releases are held (hold-release), as during a train replay; not dispatching."
+            exit 0
+          fi
           head=$(git rev-parse HEAD)
           runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release-gates.yml \
             --branch main --limit 20 --json status,headSha)

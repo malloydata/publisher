@@ -416,7 +416,9 @@ it is the merge base and not the tag.
   gates'. A push starts no gate run when its head commit message says `[skip ci]` anywhere, and a
   later `paths-ignore` push does not make up for it, so **`release-gates-catchup.yml`** checks hourly
   and dispatches the gates on `main` when something they test changed since the newest commit marked
-  `publisher/cross-platform` and no gate run is queued or running.
+  `publisher/cross-platform`, no gate run is queued or running, head has had none, and the Next
+  release issue does not carry `hold-release` (a train replay's intermediate commits skip CI on
+  purpose).
 
   **`reuse`** runs first (`scripts/release/gate-reuse.mjs find`): it lists the completed runs of
   this workflow from the last 14 days (one page of 100, at most 5 records read) whose head commit has
