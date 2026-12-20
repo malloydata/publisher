@@ -3,8 +3,9 @@
 
 /**
  * A gate with no condition (`#(authorize)` or `#(access_filter)` and nothing
- * after it) fails the load as `<route>-invalid`, naming the file and line,
- * with a 400, as the load's other refusals of an invalid annotation answer.
+ * after it) on a source fails the load as `<route>-invalid`, naming the file
+ * and line, with a 400, as the load's other refusals of an invalid annotation
+ * answer.
  * It once failed the publish with a 500 and no location.
  */
 
@@ -12,7 +13,11 @@ import { afterEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { BadRequestError, errorMapping } from "../../errors";
+import {
+   BadRequestError,
+   errorMapping,
+   ModelCompilationError,
+} from "../../errors";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { Environment } from "../environment/environment";
 import { deserializeError, serializeError } from "../package/load/error_wire";
@@ -68,11 +73,17 @@ describe("a gate with no condition", () => {
          expectRefusal(error, [line("model.malloy", 2, route, code)]);
       });
 
-      it(`on a field fails the load as ${code}, with its line`, async () => {
+      // A gate is enforced only on a source; one anywhere else is refused as
+      // misplaced, condition or not, as before the empty-gate refusal.
+      it(`on a field fails the load as misplaced, not as ${code}`, async () => {
          const error = await load({
             "model.malloy": `${RAW}source: s is raw extend {\n  #(${route})\n  dimension: c2 is category\n}\n`,
          });
-         expectRefusal(error, [line("model.malloy", 3, route, code)]);
+         expect(error).toBeInstanceOf(ModelCompilationError);
+         expect(errorMapping(error).status).toBe(424);
+         const message = (error as Error).message;
+         expect(message).toMatch(/never enforced.*field "c2" of source "s"/s);
+         expect(message).not.toContain("has no condition");
       });
 
       it(`in an imported file names that file (${code})`, async () => {

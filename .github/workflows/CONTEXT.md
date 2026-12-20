@@ -211,12 +211,13 @@ until then a job naming a missing environment gets an unprotected one created on
 the repository and organization secrets as before.
 
 Every workflow a pull request triggers shares one `concurrency:` rule: runs for a PR are grouped by
-its number and a new push cancels the one in flight, while every other event (push to `main`,
-`workflow_run`, schedule, dispatch) is grouped by its own run id, so it is never cancelled or
-replaced and every merged commit is tested. `app-playwright.yml` keeps a draft's runs apart from a
+its number and a new push cancels the one in flight. A push to `main` is grouped by its ref in the
+workflows that run on it and mark nothing (see *Runner load*), so a newer push cancels the older
+one; every other event (`workflow_run`, schedule, dispatch, the queue) is grouped by its own run id,
+so it is never cancelled or replaced. `app-playwright.yml` keeps a draft's runs apart from a
 ready PR's, so marking a draft ready does not cancel the draft run on the same commit, and
 `cross-platform-nightly.yml` runs on the `labeled` event a PR opened with its label fires, not on
-`opened` too. `push:` triggers are `main` only, so a PR branch runs
+`opened` too. `push:` triggers are `main` only (and `train/**` for `build.yml`), so a PR branch runs
 once, through `pull_request`. Path filters are not used on `build.yml` or `app-playwright.yml`:
 their jobs are required status checks on `main`, and a filtered-out workflow leaves a required check
 pending forever.
@@ -274,7 +275,9 @@ without shards. The connection, image-scan, store-migration and skills-npm jobs 
 workflows lists `ready_for_review` in its `pull_request` types, so marking the PR ready starts the full
 run on the same head; its check runs replace the draft run's. The queue never reuses a draft run because
 named jobs a draft skips (`Docker smoke test`, `dlt child contract`, the Linux groups, the Playwright
-shards) are not `success` there, so keep such a job in each `checks:` list. A `cross-platform` label still
+shards) are not `success` there, so keep such a job in each `checks:` list. `Lint and check formatting`
+also runs the drift tier (`bun run test:drift`, the specs that cross-check the whole codebase), so a
+draft catches a stale code map, ratchet or generated reference. A `cross-platform` label still
 runs macOS and Windows on a draft. A heavy new `pull_request` workflow follows the same pattern.
 
 One step of `npx test`, the dlt-sync lifecycle against this build, is scoped by the gate job's `dlt_live`
@@ -316,6 +319,42 @@ PR's changes, so a PR that edits `merge-queue-dco.yml`, or adds any job named `D
 gate for itself. Review of workflow edits is then what guards sign-off, so an edit under
 `.github/workflows/` should need a maintainer's approval (a CODEOWNERS entry with code-owner review
 required).
+
+### Runner load
+
+Three rules keep the runners for the newest work, and `scripts/ci/runner-load.spec.ts` holds each
+of them:
+
+- **A superseded run on `main` is cancelled.** `build.yml`, `connection-integration-tests.yml`,
+  `image-scan.yml`, `security-scan.yml` and `skills-npm.yml` group a push to `main` by its ref with
+  `cancel-in-progress`, so when `main` moves, the older commit's suites stop (or never start) and the
+  newer commit, which holds everything the older one did, is tested. A red `main` is therefore found
+  at the newest commit, not at each one: bisect when two merges landed close together. None of these
+  posts a release mark, so a patch's ledger-named commit (its `gates-on-main` step) loses no
+  evidence: the three marks come from `release-gates.yml` alone, whose group never cancels a started run (a
+  waiting one is replaced by a newer push, the debounce in *Publishing*, so not every commit is
+  marked; a ledger names a commit only once its gates passed),
+  and the workflows it calls never cancel outside a pull request. `release.yml`'s release chain never
+  cancels either. A train branch's `build.yml` runs still debounce without cancelling, since
+  `train.mjs checkpoint` needs a finished run on the tip. `rerun-preempted.yml` reruns a push run only
+  while it is its workflow's newest push run on the branch, since a rerun joins main's group and would
+  cancel the newer commit's run.
+- **A documentation-only change skips the suites, and every required check still reports.** The
+  test gate (below) decides it for `build.yml` and `app-playwright.yml`, which carry every required
+  check but `DCO`; `Release`, `DCO`, `Docs checks` and the Trivy source scans still run. The spec
+  checks that both workflows trigger on every pull request and queue entry with no path filter, and
+  that each required check comes from a job that is skipped by its `if:` (which counts as passed) or
+  runs on the skip path, a matrix job having a stand-in of the same name. `image-scan.yml`, not
+  required, skips the same documentation with `paths-ignore`, since its scan reads only the image's
+  packages. The other heavy workflows (`connection-integration-tests.yml`, `store-migrations.yml`,
+  `main-thread-regression.yml`, `skills-npm.yml`) already run only on the paths they test. Markdown
+  under `skills/` is not documentation here: the skills bundle ships it.
+- **A draft runs the quick tier** (below). The spec lists every workflow a pull request triggers as
+  one whose suites wait for `ready_for_review` (each of its jobs but the quick tier, gates and
+  stand-ins guards on `github.event.pull_request.draft`) or one that runs on a draft as on a ready PR
+  (the `Release` check, the Trivy source scans, and the label-driven `cross-platform` and
+  `warehouse-conformance` suites), so a new heavy workflow has to choose. A draft that needs the full
+  run is marked ready, or takes the `cross-platform` label for macOS and Windows.
 
 ### Pinned driver resolutions
 

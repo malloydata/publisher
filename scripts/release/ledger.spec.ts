@@ -14,6 +14,7 @@ import {
   LEASE_MS,
   LedgerError,
   markDone,
+  patchGatePassed,
   routeOut,
   summary,
   validate,
@@ -129,6 +130,80 @@ describe("validate", () => {
     expect(problems((l) => (l.steps[0].rolloutCheck = ""))).toContain(
       "rolloutCheck must be text",
     );
+  });
+
+  it("needs caps.fixes on a patch", () => {
+    expect(problems((l) => delete l.caps.fixes)).toContain(
+      'needs "caps.fixes"',
+    );
+  });
+
+  it("counts only user-visible fixes against the fixes cap", () => {
+    const sixth = (l: any, extra: object = {}) => {
+      const step = copy(l.steps[0]);
+      Object.assign(step, {
+        id: "fix-9999",
+        status: "pending",
+        claimedBy: null,
+        leaseUntil: null,
+        evidence: [],
+        ...extra,
+      });
+      l.steps.push(step);
+    };
+    expect(problems((l) => sixth(l))).toContain("exceed caps.fixes 5");
+    expect(problems((l) => sixth(l, { userVisible: true }))).toContain(
+      "exceed caps.fixes 5",
+    );
+    expect(problems((l) => sixth(l, { userVisible: false }))).toBe("");
+  });
+
+  it("accepts a done behaviour-preserving step only with a patch-gate pass recorded", () => {
+    const done = (evidence: unknown[]) => (l: any) => {
+      Object.assign(l.steps[0], {
+        userVisible: false,
+        status: "done",
+        claimedBy: null,
+        leaseUntil: null,
+        evidence,
+      });
+    };
+    expect(problems(done([]))).toContain("records a patch-gate pass");
+    expect(problems(done(["https://example.test/run"]))).toContain(
+      "records a patch-gate pass",
+    );
+    expect(problems(done([{ patchGate: "fail" }]))).toContain(
+      "records a patch-gate pass",
+    );
+    expect(problems(done([{ patchGate: "pass", run: "https://x.test" }]))).toBe(
+      "",
+    );
+    expect(problems(done([{ patchGate: "pass" }]))).toContain(
+      "records a patch-gate pass",
+    );
+    expect(problems(done(["patch gates: pass (run 123)"]))).toContain(
+      "records a patch-gate pass",
+    );
+    // not yet done: the flag is a plan-time declaration
+    expect(problems((l) => (l.steps[0].userVisible = false))).toBe("");
+  });
+
+  it("refuses userVisible off a patch's fix steps, or not a boolean", () => {
+    expect(problems((l) => (l.steps[0].userVisible = "no"))).toContain(
+      "userVisible must be true or false",
+    );
+    expect(problems((l) => (l.steps[5].userVisible = false))).toContain(
+      "only for a patch's fix- steps",
+    );
+  });
+
+  it("reads a patch-gate pass from text or an object", () => {
+    expect(patchGatePassed({ patchGate: "pass", run: "https://x.test" })).toBe(
+      true,
+    );
+    expect(patchGatePassed({ patchGate: "pass" })).toBe(false);
+    expect(patchGatePassed("Patch gates: pass")).toBe(false);
+    expect(patchGatePassed(null)).toBe(false);
   });
 
   it("checks named exceptions and routed-out issues", () => {
