@@ -284,8 +284,9 @@ const WINDOW_UNITS: Readonly<Record<string, number>> = {
  * largest whole number of days whose seconds fit a signed 32-bit count
  * (2,147,472,000 <= 2^31 - 1), as a SQL interval written from it must. Every
  * date it is added to stays a valid `Date` (which ends about 275,000 years
- * out). Nothing a package could load before this bound is refused by it but
- * what no interval could hold; a tighter one may come in a minor release.
+ * out). A duration between this bound and the `Date` limit used to load;
+ * it is refused now, so every duration fits a 32-bit interval. A tighter
+ * bound may come in a minor release.
  */
 export const MAX_DURATION_SECONDS = 24_855 * 86_400;
 
