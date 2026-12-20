@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it } from "bun:test";
 import {
   appsOn,
   appToken,
+  assertHeadNotPushedByReviewer,
   botLogin,
   clearTokens,
   ghEnv,
@@ -17,7 +18,7 @@ import {
 const ids = {
   authorApp: "pa-author",
   reviewerApp: "pa-reviewer",
-  maintainers: ["KyleNesbit"],
+  maintainers: [{ login: "maint", id: 101 }],
 };
 const ON = { PUBLISHER_AGENT_IDENTITY: "apps" };
 const TOKEN = "ghs_reviewerTOKEN";
@@ -30,6 +31,8 @@ describe("the allowlist", () => {
     expect(IDENTITIES.authorApp).toMatch(/^[a-z0-9-]+$/);
     expect(IDENTITIES.reviewerApp).toMatch(/^[a-z0-9-]+$/);
     expect(IDENTITIES.maintainers.length).toBeGreaterThan(0);
+    for (const m of IDENTITIES.maintainers)
+      expect(Number.isInteger(m.id)).toBe(true);
     expect(botLogin("reviewer", ids)).toBe("pa-reviewer[bot]");
   });
 });
@@ -40,7 +43,10 @@ describe("trustedMarkerAuthor", () => {
     expect(
       trustedMarkerAuthor({ login: "pa-reviewer", __typename: "Bot" }, ids),
     ).toBe(true);
-    expect(trustedMarkerAuthor({ login: "kylenesbit" }, ids)).toBe(true);
+    expect(trustedMarkerAuthor({ login: "maint", databaseId: 101 }, ids)).toBe(
+      true,
+    );
+    expect(trustedMarkerAuthor({ login: "renamed", id: 101 }, ids)).toBe(true);
   });
 
   it("refuses a person who took the bot's bare slug, the author App and anyone else", () => {
@@ -50,6 +56,11 @@ describe("trustedMarkerAuthor", () => {
     ).toBe(false);
     expect(trustedMarkerAuthor({ login: "pa-author[bot]" }, ids)).toBe(false);
     expect(trustedMarkerAuthor({ login: "someone" }, ids)).toBe(false);
+    // A maintainer's login with another id: the login was renamed and retaken.
+    expect(trustedMarkerAuthor({ login: "maint" }, ids)).toBe(false);
+    expect(trustedMarkerAuthor({ login: "maint", databaseId: 999 }, ids)).toBe(
+      false,
+    );
     expect(trustedMarkerAuthor(null, ids)).toBe(false);
   });
 });
@@ -124,5 +135,90 @@ describe("tokens", () => {
     expect(() => appToken("author", { run })).toThrow(
       /no key for the author App/,
     );
+  });
+});
+
+describe("assertHeadNotPushedByReviewer", () => {
+  const HEAD = "a".repeat(40);
+  const kyle = { name: "Kyle Nesbit", email: "kjnesbit@example.com" };
+  const reviewerGit = {
+    name: "pa-reviewer[bot]",
+    email: "123+pa-reviewer[bot]@users.noreply.github.com",
+  };
+  const timeline =
+    (...events: object[]) =>
+    () => ({
+      status: 0,
+      stdout: events.map((e) => JSON.stringify(e)).join("\n") + "\n",
+      stderr: "",
+    });
+  const committed = (
+    author: object,
+    committer: object = author,
+    sha = HEAD,
+  ) => ({
+    event: "committed",
+    sha,
+    author,
+    committer,
+  });
+  const check = (gh: () => object, env: object = ON) =>
+    assertHeadNotPushedByReviewer(7, { gh: gh as never, head: HEAD, env, ids });
+
+  it("passes a head the maintainer wrote and the author App pushed", () => {
+    expect(() =>
+      check(
+        timeline(committed(kyle), {
+          event: "head_ref_force_pushed",
+          actor: { login: "pa-author[bot]", type: "Bot" },
+        }),
+      ),
+    ).not.toThrow();
+  });
+
+  it("refuses a force-push by the reviewer App", () => {
+    expect(() =>
+      check(
+        timeline(committed(kyle), {
+          event: "head_ref_force_pushed",
+          actor: { login: "pa-reviewer[bot]", type: "Bot" },
+        }),
+      ),
+    ).toThrow(/force-pushed/);
+  });
+
+  it("refuses a head commit the reviewer App authored or committed", () => {
+    expect(() => check(timeline(committed(reviewerGit)))).toThrow(
+      /reviewer App/,
+    );
+    expect(() => check(timeline(committed(kyle, reviewerGit)))).toThrow(
+      /reviewer App/,
+    );
+    expect(() =>
+      check(
+        timeline(
+          committed(kyle, {
+            name: "x",
+            email: "pa-reviewer[bot]@users.noreply.github.com",
+          }),
+        ),
+      ),
+    ).toThrow(/reviewer App/);
+  });
+
+  it("refuses when it cannot see the head", () => {
+    expect(() =>
+      check(timeline(committed(kyle, kyle, "b".repeat(40)))),
+    ).toThrow(/does not list head/);
+    expect(() =>
+      check(() => ({ status: 1, stdout: "", stderr: "boom" })),
+    ).toThrow(/could not read the timeline/);
+  });
+
+  it("does nothing with the switch off", () => {
+    const gh = () => {
+      throw new Error("must not call gh");
+    };
+    expect(() => check(gh, {})).not.toThrow();
   });
 });

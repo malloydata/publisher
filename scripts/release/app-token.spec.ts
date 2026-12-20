@@ -10,6 +10,8 @@ import {
   JWT_TTL_SECONDS,
   keychainService,
   main,
+  parseRepo,
+  PERMISSIONS,
   readAppKey,
   redact,
 } from "./app-token.mjs";
@@ -137,24 +139,30 @@ describe("main", () => {
     const out = sink();
     const err = sink();
     const gh = github();
-    const code = await main(["reviewer", "--repo", "ms2data/service"], {
-      stdout: out,
-      stderr: err,
-      fetch: gh.fetch,
-      now: () => NOW,
-      env: {},
-      security: keychain({
-        [keychainService("reviewer")]: { acct: "5", pem: PEM },
-      }),
-    });
+    const code = await main(
+      ["reviewer", "--repo", "example-org/example-repo"],
+      {
+        stdout: out,
+        stderr: err,
+        fetch: gh.fetch,
+        now: () => NOW,
+        env: {},
+        security: keychain({
+          [keychainService("reviewer")]: { acct: "5", pem: PEM },
+        }),
+      },
+    );
     expect(code).toBe(0);
     expect(out.text).toBe(`${TOKEN}\n`);
     expect(err.text).toBe("");
     expect(gh.calls.map((c) => `${c.method} ${c.url}`)).toEqual([
-      "GET https://api.github.com/repos/ms2data/service/installation",
+      "GET https://api.github.com/repos/example-org/example-repo/installation",
       "POST https://api.github.com/app/installations/77/access_tokens",
     ]);
-    expect(gh.calls[1].body).toEqual({ repositories: ["service"] });
+    expect(gh.calls[1].body).toEqual({
+      repositories: ["example-repo"],
+      permissions: PERMISSIONS.reviewer,
+    });
     expect(gh.calls[0].auth).toMatch(/^Bearer [\w-]+\.[\w-]+\.[\w-]+$/);
   });
 
@@ -229,6 +237,31 @@ describe("main", () => {
     await main(["author"], opts);
     await main(["author"], opts);
     expect(gh.calls).toHaveLength(2);
+  });
+
+  it("refuses repo names GitHub would not accept", () => {
+    expect(parseRepo("a-b/c.d_e")).toEqual(["a-b", "c.d_e"]);
+    for (const bad of [
+      "a/b/c",
+      "a",
+      "/b",
+      "a/",
+      "-a/b",
+      "a/..",
+      "a/b?x=1",
+      "a b/c",
+      "a/b#c",
+    ]) {
+      expect(() => parseRepo(bad)).toThrow(/owner\/name/);
+    }
+  });
+
+  it("asks for no more than each role's grant", () => {
+    expect(PERMISSIONS.author).not.toHaveProperty("issues");
+    for (const p of Object.values(PERMISSIONS)) {
+      expect(p).not.toHaveProperty("workflows");
+      expect(p).not.toHaveProperty("administration");
+    }
   });
 
   it("redacts token-shaped text", () => {

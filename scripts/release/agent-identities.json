@@ -1,6 +1,6 @@
 {
-  "$comment": "Who may post review markers and merge, once PUBLISHER_AGENT_IDENTITY=apps. Slugs, not App ids: see docs/agents/github-apps.md.",
+  "$comment": "Who may post review markers and merge, once PUBLISHER_AGENT_IDENTITY=apps. Maintainers are pinned by GitHub user id, Apps by slug: see docs/agents/github-apps.md.",
   "authorApp": "publisher-agent-author",
   "reviewerApp": "publisher-agent-reviewer",
-  "maintainers": ["kylenesbit"]
+  "maintainers": [{ "login": "kylenesbit", "id": 148360916 }]
 }

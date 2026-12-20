@@ -42,24 +42,39 @@ const lower = (s) =>
 export const botLogin = (role, ids = IDENTITIES) =>
   `${ids[`${role}App`]}[bot]`.toLowerCase();
 
+/** A `gh` author object's numeric user id: REST `id`, GraphQL `databaseId`. */
+const userId = (author) => Number(author?.databaseId ?? author?.id ?? NaN);
+
+const isBotAuthor = (author) =>
+  author?.__typename === "Bot" ||
+  author?.type === "Bot" ||
+  author?.is_bot === true;
+
+/** Whether `author` is a maintainer: matched by user id, never by login alone. */
+export function isMaintainer(author, ids = IDENTITIES) {
+  const id = userId(author);
+  return Number.isFinite(id) && ids.maintainers.some((m) => m.id === id);
+}
+
+/** Whether `author` is the `role` App's bot (`<slug>[bot]`, or `<slug>` typed `Bot`). */
+export function isAppBot(author, role, ids = IDENTITIES) {
+  const who = lower(author?.login);
+  const slug = lower(ids[`${role}App`]);
+  if (!who || !slug) return false;
+  return who === `${slug}[bot]` || (who === slug && isBotAuthor(author));
+}
+
 /**
  * Whether a comment or review by `author` may carry a review marker: the
- * reviewer App's bot, or a maintainer. `author` is a `gh` author object.
- * REST names the bot `<slug>[bot]`, which no person can register. GraphQL,
- * and so `gh pr view --json`, names it `<slug>`, which a person can register,
- * so that form counts only with proof it is a Bot (`__typename` or `type`).
+ * reviewer App's bot, or a maintainer by user id. `author` is a `gh` author
+ * object. REST names the bot `<slug>[bot]`, which no person can register.
+ * GraphQL, and so `gh pr view --json`, names it `<slug>`, which a person can
+ * register, so that form counts only with proof it is a Bot. A login can be
+ * renamed and then taken by someone else, so a maintainer needs the id
+ * (prComments reads it).
  */
 export function trustedMarkerAuthor(author, ids = IDENTITIES) {
-  const who = lower(author?.login);
-  if (!who) return false;
-  if (ids.maintainers.map(lower).includes(who)) return true;
-  const slug = lower(ids.reviewerApp);
-  if (who === `${slug}[bot]`) return true;
-  const isBot =
-    author.__typename === "Bot" ||
-    author.type === "Bot" ||
-    author.is_bot === true;
-  return isBot && who === slug;
+  return isMaintainer(author, ids) || isAppBot(author, "reviewer", ids);
 }
 
 const PR_COMMENTS = `query($owner: String!, $repo: String!, $pr: Int!, $endCursor: String) {
@@ -67,7 +82,7 @@ const PR_COMMENTS = `query($owner: String!, $repo: String!, $pr: Int!, $endCurso
     pullRequest(number: $pr) {
       comments(first: 100, after: $endCursor) {
         pageInfo { hasNextPage endCursor }
-        nodes { author { __typename login } authorAssociation body isMinimized createdAt }
+        nodes { author { __typename login ... on User { databaseId } ... on Bot { databaseId } } authorAssociation body isMinimized createdAt }
       }
     }
   }
@@ -75,8 +90,9 @@ const PR_COMMENTS = `query($owner: String!, $repo: String!, $pr: Int!, $endCurso
 
 /**
  * A PR's conversation comments in `gh pr view --json comments` shape, with
- * each author's `__typename`, so trustedMarkerAuthor can tell the reviewer
- * App's bot from a person who took its slug. `gh` is `(args) => { status, stdout }`.
+ * each author's `__typename` and `databaseId`, so trustedMarkerAuthor can
+ * tell the reviewer App's bot from a person who took its slug, and a
+ * maintainer by id. `gh` is `(args) => { status, stdout }`.
  */
 export function prComments(gh, pr) {
   const r = gh([
@@ -173,4 +189,75 @@ export function mergeEnv(base, { env = process.env, ...opts } = {}) {
     );
   }
   return ghEnv("reviewer", { env, ...opts });
+}
+
+const noreplyOf = (email) =>
+  lower(email).match(/^(?:\d+\+)?([^@]+)@users\.noreply\.github\.com$/)?.[1];
+
+/** Whether a git identity `{ name, email }` is the reviewer App's bot. */
+function gitIsReviewer(person, ids) {
+  const bot = `${lower(ids.reviewerApp)}[bot]`;
+  return lower(person?.name) === bot || noreplyOf(person?.email) === bot;
+}
+
+/**
+ * Refuse to merge a PR whose head the reviewer App may have written. Reads the
+ * PR's timeline and throws when the reviewer App's bot force-pushed the head
+ * branch (`head_ref_force_pushed`), or authored or committed the head commit
+ * (`committed`), or when the timeline does not list the head commit at all.
+ * With the Apps off it does nothing.
+ *
+ * This is a check, not the control: an ordinary push leaves no pusher on the
+ * timeline, and a commit's git author and committer are whatever the pusher
+ * wrote. What keeps the reviewer App from pushing is the `agent-branches`
+ * ruleset (docs/agents/github-apps.md, section 4).
+ */
+export function assertHeadNotPushedByReviewer(
+  pr,
+  { gh, head, env = process.env, ids = IDENTITIES } = {},
+) {
+  if (!appsOn(env)) return;
+  const r = gh([
+    "api",
+    "--paginate",
+    `repos/{owner}/{repo}/issues/${Number(pr)}/timeline?per_page=100`,
+    "--jq",
+    ".[]",
+  ]);
+  if (r.status !== 0) {
+    throw new Error(
+      `#${pr}: could not read the timeline (gh exited ${r.status}); not merging`,
+    );
+  }
+  const events = String(r.stdout)
+    .split("\n")
+    .filter(Boolean)
+    .map((l) => JSON.parse(l));
+  for (const e of events) {
+    if (
+      e.event === "head_ref_force_pushed" &&
+      isAppBot(e.actor, "reviewer", ids)
+    ) {
+      throw new Error(
+        `#${pr}: the reviewer App force-pushed its head branch; not merging`,
+      );
+    }
+  }
+  const sha = lower(head);
+  const commit = events.find(
+    (e) => e.event === "committed" && lower(e.sha) === sha,
+  );
+  if (!commit) {
+    throw new Error(
+      `#${pr}: the timeline does not list head ${sha.slice(0, 10)}; not merging`,
+    );
+  }
+  if (
+    gitIsReviewer(commit.author, ids) ||
+    gitIsReviewer(commit.committer, ids)
+  ) {
+    throw new Error(
+      `#${pr}: head ${sha.slice(0, 10)} was written by the reviewer App; not merging`,
+    );
+  }
 }

@@ -94,16 +94,21 @@ is further scoped to the one repository it was asked for.
 
 On each App's settings page, note its **App ID** and **Generate a private key**; the browser
 downloads a `.pem`. Store each in the login Keychain, with the App id as the item's account (the
-script reads both from the item):
+script reads both from the item). Run these in zsh or bash, from the directory the `.pem` files are
+in:
 
 ```bash
-security add-generic-password -s publisher-author-app   -a <author-app-id>   -w "$(cat ~/Downloads/<author-app>.private-key.pem)"
-security add-generic-password -s publisher-reviewer-app -a <reviewer-app-id> -w "$(cat ~/Downloads/<reviewer-app>.private-key.pem)"
+printf 'add-generic-password -U -s publisher-author-app -a %s -X %s\n' \
+  <author-app-id> "$(xxd -p <author-app>.private-key.pem | tr -d '\n')" | security -i
+printf 'add-generic-password -U -s publisher-reviewer-app -a %s -X %s\n' \
+  <reviewer-app-id> "$(xxd -p <reviewer-app>.private-key.pem | tr -d '\n')" | security -i
 ```
 
-Add `-U` to replace an item that exists. The key is on that one command line while it runs, so run
-it when no one else is logged in to the machine. Then check each one mints a token, without printing
-it:
+`security -i` reads the command from stdin, and `printf` is a shell builtin, so the key never
+appears on a process's command line, where any user on the machine could read it with `ps`; `-X`
+takes it as hex, and `-U` replaces an item that exists. The shorter forms do not work for a key:
+`-w "$(cat key.pem)"` puts the key on the command line, and `-w` with no value prompts for one line,
+while a PEM is many lines. Then check each one mints a token, without printing it:
 
 ```bash
 node scripts/release/app-token.mjs author   >/dev/null && echo author ok
@@ -119,7 +124,7 @@ mdfind -name private-key.pem    # expect nothing; empty the Trash if it lists on
 ```
 
 Never commit a key, paste it into a chat, or put it in a `.env`. If one leaks, or to rotate: generate
-a new key on the App's page, store it with `-U`, check it mints, then delete the old key on the App's
+a new key on the App's page, store it as above, check it mints, then delete the old key on the App's
 page.
 
 **What the Keychain protects.** The item is readable, without a prompt, by `security` running as
@@ -169,6 +174,23 @@ In **Settings → Rules → Rulesets** of each repository:
   review and the merge queue, so no App can land anything on `main` that the maintainer did not
   approve, and the scripts refuse to try (section 5).
 - **`release-tags`**: unchanged. Neither App can create a release tag.
+- **New: `agent-branches`, so the reviewer App cannot push anywhere.** Its `Contents: write`, which
+  merging needs, would otherwise let it push to any branch no ruleset covers, including an open pull
+  request's head after it was reviewed, and then post a marker and merge that head. Create a branch
+  ruleset, enforcement **Active**:
+  - target: **include all branches**; exclude `main`, `release/*` (each has its own rulesets) and
+    `gh-readonly-queue/**` (the merge queue's own branches);
+  - rules: **Restrict creations**, **Restrict updates**, **Restrict deletions**;
+  - bypass list: the **Repository admin** role and the **author App**, mode **Always**. A ruleset
+    cannot name one person, so the maintainer is in it through the admin role.
+
+  This is the maintainer's to apply, after the Apps exist and before the switch is turned on. Check
+  it then: a push with a reviewer token
+  (`GH_TOKEN=$(node scripts/release/app-token.mjs reviewer)` and the push command in section 3) must
+  be refused, and one with an author token must succeed. It also refuses a branch push by every
+  collaborator outside the bypass list: in `malloydata/publisher` that is everyone with the **Write**
+  role. Either add the **Write** role to the bypass list too, then repeat the reviewer check, or have
+  those collaborators push from forks.
 
 Optional, stricter: set `release-branches` to require one approving review. The reviewer App
 bypasses it; the author App cannot approve the pull requests it opened, so it could not merge into a
@@ -183,29 +205,53 @@ allowlist the scripts read:
 {
   "authorApp": "publisher-agent-author",
   "reviewerApp": "publisher-agent-reviewer",
-  "maintainers": ["kylenesbit"]
+  "maintainers": [{ "login": "kylenesbit", "id": 148360916 }]
 }
 ```
 
-Slugs and logins only, which are public anyway; never an App id. With `PUBLISHER_AGENT_IDENTITY=apps`
+Apps by slug, maintainers by GitHub user id (the login is only a label: a login can be renamed and
+then registered by someone else); all of it public anyway, and never an App id. With `PUBLISHER_AGENT_IDENTITY=apps`
 in an agent's environment, [`identities.mjs`](../../scripts/release/identities.mjs) gives the scripts:
 
-- **Review markers** count only from the reviewer App's bot or a listed maintainer
+- **Review markers** count only from the reviewer App's bot or a listed maintainer, matched by id
   (`trustedMarkerAuthor`). REST names the bot `<slug>[bot]`, which no person can register; GraphQL
   and `gh pr view --json` name it `<slug>`, which a person can register, so that form counts only
-  when the author is a `Bot`. `prComments(gh, pr)` reads a pull request's comments with that type.
+  when the author is a `Bot`. `prComments(gh, pr)` reads a pull request's comments with that type and each author's id.
   The App's comments carry the association `CONTRIBUTOR`, not `MEMBER`, so a check that requires a
   member's association or write permission must take this allowlist instead when the switch is on.
 - **Merges** run `gh` with the reviewer App's token (`mergeEnv(base)`) into `release/*` only; a
   merge into `main` or any other branch throws, because it is the maintainer's.
+- **Before a merge**, `assertHeadNotPushedByReviewer(pr, { gh, head })` reads the pull request's
+  timeline and refuses a head the reviewer App force-pushed (`head_ref_force_pushed`) or authored or
+  committed (`committed`), or a head the timeline does not list.
 - **Any other `gh` call** can run as either App with `ghEnv("author" | "reviewer")`.
+
+**Until #2909, #2912 and #2928 adopt `identities.mjs`, the switch changes nothing.** The merge and
+landing scripts (`merge-when-green.mjs`, `landing-report.mjs`, `branch-watch.mjs`) are being
+changed in those pull requests, so the calls above are wired in there, not here.
 
 Turn it on only after sections 1 to 4: set `PUBLISHER_AGENT_IDENTITY=apps` in the environment the
 agents run with. Turn it off by unsetting it.
 
-What the switch does not do: agents running as your macOS user can still reach your own `gh` login.
-The Apps make every script action land under the right name and inside the rulesets; keeping an
-agent from using your login at all would take running agents without your credentials.
+### What remains after all of this
+
+- **Agents can still use the maintainer's own login.** They run as the maintainer's macOS user, so
+  they can reach the `gh` login and the Keychain items. The Apps make every script action land under
+  the right name and inside the rulesets; keeping an agent from the maintainer's login at all would
+  take running agents without those credentials.
+- **The timeline check is a check, not the control.** An ordinary push names no pusher on the
+  timeline, and a commit's git author and committer are whatever the pusher wrote, so
+  `assertHeadNotPushedByReviewer` catches the reviewer App's own bot identity and its force-pushes,
+  not a push dressed as someone else. What keeps the reviewer App from pushing is `agent-branches`.
+  Until that ruleset is applied, the reviewer App can push unreviewed code to a pull request's
+  branch and merge it into `release/*`.
+- **Bypass is by role.** Every repository admin bypasses `agent-branches` and the release
+  rulesets, as today; if the Write role is added, every writer does too.
+- **Tags.** The reviewer App can push a tag outside `release-tags`' patterns (`v*`,
+  `@malloy-publisher/*`). A tag ruleset over all tags with the same bypass list as `agent-branches`
+  would close that.
+- **A head pushed after review.** The author App may push to a pull request after its review; the
+  marker names the head it reviewed, so the merge script refuses the new head until it is reviewed.
 
 ## 6. DCO with an App pushing
 

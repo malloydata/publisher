@@ -6,7 +6,7 @@
 // (docs/agents/github-apps.md) and print it to stdout, for
 //
 //   GH_TOKEN=$(node scripts/release/app-token.mjs author) gh pr create ...
-//   node scripts/release/app-token.mjs reviewer --repo ms2data/service
+//   node scripts/release/app-token.mjs reviewer --repo <owner>/<name>
 //
 // The App's private key and id come from the macOS Keychain item named
 // `publisher-<role>-app` (its account is the App id, its password the PEM).
@@ -34,6 +34,50 @@ export const JWT_TTL_SECONDS = 9 * 60;
 export const JWT_BACKDATE_SECONDS = 60;
 /** A cached token is dropped this long before GitHub says it expires. */
 const REFRESH_MARGIN_MS = 5 * 60 * 1000;
+
+/**
+ * The permissions each role's token is minted with: the App's grant
+ * (docs/agents/github-apps.md), asked for explicitly so a wider grant added to
+ * an App later does not widen the token.
+ */
+export const PERMISSIONS = {
+  author: {
+    contents: "write",
+    pull_requests: "write",
+    checks: "read",
+    statuses: "read",
+    actions: "read",
+    metadata: "read",
+  },
+  reviewer: {
+    contents: "write",
+    pull_requests: "write",
+    issues: "write",
+    checks: "read",
+    statuses: "read",
+    actions: "read",
+    metadata: "read",
+  },
+};
+
+const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+const NAME = /^[A-Za-z0-9._-]{1,100}$/;
+
+/** `owner/name` as `[owner, name]`, refusing any character GitHub does not allow there. */
+export function parseRepo(repo) {
+  const parts = String(repo ?? "").split("/");
+  const [owner, name] = parts;
+  if (
+    parts.length !== 2 ||
+    !OWNER.test(owner) ||
+    !NAME.test(name) ||
+    name === "." ||
+    name === ".."
+  ) {
+    throw new AppTokenError(`--repo must be owner/name, not "${repo}"`, 2);
+  }
+  return [owner, name];
+}
 
 /** The Keychain service name of a role's key. */
 export const keychainService = (role) => `publisher-${role}-app`;
@@ -182,9 +226,7 @@ export async function mintToken(
 ) {
   if (!ROLES.includes(role))
     throw new AppTokenError(`role must be one of ${ROLES.join(", ")}`, 2);
-  const [owner, name, extra] = String(repo).split("/");
-  if (!owner || !name || extra !== undefined)
-    throw new AppTokenError(`--repo must be owner/name, not "${repo}"`, 2);
+  const [owner, name] = parseRepo(repo);
   const id = `${role} ${owner}/${name}`.toLowerCase();
   const hit = cache.get(id);
   if (hit && hit.expiresAt - REFRESH_MARGIN_MS > now()) return hit.token;
@@ -206,7 +248,7 @@ export async function mintToken(
     "POST",
     `/app/installations/${installation.id}/access_tokens`,
     jwt,
-    { repositories: [name] },
+    { repositories: [name], permissions: PERMISSIONS[role] },
   );
   if (typeof minted?.token !== "string")
     throw new AppTokenError("GitHub returned no token");
