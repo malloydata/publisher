@@ -9,7 +9,7 @@
  * change what the model is shown or what shape the reply must have.
  */
 
-import { createHash } from "crypto";
+import { sha256Stream } from "../../../service/address/digest";
 
 /** The longest one-line summary, in characters. */
 export const ONE_LINE_SUMMARY_MAX_CHARS = 120;
@@ -75,11 +75,12 @@ export function renderSourceSummaryUserPrompt(
  * summaries it produced.
  */
 export function sourceSummaryPromptHash(instructions: string): string {
-   return createHash("sha256")
+   // Its own NUL framing, kept: a stored summary's cache key.
+   return sha256Stream()
       .update(instructions)
       .update("\u0000")
       .update(
          renderSourceSummaryUserPrompt({ source: "", doc: "", fields: "" }),
       )
-      .digest("hex");
+      .hex();
 }

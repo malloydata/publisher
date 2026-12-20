@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 import { type LogMessage, MalloyError, URLReader } from "@malloydata/malloy";
-import { createHash } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { stepsOutside } from "./path_safety";
+import { sha256Hex } from "./service/address/digest";
 
 /**
  * What a package's model is told when it reads a file outside the package.
@@ -509,7 +509,7 @@ export function recordCompiledTexts(
       } catch {
          return false;
       }
-      if (createHash("sha256").update(text).digest("hex") !== digest) {
+      if (sha256Hex(text) !== digest) {
          return false;
       }
       texts.set(href, text);

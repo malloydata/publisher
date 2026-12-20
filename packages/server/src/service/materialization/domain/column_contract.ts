@@ -26,7 +26,6 @@
  * Pure.
  */
 
-import { createHash } from "crypto";
 import {
    BINARY_COLLATION,
    canonicalCollation,
@@ -38,6 +37,7 @@ import { capabilitiesOf, STORAGE_DIALECT } from "./dialect";
 import { integerReadAsFloat, losslessWidening } from "./lossless_widening";
 import { releaseSpelling } from "./native_synonyms";
 import { spelledNative } from "./native_type";
+import { canonicalJson, sha256Hex, short } from "../../address/digest";
 
 /** The contract shape this release writes and reads. */
 const CONTRACT_VERSION = 1;
@@ -438,10 +438,9 @@ export function contractDigest(contract: ColumnContract): string {
       spelledType(c.nativeType, contract.dialect),
       c.collation,
    ]);
-   return createHash("sha256")
-      .update(JSON.stringify(canonical))
-      .digest("hex")
-      .slice(0, 32);
+   // spelledType, kept: manifest entries store it. It moves onto
+   // addressSpelling/1 at the 0.28.0 flip.
+   return short(sha256Hex(canonicalJson(canonical)), 32);
 }
 
 /** Whether the key check named `key` ({@link contractKeyName}) is recorded as passed. */

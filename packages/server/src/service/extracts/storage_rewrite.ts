@@ -53,7 +53,6 @@
 
 import { markTurnedAwayAs } from "./describe_turned_away";
 import { freshnessFallbackProblem } from "../materialization/domain/freshness";
-import { createHash } from "crypto";
 import { Annotations } from "@malloydata/malloy";
 import type { Tag } from "@malloydata/malloy-tag";
 import {
@@ -76,6 +75,7 @@ import {
    writesPath,
    routeGroup,
 } from "../annotation_reader";
+import { sha256Hex, short } from "../address/digest";
 
 /** One note as the scan parsed it: its text, 0-based line and UTF-16 span (its line break excluded). */
 export interface StorageNote {
@@ -319,7 +319,8 @@ export function generatedTableName(
    const named = target.parent
       ? `${plainPart(target.parent)}__${plainPart(target.name)}`
       : plainPart(target.name);
-   const hex = createHash("sha256").update(modelPath).digest("hex").slice(0, 4);
+   // Its own preimage, kept: it names a table.
+   const hex = short(sha256Hex(modelPath), 4);
    return `${plainPart(base)}__${named}__${hex}`;
 }
 

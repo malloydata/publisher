@@ -24,7 +24,6 @@
  */
 
 import { settings } from "../../settings";
-import { createHash } from "crypto";
 import type { components } from "../../api";
 import type {
    ContractColumn,
@@ -46,6 +45,7 @@ import {
 import { contractColumnOf, nativeTypeOf } from "./contract";
 import { isPostgresSchemaUnread, isTableAbsent } from "../../relation_errors";
 import { assertTestSeam } from "../../test_seam";
+import { canonicalJson, sha256Hex, short } from "../address/digest";
 
 /**
  * Whether a failed binding check refuses what it breaks (`enforce`) or is
@@ -1254,10 +1254,8 @@ export function loadFindingId(identity: {
       l?.column ?? null,
       identity.connection ?? null,
    ];
-   return createHash("sha256")
-      .update(JSON.stringify(array), "utf8")
-      .digest("hex")
-      .slice(0, 16);
+   // A documented preimage (docs/inputs.md), kept.
+   return short(sha256Hex(canonicalJson(array)), 16);
 }
 
 /**
