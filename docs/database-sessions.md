@@ -107,8 +107,9 @@ session when it lands, an extract's origin read and its attach included, so the 
 place under the scheduler's cap without waiting for a session. It cancels nothing already given a
 session but the statements that carry the run's signal ([materialization.md](materialization.md)). A
 statement that asks after the stop (the build's cleanup, such as dropping its staging table, or a read
-between two of the build's own checks for a stop) waits as before. From the
-swap of a table onto its served name the build finishes: a stop no longer ends a wait there. The
+between two of the build's own checks for a stop) waits as before. Once the
+build writes its table (the swap onto its served name, an incremental delta's commit, an extract's
+commit), the reads after it finish: a stop no longer ends a wait there. The
 longer wait covers every statement of the build, its catalog reads too, except a read that keeps its
 own shorter deadline. An interactive caller past its wait
 fails with `503 CONNECTION_POOL_EXHAUSTED` ([§5](#5-admission-the-queue-and-refusal)); a load or a
