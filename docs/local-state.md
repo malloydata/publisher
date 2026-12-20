@@ -317,10 +317,6 @@ stamp that cannot be read is not trusted either: the table is rebuilt in full (s
 read for a 0.28.0 table: 0.28.0 re-addresses every stored table, so each is rebuilt in full once on
 upgrade, and that build's boundary names it.
 
-The durability specs under `packages/server/tests/integration/durability/` (and a few unit specs) pin
-known gaps: each asserts the fixed behaviour, names its issue, and is skipped unless
-`DURABILITY_KNOWN_FAILURES=1`. CI does not set it, so a fix PR unskips the test its issue names.
-
 A clean stop closes `publisher.db` last, which checkpoints it, so after one the store has no `.wal`
 (#2345, `cor_wal_loss.integration.spec.ts`). A crash or a SIGKILL still leaves one, which the next boot
 replays, logging `store_not_closed` and counting `publisher_store_opens_total{previous_close="unclean"}`.

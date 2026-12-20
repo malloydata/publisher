@@ -85,7 +85,6 @@
     "src/malloy_behaviour/n3_registry_reference_entries.spec.ts": 67,
     "src/malloy_behaviour/n5_source_id_shape.spec.ts": 68,
     "src/malloy_behaviour/n8_query_listed_as_source.spec.ts": 70,
-    "src/malloy_behaviour/pending_advisories.spec.ts": 1,
     "src/malloy_behaviour/q16_rename_is_intrinsic.spec.ts": 68,
     "src/malloy_behaviour/q18_malloy_to_query.spec.ts": 23,
     "src/malloy_behaviour/q4_prepared_query_givens.spec.ts": 97,
