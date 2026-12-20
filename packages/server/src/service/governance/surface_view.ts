@@ -223,23 +223,19 @@ export function surfaceModelDef(
 /** Per compile: it with the model's sources off the surface held. */
 const withHeld = new WeakMap<ModelDef, ModelDef>();
 
-/** What {@link withHiddenSourcesBack} reads from a full model. */
-interface FullModelIndex {
+/**
+ * What {@link withHiddenSourcesBack} reads from a full model. Its owner
+ * builds it once per model ({@link fullModelIndex}) and keeps it.
+ */
+export interface FullModelIndex {
    /** Each source in `contents` with a `sourceID`. */
    sources: { name: string; id: string; entry: unknown }[];
    /** Every entry of `contents`. */
    contents: [string, unknown][];
 }
 
-/**
- * Per full model: its index, built once. The full model is the governor's,
- * which lives as long as the loaded package, so this hits on every request.
- */
-const fullIndexes = new WeakMap<ModelDef, FullModelIndex>();
-
-function fullModelIndex(full: ModelDef): FullModelIndex {
-   const known = fullIndexes.get(full);
-   if (known) return known;
+/** A full model's index, for {@link withHiddenSourcesBack}. */
+export function fullModelIndex(full: ModelDef): FullModelIndex {
    const index: FullModelIndex = { sources: [], contents: [] };
    for (const [name, entry] of Object.entries(full.contents)) {
       if (!entry) continue;
@@ -249,7 +245,6 @@ function fullModelIndex(full: ModelDef): FullModelIndex {
       if (typeof id !== "string") continue;
       index.sources.push({ name, id, entry });
    }
-   fullIndexes.set(full, index);
    return index;
 }
 
@@ -268,17 +263,18 @@ function fullModelIndex(full: ModelDef): FullModelIndex {
  *   unexported dependency.
  * - In `contents`, by name: each entry of `full` the compile does not hold.
  *
- * `compiled` itself with no rule in force. Built once per compile; what it
- * reads from `full` is built once per full model.
+ * `compiled` itself with no rule in force. Built once per compile. `full`
+ * gives the index of the model the request is governed by, asked for only
+ * when a rule is in force; the caller keeps it, built once per model.
  */
 export function withHiddenSourcesBack(
    compiled: ModelDef,
-   full: ModelDef | undefined,
+   full: () => FullModelIndex | undefined,
 ): ModelDef {
    if (!currentSurfaceRule() || viewsOffForSpec) return compiled;
    const known = withHeld.get(compiled);
    if (known) return known;
-   const index = full ? fullModelIndex(full) : { sources: [], contents: [] };
+   const index = full() ?? { sources: [], contents: [] };
    const registry: ModelDef["sourceRegistry"] = Object.assign(
       Object.create(null),
       compiled.sourceRegistry ?? {},

@@ -6,6 +6,7 @@ import type { ModelDef } from "@malloydata/malloy";
 import {
    surfaceModelDef,
    withHiddenSourcesBack,
+   fullModelIndex,
    withSurface,
 } from "./surface_view";
 
@@ -159,7 +160,7 @@ describe("withHiddenSourcesBack", () => {
       (full.contents as Record<string, unknown>)["renamed"] = hiddenDep;
       await withSurface(onSurface, async () => {
          const c = compile();
-         const back = withHiddenSourcesBack(c, full);
+         const back = withHiddenSourcesBack(c, () => fullModelIndex(full));
          // Back in the namespace under its name there, and in the registry.
          expect(back.contents["renamed"]).toBe(hiddenDep as never);
          expect(back.contents["hidden"]).toBe(full.contents["hidden"]);
@@ -171,7 +172,9 @@ describe("withHiddenSourcesBack", () => {
          // The compile itself is not edited.
          expect(Object.hasOwn(c.contents, "renamed")).toBe(false);
          // The same compile gets the same object back.
-         expect(withHiddenSourcesBack(c, full)).toBe(back);
+         expect(withHiddenSourcesBack(c, () => fullModelIndex(full))).toBe(
+            back,
+         );
       });
    });
 });
