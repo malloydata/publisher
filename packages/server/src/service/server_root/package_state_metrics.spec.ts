@@ -15,7 +15,7 @@ import { fakeOf } from "../../test_helpers/store_fakes";
 import type { LoadedEnvironmentsReader } from "./environment_ports";
 
 const environment = (loaded: number, failed: string[], stale: string[]) => ({
-   getLoadedPackages: () => new Array(loaded).fill({}),
+   countServingCopies: () => loaded,
    getFailedPackages: () => new Map(failed.map((name) => [name, "boom"])),
    getStaleCompileErrors: () => new Map(stale.map((name) => [name, {}])),
 });
