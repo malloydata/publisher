@@ -578,8 +578,9 @@ export function packageRelativeRun(
  * The stored upstream tables a database build's SQL reads, as
  * `ManifestEntry.builtFrom` records them: each entry of the run's manifest,
  * other than the table being built (`rootAddress`), whose table the SQL reads
- * by its whole name ({@link readsTable}), with its entry's `builtAt`. Sorted
- * by address. Undefined when it reads none.
+ * by its whole name ({@link readsTable}), with the build of it read: its
+ * entry's generation (and `builtAt`, when that build finished: provenance,
+ * never compared). Sorted by address. Undefined when it reads none.
  */
 export function builtFromOf(
    buildSQL: string,
@@ -603,8 +604,8 @@ export function builtFromOf(
 
 /**
  * `ManifestEntry.builtFrom` for the stored tables at `addresses` a build
- * read, each with its entry's `builtAt`. Sorted by address. Undefined when
- * none has a table.
+ * read, each with its entry's generation and `builtAt` ({@link builtFromOf}).
+ * Sorted by address. Undefined when none has a table.
  */
 function builtFromAddresses(
    addresses: readonly string[],

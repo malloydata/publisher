@@ -2497,7 +2497,8 @@ export function withInstructedGeneration(
 }
 
 /**
- * A built entry with its provenance: `builtAt`, now, `builtAddress`, the
+ * A built entry with its provenance: `builtAt`, now (when it finished, never
+ * which build it is: that is its generation), `builtAddress`, the
  * content address it was built at (a bind declines it filed under any other,
  * `address_moved`), with the scheme it was computed under
  * (`addressScheme`), and in `builtFrom` each
