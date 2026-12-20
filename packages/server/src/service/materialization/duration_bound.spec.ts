@@ -118,6 +118,11 @@ describe("a duration longer than 3650 days fails the load", () => {
          "rollup-invalid",
       ],
       [
+         "#(rollup) freshness.max",
+         `${HEADER}${RAW}source: s is raw extend {\n  #(rollup) grain=["category"] freshness.window="1h" freshness.max="3651d"\n  measure: t is amount.sum()\n}\n`,
+         "rollup-invalid",
+      ],
+      [
          "#(index) freshness.window",
          `${RAW}source: s is raw extend {\n  #(index) freshness.window="20000000w"\n  dimension: c2 is category\n}\n`,
          "index-invalid",
@@ -174,13 +179,13 @@ query: c_extract is pg.table('public.t') -> { select: * }
       expect(findings).toContainEqual([
          "extract-invalid",
          expect.stringContaining(
-            "#(extract) on a_extract: freshness.window has a freshness.window= that is longer than 3650 days",
+            "#(extract) on a_extract: freshness.window= is longer than 3650 days",
          ),
       ]);
       expect(findings).toContainEqual([
          "extract-invalid",
          expect.stringContaining(
-            "#(extract) on b_extract: freshness.max has a freshness.max= that is longer than 3650 days",
+            "#(extract) on b_extract: freshness.max= is longer than 3650 days",
          ),
       ]);
       expect(findings).toContainEqual([

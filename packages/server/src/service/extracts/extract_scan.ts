@@ -73,7 +73,6 @@ import {
    durationTooLong,
    extractMaxBelowPackageWindowMessage,
    FRESHNESS_WINDOW_PROBLEM,
-   freshnessKeyProblem,
    freshnessWindowSeconds,
 } from "../materialization/domain/freshness";
 import type { ExtractPackageWindowMax } from "../materialization/domain/extract_generation";
@@ -3516,7 +3515,7 @@ function readDeclaration(
       fail(
          "extract-invalid",
          window !== undefined && durationTooLong(window)
-            ? `freshness.window ${freshnessKeyProblem("window", window)}`
+            ? `freshness.window= ${DURATION_TOO_LONG_PROBLEM}`
             : `freshness.window ${FRESHNESS_WINDOW_PROBLEM}`,
       );
    }
@@ -3526,7 +3525,7 @@ function readDeclaration(
          fail(
             "extract-invalid",
             max !== undefined && durationTooLong(max)
-               ? `freshness.max ${freshnessKeyProblem("max", max)}`
+               ? `freshness.max= ${DURATION_TOO_LONG_PROBLEM}`
                : `freshness.max ${FRESHNESS_WINDOW_PROBLEM.replaceAll("freshness.window", "freshness.max")}`,
          );
       }

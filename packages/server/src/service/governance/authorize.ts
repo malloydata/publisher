@@ -205,9 +205,14 @@ export function assertNoEmptyGates(notes: readonly AnnotationNote[]): void {
    for (const note of notes) {
       const route = emptyGateRoute(note.text);
       if (route === undefined) continue;
-      const where = note.at
-         ? `${note.at.url} line ${note.at.range.start.line + 1}`
-         : "model";
+      // A file is named by its URL, which the load makes package-relative;
+      // a notebook cell compiles as an `internal://` document, whose URL
+      // names nothing a reader has, so its line is the cell's.
+      const where = !note.at
+         ? "model"
+         : note.at.url.startsWith("file:")
+           ? `${note.at.url} line ${note.at.range.start.line + 1}`
+           : `a notebook cell, line ${note.at.range.start.line + 1} of the cell`;
       const line = codedLine(
          `${where}: \`#(${route})\` has no condition, so there is nothing ` +
             `to enforce; write the condition after it, such as ` +
