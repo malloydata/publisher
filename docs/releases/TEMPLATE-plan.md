@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT
 
 # Release plan: <minor>
 
-Copy this file to `docs/releases/<minor>-plan.md` and open it as a PR, so its review is on record.
+Copy this file to `docs/plans/<minor>-plan.md` and open it as a PR, so its review is on record.
 Fill every part. [release-process.md](../release-process.md) explains how the plan is reviewed and
 run. The plan has sixteen parts; the three design reviews are sections of part 2, not parts of
 their own. After kickoff, parts 1 to 15 change only through a reviewed edit, logged under

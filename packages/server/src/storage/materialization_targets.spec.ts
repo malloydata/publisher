@@ -12,6 +12,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { Client } from "pg";
+import { toApiTarget } from "./mappers/run";
 import { StorageManager } from "./StorageManager";
 import type {
    MaterializationTargetWrite,
@@ -115,6 +116,48 @@ function targetsBehave(open: () => Promise<ResourceRepository>): void {
          ["first", "planned"],
          ["second", "failed"],
       ]);
+   });
+
+   it("keeps a settle recorded as parked, with what it owes, answered on the wire as swapping (#2808)", async () => {
+      const repo = await open();
+      const { env, run } = await runOf(repo);
+      await repo.writeMaterializationTargets([planned(run.id, env.id, "a")]);
+      const key = {
+         materializationId: run.id,
+         environmentId: env.id,
+         sourceEntityId: "a",
+         physicalTableName: "t_a",
+      };
+      await repo.writeMaterializationTarget({
+         ...key,
+         phase: "parked",
+         owes: ["t_a_rparked", "t_a_obackup"],
+      });
+      const [parked] = await repo.listMaterializationTargets(run.id);
+      expect([parked.phase, parked.owes]).toEqual([
+         "parked",
+         ["t_a_rparked", "t_a_obackup"],
+      ]);
+      expect(
+         (
+            await repo.listOwingMaterializationTargets({
+               environmentId: env.id,
+               physicalTableName: "t_a",
+            })
+         ).map((t) => t.phase),
+      ).toEqual(["parked"]);
+      expect(toApiTarget(parked)).toMatchObject({
+         phase: "swapping",
+         owes: ["t_a_rparked", "t_a_obackup"],
+      });
+      // Cleared: back to the phase it was in, owing nothing.
+      await repo.writeMaterializationTarget({
+         ...key,
+         phase: "planned",
+         owes: [],
+      });
+      const [cleared] = await repo.listMaterializationTargets(run.id);
+      expect([cleared.phase, cleared.owes]).toEqual(["planned", []]);
    });
 
    it("refuses a phase for a target the run never planned, writing nothing", async () => {
