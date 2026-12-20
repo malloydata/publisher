@@ -28,7 +28,6 @@ import {
 import type { AuthorReroot } from "./served_copy_columns";
 import { isDuckLakeCatalogUnavailable } from "../../ducklake_catalog_unavailable";
 import { CompiledCopyLanes } from "./served_copy_lanes";
-import { createHash } from "crypto";
 import { requireUnique, verdictOf } from "../domain/key_check";
 import {
    modelDefOf,
@@ -181,6 +180,7 @@ import {
    pairRerootOf,
    pairsReadPerTable,
 } from "./served_copy_pairs";
+import { sha256Stream } from "../../address/digest";
 
 export type { ServedCopyProblem } from "./served_copy_types";
 
@@ -360,7 +360,8 @@ function rerootFailureKey(
    bindings: readonly Binding[],
    overlay: ReadonlyMap<string, string>,
 ): string {
-   const hash = createHash("sha256");
+   // Its own framing, kept: a per-process failure memo key.
+   const hash = sha256Stream();
    // The tables, by everything a binding says of one.
    hash.update(JSON.stringify(bindings)).update("\0");
    for (const [url, text] of [...overlay].sort(([a], [b]) =>
@@ -368,7 +369,7 @@ function rerootFailureKey(
    )) {
       hash.update(url).update("\0").update(text).update("\0");
    }
-   return `${packagePath}\0${modelPath}\0${hash.digest("hex")}`;
+   return `${packagePath}\0${modelPath}\0${hash.hex()}`;
 }
 
 /**

@@ -20,7 +20,6 @@ import { storesOwnOutput } from "../domain/identity_build";
 import { refusalKey, type MaterializeRefusal } from "./refusal";
 import { isQueryShaped } from "../domain/query_shaped";
 import { freshnessValueProblem } from "../domain/freshness";
-import { createHash } from "crypto";
 import {
    CARRIED_KEYS,
    MATERIALIZE_ROUTE,
@@ -128,6 +127,7 @@ import {
    leftOutTermReadElsewhere,
    leftOutWindowTerms,
 } from "./rolling_window";
+import { sha256Hex, short } from "../../address/digest";
 
 /**
  * The keys carried as a group of string properties (`freshness.window="24h"`,
@@ -150,8 +150,8 @@ export function materializeTableName(sourceName: string): string {
    const folded = sourceName
       .replace(/[^A-Za-z0-9_-]+/g, "_")
       .replace(/^_+|_+$/g, "");
-   const hash = createHash("sha256").update(sourceName).digest("hex");
-   return `${folded || "source"}_${hash.slice(0, 8)}`;
+   // Its own preimage, kept: it names a table.
+   return `${folded || "source"}_${short(sha256Hex(sourceName), 8)}`;
 }
 
 /** Keys `#(materialize)` reads for the plan itself, not the persist line. */
