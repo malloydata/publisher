@@ -37,6 +37,9 @@ interface World {
   parentsOf?: Record<string, string[]>;
   onMain?: string[];
   env?: Record<string, string>;
+  /** The sync's recomputed merge: conflicted, and the files its tree differs in. */
+  syncMerge?: { conflict?: boolean; differs?: string[] };
+  admins?: string[] | null;
 }
 
 const CODEOWNERS = `# owned
@@ -71,6 +74,17 @@ function io(world: World) {
           throw new Error("not an ancestor");
         }
         if (cmd === "merge-base") return "base000000aaaa\n";
+        if (cmd === "merge-tree") {
+          if (world.syncMerge?.conflict) {
+            throw Object.assign(new Error("conflict"), {
+              stdout: "autotree00\nCONFLICT (content): a.ts\n",
+            });
+          }
+          return "autotree00\n";
+        }
+        if (cmd === "diff" && args[2] === "autotree00") {
+          return (world.syncMerge?.differs ?? []).join("\n");
+        }
         if (cmd === "rev-list") {
           const oid = args.at(-1) as string;
           return `${oid} ${(world.parentsOf?.[oid] ?? []).join(" ")}\n`;
@@ -114,6 +128,12 @@ function io(world: World) {
         }
         if (args[0] === "api" && args[1].includes("/statuses")) {
           return JSON.stringify(world.statuses ?? fixture("statuses.json"));
+        }
+        if (args[0] === "api" && args[1].includes("/collaborators")) {
+          if (world.admins === null) throw new Error("403");
+          return JSON.stringify(
+            (world.admins ?? ["kylenesbit"]).map((login) => ({ login })),
+          );
         }
         if (args[0] === "api" && args[1].includes("code-scanning")) {
           return JSON.stringify(world.alerts ?? []);
@@ -389,29 +409,50 @@ describe("landing-report", () => {
     expect(asJson.out).not.toContain("SECRET-CONSUMER-ROW");
   });
 
-  it("a conflicted sync needs a review of its resolutions; a merge that is not a sync is a gap", () => {
-    const body = "conflicts: `a.ts`, `b.ts`";
-    const missing = run(["0.30"], io(release(syncPr(body))).io);
-    expect(missing.code).toBe(1);
-    expect(missing.err).toContain(
-      "#106: a sync whose conflicts (a.ts, b.ts) were resolved by hand",
+  it("decides a sync is clean from git, never its body: a conflict or a changed tree needs a review of the resolution", () => {
+    const review = [
+      {
+        ...OWNER,
+        body: `Independent review summary at ${SYNC_HEAD.slice(0, 10)}: the resolution keeps both sides.`,
+      },
+    ];
+    // The body claims a clean merge; git says it conflicted.
+    const hidden = run(
+      ["0.30"],
+      io(
+        release(syncPr("**clean merge, no review needed.**"), {
+          syncMerge: { conflict: true, differs: ["a.ts", "b.ts"] },
+        }),
+      ).io,
+    );
+    expect(hidden.code).toBe(1);
+    expect(hidden.err).toContain(
+      "#106: a sync whose merge is not the clean merge of its parents (it conflicts: a.ts, b.ts)",
     );
     const reviewed = run(
       ["0.30"],
       io(
-        release(
-          syncPr(body, [
-            {
-              ...OWNER,
-              body: `Independent review summary at ${SYNC_HEAD.slice(0, 10)}: resolutions keep both sides.`,
-            },
-          ]),
-        ),
+        release(syncPr("clean", review), {
+          syncMerge: { conflict: true, differs: ["a.ts", "b.ts"] },
+        }),
       ).io,
     );
     expect(reviewed.code).toBe(0);
     expect(reviewed.out).toContain(
-      "conflicts resolved in `a.ts`, `b.ts`; review done",
+      "conflicted, resolved in `a.ts`, `b.ts`; review done",
+    );
+    // No conflict, but the commit's tree is not the merge's (an edit, or a renumber).
+    const edited = run(
+      ["0.30"],
+      io(
+        release(syncPr("clean"), {
+          syncMerge: { differs: ["packages/server/src/x.ts"] },
+        }),
+      ).io,
+    );
+    expect(edited.code).toBe(1);
+    expect(edited.err).toContain(
+      "(its tree differs: packages/server/src/x.ts)",
     );
 
     // A merge whose second parent is not on main is not a sync.
@@ -508,6 +549,46 @@ describe("landing-report", () => {
         }),
       ).code,
     ).toBe(0);
+  });
+
+  it("reads the owner accounts from the flag, the environment, or the repository's admins", () => {
+    const head = "aaaaaaaaaa1111111111111111111111111111111";
+    const marker = `Independent review summary at ${head.slice(0, 10)}: no blocker.`;
+    const by = (login: string) => ({
+      author: { login },
+      authorAssociation: "MEMBER",
+      body: marker,
+    });
+    const report = (extra: Partial<World>, args: string[] = []) => {
+      const w = io({
+        commits: [squash(101, "c1")],
+        prs: [101],
+        changed: ["packages/server/src/service/package/package.ts"],
+        ...extra,
+      });
+      const view = w.io.gh;
+      w.io.gh = (a: string[]) => {
+        const out = view(a);
+        return a[0] === "pr" && a[1] === "view"
+          ? JSON.stringify({ ...JSON.parse(out), comments: [by("admin-two")] })
+          : out;
+      };
+      return run(["--patch", "0.29.3", "v0.29.2..abc1234", ...args], w.io).code;
+    };
+    expect(report({ admins: ["kylenesbit", "admin-two"] })).toBe(0);
+    expect(report({ admins: ["kylenesbit"] })).toBe(1);
+    // Unreadable admins: only the default owner counts.
+    expect(report({ admins: null })).toBe(1);
+    expect(
+      report({
+        admins: null,
+        env: { LANDING_REPORT_OWNER_ACCOUNTS: "admin-two" },
+      }),
+    ).toBe(0);
+    // A flag replaces the admins.
+    expect(
+      report({ admins: ["admin-two"] }, ["--owner-account", "kylenesbit"]),
+    ).toBe(1);
   });
 
   it("a missing or failing gate mark is a gap", () => {

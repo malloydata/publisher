@@ -14,6 +14,9 @@
 //   --consumer-rows <path>   the consumer rows the private appendix quotes
 //   --exception <text>       a named exception, flagged for the maintainer (repeatable)
 //   --ledger <ledger.json>   flag the ledger's `waivers` as named exceptions
+//   --owner-account <login>  an owner account whose review markers count (repeatable;
+//                            also LANDING_REPORT_OWNER_ACCOUNTS; default: the
+//                            repository's admin collaborators, else kylenesbit)
 //   --agent-account <login>  an agent account whose review markers count (repeatable;
 //                            also LANDING_REPORT_AGENT_ACCOUNTS, comma-separated)
 //
@@ -28,13 +31,15 @@
 // summary, reverts and fix-forwards, migrations, changesets and upgrade rows,
 // and the CI runs and gate marks on the tip.
 //
-// A review marker counts only from the owner (`kylenesbit`) or a named agent
+// A review marker counts only from an owner account or a named agent
 // account, whose association is OWNER, MEMBER or COLLABORATOR, on a comment
 // that is not hidden. Main arrives on a release branch only through a sync PR
 // (head `sync/…`, one commit, a merge whose second parent is on main), merged
 // as a merge commit: it is listed under main merges, and main's own changes
-// are not counted as the branch's. A clean sync needs no review; one whose body
-// says `conflicts: <files>` needs a review summary of the resolutions.
+// are not counted as the branch's. A sync is clean when `git merge-tree` of
+// its parents has no conflict and gives its tree; a clean one needs no review,
+// and any other needs a review summary of the resolution. The PR body is
+// never read for this.
 //
 // Exit 1 lists the gaps: a PR without an independent review summary naming
 // its merged head, a security-path PR without a security review naming it, a
@@ -77,8 +82,15 @@ export const SECURITY_PATHS = [
 export const REVIEW_SUMMARY = "Independent review summary at";
 export const SECURITY_REVIEW = "Security review at";
 export const MAINTAINER_READ = "Maintainer read";
-/** The repository owner's account, always trusted to write a review marker. */
+// TODO(#2933): read the owner and agent accounts from identities.mjs.
+/**
+ * The owner's account, trusted to write a review marker when neither
+ * `--owner-account`, LANDING_REPORT_OWNER_ACCOUNTS nor the repository's admin
+ * collaborators can be read.
+ */
 export const OWNER_ACCOUNT = "kylenesbit";
+/** Owner accounts, comma-separated (with `--owner-account`); else the repository's admins. */
+export const OWNER_ACCOUNTS_ENV = "LANDING_REPORT_OWNER_ACCOUNTS";
 /** Agent accounts trusted to write a review marker, comma-separated (with `--agent-account`). */
 export const AGENT_ACCOUNTS_ENV = "LANDING_REPORT_AGENT_ACCOUNTS";
 const TRUSTED_ASSOCIATIONS = ["OWNER", "MEMBER", "COLLABORATOR"];
@@ -115,10 +127,39 @@ function short(sha) {
   return (sha ?? "").slice(0, 10);
 }
 
-/** The accounts whose markers count: the owner, then the agent accounts named. */
-export function trustedAccounts(agents = [], env = process.env) {
+function listed(value) {
+  return (value ?? "")
+    .split(",")
+    .map((a) => a.trim())
+    .filter(Boolean);
+}
+
+/**
+ * The owner accounts: those named by `--owner-account`, else by
+ * LANDING_REPORT_OWNER_ACCOUNTS, else the repository's admin collaborators,
+ * else OWNER_ACCOUNT.
+ */
+export function ownerAccounts(owners, env, readAdmins) {
+  if (owners.length > 0) return owners;
+  const fromEnv = listed(env[OWNER_ACCOUNTS_ENV]);
+  if (fromEnv.length > 0) return fromEnv;
+  try {
+    const admins = readAdmins();
+    if (admins.length > 0) return admins;
+  } catch {
+    // Reading collaborators needs push access; fall back to the default.
+  }
+  return [OWNER_ACCOUNT];
+}
+
+/** The accounts whose markers count: the owners, then the agent accounts named. */
+export function trustedAccounts(
+  agents = [],
+  env = process.env,
+  owners = [OWNER_ACCOUNT],
+) {
   return new Set([
-    OWNER_ACCOUNT,
+    ...owners,
     ...agents,
     ...(env[AGENT_ACCOUNTS_ENV] ?? "")
       .split(",")
@@ -164,7 +205,7 @@ export function localChecks(body) {
 }
 
 function parseArgs(argv) {
-  const opts = { exceptions: [], agents: [], json: false };
+  const opts = { exceptions: [], agents: [], owners: [], json: false };
   const rest = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -179,6 +220,7 @@ function parseArgs(argv) {
     else if (a === "--exception") opts.exceptions.push(value());
     else if (a === "--ledger") opts.ledger = value();
     else if (a === "--agent-account") opts.agents.push(value());
+    else if (a === "--owner-account") opts.owners.push(value());
     else if (a.startsWith("--")) throw new Error(`unknown option ${a}`);
     else rest.push(a);
   }
@@ -286,7 +328,33 @@ export function collect(opts, io) {
         second &&
         onMain(second)
       ) {
-        const conflicts = /^conflicts: (.+)$/m.exec(p.body ?? "");
+        // Clean from git, never from the PR body: redo the merge of the
+        // sync commit's parents; it is clean only when that merge has no
+        // conflict and its tree is the sync commit's tree.
+        let autoTree = null;
+        let conflicted = false;
+        try {
+          autoTree = io
+            .git(["merge-tree", "--write-tree", headParents[1], second])
+            .split("\n")[0]
+            .trim();
+        } catch (e) {
+          conflicted = true;
+          autoTree =
+            String(e.stdout ?? "")
+              .split("\n")[0]
+              .trim() || null;
+        }
+        let resolved = [];
+        if (autoTree) {
+          resolved = io
+            .git(["diff", "--name-only", autoTree, head])
+            .split("\n")
+            .filter(Boolean);
+        }
+        if (conflicted && resolved.length === 0 && !autoTree) {
+          resolved = ["(the merge could not be recomputed)"];
+        }
         syncs.push({
           number: p.number,
           title: p.title,
@@ -294,9 +362,9 @@ export function collect(opts, io) {
           head: p.headRefOid,
           mergeSha: c.sha,
           mainSha: second,
-          conflicts: conflicts
-            ? conflicts[1].split(",").map((f) => f.trim().replace(/`/g, ""))
-            : [],
+          clean: !conflicted && resolved.length === 0,
+          conflicted,
+          resolved,
           comments: p.comments ?? [],
         });
         continue;
@@ -423,7 +491,18 @@ export function collect(opts, io) {
     commits,
     syncs,
     unattributed,
-    trusted: [...trustedAccounts(opts.agents, io.env ?? process.env)],
+    trusted: [
+      ...trustedAccounts(
+        opts.agents,
+        io.env ?? process.env,
+        ownerAccounts(opts.owners, io.env ?? process.env, () =>
+          json(io, [
+            "api",
+            `repos/${fullRepo}/collaborators?permission=admin&per_page=100`,
+          ]).map((u) => u.login),
+        ),
+      ),
+    ],
     prs,
     notes,
     changed,
@@ -511,9 +590,9 @@ export function assess(data) {
     summary: commentAt(x.comments, REVIEW_SUMMARY, x.head, trusted),
   }));
   for (const x of syncs) {
-    if (x.conflicts.length > 0 && !x.summary) {
+    if (!x.clean && !x.summary) {
       gaps.push(
-        `#${x.number}: a sync whose conflicts (${x.conflicts.join(", ")}) were resolved by hand, with no "${REVIEW_SUMMARY} ${short(x.head)}" comment reviewing the resolutions`,
+        `#${x.number}: a sync whose merge is not the clean merge of its parents (${x.conflicted ? "it conflicts" : "its tree differs"}${x.resolved.length ? `: ${x.resolved.join(", ")}` : ""}), with no "${REVIEW_SUMMARY} ${short(x.head)}" comment reviewing the resolution`,
       );
     }
   }
@@ -648,8 +727,8 @@ export function renderMarkdown(r) {
       ...r.syncs.map(
         (x) =>
           `- Main merged in by [#${x.number}](${x.url}) at \`${short(x.mergeSha)}\` (main \`${short(x.mainSha)}\`): ${
-            x.conflicts.length
-              ? `conflicts resolved in ${x.conflicts.map((f) => `\`${f}\``).join(", ")}; review ${x.summary ? "done" : "missing"}`
+            !x.clean
+              ? `${x.conflicted ? "conflicted" : "not the clean merge"}, resolved in ${x.resolved.map((f) => `\`${f}\``).join(", ") || "(unknown)"}; review ${x.summary ? "done" : "missing"}`
               : "clean"
           }`,
       ),
@@ -741,7 +820,7 @@ export function run(argv, io) {
     return {
       code: 2,
       out: "",
-      err: `${e.message}\nUsage: landing-report.mjs <minor> | --patch <version> <prev-tag>..<commit> [--json] [--private-out <path>] [--consumer-rows <path>] [--exception <text>] [--ledger <path>] [--agent-account <login>]`,
+      err: `${e.message}\nUsage: landing-report.mjs <minor> | --patch <version> <prev-tag>..<commit> [--json] [--private-out <path>] [--consumer-rows <path>] [--exception <text>] [--ledger <path>] [--owner-account <login>] [--agent-account <login>]`,
     };
   }
   const report = assess(collect(opts, io));
@@ -773,7 +852,8 @@ export function run(argv, io) {
           syncs: report.syncs.map((x) => ({
             number: x.number,
             mainSha: x.mainSha,
-            conflicts: x.conflicts,
+            clean: x.clean,
+            resolved: x.resolved,
             reviewSummary: x.summary?.body.split("\n")[0] ?? null,
           })),
           notes: report.notes,

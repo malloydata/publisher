@@ -128,7 +128,7 @@ export function run(argv, io) {
   const statePath = path.join(gitDir, STATE);
   const release = `release/${opts.minor}`;
   const pushHint = (branch) =>
-    `fix it on ${branch}, commit, and push with \`git push origin HEAD:refs/heads/${branch}\` (never a bare push), or stop`;
+    `fix it in the merge commit itself on ${branch} (\`git commit --amend --no-edit\`; a sync PR has one commit of its own, so a second commit fails the landing report), then push with \`git push origin HEAD:refs/heads/${branch}\` (never a bare push), or stop. A fix amended into the merge is a resolution: the PR then needs a review of it`;
 
   try {
     // A sync PR lands as a merge commit; with merge commits off it could only be squashed.
