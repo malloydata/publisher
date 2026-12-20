@@ -31,12 +31,13 @@ integration and scaffolder e2e suites. Its callers pick one of two shapes with i
   the name the single Linux leg had before the split), so regrouping or resharding never touches
   branch protection. Do not make the individual groups required.
 - **`macos_windows: true`**: the whole suite on macOS and Windows, split the same way, with the
-  Windows Defender, `D:` profile and time-zone handling it needs, in seven jobs of one matrix:
-  `Platform: (<os>) server (N/M)`, four shards on Windows and two on macOS, each running its shard
+  Windows Defender, `D:` profile and time-zone handling it needs, in eight jobs of one matrix:
+  `Platform: (<os>) server (N/M)`, four shards on Windows and three on macOS, each running its shard
   of the unit, component and integration suites side by side, and the client suites (SDK, Console,
-  skills, examples, scripts, CLI), in a job of their own on Windows and in the first server shard
-  on macOS, `Platform: (macos-latest) server (1/2), SDK, Console, skills, examples, scripts, CLI`,
-  the shard that finishes sooner. A roll-up, `Platform: (macOS, Windows)`, needs all seven
+  skills, examples, scripts, CLI), in a job of their own on Windows and in the last server shard
+  on macOS, `Platform: (macos-latest) server (3/3), SDK, Console, skills, examples, scripts, CLI`
+  (with two shards the first ran past its 45 minutes and was cancelled while passing).
+  A roll-up, `Platform: (macOS, Windows)`, needs all eight
   and fails unless every one passed (a cancelled or skipped job fails it); `release-gates.yml`
   marks the commit from it alone, so resharding never touches the gate. In one job per OS the
   server suites alone took 40 (Windows) to 51 (macOS) minutes. Not run on PRs by default.

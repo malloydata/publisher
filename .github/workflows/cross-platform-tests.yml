@@ -11,9 +11,9 @@
 #   protection.
 # - `macos_windows` (cross-platform-nightly.yml on a PR labelled
 #   `cross-platform` and on dispatch; release-gates.yml's gate on main): the
-#   whole suite on each OS, split the same way into seven jobs: the server
-#   suites in shards (four on Windows, two on macOS) and the client suites in
-#   a job of their own on Windows and in the first server shard on macOS. The
+#   whole suite on each OS, split the same way into eight jobs: the server
+#   suites in shards (four on Windows, three on macOS) and the client suites in
+#   a job of their own on Windows and in the last server shard on macOS. The
 #   `Platform: (macOS, Windows)` job needs every one of them, and
 #   release-gates.yml marks the commit from it.
 #
@@ -357,7 +357,7 @@ jobs:
   #
   # The whole suite on each OS, split like the Linux suite so a run waits about
   # as long as its slowest job rather than the sum: the server suites in
-  # shards, four on Windows and two on macOS, and the client suites beside
+  # shards, four on Windows and three on macOS, and the client suites beside
   # them. In one job per OS the server suites alone took 40 (Windows) to 51
   # (macOS) minutes. Not on
   # every PR: it runs on main as it moves, as a release gate
@@ -365,10 +365,13 @@ jobs:
   # (cross-platform-nightly.yml). Never on Credible's runners, which are Linux
   # x64 only.
   #
-  # One matrix, seven jobs. Windows runs the client suites in a job of their
-  # own beside its four server shards. macOS runs them in the server shard
-  # that finishes sooner, shard 1 (about two minutes on top of its tests), so
-  # a run takes two macOS runners, not three: GitHub's hosted macOS capacity
+  # One matrix, eight jobs. Windows runs the client suites in a job of their
+  # own beside its four server shards. macOS runs them in the last of its
+  # three server shards (about two minutes on top of its tests), so a run
+  # takes three macOS runners, not four. With two shards the first, which
+  # carried the client suites, ran past its 45 minutes and was cancelled
+  # while passing (run 50580033404); three shards put each near 20 minutes.
+  # GitHub's hosted macOS capacity
   # is the scarcer, and a macOS job that waits too long for a runner is
   # cancelled ("The job was not acquired by Runner of type hosted"). An entry
   # with `clients` runs the client steps; one with a `shard` runs that server
@@ -384,8 +387,8 @@ jobs:
     name: "Platform: (${{ matrix.os }}) ${{ matrix.suites }}"
     if: inputs.macos_windows
     # Shard counts from measured runs: a Windows runner took about 45
-    # minutes of server tests in all, a macOS one about 20. Each shard runs
-    # its share of all three layers side by side, so aim each at about ten
+    # minutes of server tests in all, a macOS one about 60. Each shard runs
+    # its share of all three layers side by side, so aim each at about twenty
     # minutes of tests behind its two to four minutes of setup. Fewer macOS
     # jobs also matter on their own: the free plan runs five macOS jobs at a
     # time across the organization.
@@ -398,8 +401,9 @@ jobs:
           - { os: windows-latest, shard: 2, of: 4, suites: "server (2/4)" }
           - { os: windows-latest, shard: 3, of: 4, suites: "server (3/4)" }
           - { os: windows-latest, shard: 4, of: 4, suites: "server (4/4)" }
-          - { os: macos-latest, shard: 1, of: 2, clients: true, suites: "server (1/2), SDK, Console, skills, examples, scripts, CLI" }
-          - { os: macos-latest, shard: 2, of: 2, suites: "server (2/2)" }
+          - { os: macos-latest, shard: 1, of: 3, suites: "server (1/3)" }
+          - { os: macos-latest, shard: 2, of: 3, suites: "server (2/3)" }
+          - { os: macos-latest, shard: 3, of: 3, clients: true, suites: "server (3/3), SDK, Console, skills, examples, scripts, CLI" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.shard && 45 || 30 }}
 

@@ -476,7 +476,7 @@ describe("small parts", () => {
       job("Gate (main thread) / main-thread regression"),
     ];
     const mac = job(
-      "Gate (macOS, Windows) / Platform: (macos-latest) server (2/2)",
+      "Gate (macOS, Windows) / Platform: (macos-latest) server (2/3)",
       "in_progress",
       null as unknown as string,
     );
