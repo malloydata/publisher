@@ -91,4 +91,27 @@ describe("textAddressesOf", () => {
          textAddressesOf({ tables: TABLES, addressReads: {} }, INPUTS)[ID],
       ).toEqual({ untextable: "what its build reads was not read" });
    });
+
+   it("gives no address to a table that reads a virtual() source", () => {
+      const reads: Record<string, AddressReads> = {
+         [ID]: {
+            reads: [
+               ...READS[ID].reads,
+               {
+                  connectionName: "duckdb",
+                  kind: "virtual",
+                  handle: "v1",
+                  columns: "all",
+               },
+            ],
+            sqlOutputs: {},
+         },
+      };
+      expect(
+         textAddressesOf({ tables: TABLES, addressReads: reads }, INPUTS)[ID],
+      ).toEqual({
+         untextable:
+            "it reads virtual() source v1 on connection duckdb, which cannot be keyed",
+      });
+   });
 });
