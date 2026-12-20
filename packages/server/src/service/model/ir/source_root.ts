@@ -12,6 +12,7 @@
  */
 
 import { expressionIsScalar } from "@malloydata/malloy";
+import { isRealJoin } from "./fields";
 import { isQueryShaped } from "../../materialization/domain/query_shaped";
 import { governanceRouteOf } from "../../core/annotations/annotation_reader";
 
@@ -57,15 +58,6 @@ export const UNCARRIED_ORDER: Uncarried["kind"][] = [
    "classified fields",
    "access annotations",
 ];
-
-/** The join element types of a real join, as against a record or array column. */
-const JOIN_TYPES = new Set([
-   "composite",
-   "table",
-   "sql_select",
-   "query_source",
-   "virtual",
-]);
 
 /** Whether compiled expression `e` reads a field through one of `joins`. */
 function readsThroughJoin(e: unknown, joins: ReadonlySet<string>): boolean {
@@ -137,14 +129,12 @@ export function uncarriedOf(head: unknown): Uncarried[] {
       annotations?: unknown;
    }[];
    const nameOf = (f: (typeof fields)[number]) => f.as ?? f.name;
-   const isJoin = (f: (typeof fields)[number]) =>
-      f.join !== undefined && JOIN_TYPES.has(f.type ?? "");
-   const joins = new Set(fields.filter(isJoin).map(nameOf));
+   const joins = new Set(fields.filter(isRealJoin).map(nameOf));
    const out: Uncarried[] = [];
    for (const f of fields) {
       const name = nameOf(f);
       if (f.type === "turtle") out.push({ kind: "views", name });
-      else if (isJoin(f)) out.push({ kind: "joins", name });
+      else if (isRealJoin(f)) out.push({ kind: "joins", name });
       else if (f.expressionType && !expressionIsScalar(f.expressionType)) {
          out.push({ kind: "measures", name });
       } else if (readsThroughJoin(f.e, joins)) {
