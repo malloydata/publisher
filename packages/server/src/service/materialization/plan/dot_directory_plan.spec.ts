@@ -363,11 +363,12 @@ source: a is raw -> { select: a }
 });
 
 // `a` is stored in a model's own file; `e`, in a dot-directory file, is
-// served through `a`'s table and writes a tighter window, which still folds
-// into that table for one release (freshness v1), and is warned.
+// served through `a`'s table and writes a tighter window, which the
+// freshness checks fail the load on (freshness v1); it never folds into
+// that table.
 describe("a dot-directory reader served through a stored table", () => {
    for (const mode of MODES) {
-      it(`folds its own keys into that table for one release, and records them (${mode})`, async () => {
+      it(`records its own keys for the freshness checks, and leaves that table's (${mode})`, async () => {
          const parts = await planPackage(
             {
                "a.malloy": `##! experimental { persistence }
@@ -402,7 +403,7 @@ query: qe is e -> { aggregate: n is count() }
                s.name,
                s.freshness,
             ]),
-         ).toEqual([["a", { window: "1h" }]]);
+         ).toEqual([["a", { window: "24h" }]]);
          // Reported by the freshness checks (freshness-key-on-follower).
          expect(derived.freshnessFacts?.extensions).toEqual([
             expect.objectContaining({

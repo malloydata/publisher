@@ -1144,10 +1144,11 @@ source: s is p extend { dimension: x is id + 1 }
 });
 
 /**
- * A source served through a `#@ persist` base's table folds its own
- * freshness keys into that table's for one release (freshness v1), unless
- * a source between them opts out with `#@ -persist`: then it reads no
- * stored table, and folds nothing.
+ * A source served through a `#@ persist` base's table has its own freshness
+ * keys recorded for the freshness checks, which fail the load on them
+ * (freshness v1), unless a source between them opts out with `#@ -persist`:
+ * then it reads no stored table, and is not recorded. Neither changes the
+ * base's own window.
  */
 describe("freshness served through a #@ persist base, past an opt-out", () => {
    const packages = planPackages();
@@ -1159,16 +1160,22 @@ ${optOut}source: mid is p extend { dimension: a2 is a + 1 }
 #@ freshness.window="1h"
 source: leaf is mid extend { dimension: a3 is a + 2 }
 `;
-   for (const [label, optOut, window] of [
-      ["keeps the base's own window past the opt-out", "#@ -persist\n", "24h"],
-      ["takes the reader's tighter window without it", "", "1h"],
+   for (const [label, optOut, followers] of [
+      ["records no follower past the opt-out", "#@ -persist\n", []],
+      ["records the reader as a follower without it", "", ["leaf"]],
    ] as const) {
       it(label, async () => {
          const { c } = await packages.plan({ "m.malloy": model(optOut) });
-         const p = Object.values(
-            derivePackagePlan(c, null).plan?.sources ?? {},
-         ).find((s) => s.name === "p");
-         expect(p?.freshness).toMatchObject({ window });
+         const derived = derivePackagePlan(c, null);
+         const p = Object.values(derived.plan?.sources ?? {}).find(
+            (s) => s.name === "p",
+         );
+         expect(p?.freshness).toMatchObject({ window: "24h" });
+         expect(
+            (derived.freshnessFacts?.extensions ?? [])
+               .filter((e) => e.keys.length > 0)
+               .map((e) => e.name),
+         ).toEqual([...followers]);
       });
    }
 });
