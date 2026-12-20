@@ -18,10 +18,7 @@ import {
    packageLoadSignal,
    throwIfLoadAborted,
 } from "../core/package_load_deadline";
-import {
-   codesOfLines,
-   joinLoadMessages,
-} from "../core/annotations/annotation_reader";
+import { joinLoadMessages } from "../core/annotations/annotation_reader";
 import { initFailedLine, redactLocation, redactSecrets } from "../../redaction";
 import { localPackageFingerprint } from "../package/configured_publish_retry";
 import crypto from "crypto";
@@ -193,13 +190,40 @@ import {
    packageKeyOf,
 } from "../core/registry_keys";
 import { sha256Hex, short } from "../address/digest";
-import { withFormerCodes } from "../core/annotations/former_codes";
+import {
+   legacyCode,
+   legacyCodedText,
+   wireCodesOfText,
+} from "../core/annotations/former_codes";
 type ApiEnvironment = components["schemas"]["Environment"];
 type ApiConnection = components["schemas"]["Connection"];
-/** A load failure's `codes`, when its message carries any (`[code]` lines). */
+/**
+ * A load failure's `codes`, when its message carries any (`[code]` lines):
+ * through 0.29.x a renamed code's 0.28 code first, the new one after it.
+ */
 function codesField(message: string): { codes?: string[] } {
-   const codes = withFormerCodes(codesOfLines(message));
+   const codes = wireCodesOfText(message);
    return codes.length > 0 ? { codes } : {};
+}
+
+/**
+ * A `loadErrors` entry as it leaves the server through 0.29.x: its message's
+ * `[code]`s and its extract findings' `code`s written as 0.28 codes
+ * (former_codes.ts). `codes` was read from the message before this.
+ */
+function wireLoadError(entry: LoadError): LoadError {
+   return {
+      ...entry,
+      ...(entry.message !== undefined && {
+         message: legacyCodedText(entry.message),
+      }),
+      ...(entry.extractFindings && {
+         extractFindings: entry.extractFindings.map((f) => ({
+            ...f,
+            code: legacyCode(f.code, f.message),
+         })),
+      }),
+   };
 }
 
 type LoadError = NonNullable<
@@ -413,7 +437,7 @@ export function packageLoadProblems(
       );
    }
    loadErrors.push(...serving.values());
-   return loadErrors;
+   return loadErrors.map(wireLoadError);
 }
 
 /** A connection or destination list entry as its row stores it. */

@@ -23,6 +23,7 @@ import { Environment } from "./environment";
 // true coordinates; scope "package" is a dry-run with reload's reach (imports
 // across files) and none of its effects on the served model.
 import { writePackageFiles } from "../../test_helpers/temp_package";
+import { byNewCode } from "../../test_helpers/new_code";
 import { parsePackageName } from "../core/identity";
 import type { Package } from "../package/package";
 
@@ -702,28 +703,17 @@ query: x is sales -> by_n
       await fs.mkdir(dir, { recursive: true });
       await fs.writeFile(path.join(dir, "x.malloy"), text);
    };
-   // A compile problem's `codes` leads with `code` (and, until 0.30.0, a
-   // renamed code's 0.28 codes, warning_former_codes.spec.ts): checked, then
-   // set aside.
-   const reloadFindings = <T extends { code?: string; codes?: string[] }>(
-      problems: T[],
-   ) =>
-      problems
-         .filter(
-            (p) =>
-               p.code === "render-tag" ||
-               /^(report|artifact|givens|dashboard)-/.test(p.code ?? ""),
-         )
-         .map(({ codes, ...rest }) => {
-            if (codes !== undefined)
-               expect(codes[0] as string | undefined).toBe(rest.code);
-            return rest;
-         });
+   const reloadFindings = <T extends { code?: string }>(problems: T[]) =>
+      problems.filter(
+         (p) =>
+            p.code === "render-tag" ||
+            /^(report|artifact|givens|dashboard)-/.test(p.code ?? ""),
+      );
    const compilePackage = async () => {
       const { CompileController } = await import(
          "../../controller/compile.controller"
       );
-      return new CompileController({
+      const result = await new CompileController({
          getEnvironment: async () => env,
       } as never).compile(
          "testEnv",
@@ -734,6 +724,8 @@ query: x is sales -> by_n
          undefined,
          "package",
       );
+      // Read by the 0.29 code, which 0.29.x lists after the 0.28 one.
+      return { ...result, problems: result.problems.map(byNewCode) };
    };
    // The oracle is a real reload of the same files. Compared both ways, so a
    // finding only one side reports, or one side reports twice, fails.

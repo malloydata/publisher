@@ -320,7 +320,7 @@ import {
    physicalTableReadMessage,
 } from "../model/physical_table_reads";
 import { filterNoteWarnings } from "./filter_note_warnings";
-import { withFindingCodes } from "../core/annotations/former_codes";
+import { wireFinding } from "../core/annotations/former_codes";
 import {
    arrayQueryJoinRefusal,
    arrayQueryJoins,
@@ -4117,8 +4117,10 @@ export class Package implements LoadGatedPackage {
          }),
       ];
       if (allWarnings.length > 0) {
+         // Through 0.29.x a renamed annotation code leaves as its 0.28 code,
+         // the new one after it in `codes` (former_codes.ts).
          metadata.warnings = allWarnings.map((w: ApiPackageWarning) =>
-            withFindingCodes(w),
+            wireFinding(w),
          );
       }
       return metadata;

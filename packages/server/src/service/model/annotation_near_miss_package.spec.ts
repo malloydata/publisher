@@ -56,9 +56,13 @@ async function loadPackage(files: Record<string, string>): Promise<Package> {
    return env.getPackage(parsePackageName("pkg"), false);
 }
 
+/**
+ * The package's warnings carrying `code`, by `codes`: through 0.29.x a renamed
+ * code is listed after the 0.28 code the warning answers as its `code`.
+ */
 function coded(pkg: Package, code: string) {
-   return (pkg.getPackageMetadata().warnings ?? []).filter(
-      (w) => w.code === code,
+   return (pkg.getPackageMetadata().warnings ?? []).filter((w) =>
+      w.codes?.includes(code),
    );
 }
 
@@ -83,6 +87,13 @@ source: orders is raw extend {
             ["orders.cat", "warn"],
          ]);
          expect(warnings[0]?.model).toBe("model.malloy");
+         // A misspelled route answers 0.28's annotation-near-miss until 0.30.0.
+         expect(warnings[0]?.code).toBe("annotation-near-miss");
+         expect(warnings[0]?.codes).toEqual([
+            "annotation-near-miss",
+            "classification-near-miss",
+            "classification-invalid",
+         ]);
          expect(warnings[0]?.message).toContain(
             "did you mean `#(classification)`?",
          );
@@ -92,9 +103,8 @@ source: orders is raw extend {
          expect(
             await harness.collectCounter(
                "publisher_annotation_findings_total",
-               {
-                  code: nearMissCode("classification"),
-               },
+               // The label follows the wire code: 0.28's until 0.30.0.
+               { code: "annotation-near-miss" },
             ),
          ).toBe(1);
       },

@@ -13,10 +13,17 @@ Everything below the line is generated from the route registry, `PUBLISHER_ROUTE
 `bun run generate-annotation-reference` in `packages/server`; `annotation_reference.spec.ts` fails
 while this page is stale.
 
+**Codes across 0.29 and 0.30.** The codes on this page are the `<route>-<problem>` codes 0.29.0
+introduced. 0.29.0 adds the new code to `codes[]`; 0.30.0 makes it the primary code. Through 0.29.x a
+finding whose code 0.29.0 renamed still answers its 0.28 code as `code`, as `codes[0]` and in its
+message's `[code]`, with the code named here right after it in `codes`; from 0.30.0 the code named
+here is `code`. [upgrading-to-0.29.md](upgrading-to-0.29.md#annotation-codes-renamed) maps each 0.28
+code to its new one.
+
 **Placement.** A route attaches to the objects its reader reads it on: the model file (a `##`
 note), a source, a named query, a given, or a field of a source (a dimension, a measure, a view or
 a join). A note on a route anywhere else is read by nothing, so it fails the load with the route's
-`-invalid` code, or with the refusal its own reader already makes there. A note is judged where it
+`-misplaced` code, or with the refusal its own reader already makes there. A note is judged where it
 was written: Malloy copies a note onto what derives from its object (an unannotated join of an
 annotated source, for one), and a copy never changes the verdict. The fields a join's `extend {}`
 declares, and those of an inline query source (`t extend { … } -> { … }`), are checked like a

@@ -293,11 +293,13 @@ describe("internalErrorToHttpError", () => {
                message: "Unknown function 'coutn'.",
                severity: "error",
                code: "function-not-found",
+               codes: ["function-not-found"],
                at: { range },
             },
             {
                message: "'org_id' is not defined",
                severity: "error",
+               codes: ["field-not-found"],
                code: "field-not-found",
             },
          ],

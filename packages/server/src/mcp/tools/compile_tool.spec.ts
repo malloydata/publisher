@@ -113,7 +113,7 @@ describe("compile_model tool", () => {
       ]);
    });
 
-   it("lists a renamed annotation code's 0.28 codes after it in codes", async () => {
+   it("answers a renamed annotation code as its 0.28 code, the new code after it in codes", async () => {
       const handler = captureHandler(
          storeReturning([
             {
@@ -124,10 +124,11 @@ describe("compile_model tool", () => {
          ]),
       );
       const parsed = parse(await handler(args));
-      expect(parsed.diagnostics[0].code).toBe("persist-bad-value");
+      // Through 0.29.x the 0.28 code is primary, the new code after it.
+      expect(parsed.diagnostics[0].code).toBe("persist-invalid");
       expect(parsed.diagnostics[0].codes).toEqual([
-         "persist-bad-value",
          "persist-invalid",
+         "persist-bad-value",
          "persist-view-invalid",
          "persist-query-invalid",
       ]);

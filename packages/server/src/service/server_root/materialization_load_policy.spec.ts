@@ -44,6 +44,7 @@ import type { Package } from "../package/package";
 import { tempBuildPlanPackages } from "../../test_helpers/incremental_test_harness";
 import { computePackageBuildPlan } from "../materialization/plan/build_plan_compile";
 import { loadGateText } from "../materialization/plan/load_gate_text";
+import { wireCodes } from "../core/annotations/former_codes";
 
 const ROWS = `duckdb.sql("""SELECT * FROM (VALUES (1, 'A', 10), (2, 'B', 20), (3, 'A', 5)) AS t(id, category, amount)""")`;
 const HEADER = `##! experimental { persistence composite_sources }\n`;
@@ -449,9 +450,13 @@ describe("the load-versus-refused policy", () => {
                   const entry = status.loadErrors?.find(
                      (e) => e.package === c.pkg,
                   );
+                  // Through 0.29.x the message's [code] is the 0.28 code
+                  // and `codes` lists the new one after it (former_codes.ts).
                   return [
                      c.label,
-                     !!entry?.message?.includes(`[${c.code}]`),
+                     wireCodes(c.code).some((x) =>
+                        entry?.message?.includes(`[${x}]`),
+                     ),
                      // The code as a field too, so no client parses it out.
                      !!entry?.codes?.includes(c.code),
                   ];

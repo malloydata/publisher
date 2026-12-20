@@ -28,6 +28,10 @@ import {
    resetInstrumentsForTesting,
 } from "./telemetry";
 import type { components } from "./api";
+import {
+   legacyCode,
+   legacyWireCodes,
+} from "./service/core/annotations/former_codes";
 import type {
    BindDeclineReason,
    ServedCopyProblemReason,
@@ -498,7 +502,7 @@ const buildReadBytes = lazyHistogram(
 );
 const annotationFindingsCounter = lazyCounter(
    "publisher_annotation_findings_total",
-   "Coded findings on authored annotations (the #@ route, and the near-miss and malformed-route scan over every route), counted once each time a package is loaded and accepted for serving (boot, add, publish, reload; a refused publish and a gate re-run count nothing). Labels: code (ANNOTATION_FINDING_CODES, e.g. 'persist-unknown-key', 'persist-unparseable', 'persist-not-built'; any other code 'other'), severity ('error', which fails the load, or 'warn').",
+   "Coded findings on authored annotations (the #@ route, and the near-miss and malformed-route scan over every route), counted once each time a package is loaded and accepted for serving (boot, add, publish, reload; a refused publish and a gate re-run count nothing). Labels: code (the wire code: ANNOTATION_FINDING_CODES, e.g. 'persist-unknown-key', 'persist-unparseable', 'persist-not-built', with a code 0.29.0 renamed counted under its 0.28 code until 0.30.0; any other code 'other'), severity ('error', which fails the load, or 'warn').",
 );
 const incrementalStepCounter = lazyCounter(
    "publisher_materialization_incremental_step_total",
@@ -908,6 +912,8 @@ export function recordBuildReadBytes(
    buildReadBytes().record(bytes, { tier });
 }
 
+let ANNOTATION_FINDING_LABELS: Set<string> | undefined;
+
 /**
  * Count the coded annotation findings of one package accepted for serving,
  * one increment per finding: `code` is the warning's code, `severity` its
@@ -916,12 +922,24 @@ export function recordBuildReadBytes(
  * finding before the package is served.
  */
 export function recordAnnotationFindings(
-   warnings: ReadonlyArray<{ code?: string; severity?: string }>,
+   warnings: ReadonlyArray<{
+      code?: string;
+      severity?: string;
+      message?: string;
+   }>,
 ): void {
-   for (const { code, severity } of warnings) {
+   for (const { code, severity, message } of warnings) {
       if (!code) continue;
+      // The label follows the wire `code`: through 0.29.x a renamed code
+      // counts under its 0.28 code (former_codes.ts).
+      const wire = legacyCode(code, message);
       annotationFindingsCounter().add(1, {
-         code: closedLabel(ANNOTATION_FINDING_CODES, code),
+         code: (ANNOTATION_FINDING_LABELS ??= new Set([
+            ...ANNOTATION_FINDING_CODES,
+            ...legacyWireCodes(),
+         ])).has(wire)
+            ? wire
+            : "other",
          severity: severity === "error" ? "error" : "warn",
       });
    }

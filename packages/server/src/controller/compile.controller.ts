@@ -5,7 +5,7 @@ import { redactSecrets } from "../redaction";
 import type { GivenValue } from "@malloydata/malloy";
 import type { components } from "../api";
 import { BadRequestError } from "../errors";
-import { withFindingCodes } from "../service/core/annotations/former_codes";
+import { wireFinding } from "../service/core/annotations/former_codes";
 import type { PackageLookup } from "../service/server_root/environment_ports";
 import {
    lazyCounter,
@@ -135,9 +135,10 @@ export class CompileController {
          status: hasErrors ? "error" : "success",
          // A diagnostic can quote the driver's text, a storage URL with it:
          // never a bucket or storage path in an answer (REST and MCP).
-         // `codes` carries a renamed annotation code's 0.28 codes after it.
+         // Through 0.29.x a renamed annotation code leaves as its 0.28 code,
+         // the new one after it in `codes` (former_codes.ts).
          problems: problems.map((p) =>
-            withFindingCodes(
+            wireFinding(
                typeof p.message === "string"
                   ? { ...p, message: redactSecrets(p.message) }
                   : p,

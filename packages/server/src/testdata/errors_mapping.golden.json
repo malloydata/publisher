@@ -4676,7 +4676,10 @@
                   "character": 12
                 }
               }
-            }
+            },
+            "codes": [
+              "field-not-found"
+            ]
           }
         ]
       },
@@ -4710,7 +4713,10 @@
                   "character": 12
                 }
               }
-            }
+            },
+            "codes": [
+              "field-not-found"
+            ]
           }
         ]
       },
@@ -4755,7 +4761,10 @@
                   "character": 12
                 }
               }
-            }
+            },
+            "codes": [
+              "restricted-construct-forbidden"
+            ]
           },
           {
             "message": "'x' is not defined",
@@ -4772,7 +4781,10 @@
                   "character": 12
                 }
               }
-            }
+            },
+            "codes": [
+              "field-not-found"
+            ]
           }
         ]
       },
@@ -4803,7 +4815,10 @@
                   "character": 12
                 }
               }
-            }
+            },
+            "codes": [
+              "restricted-construct-forbidden"
+            ]
           },
           {
             "message": "'x' is not defined",
@@ -4820,7 +4835,10 @@
                   "character": 12
                 }
               }
-            }
+            },
+            "codes": [
+              "field-not-found"
+            ]
           }
         ]
       },

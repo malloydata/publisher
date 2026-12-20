@@ -33,6 +33,7 @@ import {
 } from "./load/package_load_pool";
 import { Package } from "./package";
 import { writeTempPackage } from "../../test_helpers/temp_package";
+import { byNewCode } from "../../test_helpers/new_code";
 
 const ROWS = `duckdb.sql("select * from (values (1,'east'),(2,'west')) as t(id, region)")`;
 
@@ -78,10 +79,14 @@ describe("warnings for #(filter) notes the query path cannot apply", () => {
          () => new FixedConnectionMap(new Map([["duckdb", duckdb]]), "duckdb"),
       );
       const pkg = await Package.create("env", "pkg", tempDir, config);
-      // The route's deprecation warning is not a note finding.
-      return (pkg.getPackageMetadata().warnings ?? []).filter(
-         (w) => w.code?.startsWith("filter-") && w.code !== "filter-deprecated",
-      );
+      // The route's deprecation warning is not a note finding. Read by the
+      // 0.29 code, which 0.29.x lists after the 0.28 one (byNewCode).
+      return (pkg.getPackageMetadata().warnings ?? [])
+         .map(byNewCode)
+         .filter(
+            (w) =>
+               w.code?.startsWith("filter-") && w.code !== "filter-deprecated",
+         );
    }
 
    it("reports each malformed note, and an error beside a required one, whose source refuses its queries", async () => {

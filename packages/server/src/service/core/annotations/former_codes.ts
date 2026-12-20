@@ -2,11 +2,15 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The 0.28 annotation codes 0.29.0 renamed to `<route>-<problem>`, kept for
- * one minor: a load failure's `codes`, and the `codes` of a package warning
- * or a compile problem, carry each renamed code followed by every 0.28 code
- * it replaces, so a client that matched an old code still matches
- * (deprecation register `annotation-codes-renamed`, removed in 0.30.0).
+ * The 0.28 annotation codes 0.29.0 renamed to `<route>-<problem>`. Inside the
+ * server every finding is coded with its new code. Through 0.29.x the wire
+ * keeps the 0.28 code primary: where a finding leaves the server (a
+ * `loadErrors` entry, a package warning, a compile problem, an error body)
+ * its `code`, `codes[0]` and the `[code]` in its message are the 0.28 code,
+ * and the new code follows in `codes`, then any other 0.28 code it replaces.
+ * 0.30.0 swaps them: the new code is primary and the 0.28 codes go
+ * (deprecation register `annotation-codes-renamed`). The
+ * `publisher_annotation_findings_total` `code` label follows the wire `code`.
  *
  * The table writes old codes, which no finding is ever coded with, so the
  * metrics spec's scan of code producers skips this file.
@@ -25,20 +29,134 @@ import {
 } from "./annotation_reader";
 
 /**
- * A finding with its `codes`: its `code` followed by the 0.28 codes it
- * replaces, as a package warning and a compile problem carry it until 0.30.0.
- * A finding with no `code` is returned as it is.
+ * A finding as it leaves the server through 0.29.x: `code` the 0.28 code
+ * (`legacyCode`), `codes` that code, then the new one, then any other 0.28
+ * code the new one replaces, and the message's `[code]`s written as 0.28
+ * codes. A finding whose code was not renamed keeps its `code`, with
+ * `codes: [code]`. A finding with no `code` keeps its fields, its message's
+ * `[code]`s still written as 0.28 codes.
  */
-export function withFindingCodes<
-   T extends { code?: string; message?: unknown },
->(finding: T): T & { codes?: string[] } {
-   if (finding.code === undefined) return finding;
-   return { ...finding, codes: withFormerCodes([finding.code]) };
+export function wireFinding<T extends { code?: string; message?: unknown }>(
+   finding: T,
+): T & { codes?: string[] } {
+   const text = typeof finding.message === "string" ? finding.message : "";
+   const message =
+      typeof finding.message === "string"
+         ? { message: legacyCodedText(finding.message) }
+         : {};
+   if (finding.code === undefined) return { ...finding, ...message };
+   return {
+      ...finding,
+      ...message,
+      code: legacyCode(finding.code, text),
+      codes: wireCodes(finding.code, text),
+   };
 }
 
-/** `codes` with each renamed code followed by the 0.28 codes it replaces. */
-export function withFormerCodes(codes: readonly string[]): string[] {
-   return [...new Set(codes.flatMap((code) => [code, ...formerCodes(code)]))];
+/**
+ * The `codes` of one finding coded `code` through 0.29.x: its 0.28 code
+ * first, then `code` itself when it was renamed, then any other 0.28 code it
+ * replaces. `context` is the finding's message line, which tells apart the
+ * 0.28 codes one new code merged (see `legacyCode`).
+ */
+export function wireCodes(code: string, context = ""): string[] {
+   return [...new Set([legacyCode(code, context), code, ...formerCodes(code)])];
+}
+
+/**
+ * The `codes` of a load failure's message through 0.29.x: the code each
+ * coded line ends with (`codesOfLines`), in order, as `wireCodes` lists it
+ * for its own line, each once.
+ */
+export function wireCodesOfText(text: string): string[] {
+   const codes: string[] = [];
+   for (const line of text.split("\n")) {
+      const code = / \[([a-z][a-z0-9-]*)\]$/.exec(line)?.[1];
+      if (code !== undefined) codes.push(...wireCodes(code, line));
+   }
+   return [...new Set(codes)];
+}
+
+/** `text` with each renamed `[code]` written as its line's 0.28 code. */
+export function legacyCodedText(text: string): string {
+   return text
+      .split("\n")
+      .map((line) =>
+         line.replace(
+            CODE_IN_TEXT,
+            (_whole, code: string) => `[${legacyCode(code, line)}]`,
+         ),
+      )
+      .join("\n");
+}
+
+const CODE_IN_TEXT = /\[([a-z][a-z0-9-]*)\]/g;
+
+/**
+ * The code a finding coded `code` carried on 0.28, which the wire keeps
+ * primary through 0.29.x; `code` itself when it was not renamed. Where one
+ * new code merged several 0.28 codes, the finding's message (`context`)
+ * tells which:
+ * - a `-retired-key` code was 0.28's own for every retired key but
+ *   `storage=` on a source or a rollup, which was `storage-retired`;
+ *   `index-retired-key` was its own except for `refresh=`, which was
+ *   `freshness-key-unknown`;
+ * - a `-near-miss` code was `<route>-invalid` for a bare tag named for the
+ *   route or a reserved route word, and the shared near-miss code
+ *   (`materialization-near-miss`, `annotation-gate-near-miss`,
+ *   `annotation-near-miss`) for a misspelling;
+ * - `rollup-misplaced` was `rollup-not-a-measure` from the rollup planner
+ *   and `rollup-invalid` from the placement check.
+ * The view and query variants of `materialize-`/`persist-bad-value` and
+ * `-unparseable` are not told apart: such a finding is the route's base
+ * 0.28 code (`materialize-invalid`, `materialize-unparseable`), and its
+ * variant is in `codes` after it.
+ */
+export function legacyCode(code: string, context = ""): string {
+   const former = formerCodes(code);
+   if (former.length === 0) return code;
+   if (code.endsWith("-retired-key") && SHARED_WITH_0_28.has(code)) {
+      if (code === "index-retired-key") {
+         return /\brefresh=/.test(context) ? "freshness-key-unknown" : code;
+      }
+      return /\bstorage=/.test(context) &&
+         /#\(extract\)|on a rollup is retired/.test(context)
+         ? "storage-retired"
+         : code;
+   }
+   if (code.endsWith("-near-miss")) {
+      const invalid = former.find((c) => c.endsWith("-invalid"));
+      const shared = former.find((c) => !c.endsWith("-invalid"));
+      if (BARE_TAG_NEAR_MISS.test(context) && invalid) return invalid;
+      return shared ?? invalid ?? former[0];
+   }
+   if (code === "rollup-misplaced") {
+      return /is not a measure|it goes on a measure/.test(context)
+         ? "rollup-not-a-measure"
+         : "rollup-invalid";
+   }
+   if (SHARED_WITH_0_28.has(code)) return code;
+   return former[0];
+}
+
+/** New codes that 0.28 also wrote, for findings that kept them. */
+const SHARED_WITH_0_28 = new Set([
+   "materialize-retired-key",
+   "persist-retired-key",
+   "rollup-retired-key",
+   "index-retired-key",
+   "materialize-unparseable",
+   "persist-unparseable",
+]);
+
+/** The message of a bare tag named for a route, or a reserved route word. */
+const BARE_TAG_NEAR_MISS =
+   /is a render tag named for|uses the reserved route word/;
+
+/** Every 0.28 code the wire can write as a finding's `code` through 0.29.x. */
+export function legacyWireCodes(): string[] {
+   const table = (formerCodeTable ??= buildFormerCodeTable());
+   return [...new Set([...table.values()].flat())];
 }
 
 /**
@@ -114,8 +232,6 @@ const ROUTE_BAD_VALUE_CODES = [
    "extract-bad-value",
    "extract-misplaced",
    "filter-misplaced",
-   "authorize-bad-value",
-   "access-filter-bad-value",
 ];
 
 function buildFormerCodeTable(): Map<string, readonly string[]> {

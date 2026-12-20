@@ -130,7 +130,8 @@ describe("a configured package refused for its extract declarations at boot", ()
          ],
          retired: [
             {
-               code: "materialize-retired-key",
+               // A retired storage= answers 0.28's code until 0.30.0.
+               code: "storage-retired",
                modelPath: "m.malloy",
                line: 2,
                message:

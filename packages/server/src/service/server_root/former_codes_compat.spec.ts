@@ -2,15 +2,15 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * 0.29.0 renamed the annotation codes to `<route>-<problem>`. Until 0.30.0
+ * 0.29.0 renamed the annotation codes to `<route>-<problem>`. Through 0.29.x
  * (deprecation register `annotation-codes-renamed`), a load failure's
- * `loadErrors[].codes` carries each renamed code followed by the 0.28 codes
- * it replaces, so a client matching an old code still matches. The message
- * carries the new code alone.
+ * `loadErrors[].codes` carries each renamed finding's 0.28 code first, the new
+ * code after it, then any other 0.28 code it replaces, and its message's
+ * `[code]` is the 0.28 code; 0.30.0 swaps them. An unrenamed code is unchanged.
  */
 import { describe, expect, it } from "bun:test";
 import { codedLine } from "../core/annotations/annotation_reader";
-import { formerCodes, withFormerCodes } from "../core/annotations/former_codes";
+import { formerCodes, wireCodes } from "../core/annotations/former_codes";
 import { packageLoadProblems } from "./environment_store";
 
 function entryFor(message: string) {
@@ -25,7 +25,7 @@ function entryFor(message: string) {
 }
 
 describe("a renamed annotation code's former codes", () => {
-   it("follow the new code in loadErrors codes, in order, each once", () => {
+   it("lead the new code in loadErrors codes, in order, each once", () => {
       const message = [
          codedLine("model.malloy line 3: a bad name=", "materialize-bad-value"),
          codedLine(
@@ -39,23 +39,23 @@ describe("a renamed annotation code's former codes", () => {
          codedLine("model.malloy line 9: a key", "persist-unknown-key"),
       ].join("\n");
       const entry = entryFor(message);
-      expect(entry?.codes).toEqual(
-         [
-            "materialize-bad-value",
-            "materialize-invalid",
-            "materialize-view-invalid",
-            "materialize-query-invalid",
-            "secure-misplaced",
-            "secure-invalid",
-            "materialize-near-miss",
-            "materialize-invalid",
-            "materialization-near-miss",
-            "persist-unknown-key",
-         ].filter((c, i, all) => all.indexOf(c) === i),
-      );
-      // The message carries the new codes alone.
-      expect(entry?.message).not.toContain("[materialize-invalid]");
-      expect(entry?.message).not.toContain("[secure-invalid]");
+      expect(entry?.codes).toEqual([
+         "materialize-invalid",
+         "materialize-bad-value",
+         "materialize-view-invalid",
+         "materialize-query-invalid",
+         "secure-invalid",
+         "secure-misplaced",
+         "materialization-near-miss",
+         "materialize-near-miss",
+         "persist-unknown-key",
+      ]);
+      // The message's [code]s are the 0.28 codes; an unrenamed one is kept.
+      expect(entry?.message).toContain("bad name=. [materialize-invalid]");
+      expect(entry?.message).toContain("#(secure). [secure-invalid]");
+      expect(entry?.message).toContain("[materialization-near-miss]");
+      expect(entry?.message).toContain("[persist-unknown-key]");
+      expect(entry?.message).not.toContain("[materialize-bad-value]");
    });
 
    it("maps each split and collapsed family to its 0.28 codes", () => {
@@ -84,7 +84,7 @@ describe("a renamed annotation code's former codes", () => {
    });
 
    it("leaves a code that was not renamed alone", () => {
-      expect(withFormerCodes(["package-load-timeout"])).toEqual([
+      expect(wireCodes("package-load-timeout")).toEqual([
          "package-load-timeout",
       ]);
    });

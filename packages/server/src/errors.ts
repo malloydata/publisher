@@ -20,6 +20,11 @@ import {
 } from "./driver_errors";
 import { redactLocation, redactSecrets, redactSecretsDeep } from "./redaction";
 import { RetrievalSettingsError } from "./settings/errors";
+import {
+   legacyCode,
+   legacyCodedText,
+   wireFinding,
+} from "./service/core/annotations/former_codes";
 
 export {
    isConnectionFailure,
@@ -947,7 +952,7 @@ export interface ErrorDetailFields {
    /** A refused package's `#(extract)` declaration findings. */
    extractFindings?: ExtractDeclarationFinding[];
    /** Query text that does not compile: the compiler's located problems. */
-   problems?: ReturnType<typeof toQueryTextProblem>[];
+   problems?: (ReturnType<typeof toQueryTextProblem> & { codes?: string[] })[];
    /** A 413 for a result over a cap: which cap. */
    capType?: QueryCapType;
    /** With `CONNECTION_POOL_EXHAUSTED`: the session broker's account of the wait. */
@@ -1037,9 +1042,11 @@ function mappedHttpError(
  */
 export function answeredMessage(error: Error): string {
    const row = errorMapping(error);
-   return row.message === undefined
-      ? error.message
-      : resolve(row.message, error);
+   // Through 0.29.x a renamed annotation `[code]` is answered as its 0.28
+   // code (former_codes.ts).
+   return legacyCodedText(
+      row.message === undefined ? error.message : resolve(row.message, error),
+   );
 }
 
 /**
@@ -1137,9 +1144,12 @@ export function errorDetailFields(
    }
    const extractFindings = row.extractFindings?.(e);
    if (extractFindings !== undefined) {
-      fields.extractFindings = [...extractFindings];
+      fields.extractFindings = extractFindings.map((f) => ({
+         ...f,
+         code: legacyCode(f.code, f.message),
+      }));
    }
-   if (row.problems) fields.problems = row.problems(e);
+   if (row.problems) fields.problems = row.problems(e)?.map(wireFinding);
    const capType = row.capType?.(e);
    if (capType !== undefined) fields.capType = capType;
    if (e instanceof ConnectionPoolExhaustedError && e.pool) {

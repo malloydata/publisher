@@ -117,9 +117,10 @@ type Warning = NonNullable<
    ReturnType<Package["getPackageMetadata"]>["warnings"]
 >[number];
 
+/** By `codes`: 0.29.x lists a renamed code after the 0.28 one it answers as `code`. */
 function warnings(pkg: Package, code: string): Warning[] {
-   return (pkg.getPackageMetadata().warnings ?? []).filter(
-      (w) => w.code === code,
+   return (pkg.getPackageMetadata().warnings ?? []).filter((w) =>
+      w.codes?.includes(code),
    );
 }
 

@@ -31,6 +31,11 @@ import { NO_EXTRACTS, type ExtractScan } from "./extract_scan";
 const DECLARING = `#(extract) into="duckdb.x"\nquery: q is duckdb.sql("SELECT 1 AS a") -> { select: * }\n`;
 const REFUSED =
    "i.txt: [extract-misplaced] declares an extract the package's load did not bind, so it is never compiled";
+// What an answer says through 0.29.x: the 0.28 code (former_codes.ts).
+const REFUSED_ANSWERED = REFUSED.replace(
+   "[extract-misplaced]",
+   "[extract-invalid]",
+);
 
 describe("a file holding an extract note the load did not bind", () => {
    let realDir: string;
@@ -73,7 +78,7 @@ describe("a file holding an extract note the load did not bind", () => {
          "i.txt": DECLARING,
       });
       expect(answer.status).toBe(424);
-      expect(answer.json.message).toContain(REFUSED);
+      expect(answer.json.message).toContain(REFUSED_ANSWERED);
    });
 
    it("fails the load when a model imports it through the package's realpath", async () => {
@@ -82,7 +87,7 @@ describe("a file holding an extract note the load did not bind", () => {
          "i.txt": DECLARING,
       });
       expect(answer.status).toBe(424);
-      expect(answer.json.message).toContain(REFUSED);
+      expect(answer.json.message).toContain(REFUSED_ANSWERED);
    });
 
    it("fails the load for any declaration the scan missed, however it was reached", async () => {
@@ -95,7 +100,7 @@ describe("a file holding an extract note the load did not bind", () => {
             "i.txt": DECLARING,
          });
          expect(answer.status).toBe(424);
-         expect(answer.json.message).toContain(REFUSED);
+         expect(answer.json.message).toContain(REFUSED_ANSWERED);
       } finally {
          missed.mockRestore();
       }
@@ -133,7 +138,7 @@ describe("a file holding an extract note the load did not bind", () => {
          const answer = await refusalMissed({ "v.malloy": DECLARING }, via);
          expect(answer.status).toBe(424);
          expect(answer.json.message).toContain(
-            "v.malloy: [extract-misplaced] declares an extract the package's load did not bind",
+            "v.malloy: [extract-invalid] declares an extract the package's load did not bind",
          );
       });
 
@@ -151,7 +156,7 @@ describe("a file holding an extract note the load did not bind", () => {
             expect(answer.json.message).toContain(
                "Unsupported keyword 'as'. Use 'is' to name something",
             );
-            expect(answer.json.message).not.toContain("[extract-misplaced]");
+            expect(answer.json.message).not.toContain("[extract-invalid]");
          }
       });
    }

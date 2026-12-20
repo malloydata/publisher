@@ -6459,14 +6459,15 @@ components:
                 description: >-
                   The codes of the load failure's coded lines (each line of
                   `message` that ends `[code]`, such as `persist-unknown-key` or
-                  `rollup-bad-value`), in order, each once, so a client never
-                  parses the message for them. Until 0.30.0, each annotation
-                  code 0.29.0 renamed is followed by every 0.28 code it
-                  replaces (`materialize-bad-value`, then
-                  `materialize-invalid`, `materialize-view-invalid` and
-                  `materialize-query-invalid`), so a client matching an old
-                  code still matches; a package warning's and a compile
-                  problem's `codes` carry them the same way. A load cancelled at its
+                  `rollup-invalid`), in order, each once, so a client never
+                  parses the message for them. 0.29.0 adds the new
+                  `<route>-<problem>` code to `codes[]`; 0.30.0 makes it the
+                  primary code. Through 0.29.x a line whose code 0.29.0
+                  renamed lists its 0.28 code (the one the message's `[code]`
+                  shows), then the new code, then any other 0.28 code it
+                  replaces (`materialize-invalid`, `materialize-bad-value`,
+                  `materialize-view-invalid`, `materialize-query-invalid`), as
+                  a package warning's and a compile problem's `codes` do. A load cancelled at its
                   deadline (PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS, or twice
                   PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS for its compile)
                   carries `package-load-timeout`. Absent when the message
@@ -9646,12 +9647,14 @@ components:
           items:
             type: string
           description: >-
-            `code`, followed until 0.30.0 by every 0.28 code it replaces when
-            0.29.0 renamed it to the `<route>-<problem>` grammar
-            (`extract-bad-value`, then `extract-invalid`), so a client that
-            matched an old code on a warning still matches. Match on `codes`
-            rather than `code` to keep matching across the rename; from
-            0.30.0 it carries `code` alone. Set on `Package.warnings`; absent
+            `code` first. 0.29.0 adds the new `<route>-<problem>` code to
+            `codes[]`; 0.30.0 makes it the primary code. Through 0.29.x a
+            finding whose code 0.29.0 renamed has its 0.28 code as `code`
+            and `codes[0]` (and in the message's `[code]`), then the new
+            code, then any other 0.28 code it replaces (`extract-invalid`,
+            `extract-bad-value`); 0.30.0 puts the new code first and drops
+            the 0.28 ones. A code that was not renamed is `codes` alone.
+            Match the new code in `codes` to work on both releases. Set on `Package.warnings`; absent
             on `SkillSet.warnings` and `Workflow.warnings`, whose codes were
             never renamed, and absent when there is no `code`.
         reason:
@@ -15325,11 +15328,12 @@ components:
           items:
             type: string
           description: >-
-            `code`, followed until 0.30.0 by every 0.28 code it replaces when
-            0.29.0 renamed it to the `<route>-<problem>` grammar
-            (`persist-bad-value`, then `persist-invalid`,
-            `persist-view-invalid` and `persist-query-invalid`), as
-            `PackageWarning.codes`. Absent when there is no `code`.
+            `code` first, as `PackageWarning.codes`: through 0.29.x a
+            renamed code's 0.28 code is `code` and `codes[0]`, then the new
+            `<route>-<problem>` code, then any other 0.28 code it replaces
+            (`persist-invalid`, `persist-bad-value`, `persist-view-invalid`,
+            `persist-query-invalid`); 0.30.0 makes the new code primary.
+            Absent when there is no `code`.
         model:
           x-audience: [host, public]
           type: string

@@ -546,7 +546,10 @@ source: m is ${ROWS} extend { dimension: big is amount > 0 }
 `);
       expect(
          (pkg.getPackageMetadata().warnings ?? []).some(
-            (w) => w.code === "annotation-retired-key",
+            // 0.29.x lists the new code after 0.28's freshness-key-unknown.
+            (w) =>
+               w.code === "freshness-key-unknown" &&
+               !!w.codes?.includes("annotation-retired-key"),
          ),
       ).toBe(true);
    });

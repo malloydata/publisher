@@ -72,9 +72,14 @@ describe("a notebook-declared #(filter) source", () => {
          () => new FixedConnectionMap(new Map([["duckdb", duckdb]]), "duckdb"),
       );
       const pkg = await Package.create("env", "pkg", tempDir, config);
+      // 0.29.x answers 0.28's deprecated-filter, filter-deprecated after it.
       const found = (pkg.getPackageMetadata().warnings ?? []).filter(
-         (w) => w.code === "filter-deprecated",
+         (w) => w.code === "deprecated-filter",
       );
+      expect(found[0]?.codes).toEqual([
+         "deprecated-filter",
+         "filter-deprecated",
+      ]);
       expect(found).toHaveLength(1);
       expect(found[0]).toMatchObject({
          model: "legacy.malloynb",
