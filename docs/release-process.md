@@ -285,6 +285,22 @@ the agent rules or the tooling the same day; a declined one is recorded with its
 not proposed again without new evidence. Agents also propose a fix between releases when an
 incident costs the train time, rather than waiting for the review.
 
+### Review cases
+
+Every revert, escaped defect and review miss becomes a review case: one file in
+[`.claude/review-cases/`](../.claude/review-cases/README.md) with the diff that carried the defect,
+the miss's class, the finding a correct review makes at its `path:line`, and the control now
+guarding it. The steps are the `pr-review` skill's
+([When a review misses](../.claude/skills/pr-review/SKILL.md#when-a-review-misses)), and the
+service repository keeps its cases in the same shape.
+
+An agent role is trusted by its record: how many cases it catches when replayed at each case's
+`head_sha` (`node scripts/release/review-cases.mjs check <dir>` scores a replay), and how its live
+work holds up. There is no separate build-out per role, with a charter, an eval set, and shadow and
+assisted stages; the maintainer dropped it on 2026-12-20 in favor of the cases. A role whose record
+slips on the cases gets a narrower brief or a stronger model tier, and a case it keeps missing gets a
+control of its own.
+
 ## 4. Patch releases
 
 Problems found after a release are fixed by agents and shipped as patches: a short plan, a fix PR
