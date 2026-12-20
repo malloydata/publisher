@@ -10,6 +10,9 @@
 #   gh api "repos/malloydata/publisher/codeowners/errors?ref=<branch>"
 # docs/release-process.md points here.
 
+# The ownership list itself
+/.github/CODEOWNERS                                                    @kylenesbit
+
 # --- Annotation surface: the route registry, the readers, placement and near-miss checks ---
 /packages/server/src/service/core/annotations/                         @kylenesbit
 /packages/server/src/service/model/annotation_*.ts                     @kylenesbit
@@ -20,8 +23,12 @@
 /packages/server/src/service/extracts/extract_scan.ts                  @kylenesbit
 /packages/server/src/service/materialization/plan/persist_annotation_validation.ts @kylenesbit
 /packages/server/src/service/materialization/plan/plan_layers.ts       @kylenesbit
+/packages/server/src/service/materialization/plan/materialize_plan.ts  @kylenesbit
+/packages/server/src/service/materialization/plan/freshness_checks.ts  @kylenesbit
 /packages/server/src/service/materialization/plan/rollup_plan.ts       @kylenesbit
 /packages/server/src/service/materialization/plan/incremental_policy.ts @kylenesbit
+/packages/server/src/service/governance/authorize.ts                   @kylenesbit
+/packages/server/src/service/governance/access_gates.ts                @kylenesbit
 /packages/server/src/service/governance/authorize_grammar.ts           @kylenesbit
 /packages/server/src/service/governance/authorize_routes.ts            @kylenesbit
 /packages/server/src/service/governance/classification*.ts             @kylenesbit
