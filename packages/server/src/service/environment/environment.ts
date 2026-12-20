@@ -12862,44 +12862,6 @@ export class Environment {
 }
 
 /**
- * Extracts the preamble from a Malloy model file — the leading block of
- * `##!` pragmas, `import` statements, blank lines, and comments that appear
- * before any `source:`, `query:`, or `run:` definition. This allows a
- * submitted query to inherit the model's import context.
- */
-export async function extractPreamble(modelPath: string): Promise<string> {
-   try {
-      const content = await fs.promises.readFile(modelPath, "utf8");
-      return extractPreambleFromSource(content);
-   } catch {
-      // Unreadable: the compile surfaces any import errors.
-      return "";
-   }
-}
-
-/**
- * Extracts the preamble from Malloy source text. Exported for testing.
- */
-export function extractPreambleFromSource(content: string): string {
-   const lines = content.split("\n");
-   const preambleLines: string[] = [];
-
-   for (const line of lines) {
-      const trimmed = line.trim();
-      if (
-         trimmed.startsWith("source:") ||
-         trimmed.startsWith("query:") ||
-         trimmed.startsWith("run:")
-      ) {
-         break;
-      }
-      preambleLines.push(line);
-   }
-
-   return preambleLines.join("\n").trimEnd();
-}
-
-/**
  * A simulated build's reads, counted
  * (`publisher_materialization_simulation_reads_total`), and the build
  * logged as `materialization.simulation.finished`: how many tables it
