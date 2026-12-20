@@ -64,14 +64,14 @@ lines of the chain above; run those. It never commits or pushes itself:
 
 ```bash
 node scripts/release/ledger.mjs claim <step> --by <run id> "$L"
-node scripts/release/ledger.mjs done <step> [--pr N] [--merge <sha>] [--commit <sha>] \
+node scripts/release/ledger.mjs done <step> [--by <run id>] [--pr N] [--merge <sha>] [--commit <sha>] \
   [--evidence <text>]... "$L"
 node scripts/release/ledger.mjs route-out <issue> --to <version> --why <text> "$L"
 ```
 
 - `claim` takes a `pending` step, or one whose lease expired, and sets a two-hour lease; the
   claimant runs it again to renew. A live claim by another run is refused.
-- `done` sets `done`, clears the claim, records `--pr`, `--merge` and `--commit` as the step's
+- `done` sets `done`, clears the claim (a live claim by another run needs `--by <that run>`), records `--pr`, `--merge` and `--commit` as the step's
   `outputs.pr`, `outputs.mergeCommit` and `outputs.commit`, and appends each `--evidence` text.
   Use the hand-edit only for `blocked` and `failed`.
 - `route-out` appends to `routedOut`; it does not touch the fix's steps.

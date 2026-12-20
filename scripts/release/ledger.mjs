@@ -452,12 +452,25 @@ export function claim(ledger, id, { by, now = new Date() }) {
 export function markDone(
   ledger,
   id,
-  { pr, merge, commit, evidence = [] } = {},
+  { pr, merge, commit, evidence = [], by, now = new Date() } = {},
 ) {
   const next = structuredClone(ledger);
   const step = stepNamed(next, id);
   if (step.status === "done")
     throw new LedgerError(`step ${id} is already done`);
+  // One writer per step: a live claim by another run is not this run's to close.
+  if (
+    step.status === "claimed" &&
+    step.leaseUntil &&
+    Date.parse(step.leaseUntil) > now.getTime() &&
+    step.claimedBy !== by
+  ) {
+    throw new LedgerError(
+      `step ${id} is claimed by ${step.claimedBy} until ${step.leaseUntil}; pass --by ${step.claimedBy} to record it as that run`,
+    );
+  }
+  step.outputs ??= {};
+  step.evidence ??= [];
   if (pr !== undefined) {
     if (!/^\d+$/.test(String(pr)) || Number(pr) < 1) {
       throw new LedgerError(`--pr ${pr} is not a PR number`);
@@ -542,7 +555,7 @@ function parseArgs(rest) {
       if (!VALUE_FLAGS.includes(name))
         throw new LedgerError(`unknown flag ${a}`);
       const value = rest[++i];
-      if (value === undefined || value.startsWith("--")) {
+      if (value === undefined) {
         throw new LedgerError(`${a} needs a value`);
       }
       if (name === "evidence") (flags.evidence ??= []).push(value);
@@ -569,6 +582,8 @@ function write(command, ledger, positional, flags, now) {
       merge: flags.merge,
       commit: flags.commit,
       evidence: flags.evidence,
+      by: flags.by,
+      now,
     });
     what = `${first} done`;
   } else {
@@ -633,7 +648,10 @@ function main(argv) {
     writeFileSync(file, `${JSON.stringify(result.next, null, 2)}\n`);
     writeFileSync(path.join(dir, "SUMMARY.md"), summary(result.next));
     console.log(`wrote ${file} and SUMMARY.md; commit and push with:\n`);
-    console.log(commitCommand(result.next, dir, result.what));
+    console.log(commitCommand(result.next, path.resolve(dir), result.what));
+    console.log(
+      "\nIf the push is rejected, fetch and re-read: a rejected claim is never rebased (release-run skill, 'Every ledger write').",
+    );
     return 0;
   }
   if (command === "validate") {

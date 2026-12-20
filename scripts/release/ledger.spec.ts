@@ -294,6 +294,27 @@ describe("the write commands", () => {
     expect(() => markDone(l, "plan-review")).toThrow(/already done/);
   });
 
+  it("done tolerates a step with no outputs or evidence, and respects a live claim", () => {
+    const bare = copy(base);
+    delete step(bare, "plan-review").outputs;
+    delete step(bare, "plan-review").evidence;
+    const l = markDone(bare, "plan-review", { pr: "3", evidence: ["x"] });
+    expect(step(l, "plan-review").outputs.pr).toBe(3);
+    const held = claim(base, "plan-review", { by: "a", now });
+    expect(() => markDone(held, "plan-review", { by: "b", now })).toThrow(
+      /claimed by a/,
+    );
+    expect(() => markDone(held, "plan-review", { now })).toThrow(/--by a/);
+    expect(
+      step(markDone(held, "plan-review", { by: "a", now }), "plan-review")
+        .status,
+    ).toBe("done");
+    const later = new Date(now.getTime() + LEASE_MS + 1);
+    expect(
+      step(markDone(held, "plan-review", { now: later }), "plan-review").status,
+    ).toBe("done");
+  });
+
   it("route-out records the fix, and refuses a duplicate or a bad target", () => {
     const l = routeOut(base, "2999", {
       to: "0.29.0",
@@ -349,6 +370,8 @@ describe("the write commands, from the CLI", () => {
     r = cli(
       "done",
       "plan-review",
+      "--by",
+      "run-7",
       "--pr",
       "12",
       "--evidence",
@@ -386,6 +409,15 @@ describe("the write commands, from the CLI", () => {
     expect(r.status).toBe(1);
     expect(r.stderr).toContain("nothing written");
     expect(readFileSync(path.join(dir, "ledger.json"), "utf8")).toBe(before);
+  });
+
+  it("takes a value that starts with --, and prints an absolute path", () => {
+    const dir = fresh();
+    const r = cli("done", "plan-review", "--evidence", "--odd", dir);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain(`git -C '${path.resolve(dir)}'`);
+    const l = JSON.parse(readFileSync(path.join(dir, "ledger.json"), "utf8"));
+    expect(l.steps[0].evidence).toEqual(["--odd"]);
   });
 
   it("exits 1 with a message on a missing flag value or unknown flag", () => {
