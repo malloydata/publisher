@@ -3,24 +3,28 @@
 // SPDX-License-Identifier: MIT
 
 // Delivery metrics for this repository: how long a change takes to merge and
-// to ship, how long it waits for review, how often CI is run again, how often
-// a release is followed by a revert, a regression or a quick patch, and how
-// much merges and ships each week.
+// to ship, how long it waits for review, how often CI runs again, how often a
+// release ships a change that a later fix or revert had to undo, and how much
+// merges and ships each week.
 //
 //   metrics.mjs [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--json]
 //
 // The window (default: the 28 days before --until, which defaults to now)
-// selects the PRs merged in it and the release tags (v*) dated in it. It reads
-// GitHub with the `gh` CLI (`gh api`, so `gh auth login` first) and the release
-// tags from the local git repository, so fetch tags first.
+// selects the PRs merged in it, the regression issues opened in it and the
+// releases (v* tags) made in it. It reads GitHub with the `gh` CLI (`gh api`,
+// so `gh auth login` first) and the release tags from the local git
+// repository, so fetch tags first.
 //
 // It covers the repository only. What the agents that made the changes cost in
 // tokens is in the release ledger, not here.
 //
 // Definitions:
 //
-// - Lead time: PR created → merged; merged → the first v* tag whose history
-//   holds the merge commit, at the tag's date. A fix cherry-picked onto a
+// - Release time: the GitHub release's `published_at`; for a tag with no
+//   GitHub release, the first workflow run the tag started; failing both, the
+//   tag's own date (a lightweight tag's is its commit's, which is too early).
+// - Lead time: PR created → merged; merged → the release time of the first v*
+//   tag whose history holds the merge commit. A fix cherry-picked onto a
 //   release branch is a different commit, so its PR counts when main's commit
 //   is first tagged.
 // - Review wait: the PR's first ready-for-review event (its creation, when it
@@ -28,13 +32,12 @@
 //   REVIEW_PREFIX, and → merge. A review posted while the PR was still a draft
 //   waits zero.
 // - CI: the workflow runs GitHub lists for the PR's last head commit, skipped
-//   runs left out. A re-run is a run of a workflow, on the same commit and for
-//   the same event, beyond its first, plus each extra attempt of one run. A PR
-//   needed a re-run when one of its runs was re-attempted, or a run of the same
-//   workflow and event followed one that did not succeed.
-// - Change failure: per release, the commits it shipped first whose subject is
-//   a revert, and the PRs labelled `regression` it shipped; a release has a
-//   follow-up patch when the next patch of its minor is tagged within 48 hours.
+//   runs and dynamic runs (CodeQL's "PR #N") left out. Workflows per head
+//   counts distinct workflows. A re-run is an extra attempt of a run
+//   (run_attempt > 1) or an extra run of the same workflow on the same commit.
+//   A PR needed a re-run when a run was re-attempted, or a run followed one of
+//   the same workflow that did not succeed.
+// - Change failure: see FAILURE_DEFINITION.
 
 import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -46,9 +49,16 @@ const PUBLISHER_LINE = LINES.find((line) => line.id === "publisher");
 
 export const REVIEW_PREFIX = "Independent review summary at";
 export const REGRESSION_LABEL = "regression";
-export const FOLLOW_UP_HOURS = 48;
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
+
+export const FAILURE_DEFINITION =
+  "A failed change is a revert, a PR or issue labelled `regression`, or a fix PR " +
+  "whose title or body says it fixes a regression from a named PR or release " +
+  '("as before #N", "regression from #N", "broke in vX.Y.Z"). A release failed ' +
+  "when a later change fixes or reverts a change it shipped. This is a lower bound " +
+  "until regressions are labelled consistently, and the newest releases have had " +
+  "the least time to show a failure.";
 
 // ---------------------------------------------------------------- the maths
 
@@ -75,11 +85,6 @@ export function summarize(values) {
   };
 }
 
-/** Whether a PR title or commit subject is a revert. */
-export function isRevert(title) {
-  return /^(Revert\b|revert(\([^)]*\))?!?:)/.test(title);
-}
-
 function hoursBetween(from, to) {
   return (Date.parse(to) - Date.parse(from)) / HOUR;
 }
@@ -90,13 +95,90 @@ function round(x, digits = 1) {
   return Math.round(x * f) / f;
 }
 
-// ------------------------------------------------------------- the releases
+// --------------------------------------------------------- failed changes
 
-/** `{ major, minor, patch }` of a v* tag, or null. */
-export function parseTag(tag) {
-  const m = /^v(\d+)\.(\d+)\.(\d+)$/.exec(tag);
-  return m ? { major: +m[1], minor: +m[2], patch: +m[3] } : null;
+/** Whether a PR title or commit subject is a revert. */
+export function isRevert(title) {
+  return /^(Revert\b|revert(\([^)]*\))?!?:)/.test(title);
 }
+
+const isFix = (title) => /^fix(\([^)]*\))?!?:/.test(title);
+
+const REF = String.raw`(#\d+|v\d+\.\d+\.\d+)`;
+
+/**
+ * The phrases that name the change a fix undoes. Deliberately narrow: each
+ * needs a regression word and a PR number or release right after it.
+ */
+const REGRESSION_PHRASES = [
+  new RegExp(String.raw`\bas (?:it was )?before ${REF}`, "gi"),
+  new RegExp(
+    String.raw`\bregress(?:ion|ed)\s+(?:(?:introduced|caused)\s+)?(?:from|in|by|since)\s+${REF}`,
+    "gi",
+  ),
+  new RegExp(String.raw`\bbroken?\s+(?:in|by|since)\s+${REF}`, "gi"),
+];
+
+/** The regression phrases in `text`: `{ matched, ref }` each. */
+export function regressionPhrases(text) {
+  const found = [];
+  for (const pattern of REGRESSION_PHRASES) {
+    for (const m of (text ?? "").matchAll(pattern)) {
+      found.push({ matched: m[0], ref: m[1] });
+    }
+  }
+  return found;
+}
+
+/**
+ * Why a PR or issue is a failed change, or null: `{ kind, matched, refs,
+ * revertedTitle }`. `kind` is `revert`, `label` or `reference`; `refs` are
+ * the PRs (`#N`) and releases (`vX.Y.Z`) it names as the change it undoes.
+ */
+export function failureOf(item) {
+  const text = `${item.title}\n${item.body ?? ""}`;
+  if (!item.isIssue && isRevert(item.title)) {
+    const refs = [
+      ...text.matchAll(/\bReverts\s+(?:[\w.-]+\/[\w.-]+)?#(\d+)/g),
+    ].map((m) => `#${m[1]}`);
+    const quoted = /^Revert "(.*)"$/.exec(item.title);
+    return {
+      kind: "revert",
+      matched: [item.title],
+      refs,
+      revertedTitle: quoted ? quoted[1] : null,
+    };
+  }
+  // A PR naming itself ("as before #N" in #N's own body) names no other change.
+  const phrases = regressionPhrases(text).filter(
+    (p) => p.ref !== `#${item.number}`,
+  );
+  const matched = [...new Set(phrases.map((p) => p.matched))];
+  if (item.labels.includes(REGRESSION_LABEL)) {
+    // A labelled issue with no phrase is taken to name the release it broke
+    // in first.
+    const first = /\bv\d+\.\d+\.\d+\b/.exec(text);
+    const versions =
+      item.isIssue && phrases.length === 0 && first ? [first[0]] : [];
+    return {
+      kind: "label",
+      matched: [`label:${REGRESSION_LABEL}`, ...matched],
+      refs: [...new Set([...phrases.map((p) => p.ref), ...versions])],
+      revertedTitle: null,
+    };
+  }
+  if (!item.isIssue && isFix(item.title) && phrases.length > 0) {
+    return {
+      kind: "reference",
+      matched,
+      refs: [...new Set(phrases.map((p) => p.ref))],
+      revertedTitle: null,
+    };
+  }
+  return null;
+}
+
+// ------------------------------------------------------------- the releases
 
 /**
  * Which release first shipped each commit. `tags` is every release, oldest
@@ -112,47 +194,31 @@ export function releaseIndex(tags) {
 }
 
 /**
- * For each release, the next patch of its own minor, when it was tagged
- * within `hours` of it, else null.
+ * The release time of a tag: its GitHub release's `published_at`, else the
+ * first workflow run the tag started, else the tag's date in git.
  */
-export function followUpPatches(tags, hours = FOLLOW_UP_HOURS) {
-  const result = new Map();
-  for (const t of tags) {
-    const v = parseTag(t.tag);
-    const next = v
-      ? tags.find((o) => {
-          const w = parseTag(o.tag);
-          return (
-            w &&
-            w.major === v.major &&
-            w.minor === v.minor &&
-            w.patch === v.patch + 1
-          );
-        })
-      : undefined;
-    const within =
-      next &&
-      hoursBetween(t.date, next.date) >= 0 &&
-      hoursBetween(t.date, next.date) <= hours;
-    result.set(t.tag, within ? next.tag : null);
-  }
-  return result;
+export function releaseTime({ published, firstRun, tagged }) {
+  if (published) return { date: published, dateSource: "release" };
+  if (firstRun) return { date: firstRun, dateSource: "workflow-run" };
+  return { date: tagged, dateSource: "tag" };
 }
 
 // ---------------------------------------------------------------------- CI
 
 /**
- * The runs on one PR head: how many, how many were re-runs, and whether the PR
- * needed one. `runs` are GitHub workflow runs (`workflow_id`, `event`,
- * `run_attempt`, `conclusion`, `created_at`); skipped runs are not counted.
+ * The runs on one PR head: how many distinct workflows ran, how many runs and
+ * attempts there were, how many were re-runs, and whether the PR needed one.
+ * `runs` are GitHub workflow runs (`workflow_id`, `event`, `run_attempt`,
+ * `conclusion`, `created_at`); skipped and dynamic runs are not counted.
  */
 export function ciStats(runs) {
-  const counted = runs.filter((r) => r.conclusion !== "skipped");
+  const counted = runs.filter(
+    (r) => r.conclusion !== "skipped" && r.event !== "dynamic",
+  );
   const groups = new Map();
   for (const r of counted) {
-    const key = `${r.workflow_id}\u0000${r.event}`;
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(r);
+    if (!groups.has(r.workflow_id)) groups.set(r.workflow_id, []);
+    groups.get(r.workflow_id).push(r);
   }
   let reruns = 0;
   let needed = false;
@@ -166,7 +232,8 @@ export function ciStats(runs) {
       if (i > 0 && group[i - 1].conclusion !== "success") needed = true;
     }
   }
-  return { runs: counted.length, reruns, needed };
+  const attempts = counted.reduce((a, r) => a + (r.run_attempt ?? 1), 0);
+  return { workflows: groups.size, runs: attempts, reruns, needed };
 }
 
 // ----------------------------------------------------------------- weeks
@@ -191,31 +258,40 @@ function inWindow(iso, since, until) {
 /**
  * Every metric, from data already read.
  *
- * - `prs`: merged PRs, each `{ number, title, createdAt, mergedAt, readyAt,
- *   reviewedAt, labels, mergeSha, headSha }` (`reviewedAt` null when no
- *   independent review was posted).
- * - `tags`: every release, oldest first, as `releaseIndex` takes them.
+ * - `prs`: merged PRs, each `{ number, title, body, createdAt, mergedAt,
+ *   readyAt, reviewedAt, labels, mergeSha, headSha }` (`reviewedAt` null when
+ *   no independent review was posted).
+ * - `issues`: issues labelled `regression`, each `{ number, title, body,
+ *   labels, createdAt, isIssue: true }`.
+ * - `knownPrs`: number → merge sha for PRs a failure names that are not in
+ *   `prs` (merged before the window).
+ * - `tags`: every release, oldest first, as `releaseIndex` takes them, each
+ *   with its `date` and `dateSource`.
  * - `runsByHead`: head sha → its workflow runs, for the PRs read.
  */
-export function computeMetrics({ prs, tags, runsByHead, since, until }) {
+export function computeMetrics({
+  prs,
+  issues = [],
+  knownPrs = new Map(),
+  tags,
+  runsByHead,
+  since,
+  until,
+}) {
   const merged = prs.filter((p) => inWindow(p.mergedAt, since, until));
   const index = releaseIndex(tags);
   const releases = tags.filter((t) => inWindow(t.date, since, until));
+  const byNumber = new Map(prs.map((p) => [p.number, p]));
+  const shipOf = (sha) => (sha ? (index.get(sha) ?? null) : null);
 
   // Lead time.
   const openToMerge = merged.map((p) => hoursBetween(p.createdAt, p.mergedAt));
   const shipped = [];
   let unreleased = 0;
-  const prsByRelease = new Map();
   for (const p of merged) {
-    const t = index.get(p.mergeSha);
-    if (!t) {
-      unreleased += 1;
-      continue;
-    }
-    shipped.push(hoursBetween(p.mergedAt, t.date));
-    if (!prsByRelease.has(t.tag)) prsByRelease.set(t.tag, []);
-    prsByRelease.get(t.tag).push(p);
+    const t = shipOf(p.mergeSha);
+    if (t) shipped.push(hoursBetween(p.mergedAt, t.date));
+    else unreleased += 1;
   }
 
   // Review wait.
@@ -232,25 +308,75 @@ export function computeMetrics({ prs, tags, runsByHead, since, until }) {
     .filter((p) => runsByHead.has(p.headSha))
     .map((p) => ciStats(runsByHead.get(p.headSha)));
   const neededRerun = perPr.filter((s) => s.needed).length;
+  const totalRuns = perPr.reduce((a, s) => a + s.runs, 0);
+  const totalReruns = perPr.reduce((a, s) => a + s.reruns, 0);
 
-  // Change failure.
-  const follow = followUpPatches(tags);
-  const perRelease = releases.map((t) => {
-    const reverts = t.commits.filter((c) => isRevert(c.subject)).length;
-    const regressions = (prsByRelease.get(t.tag) ?? []).filter((p) =>
-      p.labels.includes(REGRESSION_LABEL),
-    ).length;
-    return {
-      tag: t.tag,
-      date: t.date,
-      commits: t.commits.length,
-      reverts,
-      regressions,
-      followUpPatch: follow.get(t.tag) ?? null,
-    };
-  });
-  const failed = perRelease.filter((r) => r.reverts + r.regressions > 0);
-  const patched = perRelease.filter((r) => r.followUpPatch);
+  // Change failure: each failed change, and the release that shipped what it
+  // undoes.
+  const tagByName = new Map(tags.map((t) => [t.tag, t]));
+  const releaseOfRef = (ref) => {
+    if (ref.startsWith("v")) return tagByName.get(ref) ?? null;
+    const n = Number(ref.slice(1));
+    return shipOf(byNumber.get(n)?.mergeSha ?? knownPrs.get(n) ?? null);
+  };
+  const failures = [];
+  const candidates = [
+    ...merged.map((p) => ({ ...p, isIssue: false })),
+    ...issues.filter((i) => inWindow(i.createdAt, since, until)),
+  ];
+  for (const item of candidates) {
+    const why = failureOf(item);
+    if (!why) continue;
+    const refs = [...why.refs];
+    if (why.revertedTitle) {
+      const original = prs
+        .filter(
+          (p) =>
+            p.title === why.revertedTitle &&
+            p.number !== item.number &&
+            Date.parse(p.mergedAt) <= Date.parse(item.mergedAt),
+        )
+        .sort((a, b) => Date.parse(b.mergedAt) - Date.parse(a.mergedAt))[0];
+      if (original && !refs.includes(`#${original.number}`)) {
+        refs.push(`#${original.number}`);
+      }
+    }
+    const fixRelease = item.isIssue ? null : shipOf(item.mergeSha);
+    // A release failed when it shipped the change and the fix came later.
+    const broken = [
+      ...new Set(
+        refs
+          .map(releaseOfRef)
+          .filter((t) => t && t !== fixRelease)
+          .map((t) => t.tag),
+      ),
+    ];
+    failures.push({
+      number: item.number,
+      isIssue: Boolean(item.isIssue),
+      kind: why.kind,
+      title: item.title,
+      matched: why.matched,
+      refs,
+      brokenReleases: broken,
+      fixRelease: fixRelease?.tag ?? null,
+    });
+  }
+  const failedBy = new Map();
+  for (const f of failures) {
+    for (const tag of f.brokenReleases) {
+      if (!failedBy.has(tag)) failedBy.set(tag, []);
+      failedBy.get(tag).push(f.number);
+    }
+  }
+  const perRelease = releases.map((t) => ({
+    tag: t.tag,
+    date: t.date,
+    dateSource: t.dateSource ?? "tag",
+    commits: t.commits.length,
+    failedBy: failedBy.get(t.tag) ?? [],
+  }));
+  const failed = perRelease.filter((r) => r.failedBy.length > 0);
 
   // Throughput.
   const weeks = new Map();
@@ -267,6 +393,10 @@ export function computeMetrics({ prs, tags, runsByHead, since, until }) {
   const spanWeeks = (Date.parse(until) - Date.parse(since)) / (7 * DAY);
 
   const hours = (s) => ({ n: s.n, median: round(s.median), p90: round(s.p90) });
+  const sources = {};
+  for (const r of perRelease) {
+    sources[r.dateSource] = (sources[r.dateSource] ?? 0) + 1;
+  }
   return {
     repository: repo(),
     since,
@@ -274,6 +404,7 @@ export function computeMetrics({ prs, tags, runsByHead, since, until }) {
     leadTime: {
       openToMergeHours: hours(summarize(openToMerge)),
       mergeToReleaseHours: { ...hours(summarize(shipped)), unreleased },
+      releaseTimeSources: sources,
     },
     reviewWait: {
       reviewedPrs: reviewed.length,
@@ -283,23 +414,22 @@ export function computeMetrics({ prs, tags, runsByHead, since, until }) {
     },
     ci: {
       prsWithRuns: perPr.length,
-      runsPerHead: summarize(perPr.map((s) => s.runs)),
+      workflowsPerHead: summarize(perPr.map((s) => s.workflows)),
       rerunsPerHead: summarize(perPr.map((s) => s.reruns)),
-      totalRuns: perPr.reduce((a, s) => a + s.runs, 0),
-      totalReruns: perPr.reduce((a, s) => a + s.reruns, 0),
+      totalRuns,
+      totalReruns,
       prsNeedingRerun: neededRerun,
       rerunFraction: perPr.length ? round(neededRerun / perPr.length, 3) : null,
     },
     changeFailure: {
+      definition: FAILURE_DEFINITION,
       releases: perRelease.length,
-      releasesWithRevertOrRegression: failed.length,
+      failedReleases: failed.length,
       changeFailureRate: perRelease.length
         ? round(failed.length / perRelease.length, 3)
         : null,
-      releasesWithFollowUpPatch: patched.length,
-      followUpPatchRate: perRelease.length
-        ? round(patched.length / perRelease.length, 3)
-        : null,
+      failedChanges: failures.length,
+      failures,
       perRelease,
     },
     throughput: {
@@ -327,104 +457,106 @@ function num(x) {
   return x === null || x === undefined ? "–" : String(round(x));
 }
 
-/** The metrics as markdown tables. */
+/** Text safe inside a markdown table cell. */
+function cell(text) {
+  return String(text).replace(/\|/g, "\\|").replace(/\s+/g, " ");
+}
+
+/** The metrics as markdown: each table with its header and separator. */
 export function renderMarkdown(m) {
   const lines = [];
-  const row = (...cells) => lines.push(`| ${cells.join(" | ")} |`);
+  const table = (header, align, rows) => {
+    lines.push(`| ${header.map(cell).join(" | ")} |`);
+    lines.push(`| ${align.join(" | ")} |`);
+    for (const r of rows) lines.push(`| ${r.map(cell).join(" | ")} |`);
+    lines.push("");
+  };
+  const lt = m.leadTime;
+  const rw = m.reviewWait;
+  const ci = m.ci;
+  const cf = m.changeFailure;
+  const sources = Object.entries(lt.releaseTimeSources)
+    .map(([k, v]) => `${v} from ${k}`)
+    .join(", ");
   lines.push(
     `## Delivery metrics, ${m.repository}, ${m.since.slice(0, 10)} to ${m.until.slice(0, 10)}`,
     "",
     "Repository only: agent token cost is in the release ledger.",
+    `Release time is the GitHub release's publish time, else the tag's first workflow run, else the tag date (${sources || "no releases"}).`,
     "",
   );
-  row("Metric", "n", "Median", "p90");
-  row("---", "--:", "--:", "--:");
-  const lt = m.leadTime;
-  row(
-    "PR opened → merged",
-    lt.openToMergeHours.n,
-    duration(lt.openToMergeHours.median),
-    duration(lt.openToMergeHours.p90),
+  const triple = (label, s, fmt) => [label, s.n, fmt(s.median), fmt(s.p90)];
+  table(
+    ["Metric", "n", "Median", "p90"],
+    ["---", "--:", "--:", "--:"],
+    [
+      triple("PR opened → merged", lt.openToMergeHours, duration),
+      triple(
+        `Merged → in a release (${lt.mergeToReleaseHours.unreleased} not in a tag yet)`,
+        lt.mergeToReleaseHours,
+        duration,
+      ),
+      triple(
+        `Ready → independent review (${rw.reviewedPrs} of ${rw.mergedPrs} PRs)`,
+        rw.readyToReviewHours,
+        duration,
+      ),
+      triple("Ready → merged", rw.readyToMergeHours, duration),
+      triple("Workflows per PR head", ci.workflowsPerHead, num),
+      triple("Re-runs per PR head", ci.rerunsPerHead, num),
+    ],
   );
-  row(
-    `Merged → in a release (${lt.mergeToReleaseHours.unreleased} not in a tag yet)`,
-    lt.mergeToReleaseHours.n,
-    duration(lt.mergeToReleaseHours.median),
-    duration(lt.mergeToReleaseHours.p90),
+  table(
+    ["Rate", "Value"],
+    ["---", "--:"],
+    [
+      [
+        `PRs that needed a CI re-run (${ci.prsNeedingRerun} of ${ci.prsWithRuns})`,
+        pct(ci.rerunFraction),
+      ],
+      [
+        `CI re-runs / runs and attempts (${ci.totalReruns} of ${ci.totalRuns})`,
+        ci.totalRuns ? pct(ci.totalReruns / ci.totalRuns) : "–",
+      ],
+      [
+        `Change failure rate: failed releases (${cf.failedReleases} of ${cf.releases})`,
+        pct(cf.changeFailureRate),
+      ],
+      ["Failed changes found", cf.failedChanges],
+      ["PRs merged per week", num(m.throughput.prsMergedPerWeek)],
+      ["Releases per week", num(m.throughput.releasesPerWeek)],
+    ],
   );
-  const rw = m.reviewWait;
-  row(
-    `Ready → independent review (${rw.reviewedPrs} of ${rw.mergedPrs} PRs)`,
-    rw.readyToReviewHours.n,
-    duration(rw.readyToReviewHours.median),
-    duration(rw.readyToReviewHours.p90),
+  lines.push(cf.definition, "");
+  if (cf.failures.length > 0) {
+    table(
+      ["Failed change", "Kind", "Matched", "Undoes", "Failed release"],
+      ["---", "---", "---", "---", "---"],
+      cf.failures.map((f) => [
+        `${f.isIssue ? "issue " : ""}#${f.number}`,
+        f.kind,
+        f.matched.join("; "),
+        f.refs.join(", ") || "–",
+        f.brokenReleases.join(", ") || "–",
+      ]),
+    );
+  }
+  table(
+    ["Week of", "PRs merged", "Releases"],
+    ["---", "--:", "--:"],
+    m.throughput.perWeek.map((w) => [w.week, w.prsMerged, w.releases]),
   );
-  row(
-    "Ready → merged",
-    rw.readyToMergeHours.n,
-    duration(rw.readyToMergeHours.median),
-    duration(rw.readyToMergeHours.p90),
-  );
-  const ci = m.ci;
-  row(
-    "Workflow runs per PR head",
-    ci.runsPerHead.n,
-    num(ci.runsPerHead.median),
-    num(ci.runsPerHead.p90),
-  );
-  row(
-    "Re-runs per PR head",
-    ci.rerunsPerHead.n,
-    num(ci.rerunsPerHead.median),
-    num(ci.rerunsPerHead.p90),
-  );
-  lines.push("");
-  row("Rate", "Value");
-  row("---", "--:");
-  row(
-    `PRs that needed a CI re-run (${ci.prsNeedingRerun} of ${ci.prsWithRuns})`,
-    pct(ci.rerunFraction),
-  );
-  row(
-    `CI re-runs / runs (${ci.totalReruns} of ${ci.totalRuns})`,
-    ci.totalRuns ? pct(ci.totalReruns / ci.totalRuns) : "–",
-  );
-  const cf = m.changeFailure;
-  row(
-    `Releases with a revert or regression (${cf.releasesWithRevertOrRegression} of ${cf.releases})`,
-    pct(cf.changeFailureRate),
-  );
-  row(
-    `Releases followed by a patch within ${FOLLOW_UP_HOURS} h (${cf.releasesWithFollowUpPatch} of ${cf.releases})`,
-    pct(cf.followUpPatchRate),
-  );
-  row("PRs merged per week", num(m.throughput.prsMergedPerWeek));
-  row("Releases per week", num(m.throughput.releasesPerWeek));
-  lines.push("");
-  row("Week of", "PRs merged", "Releases");
-  row("---", "--:", "--:");
-  for (const w of m.throughput.perWeek) row(w.week, w.prsMerged, w.releases);
-  lines.push("");
-  row(
-    "Release",
-    "Tagged",
-    "Commits",
-    "Reverts",
-    "Regressions",
-    `Patch within ${FOLLOW_UP_HOURS} h`,
-  );
-  row("---", "---", "--:", "--:", "--:", "---");
-  for (const r of cf.perRelease) {
-    row(
+  table(
+    ["Release", "Released (UTC)", "Commits", "Failed by"],
+    ["---", "---", "--:", "---"],
+    cf.perRelease.map((r) => [
       r.tag,
       r.date.slice(0, 16).replace("T", " "),
       r.commits,
-      r.reverts,
-      r.regressions,
-      r.followUpPatch ?? "",
-    );
-  }
-  return `${lines.join("\n")}\n`;
+      r.failedBy.map((n) => `#${n}`).join(", "),
+    ]),
+  );
+  return `${lines.join("\n").trimEnd()}\n`;
 }
 
 // ------------------------------------------------------------ reading data
@@ -459,13 +591,22 @@ function ghOnce(args) {
   });
 }
 
+/** Every JSON line a paginated `gh api --jq` call prints. */
+async function ghLines(path, jq) {
+  const out = await gh(["api", "--paginate", "--jq", jq, path]);
+  return out
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+}
+
 const PR_QUERY = `
 query($q: String!, $cursor: String) {
   search(query: $q, type: ISSUE, first: 25, after: $cursor) {
     pageInfo { hasNextPage endCursor }
     nodes {
       ... on PullRequest {
-        number title createdAt mergedAt
+        number title body createdAt mergedAt
         headRefOid
         mergeCommit { oid }
         labels(first: 20) { nodes { name } }
@@ -491,6 +632,7 @@ export function prFromNode(node) {
   return {
     number: node.number,
     title: node.title,
+    body: node.body ?? "",
     createdAt: node.createdAt,
     mergedAt: node.mergedAt,
     readyAt: node.timelineItems.nodes[0]?.createdAt ?? node.createdAt,
@@ -536,6 +678,39 @@ async function readMergedPrs(since, until) {
   return prs;
 }
 
+/** The issues labelled `regression` opened from `since` on. */
+async function readRegressionIssues(since) {
+  const issues = await ghLines(
+    `repos/${repo()}/issues?labels=${REGRESSION_LABEL}&state=all&since=${since}&per_page=100`,
+    ".[] | select(.pull_request == null) | {number, title, body, created_at, labels: [.labels[].name]}",
+  );
+  return issues.map((i) => ({
+    number: i.number,
+    title: i.title,
+    body: i.body ?? "",
+    labels: i.labels,
+    createdAt: i.created_at,
+    isIssue: true,
+  }));
+}
+
+/** The merge commit of each PR number, for PRs merged before the window. */
+async function readKnownPrs(numbers) {
+  const known = new Map();
+  for (const n of numbers) {
+    try {
+      const [pr] = await ghLines(
+        `repos/${repo()}/pulls/${n}`,
+        "{merge_commit_sha, merged_at}",
+      );
+      if (pr.merged_at) known.set(n, pr.merge_commit_sha);
+    } catch {
+      // An issue number, or a PR that does not exist: nothing shipped it.
+    }
+  }
+  return known;
+}
+
 /** Each head's workflow runs, a few requests at a time. */
 async function readRuns(heads, concurrency = 8) {
   const runsByHead = new Map();
@@ -543,19 +718,12 @@ async function readRuns(heads, concurrency = 8) {
   async function worker() {
     while (queue.length) {
       const sha = queue.shift();
-      const pages = await gh([
-        "api",
-        "--paginate",
-        "--jq",
-        ".workflow_runs[] | {workflow_id, event, run_attempt, conclusion, created_at}",
-        `repos/${repo()}/actions/runs?head_sha=${sha}&per_page=100`,
-      ]);
       runsByHead.set(
         sha,
-        pages
-          .split("\n")
-          .filter(Boolean)
-          .map((line) => JSON.parse(line)),
+        await ghLines(
+          `repos/${repo()}/actions/runs?head_sha=${sha}&per_page=100`,
+          ".workflow_runs[] | {workflow_id, event, run_attempt, conclusion, created_at}",
+        ),
       );
     }
   }
@@ -572,23 +740,45 @@ function git(args) {
 }
 
 /**
- * Every v* release, oldest first, with what each shipped first. Only releases
- * dated from `since` on are given commits (an earlier one ships nothing read
- * here), each counted against all the releases before it.
+ * Every v* release, oldest first, at its release time, with what each shipped
+ * first. Only releases from `since` on are given commits (an earlier one ships
+ * nothing read here), each counted against all the releases before it.
  */
-function readReleases(since) {
-  const tags = releaseTags(PUBLISHER_LINE)
-    .map(({ tag }) => ({
+async function readReleases(since) {
+  const published = new Map(
+    (
+      await ghLines(
+        `repos/${repo()}/releases?per_page=100`,
+        ".[] | select(.draft | not) | {tag_name, published_at}",
+      )
+    ).map((r) => [r.tag_name, r.published_at]),
+  );
+  const tags = [];
+  for (const { tag } of releaseTags(PUBLISHER_LINE)) {
+    const tagged = new Date(
+      git([
+        "for-each-ref",
+        "--format=%(creatordate:iso-strict)",
+        `refs/tags/${tag}`,
+      ]).trim(),
+    ).toISOString();
+    let firstRun = null;
+    if (
+      !published.has(tag) &&
+      Date.parse(tagged) >= Date.parse(since) - 7 * DAY
+    ) {
+      const runs = await ghLines(
+        `repos/${repo()}/actions/runs?branch=${tag}&per_page=100`,
+        ".workflow_runs[] | .created_at",
+      );
+      firstRun = runs.sort()[0] ?? null;
+    }
+    tags.push({
       tag,
-      date: new Date(
-        git([
-          "for-each-ref",
-          "--format=%(creatordate:iso-strict)",
-          `refs/tags/${tag}`,
-        ]).trim(),
-      ).toISOString(),
-    }))
-    .sort((a, b) => Date.parse(a.date) - Date.parse(b.date));
+      ...releaseTime({ published: published.get(tag), firstRun, tagged }),
+    });
+  }
+  tags.sort((a, b) => Date.parse(a.date) - Date.parse(b.date));
   const out = [];
   for (const [i, t] of tags.entries()) {
     if (Date.parse(t.date) < Date.parse(since)) {
@@ -648,9 +838,26 @@ async function main() {
     process.exit(2);
   }
   const prs = await readMergedPrs(opts.since, opts.until);
-  const tags = readReleases(opts.since);
+  const issues = await readRegressionIssues(opts.since);
+  const seen = new Set(prs.map((p) => p.number));
+  const named = new Set();
+  for (const item of [...prs, ...issues]) {
+    for (const ref of failureOf(item)?.refs ?? []) {
+      const n = Number(ref.slice(1));
+      if (ref.startsWith("#") && !seen.has(n)) named.add(n);
+    }
+  }
+  const knownPrs = await readKnownPrs([...named]);
+  const tags = await readReleases(opts.since);
   const runsByHead = await readRuns(prs.map((p) => p.headSha));
-  const metrics = computeMetrics({ prs, tags, runsByHead, ...opts });
+  const metrics = computeMetrics({
+    prs,
+    issues,
+    knownPrs,
+    tags,
+    runsByHead,
+    ...opts,
+  });
   process.stdout.write(
     opts.json
       ? `${JSON.stringify(metrics, null, 2)}\n`

@@ -1,0 +1,18 @@
+[
+  {
+    "number": 900,
+    "title": "Reports stopped loading",
+    "body": "Broken since v1.1.0; v1.0.2 is fine.",
+    "labels": ["regression", "bug"],
+    "createdAt": "2026-12-06T00:00:00Z",
+    "isIssue": true
+  },
+  {
+    "number": 901,
+    "title": "Opened before the window",
+    "body": "Broken since v1.0.0.",
+    "labels": ["regression"],
+    "createdAt": "2026-11-01T00:00:00Z",
+    "isIssue": true
+  }
+]

@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 // The delivery metrics, computed from fixture gh responses and a fixture
-// release history: the quantile maths, revert detection, which release ships
-// each PR, the CI re-run rule, and the whole report.
+// release history: the quantile maths, revert and regression detection (with
+// #2904 fixing #2865 as the worked case), which release ships each PR, the
+// release time, the CI re-run rule, and the whole report.
 
 import { describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -11,12 +12,14 @@ import path from "node:path";
 import {
   ciStats,
   computeMetrics,
-  followUpPatches,
+  failureOf,
   isRevert,
   parseArgs,
   prFromNode,
   quantile,
+  regressionPhrases,
   releaseIndex,
+  releaseTime,
   renderMarkdown,
   summarize,
   weekOf,
@@ -28,6 +31,8 @@ const fixture = (name: string) =>
 
 const search = fixture("search.json");
 const prs = search.data.search.nodes.map(prFromNode);
+const pr = (n: number) => prs.find((p: { number: number }) => p.number === n);
+const issues = fixture("issues.json");
 const tags = fixture("tags.json");
 const runsByHead = new Map(Object.entries(fixture("runs.json")));
 const window = {
@@ -76,23 +81,115 @@ describe("isRevert", () => {
   });
 });
 
+describe("regressionPhrases", () => {
+  it("finds a regression word followed by a PR or release", () => {
+    expect(regressionPhrases("refused as misplaced, as before #2865")).toEqual([
+      { matched: "as before #2865", ref: "#2865" },
+    ]);
+    expect(regressionPhrases("A regression from v1.0.1.")[0].ref).toBe(
+      "v1.0.1",
+    );
+    expect(regressionPhrases("regression introduced in #12")[0].ref).toBe(
+      "#12",
+    );
+    expect(regressionPhrases("It broke in v0.27.0")[0].ref).toBe("v0.27.0");
+    expect(regressionPhrases("Broken since v1.1.0")[0].ref).toBe("v1.1.0");
+  });
+
+  it("does not take a phrase with nothing named after it", () => {
+    expect(regressionPhrases("Adds a regression test.")).toEqual([]);
+    expect(regressionPhrases("Nothing broke in this area.")).toEqual([]);
+    expect(regressionPhrases("as before, see #12")).toEqual([]);
+    expect(regressionPhrases("fixes #12")).toEqual([]);
+  });
+});
+
+describe("failureOf", () => {
+  it("takes #2904 as a fix of #2865", () => {
+    expect(failureOf(pr(2904))).toEqual({
+      kind: "reference",
+      matched: ["as before #2865"],
+      refs: ["#2865"],
+      revertedTitle: null,
+    });
+  });
+
+  it("takes a revert, with the PR it reverts", () => {
+    expect(failureOf(pr(103))).toMatchObject({
+      kind: "revert",
+      refs: ["#2865"],
+      revertedTitle: "feat(server): refuse an empty gate",
+    });
+  });
+
+  it("takes a regression label on a PR or an issue", () => {
+    expect(failureOf(pr(106))).toMatchObject({
+      kind: "label",
+      matched: ["label:regression", "regression from v1.0.1"],
+      refs: ["v1.0.1"],
+    });
+    expect(failureOf(issues[0])).toMatchObject({
+      kind: "label",
+      refs: ["v1.1.0"],
+    });
+  });
+
+  it("ignores a PR naming itself, and lists a phrase once", () => {
+    expect(
+      failureOf({
+        number: 7,
+        title: "fix: keep serving",
+        body: "withdraws, as before #7. Again: as before #7.",
+        labels: [],
+      }),
+    ).toBeNull();
+    expect(
+      failureOf({
+        number: 8,
+        title: "fix: keep serving",
+        body: "as before #7, and as before #7",
+        labels: [],
+      })?.matched,
+    ).toEqual(["as before #7"]);
+  });
+
+  it("needs a fix title for a phrase alone", () => {
+    expect(failureOf(pr(104))).toBeNull(); // docs: … as before #2865
+    expect(failureOf(pr(105))).toBeNull(); // a regression test
+    expect(failureOf(pr(2865))).toBeNull();
+  });
+
+  it("takes an unlabelled issue's first release only when it has no phrase", () => {
+    expect(
+      failureOf({
+        number: 1,
+        title: "x",
+        body: "Seen on v2.0.0, fine on v1.9.0.",
+        labels: ["regression"],
+        isIssue: true,
+      })?.refs,
+    ).toEqual(["v2.0.0"]);
+  });
+});
+
 describe("prFromNode", () => {
   it("reads the first independent review, from comments or reviews", () => {
-    expect(prs[0].reviewedAt).toBe("2026-12-01T05:00:00Z");
-    expect(prs[1].reviewedAt).toBe("2026-12-02T01:00:00Z");
-    expect(prs[2].reviewedAt).toBeNull();
+    expect(pr(2865).reviewedAt).toBe("2026-12-01T05:00:00Z");
+    expect(pr(2904).reviewedAt).toBe("2026-12-02T01:00:00Z");
+    expect(pr(103).reviewedAt).toBeNull();
   });
 
   it("is ready when first marked ready, or at creation when opened ready", () => {
-    expect(prs[0].readyAt).toBe("2026-12-01T02:00:00Z");
-    expect(prs[1].readyAt).toBe(prs[1].createdAt);
+    expect(pr(2865).readyAt).toBe("2026-12-01T02:00:00Z");
+    expect(pr(2904).readyAt).toBe(pr(2904).createdAt);
   });
 
-  it("keeps labels, the merge commit and the head", () => {
-    expect(prs[1]).toMatchObject({
+  it("keeps the body, labels, the merge commit and the head", () => {
+    expect(pr(106)).toMatchObject({
+      body: "A regression from v1.0.1.",
       labels: ["regression"],
-      mergeSha: "m102",
-      headSha: "head102",
+      mergeSha: "m106",
+      headSha: "head106",
     });
   });
 });
@@ -100,32 +197,47 @@ describe("prFromNode", () => {
 describe("the release mapping", () => {
   it("maps each commit to the first release that holds it", () => {
     const index = releaseIndex(tags);
-    expect(index.get("m101")?.tag).toBe("v1.0.0");
+    expect(index.get("m2865")?.tag).toBe("v1.0.0");
     expect(index.get("m103")?.tag).toBe("v1.0.1");
     expect(index.get("m104")).toBeUndefined();
   });
 
-  it("finds the next patch of the same minor within 48 hours", () => {
-    const follow = followUpPatches(tags);
-    expect(follow.get("v1.0.0")).toBe("v1.0.1"); // 36 h later
-    expect(follow.get("v1.0.1")).toBeNull(); // v1.0.2 came 60 h later
-    expect(follow.get("v1.1.0")).toBeNull(); // v1.1.1 came 96 h later
-    expect(follow.get("v1.1.1")).toBeNull(); // none yet
+  it("times a release by its publish, else its first run, else its tag", () => {
+    const tagged = "2026-12-01T00:00:00Z";
+    expect(
+      releaseTime({
+        published: "2026-12-02T00:00:00Z",
+        firstRun: null,
+        tagged,
+      }),
+    ).toEqual({ date: "2026-12-02T00:00:00Z", dateSource: "release" });
+    expect(
+      releaseTime({
+        published: undefined,
+        firstRun: "2026-12-01T05:00:00Z",
+        tagged,
+      }),
+    ).toEqual({ date: "2026-12-01T05:00:00Z", dateSource: "workflow-run" });
+    expect(
+      releaseTime({ published: undefined, firstRun: null, tagged }),
+    ).toEqual({ date: tagged, dateSource: "tag" });
   });
 });
 
 describe("ciStats", () => {
-  it("leaves skipped runs out and separates events", () => {
-    expect(ciStats(runsByHead.get("head101"))).toEqual({
+  it("leaves skipped and dynamic runs out, and re-runs a workflow on any event", () => {
+    expect(ciStats(runsByHead.get("head2865"))).toEqual({
+      workflows: 2,
       runs: 3,
-      reruns: 0,
+      reruns: 1,
       needed: false,
     });
   });
 
   it("counts each extra attempt as a re-run that was needed", () => {
-    expect(ciStats(runsByHead.get("head102"))).toEqual({
-      runs: 2,
+    expect(ciStats(runsByHead.get("head2904"))).toEqual({
+      workflows: 2,
+      runs: 4,
       reruns: 2,
       needed: true,
     });
@@ -133,11 +245,13 @@ describe("ciStats", () => {
 
   it("needs a second run only when the one before it did not succeed", () => {
     expect(ciStats(runsByHead.get("head103"))).toEqual({
+      workflows: 1,
       runs: 2,
       reruns: 1,
       needed: false,
     });
     expect(ciStats(runsByHead.get("head104"))).toEqual({
+      workflows: 1,
       runs: 2,
       reruns: 1,
       needed: true,
@@ -154,15 +268,20 @@ describe("weekOf", () => {
 });
 
 describe("computeMetrics", () => {
-  const m = computeMetrics({ prs, tags, runsByHead, ...window });
+  const m = computeMetrics({ prs, issues, tags, runsByHead, ...window });
 
   it("reports lead time to merge and to a release", () => {
-    expect(m.leadTime.openToMergeHours).toEqual({ n: 4, median: 5, p90: 8.8 });
+    expect(m.leadTime.openToMergeHours).toEqual({ n: 6, median: 4, p90: 8 });
     expect(m.leadTime.mergeToReleaseHours).toEqual({
-      n: 3,
-      median: 14,
-      p90: 28.4,
-      unreleased: 1,
+      n: 4,
+      median: 19,
+      p90: 29.6,
+      unreleased: 2,
+    });
+    expect(m.leadTime.releaseTimeSources).toEqual({
+      release: 3,
+      "workflow-run": 1,
+      tag: 1,
     });
   });
 
@@ -174,60 +293,100 @@ describe("computeMetrics", () => {
       p90: 2.8,
     });
     expect(m.reviewWait.readyToMergeHours).toEqual({
-      n: 4,
-      median: 5,
-      p90: 7.4,
+      n: 6,
+      median: 4,
+      p90: 7,
     });
   });
 
-  it("reports CI runs and re-runs per head", () => {
+  it("reports workflows and re-runs per head", () => {
     expect(m.ci).toMatchObject({
       prsWithRuns: 4,
-      totalRuns: 9,
-      totalReruns: 4,
+      totalRuns: 11,
+      totalReruns: 5,
       prsNeedingRerun: 2,
       rerunFraction: 0.5,
     });
-    expect(m.ci.runsPerHead.median).toBe(2);
+    expect(m.ci.workflowsPerHead.median).toBe(1.5);
     expect(m.ci.rerunsPerHead.median).toBe(1);
   });
 
-  it("counts reverts and regressions per release", () => {
-    const byTag = Object.fromEntries(
-      m.changeFailure.perRelease.map((r) => [r.tag, r]),
-    );
-    expect(Object.keys(byTag)).toEqual([
-      "v1.0.0",
-      "v1.0.1",
-      "v1.1.0",
-      "v1.0.2",
-      "v1.1.1",
+  it("lists each failed change and the release that shipped what it undoes", () => {
+    expect(
+      m.changeFailure.failures.map(
+        (f: { number: number; kind: string; brokenReleases: string[] }) => [
+          f.number,
+          f.kind,
+          f.brokenReleases,
+        ],
+      ),
+    ).toEqual([
+      [2904, "reference", ["v1.0.0"]],
+      [103, "revert", ["v1.0.0"]],
+      [106, "label", ["v1.0.1"]],
+      [900, "label", ["v1.1.0"]],
     ]);
-    expect(byTag["v1.0.1"]).toMatchObject({ reverts: 1, regressions: 1 });
-    expect(byTag["v1.1.0"]).toMatchObject({ reverts: 1, regressions: 0 });
+    expect(m.changeFailure.failures[0]).toMatchObject({
+      matched: ["as before #2865"],
+      refs: ["#2865"],
+      fixRelease: "v1.0.1",
+    });
+  });
+
+  it("counts a release failed once, however many changes undo it", () => {
+    const byTag = Object.fromEntries(
+      m.changeFailure.perRelease.map((r: { tag: string }) => [r.tag, r]),
+    );
+    expect(byTag["v1.0.0"].failedBy).toEqual([2904, 103]);
+    expect(byTag["v1.0.2"].failedBy).toEqual([]);
     expect(m.changeFailure).toMatchObject({
       releases: 5,
-      releasesWithRevertOrRegression: 2,
-      changeFailureRate: 0.4,
-      releasesWithFollowUpPatch: 1,
-      followUpPatchRate: 0.2,
+      failedReleases: 3,
+      changeFailureRate: 0.6,
+      failedChanges: 4,
     });
+  });
+
+  it("takes a PR merged before the window from knownPrs", () => {
+    const earlier = computeMetrics({
+      prs: [pr(2904)],
+      knownPrs: new Map([[2865, "m2865"]]),
+      tags,
+      runsByHead,
+      ...window,
+    });
+    expect(earlier.changeFailure.failures[0].brokenReleases).toEqual([
+      "v1.0.0",
+    ]);
   });
 
   it("reports throughput per week", () => {
     expect(m.throughput.perWeek).toEqual([
-      { week: "2026-11-30", prsMerged: 3, releases: 4 },
-      { week: "2026-12-07", prsMerged: 1, releases: 1 },
+      { week: "2026-11-30", prsMerged: 4, releases: 4 },
+      { week: "2026-12-07", prsMerged: 2, releases: 1 },
     ]);
-    expect(m.throughput.prsMergedPerWeek).toBe(3.1);
+    expect(m.throughput.prsMergedPerWeek).toBe(4.7);
     expect(m.throughput.releasesPerWeek).toBe(3.9);
   });
 
-  it("renders markdown tables that say what they cover", () => {
+  it("renders whole markdown tables that say what they cover", () => {
     const md = renderMarkdown(m);
     expect(md).toContain("Repository only");
-    expect(md).toContain("| PR opened → merged | 4 | 5 h | 8.8 h |");
-    expect(md).toContain("| v1.0.0 | 2026-12-02 00:00 | 2 | 0 | 0 | v1.0.1 |");
+    expect(md).toContain("lower bound");
+    expect(md).toContain("| PR opened → merged | 6 | 4 h | 8 h |");
+    expect(md).toContain("| v1.0.0 | 2026-12-02 00:00 | 2 | #2904, #103 |");
+    expect(md).toContain(
+      "| #2904 | reference | as before #2865 | #2865 | v1.0.0 |",
+    );
+    // Every table row sits under a header and a separator.
+    const blocks = md.split("\n\n").filter((b) => b.startsWith("|"));
+    expect(blocks.length).toBe(5);
+    for (const block of blocks) {
+      const rows = block.trim().split("\n");
+      expect(rows[1]).toMatch(/^\| (-+:?|-*:)( \| (-+:?|-*:))* \|$/);
+      const width = rows[0].split(" | ").length;
+      for (const row of rows) expect(row.split(" | ").length).toBe(width);
+    }
   });
 });
 
