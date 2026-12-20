@@ -316,9 +316,6 @@ ingest. A standalone Publisher keeps building in process.
 reads `contractLocation`, infers a contract, or checks nothing beyond the strict build of today.
 On v1 a runner's placement `PUT` names `contractLocation`, so the runner holds the contract as any placement does ([publisher-v1 A82](publisher-v1.md#the-host-slice-of-apiv1)); whether its build checks against it is still this decision.
 
-*Proposed (proposed 2026-12-17, R1–R4; pending maintainer approval):* the contract the placement's `serving` object
-names (`contractLocation` with `contractHash`), which the host places with the version in `PUT …/versions/{v}`.
-
 **Decision 8 (open, for the host): per-connection admission of runners.** How many runners the host
 starts at once against one connection, given `runner cap × concurrent runners per connection`
 sessions on the database. The host decides; Publisher's part is the runner's own cap

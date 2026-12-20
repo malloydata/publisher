@@ -6818,11 +6818,15 @@ components:
         previous generation kept serving).
 
 
-        A host may drop the table `<address>__g<n>` only when no stored
-        manifest bound to a loaded version names it AND no serving replica's
-        `/status` reports it as an extract's `generation`, any generation on
-        that table included: an incremental generation shares its base's
-        table. Snapshot expiry is split, since a Publisher server cannot see a host's stored manifests or other replicas. A server spares every tagged snapshot except those of generations it dropped itself (`auto` mode's version reclaim and its superseded-generation reclaim, below). In orchestrated mode the host expires the rest under the rule it applies to table drops: it spares the snapshots stored or bound manifests name and the `snapshot` every serving replica's `/status` reports, and expires an explicit list of the address's other snapshots, never everything older than a cut-off. Publisher drops an extract's tables only (a) a failed
+        A host may drop the table `<address>__g<n>` only under the table-drop
+        rule (the maintainer's decision of 2026-12-20, one rule for stored
+        tables and extracts): (a) no live version's newest serving generation
+        names it; (b) every copy that was sent a generation naming it now
+        reports a newer one or is gone, a BI sidecar counting as a copy; (c) no
+        in-flight run reads it; and (d) 15 minutes have passed since (a) and (b)
+        first held, timed from a `released_at` the host persists. Any
+        generation on that table counts: an incremental generation shares its
+        base's table. The host decides; a worker executes the drop. Snapshot expiry is split, since a Publisher server cannot see a host's stored manifests or other replicas. A server spares every tagged snapshot except those of generations it dropped itself (`auto` mode's version reclaim and its superseded-generation reclaim, below). In orchestrated mode the host expires the rest under the rule it applies to table drops: it spares the snapshots stored or bound manifests name and the `snapshot` every serving replica's `/status` reports, and expires an explicit list of the address's other snapshots, never everything older than a cut-off. Publisher drops an extract's tables only (a) a failed
         build's tables it created itself, (b) in `auto` mode, an auto run's tables once their version is archived or deleted and no other run and no stored or bound manifest names them, and (c) in `auto` mode, the generations a newer run superseded (the retention rule below); it then expires the
         snapshots of the generations it dropped. In `auto` mode, once a standalone run commits and its package binds it, each extract keeps the generation that run bound and the one before it; an older generation of the same serving line is dropped once no committed run off that line, active run, loaded copy or registered manifest names it, and only once the run that superseded it committed longer ago than the longest a query may run (the larger of `query.maxTimeoutMs`, `query.timeoutMs` and one hour). With `query.maxTimeoutMs` 0, a request may set a longer timeout of its own, and the hour (or `query.timeoutMs`, if longer) is only a fallback; set `query.maxTimeoutMs` to keep the guarantee.
         Deleting a run is record-only. Every other generation, including one
@@ -8140,11 +8144,12 @@ components:
                 `extract.address`), as the build instruction chose it or, for a
                 standalone run, as Publisher minted it. A carry-forward, a reuse
                 and a refresh that applied nothing keep it; a delta is a new one.
-                Echoed unchanged. A host may bind an older extract generation
-                again (a rollback to the last good table) by echoing its entry,
-                since each full extract generation is a table of its own; a
-                stored table's generations overwrite one table, so an older
-                stored entry is never a rollback, and a bind may decline a stored
+                Echoed unchanged. Rolling a version back to an older generation
+                is a rebuild, for an extract as for a stored table (the
+                table-drop rule, the maintainer's decision of 2026-12-20): an
+                extract no longer keeps the generation before. A stored table's
+                generations overwrite one table, so an older stored entry is
+                never a rollback, and a bind may decline a stored
                 entry older than the newest bound for its `builtAddress`.
             extract:
               $ref: "#/components/schemas/ExtractManifestFields"
