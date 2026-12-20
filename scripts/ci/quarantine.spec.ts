@@ -1,13 +1,20 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
-import { describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { afterEach, describe, expect, it } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ignoreArgs, readQuarantine, suiteFiles } from "./quarantine.mjs";
 
+const made: string[] = [];
+afterEach(() => {
+  for (const dir of made.splice(0))
+    rmSync(dir, { recursive: true, force: true });
+});
+
 function fixture(files: unknown[]): { list: string; server: string } {
   const server = mkdtempSync(join(tmpdir(), "quarantine-"));
+  made.push(server);
   for (const dir of ["src/service", "tests/component", "tests/integration"]) {
     mkdirSync(join(server, dir), { recursive: true });
   }

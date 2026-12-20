@@ -200,11 +200,15 @@ jobs:
   # listed in packages/server/tests/quarantine.json, which the jobs above skip.
   # They still run and report here, but this job always passes and is not
   # among the `Platform: (ubuntu-latest)` gate's needs, so a quarantined spec
-  # never fails required CI. A failure is a warning annotation and a line in
+  # never fails required CI, and `continue-on-error` keeps a hang or a setup
+  # failure from failing the workflow run. A failure is a warning annotation and a line in
   # the job summary. With nothing listed it stops after the checkout.
   linux_quarantined:
     name: "Linux: quarantined tests (not required)"
     if: inputs.linux && !inputs.skip_tests && !inputs.unit_only
+    # A hang, a setup failure or a timeout must not turn the workflow run red
+    # either: train.mjs reads the run's conclusion.
+    continue-on-error: true
     runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
@@ -224,6 +228,7 @@ jobs:
           restore-cache: ${{ inputs.restore_cache }}
       - name: Run quarantined server tests
         if: steps.list.outputs.count != '0'
+        timeout-minutes: 20
         run: |
           failed=""
           for suite in unit component integration; do

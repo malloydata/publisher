@@ -29,7 +29,9 @@ export function readLabels(path = LABELS_FILE): Label[] {
     string,
     Label[]
   >;
-  return Object.values(doc).flat();
+  return Object.values(doc)
+    .flatMap((category) => category ?? [])
+    .filter(Boolean);
 }
 
 /** The labels in `wanted` that are missing from `existing` or differ from it. */

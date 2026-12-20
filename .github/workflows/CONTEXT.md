@@ -83,9 +83,11 @@ issue's number, in a PR of its own.
 A quarantined spec still runs and reports, but no longer fails required CI. The server unit,
 component and integration jobs, on Linux and on macOS and Windows, pass the list to `bun test` as
 `--path-ignore-patterns` (`scripts/ci/quarantine.mjs ignore-args`). The `Linux: quarantined tests
-(not required)` job runs just the listed files and always passes; a failure there is a warning
-annotation and a line in its job summary. It is not among the `Platform: (ubuntu-latest)` gate's
-needs, so it never blocks a merge or a release. A malformed list (a missing file, no issue number)
+(not required)` job runs just the listed files; a test failure there is a warning annotation and
+a line in its job summary. The job is `continue-on-error` and not among the `Platform:
+(ubuntu-latest)` gate's needs, so even a hang or a setup failure leaves the required checks and
+the workflow run's conclusion green. A quarantined file is not measured into
+`shard-timings.json` while it is out; it balances by default when it comes back. A malformed list (a missing file, no issue number)
 fails the required jobs instead, so a typo can neither skip the wrong tests nor quietly run none.
 
 Quarantine is per file, because `bun test` selects files, not tests. It covers the server suites

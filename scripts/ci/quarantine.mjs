@@ -41,7 +41,7 @@ export const SUITES = {
   integration: ["tests/integration/"],
 };
 
-/** Each suite's flags, as its packages/server test script passes them. */
+/** Each suite's flags, as its packages/server test script passes them: keep in step with test:unit, test:component and test:integration in packages/server/package.json. */
 const SUITE_FLAGS = {
   unit: ["--timeout", "100000", "--serial"],
   component: ["--timeout", "200000"],
@@ -115,7 +115,7 @@ function runSuite(files, suite) {
   return result.status ?? 1;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
   const [command, suite] = process.argv.slice(2);
   try {
     const files = readQuarantine();

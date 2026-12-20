@@ -8,10 +8,12 @@ import { labelsToSync, readLabels } from "./sync-labels";
 const REPO_ROOT = join(import.meta.dir, "..");
 const labels = readLabels();
 const names = new Set(labels.map((l) => l.name));
+// GitHub label names are case-insensitive.
+const lowerNames = new Set(labels.map((l) => l.name.toLowerCase()));
 
 describe(".github/labels.yml", () => {
   it("names each label once, with a hex color and a description", () => {
-    expect(names.size).toBe(labels.length);
+    expect(lowerNames.size).toBe(labels.length);
     for (const l of labels) {
       expect(l.color).toMatch(/^[0-9a-fA-F]{6}$/);
       expect(l.description.length).toBeGreaterThan(0);

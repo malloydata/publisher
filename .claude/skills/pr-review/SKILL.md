@@ -19,8 +19,8 @@ what you may do.
 
 ## Model
 
-- **Full review of risky code** (addressing, durability, locks, storage: `area:addressing`,
-  `area:storage`, `area:concurrency`): Opus 5.5.
+- **Full review of a change touching addressing, durability, locks or storage code** (`area:addressing`,
+  `area:concurrency`, `area:storage` when labelled): Opus 5.5.
 - **Full review of anything else:** Opus 5.5, until the maintainer sets another tier.
 - **Delta review:** Sonnet 5.5.
 
@@ -48,13 +48,12 @@ labels, no CI reruns.
    earlier finding against the code now, and comments only on changed lines, with no nits.
 3. **The cap.** A PR gets at most two delta reviews. If fixes need a third, stop and hand the PR to
    the maintainer with the open findings: a third round means the change or the review went wrong,
-   which a person decides. A trivial delta (wording, test names, docs only) is listed for the
-   coordinator to check rather than reviewed.
+   which a person decides.
 
 ## Report
 
-To whoever started you (the author agent or the coordinator), and into the ledger step's evidence
-when there is one: the head SHA you reviewed, the verdict line from REVIEW.md's summary format, and
+To whoever started you (the author agent or the coordinator), who records it in the ledger step's
+evidence when there is one: the head SHA you reviewed, the verdict line from REVIEW.md's summary format, and
 each finding with its label, file and line. The verdict holds only for that SHA.
 
 ## Decide, ask, never

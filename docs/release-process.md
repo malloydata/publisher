@@ -39,7 +39,7 @@ worked from a chat thread or a private list.
 
 **Labels.** One scheme: a source (`page`, `rollout`, `telemetry`, `support`, `customer`, `internal`,
 `community`), a type, one priority, an area, and the working labels `triage`, `needs-info`,
-`regression` and `agent-ok`. An issue filed through a form starts with its type and `triage`.
+`regression` and `agent-ok` (and `flaky`, for the [flake quarantine](../.github/workflows/CONTEXT.md#flake-quarantine)). An issue filed through a form starts with its type and `triage`.
 Every label and its meaning is in [.github/labels.yml](../.github/labels.yml), which
 `bun scripts/sync-labels.ts --apply` syncs to the repository.
 
@@ -420,10 +420,9 @@ Most of the cost was in waiting and in re-running work nobody needed.
   jobs only. A test that flakes twice is quarantined
   ([Flake quarantine](../.github/workflows/CONTEXT.md#flake-quarantine)).
 - **AI tokens.** Agents never wait on CI; a shell watcher resumes them on a failure. Each PR gets one
-  full review, then delta reviews of its fixes; a cap of two delta reviews before a person steps in
-  is open (recommended). Each agent's model tier is set on its card in `.claude/skills/`: Opus 5.5
-  for full reviews of risky code (addressing, durability, locks, storage), the release coordinator and the fix agents;
-  Sonnet 5.5 for delta reviews, daily triage, CI-failure triage, docs conflicts and PR descriptions;
-  no model for watchers, gate checks and replay. Scripts do the mechanical
-  work. CodeRabbit is requested once and
-  never waited for.
+  full review, then at most two delta reviews of its fixes; a third goes to the maintainer
+  (`pr-review`). Each agent's model tier is set on its card in `.claude/skills/`: Opus 5.5 for full
+  reviews of risky code (addressing, durability, locks, storage), the release coordinator and the
+  fix agents; Sonnet 5.5 for delta reviews, daily triage, CI-failure triage, docs conflicts and PR
+  descriptions; no model for watchers, gate checks and replay. Scripts do the mechanical work.
+  CodeRabbit is requested once and never waited for.
