@@ -52,18 +52,18 @@ export function refuseUnderSimulation(action: string): void {
 }
 
 /**
- * Whether a storage destination entry is a proxy to another Publisher's
- * connection (the host's lake, under simulation). Such an entry is read for
- * its type and existing tables only: no lookup of a destination by name finds
- * it, so nothing builds into it, drops from it or queries through it.
- */
-/**
  * The `publisher` connection type (connections/types/publisher.ts), spelled
  * here so core/ does not import a connection type; simulation.spec.ts holds
  * the two equal.
  */
 const PUBLISHER_TYPE = "publisher";
 
+/**
+ * Whether a storage destination entry is a proxy to another Publisher's
+ * connection (the host's lake, under simulation). Such an entry is read for
+ * its type and existing tables only: no lookup of a destination by name finds
+ * it, so nothing builds into it, drops from it or queries through it.
+ */
 export function isProxyDestination(
    destination: { type?: unknown } | null | undefined,
 ): boolean {
