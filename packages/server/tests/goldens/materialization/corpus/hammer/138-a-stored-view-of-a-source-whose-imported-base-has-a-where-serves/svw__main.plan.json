@@ -47,6 +47,7 @@
     "refusedSources": {},
     "sources": {
       "obs__by_key__view@<hammer>/svw/main.malloy.persist-view.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {},
         "authorName": "obs -> by_key",
         "columns": [
@@ -76,7 +77,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "0c12ed4f3a0e68ac92189d025c907082dd128e0cfd9659b3f2e76c9d8a684617",
+        "sourceEntityId": "262054acb7c1f83b21ce6d430b1fb0f2cc30333b7bb2cac006af22a73157e95c",
         "sourceID": "obs__by_key__view@<hammer>/svw/main.malloy.persist-view.malloy",
         "sql": "sha256:b7d42350101e2c58"
       }

@@ -5,8 +5,8 @@
 -- ==== source obs__by_key__view
 -- sourceID: obs__by_key__view@<hammer>/svw/main.malloy.persist-view.malloy
 -- connection: orders_pg
--- sourceEntityId: 0c12ed4f3a0e68ac92189d025c907082dd128e0cfd9659b3f2e76c9d8a684617
--- compiler key: 0c12ed4f3a0e68ac92189d025c907082dd128e0cfd9659b3f2e76c9d8a684617 (the sourceEntityId)
+-- sourceEntityId: 262054acb7c1f83b21ce6d430b1fb0f2cc30333b7bb2cac006af22a73157e95c
+-- compiler key: 0c12ed4f3a0e68ac92189d025c907082dd128e0cfd9659b3f2e76c9d8a684617
 -- build SQL:
 SELECT 
    base."k" as "key",

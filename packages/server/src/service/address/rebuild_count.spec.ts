@@ -49,6 +49,7 @@ describe("the corpus's planned tables, a tripwire on plan shape", () => {
       // the count. 160 since 0.28.0: scenarios 49 and 76 write #(materialize),
       // which needs no experimental flag, so their three sources plan; 04's
       // model, a refused partition=, now fails its load and plans nothing.
-      expect(counts()).toEqual({ stored: 160, incremental: 7 });
+      // 161: scenario 138 adds one stored view.
+      expect(counts()).toEqual({ stored: 161, incremental: 7 });
    });
 });
