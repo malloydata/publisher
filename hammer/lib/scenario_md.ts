@@ -2093,12 +2093,58 @@ interface OrchestratedBody {
          materializedTableId: string;
          physicalTableName: string;
          realization: string;
+         generation: number;
       }[];
       referenceManifest?: {
          sourceEntityId: string;
          physicalTableName: string;
          connectionName?: string;
       }[];
+   };
+}
+
+/**
+ * The generations this harness has handed out, per server, package and
+ * address: a host never mints one twice, whether or not its build committed.
+ */
+const mintedGenerations = new Map<string, number>();
+
+/**
+ * Mints each address's generation as a host does (every build instruction
+ * names one): one past the newest it knows there, from every run's manifest
+ * entries on the server and every generation this harness already handed out.
+ */
+async function generationMinter(
+   rest: Rest,
+   pkg: string,
+): Promise<(address: string) => number> {
+   const known = new Map<string, number>();
+   const note = (address: string, generation: unknown) => {
+      if (
+         typeof generation === "number" &&
+         generation > (known.get(address) ?? 0)
+      ) {
+         known.set(address, generation);
+      }
+   };
+   for (const run of await rest.listMaterializations(pkg)) {
+      const entries =
+         (
+            run.manifest as
+               | { entries?: Record<string, { generation?: unknown }> }
+               | undefined
+         )?.entries ?? {};
+      for (const [address, entry] of Object.entries(entries)) {
+         note(address, entry?.generation);
+      }
+   }
+   return (address) => {
+      const key = `${rest.baseUrl}|${rest.env}|${pkg}|${address}`;
+      note(address, mintedGenerations.get(key));
+      const next = (known.get(address) ?? 0) + 1;
+      known.set(address, next);
+      mintedGenerations.set(key, next);
+      return next;
    };
 }
 
@@ -2128,6 +2174,7 @@ async function buildOrchestratedBody(
    reuseEids: Map<string, UpstreamReuse>;
 }> {
    const eids = await rest.sourceEntityIds(step.pkg);
+   const mint = await generationMinter(rest, step.pkg);
    const failedEids = new Set<string>();
    const reuseEids = new Map<string, UpstreamReuse>();
    const sources = step.sources.map((s) => {
@@ -2144,6 +2191,7 @@ async function buildOrchestratedBody(
          materializedTableId: `mt-${s.name}`,
          physicalTableName: s.name,
          realization: "COPY",
+         generation: mint(eid),
       };
    });
    const referenceManifest: {

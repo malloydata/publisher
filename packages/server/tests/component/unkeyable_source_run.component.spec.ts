@@ -211,6 +211,7 @@ describe("a self-instructed run with sources that cannot be keyed", () => {
                   sourceID: s.sourceID,
                   materializedTableId: `mt-host-${i}`,
                   physicalTableName: `host_${name}`,
+                  generation: 1,
                   realization: "COPY",
                };
             }),

@@ -334,6 +334,7 @@ describe.skipIf(!url)(
                sources: BUILT.map((name) => ({
                   sourceEntityId: planned[name].sourceEntityId,
                   materializedTableId: `${name}_t1`,
+                  generation: 1,
                   physicalTableName: tables[name],
                })),
             },
