@@ -23,7 +23,8 @@ import { getFreePort, pollUntil } from "../harness/spawn_server";
 /**
  * The crash matrix: for each persistence boundary of a publish, a delete and a
  * run, a real server process is held at the boundary, killed with SIGKILL (or,
- * for `run-sigterm`, stopped with SIGTERM) and restarted on the same root, and what the restart left is checked against
+ * for `run-sigterm`, stopped with SIGTERM, and for `run-interrupt`, with
+ * Ctrl+C: SIGINT, or SIGBREAK on Windows) and restarted on the same root, and what the restart left is checked against
  * the recovery contract (docs/local-state.md):
  *
  *  - every catalog row has its content, or its content is cleaned up;
@@ -88,6 +89,9 @@ class Server {
    private exited = false;
    log = "";
    baseUrl = "";
+   /** How the last {@link interrupt} ended the process: its exit code, or the signal it died of. */
+   exitCode: number | null = null;
+   exitSignal: string | null = null;
    /** The packages `/status` reported a load error for, once serving. */
    loadErrors: string[] = [];
 
@@ -127,7 +131,11 @@ class Server {
             PUBLISHER_MATERIALIZATION_RESUME_ON_BOOT: "false",
             CRASH_SEED_UNVERSIONED: `${ENV_NAME}:${UNVERSIONED.map(([name]) => name).join(",")}`,
             ...(hold
-               ? { CRASH_HOLD_AT: hold, CRASH_ARM_FILE: this.armFile }
+               ? {
+                    CRASH_HOLD_AT: hold,
+                    CRASH_ARM_FILE: this.armFile,
+                    CRASH_INTERRUPT_FILE: interruptFile(this.root),
+                 }
                : {}),
             ...(Object.keys(extra).length > 0
                ? { CRASH_ARM_FILE: this.armFile, ...extra }
@@ -194,7 +202,37 @@ class Server {
    stop(): Promise<void> {
       return this.waitExit("SIGTERM");
    }
+
+   /**
+    * Ctrl+C. Elsewhere SIGINT, sent twice a millisecond apart as a terminal
+    * and an `npm run` wrapper deliver one keypress: the second must not cut
+    * the shutdown short. Windows cannot send a child a signal it can catch
+    * (kill() ends it at once), so there hold_preload.ts emits SIGBREAK, the
+    * Ctrl+Break event, in the process when `<root>.interrupt` appears.
+    */
+   interrupt(): Promise<void> {
+      const proc = this.proc;
+      if (!proc || this.exited) return Promise.resolve();
+      return new Promise<void>((resolve) => {
+         const backstop = setTimeout(() => proc.kill("SIGKILL"), 15_000);
+         proc.on("exit", (code, signal) => {
+            clearTimeout(backstop);
+            this.exitCode = code;
+            this.exitSignal = signal;
+            resolve();
+         });
+         if (process.platform === "win32") {
+            fs.writeFileSync(interruptFile(this.root), "");
+         } else {
+            proc.kill("SIGINT");
+            setTimeout(() => proc.kill("SIGINT"), 1);
+         }
+      });
+   }
 }
+
+/** The file whose appearance makes hold_preload.ts emit SIGBREAK (Windows). */
+const interruptFile = (root: string) => `${root}.interrupt`;
 
 // ---------------------------------------------------------------------------
 // The scenario
@@ -285,6 +323,12 @@ const MODELS: Record<string, string[]> = {
       "##! experimental.persistence",
       'source: base is duckdb.sql("SELECT sum(range) AS n FROM range(987654321987)")',
       '#(materialize) name="sigterm_summary"',
+      "source: summary is base -> { group_by: n }",
+   ],
+   "run-interrupt": [
+      "##! experimental.persistence",
+      'source: base is duckdb.sql("SELECT sum(range) AS n FROM range(987654321987)")',
+      '#(materialize) name="interrupt_summary"',
       "source: summary is base -> { group_by: n }",
    ],
 };
@@ -497,8 +541,13 @@ interface Observed {
    /** What each target of `run-between-targets` served after the restart, and after a retry. */
    values: { a: unknown; b: unknown };
    valuesAfterRetry: { a: unknown; b: unknown };
-   /** How the SIGTERM of `run-sigterm` went: how long the exit took, and the log. */
-   stop: { ms: number; log: string };
+   /** How the SIGTERM of `run-sigterm` (or the Ctrl+C of `run-interrupt`) went: how long the exit took, and the log. */
+   stop: {
+      ms: number;
+      log: string;
+      exitCode?: number | null;
+      exitSignal?: string | null;
+   };
    /** The interrupted run's targets, as `get-materialization` answers them. */
    targets: Awaited<ReturnType<typeof runTargets>>;
    /** `delta_t`'s rows after the restart, and after a retry. */
@@ -533,8 +582,8 @@ interface Boundary {
    trigger(signal: AbortSignal): Promise<unknown>;
    /** After the restart: what the root and the API show, then the retry. */
    observe(): Promise<Partial<Observed>>;
-   /** How the held server ends: SIGKILL, the crash (the default), or SIGTERM, a clean stop. */
-   end?: "SIGTERM";
+   /** How the held server ends: SIGKILL, the crash (the default), SIGTERM, a clean stop, or Ctrl+C ({@link Server.interrupt}). */
+   end?: "SIGTERM" | "interrupt";
 }
 
 const boundaries: Boundary[] = [
@@ -992,6 +1041,23 @@ const boundaries: Boundary[] = [
          return { run, stop: stops["run-sigterm"] };
       },
    },
+   {
+      id: "run-interrupt",
+      between:
+         "a run's build statement starting and its end, stopped by Ctrl+C (SIGINT; SIGBREAK on Windows)",
+      end: "interrupt",
+      trigger: (signal) =>
+         fetch(`${pkgApi("run-interrupt")}/materializations`, {
+            method: "POST",
+            headers: json,
+            body: JSON.stringify({}),
+            signal,
+         }),
+      async observe() {
+         const [run] = await listRuns("run-interrupt");
+         return { run, stop: stops["run-interrupt"] };
+      },
+   },
 ];
 
 /** A package's runs, newest first. */
@@ -1071,8 +1137,16 @@ async function betweenValues(): Promise<{ a: unknown; b: unknown }> {
    return { a: await read("between_a"), b: await read("between_b") };
 }
 
-/** How each boundary stopped with SIGTERM ended: how long, and its log. */
-const stops: Record<string, { ms: number; log: string }> = {};
+/** How each boundary stopped with SIGTERM or Ctrl+C ended: how long, and its log. */
+const stops: Record<
+   string,
+   {
+      ms: number;
+      log: string;
+      exitCode?: number | null;
+      exitSignal?: string | null;
+   }
+> = {};
 
 const ONLY = process.env.CRASH_ONLY?.split(",");
 if (ONLY) {
@@ -1242,6 +1316,7 @@ beforeAll(async () => {
       "run-rows-ready-file-db",
       "run-between-targets",
       "run-sigterm",
+      "run-interrupt",
       "run-mid-swap-aside",
       "run-delta-before-commit",
       ...(LAKE_URL ? ["run-extract-before-manifest"] : []),
@@ -1298,10 +1373,17 @@ beforeAll(async () => {
             server.log,
          );
       }
-      if (boundary.end === "SIGTERM") {
+      if (boundary.end) {
          const began = Date.now();
-         await server.stop();
-         stops[boundary.id] = { ms: Date.now() - began, log: server.log };
+         await (boundary.end === "SIGTERM"
+            ? server.stop()
+            : server.interrupt());
+         stops[boundary.id] = {
+            ms: Date.now() - began,
+            log: server.log,
+            exitCode: server.exitCode,
+            exitSignal: server.exitSignal,
+         };
       } else {
          await server.kill();
       }
@@ -1605,6 +1687,56 @@ describe("crash matrix: a run interrupted part way", () => {
          // the spec's SIGKILL backstop (15 s).
          expect(s.stop.ms).toBeLessThan(12_000);
       },
+   );
+
+   /** What Ctrl+C's shutdown left: the same as SIGTERM's. */
+   function expectInterruptedByShutdown(
+      signal: string,
+      end: { exitCode: number | null; exitSignal: string | null },
+   ): void {
+      const s = seen["run-interrupt"];
+      expect(s.run).toMatchObject({
+         status: "FAILED",
+         // Recorded by the shutdown itself, not by the next boot's sweep.
+         error: "Interrupted: the server shut down",
+         metadata: { errorCode: "RUN_INTERRUPTED", errorRetryable: true },
+      });
+      expect(s.stop.log).toContain(`========== ${signal} RECEIVED ==========`);
+      expect(s.stop.log).toContain(
+         "Shutdown: interrupted the materialization runs in flight",
+      );
+      expect(s.stop.log).not.toContain("had not unwound");
+      // The repeated signal was the same keypress: no forced exit.
+      expect(s.stop.log).not.toContain("exiting at once");
+      expect(s.stop.log).toContain("Publisher's own database closed");
+      expect(s.stop.ms).toBeLessThan(12_000);
+      // Ended by the interrupt itself, after the shutdown, so a shell or
+      // service manager reads it as before: death by SIGINT on POSIX.
+      expect({
+         exitCode: s.stop.exitCode,
+         exitSignal: s.stop.exitSignal,
+      }).toEqual(end);
+   }
+
+   it.skipIf(process.platform === "win32")(
+      "run-interrupt (SIGINT, twice as npm forwards it): the shutdown interrupts the run and records it FAILED as interrupted and retryable",
+      () =>
+         expectInterruptedByShutdown("SIGINT", {
+            exitCode: null,
+            exitSignal: "SIGINT",
+         }),
+   );
+
+   // SIGBREAK is Ctrl+Break, which only Windows has. An emulation: the
+   // preload emits the event in the process, so this proves the handler and
+   // the shutdown, not that the runtime turns a console Ctrl+Break into it.
+   it.skipIf(process.platform !== "win32")(
+      "run-interrupt (SIGBREAK): the shutdown interrupts the run and records it FAILED as interrupted and retryable",
+      () =>
+         expectInterruptedByShutdown("SIGBREAK", {
+            exitCode: 149,
+            exitSignal: null,
+         }),
    );
 });
 

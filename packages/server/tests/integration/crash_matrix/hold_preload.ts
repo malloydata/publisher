@@ -19,7 +19,9 @@
  * holds once a run has swapped its first target onto its name, and
  * `run-sigterm` prints its line as the run's build statement starts and
  * holds nothing, so the statement is still running when the spec stops the
- * server with SIGTERM.
+ * server with SIGTERM. `run-interrupt` does the same, for the spec's Ctrl+C;
+ * on Windows, where a child cannot be sent a signal it can catch, the preload
+ * emits SIGBREAK itself once `<CRASH_INTERRUPT_FILE>` appears.
  *
  * Armed means `<CRASH_ARM_FILE>` exists: the spec creates it right before it
  * sends the request that must reach the boundary, so the requests it makes
@@ -301,6 +303,7 @@ if (boundary) {
    if (
       boundary === "run-between-targets" ||
       boundary === "run-sigterm" ||
+      boundary === "run-interrupt" ||
       boundary === "run-mid-swap-aside"
    ) {
       const common = Object.getPrototypeOf(DuckDBConnection.prototype) as {
@@ -318,7 +321,7 @@ if (boundary) {
          options?: unknown,
       ) {
          if (
-            boundary === "run-sigterm" &&
+            (boundary === "run-sigterm" || boundary === "run-interrupt") &&
             !held &&
             armFile &&
             fs.existsSync(armFile) &&
@@ -350,6 +353,16 @@ if (boundary) {
          }
          return result;
       };
+   }
+   const interruptFile = process.env.CRASH_INTERRUPT_FILE;
+   if (boundary === "run-interrupt" && interruptFile) {
+      const poll = setInterval(() => {
+         if (!fs.existsSync(interruptFile)) return;
+         clearInterval(poll);
+         fs.rmSync(interruptFile, { force: true });
+         process.emit("SIGBREAK");
+      }, 50);
+      poll.unref();
    }
    process.stderr.write(`CRASH_HOLD armed for ${boundary}\n`);
 }

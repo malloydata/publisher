@@ -90,6 +90,17 @@ beforeEach(() => {
    process.exit = ((code?: number) => {
       calls.push(`exit:${code}`);
    }) as never;
+   // An interrupt's end re-raises SIGINT on POSIX (exitProcess); never at this process.
+   spyOn(process, "kill").mockImplementation(((
+      _pid: number,
+      signal: string,
+   ) => {
+      calls.push(`kill:${signal}`);
+      return true;
+   }) as never);
+   spyOn(process, "removeAllListeners").mockImplementation(
+      (() => process) as never,
+   );
 });
 
 afterEach(() => {
@@ -493,6 +504,8 @@ describe("SIGTERM: drain, then refuse, then shut down", () => {
          if (event === "SIGTERM") onSigterm = handler;
          return process;
       }) as never);
+      // The interrupt listeners, captured too, so none is installed here.
+      spyOn(process, "on").mockImplementation((() => process) as never);
       const closed: string[] = [];
       // Long enough that the requests below land inside the drain window on a
       // slow CI runner; 50ms was not.
@@ -553,6 +566,112 @@ describe("SIGTERM: drain, then refuse, then shut down", () => {
       expect((await request(app).get("/metrics")).status).toBe(200);
       expect(closed.sort()).toEqual(["main", "mcp"]);
       expect(calls.at(-1)).toBe("exit:0");
+   });
+});
+
+describe("Ctrl+C and Ctrl+Break: the shutdown SIGTERM runs", () => {
+   /** Capture the listeners registerSignalHandlers installs. */
+   function captureListeners(): Map<string, () => unknown> {
+      const listeners = new Map<string, () => unknown>();
+      const capture = ((event: string, handler: () => unknown) => {
+         listeners.set(event, handler);
+         return process;
+      }) as never;
+      spyOn(process, "once").mockImplementation(capture);
+      spyOn(process, "on").mockImplementation(capture);
+      return listeners;
+   }
+   const idle = () => ({ listening: false }) as unknown as Server;
+
+   it("installs SIGINT everywhere and SIGBREAK only on Windows", async () => {
+      const health = await freshHealth();
+      const listeners = captureListeners();
+      health.registerSignalHandlers(idle(), idle());
+      expect(listeners.has("SIGTERM")).toBe(true);
+      expect(listeners.has("SIGINT")).toBe(true);
+      expect(listeners.has("SIGBREAK")).toBe(process.platform === "win32");
+   });
+
+   it("SIGINT drains and closes the store, as SIGTERM does, and ends by SIGINT (130 on Windows)", async () => {
+      const health = await freshHealth();
+      const listeners = captureListeners();
+      const began: Array<string | undefined> = [];
+      health.onShutdownBegin(() => began.push(health.getOperationalState()));
+      health.registerSignalHandlers(idle(), idle(), 0, 0, [], {
+         close: async () => {
+            calls.push("store");
+         },
+      });
+      try {
+         listeners.get("SIGINT")!();
+         await health.drainAndShutdown(idle(), idle());
+         expect(began).toEqual(["draining"]);
+         expect(calls).toContain("info:========== SIGINT RECEIVED ==========");
+         // Ended by the interrupt itself: death by SIGINT on POSIX, as before
+         // Publisher caught it; exit 130 on Windows.
+         const end = process.platform === "win32" ? "exit:130" : "kill:SIGINT";
+         expect(calls.indexOf("store")).toBeLessThan(calls.indexOf(end));
+         expect(calls.at(-1)).toBe(end);
+      } finally {
+         // A failed expectation must not leave the real fallback exit armed.
+         health.__cancelExitFallbackForTests();
+      }
+   });
+
+   describe("interruptHandler", () => {
+      function harness() {
+         let clock = 0;
+         const shutdowns: [number, number][] = [];
+         const exits: number[] = [];
+         return {
+            shutdowns,
+            exits,
+            advance: (ms: number) => (clock += ms),
+            deps: {
+               shutdown: async (code: number) =>
+                  void shutdowns.push([clock, code]),
+               exit: (code: number) => void exits.push(code),
+               now: () => clock,
+            },
+         };
+      }
+
+      it("begins the shutdown once, and ignores the same keypress forwarded by npm, npx or bun run", async () => {
+         const health = await freshHealth();
+         const h = harness();
+         const onInterrupt = health.interruptHandler(h.deps);
+         onInterrupt("SIGINT");
+         // The terminal's copy and each wrapper's, a millisecond apart.
+         h.advance(1);
+         onInterrupt("SIGINT");
+         onInterrupt("SIGINT");
+         h.advance(health.REPEAT_INTERRUPT_WINDOW_MS - 2);
+         onInterrupt("SIGINT");
+         expect(h.shutdowns).toEqual([[0, 130]]);
+         expect(h.exits).toEqual([]);
+      });
+
+      it("exits at once, 130, on a second Ctrl+C", async () => {
+         const health = await freshHealth();
+         const h = harness();
+         const onInterrupt = health.interruptHandler(h.deps);
+         onInterrupt("SIGINT");
+         h.advance(health.REPEAT_INTERRUPT_WINDOW_MS);
+         onInterrupt("SIGINT");
+         expect(h.shutdowns).toEqual([[0, 130]]);
+         expect(h.exits).toEqual([130]);
+      });
+
+      it("exits 149 on a second Ctrl+Break, and shares its first with Ctrl+C", async () => {
+         const health = await freshHealth();
+         const h = harness();
+         const onInterrupt = health.interruptHandler(h.deps);
+         onInterrupt("SIGINT");
+         h.advance(5_000);
+         onInterrupt("SIGBREAK");
+         expect(h.shutdowns).toEqual([[0, 130]]);
+         expect(h.exits).toEqual([149]);
+      });
    });
 });
 
