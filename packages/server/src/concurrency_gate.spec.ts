@@ -27,7 +27,7 @@ import express from "express";
 import request from "supertest";
 
 import { QueryTimeoutError } from "./errors";
-import { raceStatementAbort } from "./service/statement_cancel";
+import { raceStatementAbort } from "./service/connections/statement_cancel";
 import { buildRouteApp, registeredRoutes } from "./test_helpers/route_app";
 import { installSettings } from "./test_helpers/settings_env";
 

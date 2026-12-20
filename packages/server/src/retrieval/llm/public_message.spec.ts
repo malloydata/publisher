@@ -12,7 +12,7 @@
 import { describe, expect, it } from "bun:test";
 import { DEFAULT_EMBEDDING_MIN_SIMILARITY } from "../../config";
 import { EmbeddingProvider } from "./embedding_provider";
-import { HttpRequestError, publicMessage } from "../../service/http_retry";
+import { HttpRequestError, publicMessage } from "../../http_retry";
 import {
    instantRetry,
    jsonResponse,

@@ -10,7 +10,7 @@
  *
  * Capabilities only: whether a dialect can, and how much (its identifier
  * budget), not the SQL it is asked in. The text that differs by dialect is
- * the port's other half, each dialect's SQL row (`service/dialects/sql/`).
+ * the port's other half, each dialect's SQL row (`service/materialization/run/sql/`).
  *
  * An allowlist, not a probe: a dialect this table does not name has no
  * capability (and the least leaf budget), so whatever asks refuses it or
@@ -18,7 +18,7 @@
  * is a row here, and the record is total, so a missing flag does not compile.
  *
  * The one leaf both sides read: materialization's layers, and the
- * connection-type registry (`service/dialects/`), whose `canPersist` is a
+ * connection-type registry (`service/connections/types/`), whose `canPersist` is a
  * row's {@link DialectFacts.readOnly}, so neither keeps a copy.
  *
  * Every row is frozen: a dialect's capabilities change only here.

@@ -7,7 +7,7 @@ DuckDB's native passthrough (`bigquery_query`, `snowflake_query`,
 `postgres_query`, `mysql_query`), so the warehouse computes the rows, and writes
 them once into a generation in the destination's DuckLake catalog. The
 credentials and the passthrough call itself are the connection type's
-(`service/dialects/`, `passthrough`). What happens around the read is here:
+(`service/connections/types/`, `passthrough`). What happens around the read is here:
 labelling it, costing it, cancelling it, and keeping its values exact. See
 [`../README.md`](../README.md) for the run layer and
 [`docs/extracts.md`, "Building a generation"](../../../../../../../docs/extracts.md#building-a-generation)
@@ -60,11 +60,11 @@ plus logs and attribution-skipped counts.
 - **Depends on:** `../warehouse_sql.ts` (the tag and cost statements),
   `../build_read_cost.ts`, `../run_telemetry.ts`, `../billed_read_error.ts`;
   `materialization/domain/dialect.ts` and `materialization/subselect.ts`
-  (Postgres); `service/duckdb_session_setup.ts`, `bounded_sql.ts`,
+  (Postgres); `service/duckdb/duckdb_session_setup.ts`, `bounded_sql.ts`,
   `quoting.ts`, `query_metadata.ts`; `logger`, `error_code`.
 - **Depended on by:** `../passthrough_build.ts` alone.
-- **Rule:** keyed by connection type, as `service/dialects/` and
+- **Rule:** keyed by connection type, as `service/connections/types/` and
   `domain/source_connection_type.ts`'s `PASSTHROUGH_SOURCE_TYPES` are. Adding a
   type there makes this table and the dialect registry fail to compile until each
   carries its part. SQL text that differs by dialect belongs in
-  `service/dialects/sql/`, reached through `warehouse_sql.ts`.
+  `service/materialization/run/sql/`, reached through `warehouse_sql.ts`.

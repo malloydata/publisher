@@ -19,10 +19,10 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { BadRequestError } from "../../../errors";
-import { storageDestinationRoot } from "../../connection_config";
+import { storageDestinationRoot } from "../../connections/connection_config";
 import { logger } from "../../../logger";
-import { installDuckDBInstanceSharing } from "../../duckdb_instance_sharing";
-import { lockDownDuckDBSession } from "../../duckdb_lockdown";
+import { installDuckDBInstanceSharing } from "../../duckdb/duckdb_instance_sharing";
+import { lockDownDuckDBSession } from "../../duckdb/duckdb_lockdown";
 import type { components } from "../../../api";
 import {
    buildGeneration,

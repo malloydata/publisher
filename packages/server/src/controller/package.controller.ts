@@ -21,20 +21,20 @@ import {
    throwIfLoadAborted,
    waitUnlessAborted,
    withPackageLoadDeadline,
-} from "../service/package_load_deadline";
+} from "../service/core/package_load_deadline";
 import { assertEnvironmentWritable } from "../service/logs/builtin_environment";
 import {
    recordPackageReload,
    type ReloadTrigger,
-} from "../package_state_metrics";
+} from "../service/server_root/package_state_metrics";
 import { components } from "../api";
 import { getVersionPromotionMode } from "../config";
-import { recordDeprecatedUsage } from "../deprecated_usage_metrics";
+import { recordDeprecatedUsage } from "../deprecations/deprecated_usage_metrics";
 import {
    noteDeprecated,
    setDeprecationHeaders,
    type HeaderSetter,
-} from "../deprecation_notes";
+} from "../deprecations/deprecation_notes";
 import {
    InputsRefusedError,
    BadRequestError,
@@ -49,13 +49,13 @@ import { logger } from "../logger";
 import { assertSafePackageName } from "../path_safety";
 import { redactLocation } from "../redaction";
 import type { RetrievalService } from "../retrieval/service";
-import type { PackageAdmin } from "../service/environment_ports";
-import type { Environment } from "../service/environment";
-import type { Package } from "../service/package";
+import type { PackageAdmin } from "../service/server_root/environment_ports";
+import type { Environment } from "../service/environment/environment";
+import type { Package } from "../service/package/package";
 import type { ManifestPreread } from "../service/materialization";
 import { isGuardedHttpsManifest } from "../service/package_sources/https_fetch";
-import { formatPublishRejections } from "../service/publish_checks";
-import { refuseUnderSimulation } from "../service/simulation";
+import { formatPublishRejections } from "../service/package/publish_checks";
+import { refuseUnderSimulation } from "../service/core/simulation";
 import {
    type PackageDryRunOutcome,
    recordPackageDryRun,
@@ -66,16 +66,19 @@ import {
    isManifestLocation,
    type ManifestRequest,
    versionManifestRequest,
-} from "./manifest_location";
-import { changedFields, sameLocation } from "./versioned_patch";
-import { admitPatch } from "../service/package_patch";
+} from "../service/versions/manifest_location";
+import {
+   changedFields,
+   sameLocation,
+} from "../service/package/versioned_patch";
+import { admitPatch } from "../service/package/package_patch";
 import { plansAnyTable } from "../service/materialization";
 import { loadedPackage } from "./loaded_package";
 import {
    parseEnvironmentName,
    parsePackageName,
    VersionRef,
-} from "../service/identity";
+} from "../service/core/identity";
 
 type ApiPackage = components["schemas"]["Package"];
 type ApiPackageMaterializationSchedule =

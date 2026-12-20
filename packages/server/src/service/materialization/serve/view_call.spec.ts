@@ -14,7 +14,7 @@
 import type { Runtime } from "@malloydata/malloy";
 import { beforeAll, describe, expect, it } from "bun:test";
 import { materializationFixture } from "../../../test_helpers/materialization_fixture";
-import { extractRunViewCall } from "../../query_text";
+import { extractRunViewCall } from "../../core/query_text";
 
 const URL_ = "file:///vc/m.malloy";
 const mz = materializationFixture();

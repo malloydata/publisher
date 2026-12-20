@@ -4,7 +4,7 @@
 // Summarize a .cpuprofile (from hook.mjs): self and total time per package,
 // per source file and per function. Lines in the bundled dist/*.mjs map back to
 // their src/ module through the bundler's "// src/..." comments, so a frame
-// reads `validateRenderTags @ src/service/model.ts:<bundle line>` (the line is
+// reads `validateRenderTags @ src/service/package/model.ts:<bundle line>` (the line is
 // the bundle's; search the function name in the src file).
 //
 //   bun perf/profile/analyze.ts <file.cpuprofile> [topN] [--focus substr] [--callers fnName]

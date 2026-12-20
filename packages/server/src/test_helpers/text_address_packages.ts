@@ -12,7 +12,7 @@ import { FixedConnectionMap, MalloyConfig } from "@malloydata/malloy";
 import * as fs from "fs/promises";
 import * as path from "path";
 import { UnknownConnectionKeys } from "../service/address/stored_identity";
-import { recordConnectionType } from "../service/connection_type";
+import { recordConnectionType } from "../service/connections/connection_type";
 import type { BuildPlanPackage } from "../service/materialization/domain/plan_input";
 import type {
    BuildPlanParts,
@@ -21,7 +21,7 @@ import type {
 import type { StoredAddressInputs } from "../service/materialization/plan/text_addresses";
 import { compilePackageBuildPlan } from "../service/materialization/plan/build_plan_compile";
 import { readUpstreamSchemas } from "../service/materialization/run/upstream_schema_read";
-import { storedAddressPortOf } from "../service/stored_address_port";
+import { storedAddressPortOf } from "../service/package/stored_address_port";
 import {
    hashPackageTreeWithFiles,
    type VersionFiles,

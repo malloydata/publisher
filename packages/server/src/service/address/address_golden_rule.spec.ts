@@ -19,7 +19,7 @@ describe("the golden CI rule", () => {
    it("holds when no golden changes", () => {
       expect(
          addressGoldenVerdict({
-            changed: ["packages/server/src/service/package.ts"],
+            changed: ["packages/server/src/service/package/package.ts"],
             bumpSites: {},
             changesets: [],
          }),

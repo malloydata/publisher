@@ -34,7 +34,7 @@ import {
    WRITES_KEY,
 } from "../domain/serving_line";
 import type { Materialization } from "../../../storage/DatabaseInterface";
-import { TablePath } from "../../quoting";
+import { TablePath } from "../../core/quoting";
 import { fakeContractReads } from "../../../test_helpers/contract_fixture";
 import { DatabaseTier, swapIntoPlace } from "./database_build_strategy";
 import { backupNameOf, stagingNameOf } from "./build_table_names";

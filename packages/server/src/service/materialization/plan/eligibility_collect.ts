@@ -36,7 +36,7 @@ import {
 import {
    MATERIALIZATION_TABLE_COLLISION_CODE,
    type PackageAnnotationFinding,
-} from "../../annotation_reader";
+} from "../../core/annotations/annotation_reader";
 import { MATERIALIZE_ROUTE } from "./build_file_generator";
 import type { SourceBuild } from "../domain/compiled_build_plan";
 import type { DatabaseSourceEligibility } from "../domain/package_plan";

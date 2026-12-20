@@ -13,7 +13,7 @@
 import { BigQueryConnection } from "@malloydata/db-bigquery";
 import type { Connection, PersistSource } from "@malloydata/malloy";
 import { describe, expect, it } from "bun:test";
-import { PublisherSnowflakeConnection } from "../../snowflake_connection";
+import { PublisherSnowflakeConnection } from "../../connections/snowflake_connection";
 import { DatabaseTier } from "./database_build_strategy";
 import type { DatabaseBuildRequest } from "./tier";
 

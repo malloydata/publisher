@@ -26,7 +26,7 @@
 import { STORED_ADDRESS_SCHEME } from "../../address/stored_address";
 import type { BuildStamp } from "./table_mark_sql";
 import { BuildCancelledError } from "../domain/build_cancelled";
-import { runAsInternalStatement } from "../../duckdb_lockdown";
+import { runAsInternalStatement } from "../../duckdb/duckdb_lockdown";
 import { inMetadataLane, withCancelSignal } from "../../sessions/scope";
 import { logger } from "../../../logger";
 import { errorCodeOf } from "../../../error_code";
@@ -38,7 +38,7 @@ import {
    quoteIdentifier,
    TablePath,
    UnquotableIdentifierError,
-} from "../../quoting";
+} from "../../core/quoting";
 import {
    deltaColumnTypesSql,
    inOneTransaction,
@@ -66,7 +66,7 @@ import {
    windowDeleteBefore,
    type RollingWindow,
 } from "../domain/read_time_terms";
-import { runSQLBounded } from "../../bounded_sql";
+import { runSQLBounded } from "../../core/bounded_sql";
 
 /**
  * A watermark boundary, held as CANONICAL SCALAR TEXT plus the watermark's Malloy

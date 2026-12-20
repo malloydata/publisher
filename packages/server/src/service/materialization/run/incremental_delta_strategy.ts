@@ -15,7 +15,7 @@
 import { readBuildStamp } from "./table_ownership";
 import { databaseTableSite } from "./table_site";
 import { transactsInScriptingBlock } from "./warehouse_sql";
-import { TablePath } from "../../quoting";
+import { TablePath } from "../../core/quoting";
 import { ManifestEntry } from "../domain/types";
 import type { DatabaseBuildRequest } from "./tier";
 import { warehouseDeltaTarget } from "./incremental_apply";

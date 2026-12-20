@@ -18,7 +18,7 @@ import {
    type MetricsHarness,
    startMetricsHarness,
 } from "../../test_helpers/metrics_harness";
-import { buildEnvironmentMalloyConfig } from "../connection";
+import { buildEnvironmentMalloyConfig } from "../connections/connection";
 import { type BrokerLimits, SessionBroker, type SessionDriver } from "./broker";
 import { sessionBroker } from "./instance";
 import { observeDatabaseSessions } from "./metrics";

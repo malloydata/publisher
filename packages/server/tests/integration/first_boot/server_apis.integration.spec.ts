@@ -28,7 +28,7 @@ import {
    statusWithHost,
 } from "../../harness/spawn_server";
 
-const SERVER_ENTRY = join(import.meta.dir, "../../../src/server.ts");
+const SERVER_ENTRY = join(import.meta.dir, "../../../src/boot/server.ts");
 
 async function answers(url: string): Promise<number | null> {
    try {

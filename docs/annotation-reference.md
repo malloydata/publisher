@@ -9,7 +9,7 @@ for one written wrong. The routes themselves are documented where they are used:
 [extracts.md](extracts.md).
 
 Everything below the line is generated from the route registry, `PUBLISHER_ROUTES` in
-`packages/server/src/service/annotation_reader.ts`. After a change to the registry, run
+`packages/server/src/service/core/annotations/annotation_reader.ts`. After a change to the registry, run
 `bun run generate-annotation-reference` in `packages/server`; `annotation_reference.spec.ts` fails
 while this page is stale.
 

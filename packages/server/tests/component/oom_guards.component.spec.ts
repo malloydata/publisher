@@ -39,11 +39,11 @@ import {
 import {
    QuerySlots,
    resetQueryConcurrencyTelemetryForTesting,
-} from "../../src/query_concurrency";
-import { accessIdentityOf } from "../../src/service/access_record";
+} from "../../src/service/query/query_concurrency";
+import { accessIdentityOf } from "../../src/service/governance/access_record";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { fakeOf } from "../../src/test_helpers/store_fakes";
-import type { ConnectionAdmin } from "../../src/service/environment_ports";
+import type { ConnectionAdmin } from "../../src/service/server_root/environment_ports";
 
 function buildApp(
    runSQL: sinon.SinonStub,

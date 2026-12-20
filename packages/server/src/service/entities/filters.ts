@@ -7,7 +7,7 @@ import {
    type InvalidFilterNote,
    parseFilterNotes,
    sourceFilterNotes,
-} from "../filter";
+} from "../governance/filter";
 import type { Filter } from "./internal_types";
 
 /**

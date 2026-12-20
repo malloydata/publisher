@@ -25,7 +25,7 @@ import {
    disposeTempStorage,
    openTempStorage,
 } from "../../test_helpers/temp_storage";
-import { packageLoadSignal } from "../package_load_deadline";
+import { packageLoadSignal } from "../core/package_load_deadline";
 import { type VersionHost, VersionService } from "./version_service";
 import { VersionStore } from "./version_store";
 import { standaloneVersionSlots } from "../../test_helpers/version_slots";

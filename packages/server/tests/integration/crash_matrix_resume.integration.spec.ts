@@ -93,7 +93,7 @@ class Server {
       this.baseUrl = `http://127.0.0.1:${port}`;
       this.exited = false;
       this.log = "";
-      this.proc = spawn("bun", ["--preload", PRELOAD, "src/server.ts"], {
+      this.proc = spawn("bun", ["--preload", PRELOAD, "src/boot/server.ts"], {
          cwd: SERVER_DIR,
          env: {
             ...inheritedEnv(),

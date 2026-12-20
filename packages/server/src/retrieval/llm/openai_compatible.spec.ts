@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
-import { resetLlmTelemetryForTesting } from "../../llm_metrics";
+import { resetLlmTelemetryForTesting } from "./llm_metrics";
 import { logger } from "../../logger";
 import {
    startMetricsHarness,

@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { accessPathOf } from "../../access_record";
+import { accessPathOf } from "../../governance/access_record";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
@@ -12,7 +12,7 @@ import { afterAll, describe, expect, it } from "bun:test";
 import {
    readPreparedQuery,
    resolveStructRefSource,
-} from "../../governance/ir/prepared_query";
+} from "../../model/ir/prepared_query";
 import {
    buildQueryPath as buildQueryPathWithOrigins,
    MAX_NOT_CONSIDERED,

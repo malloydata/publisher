@@ -32,11 +32,17 @@ import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import type { components } from "../../api";
 import { errorCodeOf } from "../../error_code";
 import { mixedKeyTypes } from "./run/key_type_probe";
-import { connectionConfigOf, remoteConnectionTypeOf } from "../connection_type";
-import { forwardedTableCollations, forwardedTableStats } from "../db_utils";
-import { DUCKLAKE } from "../dialects/ducklake";
-import { PUBLISHER } from "../dialects/publisher";
-import { TablePath } from "../quoting";
+import {
+   connectionConfigOf,
+   remoteConnectionTypeOf,
+} from "../connections/connection_type";
+import {
+   forwardedTableCollations,
+   forwardedTableStats,
+} from "../connections/db_utils";
+import { DUCKLAKE } from "../connections/types/ducklake";
+import { PUBLISHER } from "../connections/types/publisher";
+import { TablePath } from "../core/quoting";
 import {
    contractKeyName,
    type ContractKeyCheck,
@@ -62,7 +68,7 @@ import { probeSelect } from "./run/warehouse_sql";
 import { fromSubselect } from "./subselect";
 import { packageRelativeSourceID } from "./text/read_text";
 import type { HostCollationReader } from "./serve/source_capability";
-import { runSQLBounded } from "../bounded_sql";
+import { runSQLBounded } from "../core/bounded_sql";
 
 type ApiConnection = components["schemas"]["Connection"];
 

@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 import { locks } from "../../locks";
-import { trackBackgroundWork } from "../../background_work";
+import { trackBackgroundWork } from "../../core/background_work";
 import {
    internalErrorToHttpError,
    UnconfiguredConnectionError,
 } from "../../../errors";
-import { unrecordedAudit } from "../../access_record";
+import { unrecordedAudit } from "../../governance/access_record";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
@@ -22,8 +22,8 @@ import { DuckDBConnection } from "../../../storage/duckdb/DuckDBConnection";
 import { createDuckDBRepository } from "../../../storage/duckdb/DuckDBRepository";
 import type { ResourceRepository } from "../../../storage/DatabaseInterface";
 import { failInterruptedMaterializations } from "../../../storage/StorageManager";
-import { Environment } from "../../environment";
-import { EnvironmentStore } from "../../environment_store";
+import { Environment } from "../../environment/environment";
+import { EnvironmentStore } from "../../server_root/environment_store";
 import { installSettings } from "../../../test_helpers/settings_env";
 import { logger } from "../../../logger";
 import {
@@ -40,7 +40,7 @@ import {
    parseEnvironmentName,
    parsePackageName,
    VersionRef,
-} from "../../identity";
+} from "../../core/identity";
 import { startedStore } from "../../../test_helpers/started_store";
 import { failNthWrite } from "../../../test_helpers/write_failure";
 import { RetrievalService } from "../../../retrieval/service";
@@ -2930,7 +2930,7 @@ describe("the archive hook and the startup sweep, as main_server.ts wires them",
             .replace(/,(?=[)}])/g, "");
       const server = squash(
          fs.readFileSync(
-            path.resolve(import.meta.dir, "../../../main_server.ts"),
+            path.resolve(import.meta.dir, "../../../boot/main_server.ts"),
             "utf8",
          ),
       );

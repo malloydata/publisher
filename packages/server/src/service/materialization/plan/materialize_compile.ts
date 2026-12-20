@@ -10,8 +10,12 @@
  * against the author's edits.
  */
 
-import { buildSQL, declaredBuild, buildTargetsOf } from "../../build_statement";
-import { mkSourceID, parseSourceID } from "../../source_identity";
+import {
+   buildSQL,
+   declaredBuild,
+   buildTargetsOf,
+} from "../../governance/build_statement";
+import { mkSourceID, parseSourceID } from "../../core/source_identity";
 import { storesOwnOutput } from "../domain/identity_build";
 import { errorCodeOf } from "../../../error_code";
 import type { RefusedReason } from "../domain/types";
@@ -20,14 +24,14 @@ import {
    modelDefIfAny,
    modelDefOf,
    modelDefOfModel,
-} from "../../governance/ir/compiled_model";
+} from "../../model/ir/compiled_model";
 import {
    type Runtime,
    type Model as MalloyModel,
    type ModelMaterializer,
 } from "@malloydata/malloy";
 import * as path from "path";
-import { identifier, stringLiteral } from "../../malloy_text";
+import { identifier, stringLiteral } from "../../core/malloy_text";
 import { fileURLToPath, pathToFileURL } from "url";
 import { reportPlanDiagnostic } from "./plan_diagnostics";
 import { plannedSources, presentAs } from "./addressing";
@@ -75,7 +79,7 @@ import {
    materializeRefusal,
 } from "./materialize_plan";
 import type { MaterializeRefusal } from "./refusal";
-import { MATERIALIZE_INVALID_CODE } from "../../annotation_reader";
+import { MATERIALIZE_INVALID_CODE } from "../../core/annotations/annotation_reader";
 import { tableOwnerOf } from "./declaration";
 import { type MaterializePlan } from "../domain/table_plans";
 import {
@@ -100,14 +104,14 @@ import {
 } from "../text/persist_blanking";
 import { stepsOutside } from "../../../path_safety";
 import { SourceMap, reachableSourceIDs } from "../text/source_map";
-import { overlayKey } from "../../overlay_key";
+import { overlayKey } from "../../core/overlay_key";
 import { leftOutWindowTerms } from "./rolling_window";
 import { storedColumnsOfOutput } from "../stored_column_types";
 import {
    probeSourceDependence,
    type FieldDependence,
    type ProbeCompiler,
-} from "../../probe_compiler";
+} from "../../model/probe_compiler";
 
 interface GeneratedMaterialize {
    /** The sources the generator planned. Never empty. */

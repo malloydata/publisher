@@ -3,7 +3,7 @@
 
 /** Test helper: a scripted `fetch` that records every request it receives. */
 
-import type { RetryPolicy } from "../service/http_retry";
+import type { RetryPolicy } from "../http_retry";
 
 export interface RecordedRequest {
    url: string;

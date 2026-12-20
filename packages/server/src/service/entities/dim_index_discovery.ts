@@ -22,9 +22,9 @@ import {
    resolveGates,
    type GateExpr,
    type GateStructDef,
-} from "./access_gates";
+} from "../governance/access_gates";
 import { sourceFilters } from "./filters";
-import { isIndexNote } from "../annotation_reader";
+import { isIndexNote } from "../core/annotations/annotation_reader";
 import {
    walkExploreTree,
    type JoinDescentRule,
@@ -214,7 +214,7 @@ export function assertNoRequiredParametersOnIndexedDimension(
 
 // Which taglines opt a field into the index is `isIndexNote` in
 // annotation_reader.ts: `#(index)`, spelled exactly. Every other spelling
-// fails the load (service/index_note.ts), so a host that recognizes index
+// fails the load (service/core/annotations/index_note.ts), so a host that recognizes index
 // tags itself must accept that one spelling only.
 
 /** Returns true iff one of the field's taglines is `#(index)`. */

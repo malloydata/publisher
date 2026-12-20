@@ -1,7 +1,7 @@
 # Snowflake client application names, and whether each is accepted.
 #
 # Read by two suites, so the shim's check and the server's cannot drift apart:
-#   - packages/server/src/service/snowflake_connection.spec.ts checks every
+#   - packages/server/src/service/connections/snowflake_connection.spec.ts checks every
 #     line against snowflake-sdk's own createConnection (the rule the server's
 #     registry type copies) and against the server's setting;
 #   - selftest.c (run in the Dockerfile's adbc-driver stage) checks every line

@@ -40,25 +40,25 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    hardCloseOutcome,
    hardCloseWhenIdle,
-} from "../../service/duckdb_hard_close";
+} from "../../service/duckdb/duckdb_hard_close";
 import type { ColumnContract } from "../../service/materialization/domain/column_contract";
 import { type GivenValue } from "@malloydata/malloy";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { unrecordedAudit } from "../../service/access_record";
+import { unrecordedAudit } from "../../service/governance/access_record";
 import {
    __setPackageLoadPoolFactoryForTests,
    __setPackageLoadPoolForTests,
    getPackageLoadWorkerCount,
    PackageLoadPool,
-} from "../../package_load/package_load_pool";
+} from "../../service/package/load/package_load_pool";
 import { Settings } from "../../settings/settings";
-import { Environment } from "../../service/environment";
-import { parsePackageName } from "../../service/identity";
-import { QueryPrivileges } from "../../service/model_query_request";
-import type { Model } from "../../service/model";
-import type { Package } from "../../service/package";
+import { Environment } from "../../service/environment/environment";
+import { parsePackageName } from "../../service/core/identity";
+import { QueryPrivileges } from "../../service/query/model_query_request";
+import type { Model } from "../../service/package/model";
+import type { Package } from "../../service/package/package";
 import { installSettings } from "../settings_env";
 import { readableTableName } from "../../service/materialization/domain/table_name";
 import { writePackageFiles } from "../temp_package";

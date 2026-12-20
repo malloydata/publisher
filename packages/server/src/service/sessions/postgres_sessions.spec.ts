@@ -34,7 +34,7 @@ import {
    buildEnvironmentMalloyConfig,
    EnvironmentPooledPostgresConnection,
    testConnectionConfig,
-} from "../connection";
+} from "../connections/connection";
 import * as metrics from "./metrics";
 import { logger } from "../../logger";
 import { installSettings } from "../../test_helpers/settings_env";

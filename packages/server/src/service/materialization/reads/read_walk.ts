@@ -20,7 +20,7 @@
  */
 
 import { exprHasDoubleLiteral } from "../domain/number_given_literal";
-import { activeName, fieldAt, fieldsByName } from "../../governance/ir/fields";
+import { activeName, fieldAt, fieldsByName } from "../../model/ir/fields";
 
 import { fieldPathsIn } from "./gate_paths";
 import type { ColumnOrigin } from "./gate_reads_types";

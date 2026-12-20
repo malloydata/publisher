@@ -72,6 +72,12 @@ on:
     types: [opened, synchronize, reopened, labeled]
     paths:
       - "packages/server/src/service/materialization/**"
+      - "packages/server/src/service/admin/storage_table_load.spec.ts"
+      - "packages/server/src/service/admin/storage_table_load.ts"
+      - "packages/server/src/service/query/live_big_integers.spec.ts"
+      - "packages/server/src/service/query/live_big_integers.ts"
+      - "packages/server/src/service/query/live_float4.spec.ts"
+      - "packages/server/src/service/query/live_float4.ts"
       - "packages/server/src/test_helpers/conformance/**"
       - "packages/server/src/test_helpers/materialization_service_harness.ts"
       - "packages/server/src/test_helpers/temp_package.ts"
@@ -81,6 +87,8 @@ on:
       - "packages/server/tests/integration/crash_matrix/warehouse_hold_preload.ts"
       - "packages/server/src/storage/duckdb/MaterializationTargetRepository.ts"
       - "packages/server/src/service/sessions/**"
+      - "packages/server/src/settings/registry/timeouts.spec.ts"
+      - "packages/server/src/settings/registry/timeouts.ts"
       - ".github/workflows/warehouse-conformance.yml"
 
 env:

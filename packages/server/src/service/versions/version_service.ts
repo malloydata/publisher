@@ -7,7 +7,7 @@ import {
    outsideLoadSignal,
    runExclusiveUnlessAborted,
    withPackageLoadDeadline,
-} from "../package_load_deadline";
+} from "../core/package_load_deadline";
 import type { VersionPromotionMode } from "../../config";
 import {
    BadRequestError,
@@ -52,8 +52,8 @@ import {
    readPackageManifest,
    resolvePackageScope,
    type PackageScope,
-} from "../package_manifest";
-import { refuseUnderSimulation, simulationActive } from "../simulation";
+} from "../core/package_manifest";
+import { refuseUnderSimulation, simulationActive } from "../core/simulation";
 import type { BindingRecord } from "../inputs/binding_record";
 
 /** The registry calls the version rules use. */

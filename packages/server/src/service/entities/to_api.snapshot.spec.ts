@@ -12,7 +12,7 @@
 
 import { expect, test } from "bun:test";
 import { toApiEntities } from "./to_api";
-import { compileFixture } from "./test_support";
+import { compileFixture } from "../../test_helpers/entities_support";
 
 const ORDERS_CSV =
    "order_id,channel_name,region,rep_id,tenant_id,amount\n1,web,us,1,t1,5\n2,store,eu,2,t2,7\n";

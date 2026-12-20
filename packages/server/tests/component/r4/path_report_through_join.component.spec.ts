@@ -12,7 +12,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { unrecordedAudit } from "../../../src/service/access_record";
+import { unrecordedAudit } from "../../../src/service/governance/access_record";
 import { installSettings } from "../../../src/test_helpers/settings_env";
 import { DATA_FILES } from "./conformance/data";
 import {

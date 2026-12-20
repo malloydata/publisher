@@ -32,7 +32,7 @@
  * an entry-point gate (`leg.ts`), so the gate policy has no row for it.
  */
 
-import { compileFacts } from "../../compile_facts";
+import { compileFacts } from "../../model/compile_facts";
 import type {
    ModelDef,
    ModelMaterializer,
@@ -41,9 +41,9 @@ import type {
 import {
    readPreparedQuery,
    resolveStructRefSource,
-} from "../../governance/ir/prepared_query";
-import { identifier } from "../../malloy_text";
-import { extractRunQueryCall, type RunQueryCall } from "../../query_text";
+} from "../../model/ir/prepared_query";
+import { identifier } from "../../core/malloy_text";
+import { extractRunQueryCall, type RunQueryCall } from "../../core/query_text";
 import type { Pinned } from "../domain/binding";
 import { LegDecline } from "../domain/leg_decline";
 import type {

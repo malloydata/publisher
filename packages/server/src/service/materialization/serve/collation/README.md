@@ -60,7 +60,7 @@ statement gate.
 ## Seams
 
 - **Depends on:** `domain/collation.ts`, `domain/dialect.ts` and
-  `domain/sql_literal.ts`; `service/quoting.ts`, `duckdb_lockdown.ts`,
+  `domain/sql_literal.ts`; `service/core/quoting.ts`, `duckdb_lockdown.ts`,
   `sessions/scope.ts`, `bigquery_table_get.ts`, `dialects/types.ts` (a proxy's
   forwarded collations) and `driver_errors.ts`.
 - **Depended on by:** `../source_capability.ts` (read at every bind),

@@ -4,13 +4,16 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod/v3";
 import { API_PREFIX } from "../../constants";
-import type { PackageLookup } from "../../service/environment_ports";
+import type { PackageLookup } from "../../service/server_root/environment_ports";
 import { SkillSetsUnavailableError } from "../../errors";
 import { buildMalloyUri } from "../handler_utils";
 import { registerGuardedTool } from "../register_tool";
 import type { RequestExtra } from "../request_extra";
 import { jsonResource } from "../tool_response";
-import { parseEnvironmentName, parsePackageName } from "../../service/identity";
+import {
+   parseEnvironmentName,
+   parsePackageName,
+} from "../../service/core/identity";
 import {
    INSTALL_RULE,
    restQuery,

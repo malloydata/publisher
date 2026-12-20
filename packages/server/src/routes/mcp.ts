@@ -6,10 +6,10 @@ import { toNodeHandler } from "@modelcontextprotocol/node";
 import cors from "cors";
 import express from "express";
 import { getMcpCorsOrigins } from "../config";
-import { registerHealthEndpoints } from "../health";
+import { registerHealthEndpoints } from "../service/server_root/health";
 import { logger } from "../logger";
 import { initializeMcpServer } from "../mcp/server";
-import type { McpServices } from "../app_services";
+import type { McpServices } from "./app_services";
 import type { PackageUrlScope } from "../mcp/package_scope";
 
 export const MCP_ENDPOINT = "/mcp";

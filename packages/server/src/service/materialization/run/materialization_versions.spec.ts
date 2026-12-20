@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { unrecordedAudit } from "../../access_record";
+import { unrecordedAudit } from "../../governance/access_record";
 import {
    BuildRunFailedError,
    withFailedRunManifest,
@@ -22,15 +22,15 @@ import { MaterializationController } from "../../../controller/materialization.c
 import type { Materialization } from "../../../storage/DatabaseInterface";
 import { DuckDBConnection } from "../../../storage/duckdb/DuckDBConnection";
 import type { ResourceRepository } from "../../../storage/DatabaseInterface";
-import { Environment } from "../../environment";
-import type { EnvironmentStore } from "../../environment_store";
+import { Environment } from "../../environment/environment";
+import type { EnvironmentStore } from "../../server_root/environment_store";
 import type { FetchedManifest } from "../domain/types";
 import { MaterializationScheduler } from "./materialization_scheduler";
 import {
    MaterializationService,
    type RunCollaboratorOverrides,
 } from "./materialization_service";
-import { Package } from "../../package";
+import { Package } from "../../package/package";
 import { installSettings } from "../../../test_helpers/settings_env";
 import {
    SUPERSEDED_TABLES_KEY,
@@ -40,7 +40,7 @@ import {
 import { runStoreBindingResolverFor } from "./run_history";
 import { autoRunTableName } from "../../../test_helpers/readable_table_name";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
-import { parsePackageName, VersionRef } from "../../identity";
+import { parsePackageName, VersionRef } from "../../core/identity";
 import {
    openTempStorage,
    disposeTempStorage,

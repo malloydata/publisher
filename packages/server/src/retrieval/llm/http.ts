@@ -5,8 +5,8 @@ import {
    HttpRequestError,
    isRetryableStatus,
    parseRetryAfterMs,
-} from "../../service/http_retry";
-import type { LlmFailureReason } from "../../llm_metrics";
+} from "../../http_retry";
+import type { LlmFailureReason } from "./llm_metrics";
 import type { FetchFn } from "./types";
 
 interface PostJsonArgs {

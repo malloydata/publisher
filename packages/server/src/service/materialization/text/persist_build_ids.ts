@@ -12,7 +12,7 @@
  * a struct whose ID cannot be computed, a walk that reached its depth limit.
  */
 
-import { persistBuildIdOf } from "../../compile_facts";
+import { persistBuildIdOf } from "../../model/compile_facts";
 import {
    Explore,
    Model as MalloyModel,

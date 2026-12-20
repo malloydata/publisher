@@ -16,7 +16,7 @@
  * on a computed dimension denied every caller.
  */
 import { describe, expect, it } from "bun:test";
-import type { Model } from "../../../src/service/model";
+import type { Model } from "../../../src/service/package/model";
 import {
    expectAccessDenied,
    queryRows,

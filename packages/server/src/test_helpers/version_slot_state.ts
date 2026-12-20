@@ -1,9 +1,9 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import type { Environment } from "../service/environment";
-import type { Package } from "../service/package";
-import type { VersionSlot as Slot } from "../service/version_slot";
+import type { Environment } from "../service/environment/environment";
+import type { Package } from "../service/package/package";
+import type { VersionSlot as Slot } from "../service/environment/version_slot";
 
 type VersionSlot = Slot<Package>;
 

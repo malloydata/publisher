@@ -40,7 +40,7 @@ import {
    resolveGates,
    type GateExpr,
    type GateStructDef,
-} from "./access_gates";
+} from "../governance/access_gates";
 import {
    accessFilterTermsForGates,
    givenTypeMap,
@@ -59,7 +59,7 @@ import {
 } from "./explore_walk";
 import { sourceFilterParse } from "./filters";
 import type { Filter } from "./internal_types";
-import { type MalloyGiven, malloyGivenToApi } from "../given";
+import { type MalloyGiven, malloyGivenToApi } from "../governance/given";
 
 /**
  * Builds a map of source names to their relative model file paths.

@@ -13,7 +13,7 @@ import {
 
 describe("isShipped", () => {
   it.each([
-    "packages/server/src/service/model.ts",
+    "packages/server/src/service/package/model.ts",
     "packages/sdk/src/index.ts",
     "skills/malloy-model/SKILL.md",
     "Dockerfile",
@@ -27,7 +27,7 @@ describe("isShipped", () => {
   });
 
   it.each([
-    "packages/server/src/service/model.spec.ts",
+    "packages/server/src/service/package/model.spec.ts",
     "packages/app/src/thing.test.tsx",
     "packages/server/tests/integration/foo.ts",
     "e2e/tests/givens.playwright.spec.ts",

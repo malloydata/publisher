@@ -6,7 +6,7 @@ import type { components } from "../../api";
 import type {
    ServerStatusBody,
    StatusReader,
-} from "../../service/environment_ports";
+} from "../../service/server_root/environment_ports";
 import { buildMalloyUri } from "../handler_utils";
 import { registerGuardedTool } from "../register_tool";
 import { jsonResource, jsonToolError } from "../tool_response";

@@ -22,12 +22,12 @@ import { PostgresConnection } from "@malloydata/db-postgres";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { Environment } from "../../src/service/environment/environment";
+import { parsePackageName } from "../../src/service/core/identity";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
-import { QueryPrivileges } from "../../src/service/model_query_request";
-import { __setPackageLoadPoolForTests } from "../../src/package_load/package_load_pool";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
+import { __setPackageLoadPoolForTests } from "../../src/service/package/load/package_load_pool";
 import type {
    Materialization,
    ResourceRepository,

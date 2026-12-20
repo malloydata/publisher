@@ -5,13 +5,13 @@ import { McpServer } from "@modelcontextprotocol/server";
 import type {
    EnvironmentCatalog,
    StatusReader,
-} from "../../service/environment_ports";
+} from "../../service/server_root/environment_ports";
 import { scopedEnvironmentServed, scopedPackageKnown } from "./get_status_tool";
 import { compareNamesIgnoringCase } from "../../compare_text";
 import {
    type CatalogEnvironment,
    readPackageCatalog,
-} from "../../retrieval/model/package_catalog";
+} from "../package_catalog";
 import { buildMalloyUri } from "../handler_utils";
 import { registerGuardedTool } from "../register_tool";
 import { jsonResource, jsonToolError } from "../tool_response";

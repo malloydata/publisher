@@ -2955,7 +2955,7 @@ describe("scaffold: a start script that runs more than Publisher", () => {
  */
 describe("scaffold: what the run asserts about the boot it names", () => {
    /**
-    * Publisher's own defaults, from packages/server/src/server.ts:
+    * Publisher's own defaults, from packages/server/src/boot/server.ts:
     * `Number(process.env.PUBLISHER_PORT || 4000)` and the MCP one beside it. A
     * boot with no --port binds these, so "no flag" is not "no claim".
     */

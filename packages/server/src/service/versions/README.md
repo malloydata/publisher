@@ -7,7 +7,7 @@ demand. A published version is immutable: its folder is written once and its
 content hash decides whether a second publish of the same id is the same
 version. In the design's words, this directory holds the version slot's
 **record** (row, files, owner) and the rules over it; the slot object itself
-is `service/version_slot.ts`, beside this directory. See
+is `service/environment/version_slot.ts`, beside this directory. See
 [server-domain.md §1.5, the VersionSlot's runtime state](../../../../../docs/design/server-domain.md#15-the-versionslots-runtime-state-and-the-binding)
 and [§1.4, Ownership](../../../../../docs/design/server-domain.md#14-ownership);
 the user-facing contract is [`docs/package-versions.md`](../../../../../docs/package-versions.md).

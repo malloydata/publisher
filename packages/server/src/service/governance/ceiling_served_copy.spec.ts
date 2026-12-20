@@ -12,8 +12,8 @@ import { describe, expect, it } from "bun:test";
 import type { ModelMaterializer, QueryMaterializer } from "@malloydata/malloy";
 import { BadRequestError } from "../../errors";
 import { withAuthorizeModel } from "../../test_helpers/authorize_fixture";
-import { unrecordedAudit } from "../access_record";
-import type { Model } from "../model";
+import { unrecordedAudit } from "./access_record";
+import type { Model } from "../package/model";
 import type { CompiledQuery, GovernRequest } from "./query_governor";
 
 const MODEL = `##! experimental { access_modifiers }

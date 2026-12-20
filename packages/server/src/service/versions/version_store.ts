@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { syncDirectory, writeFileDurably } from "../durable_file";
+import { syncDirectory, writeFileDurably } from "../core/durable_file";
 import type { PackageFetched } from "../package_sources";
 import * as crypto from "crypto";
 import * as fs from "fs";
@@ -14,7 +14,7 @@ import {
    assertSafePackageName,
    safeJoinUnderRoot,
 } from "../../path_safety";
-import { noteLoadFailure } from "../package_load_deadline";
+import { noteLoadFailure } from "../core/package_load_deadline";
 import {
    hashPackageTreeWithFiles,
    type VersionFiles,
@@ -29,7 +29,7 @@ import { isSemver, versionDirName } from "../../semver";
 import {
    type PackageManifestRead,
    readPackageManifest,
-} from "../package_manifest";
+} from "../core/package_manifest";
 
 /** Downloads in progress, shared with the unversioned install path. */
 const STAGING_DIR_NAME = ".staging";

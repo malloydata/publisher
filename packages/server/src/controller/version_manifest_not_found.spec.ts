@@ -9,11 +9,11 @@ import * as path from "path";
 import request from "supertest";
 import { EnvironmentNotFoundError } from "../errors";
 import { registerVersionRoutes } from "../routes/versions";
-import { Environment } from "../service/environment";
+import { Environment } from "../service/environment/environment";
 import type {
    ConfigFreezeReader,
    PackageLookup,
-} from "../service/environment_ports";
+} from "../service/server_root/environment_ports";
 import { DuckDBConnection } from "../storage/duckdb/DuckDBConnection";
 import { createDuckDBRepository } from "../storage/duckdb/DuckDBRepository";
 import { initializeSchema } from "../storage/duckdb/schema";

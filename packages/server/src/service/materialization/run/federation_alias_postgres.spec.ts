@@ -21,9 +21,9 @@ import type { components } from "../../../api";
 import {
    attachDuckLakeReadOnly,
    attachDuckLakeReadWrite,
-} from "../../connection";
-import { federateSourceForPassthrough } from "../../dialects";
-import { runInternalSQL } from "../../duckdb_lockdown";
+} from "../../connections/connection";
+import { federateSourceForPassthrough } from "../../connections/types";
+import { runInternalSQL } from "../../duckdb/duckdb_lockdown";
 import {
    createIsolatedBuildSession,
    wrapPassthrough,

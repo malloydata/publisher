@@ -6,7 +6,7 @@
 // grafted into the caller join's ON, and a source off the query boundary is
 // unreachable. Author (model-declared) joins keep the entry-point-only rule.
 
-import { unrecordedAudit } from "../../src/service/access_record";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { Connection, GivenValue } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -17,13 +17,13 @@ import {
    internalErrorToHttpError,
    NotQueryableError,
 } from "../../src/errors";
-import { Model, ModelPolicy } from "../../src/service/model";
+import { Model, ModelPolicy } from "../../src/service/package/model";
 import { governorOf } from "../../src/test_helpers/governor";
 import {
    seededDuckdb,
    writeTempPackage,
 } from "../../src/test_helpers/temp_package";
-import { QueryPrivileges } from "../../src/service/model_query_request";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
 
 let PKG_DIR: string;
 let removePkgDir: () => void;

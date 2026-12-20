@@ -21,7 +21,7 @@
  * Pure.
  */
 
-import { fieldNameOf } from "../governance/ir/fields";
+import { fieldNameOf } from "../model/ir/fields";
 import { getDialect } from "@malloydata/malloy";
 import {
    BINARY_COLLATION,

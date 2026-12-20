@@ -17,7 +17,7 @@ import {
    mergeQueryMetadata,
    type QueryContext,
    type QueryMetadata,
-} from "../../query_metadata";
+} from "../../connections/query_metadata";
 import type { BuildEnvironment } from "./build_upstreams";
 import { capabilitiesOf } from "../domain/dialect";
 

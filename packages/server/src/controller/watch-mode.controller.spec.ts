@@ -26,7 +26,7 @@ import {
 } from "./watch-mode.controller";
 import { fakeOf } from "../test_helpers/store_fakes";
 import { restoredSpies } from "../test_helpers/restored_spies";
-import type { PackageLookup } from "../service/environment_ports";
+import type { PackageLookup } from "../service/server_root/environment_ports";
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "watch-mode-spec-"));
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));

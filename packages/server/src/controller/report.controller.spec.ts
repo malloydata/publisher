@@ -5,13 +5,13 @@ import { describe, expect, it } from "bun:test";
 import sinon from "sinon";
 import type { components } from "../api";
 import { PackageNotFoundError, ReportNotFoundError } from "../errors";
-import { VersionRef } from "../service/identity";
+import { VersionRef } from "../service/core/identity";
 import { ReportController } from "./report.controller";
 import { fakeOf } from "../test_helpers/store_fakes";
 import type {
    ConfigFreezeReader,
    PackageLookup,
-} from "../service/environment_ports";
+} from "../service/server_root/environment_ports";
 
 /**
  * The two report read routes, against a stubbed package: each serves what the
