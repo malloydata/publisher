@@ -647,7 +647,18 @@ once, labels the issue `needs-info`, and closes it after 14 days without a reply
 5. **Confirm.** The rollout checks for the fixed issues run as for a minor. When they pass, the
    patch agent hands each issue to the rollout agent, which closes it with a link to the release and
    tells the reporter.
-6. **Review the process.** If the patch hit friction, the agent runs the
+6. **Sync the release branch.** When a minor's release branch is open, the patch's last ledger
+   step, `sync-release-branch`, runs `node scripts/release/sync-release-branch.mjs <minor>` once the
+   patch is confirmed. It branches `sync/<minor>-<main's sha10>` from `release/<minor>`, merges
+   `origin/main` into it with `git merge --no-ff` (never a rebase), runs
+   `renumber-migrations.mjs --base origin/main`, `bun run test:drift` and `bun run typecheck`,
+   pushes with an explicit refspec, and opens a PR into `release/<minor>` titled `chore(release):
+merge main (<patch version>) into release/<minor>`. A clean merge's PR is marked "clean merge, no
+   review needed". On a conflict the script stops (exit 4) and leaves the conflicted merge in the
+   working tree; the agent resolves and stages it and runs the script again with `--finish`, and
+   that PR lists the resolved files, marked "independent review of the resolutions required". The
+   step is done with the PR's number (`ledger.mjs done sync-release-branch --pr <n>`).
+7. **Review the process.** If the patch hit friction, the agent runs the
    [process review](#process-review) before the next patch starts.
 
 ### Limits

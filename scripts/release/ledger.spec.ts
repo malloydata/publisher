@@ -16,6 +16,7 @@ import {
   except,
   findCycle,
   GATES_STEP,
+  SYNC_STEP,
   isPatch,
   LEASE_MS,
   LedgerError,
@@ -304,6 +305,29 @@ describe("routed out to the backlog, the gates commit, waivers", () => {
     expect(validate(bad, { now }).problems.join("\n")).toContain(
       `routedOut[${bad.routedOut.length - 1}].to must be a version or "backlog"`,
     );
+  });
+
+  it("a done sync-release-branch step records the PR that merges main into the release branch", () => {
+    const withSync = (outputs: Record<string, unknown>) => {
+      const l = copy(patch);
+      l.steps.push({
+        id: SYNC_STEP,
+        dependsOn: [],
+        inputs: { minor: "0.30" },
+        doneCheck: "sync PR open into release/0.30",
+        status: "done",
+        claimedBy: null,
+        leaseUntil: null,
+        outputs,
+        evidence: [],
+      });
+      return validate(l, { now }).problems.join("\n");
+    };
+    expect(withSync({})).toContain(
+      "step sync-release-branch is done but records no outputs.pr",
+    );
+    expect(withSync({ pr: "2950" })).toContain("records no outputs.pr");
+    expect(withSync({ pr: 2950 })).toBe("");
   });
 
   it("a done gates-on-main step records the commit the gates passed on", () => {

@@ -127,6 +127,12 @@ acceptance belongs to the community usher, a separate agent, not to you.
 6. **Confirm.** The rollout checks for the fixed issues run as for a minor. When they pass, hand
    each issue to the rollout agent, which closes it with a link to the release and tells the
    reporter.
+7. **Sync the release branch.** If a minor's release branch is open, your last ledger step is
+   `sync-release-branch`: run `node scripts/release/sync-release-branch.mjs <minor>`. A clean merge
+   opens a PR marked "clean merge, no review needed". On a conflict (exit 4) resolve the files it
+   lists, stage them, run it again with `--finish`, and get one independent review of the
+   resolutions on that PR. Record the PR with `ledger.mjs done sync-release-branch --pr <n>`
+   ([the patch flow](../../../docs/release-process.md#the-patch-flow)).
 
 ### Limits
 
