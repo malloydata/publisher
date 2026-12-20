@@ -7,6 +7,9 @@ Copyright (c) Credible Data Inc.
 SPDX-License-Identifier: MIT
 -->
 
+> For how a minor is planned and built on a merge train, and how agents ship patch fixes, see
+> [docs/release-process.md](../../../docs/release-process.md). This skill covers the release machinery.
+
 # Releasing Publisher
 
 Releases are automatic; [RELEASING.md](../../../RELEASING.md) is the authority, and
@@ -17,8 +20,8 @@ acting. This skill is the short list of what an agent is asked to do and how.
 
 - Every merge that changes shipped code is in the next hourly `canary` (npm and Docker, one version)
   and in the next release. Nothing has to be remembered for a change to ship.
-- A release is tags on a commit already on `main`. The gates (macOS/Windows, the main-thread check)
-  run on `main` as it moves, one run at a time on the newest commit (`release-gates.yml`), and mark
+- A release is tags on a commit already on `main`. The gates (macOS/Windows, the main-thread check,
+  the upgrade test) run on `main` as it moves, one run at a time on the newest commit (`release-gates.yml`), and mark
   each commit they test with commit statuses; on its schedule (`release.yml`) the release tags the
   newest commit since the last release whose marks pass and publishes `latest`, the Docker image and
   the GitHub Release from it.
@@ -73,8 +76,13 @@ is not breaking (a fix, an additive field), so it is not read as part of the bre
 - **What ships next:** read the "Next release" issue, or run
   `node scripts/release/next-release.mjs` for the plan of `HEAD`.
 - **Now, from what already passed:** run the `Release` workflow by hand with task `release`. It
-  takes the newest commit whose `publisher/cross-platform` and `publisher/main-thread` statuses (from
+  takes the newest commit whose `publisher/cross-platform`, `publisher/main-thread` and
+  `publisher/upgrade` statuses (from
   the CI evidence App, `malloy-publisher-ci-evidence[bot]`) are successes.
+- **Now, a named commit** (repository admins only; a patch releases the commit its ledger's
+  `gates-on-main` step names, so `main` may move on): `gh workflow run release.yml --repo malloydata/publisher --ref main -f task=release -f commit=<sha>`.
+  The plan refuses a commit that is not on `main`'s first-parent line since the last release, or
+  that lacks the three marks; the notes and version count only up to it.
 - **Now, including a commit that has not been gated yet:** run `release-gates.yml` by hand on
   `main` (about an hour for the macOS and Windows legs), then task `release`.
 - **Now, at a version chosen by hand** (repository admins only; the Publisher line only, never the

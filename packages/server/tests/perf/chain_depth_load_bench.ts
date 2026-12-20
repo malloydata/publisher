@@ -13,10 +13,10 @@
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { Environment } from "../../src/service/environment";
+import { Environment } from "../../src/service/environment/environment";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
 import { installSettings } from "../../src/test_helpers/settings_env";
-import { __setPackageLoadPoolForTests } from "../../src/package_load/package_load_pool";
+import { __setPackageLoadPoolForTests } from "../../src/service/package/load/package_load_pool";
 
 installSettings({ env: {} });
 async function load(depth: number): Promise<number> {

@@ -6,7 +6,7 @@ import {
    ProtocolError,
    ProtocolErrorCode,
 } from "@modelcontextprotocol/server";
-import type { McpServices } from "../app_services";
+import type { McpServices } from "../routes/app_services";
 
 import { registerCompileTool } from "./tools/compile_tool";
 import { registerDocsSearchTool } from "./tools/docs_search_tool";
@@ -30,7 +30,7 @@ import {
    type PackageUrlScope,
 } from "./package_scope";
 import { InvalidArgumentError } from "../errors";
-import { accessIdentityOf } from "../service/access_record";
+import { accessIdentityOf } from "../service/governance/access_record";
 import type { QueryUseCase } from "../usecases/query";
 import { compareText } from "../compare_text";
 import {

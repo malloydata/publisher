@@ -69,7 +69,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "café",
-            "tableId": "906722090c9ae623e7254ab13cf1d687ac6d844df492f8397cdae8f437d09bbe"
+            "tableId": "4e081b786c33dd59be75dd1ec6a6edfcc52ce4127044c5c4d86e13de7ca9ee5d"
           }
         ],
         "notConsidered": [
@@ -79,7 +79,7 @@
             "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "注文",
-            "tableId": "f82b7a7c65d7a942ab50f90ce47c7d11515bc1234214e9c8e799d4dfe78ac652"
+            "tableId": "69bbd69bdce3e98002c5d5ba4fafc726830b84d674552ca1dc95161addfa3bac"
           }
         ],
         "query": {
@@ -98,7 +98,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "906722090c9ae623e7254ab13cf1d687ac6d844df492f8397cdae8f437d09bbe",
+          "tableId": "4e081b786c33dd59be75dd1ec6a6edfcc52ce4127044c5c4d86e13de7ca9ee5d",
           "tableSql": "sha256:d8762ab122ded980",
           "tier": "database",
           "via": "served_copy"
@@ -156,7 +156,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "注文",
-            "tableId": "f82b7a7c65d7a942ab50f90ce47c7d11515bc1234214e9c8e799d4dfe78ac652"
+            "tableId": "69bbd69bdce3e98002c5d5ba4fafc726830b84d674552ca1dc95161addfa3bac"
           }
         ],
         "notConsidered": [
@@ -166,7 +166,7 @@
             "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "café",
-            "tableId": "906722090c9ae623e7254ab13cf1d687ac6d844df492f8397cdae8f437d09bbe"
+            "tableId": "4e081b786c33dd59be75dd1ec6a6edfcc52ce4127044c5c4d86e13de7ca9ee5d"
           }
         ],
         "query": {
@@ -185,7 +185,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "f82b7a7c65d7a942ab50f90ce47c7d11515bc1234214e9c8e799d4dfe78ac652",
+          "tableId": "69bbd69bdce3e98002c5d5ba4fafc726830b84d674552ca1dc95161addfa3bac",
           "tableSql": "sha256:d3a6d6b520b389dc",
           "tier": "database",
           "via": "served_copy"
@@ -242,7 +242,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "via_sql",
-            "tableId": "2405df3b7488da9e3e7d9cdeedb73b54628640971bb8f1bb5af19c95e29c6ede"
+            "tableId": "3fa59124aa4620aedbaa2c2a8ac68247147f0decbdb41b0d91a335acdb0a4a68"
           }
         ],
         "notConsidered": [],
@@ -261,7 +261,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "2405df3b7488da9e3e7d9cdeedb73b54628640971bb8f1bb5af19c95e29c6ede",
+          "tableId": "3fa59124aa4620aedbaa2c2a8ac68247147f0decbdb41b0d91a335acdb0a4a68",
           "tableSql": "sha256:2d02156255496fdd",
           "tier": "database",
           "via": "served_copy"

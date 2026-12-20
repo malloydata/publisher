@@ -3,14 +3,14 @@
 
 /**
  * Administering a `storage=` destination's tables outside a build: dropping one
- * recorded table (and its backup), listing a schema's tables, and reclaiming a
- * DuckLake catalog's expired snapshots and unreferenced files. Each runs on an
- * isolated, locked-down session from the build session. Read by the `storage=`
- * tier, catalog_admin.ts and the destination controller.
+ * recorded table (and its backup), listing a schema's tables, creating schemas,
+ * and reclaiming a DuckLake catalog's expired snapshots and unreferenced files.
+ * Each runs on an isolated, locked-down session from the build session. Read
+ * by the `storage=` tier, catalog_admin.ts and the destination controller.
  *
- * Effects: SQL in the destination (drops, catalog reads, DuckLake snapshot
- * expiry and file deletion); a read of the environment's destinations
- * directory.
+ * Effects: SQL in the destination (drops, schema creates, catalog reads,
+ * DuckLake snapshot expiry and file deletion); a read of the environment's
+ * destinations directory.
  */
 
 import { existsSync, readdirSync } from "node:fs";
@@ -20,15 +20,15 @@ import { BadRequestError, StorageCatalogNotFoundError } from "../../../errors";
 import {
    attachDuckLakeReadOnlyIfPresent,
    attachDuckLakeReadWrite,
-} from "../../connection";
-import { escapeSQL } from "../../duckdb_session_setup";
-import { assertAttachableCatalogName } from "../../reserved_catalog_names";
+} from "../../connections/connection";
+import { escapeSQL } from "../../duckdb/duckdb_session_setup";
+import { assertAttachableCatalogName } from "../../core/reserved_catalog_names";
 import {
    storageDestinationFile,
    storageDestinationRoot,
-} from "../../connection_config";
-import { quoteIdentifier, TablePath } from "../../quoting";
-import { refuseUnderSimulation } from "../../simulation";
+} from "../../connections/connection_config";
+import { quoteIdentifier, TablePath } from "../../core/quoting";
+import { refuseUnderSimulation } from "../../core/simulation";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import {
    destinationSchemaOf,
@@ -46,7 +46,8 @@ import {
    withDestinationSession,
    withIsolatedSession,
 } from "./materialization_build_session";
-import { runSQLBounded } from "../../bounded_sql";
+import { runSQLBounded } from "../../core/bounded_sql";
+import { lostCreateRace } from "../../admin/storage_table_load";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -110,6 +111,59 @@ export async function dropStorageTable(params: {
          }
          if (dropErr !== undefined) throw dropErr;
       },
+   );
+}
+
+/** Whether `catalog` holds `schema`. */
+export async function schemaExists(
+   session: DuckDBConnection,
+   catalog: string,
+   schema: string,
+): Promise<boolean> {
+   const found = resultRows(
+      await runSQLBounded(
+         session,
+         `SELECT 1 FROM duckdb_schemas() WHERE database_name = '${escapeSQL(catalog)}' ` +
+            `AND schema_name = '${escapeSQL(schema)}'`,
+      ),
+   );
+   return found.length > 0;
+}
+
+/** The schemas that were absent; a create another replica won counts as made. */
+export async function createSchemas(
+   session: DuckDBConnection,
+   catalog: string,
+   schemas: readonly string[],
+): Promise<string[]> {
+   const created: string[] = [];
+   for (const schema of schemas) {
+      if (await schemaExists(session, catalog, schema)) continue;
+      try {
+         await session.runSQL(
+            `CREATE SCHEMA IF NOT EXISTS ${quoteIdentifier(catalog, STORAGE_DIALECT)}.${quoteIdentifier(schema, STORAGE_DIALECT)}`,
+         );
+      } catch (error) {
+         if (!lostCreateRace(error, "schema")) throw error;
+      }
+      created.push(schema);
+   }
+   return created;
+}
+
+/** Create each schema in a destination's catalog, never altering one that exists; answers the ones that were absent. */
+export async function createStorageSchemas(params: {
+   destinationName: string;
+   destinationConnection: ApiConnection;
+   schemas: readonly string[];
+   environmentPath: string;
+}): Promise<string[]> {
+   refuseUnderSimulation("creating a schema in a storage destination");
+   const { destinationName, destinationConnection, environmentPath } = params;
+   return withDestinationSession(
+      { destinationName, destinationConnection, environmentPath },
+      { purpose: "create_schema" },
+      (session) => createSchemas(session, destinationName, params.schemas),
    );
 }
 

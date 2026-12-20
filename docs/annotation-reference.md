@@ -9,7 +9,7 @@ for one written wrong. The routes themselves are documented where they are used:
 [extracts.md](extracts.md).
 
 Everything below the line is generated from the route registry, `PUBLISHER_ROUTES` in
-`packages/server/src/service/annotation_reader.ts`. After a change to the registry, run
+`packages/server/src/service/core/annotations/annotation_reader.ts`. After a change to the registry, run
 `bun run generate-annotation-reference` in `packages/server`; `annotation_reference.spec.ts` fails
 while this page is stale.
 
@@ -22,7 +22,9 @@ annotated source, for one), and a copy never changes the verdict. The fields a j
 declares, and those of an inline query source (`t extend { … } -> { … }`), are checked like a
 source's own; a route's own reader that reads only a source's own fields leaves them to the
 `-invalid` code. A note in a view's or query's stages (`group_by:`, `nest:`) or on a `run:`
-statement is not checked for placement. In a `.malloynb` notebook, only code cells are read, and a
+statement is not checked for placement, except a gate: an `#(authorize)` or `#(access_filter)`
+written there is never read, so it fails the load with `authorize-invalid` or
+`access-filter-invalid`, naming its line. In a `.malloynb` notebook, only code cells are read, and a
 finding names its line in the file.
 
 **Statements.** In Malloy a note written before a statement applies to every field, join or
@@ -229,7 +231,7 @@ Retired: any note on it, wherever it is written, is `ingest-retired`, which fail
 ### `#(materialize)`
 
 - **Attaches to:** A source, a named query or a view. Anywhere else: `materialize-invalid`, which fails the load.
-- **Payload:** MOTLY tag properties. `name` a quoted table name; `refresh` `"incremental"`; `watermark` a column; `merge_key` a column or a list of columns; `lookback` how late a row may arrive (`"2d"`, `"48h"`); `freshness.window` a whole number and a unit (`s`, `m`, `h`, `d`, `w`); `freshness.max` the bound, a duration as the window is written (default twice the window), read from this declaration only; `freshness.fallback` `live` or `refuse`, what the source answers past the bound (the retired `stale_ok` reads as `refuse`, with `freshness-stale-ok-retired`); `inline` a list of the source's joins; `storage` a destination name, rewritten to an extract. On a view or a named query it stores the result, as `#@ persist` there does: `name`, `freshness` and `query_metadata` are read; `inline=` and the incremental keys are `materialize-view-invalid` or `materialize-query-invalid`, and `storage=` is `materialize-retired-key`.
+- **Payload:** MOTLY tag properties. `name` a quoted table name; `refresh` `"incremental"`; `watermark` a column; `merge_key` a column or a list of columns; `lookback` how late a row may arrive (`"2d"`, `"48h"`); `freshness.window` a whole number and a unit (`s`, `m`, `h`, `d`, `w`); `freshness.max` the bound, a duration as the window is written (default twice the window), read from this declaration only; `freshness.fallback` `live` or `refuse`, what the source answers past the bound (the retired `stale_ok` and `fail` fail the load); `inline` a list of the source's joins; `storage` retired: on a source it fails the load as `storage-retired`, naming the `#(extract)` to write. On a view or a named query it stores the result, as `#@ persist` there does: `name`, `freshness` and `query_metadata` are read; `inline=` and the incremental keys are `materialize-view-invalid` or `materialize-query-invalid`, and `storage=` is `materialize-retired-key`.
 - **Keys:** `freshness`, `inline`, `lookback`, `merge_key`, `name`, `query_metadata`, `refresh`, `storage`, `watermark`. Closed: any other key is `materialize-unknown-key`, which fails the load.
 - **Retired keys** (`materialize-retired-key`, which fails the load):
   - `sharing=`: set materialization.scope in publisher.json; a source no longer chooses its own sharing.
@@ -307,7 +309,7 @@ Retired, an older spelling of `#(markdown)`: any note on it, wherever it is writ
 ### `#@`
 
 - **Attaches to:** `#@ persist` attaches to a source, a named query or a view. Anywhere else: `persist-invalid`, which fails the load.
-- **Payload:** MOTLY tag properties: Malloy's `persist` directive. On a source, `#@ persist` is a synonym of `#(materialize)`: its own `#@` lines are read as the `#(materialize)` line they mean, under that route's rules, codes and messages. Publisher's keys on it (`name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`) warn `deprecated-persist-keys` on a source, and fail the load as `persist-retired-key` on a view or a named query; write them on `#(materialize)`. The retired `preaggregate` directive (`#@ preaggregate`, `#@ -preaggregate`) fails the load as `preaggregate-retired`, with the `#(rollup)` line to write instead.
+- **Payload:** MOTLY tag properties: Malloy's `persist` directive. A positive `#@ persist` an author writes, on a source, a view or a named query, fails the load as `persist-retired`, its rewrite the `#(materialize)` line carrying the same keys (a line on a view or a named query that writes one of Publisher's keys, `name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=` or `query_metadata`, fails as `persist-retired-key`). `#@ -persist` stays valid: it opts a reader out. The retired `preaggregate` directive (`#@ preaggregate`, `#@ -preaggregate`) fails the load as `preaggregate-retired`, with the `#(rollup)` line to write instead.
 - **Keys:** `freshness`, `lookback`, `merge_key`, `name`, `persist`, `query_metadata`, `refresh`, `storage`, `watermark`. Closed: any other key is `persist-unknown-key`, which fails the load.
 - **Retired keys** (`persist-retired-key`, which fails the load):
   - `sharing=`: set materialization.scope in publisher.json; a source no longer chooses its own sharing.

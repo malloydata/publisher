@@ -27,16 +27,16 @@
  * persisted table.
  */
 
-import { parseSourceID } from "../../source_identity";
-import { modelDefOf } from "../../governance/ir/compiled_model";
+import { parseSourceID } from "../../core/source_identity";
+import { modelDefOf } from "../../model/ir/compiled_model";
 import type { ModelDef, ModelMaterializer } from "@malloydata/malloy";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
-import type { GraftRuntime } from "../../gate_classification";
-import { collectEntryPointGates } from "../../gate_classification";
-import { doubleQuotedString, identifier } from "../../malloy_text";
-import type { ModelConnectionInput } from "../../model_runtime";
-import { overlayKey } from "../../overlay_key";
+import type { GraftRuntime } from "../../governance/gate_classification";
+import { collectEntryPointGates } from "../../governance/gate_classification";
+import { doubleQuotedString, identifier } from "../../core/malloy_text";
+import type { ModelConnectionInput } from "../../model/model_runtime";
+import { overlayKey } from "../../core/overlay_key";
 import { applyEdits, importRewrites } from "../text/declaration_text";
 import { SourceMap } from "../text/source_map";
 import type { GeneratedFiles } from "../text/generated_files";

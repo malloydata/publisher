@@ -79,6 +79,7 @@
     "refusedSources": {},
     "sources": {
       "daily@<hammer>/cesame/ce.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "ce_daily"
         },
@@ -107,7 +108,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "20c39c49f643704e8f6fbeb6fbc33f8337a34fb57c85ba7cf6033b3acb1b12ae",
+        "sourceEntityId": "897f6ea27364e34ccefb5e97fd115794ee934ff9b7a67e9a73b1816c3db9cb0a",
         "sourceID": "daily@<hammer>/cesame/ce.malloy",
         "sql": "sha256:ee1b9161fcec24ec"
       }

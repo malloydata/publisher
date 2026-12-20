@@ -1,6 +1,11 @@
 # Materialization architecture: the shared runtime contracts
 
-> **Status: proposed skeleton; nothing here ships.** This page names the runtime contracts every
+> **Status: mostly built.** Eight of the eleven divergences it found were removed in 0.25.0 (one
+> plan, one run walk, one verdict list, one freshness rule; see [Known divergences](#known-divergences)), and three
+> are kept with their mechanism as the reason. Decision 2, the pipeline origin kind, was decided on
+> 2026-12-17 and is planned, not built: dlt ingest in 0.28.0, the kind in `api-doc.v1.yaml` before
+> `/api/v1` ships ([publisher-v1 step 4](publisher-v1.md#step-4-ship-apiv1)), and dbt once the dbt child exists.
+> This page names the runtime contracts every
 > table Publisher builds goes through, and points at where each is defined today. It records one
 > principle the maintainers hold, and lists where today's code departs from it as open findings. It
 > invents no design: what is not cited is open.
@@ -58,7 +63,8 @@ What a host asks one run to build. Defined today by:
   `reseed`, `forceRefresh` and stable names for incremental sources;
 - [extracts](extracts.md#building-a-generation): the generation and table name on an extract's
   instruction;
-- [build runner](build-runner.md): a Publisher started for one instructed build (proposed).
+- [build runner](build-runner.md): a Publisher started for one instructed build (its `role: build`
+  process ships in 0.26.3; the rest is proposed).
 
 ### Run
 
@@ -93,8 +99,8 @@ What one replica reports about what it serves. Defined today by:
   `VersionStatus.serveVerdicts`, the one list, each extract's row carrying its `ExtractStatus`;
 - [the serve verdict](materialization.md#will-it-serve-the-serve-verdict) and
   [extracts per version](extracts.md#status-extracts-per-version);
-- [inputs §7](inputs.md#7-the-read): the proposed `…/inputs` read, of which the extract rows
-  would be one filter.
+- [inputs §7](inputs.md#7-the-read): the `…/inputs` read (built in 0.25.0, #2501), of which the
+  extract rows are one filter.
 
 ### Serving verdict
 
@@ -110,7 +116,8 @@ Whether a query is answered from a built table, and why not. Defined today by:
   contract, live (a warehouse-backed source under `live`, with a healthy upstream) or refused (a
   warehouse-backed source under `refuse` or with a broken upstream, and an extract or ingest
   source);
-- [freshness](freshness.md): freshness in 0.25.0, and the planned freshness design v1.
+- [freshness](freshness.md): freshness as built (0.25.0, and the declaration half of freshness
+  design v1 in 0.26.0), and v1's planned run half.
 
 In v1 the serve verdict is a row of `VersionStatus.serveVerdicts` (Decision 3).
 
@@ -228,8 +235,8 @@ Each is removed, kept with the mechanism as its stated reason, or open. Paths ar
   carrying its `ExtractStatus`.
 - **Divergence 3. Instruction: the generation is the instruction's and the entry's own** (removed in
   0.25.0, the generation only). `BuildInstruction.generation` and `ManifestEntry.generation` name
-  it for every kind built in generations; v0 reads `extract.generation` as a deprecated alias for
-  one release, and v1 has no alias (`materialization/domain/extract_instructions.ts`;
+  it for every kind built in generations; v0 read `extract.generation` as a deprecated alias until
+  0.28.0, and v1 never had one (`materialization/domain/extract_instructions.ts`;
   `namedGeneration` in `materialization/domain/extract_generation.ts`). The fixed table name and the destination stay the extract's, below.
 - **Divergence 4. Run: one walk of the build graph** (removed in 0.25.0). A run walks its tables once
   (`materialization/run/run_walk.ts`), a builder per mechanism (the stored tables' in
@@ -301,26 +308,36 @@ kind-specific logic (`materialization/run/materialization_scheduler.ts:469-484`)
 reason.** As sorted above: 1 and 7 removed; 6, 8 and 9 kept, each with its mechanism as the reason;
 2, 3, 4, 5 and 11 open, with the freshness rule (2, 5, 11) and one run walk (3, 4) to come.
 
-**Decision 2 (open, for the maintainers): where external pipelines enter these contracts.** Whether
-a pipeline run, an ingest or a dbt run of the [dbt child](dbt.md), is a plan entry of its own
-package's run, as [dbt roadmap S6](dbt-roadmap.md#the-open-source-primitives) describes, with its
-instruction, manifest entry and status in the same shapes as the others. For dbt the plan entry is
-per `#(pipeline) dbt=` injection point, and its run status and manifest entries come from `run_results.json`
-per node ([dbt §4](dbt.md#4-plan-run-and-manifest), relayed, to confirm); what stays open is
-whether both runners share every shape, as [external pipelines §3](external-pipelines.md#3-one-origin-kind-for-pipelines)
-proposes.
+**Decision 2 (decided): where external pipelines enter these contracts.** Accepted as the ingest
+design's authors proposed ([ingest §10](ingest-design.md#10-open-questions-for-the-maintainers-review)).
 
-*Proposed (by the ingest design's authors; see [ingest §10](ingest-design.md#10-open-questions-for-the-maintainers-review)):* an
-ingest is a plan entry of its own package's run, in the pipeline kind's shapes with `runner: dlt`, built by the run
-walk as one more builder, with no pass of its own. Its generation is a snapshot of one stable table per stream,
-committed through the load primitive.
+- **A pipeline run is one more plan entry of its own package's run.** An ingest, or a run of the
+  [dbt child](dbt.md), is built by the same run walk as every other table, as one more builder, with
+  no pass of its own ([dbt roadmap S6](dbt-roadmap.md#the-open-source-primitives)).
+- **dlt and dbt share every shape.** A pipeline is one origin kind, with `runner: dlt | dbt`; its plan
+  entry, instruction, run, manifest entry, status and serve verdict are the shapes every built table
+  uses, with the runner's own fields under the runner's key
+  ([external pipelines §3](external-pipelines.md#3-one-origin-kind-for-pipelines)).
+- **dbt's plan entry is per `#(pipeline) dbt=` injection point,** and its run status and manifest
+  entries come from `run_results.json`, per node ([dbt §4](dbt.md#4-plan-run-and-manifest)).
+- **An ingest's generation is a snapshot of one stable table per stream,** committed through the load
+  primitive ([ingest §3](ingest-design.md#3-the-streams-table)).
 
-**Relayed, to confirm: stored tables over dbt outputs.** A `#(materialize)` table, a
-rollup or a persisted query may read a dbt output. In place, it is an ordinary stored table over a
-table input, rebuilt on "new data arrived". In the dbt child's opt-in generations mode, it is built
-in the same run as the generation it reads and bound with it in one manifest. A stored table over
-an extract's reader stays refused ([extracts](extracts.md#stored-tables-over-an-extract))
-([dbt §7](dbt.md#7-stored-tables-over-dbt-outputs)).
+None of it is built: `#(pipeline)` is reserved and read by nothing yet.
+
+**Decided: stored tables over dbt outputs.** A `#(materialize)` table, a rollup or a persisted query
+may read a dbt output ([dbt §7](dbt.md#7-stored-tables-over-dbt-outputs)).
+
+- **In place,** it is an ordinary stored table over a table input, rebuilt on "new data arrived".
+- **In the dbt child's opt-in generations mode,** it is built in the same run as the generation it
+  reads, and bound with it in one manifest.
+- **A stored table over an extract's reader stays refused**
+  ([extracts](extracts.md#stored-tables-over-an-extract)).
+- **A dbt output past its bound does not refuse the stored table over it.** A plain source over the
+  dbt output is refused past the output's bound, since a pipeline output is never live
+  ([freshness](freshness.md#5-open-decisions), Decision 13). A stored table over it is not refused
+  for that reason: it follows its own `freshness.fallback` (Decision 6). Under `live` it answers
+  live, by its own query over the dbt relation; under `refuse` it is refused.
 
 **Decision 3 (decided for 0.25.0): the serve verdict in v1.** v1 status carries one verdict per
 planned table of every kind, extracts included, as `VersionStatus.serveVerdicts`, replacing the

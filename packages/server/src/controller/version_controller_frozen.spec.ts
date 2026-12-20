@@ -11,7 +11,7 @@ import { fakeOf } from "../test_helpers/store_fakes";
 import type {
    ConfigFreezeReader,
    PackageLookup,
-} from "../service/environment_ports";
+} from "../service/server_root/environment_ports";
 
 // A frozen config (`frozenConfig: true` in publisher.config.json) refuses
 // every write to a package's version lifecycle with 403, before the version
@@ -72,6 +72,8 @@ function serverWith(frozen: boolean) {
       },
    };
    const environment = {
+      assertPackageSpelling: async () => {},
+      assertNoPackageCaseConflict: async () => {},
       getVersionService: () => versions,
       getPackageStatus: () => ({}),
       describePackage: async () => ({ name: "pkg", versionId: "1.0.0" }),

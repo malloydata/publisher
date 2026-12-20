@@ -155,7 +155,6 @@ export {
    type PlanAddresses,
    upstreamSchemasOfSource,
    withheldKeysOf,
-   withoutWithheldKeys,
 } from "../plan/addressing";
 export {
    collectIncrementalDeclarations,

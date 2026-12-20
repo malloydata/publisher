@@ -19,7 +19,7 @@
 
 import { ExtractBuildRefusedError } from "./extract_build_errors";
 import { BuildCancelledError } from "../domain/build_cancelled";
-import { assertAttachableCatalogName } from "../../reserved_catalog_names";
+import { assertAttachableCatalogName } from "../../core/reserved_catalog_names";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { type QueryRecord, type RunSQLOptions } from "@malloydata/malloy";
 import {
@@ -47,9 +47,9 @@ import {
    runAsInternalStatement,
    runExclusiveOnDuckDBInstance,
    tokenizeDuckDBSQL,
-} from "../../duckdb_lockdown";
-import { recordDuckDBInstanceMemoryLimit } from "../../duckdb_instance_caps";
-import { quoteIdentifier, TablePath } from "../../quoting";
+} from "../../duckdb/duckdb_lockdown";
+import { recordDuckDBInstanceMemoryLimit } from "../../duckdb/duckdb_instance_caps";
+import { quoteIdentifier, TablePath } from "../../core/quoting";
 import type { TableCollations } from "../domain/collation";
 import { collationCatalogBatches } from "./warehouse_sql";
 import { ContractCaptureFailedError } from "../../../errors";
@@ -70,37 +70,38 @@ import {
    type PassthroughDeps,
    type PassthroughRead,
 } from "./passthrough_build";
-import type { QueryMetadata } from "../../query_metadata";
+import type { QueryMetadata } from "../../connections/query_metadata";
 import {
    attachDuckLakeReadOnlyIfPresent,
    attachDuckLakeReadWrite,
-} from "../../connection";
-import { DUCKDB_FATAL_ERROR } from "../../duckdb_fatal";
-import { hardCloseWhenIdle } from "../../duckdb_hard_close";
-import { withDuckDBIsolationScope } from "../../duckdb_instance_sharing";
-import { TRANSACTION_PROBE } from "../../duckdb_open_transaction";
-import { withStatementGate } from "../../duckdb_statement_gate";
-import { showAliasAsConnection } from "../../dialects/postgres";
+} from "../../connections/connection";
+import { DUCKDB_FATAL_ERROR } from "../../../duckdb_fatal";
+import { hardCloseWhenIdle } from "../../duckdb/duckdb_hard_close";
+import { withDuckDBIsolationScope } from "../../duckdb/duckdb_instance_sharing";
+import { TRANSACTION_PROBE } from "../../duckdb/duckdb_open_transaction";
+import { withStatementGate } from "../../duckdb/duckdb_statement_gate";
+import { showAliasAsConnection } from "../../connections/types/postgres";
 import {
    connectionDialectOf,
    federateSourceForPassthrough,
    type FederatedSourceType,
-} from "../../dialects";
-import type { DestinationDialect } from "../../dialects/types";
+} from "../../connections/types";
+import type { DestinationDialect } from "../../connections/types/types";
 import {
    applySessionResourceLimits,
    escapeSQL,
-} from "../../duckdb_session_setup";
+} from "../../duckdb/duckdb_session_setup";
 import { NO_TRANSACTION } from "./incremental_apply";
 import {
+   connectionPoolSizes,
    storageDestinationFile,
    storageDestinationRoot,
-} from "../../connection_config";
+} from "../../connections/connection_config";
 import {
    allowedForLockdown,
    hasUrlScheme,
    lockDownDuckDBSession,
-} from "../../duckdb_lockdown";
+} from "../../duckdb/duckdb_lockdown";
 import {
    DEFAULT_DESTINATION_SCHEMA,
    destinationSchemaOf,
@@ -111,7 +112,7 @@ import {
    PASSTHROUGH_SOURCE_TYPES,
 } from "../domain/source_connection_type";
 import { capabilitiesOf, STORAGE_DIALECT } from "../domain/dialect";
-import { runSQLBounded } from "../../bounded_sql";
+import { runSQLBounded } from "../../core/bounded_sql";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -1381,15 +1382,14 @@ function sourceFederationConfig(sourceConnection: ApiConnection): {
    postgresConnection?: components["schemas"]["PostgresConnection"];
    mysqlConnection?: components["schemas"]["MysqlConnection"];
    proxy?: components["schemas"]["ConnectionProxy"];
-   sessionLimit?: number;
+   poolSizes?: { query?: number; build?: number };
 } {
+   const poolSizes = connectionPoolSizes(sourceConnection);
    return {
       name: sourceConnection.name ?? "src",
-      // The source's own limit holds for its build's attach too, whether or
+      // The source's own build pool holds its build's attach, whether or
       // not the connection itself has opened a session yet.
-      ...(typeof sourceConnection.sessionLimit === "number"
-         ? { sessionLimit: sourceConnection.sessionLimit }
-         : {}),
+      ...(poolSizes ? { poolSizes } : {}),
       bigqueryConnection: sourceConnection.bigqueryConnection,
       snowflakeConnection: sourceConnection.snowflakeConnection,
       postgresConnection: sourceConnection.postgresConnection,

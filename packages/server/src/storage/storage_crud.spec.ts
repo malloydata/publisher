@@ -160,14 +160,21 @@ describe("StorageManager settles the runs a previous process left unsettled", ()
          expect(m.status).toBe("FAILED");
          expect(m.error).toBe(INTERRUPTED_RUN_ERROR);
          expect(m.completedAt).toBeInstanceOf(Date);
-         // What it claimed is kept on the record, as on any failed run.
+         // What it claimed is kept on the record, as on any failed run,
+         // and it says it was interrupted, which a retry can get past.
          expect(m.metadata).toEqual(
             id === pending.id
-               ? { mode: "auto" }
+               ? {
+                    mode: "auto",
+                    errorCode: "RUN_INTERRUPTED",
+                    errorRetryable: true,
+                 }
                : {
                     mode: "auto",
                     scope: "version",
                     writesTables: ["summary_v1"],
+                    errorCode: "RUN_INTERRUPTED",
+                    errorRetryable: true,
                  },
          );
       }
@@ -317,7 +324,7 @@ describe("PackageRepository (through the repository)", () => {
       expect(await repo.getPackageById(z.id)).toBeNull();
    });
 
-   it("deletes a package's materializations and ledger rows with it", async () => {
+   it("deletes a package's materializations with it", async () => {
       const { repo } = await freshStore();
       const env = await repo.createEnvironment({ name: "e", path: "/e" });
       const pkg = await repo.createPackage({
@@ -327,24 +334,10 @@ describe("PackageRepository (through the repository)", () => {
       });
       const m = await repo.createMaterialization(env.id, "p", "FAILED");
       const kept = await repo.createMaterialization(env.id, "q", "FAILED");
-      const table = { connectionName: "c", physicalTableName: "t" };
-      await repo.upsertIncrementalLedgerEntry({
-         environmentId: env.id,
-         packageName: "p",
-         sourceEntityId: "s",
-         coveredThroughValue: "1",
-         coveredThroughType: "number",
-         watermarkDimension: "w",
-         mergeKeyDimensions: [],
-         derivedStrategy: "range_replace",
-         advancedByMaterializationId: null,
-         ...table,
-      });
 
       await repo.deletePackage(pkg.id);
       expect(await repo.getMaterializationById(m.id)).toBeNull();
       expect(await repo.getMaterializationById(kept.id)).not.toBeNull();
-      expect(await repo.getIncrementalLedgerEntry(env.id, table)).toBeNull();
    });
 });
 

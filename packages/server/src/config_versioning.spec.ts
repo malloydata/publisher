@@ -2,10 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import {
-   getVersionPromotionMode,
-   isPackageInlineFieldsEnabled,
-} from "./config";
+import { getVersionPromotionMode } from "./config";
 import { Settings } from "./settings";
 import { withSettings } from "./test_helpers/settings_env";
 
@@ -79,31 +76,27 @@ describe("versionPromotion setting", () => {
    });
 });
 
-// The transition flag for the fields that moved off Package: off unless set
-// to on, so a server that sets nothing answers each field at its own route.
+// The transition flag for the fields that moved off Package, removed in
+// 0.27.0: still set, it is ignored and said so, whatever its value, so a
+// package response never carries the fields.
 describe("PUBLISHER_PACKAGE_INLINE_FIELDS", () => {
-   it("is off when unset, empty or off, in any case", () => {
-      withSettings({}, () =>
-         expect(isPackageInlineFieldsEnabled()).toBe(false),
-      );
-      for (const value of ["", "off", " OFF "]) {
-         withSettings({ env: { PUBLISHER_PACKAGE_INLINE_FIELDS: value } }, () =>
-            expect(isPackageInlineFieldsEnabled()).toBe(false),
+   it("is ignored, with a warning, in any value, from the variable and the file", () => {
+      const why =
+         "is ignored: packageInlineFields was removed, and a package response never carries the fields that moved off it: read each at its own route (GET …/packages/{pkg}/status, …/build-plan, …/entities, …/embedding-index, …/classification) (see the release notes).";
+      for (const value of ["on", "off", "false"]) {
+         const loaded = Settings.load({
+            argv: [],
+            env: { PUBLISHER_PACKAGE_INLINE_FIELDS: value },
+            cwd: "/nonexistent",
+         });
+         expect(loaded.warnings.map((w) => w.message)).toContain(
+            `PUBLISHER_PACKAGE_INLINE_FIELDS ${why}`,
          );
       }
-   });
-
-   it("is on when on", () => {
-      withSettings({ env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "on" } }, () =>
-         expect(isPackageInlineFieldsEnabled()).toBe(true),
-      );
-   });
-
-   it("refuses any other value, naming the setting and the choices", () => {
-      withSettings({ env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "false" } }, () =>
-         expect(() => isPackageInlineFieldsEnabled()).toThrow(
-            'packageInlineFields from PUBLISHER_PACKAGE_INLINE_FIELDS: expected one of "off" or "on", got "false"',
-         ),
+      withSettings({ file: { packageInlineFields: "on" } }, () =>
+         expect(
+            Settings.current().warnings.map((w) => w.message),
+         ).toContainEqual(expect.stringContaining(`"packageInlineFields" in `)),
       );
    });
 });

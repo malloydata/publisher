@@ -1,17 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
-        "model": "nop.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"nop_daily\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "daily"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -44,7 +33,6 @@
         "persist": {
           "name": "nop_daily"
         },
-        "persistSynonym": true,
         "sourceID": "daily@<hammer>/nop/nop.malloy",
         "sourceName": "daily",
         "storedColumns": [
@@ -91,6 +79,7 @@
     "refusedSources": {},
     "sources": {
       "daily@<hammer>/nop/nop.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "nop_daily"
         },
@@ -119,9 +108,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "702384af7c548f120a4fa7c280e7c82cd05b7ac2d1cf70e98a44b9dc0904452c",
+        "sourceEntityId": "8979995972d6515f52bc84092e86b1bd176cfffe9d8e2d06502450351e18b8c8",
         "sourceID": "daily@<hammer>/nop/nop.malloy",
-        "sql": "sha256:2d366460e3811d49"
+        "sql": "sha256:71836c36a45a53e3"
       }
     }
   }

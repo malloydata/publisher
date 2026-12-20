@@ -70,7 +70,7 @@ async function loadOptions(modelPath, contract) {
    const suggest = contract.suggest;
    // The server publishes a `suggest` only when it is runnable, which is a
    // query on its own OR a source-and-dimension pair (see `readGivenControlSpec`
-   // in packages/server/src/service/given.ts). Requiring a dimension here would
+   // in packages/server/src/service/governance/given.ts). Requiring a dimension here would
    // silently drop the query-alone form, leaving a picker with nothing in it and
    // no error to explain why.
    if (!suggest || (!suggest.query && !(suggest.source && suggest.dimension)))

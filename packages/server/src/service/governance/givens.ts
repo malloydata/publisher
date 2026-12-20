@@ -14,7 +14,7 @@
 
 import type { GivenValue } from "@malloydata/malloy";
 import type { BadRequestError } from "../../errors";
-import { assertFilterGivensParse } from "../given";
+import { assertFilterGivensParse } from "./given";
 
 /** A model's declared givens, as its given surface reports them. */
 export type DeclaredGivens = readonly { name?: string; type?: string }[];

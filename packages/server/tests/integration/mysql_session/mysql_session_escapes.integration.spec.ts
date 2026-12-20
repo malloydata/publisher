@@ -27,7 +27,7 @@ import {
 import {
    buildEnvironmentMalloyConfig,
    type EnvironmentMalloyConfig,
-} from "../../../src/service/connection";
+} from "../../../src/service/connections/connection";
 import { installSettings } from "../../../src/test_helpers/settings_env";
 
 const url = process.env.PUBLISHER_TEST_MYSQL_URL;

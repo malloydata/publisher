@@ -35,8 +35,12 @@
  */
 
 import type { SqlBuildSource } from "../../governance/governed_runnable";
-import { buildSQL, declaredBuild, buildTargetsOf } from "../../build_statement";
-import { mkSourceID } from "../../source_identity";
+import {
+   buildSQL,
+   declaredBuild,
+   buildTargetsOf,
+} from "../../governance/build_statement";
+import { mkSourceID } from "../../core/source_identity";
 import type {
    Model as MalloyModel,
    ModelMaterializer,
@@ -47,7 +51,7 @@ import { errorCodeOf } from "../../../error_code";
 import * as path from "path";
 import { pathToFileURL } from "url";
 import { reportPlanDiagnostic } from "./plan_diagnostics";
-import { queryGivenUsageIds } from "../../governance/ir/prepared_query";
+import { queryGivenUsageIds } from "../../model/ir/prepared_query";
 import {
    companionFailure,
    companionOmissions,
@@ -75,9 +79,9 @@ import {
    rollupBuildCopyName,
    rollupBuildCopyText,
 } from "../text/read_text";
-import { overlayKey } from "../../overlay_key";
+import { overlayKey } from "../../core/overlay_key";
 import type { PersistSource } from "@malloydata/malloy";
-import type { AnnotationsDef } from "../../annotations";
+import type { AnnotationsDef } from "../../core/annotations/annotations";
 import { plannedSources } from "./addressing";
 import { storedTablesRead } from "./over_stored_proof";
 import { SourceMap } from "../text/source_map";
@@ -91,8 +95,8 @@ import {
 import {
    argumentsOtherThanDefaults,
    type SourceJoin,
-} from "../../governance/ir/source_graph";
-import { keyTypeProblem } from "../../governance/ir/key_type";
+} from "../../model/ir/source_graph";
+import { keyTypeProblem } from "../../model/ir/key_type";
 import { capabilitiesOf } from "../domain/dialect";
 import { bigintKeySides } from "../domain/key_type_probe";
 import { keyTypeProbePipeline } from "../text/key_check_text";
@@ -105,7 +109,7 @@ import {
    type MaterializedBases,
    type StoredMaterializeBase,
 } from "./stored_base_copy";
-import { modelDefOf } from "../../governance/ir/compiled_model";
+import { modelDefOf } from "../../model/ir/compiled_model";
 export type { MaterializedBases } from "./stored_base_copy";
 import type { RefusedReason } from "../domain/types";
 import { reachedUpstreams } from "./downstream_upstreams";

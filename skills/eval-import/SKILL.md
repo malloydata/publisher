@@ -1,6 +1,6 @@
 ---
 name: eval-import
-description: 'Turn a list of questions into an eval set, whatever shape it arrived in: a JSONL a customer sent, a CSV, a spreadsheet export, a markdown doc, an email thread, or a pull from production logs. Classify each item by what came WITH the question (a query, a number, prose criteria, or nothing), write cases.jsonl and set.json per reference/case-format.md, keep the file as it arrived, and seal each question so a later edit is detectable. Never marks a value-bearing golden verified and never invents a question. Use when questions arrive from outside and need to become a set, or before the first run against a set nobody here authored.'
+description: 'Turn a list of questions in any shape (JSONL, CSV, a spreadsheet, a doc, production logs) into an eval set, sorted by what came with each question, sealed so a later edit shows. Never marks a golden that holds a value verified, or invents a question. Use when questions arrive from outside.'
 ---
 
 # Import questions into an eval set
@@ -39,6 +39,10 @@ under `sourceNote` that the copy is withheld and why, and tell the user that
 nobody without the original can check it. Do not redact silently.
 
 ## Step 2: classify each item by what arrived WITH the question
+
+You write `cases.jsonl` and `set.json` yourself, by reading the file as it
+arrived. No script converts a shape: telling a number from a criterion is
+judgement. `scripts/import_cases.py` (step 7) checks what you wrote and seals it.
 
 | what arrived | write | scorable on day one |
 |---|---|---|
@@ -104,7 +108,10 @@ python3 check_findable.py --set <set> --publisher <rest>
 ```
 
 It checks every target's ids against the compiled model and sends each target as
-written. A target whose own search does not return its golden is a finding: fix
+written. Against a hosted server, pass `--mcp-url` and
+`--mcp-header 'Authorization: Bearer <token>'` instead of `--publisher`: the ids
+are checked against the served catalog, and each miss says which step of search
+lost it when the reply carries a trace. A target whose own search does not return its golden is a finding: fix
 the wording or the model's docs before any run is scored against it.
 
 ## Step 3: run their query, if they gave one
@@ -179,6 +186,19 @@ data does not hold, or says something false). Then `R repair --question` rewords
 it (the eval-loop skill's `reference/repair-agent.md`): same `qid`, new seal,
 the old one recorded, and the question set aside in any comparison with a run on
 the old wording. A question that reads two ways is never reworded.
+
+**When the author sends new wording, it is the same question, revised.** Keep
+the qid. Copy their amended request into `as-received/` as a new file, as it
+arrived, put their new text in the case's `question`, and run
+`scripts/import_cases.py --set evals/<set> --amend <qid>`. The new wording must
+be a whole line of that file (spaces at either end aside), and the file must
+not be the one holding the old wording or any other case's question: part of a
+line, the file the case was imported from, or another case's source proves
+nothing. It bumps `caseRevision`, records the old
+seal under `amendment`, re-seals, and puts every verified golden, and every
+golden that holds a value, back to `provisional`, because it answered the old
+wording. Never give an amended
+question a new qid: its history splits in two.
 
 ## Step 6: freeze the split
 

@@ -3,11 +3,9 @@
 
 /**
  * An extension served through a `#(materialize)` table (it owns no table of
- * its own) follows that table and its freshness (freshness v1). For one
- * release its own `#@ freshness.*` still folds into the table, the
- * strictest fallback winning, so a `fallback="live"` over a base declaring
- * `refuse` is refused past the bound, for both sources; it warns
- * `freshness-key-on-follower`. An invalid value still fails the load.
+ * its own) follows that table and its freshness (freshness v1). Its own
+ * `#@ freshness.*` fails the load (`freshness-key-on-follower`), as an
+ * invalid value does.
  * Neither source reads a model file's `## freshness`, which only warns.
  */
 
@@ -16,7 +14,6 @@ import {
    freshLoadPool,
    loadFixture,
    type LoadedFixture,
-   type Outcome,
 } from "../../../src/test_helpers/conformance/package_runner";
 
 const BASE = `#(materialize) name="daily" freshness.window="1s" freshness.fallback="refuse"
@@ -25,11 +22,6 @@ source: daily is duckdb.sql("SELECT 1 AS amount, 'A' AS category") -> {
   aggregate: total is amount.sum()
 }
 `;
-
-function servedBy(o: Outcome): string {
-   if ("error" in o) throw new Error(o.error);
-   return o.answer.servedBy;
-}
 
 /** Past the 1s window of every table the fixture built. */
 /** Past the 1s window and its default bound, twice the window. */
@@ -43,35 +35,16 @@ describe("an extension served through a #(materialize) table", () => {
       await freshLoadPool();
    });
 
-   it('is refused past the bound though it declares #@ freshness.fallback="live": the strictest fallback on the table, refuse, wins for both sources', async () => {
+   it('fails the load when it declares #@ freshness.fallback="live" of its own: a key on a follower', async () => {
       await freshLoadPool();
-      const loader = await loadFixture({
-         "m.malloy": `${BASE}
+      await expect(
+         loadFixture({
+            "m.malloy": `${BASE}
 #@ freshness.fallback="live"
 source: ext is daily extend { dimension: z is 1 }
 `,
-      });
-      fixture = await loader.bind();
-      const query =
-         "run: ext -> { group_by: category; aggregate: t is total.sum() }";
-      expect(servedBy(await fixture.run("m.malloy", query))).toBe(
-         "materialized",
-      );
-      await pastTheWindow();
-      for (const q of [
-         query,
-         "run: daily -> { group_by: category; aggregate: t is total.sum() }",
-      ]) {
-         const past = await fixture.run("m.malloy", q);
-         expect("error" in past ? past.error : past.answer.servedBy).toMatch(
-            /past its freshness bound/,
-         );
-      }
-      // The table's freshness: the strictest of its own and the extension's.
-      const daily = Object.values(
-         fixture.pkg.getBuildPlan()?.sources ?? {},
-      ).find((s) => s.name === "daily");
-      expect(daily?.freshness).toEqual({ window: "1s", fallback: "refuse" });
+         }),
+      ).rejects.toThrow("[freshness-key-on-follower]");
    }, 120_000);
 
    it("keeps its base's refuse when it declares no freshness of its own", async () => {

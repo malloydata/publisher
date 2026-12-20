@@ -20,7 +20,8 @@ import json
 import pathlib
 from typing import Any
 
-from boxes import instruments, keep_answer, measure_replay, measure_search, propose_rules, score_rules, search_loop, values
+from boxes import (instruments, keep_answer, measure_replay, measure_rules, measure_search, pin_rules, propose_rules,
+                   score_rules, search_loop, values)
 from boxes.compare import POOLED_FIELDS
 
 import record  # noqa: E402
@@ -45,7 +46,7 @@ PARENT_COLUMNS = {
     "check": ("check_id", ("comparison_id",), ()),
     "finding": ("finding_id", ("scorecard_id", "measurement_id", "subject_id"), ()),
     "agreement": ("agreement_id", ("a_scorecard_id", "b_scorecard_id"), ()),
-    "route": ("routes_id", ("workload_id", "subject_id"), ()),
+    "routes": ("routes_id", ("workload_id", "subject_id"), ()),
 }
 
 
@@ -56,7 +57,7 @@ def j(x: Any) -> str:
 def typed(table: str, row: dict[str, str]) -> dict[str, Any]:
     """A row as read back (all text) in its SCHEMA types. An empty integer,
     double or boolean is None; an empty text stays ""."""
-    types = {c: t for c, t, _ in record.SCHEMA[table][1]}
+    types = {c: t for c, t, _ in record.kind_of(table)[1]}
     out: dict[str, Any] = {}
     for k, v in row.items():
         t = types.get(k)
@@ -117,8 +118,8 @@ def written_reason(d: values.Decision) -> str:
 
 def route_rows(items: list[dict[str, Any]], own: dict[str, Any]) -> list[dict[str, Any]]:
     """A Routes value's items as `route` rows: one per route, or one with `seq` 0 for a question with
-    none. `own` are the columns every row of the value carries (its id, target, workload, subject,
-    content hash and when it was stored)."""
+    none. `own` are the columns every row of the value carries (its id and target); the value's own
+    columns are its `routes` row."""
     j = lambda x: json.dumps(x, sort_keys=True, ensure_ascii=False)  # noqa: E731
     rows = []
     for it in items:
@@ -293,27 +294,25 @@ class Store:
                                    for r in self.rows("subject", content_hash=content)) if fs), None)
 
     def write_routes(self, r: values.Routes) -> str:
-        """A Routes value as `route` rows: one per route, and one with no query
-        for a question with no route."""
-        rows = route_rows(r.items, {"routes_id": r.id, "target": self.target, "workload_id": r.workload_id,
-                                    "subject_id": r.subject_id, "content_hash": r.content_hash, "at": record.now()})
-        self.put("route", r.id, rows)
+        """A Routes value as its `routes` row (its workload, subject, content hash and when it was stored) and
+        its `route` rows: one per route, and one with no query for a question with no route. The items are
+        written first and the `routes` row last: a reader finds a Routes value by its row, so a write cut off
+        between the two leaves items no reader finds, never a value with none."""
+        self.put("route", r.id, route_rows(r.items, {"routes_id": r.id, "target": self.target}))
+        self.put("routes", r.id, [{"routes_id": r.id, "target": self.target, "workload_id": r.workload_id,
+                                   "subject_id": r.subject_id, "content_hash": r.content_hash, "at": record.now()}])
         return r.id
 
     def routes_of(self, workload_id: str | None, subject_id: str) -> values.Routes | None:
         """The newest Routes stored for this subject (and this workload, when
         named), or None. Routes are kept by question, so a workload of the
         same questions with other searches reads the subject's."""
-        got = [r for r in self.rows("route", subject_id=subject_id)
-               if workload_id is None or r.get("workload_id") == workload_id]
-        if not got:
-            return None
-        return self.routes(max(got, key=lambda r: str(r.get("at") or ""))["routes_id"])
+        got = pin_rules.newest_routes(self.rows("routes", subject_id=subject_id), subject_id, workload_id)
+        return self.routes(got["routes_id"]) if got else None
 
     def routes(self, rid: str) -> values.Routes:
+        head = self.one("routes", "routes", routes_id=rid)
         got = self.rows("route", routes_id=rid)
-        if not got:
-            self.one("route", "routes", routes_id=rid)
         items: dict[str, dict[str, Any]] = {}
         for x in sorted(got, key=lambda x: (x["qid"], x.get("seq") or 0)):
             it = items.setdefault(x["qid"], {"qid": x["qid"], "golden_sha": x["golden_sha"],
@@ -329,10 +328,65 @@ class Store:
                                                              ("model_path", "sent_to"), ("built", "built"),
                                                              ("attested_by", "attested_by"))
                                         if x.get(c)}})
-        r0 = got[0]
         order = [it["qid"] for it in items.values()]
-        return values.read_as(values.Routes(workload_id=r0["workload_id"], subject_id=r0["subject_id"],
-                                            content_hash=r0["content_hash"], items=[items[q] for q in order]), rid)
+        return values.read_as(values.Routes(workload_id=head["workload_id"], subject_id=head["subject_id"],
+                                            content_hash=head["content_hash"], items=[items[q] for q in order]), rid)
+
+    # The tables that hold what a run measured under the run's label: the rows the run made again writes over,
+    # so the first run's are copied under its new name. The label's other rows stay. A candidate_run, check_try_run
+    # or run_copy row names the label as the run of a check or a change, which the new run is. A person's or a
+    # check's judgement of the first run (answer_override, measurement_void, judge_check) cannot follow it, as a
+    # keyed row cannot be taken off the label: R refuses to measure such a label again (set_aside_unfinished).
+    REPLACED_RUN_TABLES = ("measurement", "measurement_item", "query_run", "replay_call", "tool_call",
+                           "search_target", "search_hit", "search_candidate", "message", "host_build",
+                           "host_build_unit")
+
+    def keep_replaced(self, label: str, measurement_id: str, started_at: str | None) -> str | None:
+        """Before a run's label is recorded with the Measurement
+        `measurement_id`, which started at `started_at`: when the label
+        already holds a Measurement of another run (it started at another
+        time), store that one again under `<label>-<k>`, and return the name.
+        R measures a label twice when the first run did not finish: it moves
+        the run's folder to set-aside/<label>-<k> and makes the run again.
+        Writing the label's row over left the first Measurement's Scorecard,
+        verdicts and search rows naming a Measurement with no row (paid run
+        10), and a reader that joined them to the label took them for the new
+        run's.
+
+        The same run recorded again (after a recovery, or by a resume) is not
+        another run: it started when the stored one did, and its row is
+        written over as before. A Measurement's id cannot tell the two apart,
+        because it holds the time the run was recorded.
+
+        The row keeps what was measured and how it ended. It drops the check
+        and the try it was for: those are the label's. A Measurement already
+        stored under another name is not stored again. R calls this before it
+        writes any row of the new run (record_measurement), since some of them
+        are written before the new Measurement exists; `measurement_id` is then
+        empty."""
+        stored = self.rows("measurement")
+        mine = [r for r in stored if r["run_id"] == label and r.get("measurement_id")]
+        if not mine or mine[-1]["measurement_id"] in (measurement_id, label):
+            return None
+        was = str(mine[-1].get("started_at") or "")
+        if not was or not started_at or measure_rules.instant(was) == measure_rules.instant(str(started_at)):
+            return None
+        if any(r["run_id"] != label and r.get("measurement_id") == mine[-1]["measurement_id"] for r in stored):
+            return None
+        taken, k = {r["run_id"] for r in stored}, 1
+        while f"{label}-{k}" in taken:
+            k += 1
+        aside = f"{label}-{k}"
+
+        def again(table: str, r: dict[str, Any], **change: Any) -> dict[str, Any]:
+            # A row as it was read (with the key column a reader adds) is written as the table's own columns.
+            return {**{c: r.get(c) for c in record.columns(table)[1:]}, "run_id": aside, **change}
+        # The items first and the Measurement's row last: a copy cut off before its row is copied again whole
+        # by the next try (it finds no row under another name), where a row written first would stop it.
+        for table in self.REPLACED_RUN_TABLES[1:]:
+            self.put(table, aside, [again(table, r) for r in self.rows(table, run_id=label)])
+        self.put("measurement", aside, [again("measurement", mine[-1], check_n=None, side="")])
+        return aside
 
     def write_measurement(self, m: values.Measurement, s: values.Subject, w: values.Workload,
                           run_id: str = "", bookkeeping: dict[str, Any] | None = None,
@@ -344,6 +398,8 @@ class Store:
         leaves the search rows to a writer that has them already (R). `batch`
         is R's batch name for the row, which `R begin --resume` reads."""
         rid = run_id or m.id
+        if run_id:
+            self.keep_replaced(rid, m.id, m.started_at)
         own = {"run_id": rid, "measurement_id": m.id, "target": self.target,
                "kind": instruments.get(m.instrument).loop, "content_hash": s.content_hash,
                "set_sha": w.version, "retrieval_mode": m.search_mode, "started_at": m.started_at,
@@ -351,7 +407,11 @@ class Store:
                "package": s.package, "environment": s.environment, "host": record.host_of(s.publisher),
                "full": m.finished, "instrument": m.instrument, "subject_id": m.subject_id,
                "workload_id": m.workload_id, "settings_json": j(m.settings) if m.settings else "",
-               "finishes": m.finishes}
+               "finishes": m.finishes,
+               # Who made the row, said when it is written (measure_rules.MADE_BY): the workflow that named
+               # the run, or a box alone. A row a script stores later under a run's name says `run` too, and
+               # is told apart by its start time (measure_rules.made_by, `after_run`).
+               "made_by": "run" if run_id else "box"}
         self.put("measurement", batch or rid, [{**own, **(bookkeeping or {}),
                                        # The Measurement's own fields win: what is read back is the value
                                        # written (its search mode is its Subject's, whatever the run's pin said).
@@ -679,10 +739,7 @@ class Store:
         verdict is read for it."""
         m = self.rows("measurement", run_id=run_id)
         mid = m[-1].get("measurement_id") if m else None
-        if not mid or mid == run_id:
-            return None
-        cards = sorted(self.rows("scorecard", measurement_id=mid), key=lambda r: (r.get("at") or "", r["scorecard_id"]))
-        return cards[0] if cards else None
+        return measure_rules.run_scorecard(run_id, mid, self.rows("scorecard", measurement_id=mid) if mid else [])
 
     def run_scorecard(self, run_id: str) -> values.Scorecard | None:
         """The Scorecard of `run_scorecard_row`, with its verdicts. None when the record holds none."""

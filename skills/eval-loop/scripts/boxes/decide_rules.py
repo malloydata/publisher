@@ -45,7 +45,7 @@ from __future__ import annotations
 from typing import Any, Iterable
 
 import config  # eval-answer/scripts, on the path through boxes/__init__.py
-from boxes import compare_rules
+from boxes import compare_rules, measure_rules
 
 OUTCOMES = ("kept", "dropped", "undecided")
 
@@ -751,7 +751,8 @@ def _gate_words() -> dict[str, str]:
 
 def _record_words(name: str) -> dict[str, str]:
     """A code's words record.py keeps: why a check is not a quality number
-    (TEST_LABEL), a flip's class (FLIP_LABEL)."""
+    (TEST_LABEL), a flip's class (FLIP_LABEL), a status, why a step stopped,
+    a workflow's task, a measurement's selection and why it fell back."""
     import record  # here: record imports this module
     return dict(getattr(record, name))
 
@@ -860,6 +861,7 @@ def app_rules(cfg: Any = None) -> dict[str, Any]:
     return {
         "outcomes": {k: OUTCOME_WORDS[k] for k in OUTCOMES},
         "kept_words": dict(KEPT_WORDS),
+        "kept_replayed": KEPT_REPLAYED_WORDS,
         "reasons": {k: {"result": r, "words": w} for k, (r, w) in REASONS.items()},
         "triggers": dict(TRIGGER_WORDS),
         "unstable_at_base": UNSTABLE_WORDS,
@@ -870,6 +872,11 @@ def app_rules(cfg: Any = None) -> dict[str, Any]:
         "gates": _gate_words(),
         "check_tests": _record_words("TEST_LABEL"),
         "flip_classes": _record_words("FLIP_LABEL"),
+        "status_words": _record_words("STATUS_LABEL"),
+        "stop_reasons": _record_words("STEP_REASON_LABEL"),
+        "tasks": _record_words("TASK_LABEL"),
+        "selections": _record_words("SELECTION_LABEL"),
+        "fallbacks": _record_words("FALLBACK_LABEL"),
         "kinds": _kinds(),
         "score_line": _score_line(),
         "search": _search_rules(),
@@ -889,3 +896,430 @@ def app_rules(cfg: Any = None) -> dict[str, Any]:
 def app_rules_text(cfg: Any = None) -> str:
     import json
     return json.dumps(app_rules(cfg), indent=1, sort_keys=True) + "\n"
+
+
+# ---- Where a change stands ----
+# A change's events, in the order they happened, say where it stands: `open`, `predicted`, one of Decide's
+# three results, or a release step after a keep. The app, a resume and the next candidate's base all read
+# this one answer.
+RELEASE_EVENTS = ("pr_opened", "merged", "published")
+KEPT_STATES = ("kept", *RELEASE_EVENTS)  # a candidate whose edit the next one is built on
+CANDIDATE_EVENTS = ("open", "predicted", *OUTCOMES, *RELEASE_EVENTS, "reopened")
+# Stored as candidate events but not steps of a change's life: R could not serve a model the run goes on
+# from, and later served it (record.py owe_model). Where a change stands never reads them.
+SERVE_EVENTS = ("serve_owed", "owed_served")
+CANDIDATE_STANDING_VERSION = 1
+
+
+def standing_after(standing: str, event: str) -> str:
+    """Where a change stands once `event` follows the standing it had. A reopening makes it open again. An
+    outcome (kept, dropped, undecided) is read by time, so the latest one is the change's. Any other event
+    moves it only forward: a `predicted` stored after a keep does not undo the keep."""
+    if event == "reopened":
+        return "open"
+    if event in OUTCOMES or (
+            event in CANDIDATE_EVENTS and CANDIDATE_EVENTS.index(event) >= CANDIDATE_EVENTS.index(standing)):
+        return event
+    return standing
+
+
+NEWEST_EVENT_VERSION = 1
+
+
+def event_order(e: dict[str, Any]) -> tuple[str, bool, bool]:
+    """A change's events in the order they happened, the one order every reader sorts them by: by `at`. A change
+    kept at search may be dropped at its answer check; when both are stored in the same second, the drop came
+    after the keep. An `open` stored in the same second as another event came before it: a change is opened
+    first."""
+    return (str(e.get("at") or ""), e.get("event") == "dropped", e.get("event") != "open")
+
+
+def newest_event(events: Iterable[dict[str, Any]]) -> dict[str, Any] | None:
+    """A change's newest event, with its reason: the last in event_order."""
+    return max(events, key=event_order, default=None)
+
+
+def standing(events: Iterable[str]) -> str:
+    """Where a change stands after its events, oldest first (event_order); `open` with none."""
+    now = "open"
+    for e in events:
+        now = standing_after(now, e)
+    return now
+
+
+CANDIDATE_LIFE_VERSION = 1
+
+
+def candidate_life(events: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """What a change's events say beside where it stands, read from the events that still stand: every event
+    since its last reopening, and its `open`. `outcome_reason`: the reason code of its newest outcome that names
+    one. `predicted_*`: its newest prediction (metric, before, after, basis). `pr_number` and `pr_url`: its pull
+    request. `version`: its newest event that names one. `last_event_at`: when it last moved (its newest event,
+    a reopening included). Events, any order: `event`, `at`, and the event's own columns."""
+    es = sorted(events, key=event_order)
+    reopened = max((str(e.get("at") or "") for e in es if e.get("event") == "reopened"), default="")
+    stand = [e for e in es if e.get("event") != "reopened"
+             and (not reopened or str(e.get("at") or "") >= reopened or e.get("event") == "open")]
+    newest = lambda keep: next((e for e in reversed(stand) if keep(e)), None)  # noqa: E731
+    out = newest(lambda e: e.get("event") in OUTCOMES and (e.get("reason") or "") != "")
+    said = newest(lambda e: e.get("event") == "predicted")
+    ver = newest(lambda e: (e.get("version") or "") != "")
+    prs = [int(e["pr_number"]) for e in stand if e.get("pr_number") not in (None, "")]
+    urls = [str(e["pr_url"]) for e in stand if (e.get("pr_url") or "") != ""]
+    num = lambda v: None if v in (None, "") else float(v)  # noqa: E731
+    last = max([str(e.get("at") or "") for e in stand] + ([reopened] if reopened else []), default="")
+    return {"outcome_reason": out["reason"] if out else None,
+            "predicted_metric": said.get("metric") if said else None,
+            "predicted_before": num(said.get("before")) if said else None,
+            "predicted_after": num(said.get("after")) if said else None,
+            "predicted_basis": said.get("basis") if said else None,
+            "pr_number": max(prs) if prs else None, "pr_url": max(urls) if urls else None,
+            "version": ver["version"] if ver else None, "last_event_at": last or None}
+
+
+def left_undecided(status: str | None, running_steps: int) -> bool:
+    """A change still open though its run is no longer running: the run stopped before the keep rule decided
+    it. `running_steps`: how many of its run's steps read as running (loop_rules.step_readings)."""
+    return status == "open" and not running_steps
+
+
+KIND_NUMBER_VERSION = 1
+
+
+def candidate_order(cid: str) -> tuple[str, int, str]:
+    """A candidate id in the order its changes were tried: its run (the id starts with the run's start time),
+    then its number in the run as a number (`..._c10` after `..._c2`)."""
+    run, sep, n = cid.rpartition("_c")
+    return (run, int(n), "") if sep and n.isdigit() else (cid, 0, cid)
+
+
+def kind_numbers(candidates: Iterable[dict[str, Any]]) -> dict[str, int]:
+    """Each change's place among its target's changes of its kind, in the order they were tried (a candidate id
+    starts with its run's start time): the 2 of "Quality change 2". Numbered within the target, so two runs'
+    first changes have different numbers. The caller passes only the changes the history shows. Each:
+    `candidate_id`, `target`, `kind`."""
+    out: dict[str, int] = {}
+    seen: dict[tuple[str, str], int] = {}
+    for c in sorted(candidates, key=lambda c: candidate_order(str(c["candidate_id"]))):
+        k = (str(c.get("target") or ""), str(c.get("kind") or ""))
+        seen[k] = seen.get(k, 0) + 1
+        out[c["candidate_id"]] = seen[k]
+    return out
+
+
+# ---- A latency change's confirm: which base it was compared with ----
+# A confirm replay is compared with the package replayed beside it, with a replay of the same workflow
+# run, or with a baseline of another run. The newest replay of the unchanged model is the base, and the
+# ones before it measure its noise: one replay cannot measure its own.
+BASE_KINDS = ("beside", "same_run", "baseline")
+CONFIRM_BASE_VERSION = 1
+
+
+def base_kind(beside: bool, same_run: bool) -> str:
+    """Which base a confirm replay was compared with (BASE_KINDS)."""
+    return "beside" if beside else "same_run" if same_run else "baseline"
+
+
+def noise_and_base(replays: list[str]) -> tuple[list[str], str] | None:
+    """(the replays that measure the base's noise, the base) from the replays of the unchanged model, oldest
+    first. None with fewer than two: a first replay is never a decision's base alone."""
+    return (list(replays[:-1]), replays[-1]) if len(replays) >= 2 else None
+
+
+# ---- What a stored decision read of each question ----
+EVIDENCE_VERSION = 1
+
+
+def not_passed(tries: int | None, passes: int | None) -> int | None:
+    """How many of one side's tries did not pass: a decision's `base_failed` and `candidate_failed`. None
+    when the tries are not known."""
+    return None if tries is None else tries - (passes or 0)
+
+
+def repaired_after(read: Iterable[str], goldens: Iterable[dict[str, Any]], decided_at: Any,
+                   when: Any) -> set[str]:
+    """The questions a decision read (`read`) whose golden an agent repaired after the decision was made
+    (`decided_at`). `when` reads a stored row's `at`; a row with none is taken as later."""
+    read = set(read)
+    return {g["qid"] for g in goldens if g.get("status") == "repaired" and g.get("qid") in read
+            and (when(g.get("at")) or decided_at) > decided_at}
+
+
+# ---- The changes a record kept, numbered ----
+KEPT_CHANGES_VERSION = 1
+
+
+def kept_changes(events: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The changes of one target that stand kept (KEPT_STATES, by `standing`),
+    numbered across the record in the order they were tried: `change_n` 1 is
+    the first tried, whatever its kind. `events` are the target's stored
+    `candidate_event` rows. `tried_at` is a change's first event and
+    `kept_at` its first event that kept it or released it."""
+    by: dict[str, list[dict[str, Any]]] = {}
+    for e in sorted(events, key=event_order):
+        by.setdefault(str(e["candidate_id"]), []).append(e)
+    kept = []
+    for cid, es in by.items():
+        state = standing(e["event"] for e in es)
+        at = [str(e["at"]) for e in es if e["event"] in KEPT_STATES]
+        if state in KEPT_STATES and at:
+            kept.append({"candidate_id": cid, "status": state, "tried_at": str(es[0]["at"]), "kept_at": at[0]})
+    kept.sort(key=lambda c: (c["tried_at"], c["candidate_id"]))
+    return [{**c, "change_n": n} for n, c in enumerate(kept, 1)]
+
+
+# ---- A change's effect ----
+# One number before and one after, read the same way as every other count of answers right: the questions
+# right on every try (compare_rules.series_reading). One try's passes are never shown as an effect.
+EFFECT_VERSION = 2  # 2: a confirm check is read against the base on every question; a change nothing measured shows its newest prediction (predicted_effect)
+
+
+def right_on_every_try(tries: list[dict[str, tuple[str, str] | list[str]]],
+                       questions: Iterable[str] | None = None) -> tuple[int, int]:
+    """(questions right on every try, questions with a try) over the tries of
+    one side. Each try maps a question to its stored (try outcome, answer
+    outcome); a question a try did not answer has no try there. `questions`
+    narrows the count (a change screened on its focus questions)."""
+    asked = sorted({q for t in tries for q in t} if questions is None else set(questions))
+    right = out_of = 0
+    for q in asked:
+        series = [compare_rules.series_try(*t[q]) if q in t else None for t in tries]
+        if any(o is not None for o in series):
+            out_of += 1
+            right += compare_rules.right_every_try(compare_rules.series_reading(series))
+    return right, out_of
+
+
+def quality_effect(base: list[dict[str, Any]], candidate: list[dict[str, Any]],
+                   questions: Iterable[str] | None = None) -> dict[str, Any] | None:
+    """A quality change's measured effect: the questions right on every try on
+    the base (`before`) and with the change (`after`), each out of the
+    questions that side answered. None until the change has a try of its own."""
+    if not candidate:
+        return None
+    qs = None if questions is None else list(questions)
+    before, before_of = right_on_every_try(base, qs)
+    after, after_of = right_on_every_try(candidate, qs)
+    return {"kind": "measured", "unit": "questions", "before": before if base else None,
+            "before_of": before_of if base else None, "after": after, "after_of": after_of}
+
+
+def predicted_effect(events: Iterable[dict[str, Any]]) -> dict[str, Any] | None:
+    """A change's effect while nothing has measured it: its newest prediction
+    (a `predicted` event) since it was last reopened, as `before` and `after`
+    in the prediction's own metric. None with no prediction. Events, any
+    order: `event`, `at`, `before`, `after`."""
+    es = sorted(events, key=lambda e: str(e.get("at") or ""))
+    reopened = max((str(e.get("at") or "") for e in es if e.get("event") == "reopened"), default="")
+    said = [e for e in es if e.get("event") == "predicted" and str(e.get("at") or "") >= reopened]
+    if not said:
+        return None
+    e = said[-1]
+    num = lambda v: None if v in (None, "") else float(v)  # noqa: E731
+    return {"kind": "predicted", "before": num(e.get("before")), "after": num(e.get("after"))}
+
+
+# ---- A latency change's confirm ----
+LATEST_CONFIRM_VERSION = 1
+SIDE_BASES = ("beside", "same_run")
+
+
+def latest_confirm(confirms: Iterable[dict[str, Any]]) -> str | None:
+    """The confirm replay a latency change's effect is read from: its newest
+    that is usable (measure_rules.usable_replay) and that a stored table
+    answered some of. One no table answered measured the model as it was.
+    Each confirm: `run_id`, `started_at`, `usable`, `from_storage`."""
+    ok = [c for c in confirms if c.get("usable") and (c.get("from_storage") or 0) > 0]
+    return max(ok, key=lambda c: str(c.get("started_at") or ""))["run_id"] if ok else None
+
+
+def own_baseline(baselines: Iterable[dict[str, Any]]) -> str | None:
+    """The base a latency change's effect is read against when its confirm was compared with none beside it or in
+    its run (side_baseline): its own baseline replay, the newest by its start that is usable
+    (measure_rules.usable_replay, so never a voided one), as the keep rule's base is the newest replay of the
+    unchanged model (noise_and_base). Each baseline: `run_id`, `started_at`, `usable`. None with none usable."""
+    ok = [b for b in baselines if b.get("usable") and b.get("started_at")]
+    return max(ok, key=lambda b: (measure_rules.instant(str(b["started_at"])), str(b["run_id"])))["run_id"] if ok else None
+
+
+def side_baseline(comparisons: Iterable[dict[str, Any]], confirm_run_id: str | None) -> tuple[str | None, str | None]:
+    """(the base replay, how it was chosen) for a confirm, from its newest
+    stored replay Comparison: a base replayed beside it or earlier in its own
+    run (SIDE_BASES). (None, None) when it was compared with the change's own
+    baseline."""
+    mine = [c for c in comparisons if c.get("instrument") == "replay" and confirm_run_id
+            and c.get("candidate_run_id") == confirm_run_id]
+    if not mine:
+        return None, None
+    c = max(mine, key=lambda c: (str(c.get("at") or ""), str(c.get("comparison_id") or "")))
+    return (c.get("base_run_id"), c.get("base_kind")) if c.get("base_kind") in SIDE_BASES else (None, None)
+
+
+# ---- Which model a check or a replay measured ----
+MEASURED_CHANGE_VERSION = 2  # 2: in_use is stored on every measurement row, voided or not the run's own included
+
+
+def measures_model_in_use(role: str | None, candidate_id: str | None, candidate_kept: bool) -> bool:
+    """Did this measurement measure the model people use? A baseline or a
+    plain measure did. A candidate's own did when its change was kept. Any
+    other (a confirm) did when it names no change or a kept one."""
+    if role == "candidate":
+        return bool(candidate_kept)
+    if not role or role == "baseline":
+        return True
+    return not candidate_id or bool(candidate_kept)
+
+
+def measured_change(point: dict[str, Any], kept: Iterable[dict[str, Any]],
+                    kept_models: Iterable[dict[str, Any]]) -> int | None:
+    """The number of the kept change whose model a check or a replay
+    measured (`kept_changes` numbers them); None for the model before any
+    change, and for one that did not measure the model in use.
+
+    `point`: `in_use`, `candidate_id`, `package`, `content_hash`, `model_sha`,
+    `started_at`. `kept`: the kept changes. `kept_models`: the model each
+    kept change was measured on (`change_n`, `package`, `content_hash`,
+    `model_sha`).
+
+    In order: its own change, when that was kept; the newest kept change
+    measured on the same package and content hash; the newest measured on
+    the same package and model file hash, where one side recorded no content
+    hash (the hash of one model file does not change when another file of
+    the package does); the newest change kept before it started."""
+    if not point.get("in_use"):
+        return None
+    kept = list(kept)
+    own = [k["change_n"] for k in kept if point.get("candidate_id") and k["candidate_id"] == point["candidate_id"]]
+    if own:
+        return max(own)
+    same = [m for m in kept_models if m.get("package") == point.get("package")]
+    by_content = [m["change_n"] for m in same if point.get("content_hash") and m.get("content_hash") == point["content_hash"]]
+    by_file = [m["change_n"] for m in same if point.get("model_sha") and m.get("model_sha") == point["model_sha"]
+               and not (point.get("content_hash") and m.get("content_hash"))]
+    before = [k["change_n"] for k in kept if point.get("started_at") and
+              measure_rules.instant(k["kept_at"]) <= measure_rules.instant(point["started_at"])]
+    return max(by_content) if by_content else max(by_file) if by_file else max(before) if before else None
+
+
+def first_and_latest(points: Iterable[dict[str, Any]], before: str | None = None) -> dict[str, dict[str, bool]]:
+    """Of one target's points on the line of the model in use (each: `key`,
+    `started_at`, `in_use`, `change_n`), which is the first ("before"), which
+    the latest ("after"), and which measured the same model as the point
+    before it (`measured_again`). `before` names the point to call first when
+    it is on the line: a latency target's first kept change's base."""
+    line = sorted((p for p in points if p.get("in_use")),
+                  key=lambda p: (measure_rules.instant(p["started_at"]), p["key"]))
+    first = before if before in {p["key"] for p in line} else line[0]["key"] if line else None
+    out = {p["key"]: {"is_first": False, "is_latest": False, "measured_again": False} for p in points}
+    for n, p in enumerate(line):
+        out[p["key"]] = {"is_first": p["key"] == first, "is_latest": n == len(line) - 1,
+                         "measured_again": n > 0 and p.get("change_n") == line[n - 1].get("change_n")}
+    return out
+
+
+# ---- The kept change that defined what a question rests on ----
+DEFINED_BY_VERSION = 1
+
+
+def defined_by(measurements: Iterable[dict[str, Any]], routes: Iterable[dict[str, Any]],
+               kept: Iterable[str]) -> dict[str, str]:
+    """For each question of one target, the first kept change whose model
+    version has a route for it that lacks no term: the change that defined
+    what the question rests on. A kept change made after it stands on it, so
+    its model version has those routes too, and is not the one.
+
+    `measurements`: the target's stored measurements (`candidate_id`, `role`,
+    `subject_id`, `started_at`); a change's baseline measured the model
+    before it and is left out. `routes`: each route written for a model
+    version (`subject_id`, `qid`, whether it has a `query`, whether it has
+    `missing` entries). `kept`: the changes that stand kept. The first is by
+    when the change was first measured, then by candidate id."""
+    kept = set(kept)
+    whole: dict[str, set[str]] = {}
+    for r in routes:
+        if r.get("qid") and r.get("query") and not r.get("missing"):
+            whole.setdefault(str(r["subject_id"]), set()).add(str(r["qid"]))
+    first: dict[tuple[str, str], Any] = {}
+    for m in measurements:
+        cid = m.get("candidate_id")
+        if not cid or cid not in kept or m.get("role") == "baseline" or not m.get("started_at"):
+            continue
+        at = measure_rules.instant(str(m["started_at"])) if len(str(m["started_at"])) > 4 else str(m["started_at"])
+        for q in whole.get(str(m.get("subject_id") or ""), ()):
+            first[(q, cid)] = min(first.get((q, cid), at), at)
+    out: dict[str, tuple[Any, str]] = {}
+    for (q, cid), at in first.items():
+        if q not in out or (at, cid) < out[q]:
+            out[q] = (at, cid)
+    return {q: cid for q, (_, cid) in sorted(out.items())}
+# ---- A change's tries side by side ----
+# What the Changes page shows of a change beside its effect: each try's answers right on the base and with it,
+# the questions right on every try of a side, and what an answer took in tokens. Stored on the candidate.
+SIDE_BY_SIDE_VERSION = 1
+SIDE_BY_SIDE = ("base_a", "base_b", "cand_a", "cand_b", "baseline_passed", "baseline_out_of", "candidate_passed",
+                "candidate_out_of", "confirm_passed", "confirm_out_of", "kept_confirms", "screened_on_focus",
+                "base_right_every", "base_right_some", "cand_right_every", "cand_right_some",
+                "baseline_tokens_per_answer", "candidate_tokens_per_answer")
+
+
+def question_reading(outcomes: Iterable[str | None]) -> str:
+    """One question over a side's tries: `none` when no try was decided (pass or fail), `every` when every try
+    with an outcome was right, `no_try` when none was, else `some`. An unsure try counts as a try that was not
+    right."""
+    return compare_rules.check_reading(outcomes)["reading"]
+
+
+def tries_side_by_side(runs: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """A change's tries side by side, from its runs (each: `role` baseline, candidate or confirm; `side`; `draft`;
+    `selection`; `answers` {qid: {"outcome": pass|fail|unsure|..., "tokens": int|None}}). Only its counted runs: not
+    voided, not a rerun of chosen questions. A try measured in parts is its parts added up. A change screened on
+    `focus` (its candidate runs answered its focus questions) has its baseline and candidate tries counted on those
+    questions alone, so both sides are the same questions. The confirm check of the kept edits (a draft confirm) is
+    a `kept_confirm`."""
+    runs = list(runs)
+    focus = {q for r in runs if r["role"] == "candidate" and r.get("selection") == "focus" for q in r["answers"]}
+    tries: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for r in runs:
+        role = "kept_confirm" if r["role"] == "confirm" and r.get("draft") else r["role"]
+        tries.setdefault((role, r.get("side") or "a"), []).append(r)
+
+    def counted(role: str, parts: list[dict[str, Any]]) -> dict[str, Any]:
+        on = [a for r in parts for q, a in r["answers"].items() if not (focus and role in ("baseline", "candidate")) or q in focus]
+        with_tokens = [a["tokens"] for a in on if a.get("tokens") is not None]
+        return {"passed": sum(1 for a in on if a["outcome"] == "pass") if on else None, "out_of": len(on) if on else None,
+                "tokens": sum(with_tokens), "token_answers": len(with_tokens)}
+    t = {k: counted(k[0], v) for k, v in tries.items()}
+
+    def pick(role: str, side: str) -> Any:
+        return (t.get((role, side)) or {}).get("passed")
+
+    def of(roles: tuple[str, ...], what: str, how: Any) -> Any:
+        got = [v[what] for (role, _), v in t.items() if role in roles and v[what] is not None]
+        return how(got) if got else None
+
+    def reading(role: str) -> dict[str, int] | None:
+        by_q: dict[str, list[str]] = {}
+        for r in tries.get((role, "a"), []) + tries.get((role, "b"), []) + [x for (ro, s), v in tries.items()
+                                                                              if ro == role and s not in ("a", "b") for x in v]:
+            for q, a in r["answers"].items():
+                if not focus or q in focus:
+                    by_q.setdefault(q, []).append(a["outcome"])
+        if not by_q:
+            return None
+        got = [question_reading(o) for o in by_q.values()]
+        return {"every": got.count("every"), "some": got.count("some")}
+    base, cand = reading("baseline"), reading("candidate")
+
+    def per_answer(role: str) -> float | None:
+        n = sum(v["token_answers"] for (ro, _), v in t.items() if ro == role)
+        return sum(v["tokens"] for (ro, _), v in t.items() if ro == role) / n if n else None
+    return {"base_a": pick("baseline", "a"), "base_b": pick("baseline", "b"), "cand_a": pick("candidate", "a"),
+            "cand_b": pick("candidate", "b"),
+            "baseline_passed": of(("baseline",), "passed", min), "baseline_out_of": of(("baseline",), "out_of", max),
+            "candidate_passed": of(("candidate",), "passed", min), "candidate_out_of": of(("candidate",), "out_of", max),
+            "confirm_passed": of(("confirm", "kept_confirm"), "passed", min),
+            "confirm_out_of": of(("confirm", "kept_confirm"), "out_of", max),
+            "kept_confirms": sum(1 for (role, _) in t if role == "kept_confirm"), "screened_on_focus": bool(focus),
+            "base_right_every": base and base["every"], "base_right_some": base and base["some"],
+            "cand_right_every": cand and cand["every"], "cand_right_some": cand and cand["some"],
+            "baseline_tokens_per_answer": per_answer("baseline"), "candidate_tokens_per_answer": per_answer("candidate")}

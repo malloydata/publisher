@@ -16,16 +16,14 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import * as connection from "../../connection";
-import { storageDestinationFile } from "../../connection_config";
+import * as connection from "../../connections/connection";
+import { storageDestinationFile } from "../../connections/connection_config";
 import * as buildSession from "./materialization_build_session";
 import * as tableOwnership from "./table_ownership";
 import type { Materialization } from "../../../storage/DatabaseInterface";
 import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
-import {
-   runStoreBindingResolverFor,
-   SUPERSEDED_TABLES_KEY,
-} from "../../versions/materialization_scope";
+import { SUPERSEDED_TABLES_KEY } from "../domain/serving_line";
+import { runStoreBindingResolverFor } from "./run_history";
 import type { ManifestEntry } from "../domain/types";
 import { logger } from "../../../logger";
 import { Reclaimer } from "./reclaimer";
@@ -49,7 +47,8 @@ function generation(address: string): ManifestEntry {
       physicalTableName: `${address}__g1`,
       connectionName: "pg",
       storageDestinationName: "lake",
-      extract: { target: `credible.${address}`, address, generation: 1 },
+      generation: 1,
+      extract: { target: `credible.${address}`, address },
    } as ManifestEntry;
 }
 

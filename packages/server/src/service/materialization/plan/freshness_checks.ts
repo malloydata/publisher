@@ -4,8 +4,9 @@
 /**
  * The freshness checks a package's derived plan answers (docs/freshness.md,
  * §3.6): the rules that hold one package's freshness settings consistent
- * with each other. Each is a warning for one release, then a load failure
- * (the load gate's text, load_gate_text.ts, takes them then). The checks on
+ * with each other. Each `enforceable` finding fails the publish and the load
+ * (the load gate's text, load_gate_text.ts, `freshnessGateLines`); a
+ * structural chain link stays a package warning. The checks on
  * `publisher.json`'s own keys are in package_manifest.ts.
  *
  *  1. a schedule together with any window (`freshness-schedule-with-window`);
@@ -28,8 +29,11 @@
  */
 
 import type { BuildPlan } from "../domain/types";
+import type { ExtractPackageWindowMax } from "../domain/extract_generation";
 import {
+   extractMaxBelowPackageWindowMessage,
    freshnessWindowSeconds,
+   isFreshnessFallback,
    refusesPastBound,
    type DeclaredFreshness,
    type FreshnessFallback,
@@ -63,7 +67,7 @@ export interface CheckedMaterialization {
    freshness?: { window?: string; fallback?: string } | null;
 }
 
-/** One check's finding: a package warning now, a load failure later. */
+/** One check's finding: a load failure, or a package warning when it is not enforceable. */
 export interface FreshnessCheckFinding {
    code: string;
    message: string;
@@ -71,7 +75,7 @@ export interface FreshnessCheckFinding {
    model?: string;
    /**
     * False for a chain link that is only structural: it stays a
-    * warning when the others fail the load.
+    * warning, where the others fail the load.
     */
    enforceable: boolean;
 }
@@ -93,6 +97,24 @@ interface CheckInput {
    facts?: FreshnessFacts;
    indexes?: readonly IndexFreshnessFact[];
    materialization?: CheckedMaterialization | null;
+   /**
+    * Resolve the plan's freshness again under `materialization`, from
+    * `facts`, rather than read what the plan was derived under: how a
+    * policy edit is judged before a load derives a plan under it.
+    */
+   underPolicy?: boolean;
+   /**
+    * The package's planned extracts. Each `freshness.max=` the package
+    * default window bounds is held to `materialization`'s window
+    * ({@link extractMaxBelowPackageWindow}).
+    */
+   extracts?: readonly PolicyBoundExtract[];
+}
+
+/** An extract as {@link extractMaxBelowPackageWindow} reads it. */
+export interface PolicyBoundExtract {
+   modelPath: string;
+   packageWindowMax?: ExtractPackageWindowMax;
 }
 
 type Entry = NonNullable<BuildPlan["sources"]>[string];
@@ -137,9 +159,17 @@ interface CheckContext {
 export function freshnessCheckFindings(
    input: CheckInput,
 ): FreshnessCheckFinding[] {
+   const facts = input.facts ?? noFreshnessFacts();
    const ctx: CheckContext = {
-      sources: input.plan?.sources ?? {},
-      facts: input.facts ?? noFreshnessFacts(),
+      sources:
+         input.underPolicy && input.facts
+            ? underPolicy(
+                 input.plan?.sources ?? {},
+                 facts,
+                 input.materialization,
+              )
+            : (input.plan?.sources ?? {}),
+      facts,
       schedule: input.materialization?.schedule ?? null,
       packageWindow: input.materialization?.freshness?.window,
       indexes: input.indexes ?? [],
@@ -152,8 +182,86 @@ export function freshnessCheckFindings(
       ...indexKeys(ctx),
       ...sharedTableMismatch(ctx),
       ...maxBelowWindow(ctx),
+      ...extractMaxBelowPackageWindow(input.extracts ?? [], ctx.packageWindow),
       ...maxBelowScheduleGap(ctx),
    ];
+}
+
+/**
+ * Check 5 on an extract that takes the package default window: its
+ * `freshness.max=` shorter than `packageWindow`. The extract scan reports
+ * it under `publisher.json` as the load read it, and drops the extract; an
+ * extract the scan kept is reported here only under a window a policy
+ * PATCH proposes, which the scan did not see. Its text is the scan's.
+ */
+function extractMaxBelowPackageWindow(
+   extracts: readonly PolicyBoundExtract[],
+   packageWindow: string | undefined,
+): FreshnessCheckFinding[] {
+   const window = packageWindow || undefined;
+   const seconds =
+      window !== undefined ? freshnessWindowSeconds(window) : undefined;
+   if (window === undefined || seconds === undefined) return [];
+   const out: FreshnessCheckFinding[] = [];
+   for (const e of extracts) {
+      const bound = e.packageWindowMax;
+      const max = bound ? freshnessWindowSeconds(bound.max) : undefined;
+      if (!bound || max === undefined || max >= seconds) continue;
+      out.push({
+         code: FRESHNESS_MAX_BELOW_WINDOW_CODE,
+         message: `${bound.subject}: ${extractMaxBelowPackageWindowMessage(bound.max, window)}`,
+         model: e.modelPath,
+         enforceable: true,
+      });
+   }
+   return out;
+}
+
+/**
+ * The plan's tables with their freshness resolved again under
+ * `materialization`, as a derivation would resolve it (plan_layers.ts,
+ * `resolveFreshness`): per field, the table's own declaration, else the
+ * package default; a rollup over a stored base, its base's. A policy
+ * PATCH is judged under the policy it proposes, not the one the plan in
+ * force was derived under. An extract keeps its own.
+ */
+function underPolicy(
+   sources: BuildPlan["sources"],
+   facts: FreshnessFacts,
+   materialization: CheckedMaterialization | null | undefined,
+): BuildPlan["sources"] {
+   const pkg = materialization?.freshness ?? undefined;
+   const pkgFallback = isFreshnessFallback(pkg?.fallback)
+      ? pkg?.fallback
+      : undefined;
+   const resolved = (
+      id: string,
+      seen: Set<string>,
+   ): { window?: string; fallback?: string } | null => {
+      const own = facts.declared[id];
+      const base = facts.follows[id];
+      const under =
+         base !== undefined && !seen.has(base) && sources[base]
+            ? resolved(base, seen.add(base))
+            : { window: pkg?.window || undefined, fallback: pkgFallback };
+      const window = own?.window ?? under?.window;
+      const fallback = own?.fallback ?? under?.fallback;
+      if (window === undefined && fallback === undefined) return null;
+      return {
+         ...(window !== undefined ? { window } : {}),
+         ...(fallback !== undefined ? { fallback } : {}),
+      };
+   };
+   const out: BuildPlan["sources"] = {};
+   for (const [id, entry] of Object.entries(sources)) {
+      out[id] = entry.extract
+         ? entry
+         : ({
+              ...entry,
+              freshness: resolved(id, new Set([id])),
+           } as typeof entry);
+   }
+   return out;
 }
 
 /** Check 1: a schedule with any window. */
@@ -269,8 +377,7 @@ function keysOnFollowers(ctx: CheckContext): FreshnessCheckFinding[] {
             `${nameOf(rollupId, rollup)} declares ${declaredKeys(declared).join(", ")}, ` +
             `but its base "${baseName}" has a stored table, which the rollup ` +
             `follows: it is built from that table in the same run, and takes ` +
-            `its freshness. This release still reads the rollup's keys; the ` +
-            `next fails the load. Remove them; for a rollup that should ` +
+            `its freshness. Remove them; for a rollup that should ` +
             `refresh more slowly than its base, write it as its own ` +
             `#(materialize) source with a longer window.`,
          subject: baseName ?? rollup.name,
@@ -285,8 +392,7 @@ function keysOnFollowers(ctx: CheckContext): FreshnessCheckFinding[] {
          message:
             `"${ext.name}" declares ${ext.keys.join(", ")}, but has no table ` +
             `of its own: it is served from the stored table of "${ext.table}" ` +
-            `and takes that table's freshness. This release still folds its ` +
-            `keys into that table; the next fails the load. Remove them, or ` +
+            `and takes that table's freshness. Remove them, or ` +
             `declare the freshness on "${ext.table}".`,
          subject: ext.name,
          ...(ext.model ? { model: ext.model } : {}),
@@ -382,13 +488,12 @@ function sharedTableMismatch(ctx: CheckContext): FreshnessCheckFinding[] {
                `${nameOf(id, e)}${where(e.modelPath)} (${describeResolved(e)})`,
          )
          .join(", ");
-      const [firstId, first] = sorted[0];
+      const [, first] = sorted[0];
       out.push({
          code: FRESHNESS_SHARED_TABLE_MISMATCH_CODE,
          message:
             `${described} share one stored table (they build the same SQL), ` +
-            `and one stored table has one freshness. This release holds the ` +
-            `table to ${nameOf(firstId, first)}'s. Give them the same ` +
+            `and one stored table has one freshness. Give them the same ` +
             `freshness.window, freshness.max and freshness.fallback.`,
          subject: first.name,
          ...(first.modelPath ? { model: first.modelPath } : {}),
@@ -512,8 +617,7 @@ function declaredKeys(d: DeclaredFreshness): string[] {
 
 /**
  * A plan entry's resolved freshness, compared as durations (`24h` equals
- * `1d`), with no fallback read as `live` and the retired `stale_ok` as
- * `refuse`, and the bound as the table is held to it (twice the window when
+ * `1d`), with no fallback read as `live`, and the bound as the table is held to it (twice the window when
  * it declares no max).
  */
 function resolvedKey(e: Entry): string {

@@ -8,7 +8,7 @@
  * that mints a {@link CallerRunnable}.
  *
  * It reads the model it governs through {@link GovernorHost}, never by
- * importing `../model.ts` (lint rule R3); gate classification goes through
+ * importing `../package/model.ts` (lint rule R3); gate classification goes through
  * {@link GateClassificationDeps}.
  */
 
@@ -17,8 +17,8 @@ import {
    currentSurfaceRule,
    type SurfaceRule,
    withHiddenSourcesBack,
-} from "../surface_view";
-import type { QueryBoundaryPolicy } from "../model_policy";
+} from "./surface_view";
+import type { QueryBoundaryPolicy } from "../model/model_policy";
 import {
    GivenValue,
    isSourceDef,
@@ -41,31 +41,32 @@ import {
    summarizeQueryAccess,
    type EnforcedGates,
    type QueryAudit,
-} from "../access_record";
-import { ceilingRefusal, modelDeclaresCarries } from "../classification";
+} from "./access_record";
+import { ceilingRefusal, modelDeclaresCarries } from "./classification";
 import {
    annotationTexts,
    ownLevelNotes,
    type AnnotationNote,
-} from "../annotations";
+} from "../core/annotations/annotations";
 import {
    containsAuthorizeAnnotationTag,
    type RowLevelGateRejectionCause,
-} from "../authorize";
+} from "./authorize";
 import { gateGivens } from "./gate";
-import { ACCESS_FILTER_ROUTE, AUTHORIZE_ROUTE } from "../authorize_routes";
+import { ACCESS_FILTER_ROUTE, AUTHORIZE_ROUTE } from "./authorize_routes";
 import { OracleGuard } from "./oracle_guard";
-import { parseFilterAnnotation, type FilterDefinition } from "../filter";
+import { parseFilterAnnotation, type FilterDefinition } from "./filter";
 import {
    buildDerivationBaseMap,
    buildJoinBaseMap,
    buildSourceAliasMap,
    collectIdentifierNames,
+   extractRunTargets,
    extractRunTargetSourceName,
    extractRunTargetSourceNames,
    namesOnlyAsPathHeads,
    stripMalloyCommentsAndLiterals,
-} from "../query_text";
+} from "../core/query_text";
 import {
    CallerJoinWalkError,
    collectCallerJoins,
@@ -79,15 +80,16 @@ import {
    type CallerRegion,
    type CallerSource,
    type PreparedQueryIr,
-} from "../caller_joins";
+} from "./caller_joins";
 import {
+   type IrQueryLike,
    preparedQueryView,
    readPreparedQuery,
    resolveStructRef,
    runTargetSourceOf,
    sqlTargetRef,
    queryGivenUsageIds,
-} from "./ir/prepared_query";
+} from "../model/ir/prepared_query";
 import {
    callerMaterializer,
    mintBuildRunnable,
@@ -97,13 +99,13 @@ import {
    type CallerRunnable,
    type CheckedRunnable,
 } from "./governed_runnable";
-import { derivedStructsReachable } from "./ir/source_graph";
-import { givenWhereCodes } from "./ir/compiled_model";
+import { derivedStructsReachable } from "../model/ir/source_graph";
+import { givenWhereCodes } from "../model/ir/compiled_model";
 import {
    arrayQueryJoinRefusal,
    arrayQueryJoins,
    governsAccess,
-} from "./ir/array_query";
+} from "../model/ir/array_query";
 import {
    assertFilterDimensionBindsToDeclaringSource,
    assertGraftedGateBindsToDeclaringSource,
@@ -115,7 +117,7 @@ import {
    type DocumentLocationLike,
    type SiblingModelDefResolver,
    type StageLike,
-} from "../filter_binding_guard";
+} from "./filter_binding_guard";
 // Aliased with an `Impl` suffix because `QueryGovernor` declares private wrapper
 // methods of the same names; without the alias, converting one of them to an
 // arrow-function property would recurse instead of delegating.
@@ -130,7 +132,7 @@ import {
    type GateEntry,
    type GraftScope,
    type RowLevelGraftEntry,
-} from "../gate_classification";
+} from "./gate_classification";
 import {
    recordAuthorizeBypass,
    recordLockDecision,
@@ -139,9 +141,9 @@ import {
    recordInheritedFilterUnverified,
    type AuthorizeBypassEntryPoint,
    type AuthorizeGateSite,
-} from "../../authorize_metrics";
-import { decideLock, type LockOutcome } from "../authorize_lock";
-import { type HydrationRuntime } from "../model_runtime";
+} from "./authorize_metrics";
+import { decideLock, type LockOutcome } from "./authorize_lock";
+import { type HydrationRuntime } from "../model/model_runtime";
 
 /** One caller join the live query reaches, and what it resolves to. */
 type ResolvedCallerJoin = {
@@ -825,6 +827,9 @@ export class QueryGovernor {
             request.boundary.compiledSource,
             request.boundary.query,
          );
+         await this.assertHiddenBasesReadOnlyThroughAuthoredStages(
+            live ?? compiled.runnable,
+         );
          // The LIVE compile keeps the caller's joins; a routed one does not.
          if (request.callerRegion && live) {
             await this.assertCallerJoinsQueryable(live, request.callerRegion);
@@ -966,7 +971,7 @@ export class QueryGovernor {
     * reads a given or cannot say which, is refused with
     * {@link BuildQueryCallerDependentError}. Otherwise the routed runnable
     * comes back as is, branded a `BuildRunnable`, which only
-    * `../build_statement.ts` turns into SQL. The planner's
+    * `./build_statement.ts` turns into SQL. The planner's
     * own refusal of such a query (`extract-caller-dependent`) is the early
     * one; this is the backstop that holds whatever the planner missed.
     */
@@ -2081,6 +2086,9 @@ export class QueryGovernor {
       // A key here means the author declared the source, and its gates were
       // already folded in by name.
       if (this.entryPointGatesBySource.has(entryPoint)) return;
+      // So does an exported named query's own base, hidden or not: `run: q ->
+      // {…}` compiles to it, and the text cannot redefine what `q` reads.
+      if (this.runsExportedQueryOver(entryPoint, query)) return;
       // A re-rooted extract target reads its copy, which no gate covers.
       if (this.host.isExtractTable?.(entryPoint)) return;
       // Ephemeral: denied unless the chain is positively proven.
@@ -2135,7 +2143,7 @@ export class QueryGovernor {
          proven: true,
          gatesByBase: proof.gatedBases.map(
             (base) =>
-               [base, this.entryPointGatesBySource.get(base) ?? []] as const,
+               [base, this.allEntryPointGatesBySource.get(base) ?? []] as const,
          ),
       };
    }
@@ -2251,6 +2259,9 @@ export class QueryGovernor {
          (name) => this.entryPointGatesBySource.has(name),
          REQUEST_CHAIN_MAX_NAMES,
          (name) => this.modelQuerySource(name),
+         // An exported named query's own base may be off the caller's
+         // surface; its gates apply through the derivation all the same (#1161).
+         (name) => this.allEntryPointGatesBySource.has(name),
       );
       if (!chain.proven) {
          return {
@@ -2264,7 +2275,8 @@ export class QueryGovernor {
       return {
          proven: true,
          gatedBases: chain.terminals.filter(
-            (name) => (this.entryPointGatesBySource.get(name)?.length ?? 0) > 0,
+            (name) =>
+               (this.allEntryPointGatesBySource.get(name)?.length ?? 0) > 0,
          ),
       };
    }
@@ -2405,6 +2417,149 @@ export class QueryGovernor {
          });
       }
       throw new BadRequestError(refusal);
+   }
+
+   /**
+    * Whether the `run:` Malloy executes (the last) in `query` names an
+    * exported named query whose own base is `source`: `run: q -> {…}` compiles
+    * to that base, which may be off the surface (#1161).
+    */
+   public runsExportedQueryOver(source: string, query: string): boolean {
+      const last = extractRunTargets(query).at(-1);
+      if (!last || last.connectionCall || !this.isCuratedQuery(last.name)) {
+         return false;
+      }
+      return this.modelQuerySource(last.name) === source;
+   }
+
+   /** Memo for {@link authoredStages}. */
+   private authoredStagesMemo?: Map<string, Set<string>>;
+
+   /**
+    * Every first stage the author wrote, keyed by the `sourceID` of the source
+    * it reads, as compared by
+    * {@link assertHiddenBasesReadOnlyThroughAuthoredStages}: each query node
+    * (a `structRef` with a `pipeline`) anywhere in the on-disk model. Keyed so
+    * a stage passes only over the source it was written over. Query text has
+    * no way to move an authored stage onto another source (`+` and `->` both
+    * keep the query's own base, and a stage the caller writes carries its own
+    * locations), so the key holds by construction rather than by a case a
+    * spec can build.
+    */
+   private authoredStages(): Map<string, Set<string>> {
+      if (this.authoredStagesMemo) return this.authoredStagesMemo;
+      const contents = this.modelDef?.contents ?? {};
+      const stages = new Map<string, Set<string>>();
+      const seen = new Set<object>();
+      const stack: unknown[] = [contents];
+      while (stack.length > 0) {
+         const node = stack.pop();
+         if (!node || typeof node !== "object" || seen.has(node)) continue;
+         seen.add(node);
+         const { structRef, pipeline } = node as IrQueryLike;
+         if (structRef !== undefined && Array.isArray(pipeline)) {
+            const source = sourceIdOf(structRef, contents);
+            const first = stageKey(pipeline[0]);
+            if (source && first) {
+               let forSource = stages.get(source);
+               if (!forSource) stages.set(source, (forSource = new Set()));
+               forSource.add(first);
+            }
+         }
+         for (const child of Object.values(node)) stack.push(child);
+      }
+      this.authoredStagesMemo = stages;
+      return stages;
+   }
+
+   /**
+    * The compiled check that an exported named query is only ever run as
+    * written (#1161). Query text may run `q -> { … }` or derive from `q`, and
+    * the compiled query then reads q's own base, which may be hidden; but
+    * `q + { … }` refines q's own stage against that base, which would read any
+    * field the surface hides. So every query node the caller's compile holds
+    * over a hidden source that an exported query reads must start with a
+    * stage the author wrote, unrefined: a refusal is the boundary's 404. Inert
+    * when the boundary is.
+    */
+   public async assertHiddenBasesReadOnlyThroughAuthoredStages(runnable: {
+      getPreparedQuery(): Promise<unknown>;
+   }): Promise<void> {
+      const { mode, exploresDeclared } = this.queryBoundary;
+      if (mode === "all" || !exploresDeclared) return;
+      const onDisk = this.modelDef?.contents;
+      if (!onDisk) return;
+      let view: Awaited<ReturnType<typeof readPreparedQuery>>;
+      try {
+         view = await readPreparedQuery(runnable);
+      } catch {
+         // A query that does not compile is refused on that compile.
+         return;
+      }
+      // Only the sources an exported query reads are reachable this way.
+      const exportedBases = new Set(
+         (this.queries ?? [])
+            .filter((q) => q.name !== undefined && this.isCuratedQuery(q.name))
+            .map((q) => q.sourceName)
+            .filter((name): name is string => typeof name === "string"),
+      );
+      if (exportedBases.size === 0) return;
+      const compiled = view.modelDef?.contents ?? {};
+      // The on-disk source a name or struct is, when it is one: a caller's
+      // own declaration under a hidden name is not.
+      const declared = (ref: unknown): string | undefined => {
+         const struct =
+            typeof ref === "string" ? (compiled[ref] ?? onDisk[ref]) : ref;
+         if (!struct || typeof struct !== "object") return undefined;
+         const { as, name, sourceID } = struct as {
+            as?: unknown;
+            name?: unknown;
+            sourceID?: unknown;
+         };
+         const key = typeof ref === "string" ? ref : (as ?? name);
+         if (typeof key !== "string") return undefined;
+         const own = onDisk[key] as { sourceID?: unknown } | undefined;
+         return own && own.sourceID === sourceID ? key : undefined;
+      };
+      const seen = new Set<object>();
+      const stack: unknown[] = [view.query];
+      while (stack.length > 0) {
+         const node = stack.pop();
+         if (!node || typeof node !== "object" || seen.has(node)) continue;
+         seen.add(node);
+         const { structRef, pipeline } = node as IrQueryLike;
+         if (structRef !== undefined && Array.isArray(pipeline)) {
+            const base = declared(structRef);
+            if (
+               base !== undefined &&
+               exportedBases.has(base) &&
+               !this.host.isCuratedSource(base) &&
+               !this.authoredStages()
+                  .get(sourceIdOf(base, onDisk) ?? "")
+                  ?.has(stageKey(pipeline[0]) ?? "")
+            ) {
+               throw this.notQueryable(
+                  "Query target is not queryable.",
+                  true,
+                  "source",
+                  base,
+               );
+            }
+         }
+         for (const [key, child] of Object.entries(node)) {
+            // A caller's own declaration, named by string, is read too; an
+            // on-disk one is the author's.
+            if (
+               key === "structRef" &&
+               typeof child === "string" &&
+               declared(child) === undefined
+            ) {
+               stack.push(compiled[child]);
+               continue;
+            }
+            stack.push(child);
+         }
+      }
    }
 
    private modelQuerySource(name: string): string | undefined {
@@ -4184,4 +4339,22 @@ export class BuildQueryCallerDependentError extends Error {
       );
       this.name = "BuildQueryCallerDependentError";
    }
+}
+
+/** The `sourceID` of a `structRef`: a `contents` name or an inline struct. */
+function sourceIdOf(
+   ref: unknown,
+   contents: Record<string, unknown>,
+): string | undefined {
+   const struct = typeof ref === "string" ? contents[ref] : ref;
+   const id = (struct as { sourceID?: unknown } | undefined)?.sourceID;
+   return typeof id === "string" ? id : undefined;
+}
+
+/** A stage compared by content, its own source locations left out. */
+function stageKey(stage: unknown): string | undefined {
+   if (!stage || typeof stage !== "object") return undefined;
+   return JSON.stringify(stage, (key, value: unknown) =>
+      key === "location" ? undefined : value,
+   );
 }

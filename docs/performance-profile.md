@@ -139,7 +139,7 @@ provider, so `get_context` index builds were not exercised; `notifyPackageLoaded
 a millisecond.)
 
 **The build plan** (`src/service/build_plan.ts:881`, `compilePackageBuildPlan`, called from
-`Package.loadViaWorker`, `src/service/package.ts:1318`) loops over every `.malloy` file and compiles
+`Package.loadViaWorker`, `src/service/package/package.ts:1318`) loops over every `.malloy` file and compiles
 it with a fresh runtime (`Model.getModelRuntime` → `runtime.loadModel(...).getModel()`), the same
 compile the worker just finished. The compile trace counts 12 compiles per medium load (every file)
 taking 332 ms of wall time, and 28 per large load. For a model without `##! experimental.persistence`
@@ -147,8 +147,8 @@ the loop then `continue`s (`build_plan.ts`, the `modelTag.has("experimental", "p
 check), so for `gen` and `storefront`, which declare no persist sources, all of it is discarded. The
 in-code comment above the call already notes the duplicate compile.
 
-**Render-tag validation** (`src/service/model.ts:6072`, called per model from
-`Package.hydrateWorkerModels`, `src/service/package.ts:983`) prepares every annotated view and named
+**Render-tag validation** (`src/service/package/model.ts:6072`, called per model from
+`Package.hydrateWorkerModels`, `src/service/package/package.ts:983`) prepares every annotated view and named
 query compile-only and runs the renderer's validator on the result: 268 prepares per medium load and
 1,164 per large one. Each prepare `await`s, but nothing in it does I/O, so the whole loop for one
 model runs as one macrotask: the large `index.malloy`, which re-exports all 144 sources, is a single
@@ -157,7 +157,7 @@ in the large-package main-thread profile `QueryModelImpl` construction is 27.8 %
 940 ms per load (6 points of it are `randomUUID`, one per field node).
 
 **The load metric stops early.** `malloy_package_load_duration` is recorded
-(`src/service/package.ts:1263`) before `discoverReports` and the build plan run, which is why the
+(`src/service/package/package.ts:1263`) before `discoverReports` and the build plan run, which is why the
 baseline's server-side load time (611 ms medium, 3.9 s large) is well under the HTTP time (952 ms,
 5.6 s).
 
@@ -173,8 +173,8 @@ With the profiler on, a medium load costs ~530 ms of main-thread CPU against ~43
 | — `GlobalNameSpace` → `getDialectFunctions` (`lang/ast/types/global-name-space.js:17`) |  9.0 % | 2.0 % |
 | `getPreparedResult` (`api/foundation/core.js:1504`), render-tag prepares               | 10.5 % |       |
 | — `QueryModelImpl` construction (`model/query_model_impl.js:26`)                       |  7.7 % |       |
-| `validateRenderTags` (`src/service/model.ts`), sync part                               |  8.5 % |       |
-| `collectGivenRefs` (`src/service/given.ts:311`), via report facts                      |  3.9 % | 1.5 % |
+| `validateRenderTags` (`src/service/package/model.ts`), sync part                               |  8.5 % |       |
+| `collectGivenRefs` (`src/service/governance/given.ts:311`), via report facts                      |  3.9 % | 1.5 % |
 | `randomUUID` (native, from `QueryNode`)                                                |        | 1.8 % |
 
 Nearly all of the main thread's load work is Malloy compiling and preparing, and nearly all of that
@@ -201,7 +201,7 @@ plateau (~530 req/s including report reads, which skip DuckDB). Neither is a Pub
 query gate (`PUBLISHER_MAX_CONCURRENT_QUERIES=32`) admits all 32, and the main thread is 9–33 % busy.
 
 The cause is in how the package's sandbox is built: `Package.buildPackageMalloyConfig`
-(`src/service/package.ts:3938`) gives each package one `:memory:` DuckDB, and
+(`src/service/package/package.ts:3938`) gives each package one `:memory:` DuckDB, and
 `@malloydata/db-duckdb`'s `DuckDBConnection` holds a single `this.connection` that every query runs
 on. DuckDB runs one statement per connection at a time. It parallelizes inside a query, which is
 why one gen query at a time already keeps ~8 cores busy and why the server never uses more than ~10
@@ -250,12 +250,12 @@ Worker CPU profiles (`analyze.ts` on `*.worker1.cpuprofile`; medium: 457 ms of C
 | `Malloy.compile`                                                              |       77.9 % |      75.3 % |
 | — ANTLR parse (`runMalloyParser`)                                             |       56.2 % |      56.8 % |
 | `postMessage` (structured clone of the result to the main thread)             |        8.2 % |      10.8 % |
-| `modelInfoOf` → Malloy `modelDefToModelInfo` (`src/service/model_info.ts:15`) |        7.4 % |       8.0 % |
-| `collectRetiredRouteMarkers` (`src/service/gate_classification.ts`)           |        5.4 % |       5.0 % |
-| `collectSourceInfos` (`src/service/source_extraction.ts`)                     |        4.1 % |             |
+| `modelInfoOf` → Malloy `modelDefToModelInfo` (`src/service/model/model_info.ts:15`) |        7.4 % |       8.0 % |
+| `collectRetiredRouteMarkers` (`src/service/governance/gate_classification.ts`)           |        5.4 % |       5.0 % |
+| `collectSourceInfos` (`src/service/model/source_extraction.ts`)                     |        4.1 % |             |
 
 Parsing is more than half the worker. Much of it is parsing the same text again:
-`compileMalloyModel` (`src/package_load/package_load_worker.ts:830`) builds a fresh `Runtime`, with
+`compileMalloyModel` (`src/service/package/load/package_load_worker.ts:830`) builds a fresh `Runtime`, with
 no cache, for every model file (`buildRuntimeForModel`, line 803), and `loadPackage` compiles all
 files at once with `Promise.all` (line 1282). In the medium package `base.malloy` is translated once
 for every file that imports it, directly or through `index.malloy` (12 times), and each `model_NN`
@@ -300,18 +300,18 @@ query, busy ~21 %.
 | `getQuery` (`src/controller/query.controller.ts`)                                                                |     32.5 % |            |
 | `Malloy.compile` of the query text                                                                               |     30.1 % |     22.7 % |
 | — `GlobalNameSpace` → `getDialectFunctions`, rebuilt for every document                                          |     17.6 % |     10.3 % |
-| `Model.carriesReportTag` → `getReportModelFacts` → `readReportModelFacts` (`src/service/report_manifest.ts:613`) | **20.5 %** |          — |
-| — `collectGivenRefs` (`src/service/given.ts:311`)                                                                |     13.4 % |            |
+| `Model.carriesReportTag` → `getReportModelFacts` → `readReportModelFacts` (`src/service/reports/report_manifest.ts:613`) | **20.5 %** |          — |
+| — `collectGivenRefs` (`src/service/governance/given.ts:311`)                                                                |     13.4 % |            |
 | `getPreparedResult` (SQL generation)                                                                             |      8.4 % |     28.1 % |
 | — `QueryModelImpl` construction, rebuilt for every query                                                         |      8.3 % | **21.1 %** |
 | render-tag validation of each result (`@malloydata/render-validator`, renderer `setResult`)                      |     10.9 % |            |
-| `collectCallerJoins` / `assertEveryCallerJoinPlaced` (`src/service/caller_joins.ts:203`)                         |            |      9.2 % |
+| `collectCallerJoins` / `assertEveryCallerJoinPlaced` (`src/service/governance/caller_joins.ts:203`)                         |            |      9.2 % |
 | row conversion (`rowDataToDate`, luxon)                                                                          |      3.4 % |      8.9 % |
 | express, body parsing, logging, metrics                                                                          |      < 3 % |      < 2 % |
 
 Three of these are the same work done again on every request:
 
-- **`carriesReportTag`** (`src/service/model.ts:5830`) is called on every query
+- **`carriesReportTag`** (`src/service/package/model.ts:5830`) is called on every query
   (`query.controller.ts:165`, and the MCP `execute_query` tool) to filter render logs, and re-derives
   the model's report facts from the whole `ModelDef` each time. The model is immutable once
   hydrated.

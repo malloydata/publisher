@@ -16,8 +16,8 @@
  * Pure.
  */
 
-import { doubleQuotedString, identifier } from "../../malloy_text";
-import { lexAll } from "../../malloy_lexer_core";
+import { doubleQuotedString, identifier } from "../../core/malloy_text";
+import { lexAll } from "../../core/malloy_lexer_core";
 import { isName } from "./malloy_lexer";
 import { definitionCutAt } from "./definition_cut";
 

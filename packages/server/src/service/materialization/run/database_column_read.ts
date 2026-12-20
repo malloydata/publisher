@@ -23,15 +23,15 @@
  */
 
 import { runBounded } from "../domain/bounded_pool";
-import { runAsInternalStatement } from "../../duckdb_lockdown";
+import { runAsInternalStatement } from "../../duckdb/duckdb_lockdown";
 import type { Connection } from "@malloydata/malloy";
 import { isTransientDatabaseError } from "../../../transient_database_errors";
 import { BadRequestError, sessionBrokerRefusal } from "../../../errors";
 import { causeChain } from "../../../driver_errors";
-import { packageLoadDeadlineEpochMs } from "../../package_load_deadline";
+import { packageLoadDeadlineEpochMs } from "../../core/package_load_deadline";
 import { errMessage } from "../../../utils";
-import { TablePath } from "../../quoting";
-import { connectionTypeOf } from "../../connection_type";
+import { TablePath } from "../../core/quoting";
+import { connectionTypeOf } from "../../connections/connection_type";
 import {
    ducklakeStoresAsDouble,
    spelledNativeType,
@@ -41,7 +41,12 @@ import { dialectReadsCollations, spelledType } from "../domain/column_contract";
 import { diffColumns } from "../domain/column_diff";
 import { NATIVE_SCHEMA_ROW_LIMIT } from "./database_native_types";
 import { redactConnectionSecrets } from "./connection_redaction";
-import { inMetadataLane, withStatementDeadline } from "../../sessions/scope";
+import {
+   inMetadataLane,
+   WAIT_DEADLINE_GRACE_MS,
+   withSessionWaitDeadline,
+   withStatementDeadline,
+} from "../../sessions/scope";
 import { type TableCollations } from "../domain/collation";
 import {
    type CatalogBatch,
@@ -570,6 +575,25 @@ interface MovedTable {
 }
 
 /**
+ * Whether `tableName` on `connection` lives in a DuckLake catalog, decided as
+ * a catalog read of its columns decides it ({@link ducklakeTablesOf}): a
+ * database build into one stores a 128-bit integer as DECIMAL(38,0), which
+ * DuckLake keeps exactly, where it would store it as a DOUBLE.
+ */
+export async function isDuckLakeTable(
+   connection: ReadConnection,
+   tableName: string,
+): Promise<boolean> {
+   const parts = TablePath.parts(tableName, connection.dialectName);
+   if (!parts) return false;
+   const batches = nativeTypeCatalogBatches(
+      [{ key: tableName, parts }],
+      connection.dialectName,
+   );
+   return (await ducklakeTablesOf(connection, batches)).has(tableName);
+}
+
+/**
  * The keys of `tables` that live in a DuckLake catalog. Every table of a
  * `ducklake` connection does; on a DuckDB connection, a table does when its
  * catalog (its path's first part, else the session's current database) is
@@ -835,7 +859,12 @@ export class CatalogReadTimeout extends Error {
 function withTimeout<T>(read: () => Promise<T>, ms: number): Promise<T> {
    return withStatementDeadline(
       ms,
-      () => inMetadataLane("bind", read),
+      () =>
+         withSessionWaitDeadline(
+            ms,
+            () => inMetadataLane("bind", read),
+            WAIT_DEADLINE_GRACE_MS,
+         ),
       (waitingForSession) => new CatalogReadTimeout(ms, waitingForSession),
    );
 }

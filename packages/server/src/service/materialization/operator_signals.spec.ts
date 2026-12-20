@@ -28,7 +28,7 @@ import {
    reportedVariantCompile,
 } from "./serve/compile_timing";
 import { ReadBudget } from "./simulation_facts";
-import { countingExclusions } from "../model_serving";
+import { countingExclusions } from "../query/model_serving";
 
 let harness: MetricsHarness;
 
@@ -153,7 +153,7 @@ describe("a simulation's read budget", () => {
 describe("the legs' compile reports", () => {
    it("reaches the observer the pipeline installs, which times and counts it", async () => {
       // query_serving.ts installs the production observer on import.
-      await import("../query_serving");
+      await import("../query/query_serving");
       compileStarted("served")("worker", "compiled");
       await reportedVariantCompile("view", async () => ({ error: "boom" }));
       // A refusal never compiled: not reported.

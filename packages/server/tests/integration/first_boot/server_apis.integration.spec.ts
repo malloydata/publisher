@@ -28,7 +28,7 @@ import {
    statusWithHost,
 } from "../../harness/spawn_server";
 
-const SERVER_ENTRY = join(import.meta.dir, "../../../src/server.ts");
+const SERVER_ENTRY = join(import.meta.dir, "../../../src/boot/server.ts");
 
 async function answers(url: string): Promise<number | null> {
    try {
@@ -336,7 +336,7 @@ describe("role and adminApiEnabled", () => {
       expect(code).not.toBe(0);
       expect(output).toContain("adminApiEnabled from ");
       expect(output).toContain(
-         'expected a boolean (true/false, 1/0, yes/no or on/off), got "no"',
+         'expected true or false as a JSON boolean, or a ${VAR} reference to one, got "no"',
       );
    });
 });

@@ -27,6 +27,7 @@
  * some tables.
  */
 
+import { spyOnDuckDB } from "../../../src/test_helpers/duckdb_prototype_spy";
 import { contractFor } from "../../../src/test_helpers/contract_fixture";
 import {
    afterAll,
@@ -35,20 +36,19 @@ import {
    expect,
    it,
    setDefaultTimeout,
-   spyOn,
 } from "bun:test";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import * as path from "path";
-import { unrecordedAudit } from "../../../src/service/access_record";
+import { unrecordedAudit } from "../../../src/service/governance/access_record";
 import { capturedNativeSchema } from "../../../src/service/materialization/run/database_native_types";
-import { Environment } from "../../../src/service/environment";
-import { parsePackageName } from "../../../src/service/identity";
+import { Environment } from "../../../src/service/environment/environment";
+import { parsePackageName } from "../../../src/service/core/identity";
 import { MaterializationService } from "../../../src/service/materialization/run/materialization_service";
-import { QueryPrivileges } from "../../../src/service/model_query_request";
-import type { Package } from "../../../src/service/package";
+import { QueryPrivileges } from "../../../src/service/query/model_query_request";
+import type { Package } from "../../../src/service/package/package";
 import type { ResourceRepository } from "../../../src/storage/DatabaseInterface";
 import type { DuckDBConnection as StorageDuckDB } from "../../../src/storage/duckdb/DuckDBConnection";
-import { __setPackageLoadPoolForTests } from "../../../src/package_load/package_load_pool";
+import { __setPackageLoadPoolForTests } from "../../../src/service/package/load/package_load_pool";
 import {
    freshLoadPool,
    loadFixture,
@@ -118,7 +118,7 @@ async function ask(
    modelPath: string,
    query: string,
 ): Promise<Answer> {
-   const spy = spyOn(DuckDBConnection.prototype, "runSQL");
+   const spy = spyOnDuckDB("runSQL");
    try {
       const result = await pkg
          .getModel(modelPath)!

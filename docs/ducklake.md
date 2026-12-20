@@ -288,7 +288,8 @@ curl -s -X POST $A/catalogs -H 'Content-Type: application/json' \
 
 # Copy a CSV that sits under the data path into main.orders (201 created, 200 replaced;
 # add `If-None-Match: *` to refuse a table that exists; with an `Idempotency-Key`, a resend of a create
-# that committed answers 201 again instead of 412).
+# that committed answers 201 again instead of 412; a replace spelled in another case, `Orders`, answers
+# 409 TABLE_NAME_CASE_CONFLICT rather than rename the table).
 curl -s -X PUT $A/catalogs/sales/schemas/main/tables/orders -H 'Content-Type: application/json' \
   -d '{"source": {"uri": "/srv/lake/sales/uploads/orders.csv", "format": "csv"}}'
 
@@ -573,7 +574,7 @@ inlined rows answers zeros and commits nothing. The rewrite has no per-call boun
 `422 LOAD_TOO_LARGE`, so compact before the files pile up. It is let in as a load is, one write of a table
 at a time: a load slot, waited on for up to 60 seconds, then the table's lock, never waited on
 (`503 LOAD_BUSY`). It refuses a schema a storage destination writes (`409 SCHEMA_IS_DESTINATION`), `main`
-included when a destination builds there, and a table that does not exist is `404`.
+included when a destination builds there, but not a sync's schema, and a table that does not exist is `404`.
 
 A compaction commits up to three snapshots: the flush's own (no author or message, and only when the table
 held inlined rows), then the rewrite's and the merge's, each by `publisher-admin` with the message `compact
@@ -624,7 +625,8 @@ Publisher builds the schema a storage destination builds into (`destinationSchem
 sets none), so the admin API refuses a table PUT or a load there with `409 SCHEMA_IS_DESTINATION`, naming
 the destination: a table a person wrote there would feed the rebuild of an incompatible table and could
 be served as the build's. A table DELETE there is refused the same way (from 0.26.0; earlier releases
-allowed it). While a run record of a package names the table (an extract's generation, or a stored table an
+allowed it). The schema an environment's sync lands in (the sync's name) is refused the same way from 0.27.3, for a
+table PUT, a load, a table DELETE and a schema DELETE, naming the environment and the schema; a compaction is allowed. While a run record of a package names the table (an extract's generation, or a stored table an
 earlier release built there), drop it with the serving API's `drop-storage-materialized-table`, which checks
 whether the package still serves it; that route answers `404 TABLE_NOT_FOUND` for a table no run record names,
 which the admin table DELETE drops on an admin-only listener (`role: admin`), where no environment
@@ -658,13 +660,18 @@ serving API's refusal of the same name ([the drop route](materialization.md#the-
 This holds on an admin-only listener too, because it reads the mark from the catalog, not from the loaded
 environments. Write another table. To drop the build's table, use the package's drop route on the serving
 API, which checks whether the package still serves it; a table DELETE here does not, so a DELETE followed by a
-write leaves the package serving the new rows. A table PUT that creates a table, and a table PUT or load into
-a table whose comment is not a mark (an extract's `extract <address> g<n>` comment is not one), are not
-affected.
+write leaves the package serving the new rows. An extract's generation tables and each address's
+`<address>__head` table carry the mark too, written in the build's transaction; the answer for a generation
+table names the serving API's `drop-storage-materialized-table` route, and for a head table says that no
+route drops it. A table PUT that creates a
+table, and a table PUT or load into a table whose comment is not a mark, are not affected.
 
-Not covered: an extract's generation tables, which carry no mark, so on an admin-only listener nothing
-protects them; a table whose build could not write its mark (the mark is best-effort); and a compaction or a
-schema DELETE, which only `SCHEMA_IS_DESTINATION` refuses. The check is not atomic with the write, in two
+Not covered: an extract generation or head table an earlier release built, which carries no mark until a build
+of its address writes one (a head table at any build, an incremental generation table at its next delta). A full
+generation is written once, so a legacy full-generation table stays unmarked until a later generation replaces it
+and it is reclaimed; a table whose
+build could not write its mark (the mark is best-effort); and a compaction or a schema DELETE, which only
+`SCHEMA_IS_DESTINATION` refuses. The check is not atomic with the write, in two
 ways. It is its own query before the write's transaction begins, with the session's setup (attach, settings,
 lockdown) between them, so a build that replaces the table in that window is overwritten; a build that commits
 after the transaction began fails a load with `409 LOAD_CONFLICT`, and a table PUT's commit failure answers
@@ -744,12 +751,12 @@ because it is not a single SELECT never ran and is not. A statement that fails i
 `status: "ok"`.
 
 The main API's storage-destination routes (`GET …/storageDestinations/{dest}/schemas/{schema}/tables`
-and `POST …/fileCleanups`) are deprecated: the admin API's catalog, table and snapshot resources replace
-them, and they will be removed. A table in a destination's build schema (its `destinationSchema`, or `main`
+and `POST …/fileCleanups`) were removed in 0.27.0: the admin API's catalog, table and snapshot resources
+replace them. A table in a destination's build schema (its `destinationSchema`, or `main`
 when it sets none) is dropped with `drop-storage-materialized-table` while a run record of a package names it
 (an extract's generation, or a stored table an earlier release built there); the admin API's
 `DELETE /catalogs/{catalog}/schemas/{schema}/tables/{table}` refuses it (`409 SCHEMA_IS_DESTINATION`, from
-0.26.0) while an environment on that server holds the destination, and drops one no run record names on an
+0.26.0; for a sync's schema, from 0.27.3) while an environment on that server holds the destination (or the sync), and drops one no run record names on an
 admin-only listener (`role: admin`). A table in any other schema of the catalog is dropped with
 that admin `DELETE`.
 
@@ -839,7 +846,7 @@ regardless of policy or network.
 
 This baked set is defined in one place — the `EXTENSIONS` array in
 [`packages/server/scripts/bake-duckdb-extensions.js`](../packages/server/scripts/bake-duckdb-extensions.js),
-which mirrors the runtime install sites in `packages/server/src/service/connection.ts`. The CI smoke
+which mirrors the runtime install sites in `packages/server/src/service/connections/connection.ts`. The CI smoke
 test loads every baked extension with the network disabled (`docker run --network none`), so the set
 can't silently drift from what the server actually loads. On the **stock published image**, this is
 what's pre-provisioned. Under `local-only` the boundary is not this list but **whatever signed

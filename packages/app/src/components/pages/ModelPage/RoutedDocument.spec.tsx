@@ -301,28 +301,6 @@ describe("RoutedDocument", () => {
       expect(screen.queryByTestId("not-found")).toBeNull();
    });
 
-   it("redirects a deprecated dashboards/<name> alias to the grid report's path, keeping the query", () => {
-      listing.reports = [
-         { path: "notebooks/overview.malloy", layout: "linear" },
-         { path: "team/overview.malloy", layout: "grid" },
-      ];
-      mount("dashboards/overview", false, "?region=west");
-      expect(screen.getByTestId("where").textContent).toBe(
-         "/env/pkg/team/overview?region=west",
-      );
-   });
-
-   it("redirects a deprecated notebooks/<name> alias in edit mode to the linear report's ?edit route", () => {
-      listing.reports = [
-         { path: "team/overview.malloy", layout: "grid" },
-         { path: "notes/overview.malloy", layout: "linear" },
-      ];
-      mount("notebooks/overview", true);
-      expect(screen.getByTestId("where").textContent).toBe(
-         "/env/pkg/notes/overview?edit",
-      );
-   });
-
    it("redirects the legacy <path>/edit route to <path>?edit, keeping the query", () => {
       listing.reports = [{ path: "sales/q3.malloy", layout: "grid" }];
       mount("sales/q3/edit", false, "?region=west");
@@ -341,20 +319,9 @@ describe("RoutedDocument", () => {
       );
    });
 
-   it("lists the reports an ambiguous alias names rather than picking one", () => {
-      listing.reports = [
-         { path: "b/overview.malloy", layout: "grid" },
-         { path: "a/overview.malloy", layout: "grid" },
-      ];
+   it("draws not-found for an unlisted path, an old dashboards/<name> alias included (removed in 0.27.0)", () => {
+      listing.reports = [{ path: "team/overview.malloy", layout: "grid" }];
       mount("dashboards/overview");
-      expect(screen.getByText("More than one report is named overview"));
-      expect(
-         screen.getAllByRole("link").map((a) => a.getAttribute("href")),
-      ).toEqual(["/env/pkg/a/overview", "/env/pkg/b/overview"]);
-   });
-
-   it("draws not-found for an alias nothing has, and for an unlisted path", () => {
-      mount("dashboards/absent");
       expect(screen.getByTestId("not-found"));
    });
 
@@ -384,14 +351,6 @@ describe("RoutedDocument", () => {
       mountPinned("sales/q3/edit", false, "?region=west");
       expect(screen.getByTestId("where").textContent).toBe(
          "/env/pkg/1.0.0/sales/q3?edit&region=west",
-      );
-   });
-
-   it("keeps the version on a deprecated dashboards/<name> redirect", () => {
-      listing.reports = [{ path: "team/overview.malloy", layout: "grid" }];
-      mountPinned("dashboards/overview", false, "?region=west");
-      expect(screen.getByTestId("where").textContent).toBe(
-         "/env/pkg/1.0.0/team/overview?region=west",
       );
    });
 

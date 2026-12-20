@@ -25,7 +25,7 @@ type: mz_dim__served is {
 import "raw.malloy"
 
 #(materialize) name="mz_dim_database"
-source: mz_dim is duckdb.virtual('d97e22c42cac6734195188c4a825c6947067a776f362f519546a5e1190f1d900')::mz_dim__served extend {
+source: mz_dim is duckdb.virtual('9e2a07c29737d9a76a49b08fcf6a223f9abaa9c6102852aa2461c7bd30869a19')::mz_dim__served extend {
   private rename:
     id__stored is id
   dimension:
@@ -34,7 +34,7 @@ source: mz_dim is duckdb.virtual('d97e22c42cac6734195188c4a825c6947067a776f362f5
 }
 
 #(materialize)
-source: mz_fact is duckdb.virtual('eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb')::mz_fact__served extend {
+source: mz_fact is duckdb.virtual('18dc0a59a7f20bc0150d5b9265161680752ee4cd6b44b63db73e4785f65d1361')::mz_fact__served extend {
   private rename:
     id__stored is id
     customer_id__stored is customer_id

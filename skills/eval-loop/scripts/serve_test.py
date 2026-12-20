@@ -2,7 +2,7 @@
 """Tests for serve.py: when it seeds the store, and how it warms retrieval.
 
 `--init` used to be passed on every start. It sets `force=true` on
-`initializeSchema`, whose `dropAllTables` list includes `entity_embeddings`, so
+`initializeSchema`, whose `dropAllTables` list included the retrieval index, so
 each restart wiped the semantic retrieval index. The sync that rebuilds it is
 lazy and non-blocking, so `get_context` calls arriving during the rebuild fall
 back to lexical retrieval without recording that they did -- a measurement
@@ -453,7 +453,7 @@ class Roles(unittest.TestCase):
         """Every search number of two paid runs was measured with no chat model configured, and nothing told
         the person who started the server. The harness does not refuse: it says it, where a person will see."""
         note = serve.picker_note({}, None)
-        self.assertEqual(note, "  ! get_context is serving each target's top 2 measures and top 5 dimensions: no model "
+        self.assertEqual(note, "  ! get_context is serving each target's top 3 measures and top 5 dimensions: no model "
                                "picks. Set PUBLISHER_RETRIEVAL_LLM_PROVIDER, _MODEL and _API_KEY to turn the picker on.")
         self.assertIsNone(serve.picker_note({"PUBLISHER_RETRIEVAL_LLM_PROVIDER": "anthropic"}, None))
         # The config file can name the model too (`retrieval.llm`).
@@ -605,18 +605,25 @@ class Roles(unittest.TestCase):
 
 
 class WatchNote(unittest.TestCase):
-    """--watch-env mounts in place only on a start that seeds the store."""
+    """Before 0.28.0, --watch-env mounts in place only on a start that seeds the store."""
 
-    def test_a_preserved_root_is_warned(self):
-        note = serve.watch_note("evals", seed=False)
+    OLD = "0.27.0"
+
+    def test_a_preserved_root_is_warned_on_an_older_release(self):
+        note = serve.watch_note("evals", seed=False, version=self.OLD)
         self.assertIn("--reinit", note)
         self.assertIn("immutable version", note)
 
+    def test_from_0_28_a_preserved_root_is_not(self):
+        """0.28.0 serves a watched package from its source on any boot."""
+        self.assertIsNone(serve.watch_note("evals", seed=False))
+        self.assertIsNone(serve.watch_note("evals", seed=False, version="0.28.0"))
+
     def test_a_seeding_start_is_not(self):
-        self.assertIsNone(serve.watch_note("evals", seed=True))
+        self.assertIsNone(serve.watch_note("evals", seed=True, version=self.OLD))
 
     def test_no_watch_env_is_not(self):
-        self.assertIsNone(serve.watch_note(None, seed=False))
+        self.assertIsNone(serve.watch_note(None, seed=False, version=self.OLD))
 
     def test_a_root_first_served_watching_gets_no_warning(self):
         """Paid run 9b: the warning told a conductor to pass --reinit on a root whose package was already
@@ -626,11 +633,11 @@ class WatchNote(unittest.TestCase):
         src.mkdir()
         env = root / "publisher_data" / "evals"
         env.mkdir(parents=True)
-        self.assertIsNotNone(serve.watch_note("evals", seed=False, root=root))  # no package yet
+        self.assertIsNotNone(serve.watch_note("evals", seed=False, root=root, version=self.OLD))  # no package yet
         (env / "pkg").symlink_to(src)
-        self.assertIsNone(serve.watch_note("evals", seed=False, root=root))
+        self.assertIsNone(serve.watch_note("evals", seed=False, root=root, version=self.OLD))
         (env / "copied").mkdir()
-        self.assertIsNotNone(serve.watch_note("evals", seed=False, root=root))
+        self.assertIsNotNone(serve.watch_note("evals", seed=False, root=root, version=self.OLD))
 
 
 class WarmByDefault(unittest.TestCase):

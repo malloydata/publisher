@@ -34,8 +34,16 @@ const STUBS = {
       getEnvironment: async () => ({ serialize: () => ({ name: "e" }) }),
       addEnvironment: async () => ({ serialize: () => ({ name: "e" }) }),
       updateEnvironment: async () => ({ serialize: () => ({ name: "e" }) }),
+      serializeEnvironment: async () => ({ name: "e" }),
    },
    themeStore: { isReady: () => false },
+   watchModeController: {
+      current: () => ({
+         enabled: false,
+         environmentName: "",
+         watchingPath: "",
+      }),
+   },
    connectionController: {
       listConnections: async () => [{ name: "c" }],
       getConnection: async () => ({ name: "c" }),
@@ -148,6 +156,8 @@ describe("build role guard", () => {
                code: 403,
                message: expect.stringContaining("role"),
                reason: "ROLE_NOT_SERVING",
+               retry: "other_replica",
+               scope: "copy",
             });
          }
       } finally {

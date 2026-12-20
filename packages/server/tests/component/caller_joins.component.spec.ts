@@ -6,7 +6,7 @@
 // grafted into the caller join's ON, and a source off the query boundary is
 // unreachable. Author (model-declared) joins keep the entry-point-only rule.
 
-import { unrecordedAudit } from "../../src/service/access_record";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { Connection, GivenValue } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -17,13 +17,13 @@ import {
    internalErrorToHttpError,
    NotQueryableError,
 } from "../../src/errors";
-import { Model, ModelPolicy } from "../../src/service/model";
+import { Model, ModelPolicy } from "../../src/service/package/model";
 import { governorOf } from "../../src/test_helpers/governor";
 import {
    seededDuckdb,
    writeTempPackage,
 } from "../../src/test_helpers/temp_package";
-import { QueryPrivileges } from "../../src/service/model_query_request";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
 
 let PKG_DIR: string;
 let removePkgDir: () => void;
@@ -1098,11 +1098,22 @@ describe("a caller join under an author named-query run target", () => {
       ]);
    });
 
-   it("holds the join to the boundary", async () => {
-      await expectNotQueryable(
-         boundaryModel,
-         "run: rg_q + { extend: { join_one: h is hidden_q on id = h.id } group_by: h.name }",
-         ADMIT,
+   it("answers a join to a hidden query as one to a name that does not exist", async () => {
+      // #1161 (Q1=A): a derivation over an exported query is admitted as
+      // `run: q` is, and a hidden name then reads as a missing one (a 400).
+      const joining = (name: string) =>
+         answerOf(
+            boundaryModel,
+            `run: rg_q + { extend: { join_one: h is ${name} on id = h.id } group_by: h.name }`,
+            ADMIT,
+            false,
+         );
+      // The same length as `hidden_q`, so every position in the message matches.
+      const hidden = await joining("hidden_q");
+      const missing = await joining("nosuch_q");
+      expect(JSON.parse(hidden).status).toBe(400);
+      expect(hidden.replaceAll("hidden_q", "<name>")).toBe(
+         missing.replaceAll("nosuch_q", "<name>"),
       );
    });
 });

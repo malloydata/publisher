@@ -8,11 +8,14 @@ import {
    type AzureBlobServiceFactory,
    isAzureNotFound,
    parseAzureBlobLocation,
-} from "../azure_blob";
-import { BadRequestError, EnvironmentNotFoundError } from "../../errors";
+} from "./azure_blob";
+import { BadRequestError } from "../../errors";
 import { logger } from "../../logger";
 import { assertSafeEnvironmentPath } from "../../path_safety";
+import { redactLocation } from "../../redaction";
 import {
+   asFetchFailure,
+   nothingAt,
    unlessAborted,
    type PackageFetchOptions,
    type PackageSource,
@@ -76,7 +79,7 @@ export class AzureBlobPackageSource implements PackageSource {
    async fetch(
       location: string,
       absoluteDirPath: string,
-      { environmentName, signal }: PackageFetchOptions,
+      { signal }: PackageFetchOptions,
    ): Promise<void> {
       signal?.throwIfAborted();
       assertSafeEnvironmentPath(absoluteDirPath);
@@ -85,38 +88,40 @@ export class AzureBlobPackageSource implements PackageSource {
          container,
          path: blobPath,
       } = parseAzureBlobLocation(location);
-      if (!blobPath.endsWith(".zip")) {
+      if (!/\.zip$/i.test(blobPath)) {
          throw new BadRequestError(
             "An Azure package location names one .zip archive: https://<account>.blob.core.windows.net/<container>/<path>.zip.",
          );
       }
       const containerClient =
          this.client(accountUrl).getContainerClient(container);
+      const named = redactLocation(location);
+      const failed = asFetchFailure(location, signal);
 
       // The archive, extracted beside itself into the target, then removed.
       const zipFilePath = `${absoluteDirPath}.zip`;
-      await downloadAndUnzip(zipFilePath, async () => {
-         await fs.promises.mkdir(path.dirname(zipFilePath), {
-            recursive: true,
-         });
-         // Before the request: a cancel during the mkdir above starts no
-         // credential lookup or request.
-         signal?.throwIfAborted();
-         await downloadBlob(
-            containerClient,
-            blobPath,
-            zipFilePath,
-            signal,
-         ).catch((error: unknown) => {
-            throw isAzureNotFound(error)
-               ? new EnvironmentNotFoundError(
-                    `Environment ${environmentName} not found in ${location}`,
-                 )
-               : error;
-         });
-      });
-      logger.info(
-         `Downloaded Azure zip file ${location} to ${absoluteDirPath}`,
+      await downloadAndUnzip(
+         zipFilePath,
+         async () => {
+            await fs.promises.mkdir(path.dirname(zipFilePath), {
+               recursive: true,
+            });
+            // Before the request: a cancel during the mkdir above starts no
+            // credential lookup or request.
+            signal?.throwIfAborted();
+            await downloadBlob(
+               containerClient,
+               blobPath,
+               zipFilePath,
+               signal,
+            ).catch((error: unknown) => {
+               if (isAzureNotFound(error)) throw nothingAt(location);
+               return failed(error);
+            });
+         },
+         named,
+         signal,
       );
+      logger.info(`Downloaded Azure zip file ${named} to ${absoluteDirPath}`);
    }
 }

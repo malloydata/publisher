@@ -483,7 +483,7 @@ describe("vertex adapter", () => {
          { fetchFn, getAccessToken: token, retry: instantRetry() },
       );
       const failure = await chat.complete({ prompt: "p" }).catch((e) => e);
-      const { publicMessage } = await import("../../service/http_retry");
+      const { publicMessage } = await import("../../http_retry");
       expect(publicMessage(failure)).toContain("(404)");
       expect(publicMessage(failure)).not.toContain("secret-proj");
       expect(publicMessage(failure)).not.toContain("projects/");
@@ -497,7 +497,7 @@ describe("vertex adapter", () => {
          "/home/someone/keys/secret-key.json";
       try {
          const failure = await adcAccessToken()().catch((e) => e);
-         const { publicMessage } = await import("../../service/http_retry");
+         const { publicMessage } = await import("../../http_retry");
          expect(publicMessage(failure)).toContain(
             "gcloud auth application-default login",
          );
@@ -512,7 +512,7 @@ describe("vertex adapter", () => {
 
    it("does not retry when credentials cannot be resolved, and says how to fix it", async () => {
       const { fetchFn, requests } = stubFetch([() => jsonResponse({})]);
-      const { HttpRequestError } = await import("../../service/http_retry");
+      const { HttpRequestError } = await import("../../http_retry");
       const chat = createChatModel(
          llm({
             provider: "vertex",

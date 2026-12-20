@@ -12,8 +12,11 @@
 
 import { Annotations } from "@malloydata/malloy";
 import { describe, expect, it } from "bun:test";
-import { PERSIST_INVALID_CODE, readRouteTag } from "../../annotation_reader";
-import { parseRouteTag } from "../../motly";
+import {
+   PERSIST_INVALID_CODE,
+   readRouteTag,
+} from "../../core/annotations/annotation_reader";
+import { parseRouteTag } from "../../core/annotations/motly";
 import {
    FRESHNESS_WINDOW_PROBLEM,
    freshnessValueProblem,

@@ -7,7 +7,7 @@
  * Pure.
  */
 
-import { escapeSQL } from "../../duckdb_session_setup";
+import { escapeSQL } from "../../duckdb/duckdb_session_setup";
 import { redactSecrets } from "../../../redaction";
 
 /** Connection-config keys whose string values are credentials to redact. */

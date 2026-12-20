@@ -1,6 +1,6 @@
 ---
 name: eval-improve
-description: 'Make the smallest safe edit that closes a diagnosed gap the model repo owns: a Malloy model edit, or a package skill in the default skill set. Every factual claim carries a probe receipt. Use after eval-diagnose, or when asked to fix a model so an agent can discover the right answer. Never accepts its own edit; the acceptance check belongs to eval-loop. Does not decide whether an answer was wrong (eval-answer) or why (eval-diagnose).'
+description: 'Make the smallest safe model edit, or package skill edit, that closes a diagnosed gap, with a probe behind every claim. Use after eval-diagnose. Never accepts its own edit: the keep rule in eval-loop decides.'
 ---
 
 # Improve the Model
@@ -298,8 +298,8 @@ requires the targeted queries to be answered by your table.
 Which annotation to write, for each `[performance] serving` mode, is one rule:
 the eval-loop skill's `reference/latency-concepts.md`, "Which table to propose".
 Read each query's `shape` (its path report: `groupedBy`, `filteredBy`,
-`measures`) against it. In every mode: never `storage=`, never `#@ persist` on a
-source, never `#@ preaggregate` (write `#(rollup)`). Improve mode and
+`measures`) against it. In every mode: never `storage=`, never `#@ persist`
+(retired: it fails the load; write `#(materialize)`), never `#@ preaggregate` (write `#(rollup)`). Improve mode and
 `simulate --candidate` refuse an edit that adds one.
 
 **Annotations first.** A change to the model's shape (a new, split or extracted

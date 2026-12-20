@@ -21,7 +21,7 @@
  * persisted views'.
  */
 
-import { mkSourceID } from "../../source_identity";
+import { mkSourceID } from "../../core/source_identity";
 import { Annotations } from "@malloydata/malloy";
 import {
    byCodepoint,
@@ -29,12 +29,21 @@ import {
    PERSIST_QUERY_INVALID_CODE,
    PERSIST_QUERY_UNPARSEABLE_CODE,
    persistAnnotationFindings,
+   persistRetired,
    persistKeysRetiredFindings,
    routeOfNote,
    type PackageAnnotationFinding,
-} from "../../annotation_reader";
-import { ownLevelNotes, type AnnotationNote } from "../../annotations";
-import { declares, readNotes, readNotesIfAny } from "./declaration";
+} from "../../core/annotations/annotation_reader";
+import {
+   ownLevelNotes,
+   type AnnotationNote,
+} from "../../core/annotations/annotations";
+import {
+   declares,
+   persistNoteAt,
+   readNotes,
+   readNotesIfAny,
+} from "./declaration";
 import { spellingText } from "./refusal";
 import { persistDeclarationProblems } from "./persist_annotation_validation";
 import {
@@ -193,8 +202,9 @@ export function persistQueryKeyFindings(
    // A line that does not parse has no keys to read; the planner reports it.
    // A `#(materialize)` declaration's keys are among its problems.
    if (query.unparseable !== undefined || query.spelling) return [];
+   let findings: PackageAnnotationFinding[];
    try {
-      return persistAnnotationFindings(
+      findings = persistAnnotationFindings(
          new Annotations({ blockNotes: query.notes }),
          query.name,
          model,
@@ -203,6 +213,21 @@ export function persistQueryKeyFindings(
    } catch {
       return [];
    }
+   // Its positive `#@ persist`, which fails the load, unless a key on the line
+   // already fails it (persist-retired-key).
+   if (
+      findings.length === 0 &&
+      readNotesIfAny(query.notes, "@")?.has("persist")
+   ) {
+      const finding = persistRetired("query", persistNoteAt(query.notes));
+      findings.push({
+         ...finding,
+         message: `#@ persist query "${query.name}": ${finding.message}`,
+         subject: query.name,
+         model,
+      });
+   }
+   return findings;
 }
 
 /**

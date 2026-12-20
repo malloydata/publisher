@@ -26,6 +26,7 @@ import { causeChain } from "../../../driver_errors";
 import { errorCodeOf, runtimeErrorTextOf } from "../../../error_code";
 import { logger } from "../../../logger";
 import type { StoredTableFacts } from "../domain/extract_generation";
+import { entryGeneration } from "../domain/generation";
 import type { EligibilityRefusals } from "../domain/package_plan";
 import type { PlanDiagnostic } from "../domain/plan_diagnostic";
 import {
@@ -84,6 +85,7 @@ export {
    recordEligibilityRefused,
    recordIncrementalStep,
    recordKeyCheck,
+   observeSchedules,
    recordManifestBindDegraded,
    recordRebind,
    recordScheduledFire,
@@ -628,6 +630,7 @@ export type ReclaimPass =
    | "version_archived"
    | "owed"
    | "version_deleted"
+   | "package_deleted"
    | "startup"
    | "swept";
 
@@ -706,21 +709,49 @@ export function reportSourceReused(kind: BuildKind, tier: BuildTier): void {
 /**
  * How many sources a run built, failed on, and reused, counted from what the
  * build returned (an instruction can be skipped without building).
- * `failures` is the authority on what failed.
+ * `failures` is the authority on what failed. `instructed` is the generation
+ * each of the run's instructions built, by address: an entry this run wrote
+ * names it, or is a refresh of it that applied nothing (which keeps its
+ * table's generation, the build before); any other entry rode the manifest
+ * from an earlier build, reused.
  */
 export function tallySources(
    entries: Record<string, ManifestEntry>,
    failures: Record<string, SourceFailure>,
    carried: Record<string, ManifestEntry>,
+   instructed: ReadonlyMap<string, number | undefined>,
 ): { sourcesBuilt: number; sourcesFailed: number; sourcesReused: number } {
-   const built = Object.values(entries).filter(
-      (e) => !carried[e.sourceEntityId!],
-   );
+   // An extract a --source run left alone rides the manifest with its old
+   // generation: reused, not built, so built, failed and reused cover every
+   // entry.
+   const reused = new Set(Object.keys(carried).filter((id) => !failures[id]));
+   let built = 0;
+   for (const entry of Object.values(entries)) {
+      const id = entry.sourceEntityId!;
+      if (carried[id]) continue;
+      if (builtThisRun(entry, instructed)) built++;
+      else if (!failures[id]) reused.add(id);
+   }
    return {
-      sourcesBuilt: built.length,
+      sourcesBuilt: built,
       sourcesFailed: Object.keys(failures).length,
-      sourcesReused: Object.keys(carried).filter((id) => !failures[id]).length,
+      sourcesReused: reused.size,
    };
+}
+
+/** Whether this run's instruction for `entry`'s address wrote it. */
+function builtThisRun(
+   entry: ManifestEntry,
+   instructed: ReadonlyMap<string, number | undefined>,
+): boolean {
+   const id = entry.sourceEntityId!;
+   if (!instructed.has(id)) return false;
+   const generation = instructed.get(id);
+   return (
+      generation === undefined ||
+      entryGeneration(entry) === generation ||
+      entry.refresh === "none"
+   );
 }
 
 /**

@@ -18,9 +18,9 @@ import {
    type LoadedFixture,
    loadFixture,
 } from "../../src/test_helpers/conformance/package_runner";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { QueryPrivileges } from "../../src/service/model_query_request";
-import { setSurfaceViewsOffForSpec } from "../../src/service/surface_view";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
+import { setSurfaceViewsOffForSpec } from "../../src/service/governance/surface_view";
 
 const BASE = `##! experimental.access_modifiers
 

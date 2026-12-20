@@ -42,7 +42,7 @@
  * Pure: plan in, Malloy text out.
  */
 
-import { identifier } from "../../malloy_text";
+import { identifier } from "../../core/malloy_text";
 import {
    pairKeyColumns,
    pairLevelRowColumn,

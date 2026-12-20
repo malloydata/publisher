@@ -13,6 +13,7 @@ import { RELEASE_BOT } from "./draft.mjs";
 import { formatRecord, verifyRecord } from "./record.mjs";
 import {
   destinations,
+  chooseCandidate,
   newestPassing,
   reconcile,
   releasesOfTags,
@@ -49,6 +50,18 @@ describe("latestByContext", () => {
     const one = latestByContext([status(GATES[0], "success")], APP);
     expect(passed(one)).toBe(false);
   });
+
+  it("holds a commit marked before the upgrade gate, which lacks publisher/upgrade", () => {
+    expect(GATES).toContain("publisher/upgrade");
+    const before = latestByContext(
+      [
+        status("publisher/cross-platform", "success"),
+        status("publisher/main-thread", "success"),
+      ],
+      APP,
+    );
+    expect(passed(before)).toBe(false);
+  });
 });
 
 describe("newestPassing", () => {
@@ -70,6 +83,73 @@ describe("newestPassing", () => {
 
   it("is null when no commit passed", async () => {
     expect(await newestPassing(["c1"], async () => red)).toBeNull();
+  });
+});
+
+describe("chooseCandidate", () => {
+  const green = new Map(GATES.map((c) => [c, { state: "success" }]));
+  const red = new Map(GATES.map((c) => [c, { state: "failure" }]));
+  const sha = (n: string) => n.padEnd(40, "0");
+  const shas = [sha("c3"), sha("c2"), sha("c1")];
+  const marks: Record<string, Map<string, { state: string }>> = {
+    [sha("c3")]: green,
+    [sha("c2")]: green,
+    [sha("c1")]: red,
+  };
+  const marksOf = async (s: string) => marks[s];
+
+  it("takes the newest marked commit when none is named", async () => {
+    expect(await chooseCandidate({ shas, marksOf })).toBe(sha("c3"));
+  });
+
+  it("takes exactly the named commit, though a newer one is marked", async () => {
+    expect(await chooseCandidate({ shas, marksOf, commit: "c200000" })).toBe(
+      sha("c2"),
+    );
+  });
+
+  it("refuses a named commit without its marks, skip_gates aside", async () => {
+    await expect(
+      chooseCandidate({ shas, marksOf, commit: "c100000" }),
+    ).rejects.toThrow(/does not carry a passing/);
+    expect(
+      await chooseCandidate({
+        shas,
+        marksOf,
+        commit: "c100000",
+        skipGates: true,
+      }),
+    ).toBe(sha("c1"));
+  });
+
+  it("refuses a commit off main's line since the last release, and a non-sha", async () => {
+    await expect(
+      chooseCandidate({ shas, marksOf, commit: "abcdef1" }),
+    ).rejects.toThrow(/not on main/);
+    await expect(
+      chooseCandidate({
+        shas: [sha("ab1"), sha("ab2")],
+        marksOf,
+        commit: "ab",
+      }),
+    ).rejects.toThrow(/not a git sha/);
+    await expect(
+      chooseCandidate({
+        shas: ["abcdef1" + "0".repeat(33), "abcdef2" + "0".repeat(33)],
+        marksOf: async () => green,
+        commit: "abcdef",
+      }),
+    ).rejects.toThrow(/not a git sha/);
+    await expect(
+      chooseCandidate({
+        shas: ["abcdef1" + "0".repeat(33), "abcdef1" + "1".repeat(33)],
+        marksOf: async () => green,
+        commit: "abcdef1",
+      }),
+    ).rejects.toThrow(/ambiguous/);
+    await expect(
+      chooseCandidate({ shas, marksOf, commit: "main" }),
+    ).rejects.toThrow(/not a git sha/);
   });
 });
 

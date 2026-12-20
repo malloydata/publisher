@@ -7,11 +7,11 @@ import type { ManifestEntry } from "../domain/types";
 import {
    builtFromOf,
    manifestExcludingStorage,
-   manifestForCompiler,
    strictMissSourceId,
    upstreamReuseFromManifest,
 } from "./build_upstreams";
 import {
+   fileForCompiler,
    resolveUpstream,
    unusableEntryDetail,
    type UpstreamFacts,
@@ -241,6 +241,7 @@ describe("tallySources", () => {
                sourceEntityId: "ok",
                sourceName: "healthy",
                physicalTableName: "ok_v1",
+               generation: 1,
             },
          },
          {
@@ -252,6 +253,10 @@ describe("tallySources", () => {
             },
          },
          {},
+         new Map([
+            ["ok", 1],
+            ["bad", 1],
+         ]),
       );
 
       expect(tally.sourcesFailed).toBe(1);
@@ -275,15 +280,65 @@ describe("tallySources", () => {
                sourceEntityId: "fresh",
                sourceName: "new",
                physicalTableName: "new_v1",
+               generation: 2,
             },
          },
          {},
          carried,
+         new Map([["fresh", 2]]),
       );
 
       expect(tally.sourcesBuilt).toBe(1);
       expect(tally.sourcesReused).toBe(1);
       expect(tally.sourcesFailed).toBe(0);
+   });
+});
+
+describe("tallySources and an entry the run only carried forward", () => {
+   const entry = (id: string, generation: number, more = {}) => ({
+      sourceEntityId: id,
+      sourceName: id,
+      physicalTableName: `${id}_v1`,
+      generation,
+      ...more,
+   });
+
+   it("counts an entry no instruction of the run wrote as untouched, not built", () => {
+      // An extract a --source run did not touch rides the manifest with its old generation.
+      const tally = tallySources(
+         {
+            untouched: entry("untouched", 4),
+            fresh: entry("fresh", 7),
+         },
+         {},
+         {},
+         new Map([["fresh", 7]]),
+      );
+      expect(tally.sourcesBuilt).toBe(1);
+      // Reused, so built, failed and reused account for every entry.
+      expect(tally.sourcesReused).toBe(1);
+      expect(tally.sourcesFailed).toBe(0);
+   });
+
+   it("counts an instructed entry by its generation, never its clock", () => {
+      const tally = tallySources(
+         {
+            // The instruction's build reused an earlier one.
+            kept: entry("kept", 3, { builtAt: "2999-01-01T00:00:00.000Z" }),
+            // A refresh that applied nothing keeps the build before's.
+            refreshed: entry("refreshed", 5, { refresh: "none" }),
+            fresh: entry("fresh", 9, { builtAt: "2000-01-01T00:00:00.000Z" }),
+         },
+         {},
+         {},
+         new Map([
+            ["kept", 4],
+            ["refreshed", 6],
+            ["fresh", 9],
+         ]),
+      );
+      expect(tally.sourcesBuilt).toBe(2);
+      expect(tally.sourcesReused).toBe(1);
    });
 });
 
@@ -480,7 +535,7 @@ describe("upstreamReuseFromManifest", () => {
    });
 });
 
-describe("manifestForCompiler", () => {
+describe("fileForCompiler", () => {
    const facts = {
       addressBySourceId: {
          "p@m": "addr-p-with-destination",
@@ -501,7 +556,7 @@ describe("manifestForCompiler", () => {
          },
          strict: true,
       } as never;
-      const out = manifestForCompiler(full, facts) as unknown as {
+      const out = fileForCompiler(full, facts) as unknown as {
          entries: Record<string, unknown>;
          strict: boolean;
       };
@@ -518,7 +573,7 @@ describe("manifestForCompiler", () => {
    });
    it("returns the same manifest when nothing needs aliasing", () => {
       const full = { entries: { "addr-u": {} } } as never;
-      expect(manifestForCompiler(full, facts)).toBe(full);
+      expect(fileForCompiler(full, facts)).toBe(full);
    });
 });
 

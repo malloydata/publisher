@@ -11,13 +11,16 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 /**
- * The kind of work a statement does (docs/database-sessions.md §5): `query`,
- * a user's query; `metadata`, a schema, catalog or collation read or a
- * connection test; `build`, a materialization or extract build.
+ * The kind of work a statement does (docs/database-sessions.md §4): `query`,
+ * a user's query, lent from its connection's `query` pool; `build`, a
+ * materialization or extract build, lent from its `build` pool; `metadata`,
+ * a catalog read (a schema, catalog or collation read, or a connection
+ * test), which the connection's facade routes to its catalog connection and
+ * never to the user connection's pools.
  */
 export type Lane = "query" | "metadata" | "build";
 
-/** Every lane, in the order a free session goes to them when they compete. */
+/** Every lane. */
 export const LANES: readonly Lane[] = ["query", "metadata", "build"];
 
 /** A reservation a build holds: its size, and its own statements running under it now. */
@@ -33,18 +36,31 @@ export interface SessionScope {
    /** Aborted: a statement waiting for a session stops waiting, and one running is cancelled on the database. */
    signal?: AbortSignal;
    /**
+    * A wait-only abort, a build's run signal: aborted, a statement of this
+    * scope still queued for a session gives up its wait, failing with the
+    * signal's reason. Unlike {@link signal}, it never cancels a statement
+    * already lent a session, and a statement that asks after the abort
+    * waits as before, so a stopped build's cleanup still gets its session.
+    */
+   waitSignal?: AbortSignal;
+   /**
     * Set while the caller holds a lease: a holder never waits for a second
     * one. A flag object for a lease held past the call that took it (a row
     * stream), cleared as the lease comes back.
     */
    holding?: boolean | { active: boolean };
    /**
-    * A build's reservations, by database: the sessions its DuckDB attaches
-    * hold. The build's own statements on such a database are admitted
-    * under that reservation, beside the lane's ceiling, so the build never
-    * waits behind its own attach (docs/database-sessions.md §5).
+    * A build's reservations, by connection: the `build`-pool slots its
+    * DuckDB attaches hold. The build's own statements on such a connection
+    * run in the slot its attach held for them, so the build never waits
+    * behind its own attach (docs/database-sessions.md §6).
     */
    reservations?: Map<string, ReservationGrant>;
+   /**
+    * The environment a build runs in: its DuckDB attach reserves from the
+    * `build` pool of the connection of that name in this environment.
+    */
+   environment?: string;
    /**
     * The query lane's `statement_timeout` for this scope's statements, in
     * place of `sessions.queryStatementTimeoutMs`: a request that asked for
@@ -53,6 +69,30 @@ export interface SessionScope {
    statementTimeoutMs?: number;
    /** Set by the broker while a statement of this scope waits for a session. */
    observer?: { waitingForSession: boolean };
+   /**
+    * A load's, a publish's or a bind's own deadline, as `performance.now()`
+    * reads it: a statement of this scope waits for a session until then,
+    * in place of `sessions.waitMs` (docs/database-sessions.md §4), so a
+    * catalog read that waits behind other catalog reads fails at its
+    * caller's deadline, never at the interactive wait. A function is read
+    * as each statement asks: a load's deadline is set only once it starts.
+    */
+   waitUntil?: number | (() => number | undefined);
+   /**
+    * A build's: told, and awaited, as each Postgres session is lent to one
+    * of its statements, before the statement is sent, which backend will run
+    * it, so a boot after a crash can cancel a statement a dead process left
+    * running ({@link BuildBackend}). A throw fails the statement unsent.
+    */
+   onBuildSession?: (backend: BuildBackend) => Promise<void>;
+}
+
+/** A Postgres backend a build's statement runs on, as `pg_stat_activity` names it. */
+export interface BuildBackend {
+   pid: number;
+   /** `backend_start` as text: with `pid`, what names this backend and no later one. */
+   backendStart: string;
+   applicationName: string;
 }
 
 const scopes = new AsyncLocalStorage<SessionScope>();
@@ -109,8 +149,10 @@ export function withSessionLane<T>(
 }
 
 /**
- * `fn` with its statements in the `metadata` lane, sent by the caller's path
- * when it already reads in that lane, else by `path`.
+ * `fn` with its statements in the `metadata` lane, a catalog read, sent by
+ * the caller's path when it already reads in that lane, else by `path`: a
+ * brokered connection runs them on its catalog connection, never in its own
+ * `query` or `build` pool.
  */
 export function inMetadataLane<T>(
    path: string,
@@ -122,6 +164,40 @@ export function inMetadataLane<T>(
       scope?.lane === "metadata" && scope.path ? scope.path : path,
       fn,
    );
+}
+
+/**
+ * How long past a caller's own deadline its wait for a session may run, so
+ * the caller's deadline (which aborts the wait) answers first, as its own
+ * timeout, rather than the broker's.
+ */
+export const WAIT_DEADLINE_GRACE_MS = 1_000;
+
+/**
+ * `fn` with its statements waiting for a session until `ms` from now, its
+ * caller's own deadline, in place of `sessions.waitMs`; an earlier deadline
+ * the scope already carries wins. A caller that also bounds itself at `ms`
+ * (withStatementDeadline) passes `grace` so its own timeout answers first.
+ */
+export function withSessionWaitDeadline<T>(
+   ms: number,
+   fn: () => Promise<T>,
+   grace = 0,
+): Promise<T> {
+   const until = performance.now() + ms + grace;
+   const outer = waitDeadlineOf(scopes.getStore());
+   return withSessionScope(
+      { waitUntil: outer !== undefined ? Math.min(outer, until) : until },
+      fn,
+   );
+}
+
+/** The instant `scope`'s statements wait for a session until, if it sets one. */
+export function waitDeadlineOf(
+   scope: SessionScope | undefined,
+): number | undefined {
+   const until = scope?.waitUntil;
+   return typeof until === "function" ? until() : until;
 }
 
 /** `fn`, synchronously, with `patch` laid over the current scope. */

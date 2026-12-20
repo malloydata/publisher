@@ -12,7 +12,7 @@ import { describe, expect, it, spyOn } from "bun:test";
 import request from "supertest";
 import { MAX_OVERLAY_BYTES } from "../constants";
 import { logger } from "../logger";
-import { QuerySlots } from "../query_concurrency";
+import { QuerySlots } from "../service/query/query_concurrency";
 import { API_PREFIX, buildRouteApp } from "../test_helpers/route_app";
 import { createMainApp } from "./main_app";
 
@@ -53,6 +53,10 @@ describe("createMainApp", () => {
          "jsonParser",
          "<anonymous>", // legacy package name (body)
          "drainingGuard",
+         "<api routes>",
+         "refuseBadBody", // the manifest PUT's body-parse 400 (INVALID_REQUEST)
+         "<api routes>",
+         "countLegacyProjectsRoute", // the legacy /projects routes, counted
          "<api routes>",
          "unhandledErrorMiddleware",
       ]);
@@ -145,6 +149,8 @@ describe("createMainApp", () => {
          expect(refused.body).toEqual({
             code: 413,
             message: "request entity too large",
+            retry: "none",
+            scope: "all",
          });
       } finally {
          for (const spy of quiet) spy.mockRestore();

@@ -115,6 +115,39 @@ export interface CompiledBuildPlan<Finding = unknown> {
            }
       >
    >;
+   /**
+    * What each planned table's build reads, by sourceID: the inputs of its
+    * text address's upstream fold (`plan/text_addresses.ts`).
+    */
+   addressReads?: Readonly<
+      Record<
+         string,
+         {
+            reads: readonly {
+               connectionName: string;
+               kind: "table" | "virtual" | "sql";
+               handle: string;
+               columns: readonly string[] | "all";
+            }[];
+            sqlOutputs: Readonly<
+               Record<
+                  string,
+                  {
+                     columns: readonly { name: string; nativeType: string }[];
+                     dialect?: string;
+                  }
+               >
+            >;
+            input?: string;
+         }
+      >
+   >;
+   /**
+    * Each planned table's text address (`publisher-stored/1`), or why it has
+    * none, by sourceID: what {@link addresses} keys each table by, with the
+    * reason a table has none. Absent from a plan a spec assembles.
+    */
+   textAddresses?: Readonly<Record<string, string | { untextable: string }>>;
    /** Findings on the authored `#@` annotations (see annotation_reader). */
    annotationFindings?: Finding[];
    /**

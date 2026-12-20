@@ -3,6 +3,7 @@
 
 import {
    BuildManifestResult,
+   INTERRUPTED_RUN_METADATA,
    Materialization,
    MaterializationListOptions,
    MaterializationStatus,
@@ -253,21 +254,38 @@ export class MaterializationRepository {
     * one statement, so no writer can change the status between the check and
     * the write. Null when the status is another (or the run is gone), and
     * nothing is written.
+    *
+    * With `whileLatest`, also only while the run's package's `latest` is
+    * that version or unset, read in the same statement. On Postgres the
+    * package's row is read `FOR SHARE`: a move of `latest` not yet committed
+    * holds the write until it is, and the write then reads the moved value;
+    * one that comes after waits for the write. The embedded store runs one
+    * statement or transaction at a time, so no move lands inside it.
     */
    async updateFrom(
       id: string,
       updates: MaterializationUpdate,
       fromStatuses: readonly MaterializationStatus[],
+      whileLatest?: string,
    ): Promise<Materialization | null> {
       if (fromStatuses.length === 0) return null;
+      const statusCondition = `status IN (${fromStatuses.map(() => "?").join(", ")})`;
       const { sql, params } = updateRowSql(
          "materializations",
          id,
          ...updateColumns(updates),
-         {
-            condition: `status IN (${fromStatuses.map(() => "?").join(", ")})`,
-            params: [...fromStatuses],
-         },
+         whileLatest === undefined
+            ? { condition: statusCondition, params: [...fromStatuses] }
+            : {
+                 condition: `${statusCondition} AND EXISTS (
+                    SELECT 1 FROM packages
+                     WHERE packages.environment_id = materializations.environment_id
+                       AND packages.name = materializations.package_name
+                       AND (packages.latest_version IS NULL OR packages.latest_version = ?)${
+                          this.db.dialect === "postgres" ? " FOR SHARE" : ""
+                       })`,
+                 params: [...fromStatuses, whileLatest],
+              },
       );
       const rows = await this.db.all<Row>(`${sql} RETURNING *`, params);
       return rows.length > 0 ? mapRow(rows[0]) : null;
@@ -349,20 +367,40 @@ export class MaterializationRepository {
       if (ids.length === 0) return [];
       const placeholders = ACTIVE_RUN_STATUSES.map(() => "?").join(", ");
       const iso = new Date().toISOString();
+      // Each keeps its metadata and gains the interrupted code and
+      // `errorRetryable: true`, in the same statement.
+      const mergeMetadata =
+         this.db.dialect === "postgres"
+            ? "(coalesce(metadata::jsonb, '{}'::jsonb) || ?::jsonb)::json"
+            : "json_merge_patch(coalesce(metadata, '{}'::JSON), ?::JSON)";
       const rows = await this.db.all<Row>(
          `UPDATE materializations
              SET status = 'FAILED', active_key = NULL, error = ?, completed_at = ?, updated_at = ?,
+                 metadata = ${mergeMetadata},
                  revision = coalesce(revision, 1) + 1
            WHERE id IN (${ids.map(() => "?").join(", ")})
              AND status IN (${placeholders})
            RETURNING *`,
-         [error, iso, iso, ...ids, ...ACTIVE_RUN_STATUSES],
+         [
+            error,
+            iso,
+            iso,
+            JSON.stringify(INTERRUPTED_RUN_METADATA),
+            ...ids,
+            ...ACTIVE_RUN_STATUSES,
+         ],
       );
       return rows.map(mapRow);
    }
 
    async deleteById(id: string): Promise<void> {
-      await this.db.run("DELETE FROM materializations WHERE id = ?", [id]);
+      await this.db.transaction(async (tx) => {
+         await tx.run(
+            "DELETE FROM materialization_targets WHERE materialization_id = ?",
+            [id],
+         );
+         await tx.run("DELETE FROM materializations WHERE id = ?", [id]);
+      });
    }
 
    // Cascade deletes remove records only and issue no DDL: dropping physical
@@ -373,10 +411,15 @@ export class MaterializationRepository {
    // drops those tables, so they accumulate in the warehouse. A best-effort
    // drop-before-teardown belongs above these methods, not in them.
    async deleteByEnvironmentId(environmentId: string): Promise<void> {
-      await this.db.run(
-         "DELETE FROM materializations WHERE environment_id = ?",
-         [environmentId],
-      );
+      await this.db.transaction(async (tx) => {
+         await tx.run(
+            "DELETE FROM materialization_targets WHERE environment_id = ?",
+            [environmentId],
+         );
+         await tx.run("DELETE FROM materializations WHERE environment_id = ?", [
+            environmentId,
+         ]);
+      });
    }
 
    /** Whether a package has any run record, of any version or none. */

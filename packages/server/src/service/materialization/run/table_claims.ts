@@ -21,14 +21,16 @@ import {
    SUPERSEDED_TABLES_KEY,
    tableNamesIn,
    WRITES_TABLES_KEY,
-   WRITES_TARGETS_KEY,
+   withRebuiltRecord,
+   withWriteRecord,
+   withWriteTargets,
    type WriteTarget,
-} from "../../versions/materialization_scope";
+} from "../domain/serving_line";
 import { BuildInstruction } from "../domain/types";
 import { isActiveRun } from "./run_status";
-import { KeyedLock } from "./keyed_lock";
+import { KeyedLock } from "../../locks";
 import { assertNoOwnedNameHeld } from "./table_ownership";
-import { readRunHistory } from "../../versions/run_history";
+import { readRunHistory } from "./run_history";
 
 /**
  * Which tables an active run of a package writes, so two runs never write one
@@ -37,7 +39,7 @@ import { readRunHistory } from "../../versions/run_history";
  * package, in-process: one publisher owns its store.
  */
 export class TableClaims {
-   private readonly tableLock = new KeyedLock();
+   private readonly tableLock = new KeyedLock("tableSet");
    /**
     * The tables a version reclaim is dropping, per package (`env|package`),
     * by {@link leafKey}, counted: registered and cleared under the table
@@ -172,6 +174,9 @@ export class TableClaims {
       if (clash !== undefined) {
          throw new MaterializationConflictError(
             `Table ${clash} is one the versions of package ${packageName} share, which only an auto-run of its latest version rebuilds; name tables of your own in buildInstructions.`,
+            undefined,
+            // Lasts until the request names tables of its own.
+            false,
          );
       }
    }
@@ -204,12 +209,11 @@ export class TableClaims {
             false,
          );
          const run = await this.repository().getMaterializationById(id);
+         const metadata = targets
+            ? withWriteTargets(run?.metadata ?? null, targets)
+            : { ...(run?.metadata ?? {}) };
          await this.repository().updateMaterialization(id, {
-            metadata: {
-               ...(run?.metadata ?? {}),
-               [WRITES_TABLES_KEY]: tables,
-               ...(targets ? { [WRITES_TARGETS_KEY]: targets } : {}),
-            },
+            metadata: { ...metadata, [WRITES_TABLES_KEY]: tables },
          });
          if (!supersede) return;
          await this.markSuperseded(
@@ -222,8 +226,43 @@ export class TableClaims {
    }
 
    /**
+    * Record, on run `id`, that it rebuilt `record`'s table in full, at the
+    * generation it names (WRITES_KEY, `rebuilt`, domain/serving_line.ts),
+    * just before the rebuild's swap writes the served name, so the record
+    * exists whether the run then commits, fails or is cancelled. Also
+    * written to `reseededTables`, for 0.27.x readers so a rollback below
+    * 0.28 does not append onto a reseeded table; remove when 0.27.x is no
+    * longer a supported rollback target (withRebuiltRecord,
+    * deprecation:reseeded-tables-write). Not under the
+    * package's table lock: it is written from inside a build, which may hold
+    * an owned-name lock, and that lock comes after the table lock
+    * (run/README.md). While a run builds, only it writes its own record:
+    * markSuperseded and markHeldElsewhere write only runs whose manifests
+    * name entries, which a building run's does not yet.
+    */
+   async recordReseed(id: string, record: WriteTarget): Promise<void> {
+      const run = await this.repository().getMaterializationById(id);
+      await this.repository().updateMaterialization(id, {
+         metadata: withRebuiltRecord(run?.metadata ?? null, record, new Date()),
+      });
+   }
+
+   /**
+    * Append to run `id`'s write records (WRITES_KEY) one more table write,
+    * before the build that writes it: a resume's move of a table it does not
+    * keep to a new generation (run_resume.ts). Not under the package's table
+    * lock, for the reason {@link recordReseed} gives.
+    */
+   async recordWrite(id: string, record: WriteTarget): Promise<void> {
+      const run = await this.repository().getMaterializationById(id);
+      await this.repository().updateMaterialization(id, {
+         metadata: withWriteRecord(run?.metadata ?? null, record),
+      });
+   }
+
+   /**
     * Record the tables run `id` writes (WRITES_TABLES_KEY) and where each
-    * lives (WRITES_TARGETS_KEY),
+    * lives (WRITES_KEY, its targets),
     * under the package's table lock, which a reclaim of swept runs decides
     * under: the reclaim reads either no record, and decides nothing, or this
     * one, and keeps these tables.
@@ -239,13 +278,12 @@ export class TableClaims {
          const run = await this.repository().getMaterializationById(id);
          await this.repository().updateMaterialization(id, {
             metadata: {
-               ...(run?.metadata ?? {}),
+               ...withWriteTargets(run?.metadata ?? null, targets),
                // Every table, by name: a target is recorded only for a
                // source the package's plan knows, and the run's may differ.
                [WRITES_TABLES_KEY]: [
                   ...new Set(instructions.map((i) => i.physicalTableName)),
                ],
-               [WRITES_TARGETS_KEY]: targets,
             },
          });
       });

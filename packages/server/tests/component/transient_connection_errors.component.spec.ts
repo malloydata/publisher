@@ -35,13 +35,13 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import { Client } from "pg";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { Environment } from "../../src/service/environment";
-import { packageLoadProblems } from "../../src/service/environment_store";
-import { parsePackageName, VersionRef } from "../../src/service/identity";
-import { QueryPrivileges } from "../../src/service/model_query_request";
-import type { Package } from "../../src/service/package";
-import { setTransientRetryPolicyForTesting } from "../../src/service/transient_retry";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { Environment } from "../../src/service/environment/environment";
+import { packageLoadProblems } from "../../src/service/server_root/environment_store";
+import { parsePackageName, VersionRef } from "../../src/service/core/identity";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
+import type { Package } from "../../src/service/package/package";
+import { setTransientRetryPolicyForTesting } from "../../src/service/package/transient_retry";
 import type { ManifestEntry } from "../../src/storage/DatabaseInterface";
 import type { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
 import { freshLoadPool } from "../../src/test_helpers/conformance/package_runner";
@@ -70,9 +70,12 @@ class Hogs {
    constructor(private readonly url: string) {}
 
    /**
-    * With `serverHoldsNone`, the server is known to hold no session first: a
-    * backend it closed at idle 0 can still be exiting, and frees its slot
-    * after the database has refused a hog.
+    * With `serverHoldsNone`, no other client holds a session anywhere on the
+    * Postgres server first, so the refusal holds until {@link release}: a
+    * backend closed before the hold (this server's at idle 0, or a one-shot
+    * client's in another database, such as an earlier spec's) can still be
+    * exiting, and `max_connections` counts the whole server, so its slot
+    * would free after the database refused a hog.
     */
    async holdAll({ serverHoldsNone = false } = {}): Promise<void> {
       if (serverHoldsNone) {
@@ -80,12 +83,18 @@ class Hogs {
          probe.on("error", () => undefined);
          await probe.connect();
          this.clients.push(probe);
-         await eventually("the server's sessions have exited", async () => {
-            const { rows } = await probe.query(
-               "SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()",
-            );
-            return rows[0].n === 0;
-         });
+         let others = "";
+         await eventually(
+            () =>
+               `every other session on the server has exited (still open: ${others})`,
+            async () => {
+               const { rows } = await probe.query(
+                  "SELECT pid, datname, application_name, state FROM pg_stat_activity WHERE backend_type = 'client backend' AND pid <> pg_backend_pid()",
+               );
+               others = JSON.stringify(rows);
+               return rows.length === 0;
+            },
+         );
       }
       for (let i = 0; i < 200; i++) {
          const client = new Client({ connectionString: this.url });
@@ -118,7 +127,7 @@ class Hogs {
  * as not holding, and the last error it threw is in the failure's message.
  */
 async function eventually(
-   what: string,
+   what: string | (() => string),
    check: () => boolean | Promise<boolean>,
    ms = 30_000,
 ): Promise<void> {
@@ -135,7 +144,8 @@ async function eventually(
             lastError === undefined
                ? ""
                : ` (last error: ${lastError instanceof Error ? lastError.message : String(lastError)})`;
-         throw new Error(`never: ${what}${why}`);
+         const said = typeof what === "string" ? what : what();
+         throw new Error(`never: ${said}${why}`);
       }
       await new Promise((resolve) => setTimeout(resolve, 100));
    }

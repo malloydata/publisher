@@ -79,5 +79,16 @@ class SearchPhase(unittest.TestCase):
         self.assertEqual(self.phase(ended="a person will define it"), ("answer", "a person will define it"))
 
 
+
+class LostSteps(unittest.TestCase):
+    def test_a_lost_step_counts_as_stopped_in_the_runs_numbers(self):
+        steps = [{"seq": 1, "event": "started", "at": "2026-01-01T10:00:00+00:00", "task": "improve-quality"}]
+        self.assertEqual(lr.step_readings(steps, "2026-01-01T15:00:00+00:00"), {1: "lost"})
+        got = lr.run_numbers([], [], steps, "2026-01-01T15:00:00+00:00")
+        self.assertEqual((got["steps_stopped"], got["steps_running"]), (1, 0))
+        got = lr.run_numbers([], [], steps, "2026-01-01T10:30:00+00:00")
+        self.assertEqual((got["steps_stopped"], got["steps_running"]), (0, 1))
+
+
 if __name__ == "__main__":
     unittest.main()

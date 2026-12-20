@@ -23,7 +23,7 @@ import { logger } from "../logger";
 import { installSettings } from "../test_helpers/settings_env";
 import { PackageController } from "./package.controller";
 import { fakeOf } from "../test_helpers/store_fakes";
-import type { PackageAdmin } from "../service/environment_ports";
+import type { PackageAdmin } from "../service/server_root/environment_ports";
 import { testRetrieval } from "../test_helpers/test_retrieval";
 
 let restoreSettings: (() => void) | undefined;
@@ -85,6 +85,8 @@ describe("deprecated: explores — PackageController.addPackage validation", () 
       const deletePackage = sinon.stub().resolves(undefined);
       const addPackage = addPackageChecking(mockPackage);
       const environment = {
+         assertPackageSpelling: async () => {},
+         assertNoPackageCaseConflict: async () => {},
          getVersionService: () => null,
          addPackage,
          unloadPackage,
@@ -129,6 +131,8 @@ describe("deprecated: explores — PackageController.addPackage validation", () 
       const unloadPackage = sinon.stub().resolves(undefined);
       const deletePackage = sinon.stub().resolves(undefined);
       const environment = {
+         assertPackageSpelling: async () => {},
+         assertNoPackageCaseConflict: async () => {},
          getVersionService: () => versions,
          unloadPackage,
          deletePackage,
@@ -168,9 +172,12 @@ describe("deprecated: explores — PackageController.addPackage validation", () 
          formatLoadGateText: () => "",
       };
       const addPackage = sinon.stub().resolves(mockPackage);
-      const getEnvironment = sinon
-         .stub()
-         .resolves({ addPackage, getVersionService: () => null });
+      const getEnvironment = sinon.stub().resolves({
+         addPackage,
+         assertPackageSpelling: async () => {},
+         assertNoPackageCaseConflict: async () => {},
+         getVersionService: () => null,
+      });
       const environmentStore = fakeOf<PackageAdmin>({
          publisherConfigIsFrozen: false,
          getEnvironment,
@@ -212,6 +219,8 @@ describe("PackageController.addPackage persistence policy validation", () => {
       const unloadPackage = sinon.stub().resolves(undefined);
       const addPackage = addPackageChecking(mockPackage);
       const environment = {
+         assertPackageSpelling: async () => {},
+         assertNoPackageCaseConflict: async () => {},
          getVersionService: () => null,
          addPackage,
          unloadPackage,
@@ -245,6 +254,8 @@ describe("PackageController.addPackage persistence policy validation", () => {
          formatLoadGateText: () => "",
       };
       const environment = {
+         assertPackageSpelling: async () => {},
+         assertNoPackageCaseConflict: async () => {},
          getVersionService: () => versionsPublishing(mockPackage),
       };
       const getEnvironment = sinon.stub().resolves(environment);
@@ -281,7 +292,7 @@ describe("PackageController.addPackage incremental policy validation", () => {
          'materialization.schedule (cron) in publisher.json requires "scope": ' +
          '"version".';
       const incrementalMsg =
-         '#@ persist source "daily_revenue" declares refresh="incremental" but ' +
+         '#(materialize) source "daily_revenue" declares refresh="incremental" but ' +
          "no watermark=.";
       const mockPackage = {
          formatInvalidExplores: () => "",
@@ -293,6 +304,8 @@ describe("PackageController.addPackage incremental policy validation", () => {
       const getEnvironment = sinon.stub().resolves({
          addPackage,
          unloadPackage,
+         assertPackageSpelling: async () => {},
+         assertNoPackageCaseConflict: async () => {},
          getVersionService: () => null,
       });
       const environmentStore = fakeOf<PackageAdmin>({
@@ -324,9 +337,12 @@ describe("PackageController.addPackage incremental policy validation", () => {
          formatLoadGateText: () => "",
       };
       const addPackage = sinon.stub().resolves(mockPackage);
-      const getEnvironment = sinon
-         .stub()
-         .resolves({ addPackage, getVersionService: () => null });
+      const getEnvironment = sinon.stub().resolves({
+         addPackage,
+         assertPackageSpelling: async () => {},
+         assertNoPackageCaseConflict: async () => {},
+         getVersionService: () => null,
+      });
       const environmentStore = fakeOf<PackageAdmin>({
          publisherConfigIsFrozen: false,
          getEnvironment,
@@ -343,104 +359,74 @@ describe("PackageController.addPackage incremental policy validation", () => {
    });
 });
 
-/** The schema's own type, so a stubbed status cannot drift from the real one. */
-type EmbeddingIndex =
-   | components["schemas"]["PackageEmbeddingIndex"]
-   | undefined;
-
-// The inline `embeddingIndex`, on a package response only while
-// PUBLISHER_PACKAGE_INLINE_FIELDS is on.
-describe("PackageController.getPackage embeddingIndex", () => {
-   let restoreInline: () => void = () => {};
+// The inline fields, removed in 0.27.0: a package response carries none of
+// them, plain or reloaded, even with the retired PUBLISHER_PACKAGE_INLINE_FIELDS
+// still set to on.
+describe("PackageController.getPackage without the inline fields", () => {
+   let restoreSettings: () => void = () => {};
    beforeEach(() => {
-      restoreInline = installSettings({
+      restoreSettings = installSettings({
          env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "on" },
       }).restore;
    });
    afterEach(() => {
       sinon.restore();
-      restoreInline();
+      restoreSettings();
    });
 
-   /**
-    * A controller whose package metadata is fixed and whose index lookup is
-    * stubbed to a known status. The index lookup is not the oracle here — the
-    * defect being pinned is control flow in the controller, where the
-    * enrichment sat below a `reload` early return, so `?reload=true` answered
-    * without the field. Stubbing it is what lets both branches be compared
-    * without an embedding provider, which `getPackageEmbeddingStatus`
-    * otherwise short-circuits on.
-    */
-   const controllerWithIndex = (embeddingIndex: EmbeddingIndex) => {
+   const controllerFor = () => {
       const metadata = { name: "pkg", resource: "/pkg" };
       const _package = {
          getPackageMetadata: () => metadata,
          getOperationalFields: () => ({}),
+         getClassificationSummary: () => ({ entryPoints: [] }),
          materialization: () => ({ materializationSummary: () => undefined }),
       };
       const getPackage = sinon.stub().resolves(_package);
       const environment = {
+         assertPackageSpelling: async () => {},
+         assertNoPackageCaseConflict: async () => {},
          getVersionService: () => null,
          getPackage,
          describePackageStatus: () => ({ serving: true, loading: false }),
       };
-      const getEnvironment = sinon.stub().resolves(environment);
       const environmentStore = fakeOf<PackageAdmin>({
-         getEnvironment,
+         getEnvironment: sinon.stub().resolves(environment),
       });
       const controller = new PackageController(
          environmentStore,
          testRetrieval(environmentStore),
       );
-      sinon
-         .stub(
-            controller as unknown as {
-               embeddingIndexStatus: () => Promise<unknown>;
-            },
-            "embeddingIndexStatus",
-         )
-         .resolves(embeddingIndex);
       return { controller, getPackage };
    };
 
-   it("reports the index on a plain GET and on a reload alike", async () => {
-      const status: EmbeddingIndex = { status: "indexing" };
-
-      const plain = controllerWithIndex(status);
-      const withoutReload = await plain.controller.getPackage(
+   it("answers a plain GET and a reload with none of them", async () => {
+      const plain = await controllerFor().controller.getPackage(
          "env",
          "pkg",
          false,
       );
-
-      const reloaded = controllerWithIndex(status);
+      const reloaded = controllerFor();
       const withReload = await reloaded.controller.getPackage(
          "env",
          "pkg",
          true,
       );
-
-      // Same resource, same field, whichever way it was asked for. A reload
-      // is exactly when a caller starts polling `status`, because a reload
-      // invalidates the index — so this was the one response that omitted it.
-      expect(withoutReload.embeddingIndex).toEqual(status);
-      expect(withReload.embeddingIndex).toEqual(status);
-
-      // And the reload really did reload: `getPackage(name, true)` is the
-      // recompile, so this is not the plain path in disguise.
       expect(reloaded.getPackage.calledWith("pkg", true)).toBe(true);
+      for (const pkg of [plain, withReload]) {
+         for (const field of [
+            "embeddingIndex",
+            "classification",
+            "status",
+            "buildPlan",
+            "secureGivens",
+         ]) {
+            expect(pkg).not.toHaveProperty(field);
+         }
+      }
       // Only the reload says which path it took.
       expect(withReload.reloadMode).toBe("recompiled");
-      expect("reloadMode" in withoutReload).toBe(false);
-   });
-
-   it("omits the field entirely when there is no index to describe", async () => {
-      // `undefined` is how a server with no embedding provider answers. The
-      // key must be ABSENT rather than null: the schema documents absence as
-      // "no provider", so an explicit null would report a different fact.
-      const { controller } = controllerWithIndex(undefined);
-      const pkg = await controller.getPackage("env", "pkg", true);
-      expect("embeddingIndex" in pkg).toBe(false);
+      expect("reloadMode" in plain).toBe(false);
    });
 });
 
@@ -457,9 +443,12 @@ describe("PackageController.updatePackage reinstall decision", () => {
    };
 
    function controllerWith(environment: object) {
-      const getEnvironment = sinon
-         .stub()
-         .resolves({ getVersionService: () => null, ...environment });
+      const getEnvironment = sinon.stub().resolves({
+         assertPackageSpelling: async () => {},
+         assertNoPackageCaseConflict: async () => {},
+         getVersionService: () => null,
+         ...environment,
+      });
       const environmentStore = fakeOf<PackageAdmin>({
          publisherConfigIsFrozen: false,
          getEnvironment,
@@ -527,6 +516,8 @@ describe("PackageController.updatePackage reinstall decision", () => {
                   "Publish the location as a version instead",
                ),
                reason: "PACKAGE_NOT_VERSIONED",
+               retry: "none",
+               scope: "all",
             },
          });
          expect(installPackage.called).toBe(false);
@@ -683,6 +674,8 @@ describe("PackageController.updatePackage reinstall decision", () => {
             code: 409,
             message: expect.stringContaining("was installed from"),
             reason: "PACKAGE_INSTALLED_FROM_LOCATION",
+            retry: "none",
+            scope: "all",
          },
       });
    });
@@ -939,6 +932,8 @@ describe("PackageController.reloadPackage", () => {
       const installPackage = sinon.stub().resolves(reinstalled);
       const environmentStore = fakeOf<PackageAdmin>({
          getEnvironment: sinon.stub().resolves({
+            assertPackageSpelling: async () => {},
+            assertNoPackageCaseConflict: async () => {},
             getVersionService: () => null,
             peekPackage: () => cached,
             packageDeletionCount: () => 3,
@@ -990,9 +985,12 @@ describe("PackageController.addPackage manifestLocation", () => {
    function addPackageController(environment: object) {
       const environmentStore = fakeOf<PackageAdmin>({
          publisherConfigIsFrozen: false,
-         getEnvironment: sinon
-            .stub()
-            .resolves({ getVersionService: () => null, ...environment }),
+         getEnvironment: sinon.stub().resolves({
+            assertPackageSpelling: async () => {},
+            assertNoPackageCaseConflict: async () => {},
+            getVersionService: () => null,
+            ...environment,
+         }),
       });
       return new PackageController(
          environmentStore,
@@ -1007,6 +1005,8 @@ describe("PackageController.addPackage manifestLocation", () => {
       versioningOn();
       const versions = versionsPublishing(installedPackage);
       const controller = addPackageController({
+         assertPackageSpelling: async () => {},
+         assertNoPackageCaseConflict: async () => {},
          getVersionService: () => versions,
       });
 
@@ -1040,6 +1040,8 @@ describe("PackageController.addPackage manifestLocation", () => {
       versioningOn();
       const recordPackageAddFailure = sinon.stub();
       const refusing = addPackageController({
+         assertPackageSpelling: async () => {},
+         assertNoPackageCaseConflict: async () => {},
          getVersionService: () =>
             versionsPublishing(
                installedPackage,
@@ -1059,6 +1061,8 @@ describe("PackageController.addPackage manifestLocation", () => {
       // a worker-pool failure that is also a ServiceUnavailableError: its
       // message carries the cause (an errno) an operator has to fix.
       const failing = addPackageController({
+         assertPackageSpelling: async () => {},
+         assertNoPackageCaseConflict: async () => {},
          getVersionService: () =>
             versionsPublishing(
                installedPackage,
@@ -1075,6 +1079,8 @@ describe("PackageController.addPackage manifestLocation", () => {
       expect(recordPackageAddFailure.calledOnce).toBe(true);
 
       const workerPool = addPackageController({
+         assertPackageSpelling: async () => {},
+         assertNoPackageCaseConflict: async () => {},
          getVersionService: () =>
             versionsPublishing(
                installedPackage,
@@ -1113,6 +1119,8 @@ describe("PackageController.updatePackage on a versioned package", () => {
       const environmentStore = fakeOf<PackageAdmin>({
          publisherConfigIsFrozen: false,
          getEnvironment: sinon.stub().resolves({
+            assertPackageSpelling: async () => {},
+            assertNoPackageCaseConflict: async () => {},
             getVersionService: () => versions,
             getPackage: sinon.stub().resolves(loaded),
             describePackage: sinon
@@ -1175,6 +1183,8 @@ describe("PackageController.addPackage from a location", () => {
       const environmentStore = fakeOf<PackageAdmin>({
          publisherConfigIsFrozen: false,
          getEnvironment: sinon.stub().resolves({
+            assertPackageSpelling: async () => {},
+            assertNoPackageCaseConflict: async () => {},
             getVersionService: () => versions,
             installPackage,
          }),
@@ -1459,6 +1469,8 @@ describe("PackageController.dryRunPackage", () => {
    ) {
       const seen: DryRunOptions[] = [];
       const environment = {
+         assertPackageSpelling: async () => {},
+         assertNoPackageCaseConflict: async () => {},
          getVersionService: () => (versioned ? {} : null),
          dryRunInstall: (
             _name: string,
@@ -1492,6 +1504,8 @@ describe("PackageController.dryRunPackage", () => {
    ) => ({
       // No contract captured: a dry run adds nothing about its inputs.
       inputsAnswer: () => ({}),
+      // Nor any finding of its load.
+      getInputFindings: () => [],
       materialization: () => ({
          previewServeVerdicts: async () => verdicts,
          materializationSummary: (draft: unknown, judged: unknown[]) => {
@@ -1604,8 +1618,18 @@ describe("PackageController.dryRunPackage", () => {
          controller.dryRunPackage(
             "env",
             withRecord("orders", "refused") as never,
+            true,
          ),
       ).rejects.toBeInstanceOf(InputsRefusedError);
+      // A request with a binding record is a placement: not strict unless
+      // it says so, so the refusal degrades it and is answered.
+      const degraded = await controller.dryRunPackage(
+         "env",
+         withRecord("orders", "refused") as never,
+      );
+      expect((degraded.inputFindings ?? []).map((f) => f.code)).toEqual([
+         "load-nothing-servable",
+      ]);
       await controller.dryRunPackage("env", withRecord("orders") as never);
    });
 
@@ -1633,8 +1657,11 @@ describe("PackageController.dryRunPackage", () => {
          bindingRecord: { generation: 1, handles: [] },
       } as never);
       expect(applied).toBe(0);
+      // A placement, not strict: its load is an accepted version's
+      // (docs/inputs.md, §5).
       expect((seen[0] as { inputs?: unknown }).inputs).toEqual({
          capture: false,
+         refuseFailedModels: true,
       });
    });
 
@@ -1829,6 +1856,8 @@ describe("PackageController.dryRunPackage", () => {
       const environmentStore = fakeOf<PackageAdmin>({
          publisherConfigIsFrozen: false,
          getEnvironment: sinon.stub().resolves({
+            assertPackageSpelling: async () => {},
+            assertNoPackageCaseConflict: async () => {},
             getVersionService: () => versions,
          }),
       });

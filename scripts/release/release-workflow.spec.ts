@@ -16,7 +16,13 @@ const workflow = Bun.YAML.parse(
     "utf8",
   ),
 ) as {
-  jobs: Record<string, { steps: { name?: string; run?: string }[] }>;
+  jobs: Record<
+    string,
+    {
+      needs?: string | string[];
+      steps: { name?: string; run?: string; env?: Record<string, string> }[];
+    }
+  >;
 };
 const planStep = workflow.jobs.plan.steps.find(
   (step) => step.name === "Reconcile, choose and plan",
@@ -40,7 +46,12 @@ function runPlan(env: Record<string, string>) {
 
 describe("the plan step under a hold", () => {
   it("releases nothing, and ends green, when no version is chosen", () => {
-    const run = runPlan({ HELD: "true", VERSION: "", SKIP_GATES: "false" });
+    const run = runPlan({
+      HELD: "true",
+      VERSION: "",
+      COMMIT: "",
+      SKIP_GATES: "false",
+    });
     expect(run.status).toBe(0);
     expect(run.stdout).toContain("::notice title=Release::");
     expect(run.output).toBe("action=none\n");
@@ -50,6 +61,7 @@ describe("the plan step under a hold", () => {
     const run = runPlan({
       HELD: "true",
       VERSION: "0.19.1",
+      COMMIT: "",
       SKIP_GATES: "false",
     });
     expect(run.status).toBe(1);
@@ -61,8 +73,33 @@ describe("the plan step under a hold", () => {
   });
 
   it("fails when it cannot tell whether releases are held", () => {
-    const run = runPlan({ HELD: "", VERSION: "0.19.1", SKIP_GATES: "false" });
+    const run = runPlan({
+      HELD: "",
+      VERSION: "0.19.1",
+      COMMIT: "",
+      SKIP_GATES: "false",
+    });
     expect(run.status).toBe(1);
     expect(run.stdout).toContain("could not tell whether releases are held");
+  });
+});
+
+describe("the deprecation expiry gate", () => {
+  const needs = (job: string) => [workflow.jobs[job].needs ?? []].flat();
+
+  it("runs before both stage jobs, so a past-due entry builds nothing", () => {
+    for (const job of ["stage-npm", "stage-docker"]) {
+      expect(needs(job)).toContain("deprecation-gate");
+    }
+    expect(needs("deprecation-gate")).toEqual(["plan"]);
+  });
+
+  it("runs the expiry spec at the planned Publisher version", () => {
+    const step = workflow.jobs["deprecation-gate"].steps.find((s) =>
+      s.run?.includes("src/deprecations/expiry.spec.ts"),
+    )!;
+    expect(step.env?.PUBLISHER_RELEASE_VERSION).toBe(
+      "${{ needs.plan.outputs.publisher_version }}",
+    );
   });
 });

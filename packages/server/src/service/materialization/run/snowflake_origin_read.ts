@@ -35,7 +35,7 @@
 
 import type { components } from "../../../api";
 import type { ExtractDescribedColumn } from "../../extracts/extract_types";
-import { identifier } from "../../malloy_text";
+import { identifier } from "../../core/malloy_text";
 import type { PlannedExtract } from "../domain/extract_generation";
 import { fromSubselect, subselectFor } from "../subselect";
 import { ExtractBuildRefusedError } from "./extract_build_errors";
@@ -46,7 +46,7 @@ import {
    lostAt,
    precisionLost,
 } from "./origin_read_checks";
-import { duckdbLiteral, snowflakeIdentifier } from "../../quoting";
+import { duckdbLiteral, snowflakeIdentifier } from "../../core/quoting";
 
 type ExtractFinding = components["schemas"]["ExtractFinding"];
 

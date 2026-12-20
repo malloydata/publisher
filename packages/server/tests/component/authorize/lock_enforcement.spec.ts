@@ -11,7 +11,7 @@
  * bypass, and the counters each refusal books. Joins an AUTHOR writes are
  * never gated (Q16: entry-point-only evaluation); joins a CALLER writes are.
  */
-import { unrecordedAudit } from "../../../src/service/access_record";
+import { unrecordedAudit } from "../../../src/service/governance/access_record";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { Connection, GivenValue, MalloyError } from "@malloydata/malloy";
 import {
@@ -31,15 +31,15 @@ import {
    BYPASS_AUTHORIZE_HEADER,
    BYPASS_AUTHORIZE_SECRET_ENV,
    readBypassAuthorize,
-} from "../../../src/authorize_bypass_header";
-import { resetAuthorizeGuardTelemetryForTesting } from "../../../src/authorize_metrics";
+} from "../../../src/routes/authorize_bypass_header";
+import { resetAuthorizeGuardTelemetryForTesting } from "../../../src/service/governance/authorize_metrics";
 import {
    AccessDeniedError,
    BadRequestError,
    ModelCompilationError,
 } from "../../../src/errors";
 import { logger } from "../../../src/logger";
-import { Model, ModelPolicy } from "../../../src/service/model";
+import { Model, ModelPolicy } from "../../../src/service/package/model";
 import {
    installSettings,
    withSettings,
@@ -52,7 +52,7 @@ import {
    startMetricsHarness,
    type MetricsHarness,
 } from "../../../src/test_helpers/metrics_harness";
-import { QueryPrivileges } from "../../../src/service/model_query_request";
+import { QueryPrivileges } from "../../../src/service/query/model_query_request";
 
 // One seeded DuckDB and one package directory for the file; each test writes
 // the model file(s) it loads.

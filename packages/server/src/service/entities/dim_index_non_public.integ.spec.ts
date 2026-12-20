@@ -21,7 +21,10 @@
 
 import { describe, test } from "bun:test";
 import assert from "node:assert";
-import { compileFixture, extractFixture } from "./test_support";
+import {
+   compileFixture,
+   extractFixture,
+} from "../../test_helpers/entities_support";
 import type { ModelCompileResult } from "./internal_types";
 
 /** The (source, field) pairs that carry an `#(index)` fingerprint. */

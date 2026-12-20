@@ -6,7 +6,7 @@ import { resolveLevel } from "./get_context_levels";
 import { oneLineSummary } from "../../retrieval/model/package_entities";
 import { registerGetContextTool } from "./get_context_tool";
 import { fakeOf } from "../../test_helpers/store_fakes";
-import type { EnvironmentCatalog } from "../../service/environment_ports";
+import type { EnvironmentCatalog } from "../../service/server_root/environment_ports";
 import { testRetrieval } from "../../test_helpers/test_retrieval";
 import type { RetrievalService } from "../../retrieval/service";
 import { z } from "zod/v3";

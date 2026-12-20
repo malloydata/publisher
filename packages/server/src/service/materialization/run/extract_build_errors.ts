@@ -11,7 +11,7 @@
 import { EXTRACT_GATE_REFUSAL } from "../domain/gate_refusal";
 import type { components } from "../../../api";
 import { errMessage } from "../../../utils";
-import { withheldFatalMessage } from "../../duckdb_fatal";
+import { withheldFatalMessage } from "../../../duckdb_fatal";
 import {
    extractTargetFormOf,
    extractIntoOf,

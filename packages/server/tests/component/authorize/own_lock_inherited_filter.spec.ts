@@ -23,9 +23,9 @@ import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import type { GivenValue } from "@malloydata/malloy";
 import { AccessDeniedError } from "../../../src/errors";
 import { logger } from "../../../src/logger";
-import { unrecordedAudit } from "../../../src/service/access_record";
-import type { Model } from "../../../src/service/model";
-import { QueryPrivileges } from "../../../src/service/model_query_request";
+import { unrecordedAudit } from "../../../src/service/governance/access_record";
+import type { Model } from "../../../src/service/package/model";
+import { QueryPrivileges } from "../../../src/service/query/model_query_request";
 import {
    loadTempPackage,
    type LoadedTempPackage,

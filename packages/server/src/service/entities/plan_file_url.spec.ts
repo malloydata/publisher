@@ -7,7 +7,7 @@ import {
    ConnectionLookup,
    packageCompilationService,
    writeWorkspace,
-} from "./test_support";
+} from "../../test_helpers/entities_support";
 
 /**
  * The entities plan names the model file by the URL the package compile gives

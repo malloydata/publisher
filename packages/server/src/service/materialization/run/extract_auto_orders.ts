@@ -11,13 +11,13 @@
 import {
    autoGeneration,
    autoMode,
-   entryGeneration,
    generationPrefix,
    generationTable,
    type EchoedGeneration,
    type ExtractBuildOrder,
    type PlannedExtract,
 } from "../domain/extract_generation";
+import { entryGeneration } from "../domain/generation";
 import { readEchoedGeneration } from "../domain/extract_instructions";
 import { taggedSnapshots } from "../domain/extract_snapshots";
 import type { ManifestEntry } from "../domain/types";
@@ -115,9 +115,10 @@ export async function autoExtractOrders(
          mine[0] !== undefined &&
          head === mine[0].snapshot &&
          !tagged.some((t) => t.generation > mine[0].generation);
-      const mode = autoMode(p, extendable ? mine[0] : undefined, {
+      const mode = autoMode(p, mine[0], {
          reseed: context.reseed,
          tableHeld: (table) => listed.includes(table),
+         notHead: !extendable,
       });
       const upstreamEntries: Record<string, EchoedGeneration> = {};
       for (const target of p.upstreams) {
@@ -143,8 +144,8 @@ export async function autoExtractOrders(
             materializedTableId: `${context.runId}:${p.address}__g${generation}`,
             physicalTableName: table,
             destination: site.destinationName,
+            generation,
             extract: {
-               generation,
                ...(mode.mode === "incremental"
                   ? { mode: "incremental", base: { generation: mode.base } }
                   : {}),
@@ -155,7 +156,9 @@ export async function autoExtractOrders(
          mode: mode.mode,
          ...(mode.mode === "incremental"
             ? { base: mode.base, baseEntry: mine[0] }
-            : {}),
+            : mode.reason
+              ? { fullReason: mode.reason }
+              : {}),
          table,
          upstreamEntries,
       });

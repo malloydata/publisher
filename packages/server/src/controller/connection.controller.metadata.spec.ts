@@ -13,8 +13,8 @@ import sinon from "sinon";
 import type { components } from "../api";
 import { BadRequestError, TableNotFoundError } from "../errors";
 import { logger } from "../logger";
-import { buildEnvironmentMalloyConfig } from "../service/connection";
-import type { ConnectionAdmin } from "../service/environment_ports";
+import { buildEnvironmentMalloyConfig } from "../service/connections/connection";
+import type { ConnectionAdmin } from "../service/server_root/environment_ports";
 import { installSettings } from "../test_helpers/settings_env";
 import { fakeOf } from "../test_helpers/store_fakes";
 import { ConnectionController } from "./connection.controller";
@@ -121,6 +121,56 @@ describe("ConnectionController metadata operations", () => {
    afterEach(() => {
       sinon.restore();
       globalThis.fetch = realFetch;
+   });
+
+   it("answers an Azure SAS attachment's table with no SAS token in its source", async () => {
+      const token = "sv=2024-01-01&se=2030-01-01&sig=S3CRETSIG";
+      const read: string[] = [];
+      const malloy = {
+         dialectName: "duckdb",
+         fetchTableSchema: async (name: string, tablePath: string) => {
+            read.push(tablePath);
+            return {
+               type: "table",
+               name,
+               tablePath,
+               connection: "lake",
+               dialect: "duckdb",
+               fields: [{ name: "id", type: "number" }],
+            };
+         },
+      } as unknown as Connection;
+      const { controller } = controllerOn(
+         {
+            name: "lake",
+            type: "duckdb",
+            duckdbConnection: {
+               attachedDatabases: [
+                  {
+                     name: "azure_db",
+                     type: "azure",
+                     azureConnection: {
+                        authType: "sas_token",
+                        sasUrl: `https://acct.blob.core.windows.net/data/*.parquet?${token}`,
+                     },
+                  },
+               ],
+            },
+         },
+         malloy,
+      );
+      const table = await controller.getTable(
+         "e",
+         "lake",
+         "azure_db",
+         "azure_db.orders.parquet",
+      );
+      // The read itself is signed; the answer is not.
+      expect(read.join()).toContain("sig=S3CRETSIG");
+      expect(JSON.stringify(table)).not.toContain("S3CRETSIG");
+      expect(JSON.parse(table.source!).tablePath).toBe(
+         "https://acct.blob.core.windows.net/data/orders.parquet",
+      );
    });
 
    it("adds collations to a table read only when asked, and reads nothing more without", async () => {
