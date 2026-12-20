@@ -20,7 +20,7 @@ Patch gates: API spec unchanged; no error code, reason value, message text or de
 | merge-2789 | fix-2789, merge-2784 | done | squash-merged at the reviewed head, last; main moved |
 | gates-on-main | merge-2784, merge-2789 | done | release gate marks on main's head (upgrade, main-thread; cross-platform where a fix is platform-sensitive) |
 | announce | gates-on-main | done | hold-release set; comment on #2227 that 0.28.2 releases in two hours unless held |
-| release | announce | pending | window passed with no objection; hold lifted; 0.28.2 on npm and Docker; hold set again if another patch is queued |
+| release | announce | done | window passed with no objection; hold lifted; 0.28.2 on npm and Docker; hold set again if another patch is queued |
 | confirm | release | pending | each fix's rollout check passed downstream; issues handed to the rollout agent |
 
 Public repository: no deployment cell names, customer names or metric values; consumer evidence is linked by reference.

@@ -142,11 +142,15 @@
       ],
       "inputs": {},
       "doneCheck": "window passed with no objection; hold lifted; 0.28.2 on npm and Docker; hold set again if another patch is queued",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "commit": "2e09900b1f"
+      },
+      "evidence": [
+        "release.yml run 50653536324 success; v0.28.2 tagged and GitHub Release 2026-12-20T17:12Z; npm publish of server/sdk/cli/app 0.28.2 with tag latest (registry view lagging at check); Docker ms2data/malloy-publisher:0.28.2 present; hold-release set again for 0.28.3"
+      ]
     },
     {
       "id": "confirm",
