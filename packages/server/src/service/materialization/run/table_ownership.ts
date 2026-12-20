@@ -622,7 +622,7 @@ export async function markedElsewhere(
    site: Pick<TableSite, "dialect" | "segments" | "run">,
    physicalTableName: string,
    owner: string,
-): Promise<{ markedBy?: string; unread?: string }> {
+): Promise<{ markedBy?: string; unread?: string; unreadCode?: string }> {
    if (!tableOwnershipDialectSupported(site.dialect)) return {};
    let rows: Record<string, unknown>[];
    try {
@@ -633,7 +633,7 @@ export async function markedElsewhere(
    } catch (err) {
       // Its dataset or schema is gone: no table, and so no mark.
       if (isContainerGone(err)) return {};
-      return { unread: errMessage(err) };
+      return { unread: errMessage(err), unreadCode: errorCodeOf(err) };
    }
    for (const row of rows) {
       if (String(field(row, "kind") ?? "").toUpperCase() === "VIEW") {
