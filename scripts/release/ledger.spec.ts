@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -574,9 +575,10 @@ describe("named exceptions at approval", () => {
 });
 
 describe("agent runs and their cost", () => {
-  const usageLine = (id: string, u: Record<string, number>, extra = {}) =>
+  const usageLine = (id: string, u: Record<string, unknown>, extra = {}) =>
     JSON.stringify({
       type: "assistant",
+      sessionId: "s-1",
       timestamp: "2026-12-20T09:00:00.000Z",
       message: { id, content: [{ type: "text", text: "private" }], usage: u },
       ...extra,
@@ -602,20 +604,34 @@ describe("agent runs and their cost", () => {
       cache_read_input_tokens: 4000,
       output_tokens: 150,
     }),
+    // a split cache write: five-minute and one-hour counted apart
+    usageLine("m3", {
+      input_tokens: 0,
+      cache_creation_input_tokens: 700,
+      cache_creation: {
+        ephemeral_5m_input_tokens: 300,
+        ephemeral_1h_input_tokens: 400,
+      },
+      cache_read_input_tokens: 0,
+      output_tokens: 0,
+    }),
     "not json",
     "",
   ].join("\n");
 
   it("sums a transcript's usage per assistant message, and keeps no content", () => {
-    expect(transcriptUsage(transcript)).toEqual({
+    const read = transcriptUsage(transcript);
+    expect(read).toEqual({
       usage: {
         inputTokens: 30,
-        cacheWriteTokens: 1000,
+        cacheWriteTokens: 1300,
+        cacheWrite1hTokens: 400,
         cacheReadTokens: 4000,
         outputTokens: 200,
       },
       startedAt: "2026-12-20T08:59:00.000Z",
-      messages: 2,
+      transcriptHash: createHash("sha256").update("s-1\nm1").digest("hex"),
+      messages: 3,
     });
   });
 
@@ -627,6 +643,7 @@ describe("agent runs and their cost", () => {
       step: "plan-review",
       usage: transcriptUsage(transcript).usage,
       startedAt: "2026-12-20T08:59:00.000Z",
+      transcriptHash: transcriptUsage(transcript).transcriptHash,
     });
     expect(next.runs).toEqual([
       {
@@ -636,20 +653,33 @@ describe("agent runs and their cost", () => {
         model: "claude-opus-5-5",
         kind: "review",
         startedAt: "2026-12-20T08:59:00.000Z",
+        transcriptHash: transcriptUsage(transcript).transcriptHash,
         inputTokens: 30,
-        cacheWriteTokens: 1000,
+        cacheWriteTokens: 1300,
+        cacheWrite1hTokens: 400,
         cacheReadTokens: 4000,
         outputTokens: 200,
       },
     ]);
     expect(validate(next, { now }).problems).toEqual([]);
+    // the same transcript is refused a second time
+    expect(() =>
+      recordRun(next, {
+        pr: 2903,
+        kind: "review",
+        model: "claude-opus-5-5",
+        transcriptHash: transcriptUsage(transcript).transcriptHash,
+      }),
+    ).toThrow(/already recorded/);
     const bad = copy(next);
+    bad.runs[0].transcriptHash = "abc";
     bad.runs[0].kind = "chat";
     bad.runs[0].outputTokens = -1;
     bad.runs[0].transcript = "/x.jsonl";
     const p = validate(bad, { now }).problems.join("\n");
     expect(p).toContain('runs[0].kind "chat"');
     expect(p).toContain("runs[0].outputTokens");
+    expect(p).toContain("runs[0].transcriptHash must be a sha256");
     expect(p).toContain('runs[0]: unknown key "transcript"');
     expect(() =>
       recordRun(live[1].ledger, { pr: 1, kind: "chat", model: "m" }),
@@ -686,11 +716,27 @@ describe("agent runs and their cost", () => {
     expect(runCost(run(1, "review", "claude-sonnet-5-5", million))).toBeCloseTo(
       14.6,
     );
-    // a dated id takes its family's price; an unknown model or no usage is unpriced
+    // one-hour cache writes cost 2 x input: 8 for Opus, 4 for Sonnet
+    expect(
+      runCost(run(1, "doc", "claude-opus-5-5", { cacheWrite1hTokens: 1e6 })),
+    ).toBeCloseTo(8);
+    expect(
+      runCost(run(1, "doc", "claude-sonnet-5-5", { cacheWrite1hTokens: 1e6 })),
+    ).toBeCloseTo(4);
+    // a dated or bracketed id takes its family's price, a longer number does not
     expect(
       runCost(run(1, "doc", "claude-opus-5-5-20261201", { outputTokens: 1e5 })),
     ).toBeCloseTo(2);
-    expect(runCost(run(1, "doc", "other-model", million))).toBeNull();
+    expect(
+      runCost(run(1, "doc", "claude-opus-5-5[1m]", { outputTokens: 1e5 })),
+    ).toBeCloseTo(2);
+    expect(() =>
+      runCost(run(1, "doc", "claude-opus-5-50", { outputTokens: 1 })),
+    ).toThrow(/no price for model "claude-opus-5-50"/);
+    expect(() => runCost(run(1, "doc", "other-model", million))).toThrow(
+      LedgerError,
+    );
+    // no usage is unpriced, not an error
     expect(runCost(run(1, "doc", "claude-opus-5-5"))).toBeNull();
     const ledger = {
       release: "0.28.2",
@@ -708,11 +754,30 @@ describe("agent runs and their cost", () => {
     expect(r.byKind.get("implement")).toBeCloseTo(20);
     expect(r.byKind.get("review")).toBeCloseTo(2.2);
     expect(r.unpriced.length).toBe(1);
-    // a prices table replaces the defaults; cacheWrite defaults to 1.25 x input
+    // a prices table replaces the defaults; a missing field takes its ratio to
+    // input: output 5x, cache read 0.1x, cache write 1.25x, one-hour write 2x
+    const all = { ...million, cacheWrite1hTokens: 1e6 };
     const custom = { "claude-opus-5-5": { input: 1, output: 1, cacheRead: 1 } };
-    expect(
-      runCost(run(1, "doc", "claude-opus-5-5", million), custom),
-    ).toBeCloseTo(4.25);
+    expect(runCost(run(1, "doc", "claude-opus-5-5", all), custom)).toBeCloseTo(
+      1 + 1 + 1 + 1.25 + 2,
+    );
+    const inputOnly = { "claude-opus-5-5": { input: 2 } };
+    const c = runCost(run(1, "doc", "claude-opus-5-5", all), inputOnly);
+    expect(Number.isNaN(c)).toBe(false);
+    expect(c).toBeCloseTo(2 + 10 + 0.2 + 2.5 + 4);
+    expect(() =>
+      runCost(run(1, "doc", "claude-opus-5-5", all), {
+        "claude-opus-5-5": { output: 1 },
+      }),
+    ).toThrow(/needs an input price/);
+    expect(() =>
+      runCost(run(1, "doc", "claude-opus-5-5", all), {
+        "claude-opus-5-5": { input: 1, cacheRead: "x" },
+      }),
+    ).toThrow(/bad cacheRead/);
+    expect(() =>
+      cost({ release: "0.28.2", runs: [run(1, "doc", "x", million)] }),
+    ).toThrow(/no price for model "x"/);
     expect(DEFAULT_PRICES["claude-opus-5-5"].cacheWrite).toBe(5);
   });
 
@@ -749,7 +814,7 @@ describe("agent runs and their cost", () => {
     expect(r.stderr).toContain("already a named exception's add");
     const file = path.join(dir, "t.jsonl");
     writeFileSync(file, transcript);
-    r = cli(
+    const runArgs = [
       "run",
       dir,
       "--pr",
@@ -760,8 +825,12 @@ describe("agent runs and their cost", () => {
       "claude-opus-5-5",
       "--usage-from",
       file,
-    );
+    ];
+    r = cli(...runArgs);
     expect(r.status).toBe(0);
+    r = cli(...runArgs);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("already recorded");
     const raw = readFileSync(path.join(dir, "ledger.json"), "utf8");
     expect(raw).not.toContain("private");
     expect(raw).not.toContain("t.jsonl");
@@ -773,5 +842,14 @@ describe("agent runs and their cost", () => {
     expect(r.status).toBe(0);
     expect(r.stdout).toContain("#2902");
     expect(r.stdout).toContain("implement");
+    expect(r.stdout).not.toContain("NaN");
+    const prices = path.join(dir, "prices.json");
+    writeFileSync(
+      prices,
+      JSON.stringify({ "claude-sonnet-5-5": { input: 1 } }),
+    );
+    r = cli("cost", dir, "--prices", prices);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('no price for model "claude-opus-5-5"');
   });
 });

@@ -45,6 +45,7 @@
 // patch-gate pass in its evidence (patchGatePassed).
 // A claim's lease is two hours (LEASE_MS), renewed while the step is worked.
 
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -100,13 +101,16 @@ export const RUN_KINDS = [
   "plan",
   "doc",
 ];
-/** A run's token counts, as Claude reports them in `message.usage`. */
-const USAGE_KEYS = {
-  inputTokens: "input_tokens",
-  cacheWriteTokens: "cache_creation_input_tokens",
-  cacheReadTokens: "cache_read_input_tokens",
-  outputTokens: "output_tokens",
-};
+/** A run's token counts. `cacheWriteTokens` are five-minute cache writes (or
+ * every cache write, when a transcript does not split them) and
+ * `cacheWrite1hTokens` one-hour ones, which are billed higher. */
+const USAGE_KEYS = [
+  "inputTokens",
+  "cacheWriteTokens",
+  "cacheWrite1hTokens",
+  "cacheReadTokens",
+  "outputTokens",
+];
 const RUN_KEYS = [
   "pr",
   "release",
@@ -114,7 +118,8 @@ const RUN_KEYS = [
   "model",
   "kind",
   "startedAt",
-  ...Object.keys(USAGE_KEYS),
+  "transcriptHash",
+  ...USAGE_KEYS,
 ];
 /** A patch-gate id: `<surface>:<item>`, the surface one the gate reports. */
 const SURFACE_NAMES = SURFACES.map(([name]) => name);
@@ -269,7 +274,13 @@ export function validate(ledger, { now = new Date() } = {}) {
         ) {
           bad(`${at}.startedAt must be an ISO 8601 time with a zone`);
         }
-        for (const k of Object.keys(USAGE_KEYS)) {
+        if (
+          "transcriptHash" in r &&
+          !/^[0-9a-f]{64}$/.test(String(r.transcriptHash))
+        ) {
+          bad(`${at}.transcriptHash must be a sha256`);
+        }
+        for (const k of USAGE_KEYS) {
           if (k in r && !(Number.isInteger(r[k]) && r[k] >= 0)) {
             bad(`${at}.${k} must be a whole number of at least 0`);
           }
@@ -694,11 +705,17 @@ export function except(
 
 /** The token usage of a Claude Code transcript (JSONL): the sum, over each
  * assistant message, of its `message.usage`. A message streamed as several
- * lines repeats its id, so each id counts once, with its last usage. Only the
- * totals and the first timestamp come back, never the content. */
+ * lines repeats its id, so each id counts once, with its last usage. Cache
+ * writes are split into five-minute and one-hour ones when the usage carries
+ * `cache_creation`; otherwise all count as five-minute. Only the totals, the
+ * first timestamp and `transcriptHash` come back, never the content:
+ * `transcriptHash` is a sha256 of the session id and the first message id,
+ * which tells a transcript already recorded without naming it. */
 export function transcriptUsage(text) {
   const byId = new Map();
   let startedAt;
+  let sessionId;
+  let firstId;
   let anonymous = 0;
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;
@@ -709,24 +726,43 @@ export function transcriptUsage(text) {
       continue;
     }
     if (!startedAt && isText(entry?.timestamp)) startedAt = entry.timestamp;
+    if (!sessionId && isText(entry?.sessionId)) sessionId = entry.sessionId;
     const usage = entry?.message?.usage;
     if (entry?.type !== "assistant" || !isObject(usage)) continue;
-    byId.set(entry.message.id ?? `#${anonymous++}`, usage);
+    const id = entry.message.id ?? `#${anonymous++}`;
+    firstId ??= id;
+    byId.set(id, usage);
   }
-  const totals = Object.fromEntries(Object.keys(USAGE_KEYS).map((k) => [k, 0]));
-  for (const usage of byId.values()) {
-    for (const [k, from] of Object.entries(USAGE_KEYS)) {
-      const n = usage[from];
-      if (Number.isInteger(n) && n > 0) totals[k] += n;
+  const count = (n) => (Number.isInteger(n) && n > 0 ? n : 0);
+  const totals = Object.fromEntries(USAGE_KEYS.map((k) => [k, 0]));
+  for (const u of byId.values()) {
+    totals.inputTokens += count(u.input_tokens);
+    totals.cacheReadTokens += count(u.cache_read_input_tokens);
+    totals.outputTokens += count(u.output_tokens);
+    const split = u.cache_creation;
+    if (
+      isObject(split) &&
+      ("ephemeral_5m_input_tokens" in split ||
+        "ephemeral_1h_input_tokens" in split)
+    ) {
+      totals.cacheWriteTokens += count(split.ephemeral_5m_input_tokens);
+      totals.cacheWrite1hTokens += count(split.ephemeral_1h_input_tokens);
+    } else {
+      totals.cacheWriteTokens += count(u.cache_creation_input_tokens);
     }
   }
-  return { usage: totals, startedAt, messages: byId.size };
+  const transcriptHash = firstId
+    ? createHash("sha256")
+        .update(`${sessionId ?? ""}\n${firstId}`)
+        .digest("hex")
+    : undefined;
+  return { usage: totals, startedAt, transcriptHash, messages: byId.size };
 }
 
 /** The ledger with one agent run appended to `runs`. */
 export function recordRun(
   ledger,
-  { pr, kind, model, step, usage, startedAt, now = new Date() },
+  { pr, kind, model, step, usage, startedAt, transcriptHash, now = new Date() },
 ) {
   if (!/^\d+$/.test(String(pr)) || Number(pr) < 1) {
     throw new LedgerError(`run needs --pr <number>, not ${pr}`);
@@ -736,6 +772,14 @@ export function recordRun(
   }
   if (!isText(model)) throw new LedgerError("run needs --model <model id>");
   if (step !== undefined) stepNamed(ledger, step);
+  if (
+    transcriptHash !== undefined &&
+    (ledger.runs ?? []).some((r) => r.transcriptHash === transcriptHash)
+  ) {
+    throw new LedgerError(
+      "this transcript is already recorded (a run has its transcriptHash)",
+    );
+  }
   const run = {
     pr: Number(pr),
     release: ledger.release,
@@ -743,6 +787,7 @@ export function recordRun(
     model,
     kind,
     startedAt: new Date(startedAt ?? now).toISOString(),
+    ...(transcriptHash !== undefined ? { transcriptHash } : {}),
     ...(usage ?? {}),
   };
   const next = structuredClone(ledger);
@@ -751,37 +796,77 @@ export function recordRun(
 }
 
 // Dollars per million tokens, from Anthropic's list prices as of 2026-12-20.
-// A cache write is billed at 1.25 times the input price (five-minute cache).
-// --prices <file> replaces this table: the same shape, keyed by model id.
+// A five-minute cache write is billed at 1.25 times the input price and a
+// one-hour one at 2 times; a cache read at 0.1 times.
+// --prices <file> replaces this table: the same shape, keyed by model id. A
+// row needs `input`; a missing field takes its ratio to `input` (output 5x).
 export const DEFAULT_PRICES = {
-  "claude-opus-5-5": { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
+  "claude-opus-5-5": {
+    input: 4,
+    output: 20,
+    cacheRead: 0.2,
+    cacheWrite: 5,
+    cacheWrite1h: 8,
+  },
   "claude-sonnet-5-5": {
     input: 2,
     output: 10,
     cacheRead: 0.1,
     cacheWrite: 2.5,
+    cacheWrite1h: 4,
   },
+};
+const PRICE_RATIOS = {
+  output: 5,
+  cacheRead: 0.1,
+  cacheWrite: 1.25,
+  cacheWrite1h: 2,
 };
 
 /** The price row for a model id: an exact key, else the longest key the id
- * starts with (so a dated id such as claude-opus-5-5-20261201 matches). */
+ * extends at a `-` or `[` (claude-opus-5-5-20261201, claude-opus-5-5[1m]),
+ * never one it merely starts with (claude-opus-5-50). */
 function priceFor(prices, model) {
-  if (prices[model]) return prices[model];
+  const id = String(model);
+  if (Object.hasOwn(prices, id)) return prices[id];
   const key = Object.keys(prices)
-    .filter((k) => String(model).startsWith(k))
+    .filter((k) => id.startsWith(`${k}-`) || id.startsWith(`${k}[`))
     .sort((a, b) => b.length - a.length)[0];
   return key ? prices[key] : undefined;
 }
 
-/** The dollar cost of one run, or null when its usage or price is unknown. */
+/** A complete price row for a model: every field, a missing one taken from
+ * its ratio to `input`. Throws on an unknown model or a bad row. */
+function fullPrice(prices, model) {
+  const p = priceFor(prices, model);
+  if (!isObject(p)) {
+    throw new LedgerError(
+      `no price for model "${model}"; add it with --prices <file>`,
+    );
+  }
+  const price = (v) => typeof v === "number" && Number.isFinite(v) && v >= 0;
+  if (!price(p.input)) {
+    throw new LedgerError(`the price for "${model}" needs an input price`);
+  }
+  const row = { input: p.input };
+  for (const [k, ratio] of Object.entries(PRICE_RATIOS)) {
+    if (k in p && !price(p[k])) {
+      throw new LedgerError(`the price for "${model}" has a bad ${k}`);
+    }
+    row[k] = k in p ? p[k] : p.input * ratio;
+  }
+  return row;
+}
+
+/** The dollar cost of one run, or null when it records no usage. Throws on a
+ * model with no price. */
 export function runCost(run, prices = DEFAULT_PRICES) {
-  const p = priceFor(prices, run.model);
-  const known = Object.keys(USAGE_KEYS).some((k) => k in run);
-  if (!p || !known) return null;
-  const write = p.cacheWrite ?? p.input * 1.25;
+  if (!USAGE_KEYS.some((k) => k in run)) return null;
+  const p = fullPrice(prices, run.model);
   return (
     ((run.inputTokens ?? 0) * p.input +
-      (run.cacheWriteTokens ?? 0) * write +
+      (run.cacheWriteTokens ?? 0) * p.cacheWrite +
+      (run.cacheWrite1hTokens ?? 0) * p.cacheWrite1h +
       (run.cacheReadTokens ?? 0) * p.cacheRead +
       (run.outputTokens ?? 0) * p.output) /
     1e6
@@ -789,7 +874,7 @@ export function runCost(run, prices = DEFAULT_PRICES) {
 }
 
 /** The ledger's runs priced: totals per PR and per kind, and the runs that
- * could not be priced (no usage recorded, or a model with no price). */
+ * record no usage. Throws on a model with no price. */
 export function cost(ledger, prices = DEFAULT_PRICES) {
   const byPr = new Map();
   const byKind = new Map();
@@ -825,7 +910,7 @@ export function formatCost(ledger, report) {
   if (report.unpriced.length) {
     out.push(
       "",
-      `Not priced (no usage recorded, or no price for the model): ${report.unpriced.length} run${report.unpriced.length === 1 ? "" : "s"}`,
+      `Not priced (no usage recorded): ${report.unpriced.length} run${report.unpriced.length === 1 ? "" : "s"}`,
     );
   }
   return out.join("\n");
@@ -924,6 +1009,7 @@ function write(command, ledger, positional, flags, now) {
       step: flags.step,
       usage: read.usage,
       startedAt: read.startedAt,
+      transcriptHash: read.transcriptHash,
       now,
     });
     return { next, what: `${flags.kind} run on #${flags.pr}` };
@@ -1030,7 +1116,15 @@ function main(argv) {
         return 1;
       }
     }
-    console.log(formatCost(ledger, cost(ledger, prices)));
+    let report;
+    try {
+      report = cost(ledger, prices);
+    } catch (error) {
+      if (!(error instanceof LedgerError)) throw error;
+      console.error(`ledger: ${error.message}`);
+      return 1;
+    }
+    console.log(formatCost(ledger, report));
     return 0;
   }
   if (command === "validate") {

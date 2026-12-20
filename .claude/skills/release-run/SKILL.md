@@ -86,7 +86,8 @@ node scripts/release/ledger.mjs cost "$L" [--prices <prices.json>]
 - `run` records one agent run in `runs`, tagged with the PR it worked on and its `kind`
   (`implement`, `review`, `security`, `mechanical`, `plan` or `doc`). With `--usage-from` it sums
   the token usage of that agent's Claude Code transcript; only the four totals are written, never
-  the transcript's content or path. `cost` prints the runs' cost per PR and per kind at list prices.
+  the transcript's content or path, with a hash that refuses the same transcript twice. `cost`
+  prints the runs' cost per PR and per kind at list prices.
 
 ## Agents you start
 
