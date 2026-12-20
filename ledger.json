@@ -25,11 +25,18 @@
       "regressionTest": "resume spec: the mark is written while the package lock is held",
       "rolloutCheck": "no interrupted-run resume error after deploy",
       "doneCheck": "test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset",
-      "status": "pending",
-      "claimedBy": null,
-      "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "status": "claimed",
+      "claimedBy": "coordinator",
+      "leaseUntil": "2026-12-20T06:20:44Z",
+      "outputs": {
+        "pr": 2803,
+        "head": "f832df747c"
+      },
+      "evidence": [
+        "test-first: run_resume.spec.ts 20 pass 1 fail reverted, 21 pass with fix",
+        "review: no majors; last commit comment-only, unreviewed",
+        "gates: pass"
+      ]
     },
     {
       "id": "fix-2785",
@@ -42,11 +49,18 @@
       "regressionTest": "policy PATCH spec: an extract whose freshness.max exceeds the proposed window is judged under it",
       "rolloutCheck": "policy PATCHes behave as before for extracts within bound",
       "doneCheck": "test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset",
-      "status": "pending",
-      "claimedBy": null,
-      "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "status": "claimed",
+      "claimedBy": "coordinator",
+      "leaseUntil": "2026-12-20T06:20:44Z",
+      "outputs": {
+        "pr": 2804,
+        "head": "0ecc6bbc82"
+      },
+      "evidence": [
+        "test-first: 71 pass 2 fail reverted, 73 pass with fix",
+        "review: no majors",
+        "gates: pass"
+      ]
     },
     {
       "id": "fix-2788",
@@ -59,11 +73,18 @@
       "regressionTest": "signal spec: SIGINT (and SIGBREAK on Windows) drains as SIGTERM does",
       "rolloutCheck": "cross-platform: clean shutdown on Ctrl+C",
       "doneCheck": "test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset",
-      "status": "pending",
-      "claimedBy": null,
-      "leaseUntil": null,
-      "outputs": {},
-      "evidence": [],
+      "status": "claimed",
+      "claimedBy": "coordinator",
+      "leaseUntil": "2026-12-20T06:20:44Z",
+      "outputs": {
+        "pr": 2805,
+        "head": "4fdfbdd953"
+      },
+      "evidence": [
+        "test-first: health.spec.ts 39 pass 5 fail reverted, 44 pass with fix",
+        "review: exit-code major fixed (re-raises SIGINT on macOS/Linux); delta clean; seam guard fix delta clean",
+        "gates: pass"
+      ],
       "crossPlatform": true
     },
     {
@@ -79,7 +100,7 @@
       "doneCheck": "test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset",
       "status": "claimed",
       "claimedBy": "coordinator",
-      "leaseUntil": "2026-12-20T06:10:00Z",
+      "leaseUntil": "2026-12-20T06:20:44Z",
       "outputs": {
         "pr": 2806,
         "head": "91f4cf41554059039894bf2a9cca5407b010c591"
@@ -103,7 +124,7 @@
       "doneCheck": "test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset",
       "status": "claimed",
       "claimedBy": "coordinator",
-      "leaseUntil": "2026-12-20T06:10:00Z",
+      "leaseUntil": "2026-12-20T06:20:44Z",
       "outputs": {
         "pr": 2812,
         "head": "9593f67abd1b03ff00066c565ab17e2f3b8661d9"

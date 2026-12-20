@@ -12,9 +12,9 @@ Patch gates: API spec unchanged; no error code, reason value, message text or de
 
 | Step | Depends on | Status | Done when |
 |---|---|---|---|
-| fix-2787 | — | pending | test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset |
-| fix-2785 | — | pending | test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset |
-| fix-2788 | — | pending | test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset |
+| fix-2787 | — | claimed | test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset |
+| fix-2785 | — | claimed | test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset |
+| fix-2788 | — | claimed | test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset |
 | fix-2786 | — | claimed | test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset |
 | fix-2808 | — | claimed | test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset |
 | merge-2787 | fix-2787 | pending | squash-merged at the reviewed head; main moved; issue In release |
