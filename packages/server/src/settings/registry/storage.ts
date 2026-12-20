@@ -255,4 +255,12 @@ export const storage = [
          "Most scheduled runs in flight at once, server-wide; 0 for no cap.",
       notes: "The most runs the standalone scheduler's own fires hold in flight at once, across every environment and package of this server, counted from each fire's create until its run settles. A schedule that comes due at the cap is not dropped: it stays due, with every instant that passes meanwhile coalesced into one fire, and the due schedules fire most overdue first as runs settle. Its first hold logs `materialization.schedule.skipped` with `reason: \"at_capacity\"` at `info`, and a wait past one sweep interval logs it once at `warn`, with `waitedMs`. It counts only runs the scheduler started: a run started through the API, the CLI or a host is never held back and is not counted. It changes when a scheduled run starts, never what it builds. Per-connection pacing is the session broker's (`sessions.buildPoolSize`). `0` turns the cap off. Only read when the scheduler is enabled.",
    }),
+   setting({
+      key: "materialization.resumeOnBoot",
+      type: boolean(),
+      default: true,
+      description:
+         "Resume a standalone run a crash or shutdown interrupted, once, when its package next loads.",
+      notes: 'On (the default), a standalone run that a crash, a `SIGKILL` or a shutdown interrupted (`RUN_INTERRUPTED`), and that recorded the tables it builds, is resumed once its package next loads: a new run, linked to it both ways (`metadata.resumeOf` on the new run, `metadata.resumedBy` on the interrupted one), keeps each table the interrupted run had already swapped into place (`reused: "resumed"` on its entry), and builds the rest. A run is resumed at most once: a resumed run that is interrupted in turn is recorded `RUN_INTERRUPTED_REPEATEDLY`, not retryable, and is not resumed. A host-instructed run is never resumed: its host sends the instruction again. Off, an interrupted run stays `FAILED`, retryable, as before 0.28.0. See [local-state.md](local-state.md#a-run-resumed-on-boot).',
+   }),
 ];

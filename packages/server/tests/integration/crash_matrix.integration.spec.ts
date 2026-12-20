@@ -121,6 +121,10 @@ class Server {
             PUBLISHER_MCP_CONFIG_FILE_ENABLED: "false",
             // A DuckDB connection with a file needs a `setupSQL` to be valid.
             PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
+            // These rows pin what the repair leaves of an interrupted run;
+            // its resume has rows of its own
+            // (crash_matrix_resume.integration.spec.ts).
+            PUBLISHER_MATERIALIZATION_RESUME_ON_BOOT: "false",
             CRASH_SEED_UNVERSIONED: `${ENV_NAME}:${UNVERSIONED.map(([name]) => name).join(",")}`,
             ...(hold
                ? { CRASH_HOLD_AT: hold, CRASH_ARM_FILE: this.armFile }
