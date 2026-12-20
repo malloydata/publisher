@@ -290,7 +290,7 @@ function maxOf(a: number | undefined, b: number): number {
 }
 
 /** One gate acquire, from its request: the gate calls exactly one of `granted` or `abandoned`, then `released` after a grant. */
-export interface GateTicket {
+interface GateTicket {
    granted(): void;
    /**
     * The run's {@link StatementTiming.beforeRelease} for this hold, or
