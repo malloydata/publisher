@@ -1,0 +1,215 @@
+{
+  "release": "0.28.3",
+  "plan": "this ledger (patch plan). Maintainer, 2026-12-20: 0.28.3 = #2830 (#2856), #2844 dead tables first half (#2857), annotation audit H1+H5 (#2865) and H2 (#2866); split 0.28.3/0.28.4/0.28.5. Named exceptions approved by the maintainer: #2857 store migration 0033 (conditional on store-migrations downgrade/upgrade/hammer green), #2866 a gate in a query stage or before run: now fails the load (consumer row: tolerated; GCP scan clean, AWS cells unscanned)",
+  "previous": "0.28.2",
+  "patchGates": "API spec unchanged; no error code, reason value, message text or default changes, except the named exceptions; consumer plan-diff clean",
+  "caps": {
+    "fixes": 5,
+    "patchesPerDay": 1
+  },
+  "spent": {
+    "linuxMinutes": 0,
+    "crossPlatformMinutes": 0,
+    "toolCalls": 0
+  },
+  "steps": [
+    {
+      "id": "fix-2830",
+      "dependsOn": [
+        "0.28.2/release"
+      ],
+      "inputs": {
+        "pr": 2856,
+        "issue": 2830,
+        "title": "A standalone run never mints a committed generation again after its source leaves and returns"
+      },
+      "doneCheck": "test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": [],
+      "regressionTest": "stored_generation_left_manifest.spec: never mints a committed generation again after its source is removed and added back",
+      "rolloutCheck": "no duplicate generation for one address after deploy"
+    },
+    {
+      "id": "merge-2830",
+      "dependsOn": [
+        "fix-2830"
+      ],
+      "inputs": {
+        "pr": 2856
+      },
+      "doneCheck": "squash-merged at the reviewed head; main moved",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "fix-2844",
+      "dependsOn": [
+        "0.28.2/release"
+      ],
+      "inputs": {
+        "pr": 2857,
+        "issue": 2844,
+        "title": "Empty the three retired catalog tables (migration 0033) and accept their absence"
+      },
+      "doneCheck": "test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset + named exception: store migration 0033 (downgrade/upgrade/hammer green)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": [],
+      "regressionTest": "migrations.spec: 0033 empties the retired tables, skips one already dropped; shape check accepts a store without them",
+      "rolloutCheck": "store-migrations downgrade to 0.28.2 green; no PUBLISHER_STORE_SCHEMA_MISMATCH after deploy"
+    },
+    {
+      "id": "merge-2844",
+      "dependsOn": [
+        "fix-2844"
+      ],
+      "inputs": {
+        "pr": 2857
+      },
+      "doneCheck": "squash-merged at the reviewed head; main moved",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "fix-h1-h5",
+      "dependsOn": [
+        "0.28.2/release"
+      ],
+      "inputs": {
+        "pr": 2865,
+        "title": "An empty gate is refused at load; durations capped at 24855 days"
+      },
+      "doneCheck": "test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset + maintainer approval at head (annotation surface)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": [],
+      "regressionTest": "empty_gate_load.spec and duration_bound.spec; error_wire_reach.spec pins the worker's throw sites",
+      "rolloutCheck": "no new load refusals besides empty gates; no status-path crash on a long duration"
+    },
+    {
+      "id": "merge-h1-h5",
+      "dependsOn": [
+        "fix-h1-h5"
+      ],
+      "inputs": {
+        "pr": 2865
+      },
+      "doneCheck": "squash-merged at the reviewed head; main moved",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "fix-h2",
+      "dependsOn": [
+        "0.28.2/release"
+      ],
+      "inputs": {
+        "pr": 2866,
+        "title": "A gate written in a query stage or before run: fails the load"
+      },
+      "doneCheck": "test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset + named exception: gate in a stage refused + maintainer approval at head",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": [],
+      "regressionTest": "gate_in_stage_load.spec: every stage placement refused with file and line; a source gate still loads",
+      "rolloutCheck": "no hosted version parks in ERROR_STATE after deploy (consumer row: GCP scan clean)"
+    },
+    {
+      "id": "merge-h2",
+      "dependsOn": [
+        "fix-h2"
+      ],
+      "inputs": {
+        "pr": 2866
+      },
+      "doneCheck": "squash-merged at the reviewed head; main moved",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "gates-on-main",
+      "dependsOn": [
+        "merge-2830",
+        "merge-2844",
+        "merge-h1-h5",
+        "merge-h2"
+      ],
+      "inputs": {},
+      "doneCheck": "release gate marks on main's head (upgrade, main-thread; cross-platform where a fix is platform-sensitive)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "announce",
+      "dependsOn": [
+        "gates-on-main"
+      ],
+      "inputs": {
+        "issue": 2227
+      },
+      "doneCheck": "hold-release set; comment on #2227 that 0.28.3 releases in two hours unless held",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "release",
+      "dependsOn": [
+        "announce"
+      ],
+      "inputs": {},
+      "doneCheck": "window passed with no objection; hold lifted; 0.28.3 on npm and Docker; hold set again if another patch is queued",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "confirm",
+      "dependsOn": [
+        "release"
+      ],
+      "inputs": {},
+      "doneCheck": "each fix's rollout check passed downstream; issues handed to the rollout agent",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    }
+  ],
+  "routedOut": [
+    {
+      "to": "0.28.4",
+      "issue": 2795,
+      "why": "the warehouse conformance job still needs a BigQuery scratch dataset (maintainer, 2026-12-20)"
+    }
+  ]
+}

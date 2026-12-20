@@ -1,0 +1,28 @@
+# 0.28.3 patch ledger
+
+Previous release: 0.28.2. Plan: this ledger (patch plan). Maintainer, 2026-12-20: 0.28.3 = #2830 (#2856), #2844 dead tables first half (#2857), annotation audit H1+H5 (#2865) and H2 (#2866); split 0.28.3/0.28.4/0.28.5. Named exceptions approved by the maintainer: #2857 store migration 0033 (conditional on store-migrations downgrade/upgrade/hammer green), #2866 a gate in a query stage or before run: now fails the load (consumer row: tolerated; GCP scan clean, AWS cells unscanned).
+
+Patch gates: API spec unchanged; no error code, reason value, message text or default changes, except the named exceptions; consumer plan-diff clean. Caps: at most 5 fixes, one patch a day.
+
+## Routed out
+
+- #2795 to 0.28.4: the warehouse conformance job still needs a BigQuery scratch dataset (maintainer, 2026-12-20).
+
+## Steps
+
+| Step | Depends on | Status | Done when |
+|---|---|---|---|
+| fix-2830 | 0.28.2/release | pending | test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset |
+| merge-2830 | fix-2830 | pending | squash-merged at the reviewed head; main moved |
+| fix-2844 | 0.28.2/release | pending | test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset + named exception: store migration 0033 (downgrade/upgrade/hammer green) |
+| merge-2844 | fix-2844 | pending | squash-merged at the reviewed head; main moved |
+| fix-h1-h5 | 0.28.2/release | pending | test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset + maintainer approval at head (annotation surface) |
+| merge-h1-h5 | fix-h1-h5 | pending | squash-merged at the reviewed head; main moved |
+| fix-h2 | 0.28.2/release | pending | test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset + named exception: gate in a stage refused + maintainer approval at head |
+| merge-h2 | fix-h2 | pending | squash-merged at the reviewed head; main moved |
+| gates-on-main | merge-2830, merge-2844, merge-h1-h5, merge-h2 | pending | release gate marks on main's head (upgrade, main-thread; cross-platform where a fix is platform-sensitive) |
+| announce | gates-on-main | pending | hold-release set; comment on #2227 that 0.28.3 releases in two hours unless held |
+| release | announce | pending | window passed with no objection; hold lifted; 0.28.3 on npm and Docker; hold set again if another patch is queued |
+| confirm | release | pending | each fix's rollout check passed downstream; issues handed to the rollout agent |
+
+Public repository: no deployment cell names, customer names or metric values; consumer evidence is linked by reference.
