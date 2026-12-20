@@ -51,7 +51,9 @@ export function toApiTarget(
       ...(target.stagingTableName !== null
          ? { stagingTableName: target.stagingTableName }
          : {}),
-      phase: target.phase,
+      // A settle in progress is a swap under way: `parked` is the store's
+      // own record of it (cut_swap.ts), not a phase of the API's set.
+      phase: target.phase === "parked" ? "swapping" : target.phase,
       ...(target.statementHandles !== null
          ? { statementHandles: target.statementHandles }
          : {}),

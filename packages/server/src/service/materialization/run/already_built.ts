@@ -40,7 +40,11 @@ import { captureDatabaseContract } from "./column_contract_capture";
 import { builtTableSchema } from "./database_schema_capture";
 import { capturedNativeSchema } from "./database_native_types";
 import { stampNames } from "./table_mark_sql";
-import { settleCutSwap, type CutSwapSettled } from "./cut_swap";
+import {
+   settleCutSwap,
+   type CutSwapSettled,
+   type SettleIntent,
+} from "./cut_swap";
 import { TablePath } from "../../quoting";
 import { CutSwapUnsettledError } from "../../../errors";
 import { swapRenamesAside } from "./database_build_strategy";
@@ -103,6 +107,11 @@ export async function alreadyBuilt(args: {
    }) => Promise<boolean | "unknown">;
    /** Record tables this re-send leaves owed on its target. */
    owe?: (names: string[]) => Promise<void>;
+   /**
+    * Record on this re-send's target that its settle parks a table, before
+    * it does (cut_swap.ts, {@link SettleIntent}).
+    */
+   settleIntent?: SettleIntent;
 }): Promise<AlreadyBuilt | undefined> {
    const { instruction, address, connection } = args;
    const generation = instruction.generation;
@@ -201,6 +210,7 @@ async function settleResentCut(
       priorRuns: (await args.targets?.owedBackupRuns(physical)) ?? [],
       settlingRun: args.runId,
       ...(args.committed ? { committed: args.committed } : {}),
+      ...(args.settleIntent ? { intent: args.settleIntent } : {}),
    });
    await args.targets?.strikeOwed(physical, settled.settled ?? []);
    return settled;

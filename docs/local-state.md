@@ -240,7 +240,8 @@ when the name is empty.
 
 **The repair.** The first time a package loads or runs after one of its runs was failed as
 interrupted (`RUN_INTERRUPTED`, retryable), before anything of that run is reclaimed, each of its
-targets left `building`, `built` or `swapping` is repaired, then recorded `failed`:
+targets left `building`, `built` or `swapping` is repaired, then recorded `failed` (a target a
+settle left recorded as parked is finished first, [below](#a-settle-stopped-between-its-two-renames)):
 
 - `building`: the statements the run left running are found by what the target recorded and
   cancelled (a Postgres backend by its pid, start and `application_name`; BigQuery jobs by their
@@ -292,6 +293,20 @@ host's registered manifest):
 A backup it settles is struck from what earlier targets owe. What it could not settle is reported
 in its target's `owes`; a copy it parked and could not drop is dropped by the next re-send of that
 table.
+
+**A settle stopped between its two renames.** Parking the cut build and putting the backup back
+are two renames, so from 0.28.1 a settle (a re-send's, or a standalone repair's) records both names
+on its own target before the first: the target is kept in the store as `parked`, its `owes` naming
+the scratch name and the backup, and `get-materialization` answers it as `swapping`. The record is
+cleared once both renames are done or undone. A server that stops between them leaves the name
+empty, and the first load or run after its boot finishes the settle from that record, for either
+kind of run, since the one actor that may change the table had already decided it: an empty name
+gets the backup back and the parked copy is dropped; a name already filled again leaves the
+parked copy dropped, or both copies owed when the backup still stands beside it. An empty name whose
+backup is gone is left, both owed: whoever took the backup may be between the renames of its own swap, so the uncommitted parked copy is not put in over it. The name stays empty until the next build of the table fills it (a host's re-send, or the next standalone run), and the next load then drops the parked copy. Each step reads what
+exists first, so running it again changes nothing. A record is kept only while its run's target is
+open: a settle refused while the server ran fails its run, whose re-send settles the name as any
+cut. Rolling back to 0.28.0 before that first load leaves the settle unfinished.
 
 **A delta from an outgrown ledger.** A delta's boundary names the build it describes (the ledger's
 `builtGeneration`). When the table's stamp names a newer build at the same address (a reseed or a

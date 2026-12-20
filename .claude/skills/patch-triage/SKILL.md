@@ -26,9 +26,9 @@ Run over issues and PRs opened or updated since the last run.
 1. **Label.** A source, a type, one priority and an area, from the scheme in the process doc, and
    remove `triage` when done. `regression` for a rollout check that breached its threshold (it
    carries the stage, the version and the evidence). `needs-info` when something needed to
-   reproduce is missing. `community` is applied to outside PRs by a workflow. Do not set `agent-ok`
-   on an issue from an outside source: whether a person must set it there is an open decision, and
-   until it is settled a person does.
+   reproduce is missing. `community` is applied to outside PRs by a workflow. Never set `agent-ok`
+   on an issue from an outside source; a person does, as the process doc's
+   [Issues, labels and states](../../../docs/release-process.md#issues-labels-and-states) says.
 2. **Remove duplicates.** Close a duplicate with a link to the issue it duplicates.
 3. **Reproduce** on the reported version and on `main`, in a sandbox with no tokens. Read the
    Publisher version and how it is run from the report (the bug-report form requires both). Record
@@ -67,18 +67,20 @@ acceptance belongs to the community usher, a separate agent, not to you.
 
    A consumer may classify failures by message text and forward only known reason values, so a
    change that looks harmless here can break it. A fix that fails a gate goes to the next minor.
+   An automatic patch's scope is limited further, as the process doc's
+   [Issues, labels and states](../../../docs/release-process.md#issues-labels-and-states) says: a
+   fix outside it goes to a person.
 
 4. **Merge.** You may merge a fix PR to `main` only when its review passed, its CI is green, and its
    changeset is a patch. This is the one exception to "never merge to `main`". Merge one PR at a
-   time. Patches are held only while a minor's train is being replayed to `main` and released, not
-   while it is being built: during the build, `main` is merged into the train as usual.
+   time. If a minor's train is running, `main` is merged into it as usual.
 5. **Announce, then release.** Once the gates pass on `main`, set `hold-release` on the "Next
-   release" issue and post there that the patch, with its fixes, releases in two hours unless
-   someone holds it. When the window ends with no objection, remove the hold; the next scheduled run
+   release" issue and post there that the patch, with its fixes, releases when the hold window ends
+   unless someone holds it. The window's length is in the process doc's
+   [patch flow](../../../docs/release-process.md#the-patch-flow). When the window ends with no
+   objection, or the maintainer lifts the hold early, remove the hold; the next scheduled run
    releases the newest marked commit, which is the patch. Set the hold again if a minor's train is
-   being replayed to `main` and released, or another patch is queued. If someone objects, leave the hold on and stop.
-   Whether the two hours count business hours only is an open decision; until it is settled, the
-   window is two hours, as the process doc says.
+   being replayed or another patch is queued. If someone objects, leave the hold on and stop.
 6. **Confirm.** The rollout checks for the fixed issues run as for a minor. When they pass, hand
    each issue to the rollout agent, which closes it with a link to the release and tells the
    reporter.
@@ -95,4 +97,7 @@ acceptance belongs to the community usher, a separate agent, not to you.
 ## Cost rules
 
 Never wait on CI; a shell watcher resumes you on a result. One full review per PR, then delta
-reviews of its fixes; ask before a third (the cap of two is open). Rerun failed jobs only. Request CodeRabbit once and never wait for it.
+reviews of its fixes, up to the cap in the process doc's
+[Costs](../../../docs/release-process.md#costs); a review past it goes to the maintainer. Costs also gives the triage and fix agents' model
+tiers and the rule for a test that flakes twice. Rerun failed jobs only. Request CodeRabbit once and
+never wait for it.

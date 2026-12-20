@@ -2193,4 +2193,34 @@ describe.skipIf(!LAKE_URL)("crash matrix: two runners on one warehouse", () => {
       expect(await tablesLike("race4_t")).toEqual(["race4_t"]);
       expect(await valueOf("race4_t")).not.toBe(cut);
    }, 600_000);
+
+   it("B's re-send stopped between parking the cut build and putting the backup back: B's next boot finishes the settle it recorded, and the name serves the previous build again", async () => {
+      await a.stop();
+      await startOn(a);
+      const { before, cut } = await cutOnA("race8_t");
+      expect(cut).not.toBe(before);
+      // B takes the re-send, parks A's uncommitted build under its scratch
+      // name and dies before the backup is renamed back: the name is empty.
+      await b.kill();
+      await startOn(b, "race-settle-parked");
+      fs.writeFileSync(armOf.get(b)!, "");
+      void hostBuild(b, "race8_t", 2).catch(() => {});
+      expect(await b.held("race-settle-parked", 60_000)).toBe(true);
+      fs.rmSync(armOf.get(b)!, { force: true });
+      await b.kill();
+      expect(await valueOf("race8_t")).toBeUndefined();
+      // B restarts; a run of its own repairs the swept re-send first, and
+      // finishes the settle its record names: the backup goes back under
+      // the name and the parked build is dropped.
+      await startOn(b);
+      expect(await settled(b, await autoRun(b))).toBe("MANIFEST_FILE_READY");
+      expect(await valueOf("race8_t")).toBe(before);
+      expect(await tablesLike("race8_t")).toEqual(["race8_t"]);
+      // The host's next re-send builds over it.
+      const id = await hostBuild(b, "race8_t", 2);
+      expect(await settled(b, id)).toBe("MANIFEST_FILE_READY");
+      const built = await valueOf("race8_t");
+      expect([before, cut, undefined]).not.toContain(built);
+      expect(await tablesLike("race8_t")).toEqual(["race8_t"]);
+   }, 600_000);
 });
