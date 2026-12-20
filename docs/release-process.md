@@ -181,6 +181,21 @@ We considered two alternatives. Merging breaking PRs straight to `main` and cutt
 maintenance branch would make every patch fix a backport, and the release tooling assumes `main`.
 GitHub's merge queue cannot keep breaking changes off `main` until the minor ships.
 
+### Runner load
+
+Runners are shared by every PR, `main` and the gates, so CI spends them only on the newest work
+([.github/workflows/CONTEXT.md](../.github/workflows/CONTEXT.md#runner-load) has the mechanics):
+
+- **A superseded run on `main` is cancelled.** When `main` moves, the older commit's Linux suites,
+  connection tests and scans stop and the newer commit is tested. A started release-gate run is
+  never cancelled: it finishes and marks its commit, while a waiting one is replaced by the newer
+  push (a debounce, so not every commit is marked). The commit a patch's `gates-on-main` step names
+  is recorded only after its gates passed, so it keeps its three marks.
+- **A documentation-only change skips the suites.** Every required check still reports, so the PR
+  can merge; a doc a spec reads (`CHECKED_DOCS` in `scripts/ci/docs-only.mjs`) and Markdown under
+  `skills/`, `packages/` or `examples/` are not documentation-only and run everything.
+- **A draft runs the quick tier only.** Marking it ready starts the full run on the same head.
+
 ### For PR authors
 
 - Reserve your store migration number in the plan before you write the migration.
