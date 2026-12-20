@@ -12,8 +12,8 @@ Patch gates: API spec unchanged; no error code, reason value, message text or de
 
 | Step | Depends on | Status | Done when |
 |---|---|---|---|
-| fix-2830 | 0.28.2/release | pending | test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset |
-| merge-2830 | fix-2830 | pending | squash-merged at the reviewed head; main moved |
+| fix-2830 | 0.28.2/release | done | test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset |
+| merge-2830 | fix-2830 | done | squash-merged at the reviewed head; main moved |
 | fix-2844 | 0.28.2/release | pending | test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset + named exception: store migration 0033 (downgrade/upgrade/hammer green) |
 | merge-2844 | fix-2844 | pending | squash-merged at the reviewed head; main moved |
 | fix-h1-h5 | 0.28.2/release | pending | test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset + maintainer approval at head (annotation surface) |

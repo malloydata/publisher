@@ -24,11 +24,15 @@
         "title": "A standalone run never mints a committed generation again after its source leaves and returns"
       },
       "doneCheck": "test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": [],
+      "outputs": {
+        "pr": 2856
+      },
+      "evidence": [
+        "regression spec failed on main (Expected 2, Received 1), passes with fix; fresh opus review no majors; required checks green at 38ffdb8e49; patch gate PASS; CodeRabbit one minor low-value perf note"
+      ],
       "regressionTest": "stored_generation_left_manifest.spec: never mints a committed generation again after its source is removed and added back",
       "rolloutCheck": "no duplicate generation for one address after deploy"
     },
@@ -41,11 +45,15 @@
         "pr": 2856
       },
       "doneCheck": "squash-merged at the reviewed head; main moved",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "mergeCommit": "723bfa3980"
+      },
+      "evidence": [
+        "squash-merged at reviewed head 38ffdb8e49; 2026-12-20"
+      ]
     },
     {
       "id": "fix-2844",
