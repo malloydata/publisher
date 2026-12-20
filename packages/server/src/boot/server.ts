@@ -6,7 +6,7 @@
 // before the call below; it precedes everything this process chooses to do.
 import { assertSupportedNodeVersion } from "./node_version_check";
 import { printHelpIfAsked } from "./cli_args";
-import { externalEnv, Settings, SettingsError } from "../settings";
+import { externalEnv, Settings, SettingsError, settings } from "../settings";
 import { settingCombinationErrors } from "../settings/combinations";
 import {
    CHECK_COULD_NOT_RUN,
@@ -58,6 +58,11 @@ if (failures.length > 0) {
    }
    process.exit(1);
 }
+
+// The span processors were built before the flags were read (a
+// `--preload instrumentation.mjs` runs first); they read this from here on.
+const { setSqlStatementsOnSpans } = await import("../otel_span_redaction");
+setSqlStatementsOnSpans(settings.get("tracing.sqlStatementsEnabled"));
 
 const { logger } = await import("../logger");
 // A dependency's unhandled rejection is logged, not fatal; see the function.

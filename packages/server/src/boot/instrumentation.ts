@@ -21,6 +21,7 @@ import {
 } from "@opentelemetry/semantic-conventions";
 import type { Request, Response } from "express";
 import { logger } from "../logger";
+import { RedactingSpanProcessor } from "../otel_span_redaction";
 import {
    httpSpanAttributes,
    undiciSpanAttributes,
@@ -119,13 +120,17 @@ function instrument() {
    // Both lists are always passed, empty or not: given none, the SDK builds
    // its own OTLP exporters, aimed at localhost:4318. The span list is never
    // empty, because the SDK registers a tracer only when it is not, and
-   // without one an event record carries no trace or span id.
+   // without one an event record carries no trace or span id. An exported
+   // span carries no SQL statement text unless `tracing.sqlStatementsEnabled`
+   // is on, and its error text is masked (otel_span_redaction.ts).
    const spanProcessors: SpanProcessor[] = otelCollectorUrl
       ? [
-           new BatchSpanProcessor(
-              new OTLPTraceExporter({
-                 url: `${otelCollectorUrl}/v1/traces`,
-              }),
+           new RedactingSpanProcessor(
+              new BatchSpanProcessor(
+                 new OTLPTraceExporter({
+                    url: `${otelCollectorUrl}/v1/traces`,
+                 }),
+              ),
            ),
         ]
       : [DISCARD_SPANS];

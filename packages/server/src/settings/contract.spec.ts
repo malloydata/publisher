@@ -2911,6 +2911,24 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: value(true),
       },
    ],
+   "tracing.sqlStatementsEnabled": [
+      { name: "unset", expect: value(false) },
+      {
+         name: "true",
+         env: { PUBLISHER_TRACING_SQL_STATEMENTS_ENABLED: "true" },
+         expect: value(true),
+      },
+      {
+         name: "the flag",
+         argv: ["--tracing-sql-statements-enabled"],
+         expect: value(true),
+      },
+      {
+         name: "a misspelling fails",
+         env: { PUBLISHER_TRACING_SQL_STATEMENTS_ENABLED: "flase" },
+         expect: fails("PUBLISHER_TRACING_SQL_STATEMENTS_ENABLED"),
+      },
+   ],
    "shutdown.drainDurationSeconds": [
       { name: "unset", expect: value(0) },
       {
