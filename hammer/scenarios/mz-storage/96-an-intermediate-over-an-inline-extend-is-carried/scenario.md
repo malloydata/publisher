@@ -20,7 +20,7 @@ input is a stored table.
 
 The extension is named rather than written inline in `hits`'s statement
 (`(daily extend { … }) -> { … }`) because since 0.25.0 (#2395) a query that
-refines a `#@ persist` source inline is recomputed from the warehouse by design
+refines a `#(materialize)` source inline is recomputed from the warehouse by design
 (docs/upgrading-to-0.25.md); only a named source reads `daily`'s table.
 
 ## Publisher
@@ -48,13 +48,13 @@ refines a `#@ persist` source inline is recomputed from the warehouse by design
 source: orders is orders_pg.table('public.iie_orders')
 source: regions is orders_pg.table('public.iie_regions')
 
-#@ persist name="iie_daily"
+#(materialize) name="iie_daily"
 source: daily is orders -> {
   group_by: region_id
   aggregate: total is amount.sum()
 }
 
-#@ persist name="iie_regions_t"
+#(materialize) name="iie_regions_t"
 source: regions_kept is regions -> { select: * }
 
 source: daily_j is daily extend {
@@ -66,7 +66,7 @@ source: hits is daily_j -> {
   aggregate: total is total.sum()
 }
 
-#@ persist name="iie_rollup"
+#(materialize) name="iie_rollup"
 source: rollup is hits -> {
   group_by: region
   aggregate: grand_total is total.sum()

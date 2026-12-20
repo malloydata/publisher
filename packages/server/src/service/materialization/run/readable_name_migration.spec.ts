@@ -42,7 +42,7 @@ const WAREHOUSE = {
 const MODEL = [
    "##! experimental.persistence",
    `source: base is warehouse.sql("SELECT 'fresh' AS who")`,
-   "#@ persist",
+   "#(materialize)",
    "source: summary is base -> { group_by: who }",
    "",
 ].join("\n");

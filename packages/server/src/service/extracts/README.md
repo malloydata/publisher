@@ -21,9 +21,8 @@ build per address wins" is a run guarantee (§1.6).
 
 **Declaration** (`ExtractDeclaration`, `extract_scan.ts`). Each declaration
 holds the declaring file, the query name, `into=` (connection and target),
-`targetKind` (`query`, `view` or `source`), the `compare="exact"` columns, and
-`generatedFrom` when the load rewrote a retired `storage=` into it
-(`storage_rewrite.ts`). The **scan** (`scanExtracts` into an `ExtractScan`)
+`targetKind` (`query`, `view` or `source`) and the `compare="exact"` columns. A
+retired `storage=` fails the load instead (`storage_rewrite.ts`). The **scan** (`scanExtracts` into an `ExtractScan`)
 reads every declaration from Malloy's own parse _before_ the package compiles,
 because a reader compiled first would resolve to the catalog's own `main.<name>`.
 The scan also produces the text edits that re-root targets on their copies,

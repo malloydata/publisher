@@ -33,7 +33,7 @@ measure both route to the stored table.
 
 source: orders is orders_pg.table('public.d1_orders')
 
-#@ persist name="d1_daily"
+#(materialize) name="d1_daily"
 source: daily_orders is orders -> {
   group_by: order_date
   aggregate:

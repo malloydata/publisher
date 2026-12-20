@@ -5,8 +5,8 @@
 -- ==== source lines__rollup__order_id__906dde44
 -- sourceID: lines__rollup__order_id__906dde44@<pkg>/m.malloy.preaggregate.malloy
 -- connection: duckdb
--- sourceEntityId: ea7a32eb791f5d5e237d80571b0bd0dbde9460cd58ea650ba82d2045d4fabc91
--- compiler key: ea7a32eb791f5d5e237d80571b0bd0dbde9460cd58ea650ba82d2045d4fabc91 (the sourceEntityId)
+-- sourceEntityId: 3337cba636973c4808122aae6f724c359c96796dc5bba96802fa9b76c1991dcc
+-- compiler key: ea7a32eb791f5d5e237d80571b0bd0dbde9460cd58ea650ba82d2045d4fabc91
 -- build SQL:
 SELECT 
    base."order_id" as "order_id",
@@ -22,8 +22,8 @@ ORDER BY 2 desc NULLS LAST
 -- ==== source lines_in__rollup__order_id__167673e5
 -- sourceID: lines_in__rollup__order_id__167673e5@<pkg>/m.malloy.preaggregate.malloy
 -- connection: duckdb
--- sourceEntityId: 56e862e449ad426465cdf0ee8f2ef79b6a254c58c2301d0265ae60ebf453c1c0
--- compiler key: 56e862e449ad426465cdf0ee8f2ef79b6a254c58c2301d0265ae60ebf453c1c0 (the sourceEntityId)
+-- sourceEntityId: 15b408dd3c121aa3fbb14ad1710468610cea374ed05b6c0eb2d333db23692e3c
+-- compiler key: 56e862e449ad426465cdf0ee8f2ef79b6a254c58c2301d0265ae60ebf453c1c0
 -- build SQL:
 SELECT 
    base."order_id" as "order_id",

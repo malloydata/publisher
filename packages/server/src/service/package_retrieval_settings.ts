@@ -15,7 +15,6 @@
  * earlier release keeps serving.
  */
 
-import { createHash } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { PackageManifestError } from "../errors";
@@ -23,6 +22,7 @@ import { stepsOutside } from "../path_safety";
 import { confinedPackagePath, ImportOutsidePackageError } from "../utils";
 import { pathToFileURL } from "url";
 import { callerVisibleText } from "../package_relative_text";
+import { sha256Hex } from "./address/digest";
 
 /**
  * `auto`: on when the operator has an LLM configured, off otherwise.
@@ -495,7 +495,7 @@ async function readPromptFile(
    return {
       path: rel,
       text,
-      hash: createHash("sha256").update(text).digest("hex"),
+      hash: sha256Hex(text),
    };
 }
 

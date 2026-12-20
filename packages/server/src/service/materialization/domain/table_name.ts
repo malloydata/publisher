@@ -22,8 +22,8 @@
  * Pure.
  */
 
-import { createHash } from "crypto";
 import { capabilitiesOf } from "./dialect";
+import { digest, short } from "../../address/digest";
 
 /** The floors of the truncation steps (see {@link fitReadable}). */
 const PKG_FILE_FLOOR = 6;
@@ -365,19 +365,18 @@ export function readableTableName(args: {
    dialect: string | undefined;
 }): string {
    const { identity } = args;
-   const hash = createHash("sha256")
-      .update(
-         JSON.stringify([
-            "publisher-table/1",
-            identity.environmentName,
-            identity.packageName,
-            identity.modelPath,
-            identity.sourceName,
-            identity.version ?? null,
-         ]),
-      )
-      .digest("hex")
-      .slice(0, 8);
+   // A frozen preimage: it names a table.
+   const hash = short(
+      digest([
+         "publisher-table/1",
+         identity.environmentName,
+         identity.packageName,
+         identity.modelPath,
+         identity.sourceName,
+         identity.version ?? null,
+      ]),
+      8,
+   );
    const tail =
       (identity.version !== undefined
          ? `__${readableVersion(identity.version)}`

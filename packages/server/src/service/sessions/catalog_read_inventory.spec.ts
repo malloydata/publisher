@@ -105,6 +105,8 @@ const INVENTORY: Record<string, string> = {
    "service/materialization/run/database_native_types.ts": `${ROUTE} (native-type capture after a build, on a fresh lease of the committed table; its callers wrap it)`,
    "service/materialization/run/table_ownership.ts": `${ROUTE} (ownership probes, through probeAt; the ownership mark is a write and stays)`,
    "service/materialization/run/reclaimer.ts": `${ROUTE} (the ownership probe before a drop, through probeAt)`,
+   "service/materialization/run/orphan_statements.ts": `${ROUTE} (the reads of statements an interrupted run left running, and their cancels, under inMetadataLane)`,
+   "service/materialization/run/already_built.ts": `${ROUTE} (a built table's native types, through capturedNativeSchema)`,
    "service/materialization/serve/collation/postgres.ts": `${ROUTE} (collation reads, through catalog_io under the metadata lane)`,
    "service/materialization/serve/source_capability.ts": `${ROUTE} (collation probes, through catalog_io under the metadata lane)`,
    // Route, through a catalog read function that routes itself.

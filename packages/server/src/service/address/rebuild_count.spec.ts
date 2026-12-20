@@ -46,7 +46,9 @@ function counts(): { stored: number; incremental: number } {
 describe("the corpus's planned tables, a tripwire on plan shape", () => {
    it("counts the distinct stored tables, and the incremental ones", () => {
       // A change here changes the corpus's plan shape: say why, then move
-      // the count.
-      expect(counts()).toEqual({ stored: 158, incremental: 7 });
+      // the count. 160 since 0.28.0: scenarios 49 and 76 write #(materialize),
+      // which needs no experimental flag, so their three sources plan; 04's
+      // model, a refused partition=, now fails its load and plans nothing.
+      expect(counts()).toEqual({ stored: 160, incremental: 7 });
    });
 });

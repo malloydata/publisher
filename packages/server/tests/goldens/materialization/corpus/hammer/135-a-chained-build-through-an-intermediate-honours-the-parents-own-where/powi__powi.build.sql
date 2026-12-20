@@ -5,22 +5,29 @@
 -- ==== source daily
 -- sourceID: daily@<hammer>/powi/powi.malloy
 -- connection: orders_pg
--- sourceEntityId: 72c8e7597aa004c6d27b153ae061c530acd6b3397aad171a8fbf9db0f13e8074
--- compiler key: 72c8e7597aa004c6d27b153ae061c530acd6b3397aad171a8fbf9db0f13e8074 (the sourceEntityId)
+-- sourceEntityId: 1bf3b74aaf8a23c57f4f6db174d4e95c29accee3abd625936a66628c6f745643
+-- compiler key: 73dcc7b04389ae611b216da9ed07acc1fb841c195aaa021ffc7c825f85ce7fe6
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."order_date" as "order_date",
+     COALESCE(SUM(base."amount"),0) as "total_amount"
+  FROM public.powi_orders as base
+  GROUP BY 1
+  ORDER BY 1 desc NULLS LAST
+)
 SELECT 
    base."order_date" as "order_date",
-   COALESCE(SUM(base."amount"),0) as "total_amount"
-FROM public.powi_orders as base
-GROUP BY 1
-ORDER BY 1 desc NULLS LAST
+   base."total_amount" as "total_amount"
+FROM __stage0 as base
+WHERE base."total_amount">100
 
 -- ==== source rollup_wide
 -- sourceID: rollup_wide@<hammer>/powi/powi.malloy
 -- connection: orders_pg
 -- reads: daily@<hammer>/powi/powi.malloy
--- sourceEntityId: 5080767c07613eb7c9cd94c81a4093ca10a07841e3ba8b2af57456dbd06d7937
--- compiler key: 5080767c07613eb7c9cd94c81a4093ca10a07841e3ba8b2af57456dbd06d7937 (the sourceEntityId)
+-- sourceEntityId: a668cd56de2a8f66b85b54ec59a7feec4c7d4e5c531317d0b31bc33ed3870abf
+-- compiler key: 1413658a3a1b67560ec49e6a6757901759022a1786b9f7e046da63bbcc0a050b
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -37,9 +44,21 @@ WITH __stage0 AS (
   FROM __stage0 as base
   WHERE base."total_amount">100
 )
+, __stage2 AS (
+  SELECT 
+     base."order_date" as "order_date",
+     base."total_amount" as "total_amount"
+  FROM __stage1 as base
+  WHERE base."total_amount">100
+)
+, __stage3 AS (
+  SELECT 
+     COALESCE(SUM(base."total_amount"),0) as "grand_total"
+  FROM __stage2 as base
+)
 SELECT 
-   COALESCE(SUM(base."total_amount"),0) as "grand_total"
-FROM __stage1 as base
+   base."grand_total" as "grand_total"
+FROM __stage3 as base
 -- build SQL with every other planned source built:
 WITH __stage0 AS (
   SELECT 
@@ -48,31 +67,16 @@ WITH __stage0 AS (
   FROM built.daily as base
   WHERE base."total_amount">100
 )
+, __stage1 AS (
+  SELECT 
+     COALESCE(SUM(base."total_amount"),0) as "grand_total"
+  FROM __stage0 as base
+)
 SELECT 
-   COALESCE(SUM(base."total_amount"),0) as "grand_total"
-FROM __stage0 as base
+   base."grand_total" as "grand_total"
+FROM __stage1 as base
 
 -- generated files
-
--- ==== <hammer>/powi/powi.malloy
-##! experimental.persistence
-
-source: orders is orders_pg.table('public.powi_orders')
-
-                            
-source: daily is orders -> {
-  group_by: order_date
-  aggregate: total_amount is amount.sum()
-} extend {
-  where: total_amount > 100
-}
-
-source: daily_wide is daily -> { select: * }
-
-                                  
-source: rollup_wide is daily_wide -> {
-  aggregate: grand_total is total_amount.sum()
-}
 
 -- ==== <hammer>/powi/powi.malloy.0.materialize-build.malloy
 ##! experimental.persistence
@@ -80,12 +84,14 @@ source: rollup_wide is daily_wide -> {
 import { daily__mat } from 'powi.malloy.0.materialize-level.malloy'
 source: orders is orders_pg.table('public.powi_orders')
 
-                            
-source: daily is daily__mat
+#(materialize) name="powi_daily"
+source: daily is daily__mat extend {
+  where: total_amount > 100
+}
 
 source: daily_wide is daily -> { select: * }
 
-                                  
+#(materialize) name="powi_rollup_wide"
 source: rollup_wide is daily_wide -> {
   aggregate: grand_total is total_amount.sum()
 }
@@ -95,14 +101,21 @@ source: rollup_wide is daily_wide -> {
 import { daily__mat__base is daily } from 'powi.malloy'
 
 #@ persist name="powi_daily"
-source: daily__mat is daily__mat__base
+source: daily__mat is daily__mat__base -> {
+  select:
+    order_date,
+    total_amount
+}
 
 -- ==== <hammer>/powi/powi.malloy.1.materialize-level.malloy
 ##! experimental.persistence
 import { rollup_wide__mat__base is rollup_wide } from 'powi.malloy.0.materialize-build.malloy'
 
 #@ persist name="powi_rollup_wide"
-source: rollup_wide__mat is rollup_wide__mat__base
+source: rollup_wide__mat is rollup_wide__mat__base -> {
+  select:
+    grand_total
+}
 
 -- ==== <hammer>/powi/powi.malloy.materialize.malloy
 ##! experimental.persistence

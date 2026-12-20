@@ -182,7 +182,7 @@ The API and the storage share one vocabulary. Each row is a record in the catalo
 | **environment** | a namespace for packages and connections; the unit of tenancy | `name` | `environments` |
 | **connection** | a warehouse handle the models read | `(environment, name)` | `connections`, with secrets in `secrets` |
 | **sync** | a dlt source with its settings and write-only secrets, held by the environment (`syncs[]`, a sibling of `connections`); its name is the lake schema its streams land in, and `package` names the package that owns it | `(environment, name)` | `syncs`, secrets in `secrets` through `secret_ref`, as a connection's are; as built, keyed by environment id, which migrates with connections ([connections.md](connections.md#syncs-syncs)) |
-| **destination** | where extract builds write (an extract's `into=`, or a retired `storage=` rewritten into an extract); not a connection, and never named by a model | `(environment, name)`, independent of connections' names | `destinations`, with secrets in `secrets` |
+| **destination** | where extract builds write (an extract's `into=`); not a connection, and never named by a model | `(environment, name)`, independent of connections' names | `destinations`, with secrets in `secrets` |
 | **package** | a record with pointers (`source`, `description`, `latestVersionId`); it holds no content | `(environment, name)` | `packages` |
 | **version** | an immutable snapshot of a package's content; `latest` is the package's pointer to one; a live (watched) package has the one pseudo-version `live` | `(environment, package, versionId)`, ordered by `seq` | `versions`, trees and blobs in the content store |
 | **model** | a `.malloy` file in a version; compiled, it yields sources, views, named queries and givens | `path` | a blob in the version's tree |
@@ -557,7 +557,7 @@ CREATE TABLE settings (key VARCHAR PRIMARY KEY, value JSON NOT NULL, updated_at 
 | `storage_destinations` | `destinations`, with storage-owned settings and secrets split out as for connections |
 | `connections.config` (wire object, secrets inline) | `connections.settings` (storage-owned) + `secrets` |
 | `materializations.metadata.{trigger,mode,scope,versionId}` | columns on `materialization_runs` |
-| `materializations.metadata.{writesTables,writesTargets,supersededTables}` and the in-process `TableClaims` | `physical_tables` rows in `staging`/`serving`/`superseded`, written in the claim and commit transactions |
+| `materializations.metadata.{writesTables,writes,supersededTables}` and the in-process `TableClaims` | `physical_tables` rows in `staging`/`serving`/`superseded`, written in the claim and commit transactions |
 | `materializations.manifest` (JSON blob, folded over history) | `manifest_entries` rows pointed at by `serving_bindings` |
 | `versions.manifest_path` | `serving_descriptors` + bindings with `bound_from = 'external'`; B1's migration imports a manifest v0 bound by location once |
 | `incremental_ledger` | `physical_tables.incremental`; the ledger was already keyed by table (`schema.ts:256-258`), and the lineage fields that gate `lineage_changed`/`table_renamed` (`run/incremental_build.ts:350-351`) are kept inside |
@@ -1167,7 +1167,7 @@ Acceptance: plant an orphan blob, an orphan checkout, a `reclaimable` table, a s
 
 Steps 6 and 8 retire annotations that are *valid but deprecated*. This track is about annotations that are *invalid*: malformed, naming something that does not exist, or on the wrong kind of field. Today the Publisher answers each with a warning, a log line, or nothing, and loads the package. It is not tied to the 90-day clock: each row moves as soon as it is ready, and any refusal can ride the 1.0.0 release.
 
-**Invalid is not the same as unservable** (decided 2026-11-10; materialization v2's outcome tiers are the same rule). This track covers *malformed* annotations, which can't be read as written: they don't parse, carry an unknown key, name nothing, or sit on the wrong kind of field. Those are refused. An annotation that is well-formed but can't be honored in this deployment is *unservable*: a connection that can't hold a table, an access filter another author added later, a source that can't be materialized. It gets a coded, counted publish warning and the source serves live, never a refusal, because the cause is often another author or the deployment. An extract is never live, so its unservable case is a refusal that its readers answer 409 ([docs/extracts.md](extracts.md#findings)); an `into=` naming a connection that is not configured fails the load like any other missing connection. Two named exceptions remain on extracts: an origin-state finding holds (the extract keeps serving its bound generation, with a warning) when a generation is bound and fails the load when none is, and a retired `storage=` that cannot be rewritten into an extract fails the load, since a generated extract has no text of its own to fix. A query that can't use a table it otherwise could is *skipped*, with a reason in the path report.
+**Invalid is not the same as unservable** (decided 2026-11-10; materialization v2's outcome tiers are the same rule). This track covers *malformed* annotations, which can't be read as written: they don't parse, carry an unknown key, name nothing, or sit on the wrong kind of field. Those are refused. An annotation that is well-formed but can't be honored in this deployment is *unservable*: a connection that can't hold a table, an access filter another author added later, a source that can't be materialized. It gets a coded, counted publish warning and the source serves live, never a refusal, because the cause is often another author or the deployment. An extract is never live, so its unservable case is a refusal that its readers answer 409 ([docs/extracts.md](extracts.md#findings)); an `into=` naming a connection that is not configured fails the load like any other missing connection. Two named exceptions remain on extracts: an origin-state finding holds (the extract keeps serving its bound generation, with a warning) when a generation is bound and fails the load when none is, and a retired `storage=` fails the load (`storage-retired`), naming the `#(extract)` to write. A query that can't use a table it otherwise could is *skipped*, with a reason in the path report.
 
 Each row moves the same way:
 1. **A coded `Package.warnings` entry and a metric.** Several rows have neither.
@@ -1275,14 +1275,8 @@ The 1.0.0 release (step 8) is one release whose breaking changeset carries the m
 
 <!-- deprecation-counters:start (generated by `bun run generate-deprecations-reference` in packages/server; do not edit) -->
 
-- `storage_rewrite` ([`storage-rewrite`](deprecations.md#storage-rewrite))
-- `entry_origin_preaggregate` ([`preaggregate-origin`](deprecations.md#preaggregate-origin))
-- `stale_ok` ([`stale-ok`](deprecations.md#stale-ok))
-- `extract_generation` ([`extract-generation`](deprecations.md#extract-generation))
-- `extract_generation_entry` ([`extract-generation`](deprecations.md#extract-generation))
-- `build_instruction_destination` ([`build-instruction-destination`](deprecations.md#build-instruction-destination))
-- `entry_freshness_fields` ([`entry-freshness-fields`](deprecations.md#entry-freshness-fields))
 - `connection_session_limit` ([`connection-session-limit`](deprecations.md#connection-session-limit))
+- `stored_entry_without_generation` ([`stored-entry-without-generation`](deprecations.md#stored-entry-without-generation))
 - `projects_routes` ([`projects-routes`](deprecations.md#projects-routes))
 - `filter_annotation` ([`filter-annotation`](deprecations.md#filter-annotation))
 - `filter_params` ([`filter-annotation`](deprecations.md#filter-annotation))
@@ -1297,7 +1291,6 @@ The 1.0.0 release (step 8) is one release whose breaking changeset carries the m
 - `agents` ([`agents-and-skills-dir`](deprecations.md#agents-and-skills-dir))
 - `skills_dir` ([`agents-and-skills-dir`](deprecations.md#agents-and-skills-dir))
 - `config:environments` ([`frozen-config-and-environments-block`](deprecations.md#frozen-config-and-environments-block))
-- `persist_directive` ([`persist-directive`](deprecations.md#persist-directive))
 
 <!-- deprecation-counters:end -->
 

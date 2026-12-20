@@ -1,10 +1,10 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { contractDigest } from "../../address/contract_digest";
 import { describe, expect, it } from "bun:test";
 import {
    compatible,
-   contractDigest,
    declaredMoves,
    deriveContract,
    keyCheckPassed,
@@ -74,41 +74,6 @@ describe("parseContract", () => {
          columns: [{ name: "a" }, { nativeType: "TEXT" }, "junk"],
       })!;
       expect(read.columns).toEqual([]);
-   });
-});
-
-describe("contractDigest", () => {
-   it("is stable under key order, case and spacing of the native type, and extra keys", () => {
-      const a = parseContract(one)!;
-      const b = parseContract({
-         producer: "x",
-         columns: [
-            {
-               gateExact: false,
-               compare: "none",
-               collation: "binary",
-               nativeType: " varchar ",
-               name: "name",
-            },
-         ],
-         dialect: "postgres",
-         v: 1,
-      })!;
-      expect(contractDigest(a)).toBe(contractDigest(b));
-   });
-
-   it("moves with a column's type or collation", () => {
-      const a = parseContract(one)!;
-      const retyped = parseContract({
-         ...one,
-         columns: [{ ...one.columns[0], nativeType: "INTEGER" }],
-      })!;
-      const recollated = parseContract({
-         ...one,
-         columns: [{ ...one.columns[0], collation: "nocase" }],
-      })!;
-      expect(contractDigest(retyped)).not.toBe(contractDigest(a));
-      expect(contractDigest(recollated)).not.toBe(contractDigest(a));
    });
 });
 

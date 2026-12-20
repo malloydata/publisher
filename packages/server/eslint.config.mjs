@@ -192,6 +192,9 @@ const EXPLORER_PACKAGE_IMPORTS_BUT_STYLESHEET = {
 //       package specifier, by its package's name (a subpath included). The
 //       other half of SD-R17, "or builds a promise-chain lock", is not an
 //       import and no lint sees it: such a lock is held by review alone.
+//   R20 service/address/digest.ts, the hash primitives, imports nothing
+//       from src/, not even a type: R5 and R11 let the layers that import
+//       almost nothing import it, which holds only while it is a leaf.
 //
 // A local rule rather than `no-restricted-imports`: the core rule matches the
 // specifier text, so `../mcp/x` and `../../mcp/x` need a pattern per directory
@@ -209,6 +212,9 @@ const EXPLORER_PACKAGE_IMPORTS_BUT_STYLESHEET = {
 // has a violation the list does not name (fix the import; do not add it).
 // ---------------------------------------------------------------------------
 const SERVER_SRC = path.join(__dirname, "src");
+// The hash primitives (docs/design/hashing.md): a leaf that imports only
+// `crypto`, so every layer may hash with it.
+const HASH_PRIMITIVES = "service/address/digest";
 const MZ = /^service\/materialization(\/|$)/;
 const MZ_DOMAIN = /^service\/materialization\/domain(\/|$)/;
 const MZ_TEXT = /^service\/materialization\/text(\/|$)/;
@@ -276,10 +282,11 @@ const TEXT_MAY_IMPORT = (m) =>
    // run nothing; never SQL text.
    m === "service/compile_facts";
 // What the read walkers lean on besides domain/ and governance/ir: the
-// authorize grammar's routes, the gate classifier, and the query-text and
-// Malloy-text readers.
+// authorize grammar's routes, the gate classifier, the query-text and
+// Malloy-text readers, and the hash primitives.
 const READS_MAY_IMPORT = (m) =>
    MZ_DOMAIN.test(m) ||
+   m === HASH_PRIMITIVES ||
    /^service\/governance\/ir(\/|$)/.test(m) ||
    m === "service/authorize_routes" ||
    m === "service/gate_classification" ||
@@ -357,10 +364,13 @@ const IMPORT_DIRECTION_RULES = [
       id: "R5",
       from: (f) => MZ_DOMAIN.test(f),
       to: (m) =>
-         !MZ_DOMAIN.test(m) && m !== "api" && m !== "service/source_identity",
+         !MZ_DOMAIN.test(m) &&
+         m !== "api" &&
+         m !== "service/source_identity" &&
+         m !== HASH_PRIMITIVES,
       allowTypeImports: false,
       message:
-         "materialization/domain/ is the shared vocabulary: it imports only itself, api.ts types and source_identity.ts (the one sourceID reader, a leaf)",
+         "materialization/domain/ is the shared vocabulary: it imports only itself, api.ts types, source_identity.ts (the one sourceID reader, a leaf) and address/digest.ts (the hash primitives, a leaf)",
    },
    {
       id: "R6",
@@ -376,7 +386,7 @@ const IMPORT_DIRECTION_RULES = [
       to: (m) => !MZ_READS.test(m) && !READS_MAY_IMPORT(m),
       allowTypeImports: false,
       message:
-         "materialization/reads/ walks the compiled IR for what an expression reads: it imports only domain/, governance/ir, authorize_routes.ts, gate_classification.ts, query_text.ts, malloy_lexer_core.ts and malloy_text.ts",
+         "materialization/reads/ walks the compiled IR for what an expression reads: it imports only domain/, governance/ir, authorize_routes.ts, gate_classification.ts, query_text.ts, malloy_lexer_core.ts, malloy_text.ts and address/digest.ts",
    },
    {
       id: "R7",
@@ -533,6 +543,14 @@ const IMPORT_DIRECTION_RULES = [
       to: (m) => m === "async-mutex",
       allowTypeImports: false,
       message: "only service/locks/ makes a mutex: take a lock from there",
+   },
+   {
+      id: "R20",
+      from: (f) => f === `${HASH_PRIMITIVES}.ts`,
+      to: () => true,
+      allowTypeImports: false,
+      message:
+         "service/address/digest.ts, the hash primitives, is a leaf: it imports nothing from src/, so every layer may import it",
    },
 ];
 // Today's violations of R15 to R19, each tagged with the server-domain phase

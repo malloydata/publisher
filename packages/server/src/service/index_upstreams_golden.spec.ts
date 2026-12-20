@@ -11,8 +11,8 @@
  *
  * Three packages: a fleet-shaped one (four indexed string dimensions on each
  * fact source, through joins, nothing persisted), one that mixes every
- * stored kind the reach follows (`#@ persist` rollups read through
- * extensions, a `#(materialize)` join, a `#@ persist` join at depth 2, a
+ * stored kind the reach follows (`#(materialize)` rollups read through
+ * extensions, a `#(materialize)` join, a `#(materialize)` join at depth 2, a
  * `#(rollup)`), and a `compose()` source in a package that persists nothing,
  * whose reach is `[]`: a package that stores nothing has no table a run
  * could change, so no source of it is walked (`planStoresNothing`).

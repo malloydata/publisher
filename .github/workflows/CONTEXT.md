@@ -10,7 +10,9 @@ workflow owns what, and the publishing rules that bite.
 
 ## CI
 
-`build.yml` is the entry point (pushes and PRs). It does not run the test suites itself: it holds
+`build.yml` is the entry point (pushes and PRs, and a release train's tip: a push to `train/**`,
+or a dispatch whose `checkpoint` input also starts `release-gates.yml` and `hammer-nightly.yml` on
+the train; docs/release-process.md). It does not run the test suites itself: it holds
 `lint` (typecheck), `lint_format` (prettier, eslint, and the DuckDB/pg version-consistency guards),
 `runtime_test` (starts the built server bin under both `npx` with the Node shebang and a direct
 `bun run` on the bundle), `docker_smoke_test`, `dlt_image` (builds, scans and smoke-tests the `-dlt` image, which no release publishes yet), and `cross_platform_test`, which calls
@@ -71,6 +73,29 @@ jq -s '{version: 1, files: (map(.files) | add | to_entries | sort_by(.key) | fro
 Raise a shard count (the matrix and the `/M` in the same job) when a group's slowest shard passes
 about ten minutes of tests; the build in front of it is about two more.
 
+### Flake quarantine
+
+A test flakes when it fails and then passes on a rerun of the same commit. The first flake is
+rerun once (rerun the failed jobs only) and recorded: open an issue labelled `flaky`, `bug`,
+`internal` and its area, naming the spec file, the run and the failure, or comment on the open
+`flaky` issue for that file. The second flake of the same spec quarantines it: add the file to
+[`packages/server/tests/quarantine.json`](../../packages/server/tests/quarantine.json) with that
+issue's number, in a PR of its own.
+
+A quarantined spec still runs and reports, but no longer fails required CI. The server unit,
+component and integration jobs, on Linux and on macOS and Windows, pass the list to `bun test` as
+`--path-ignore-patterns` (`scripts/ci/quarantine.mjs ignore-args`). The `Linux: quarantined tests
+(not required)` job runs just the listed files; a test failure there is a warning annotation and
+a line in its job summary. The job is `continue-on-error` and not among the `Platform:
+(ubuntu-latest)` gate's needs, so even a hang or a setup failure leaves the required checks and
+the workflow run's conclusion green. A quarantined file is not measured into
+`shard-timings.json` while it is out; it balances by default when it comes back. A malformed list (a missing file, no issue number)
+fails the required jobs instead, so a typo can neither skip the wrong tests nor quietly run none.
+
+Quarantine is per file, because `bun test` selects files, not tests. It covers the server suites
+only. A file leaves quarantine in the PR that fixes the flake, which closes the issue; a fix shows
+as the quarantine job passing on that PR.
+
 The Postgres-gated server specs (`PUBLISHER_TEST_POSTGRES_URL` and the rest) skip in these jobs and
 run against real services in `connection-integration-tests.yml`. That workflow runs as parallel
 jobs, each with its own services and setup and a 15-minute limit (25 for the Postgres-gated
@@ -123,22 +148,25 @@ a throwaway Postgres in the runner's Docker and a local DuckLake, nightly and on
 `workflow_dispatch`. It is not a pull-request check and nothing depends on it. It runs as one
 job and uploads its logs as an artifact.
 
-`nightly.yml` holds the nightly checks of issue #1897 other than the hammer, one job each, on a
-schedule (06:41 UTC) and `workflow_dispatch`. Its `upgrade` job runs `hammer/upgrade/run.ts`: the
-latest released server builds a fixture package's materializations, then `main`'s build must serve
-them unchanged from the same server root and data. Its `mixed-version` job runs
+`upgrade-test.yml` runs `hammer/upgrade/run.ts`: the latest released server builds a fixture
+package's materializations, then the commit's build must serve them unchanged from the same server
+root and data. `release-gates.yml` calls it as a release gate (see *Publishing*), and it runs by hand
+on `workflow_dispatch`, from npm's `latest` or a given release.
+
+`nightly.yml` holds the nightly checks of issue #1897 other than the hammer and the upgrade test, on a
+schedule (06:41 UTC) and `workflow_dispatch`. Its `mixed-version` job runs
 `hammer/mixed-version/run.ts`, the rolling-deploy direction: `main`'s build writes a manifest and the
 latest released server, bound to it, must serve every stored table from it (its in-process
 counterpart, a frozen copy of the release's manifest loader, runs on every pull request in
-`test:component`). Neither it nor `hammer-nightly.yml` holds a secret or is a pull-request check.
-Each job writes its job summary from a JSON report (`hammer-report.json`, `upgrade-report.json`,
+`test:component`). None of `upgrade-test.yml`, `nightly.yml` and `hammer-nightly.yml` holds a
+secret or is a pull-request check. Each job writes its job summary from a JSON report (`hammer-report.json`, `upgrade-report.json`,
 `mixed-version-report.json`) that is uploaded with the logs (the hammer's on every run, the others'
-when they fail); post a nightly result from that report, never from raw logs.
+when they fail); post a result from that report, never from raw logs.
 
 `store-migrations.yml` is a pull-request check, run only when a pull request changes
 `packages/server/src/storage/**`, the store fixtures or tests, `hammer/store/**`, `hammer/upgrade/**`
 or `hammer/lib/**` (and on `workflow_dispatch`, with an optional release). Its `upgrade` job runs
-`hammer/upgrade/run.ts`, as nightly's does, against the pull request's build; its `downgrade` job runs
+`hammer/upgrade/run.ts`, as the upgrade gate does, against the pull request's build; its `downgrade` job runs
 `hammer/store/downgrade.ts`: the pull request's build writes a store, the latest released server must
 start on it without re-initializing and serve the same, and the pull request's build then reopens it
 without applying a migration. Its `hammer` job runs the `store-migrations` hammer scenarios against the pull
@@ -157,8 +185,16 @@ with the result. It holds no secret but stays on GitHub-hosted
 `ubuntu-latest`, where its absolute budgets were calibrated, and it is **not a required check yet**: its flake rate on PRs decides
 that. It path-filters, which is only safe because it is not required (see below).
 
-One workflow holds real warehouse credentials, and should be treated as such when edited:
-`connection-integration-tests.yml` (the full connection matrix).
+Two workflows hold real warehouse credentials, and each should be treated as such when edited:
+`connection-integration-tests.yml` (the full connection matrix) and `warehouse-conformance.yml`
+(materialization conformance on BigQuery and Snowflake: nightly, on demand, and on a same-repo PR
+carrying the `warehouse-conformance` label). The second uploads an artifact from a public repository,
+so it names the `warehouse-conformance` environments for its secrets (main only, or a reviewer's
+approval for a labelled PR), uploads only the spec's scrubbed report, and fails the job rather than
+upload a file holding any piece of either key or the Snowflake account. The environments protect
+nothing until an admin creates both with those rules and moves the `SNOW_CI_*` secrets into them:
+until then a job naming a missing environment gets an unprotected one created on the fly, and reads
+the repository and organization secrets as before.
 
 Every workflow a pull request triggers shares one `concurrency:` rule: runs for a PR are grouped by
 its number and a new push cancels the one in flight, while every other event (push to `main`,
@@ -211,6 +247,18 @@ When it skips:
   `Platform: (ubuntu-latest)` passes. The Playwright shards skip and `Playwright (packages/app)`
   passes.
 - `Release` and `DCO` are untouched: they run on every change.
+
+**A draft pull request runs a quick tier.** While `github.event.pull_request.draft` is true, only
+`Test gate`, `Docs checks`, `Typecheck`, `Lint and check formatting` and the two server unit shards
+test; `Release`, `DCO` and the Trivy source scans run as always. Every other test job is skipped by
+its `if:`: `npx test` and `bun-direct test` come from `runtime_test_skipped`, `cross-platform-tests.yml`
+takes `unit_only: true` (its gate then requires only the unit shards), and the Playwright gate passes
+without shards. The connection, image-scan, store-migration and skills-npm jobs skip too. Each of these
+workflows lists `ready_for_review` in its `pull_request` types, so marking the PR ready starts the full
+run on the same head; its check runs replace the draft run's. The queue never reuses a draft run because
+named jobs a draft skips (`Docker smoke test`, `dlt child contract`, the Linux groups, the Playwright
+shards) are not `success` there, so keep such a job in each `checks:` list. A `cross-platform` label still
+runs macOS and Windows on a draft. A heavy new `pull_request` workflow follows the same pattern.
 
 One step of `npx test`, the dlt-sync lifecycle against this build, is scoped by the gate job's `dlt_live`
 output: it runs when the diff reaches `skills/dlt-sync/` or the admin load, connection read and `sqlQuery`
@@ -338,9 +386,10 @@ it is the merge base and not the tag.
   changeset needs a breaking title; and changesets parse and name real packages. A title it cannot
   read only warns, since the release lists it under Other changes, as a patch.
 - **`release-gates.yml`** runs the gates: `cross-platform` calls `cross-platform-tests.yml` (macOS
-  and Windows) and `main-thread` calls `main-thread-regression.yml`. Both check out `github.sha`, the
-  commit the run started on, and **`mark`** marks that commit `publisher/cross-platform` and
-  `publisher/main-thread` with the result. A cancelled gate leaves no mark, and so does a gate whose
+  and Windows), `main-thread` calls `main-thread-regression.yml`, and `upgrade` calls
+  `upgrade-test.yml`, from npm's `latest`. Each checks out `github.sha`, the commit the run started
+  on, and **`mark`** marks that commit `publisher/cross-platform`, `publisher/main-thread` and
+  `publisher/upgrade` with the result. A cancelled gate leaves no mark, and so does a gate whose
   every job that did not pass, beside the roll-up over them, was cancelled because GitHub found no
   runner for it ("The job was not acquired by Runner of type hosted"): none of them ran a test. A job
   cancelled any other way (a timeout, a person, `concurrency`), or one that failed, marks the gate
@@ -350,7 +399,8 @@ it is the merge base and not the tag.
   the same group and could push it out. The rerun's `mark` then marks the commit. A run with any
   other failure or cancellation in it is never rerun. It runs on a push to
   `main` that ships something or changes a test it runs (its `paths-ignore` is
-  `scripts/release/paths.mjs`'s not-shipped list without the spec and `tests/` patterns) and on
+  `scripts/release/paths.mjs`'s not-shipped list without the spec and `tests/` patterns, and with
+  `hammer/upgrade/` and `hammer/lib/`, which the upgrade gate runs, taken out of `hammer/`) and on
   dispatch. Its workflow-level `concurrency` group (`release-gates-<ref>`,
   `cancel-in-progress: false`) is the debounce: one run at a time, and GitHub keeps at most one pending run, a newer one replacing it, so after a run of
   about 20 minutes the next one tests the newest commit. It does not cancel a run in progress: a
@@ -360,6 +410,25 @@ it is the merge base and not the tag.
   rewrites the "Next release" issue from `main`'s head. It is `continue-on-error` and outside
   `release.yml`'s `release-preview` group, so neither its failure nor a cancellation reads as the
   gates'.
+
+  **`reuse`** runs first (`scripts/release/gate-reuse.mjs find`): it lists the completed runs of
+  this workflow from the last 14 days (one page of 100, at most 5 records read) whose head commit has
+  this commit's git tree, reads each one's `gate-marks` artifact, and for each context picks the
+  newest success whose record names the same tree and the same hash of `release-gates.yml` plus every
+  local workflow it calls. A gate job whose context it found is skipped (each gate job `needs:
+  reuse` and tests its own context in `if`; `gate-reuse.spec.ts` holds that to `GATES`), and
+  `mark` marks the commit from the reused run: success, the reused run's link, and "(reused: same
+  tree)" after its description. `publisher/upgrade` also depends on npm's `latest`, which a release
+  moves, so it is reused only when its description names that baseline ("success from 0.27.3") and
+  it equals `@malloy-publisher/server`'s `latest` now; a description with no baseline is never
+  reused. Any lookup error reuses nothing and every gate runs. Equal trees mean the earlier run ran
+  this very workflow, so its record is as trustworthy as a run here would be.
+  Every run's `mark` records what it decided (`gate-reuse.mjs record`, the `gate-marks` artifact,
+  kept 14 days); only a run on `main` posts statuses. On another branch `mark` runs without the
+  `ci-evidence` environment (its `environment` is empty off `main`) and skips the App token, so a
+  dispatch on a merge-train branch (`gh workflow run release-gates.yml --ref train/<v>`) is gated
+  and recorded, and main's run reuses it once the train's last PR lands (RELEASING.md, "Minor
+  releases: the merge train").
 - **`release.yml`** routes each event to its jobs (`route`):
 
   | Event | Jobs |
@@ -387,7 +456,7 @@ was staged).
   `main`, and each tarball downloaded from the release must match its recorded integrity. The commit, tags and image
   digest come from the record alone; nothing is staged again. Only drafts the release App created
   count, and drafts are addressed by id (`draft.mjs`), never by tag name. Otherwise it takes the newest of `main`'s last 200
-  first-parent commits since the newest release tag whose gate marks are both successes, and plans it
+  first-parent commits since the newest release tag whose gate marks are all successes, and plans it
   with `next-release.mjs`, counting the notes from the last finished release (so an abandoned
   version's changes are listed) and the version past the newest tag. A dispatch's `version` replaces
   the Publisher line's computed version once `overrideProblems` passes it (an admin, plain `X.Y.Z`,
@@ -468,10 +537,14 @@ job name from that list. A gate whose every job that did not pass, beside the ro
 no runner for it gets no mark rather than a failure: the commit was not tested, and the rerun marks
 it. Any other cancellation marks the gate failed.
 
+A gate `reuse` found (see `release-gates.yml` above) is marked from the earlier run of the same tree:
+its target URL is that run, so a mark's link says which run tested the files.
+
 | Context | Posted by | Means |
 |---|---|---|
 | `publisher/cross-platform` | `release-gates.yml` | The macOS and Windows suite passed (or failed) on this commit |
 | `publisher/main-thread` | `release-gates.yml` | The main-thread check passed (or failed) on this commit |
+| `publisher/upgrade` | `release-gates.yml` | The upgrade test, from npm's `latest` to this commit, passed (or failed); its description names that baseline (`success from 0.27.3`), since the result holds only for it; `reuse` reads it, and reuses an upgrade result only when that baseline is npm's `latest` of now |
 | `publisher/canary` | `mark-canary` | This commit's npm canary published, and its version |
 | `publisher/npm` | `mark-release` | This commit was published to npm, and its tags |
 | `publisher/docker` | `mark-release` | This commit's release image was pushed |

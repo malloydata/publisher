@@ -1,30 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 32,
-              "line": 4
-            },
-            "start": {
-              "character": 0,
-              "line": 4
-            }
-          },
-          "url": "<pkg>/persist_test.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"order_summary\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "persist_test.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"order_summary\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "order_summary"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "duckdb",
@@ -62,7 +38,6 @@
         "persist": {
           "name": "order_summary"
         },
-        "persistSynonym": true,
         "sourceID": "order_summary@<pkg>/persist_test.malloy",
         "sourceName": "order_summary",
         "storedColumns": [
@@ -93,15 +68,7 @@
       "order_summary@<pkg>/persist_test.malloy": "persist_test.malloy"
     }
   },
-  "loadWarnings": [
-    {
-      "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"order_summary\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`); write `#(materialize) name=\"order_summary\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-      "model": "persist_test.malloy",
-      "severity": "warn",
-      "subject": "order_summary"
-    }
-  ],
+  "loadWarnings": [],
   "wirePlan": {
     "graphs": [
       {
@@ -121,6 +88,7 @@
     "refusedSources": {},
     "sources": {
       "order_summary@<pkg>/persist_test.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "order_summary"
         },
@@ -153,9 +121,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "4ab942004fa34a997237fa2e6b732c6b53cf7454f079c4345dea24a95d653bc6",
+        "sourceEntityId": "540d453962c37844bc5cd6731ed8c6094f4d6f4d6c13430ccb5c857d5201d567",
         "sourceID": "order_summary@<pkg>/persist_test.malloy",
-        "sql": "sha256:5e69f4a7c8d758cd",
+        "sql": "sha256:60a8e1c6e23dcd29",
         "upstreamSchemas": [
           {
             "columns": [

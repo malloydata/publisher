@@ -154,10 +154,10 @@ beforeAll(async () => {
          physicalTableName: `${address}__g1`,
          destination: "credible",
          dataAsOf: new Date().toISOString(),
+         generation: 1,
          extract: {
             target: "credible.orders",
             address,
-            generation: 1,
             snapshot,
          },
       },

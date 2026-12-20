@@ -78,7 +78,7 @@ another directory has to be listed by hand. The two lint-fixture specs (`import_
 `malloy_lexer_ratchet`) are not rewritten: their paths are synthetic. Prettier formats what changed
 under `packages/server` only.
 
-History is not re-pointed: `CHANGELOG.md`, `RELEASE_NOTES.md`, `docs/releases/`, the upgrade guides
+History is not re-pointed: `CHANGELOG.md`, `RELEASE_NOTES.md`, the release plans in `docs/plans/`, the upgrade guides
 and the design record `docs/design/server-structure.md` keep the paths they were written with.
 
 With M1 it applies the guard edits the moves need that are not paths (the plan's A1): R15 admits

@@ -734,7 +734,7 @@ describe("the late-row warning", () => {
       expect(w.code).toBe("incremental-late-rows");
       expect(w.message).toContain("2 rows");
       expect(w.message).toContain("declare a merge_key=");
-      expect(w.message).toContain("#@ persist");
+      expect(w.message).toContain("#(materialize)");
    });
 
    it("names #(materialize), and the lookback to widen when there is one", () => {

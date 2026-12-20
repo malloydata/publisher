@@ -232,6 +232,7 @@ describe("every stored entry a run writes carries schema and dataAsOf", () => {
                sourceID: b.sourceID,
                materializedTableId: "mt-b",
                physicalTableName: "ms_b_instructed",
+               generation: 1,
                realization: "COPY",
             },
          ],

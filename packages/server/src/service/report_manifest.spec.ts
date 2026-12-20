@@ -112,7 +112,7 @@ describe("service/report_manifest annotation routing", () => {
             "#(doc) Prose about the query.\n",
             '#" A doc comment.\n',
             "##! experimental.givens\n",
-            "#@ persist name='t'\n",
+            "#(materialize) name='t'\n",
          ]),
       ).toEqual(['# artifact { title="X" }\n', "## artifact { tiles=[] }\n"]);
    });

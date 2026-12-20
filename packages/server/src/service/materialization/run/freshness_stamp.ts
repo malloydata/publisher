@@ -147,8 +147,8 @@ export function pastDeclaredWindow(
 
 /**
  * An entry with no freshness facts: its anchor, and any window, fallback or
- * max it carried in (a host's manifest, or a store written before the
- * declaration alone decided them), which nothing reads.
+ * max a host's manifest or an older store still carries (keys no entry has
+ * any more, which nothing reads), so a run never writes them back.
  */
 function withoutFreshness(entry: ManifestEntry): ManifestEntry {
    const {
@@ -157,7 +157,11 @@ function withoutFreshness(entry: ManifestEntry): ManifestEntry {
       freshnessFallback: _fallback,
       freshnessMaxSeconds: _max,
       ...rest
-   } = entry as ManifestEntry & { freshnessMaxSeconds?: unknown };
+   } = entry as ManifestEntry & {
+      freshnessWindowSeconds?: unknown;
+      freshnessFallback?: unknown;
+      freshnessMaxSeconds?: unknown;
+   };
    return rest;
 }
 

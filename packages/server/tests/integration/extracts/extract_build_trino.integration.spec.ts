@@ -162,8 +162,8 @@ describe.skipIf(!trinoUrl || !pgUrl)("extract builds from Trino", () => {
                   ? base.physicalTableName
                   : `${p.address}__g${generation}`,
                destination: "credible",
+               generation,
                extract: {
-                  generation,
                   ...(base
                      ? {
                           mode: "incremental" as const,

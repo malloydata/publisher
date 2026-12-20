@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A table stored as of its build (a v1 `#@ persist`, or a `#(materialize)`
+ * A table stored as of its build (a v1 `#(materialize)`, or a `#(materialize)`
  * source whose query reads the current time) is rebuilt on every run: a run without `forceRefresh` that
  * finds its table unchanged since the last run still builds it, while a
  * neighbour that reads no clock (or reads it only in its own extend block)
@@ -25,16 +25,16 @@ afterEach(async () => {
 const MODEL = `##! experimental.persistence
 source: ev is duckdb.sql("SELECT 1 AS id, TIMESTAMP '2001-01-01' AS ts")
 
-#@ persist name="last7"
+#(materialize) name="last7"
 source: last7 is ev -> { where: ts ~ f'last 7 days'; select: * }
 
-#@ persist name="past"
+#(materialize) name="past"
 source: past is ev -> { where: ts < now; select: * }
 
-#@ persist name="own"
+#(materialize) name="own"
 source: own is ev -> { select: * } extend { where: ts < now }
 
-#@ persist name="plain"
+#(materialize) name="plain"
 source: plain is ev -> { select: * }
 `;
 
@@ -55,7 +55,7 @@ source: plain is ev -> { select: * }
 
 describe("a run over a table stored as of its build", () => {
    it.each([
-      ["#@ persist", MODEL],
+      ["#(materialize)", MODEL],
       ["#(materialize)", MATERIALIZE_MODEL],
    ])(
       "rebuilds it on every run and carries the rest forward (%s)",

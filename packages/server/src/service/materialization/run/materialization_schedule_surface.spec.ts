@@ -72,7 +72,7 @@ describe("materialization schedule surfacing", () => {
          const env = await Environment.create("testEnv", envPath, []);
          await writePackageDir({
             materialization: {
-               freshness: { window: "24h", fallback: "stale_ok" },
+               freshness: { window: "24h", fallback: "refuse" },
             },
          });
          await env.addPackage("pkg");
@@ -83,7 +83,7 @@ describe("materialization schedule surfacing", () => {
          const pkg = await env.getPackage(parsePackageName("pkg"), false);
          expect(pkg.getPackageMetadata().materialization).toEqual({
             schedule: null,
-            freshness: { window: "24h", fallback: "stale_ok" },
+            freshness: { window: "24h", fallback: "refuse" },
             queryMetadata: null,
          });
       },

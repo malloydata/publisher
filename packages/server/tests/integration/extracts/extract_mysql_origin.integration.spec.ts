@@ -457,8 +457,8 @@ describe.skipIf(!mysqlUrl)("a MySQL extract origin", () => {
                      ? base.physicalTableName
                      : `${p.address}__g${generation}`,
                   destination: "credible",
+                  generation,
                   extract: {
-                     generation,
                      ...(base
                         ? {
                              mode: "incremental" as const,

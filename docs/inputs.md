@@ -786,7 +786,7 @@ when the broken binding is upstream, the input a build reads:
   stale past it. Rebuilds over a broken upstream fail, and the table keeps serving.
 - **When no stored table satisfies the contract** (none built yet, past its freshness bound,
   explicit or the default of twice its declared window, or failing its check), what answers depends on where the data lives:
-  - a **warehouse-backed** source (`#(materialize)`, a rollup, `#@ persist`) whose
+  - a **warehouse-backed** source (`#(materialize)`, a rollup) whose
     `freshness.fallback` is `live`, the default, answers live on the warehouse, provided its
     upstream is healthy. If the upstream is broken (it fails its own contract), the source is
     refused. Under `freshness.fallback="refuse"`, the opt-out for a source whose live query costs
@@ -804,9 +804,9 @@ when the broken binding is upstream, the input a build reads:
     place and in generations mode alike: a pipeline output is never live, since it has no Malloy
     query behind it, only the relation the pipeline wrote, and its fallback is `refuse`, fixed
     (decided, planned; [freshness](freshness.md#5-open-decisions), Decision 13). In place this is
-    new: the source warns first, answering from the relation as it stands, and is refused with the
-    freshness load failures planned for 0.28.0. A warehouse-backed stored table over a dbt output
-    keeps its own fallback above, its own query reading the dbt relation.
+    new, and not built yet: when dbt in place is built, a source past its bound is refused, as in
+    generations mode. A warehouse-backed stored table over a dbt output keeps its own fallback
+    above, its own query reading the dbt relation.
 - **A rollup** follows the same rule for the queries it covers. A query the rollup cannot answer
   (a `select:` or `index:` stage, or a `having:` that aggregates, say) falls to its base source,
   which follows the same rule under its own fallback, whether or not the rollup's table is built:
@@ -819,9 +819,8 @@ when the broken binding is upstream, the input a build reads:
 
 `refuse` changes only the case where no stored table satisfies the contract: within the bound,
 the table still answers, marked stale past the window ([freshness](freshness.md), Decision 6).
-`stale_ok` is retired in 0.25.0 (decided 2026-12-12; earlier drafts said 0.24.0, which did not ship
-it): it is read as `refuse` past the bound, with the load warning `freshness-stale-ok-retired`
-telling the author to write `refuse`; within the bound the table serves stale
+`stale_ok` was retired in 0.25.0, read as `refuse` past the bound with a load warning, and fails
+the load from 0.28.0, which names the fix: write `refuse`. Within the bound the table serves stale
 anyway.
 
 This replaces two behaviours of Publisher on main: a source whose upstream changed under its table
@@ -1249,7 +1248,7 @@ Decided 2026-12-12, for the enforcing release (0.25.0):
     `SOURCE_REFUSED` with `load-table-expired`. The load warning for a retired `stale_ok` is
     `freshness-stale-ok-retired`.
 28a. **The declaration alone decides a table's freshness, for every kind** (decided 2026-12-12;
-    host overrides removed 2026-12-13): a `#(materialize)` or `#@ persist` source, a rollup, a
+    host overrides removed 2026-12-13): a `#(materialize)` source, a rollup, a
     persisted view or query and an extract each read `freshness.max` from their own declaration,
     never inherited, and their window and fallback from their resolved declaration. A build
     manifest carries a table's `dataAsOf` and nothing else about its freshness: a window

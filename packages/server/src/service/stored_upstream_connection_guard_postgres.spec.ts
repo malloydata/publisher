@@ -50,24 +50,24 @@ function urlWithSearchPath(schema: string): string {
 }
 
 const MODEL = `##! experimental.persistence
-#@ persist
+#(materialize)
 source: s_alpha is ${ALPHA}.sql("SELECT tenant FROM orders") -> { select: tenant }
 
-#@ persist
+#(materialize)
 source: s_zeta is ${ZETA}.sql("SELECT tenant FROM orders") -> { select: tenant }
 
-#@ persist name="${ALPHA}.o_built"
+#(materialize) name="${ALPHA}.o_built"
 source: o_alpha is ${ALPHA}.sql("SELECT tenant, 1 AS one FROM orders") -> {
   select: tenant, one
 }
 
-#@ persist name="${ALPHA}.q_built"
+#(materialize) name="${ALPHA}.q_built"
 source: q_alpha is o_alpha -> {
   group_by: tenant
   aggregate: n is count()
 }
 
-#@ persist name="${ZETA}.d_zeta_built"
+#(materialize) name="${ZETA}.d_zeta_built"
 source: d_zeta is s_zeta -> {
   group_by: tenant
   aggregate: n is count()
@@ -239,6 +239,7 @@ describe.skipIf(!POSTGRES_URL)(
                      sourceID: q.sourceID,
                      materializedTableId: "mt-q",
                      physicalTableName: `${ALPHA}.q_built`,
+                     generation: 1,
                      realization: "COPY",
                   },
                ],
@@ -313,6 +314,7 @@ describe.skipIf(!POSTGRES_URL)(
                            sourceEntityId: key,
                            materializedTableId: `mt-${key.slice(0, 8)}`,
                            physicalTableName: `${ZETA}.d_zeta_built`,
+                           generation: 1,
                            realization: "COPY",
                         },
                      ],

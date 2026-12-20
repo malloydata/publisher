@@ -7,13 +7,13 @@
  * annotated source with `@PERSIST(name)`, which each variant the corpus
  * serves ({@link VARIANTS}) renders as a table built in the origin warehouse:
  *
- *  - `database`: v1 `#@ persist name=…`
- *  - `materialize_database`: `#(materialize)` (v2)
+ *  - `database`: `#(materialize) name=…`, a named table
+ *  - `materialize_database`: `#(materialize)`, the table it names itself
  *
  * (`@PERSIST()` renders no `name=`, so the table takes the source's name.)
  * `@PREAGG(dim)` (or `@PREAGG(a, b)`) marks a rollup measure
  * (`#(rollup) grain=[…]`), and `@PVIEW(name)` a persisted view
- * (`#@ persist name=…`).
+ * (`#(materialize) name=…`).
  *
  * `storage` and `materialize` render the same markers with `storage="lake"`,
  * which a package loads as a rewritten `#(extract)` (docs/extracts.md); the
@@ -117,7 +117,8 @@ export interface Gap {
  * switch), or `*`; a query's own `gaps` are read first. A gap only the
  * Parquet run has (conformance.component.spec.ts, `LAKES`) adds `@parquet`
  * to its key (`database@parquet`, `*@parquet`), and is read before the
- * others there.
+ * others there. The warehouse variant (warehouse/warehouse_shapes.ts) reads
+ * `<dialect>:<variant>` and `<dialect>:*` first.
  */
 export type GapMap = Partial<Record<string, Gap>>;
 
@@ -228,20 +229,20 @@ export function renderFiles(
          )
          .replace(/@PVIEW\(([^)]*)\)/g, (_m, name: string) =>
             variant === "storage"
-               ? `#@ persist name="${name}" storage="lake"`
+               ? `#(materialize) name="${name}" storage="lake"`
                : `#(materialize) name="${name}"`,
          )
          .replace(/@PERSIST_SPLIT\(([^)]*)\)/g, (_m, name: string) =>
             variant === "storage"
-               ? `#@ persist name="${name}"\n#@ storage="lake"`
-               : `#@ persist\n#@ name="${name}"`,
+               ? `#(materialize) name="${name}"\n#@ storage="lake"`
+               : `#(materialize)\n#@ name="${name}"`,
          )
          .replace(/@PERSIST\(([^)]*)\)/g, (_m, name: string) => {
             switch (variant) {
                case "storage":
-                  return `#@ persist${name ? ` name="${name}"` : ""} storage="lake"`;
+                  return `#(materialize)${name ? ` name="${name}"` : ""} storage="lake"`;
                case "database":
-                  return `#@ persist${name ? ` name="${name}"` : ""}`;
+                  return `#(materialize)${name ? ` name="${name}"` : ""}`;
                case "materialize":
                   return `#(materialize) storage="lake"`;
                case "materialize_database":
@@ -256,17 +257,17 @@ const HEADER = "##! experimental { persistence }";
 
 const GIVENS_HEADER = "##! experimental { persistence givens }";
 
-/** A `#@ persist` view is planned and read only with the materialize switch on. */
+/** A `#(materialize)` view is planned and read only with the materialize switch on. */
 const PERSISTED_VIEW_OFF: Gap = {
    kind: "live",
-   reason: "a #@ persist view is planned and served (the view leg)",
+   reason: "a #(materialize) view is planned and served (the view leg)",
 };
 
-/** Guard 1: a v1 `#@ persist` in a file without the flag is not planned before the cutover. */
+/** Guard 1: a v1 `#(materialize)` in a file without the flag is not planned before the cutover. */
 const UNFLAGGED_BEFORE_CUTOVER: Gap = {
    kind: "live",
    reason:
-      "a model file without ##! experimental.persistence plans no #@ persist source before the cutover (guard 1); the cutover's build copy carries the flag (D3)",
+      "a model file without ##! experimental.persistence plans no #(materialize) source before the cutover (guard 1); the cutover's build copy carries the flag (D3)",
 };
 
 /** A query live answers wrong on Malloy 0.0.438, whose stored answer is right. */
@@ -274,6 +275,26 @@ export const LIVE_WRONG_NEST: Gap = {
    kind: "wrong",
    reason:
       "live is wrong here, not the stored answer: Malloy 0.0.438 (malloydata/malloy#3208) drops nested rows under a NULL parent key live (malloydata/malloy#3220); served_copy_conformance_gaps checks the stored answer against the truth",
+};
+
+/** The warehouse conformance variant's Postgres stand-in (warehouse/targets.ts). */
+const POSTGRES_NEST: Gap = {
+   kind: "live",
+   reason:
+      "the Postgres stand-in stores the nest in types the model does not declare (served-copy-not-served), so the served copy declines the source and it answers live",
+};
+
+/**
+ * `inline=` on a string key is built only where Publisher proves both sides
+ * compare under one collation (docs/materialization.md, `inline=`): never
+ * on Snowflake, whose collations it does not read, and on BigQuery and
+ * Postgres only when both sides are plain columns of tables, which a
+ * `wh.sql()` source and a query source are not. The source answers live.
+ */
+const STRING_KEY_UNREAD: Gap = {
+   kind: "live",
+   reason:
+      "inline= on a string key whose collation Publisher cannot read (Snowflake; a side that is not a plain table column) is refused, so the source answers live (materialize-not-built)",
 };
 
 export const SHAPES: Shape[] = [
@@ -641,6 +662,11 @@ source: nested is orders_raw -> {
             name: "the top level",
             malloy:
                "run: nested -> { group_by: region; aggregate: t is total.sum() }",
+            gaps: {
+               // The local Postgres stand-in. Snowflake serves this query
+               // from the table: it leaves the nest out per query.
+               "postgres:materialize_database": POSTGRES_NEST,
+            },
          },
          {
             name: "through the nested rows",
@@ -1227,7 +1253,7 @@ source: gated is orders_raw -> {
          },
          {
             // The extension's own gate over the `scoped` table. A v1
-            // extension inherits `#@ persist` and stores into that table under
+            // extension inherits `#(materialize)` and stores into that table under
             // its own gate, so plan admits the table past it on either tier
             // (G3). A `#(materialize)` extension inherits nothing, and its
             // base's table holds only ungated rows, so it is a G3 table on
@@ -1386,14 +1412,14 @@ source: raw_direct is duckdb.sql("""
          "m.malloy": `${HEADER}
 import "raw.malloy"
 
-#@ persist name="dim_database"
+#(materialize) name="dim_database"
 source: dim_c is customers_raw -> {
   select: id, segment
 } extend {
   primary_key: id
 }
 
-#@ persist name="fact_database"
+#(materialize) name="fact_database"
 source: fact_s is orders_raw -> {
   select: id, customer_id, region, amount
 } extend {
@@ -1473,6 +1499,14 @@ source: enriched_ext is enriched extend {
    {
       name: "materialize: an inline join_one on a composite key",
       extract: { refusal: "[extract-not-query]", reason: NOT_QUERY },
+      // The warehouse conformance variant: each warehouse refuses the
+      // string key (region) and the source answers live. A query's own gap
+      // is read first.
+      gaps: {
+         "snowflake:materialize_database": STRING_KEY_UNREAD,
+         "bigquery:materialize_database": STRING_KEY_UNREAD,
+         "postgres:materialize_database": STRING_KEY_UNREAD,
+      },
       about: "#(materialize) inline= on a join_one keyed by (region, order_date): each order meets its region's day, stored as columns of the order (v2 only)",
       variants: ["materialize_database"],
       files: {
@@ -1822,7 +1856,7 @@ source: no_orders is duckdb.sql("""
    },
    {
       name: "persisted view",
-      about: "#@ persist on a view, served only to a query that calls the view exactly (the view leg)",
+      about: "#(materialize) on a view, served only to a query that calls the view exactly (the view leg)",
       variants: ["database"],
       files: {
          "m.malloy": `${HEADER}
@@ -1897,7 +1931,7 @@ source: orders_m is orders_base extend {
    },
    {
       name: "a file without the persistence flag",
-      about: "A v1 #@ persist in a model file with no ##! experimental.persistence: Malloy plans it only with the flag, so before the cutover it is never planned (guard 1); the cutover plans it from a build copy that carries the flag (D3)",
+      about: "A v1 #(materialize) in a model file with no ##! experimental.persistence: Malloy plans it only with the flag, so before the cutover it is never planned (guard 1); the cutover plans it from a build copy that carries the flag (D3)",
       files: {
          "m.malloy": `import "raw.malloy"
 

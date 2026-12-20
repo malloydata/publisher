@@ -29,8 +29,11 @@ name: Image Scan
 on:
   push:
     branches: [main]
+  # A draft runs no image scan (build.yml, "The draft tier"); `ready_for_review`
+  # starts it.
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
   schedule:
     # Mondays 12:00 UTC, alongside security-scan.yml.
     - cron: "0 12 * * 1"
@@ -61,6 +64,7 @@ concurrency:
 jobs:
   image:
     name: Trivy image scan (built from source, ${{ matrix.platform }}${{ matrix.target && format(', {0}', matrix.target) || '' }})
+    if: ${{ !github.event.pull_request.draft }}
     # Both platforms the release publishes, each on a native runner (the same
     # ones docker-image.yml uses). The per-architecture base images and prebuilt
     # binaries differ, so a finding can exist on one platform only.

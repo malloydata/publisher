@@ -5,22 +5,31 @@
 -- ==== source deals
 -- sourceID: deals@<hammer>/frp/frp.malloy
 -- connection: orders_pg
--- sourceEntityId: 9dce68668f4c9afdd11326365c251098976f35118dcac86137845d120b1606eb
--- compiler key: 9dce68668f4c9afdd11326365c251098976f35118dcac86137845d120b1606eb (the sourceEntityId)
+-- sourceEntityId: a5386c0c3fc5717c287236d4658adf2052d61a70a19577058b1fd05f7e458299
+-- compiler key: 7d9bd248bc02df3974a232026d005fca3bfdaf70fc9555d7138721e710578a4c
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."amount" as "amount",
+     base."deal_id" as "deal_id",
+     base."is_deleted" as "is_deleted",
+     base."is_open" as "is_open"
+  FROM public.frp_deals as base
+)
 SELECT 
    base."amount" as "amount",
    base."deal_id" as "deal_id",
    base."is_deleted" as "is_deleted",
    base."is_open" as "is_open"
-FROM public.frp_deals as base
+FROM __stage0 as base
+WHERE COALESCE(NOT base."is_deleted",TRUE)
 
 -- ==== source x
 -- sourceID: x@<hammer>/frp/frp.malloy
 -- connection: orders_pg
 -- reads: deals@<hammer>/frp/frp.malloy
--- sourceEntityId: 83831f3a9aa8a6acd61b001f72557a76b91abf07a388b09cfb13f139d4188f7d
--- compiler key: 83831f3a9aa8a6acd61b001f72557a76b91abf07a388b09cfb13f139d4188f7d (the sourceEntityId)
+-- sourceEntityId: 2945218be21e27914a5017ca4ac742b58a7fa9493f2e65bb7e462f31ddbdbba8
+-- compiler key: 3d8dc077fef08b5bf803b6e62850241bce63a2a68cc73122917a3956acf82cd2
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -30,24 +39,43 @@ WITH __stage0 AS (
      base."is_open" as "is_open"
   FROM public.frp_deals as base
 )
+, __stage1 AS (
+  SELECT 
+     base."amount" as "amount",
+     base."deal_id" as "deal_id",
+     base."is_deleted" as "is_deleted",
+     base."is_open" as "is_open"
+  FROM __stage0 as base
+  WHERE COALESCE(NOT base."is_deleted",TRUE)
+)
+, __stage2 AS (
+  SELECT 
+     COALESCE(SUM(base."amount"),0) as "total"
+  FROM __stage1 as base
+  WHERE (COALESCE(NOT base."is_deleted",TRUE))
+  AND (base."is_open")
+)
 SELECT 
-   COALESCE(SUM(base."amount"),0) as "total"
-FROM __stage0 as base
-WHERE (COALESCE(NOT base."is_deleted",TRUE))
-AND (base."is_open")
+   base."total" as "total"
+FROM __stage2 as base
 -- build SQL with every other planned source built:
+WITH __stage0 AS (
+  SELECT 
+     COALESCE(SUM(base."amount"),0) as "total"
+  FROM built.deals as base
+  WHERE (COALESCE(NOT base."is_deleted",TRUE))
+  AND (base."is_open")
+)
 SELECT 
-   COALESCE(SUM(base."amount"),0) as "total"
-FROM built.deals as base
-WHERE (COALESCE(NOT base."is_deleted",TRUE))
-AND (base."is_open")
+   base."total" as "total"
+FROM __stage0 as base
 
 -- ==== source y
 -- sourceID: y@<hammer>/frp/frp.malloy
 -- connection: orders_pg
 -- reads: deals@<hammer>/frp/frp.malloy
--- sourceEntityId: d256b2d677d1669f14fabbc68e182911b847491cc66693b57dc1ea147546bd71
--- compiler key: d256b2d677d1669f14fabbc68e182911b847491cc66693b57dc1ea147546bd71 (the sourceEntityId)
+-- sourceEntityId: 016b76d79e64e569eb655bfeb164de13b44dce47998a6c683fc14da5139bbb6d
+-- compiler key: 35ac376970812b12e5d2ae1b75352d9900b45fdb3048eaf98d082693b4a20303
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -57,22 +85,41 @@ WITH __stage0 AS (
      base."is_open" as "is_open"
   FROM public.frp_deals as base
 )
+, __stage1 AS (
+  SELECT 
+     base."amount" as "amount",
+     base."deal_id" as "deal_id",
+     base."is_deleted" as "is_deleted",
+     base."is_open" as "is_open"
+  FROM __stage0 as base
+  WHERE COALESCE(NOT base."is_deleted",TRUE)
+)
+, __stage2 AS (
+  SELECT 
+     COALESCE(SUM(base."amount"),0) as "total"
+  FROM __stage1 as base
+  WHERE COALESCE(NOT base."is_deleted",TRUE)
+)
 SELECT 
-   COALESCE(SUM(base."amount"),0) as "total"
-FROM __stage0 as base
-WHERE COALESCE(NOT base."is_deleted",TRUE)
+   base."total" as "total"
+FROM __stage2 as base
 -- build SQL with every other planned source built:
+WITH __stage0 AS (
+  SELECT 
+     COALESCE(SUM(base."amount"),0) as "total"
+  FROM built.deals as base
+  WHERE COALESCE(NOT base."is_deleted",TRUE)
+)
 SELECT 
-   COALESCE(SUM(base."amount"),0) as "total"
-FROM built.deals as base
-WHERE COALESCE(NOT base."is_deleted",TRUE)
+   base."total" as "total"
+FROM __stage0 as base
 
 -- ==== source z
 -- sourceID: z@<hammer>/frp/frp.malloy
 -- connection: orders_pg
 -- reads: deals@<hammer>/frp/frp.malloy
--- sourceEntityId: 7fb062ba34fdf1e0f477bf692648688cde2a49d50e1465ea3cb238400364d387
--- compiler key: 7fb062ba34fdf1e0f477bf692648688cde2a49d50e1465ea3cb238400364d387 (the sourceEntityId)
+-- sourceEntityId: ca401cc686a854f991a9a42098bd54d29576bc0e80f7f3e404696c6605fefe66
+-- compiler key: bc6d1e60ceb15c36cff75aefc217b7645b48c41f2087d31528182e0b9f3a4725
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -82,41 +129,40 @@ WITH __stage0 AS (
      base."is_open" as "is_open"
   FROM public.frp_deals as base
 )
+, __stage1 AS (
+  SELECT 
+     base."amount" as "amount",
+     base."deal_id" as "deal_id",
+     base."is_deleted" as "is_deleted",
+     base."is_open" as "is_open"
+  FROM __stage0 as base
+  WHERE COALESCE(NOT base."is_deleted",TRUE)
+)
+, __stage2 AS (
+  SELECT 
+     COALESCE(SUM(base."amount"),0) as "total",
+     COUNT(1) as "n"
+  FROM __stage1 as base
+  WHERE COALESCE(NOT base."is_deleted",TRUE)
+)
 SELECT 
-   COALESCE(SUM(base."amount"),0) as "total",
-   COUNT(1) as "n"
-FROM __stage0 as base
-WHERE COALESCE(NOT base."is_deleted",TRUE)
+   base."total" as "total",
+   base."n" as "n"
+FROM __stage2 as base
 -- build SQL with every other planned source built:
+WITH __stage0 AS (
+  SELECT 
+     COALESCE(SUM(base."amount"),0) as "total",
+     COUNT(1) as "n"
+  FROM built.deals as base
+  WHERE COALESCE(NOT base."is_deleted",TRUE)
+)
 SELECT 
-   COALESCE(SUM(base."amount"),0) as "total",
-   COUNT(1) as "n"
-FROM built.deals as base
-WHERE COALESCE(NOT base."is_deleted",TRUE)
+   base."total" as "total",
+   base."n" as "n"
+FROM __stage0 as base
 
 -- generated files
-
--- ==== <hammer>/frp/frp.malloy
-##! experimental.persistence
-
-source: t is orders_pg.table('public.frp_deals')
-
-                             
-source: deals is t -> { select: * } extend {
-  where: not is_deleted
-}
-
-source: pipeline_now is deals extend { where: is_open }
-source: deals_alias is deals
-
-                       
-source: x is pipeline_now -> { aggregate: total is amount.sum() }
-
-                       
-source: y is deals_alias -> { aggregate: total is amount.sum() }
-
-                       
-source: z is deals -> { aggregate: total is amount.sum(), n is count() }
 
 -- ==== <hammer>/frp/frp.malloy.0.materialize-build.malloy
 ##! experimental.persistence
@@ -124,19 +170,21 @@ source: z is deals -> { aggregate: total is amount.sum(), n is count() }
 import { deals__mat } from 'frp.malloy.0.materialize-level.malloy'
 source: t is orders_pg.table('public.frp_deals')
 
-                             
-source: deals is deals__mat
+#(materialize) name="frp_deals_t"
+source: deals is deals__mat extend {
+  where: not is_deleted
+}
 
 source: pipeline_now is deals extend { where: is_open }
 source: deals_alias is deals
 
-                       
+#(materialize) name="frp_x"
 source: x is pipeline_now -> { aggregate: total is amount.sum() }
 
-                       
+#(materialize) name="frp_y"
 source: y is deals_alias -> { aggregate: total is amount.sum() }
 
-                       
+#(materialize) name="frp_z"
 source: z is deals -> { aggregate: total is amount.sum(), n is count() }
 
 -- ==== <hammer>/frp/frp.malloy.0.materialize-level.malloy
@@ -144,7 +192,13 @@ source: z is deals -> { aggregate: total is amount.sum(), n is count() }
 import { deals__mat__base is deals } from 'frp.malloy'
 
 #@ persist name="frp_deals_t"
-source: deals__mat is deals__mat__base
+source: deals__mat is deals__mat__base -> {
+  select:
+    amount,
+    deal_id,
+    is_deleted,
+    is_open
+}
 
 -- ==== <hammer>/frp/frp.malloy.1.materialize-build.malloy
 ##! experimental.persistence
@@ -152,19 +206,21 @@ source: deals__mat is deals__mat__base
 import { deals__mat } from 'frp.malloy.0.materialize-level.malloy'
 source: t is orders_pg.table('public.frp_deals')
 
-                             
-source: deals is deals__mat
+#(materialize) name="frp_deals_t"
+source: deals is deals__mat extend {
+  where: not is_deleted
+}
 
 source: pipeline_now is deals extend { where: is_open }
 source: deals_alias is deals
 
-                       
+#(materialize) name="frp_x"
 source: x is pipeline_now -> { aggregate: total is amount.sum() }
 
-                       
+#(materialize) name="frp_y"
 source: y is deals_alias -> { aggregate: total is amount.sum() }
 
-                       
+#(materialize) name="frp_z"
 source: z is deals -> { aggregate: total is amount.sum(), n is count() }
 
 -- ==== <hammer>/frp/frp.malloy.1.materialize-level.malloy
@@ -174,13 +230,23 @@ import { y__mat__base is y } from 'frp.malloy.1.materialize-build.malloy'
 import { z__mat__base is z } from 'frp.malloy.2.materialize-build.malloy'
 
 #@ persist name="frp_x"
-source: x__mat is x__mat__base
+source: x__mat is x__mat__base -> {
+  select:
+    total
+}
 
 #@ persist name="frp_y"
-source: y__mat is y__mat__base
+source: y__mat is y__mat__base -> {
+  select:
+    total
+}
 
 #@ persist name="frp_z"
-source: z__mat is z__mat__base
+source: z__mat is z__mat__base -> {
+  select:
+    total,
+    n
+}
 
 -- ==== <hammer>/frp/frp.malloy.2.materialize-build.malloy
 ##! experimental.persistence
@@ -188,19 +254,21 @@ source: z__mat is z__mat__base
 import { deals__mat } from 'frp.malloy.0.materialize-level.malloy'
 source: t is orders_pg.table('public.frp_deals')
 
-                             
-source: deals is deals__mat
+#(materialize) name="frp_deals_t"
+source: deals is deals__mat extend {
+  where: not is_deleted
+}
 
 source: pipeline_now is deals extend { where: is_open }
 source: deals_alias is deals
 
-                       
+#(materialize) name="frp_x"
 source: x is pipeline_now -> { aggregate: total is amount.sum() }
 
-                       
+#(materialize) name="frp_y"
 source: y is deals_alias -> { aggregate: total is amount.sum() }
 
-                       
+#(materialize) name="frp_z"
 source: z is deals -> { aggregate: total is amount.sum(), n is count() }
 
 -- ==== <hammer>/frp/frp.malloy.materialize.malloy

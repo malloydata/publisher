@@ -5,8 +5,8 @@
 -- ==== source own
 -- sourceID: own@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: a8734965f12f8dbc5ae5774d10e6be2534b32640f161be6d1f2435f15f7cc21e
--- compiler key: a8734965f12f8dbc5ae5774d10e6be2534b32640f161be6d1f2435f15f7cc21e (the sourceEntityId)
+-- sourceEntityId: ef2019d1989d6223fe5c83ef2c12af90815444db4d7bc7f9811101c653ccbba9
+-- compiler key: a8734965f12f8dbc5ae5774d10e6be2534b32640f161be6d1f2435f15f7cc21e
 -- build SQL:
 SELECT 
    base."id" as "id",

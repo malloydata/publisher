@@ -38,6 +38,7 @@ import {
 import { isPersistedResultSourceID } from "../domain/table_plans";
 import type { ExtensionParent } from "./incremental_apply";
 import type { DatabaseBuildRequest } from "./tier";
+import type { TargetCheckpoint } from "./target_checkpoints";
 import { DatabaseTier } from "./database_build_strategy";
 import { extractScopeOf } from "../../connection_type";
 import { isManagedCatalog, withManagedBuildSession } from "./managed_build";
@@ -495,7 +496,7 @@ function refuseMovedRead(sourceName: string, movedRead: MovedUpstreams): void {
  * the SQL inlined for it). A moved upstream the source does not read (a join
  * the query never uses) changes nothing, and is not refused.
  */
-function movedUpstreamsRead(
+export function movedUpstreamsRead(
    persistSource: PersistSource,
    quoted: Manifest["buildManifest"],
    pin: BuildPin,
@@ -725,6 +726,10 @@ export interface SourceBuildOptions {
     * again ({@link movedUpstreams}).
     */
    builtThisRun?: ReadonlySet<string>;
+   /** The run's record of this table, written as its build moves (tier.ts). */
+   checkpoint?: TargetCheckpoint;
+   /** Who the built table is stamped as built by (tier.ts). */
+   stampAs?: DatabaseBuildRequest["stampAs"];
 }
 
 /**
@@ -769,8 +774,9 @@ export async function buildSource(
       sourceID: persistSource.sourceID,
       ...(rollup ? { rollup } : {}),
    });
-   // Each upstream entry of the run resolved once, for this build.
-   const pin = pinBuild(builtEntries, planFacts, moved);
+   // Each upstream entry of the run resolved once, for this build: those it
+   // built so far read over those it was seeded with.
+   const pin = pinBuild(builtEntries, planFacts, moved, builtThisRun);
    // An upstream whose entry does not prove it was built on this source's
    // connection is never read: the build is refused, typed, for the host.
    refuseUnprovenUpstreams(
@@ -836,6 +842,8 @@ export async function buildSource(
          ...(extensionParent ? { parent: extensionParent } : {}),
       }),
       ...(signal ? { signal } : {}),
+      ...(options.checkpoint ? { checkpoint: options.checkpoint } : {}),
+      ...(options.stampAs ? { stampAs: options.stampAs } : {}),
    };
    // A managed DuckLake catalog's serve attach is read-only: its build runs
    // on a session of its own that holds the catalog read-write, with the
