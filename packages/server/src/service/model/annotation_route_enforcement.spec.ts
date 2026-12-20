@@ -72,12 +72,12 @@ describe("enforcement", () => {
    });
 });
 
-describe("#(agent-hidden), retired, warning until 0.30.0 (D1)", () => {
+describe("#(agent-hidden), deprecated, warning until 0.30.0 (D1)", () => {
    it("warns on a source's mark, and fails nothing", async () => {
       const out = await findings(`#(agent-hidden)\n${RAW}\n`);
       expect(out).toEqual([
          expect.objectContaining({
-            code: "agent-hidden-retired",
+            code: "deprecated-agent-hidden",
             severity: "warn",
             subject: "raw",
          }),
@@ -86,7 +86,7 @@ describe("#(agent-hidden), retired, warning until 0.30.0 (D1)", () => {
 
    it("says it has no effect, and names curation, which also makes a source unqueryable by name", async () => {
       const [finding] = await findings(`#(agent-hidden)\n${RAW}\n`);
-      expect(finding?.message).toContain("is retired and has no effect");
+      expect(finding?.message).toContain("is deprecated and has no effect");
       expect(finding?.message).toContain("0.30.0 fails the load on it");
       expect(finding?.message).toContain("is ignored");
       expect(finding?.rewrite).toContain("remove it");
@@ -100,7 +100,7 @@ describe("#(agent-hidden), retired, warning until 0.30.0 (D1)", () => {
             f.code,
             f.severity,
          ]),
-      ).toEqual([["agent-hidden-retired", "warn"]]);
+      ).toEqual([["deprecated-agent-hidden", "warn"]]);
    });
 
    it.each(["#[agent-hidden]", "# agent-hidden", "#( agent-hidden )"])(
@@ -111,7 +111,7 @@ describe("#(agent-hidden), retired, warning until 0.30.0 (D1)", () => {
                f.code,
                f.severity,
             ]),
-         ).toEqual([["agent-hidden-retired", "warn"]]);
+         ).toEqual([["deprecated-agent-hidden", "warn"]]);
       },
    );
 
@@ -130,8 +130,8 @@ describe("##(filters), deprecated", () => {
       expect(PUBLISHER_ROUTES.filters?.enforcement).toBe("warn");
       expect(deprecatedRouteCode("filters")).toBe("deprecated-filters");
       expect(deprecatedRouteCodes()).toEqual([
-         "agent-hidden-retired",
          "dbt-retired",
+         "deprecated-agent-hidden",
          "deprecated-filter",
          "deprecated-filters",
          "ingest-retired",

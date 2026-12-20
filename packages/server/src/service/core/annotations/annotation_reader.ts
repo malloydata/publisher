@@ -803,12 +803,12 @@ export interface RouteSpec {
     */
    ignored?: true;
    /**
-    * With `deprecation: "warn"`: the route is retired, its code
-    * `<route>-retired`, but a note on it warns until the release named here
-    * fails the load on it (annotation decision D1: a retired route still in
-    * use warns for one minor first). deprecation:agent-hidden-annotation
+    * With `deprecation: "warn"`: the release that fails the load on a note
+    * on the route (annotation decision D1: a deprecated route still in use
+    * warns for one minor first). Its code stays the deprecated one until
+    * then. deprecation:agent-hidden-annotation
     */
-   retiredWarnsUntil?: string;
+   failsIn?: string;
    /**
     * On the `#` route: the tags Publisher owns there, by top-level key, each
     * where it attaches. Malloy's render tags on the route stay Malloy's.
@@ -1015,13 +1015,11 @@ export const GIVEN_CONTROL_UNKNOWN_KEY_CODE = "given-control-unknown-key";
 /**
  * A deprecated route's code, spelled with the route itself (an alias's own
  * name): `deprecated-<route>` while its `deprecation` is `"warn"`,
- * `<route>-retired` once it is `"fail"`, or once it is retired but still
- * warns ({@link RouteSpec.retiredWarnsUntil}).
+ * `<route>-retired` once it is `"fail"`.
  */
 export function deprecatedRouteCode(route: string): string {
    const word = route.replaceAll("_", "-");
-   const spec = PUBLISHER_ROUTES[route];
-   return spec?.deprecation === "warn" && spec.retiredWarnsUntil === undefined
+   return PUBLISHER_ROUTES[route]?.deprecation === "warn"
       ? `deprecated-${word}`
       : `${word}-retired`;
 }
@@ -1597,20 +1595,20 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       keyTypes: COLUMN_KEY_TYPES,
       keys: COLUMN_KEYS,
    },
-   // Retired, and read by nothing: a marked source is served to agents and
-   // retrieval like any other. Every spelling `marksAgentHidden` lists warns
-   // `agent-hidden-retired` in 0.29.x, and fails the load from 0.30.0
-   // (annotation decision D1).
+   // Deprecated, and read by nothing: a marked source is served to agents
+   // and retrieval like any other. Every spelling `marksAgentHidden` lists
+   // warns `deprecated-agent-hidden` (D3's `agent-hidden-deprecated`) in
+   // 0.29.x, and fails the load from 0.30.0 (annotation decision D1).
    "agent-hidden": {
       payload: "none",
       attachesTo: ["model", "source"],
       grammar:
-         "Retired: has no effect and is ignored, so the source (or, as `##(agent-hidden)`, every source the model file declares) appears in agent retrieval and the agent catalog like any other. Warns `agent-hidden-retired` until 0.30.0 fails the load on it.",
+         "Deprecated: has no effect and is ignored, so the source (or, as `##(agent-hidden)`, every source the model file declares) appears in agent retrieval and the agent catalog like any other. Warns until 0.30.0 fails the load on it, with `agent-hidden-deprecated` (its 0.29.0 code) after `deprecated-agent-hidden` in `codes`.",
       replacedBy:
          "remove it. To keep a source from agents, leave it out of the package's `index.malloy` `export { … }` (docs/discovery-and-access.md); a curated-out source is not queryable by name either",
       deprecation: "warn",
       ignored: true,
-      retiredWarnsUntil: "0.30.0",
+      failsIn: "0.30.0",
       enforcement: "warn",
    },
    // Deprecated, still read (service/governance/filter.ts): every source declaring one

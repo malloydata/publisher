@@ -332,7 +332,7 @@ export const DEPRECATIONS = [
       replacement: "`index.malloy` curation",
       stage: "ignored",
       deprecatedIn: "0.23.0",
-      // Annotation decision D1: warns `agent-hidden-retired` in 0.29.x.
+      // Annotation decision D1: warns in 0.29.x, fails the load in 0.30.0.
       removeIn: "0.30.0",
       uses: [],
       uncountedBecause:

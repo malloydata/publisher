@@ -342,14 +342,14 @@ function routeSection(route: string, spec: RouteSpec): string {
    if (spec.replacedBy) {
       const deprecated =
          spec.deprecation === "warn"
-            ? spec.retiredWarnsUntil !== undefined
-               ? `which warns until ${spec.retiredWarnsUntil} fails the load on it; nothing reads the route`
+            ? spec.failsIn !== undefined
+               ? `which warns until ${spec.failsIn} fails the load on it; nothing reads the route`
                : spec.ignored
                  ? "which warns; nothing reads the route"
                  : "which warns while the route is still read"
             : "which fails the load";
       lines.push(
-         `${spec.deprecation === "fail" || spec.retiredWarnsUntil !== undefined ? "Retired" : "Deprecated"}${spec.aliasOf ? `, an older spelling of \`#(${spec.aliasOf})\`` : ""}: any note on it${spec.deprecation === "warn" ? " where it attaches" : ", wherever it is written,"} is ${code(deprecatedRouteCode(route))}, ${deprecated}, with the rewrite: ${spec.replacedBy}.`,
+         `${spec.deprecation === "fail" ? "Retired" : "Deprecated"}${spec.aliasOf ? `, an older spelling of \`#(${spec.aliasOf})\`` : ""}: any note on it${spec.deprecation === "warn" ? " where it attaches" : ", wherever it is written,"} is ${code(deprecatedRouteCode(route))}, ${deprecated}, with the rewrite: ${spec.replacedBy}.`,
          "",
       );
    }

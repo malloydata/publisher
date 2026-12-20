@@ -9267,11 +9267,13 @@ components:
             not know, a missing or bad value, a note anywhere but above a
             `source:` statement, a block `#|(filter) … |#`) fails the load
             instead.
-            `agent-hidden-retired`: a `#(agent-hidden)` mark, which has
+            `deprecated-agent-hidden`: a `#(agent-hidden)` mark, which has
             no effect and is ignored (one per mark; `warn` in 0.29.x,
-            failing the load in 0.30.0; `deprecated-agent-hidden` before
-            0.29.0); `index.malloy` curation keeps a source from agents,
-            and also makes it unqueryable by name.
+            failing the load in 0.30.0). Its 0.29.0 code is
+            `agent-hidden-deprecated`, which follows it in `codes`; through
+            0.29.x `code` stays `deprecated-agent-hidden`.
+            `index.malloy` curation keeps a source from agents, and also
+            makes it unqueryable by name.
             `deprecated-filters`: a model file's `##(filters)`, which
             nothing reads (one per note; `warn`).
             `given-control-unknown-key`, `drill-unknown-key` and

@@ -132,11 +132,11 @@ describe("D1: #(classification) that cannot be read fails the load", () => {
    });
 });
 
-describe("D1: #(agent-hidden) warns in 0.29.0 as retired", () => {
+describe("D1: #(agent-hidden) warns in 0.29.0, deprecated until 0.30.0 fails it", () => {
    it("on a source", async () => {
       await expectWarned(
          `${HEADER}#(agent-hidden)\nsource: s is raw\n`,
-         "agent-hidden-retired",
+         "deprecated-agent-hidden",
          "index.malloy",
       );
    });

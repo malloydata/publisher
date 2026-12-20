@@ -267,8 +267,8 @@ export function deprecatedRouteFinding(
       code: deprecatedRouteCode(route),
       message: !warns
          ? `\`${shownLine}\` is no longer read: \`${spellingOf(note, route)}\` is retired`
-         : spec?.retiredWarnsUntil !== undefined
-           ? `\`${shownLine}\` is retired and has no effect: \`${spellingOf(note, route)}\` is ignored, and ${spec.retiredWarnsUntil} fails the load on it`
+         : spec?.failsIn !== undefined
+           ? `\`${shownLine}\` is deprecated and has no effect: \`${spellingOf(note, route)}\` is ignored, and ${spec.failsIn} fails the load on it`
            : spec?.ignored
              ? `\`${shownLine}\` is deprecated and has no effect: \`${spellingOf(note, route)}\` is ignored, and a later release fails the load on it`
              : `\`${shownLine}\` is deprecated: a later release fails the load on \`${spellingOf(note, route)}\``,

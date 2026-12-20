@@ -112,10 +112,10 @@ Each key's value type, and which keys a later check refuses, are listed under it
 
 ### `#(agent-hidden)`
 
-Retired: any note on it where it attaches is `agent-hidden-retired`, which warns until 0.30.0 fails the load on it; nothing reads the route, with the rewrite: remove it. To keep a source from agents, leave it out of the package's `index.malloy` `export { … }` (docs/discovery-and-access.md); a curated-out source is not queryable by name either.
+Deprecated: any note on it where it attaches is `deprecated-agent-hidden`, which warns until 0.30.0 fails the load on it; nothing reads the route, with the rewrite: remove it. To keep a source from agents, leave it out of the package's `index.malloy` `export { … }` (docs/discovery-and-access.md); a curated-out source is not queryable by name either.
 
 - **Attaches to:** The model file (`##`) or a source. Anywhere else: `agent-hidden-invalid`, which warns (the route's enforcement is `warn`).
-- **Payload:** Retired: has no effect and is ignored, so the source (or, as `##(agent-hidden)`, every source the model file declares) appears in agent retrieval and the agent catalog like any other. Warns `agent-hidden-retired` until 0.30.0 fails the load on it.
+- **Payload:** Deprecated: has no effect and is ignored, so the source (or, as `##(agent-hidden)`, every source the model file declares) appears in agent retrieval and the agent catalog like any other. Warns until 0.30.0 fails the load on it, with `agent-hidden-deprecated` (its 0.29.0 code) after `deprecated-agent-hidden` in `codes`.
 
 ### `#(authorize)`
 

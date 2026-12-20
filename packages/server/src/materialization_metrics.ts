@@ -166,7 +166,7 @@ export const ANNOTATION_FINDING_CODES = [
    "materialize-extension-full-refresh",
    "materialize-extension-keeps-moved-rows",
    "incremental-no-merge-key",
-   "agent-hidden-retired",
+   "deprecated-agent-hidden",
    "deprecated-filters",
    "deprecated-filter",
    "annotation-near-miss",
