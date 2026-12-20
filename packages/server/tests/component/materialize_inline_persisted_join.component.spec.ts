@@ -48,7 +48,7 @@ const MODEL = `##! experimental { persistence }
 source: raw is warehouse.table('main.ij_raw') extend { primary_key: id }
 source: raw2 is warehouse.table('main.ij_raw2') extend { primary_key: id }
 
-#@ persist name="ij_pa"
+#@ persist name="ij_pa" freshness.window="${WINDOW_SECONDS}s"
 source: pa is raw -> { group_by: id, c }
 
 #@ persist name="ij_pb"

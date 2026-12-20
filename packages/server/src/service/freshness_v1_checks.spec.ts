@@ -5,8 +5,9 @@
  * Freshness v1, declaration and checks (docs/freshness.md, §3): how a
  * table's freshness resolves (its own declaration, else the package
  * default, nothing else), what rollups, indexes and extensions follow, and
- * the nine checks, each a package warning for one release. Each check has
- * a case that fires and a case that does not.
+ * the nine checks, each of which fails the publish and the load with its
+ * code, but a structural chain link, which only warns. Each check has a
+ * case that fires and a case that does not.
  */
 
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
@@ -19,6 +20,7 @@ import { Environment } from "./environment";
 import { parsePackageName } from "./identity";
 import type { Package } from "./package";
 import { installSettings } from "../test_helpers/settings_env";
+import { formatPublishRejections } from "./publish_checks";
 import { writePackageFiles } from "../test_helpers/temp_package";
 
 let rootDir: string;
@@ -62,6 +64,55 @@ async function load(
    return env.getPackage(parsePackageName(name), false);
 }
 
+/**
+ * The message of a load of `model` that fails, as a publish (which runs
+ * the publish checks before serving) and as a load: the same lines, each
+ * ending with its code.
+ */
+async function refusal(
+   model: string | Record<string, string>,
+   materialization?: Record<string, unknown>,
+): Promise<string> {
+   let published: unknown;
+   const name = `pkg${seq++}`;
+   writePackageFiles(
+      path.join(envPath, name),
+      typeof model === "string" ? { "model.malloy": model } : model,
+      {
+         manifest: {
+            name,
+            description: "fixture",
+            ...(materialization ? { materialization } : {}),
+         } as never,
+      },
+   );
+   const env = await Environment.create("e", envPath, []);
+   try {
+      await env.addPackage(name, {
+         validate: (pkg) => formatPublishRejections(pkg),
+      });
+   } catch (err) {
+      published = err;
+   }
+   expect(published, "the publish fails").toBeInstanceOf(Error);
+   expect(env.hasLoadedPackage(name)).toBe(false);
+   let loadedErr: unknown;
+   try {
+      await load(model, materialization);
+   } catch (err) {
+      loadedErr = err;
+   }
+   expect(loadedErr, "the load fails").toBeInstanceOf(Error);
+   const message = (loadedErr as Error).message;
+   expect((published as Error).message).toBe(message);
+   return message;
+}
+
+/** The lines of a refusal that end with `code`. */
+function lines(message: string, code: string): string[] {
+   return message.split("\n").filter((l) => l.endsWith(`[${code}]`));
+}
+
 type Warning = NonNullable<
    ReturnType<Package["getPackageMetadata"]>["warnings"]
 >[number];
@@ -72,7 +123,7 @@ function warnings(pkg: Package, code: string): Warning[] {
    );
 }
 
-/** The raw findings, with whether each fails the load once enforced. */
+/** The raw findings, with whether each fails the load. */
 function findings(pkg: Package, code: string) {
    const mz = (
       pkg as unknown as {
@@ -152,31 +203,18 @@ source: hourly is ${OTHER} -> { group_by: category; aggregate: total is amount.s
       });
    });
 
-   it("folds an extension's own keys into the table it follows for one release, and warns", async () => {
-      const pkg = await load(`${HEAD}
+   it("fails the load of an extension that writes keys of its own, which no longer fold into the table it follows", async () => {
+      const message = await refusal(`${HEAD}
 #@ persist freshness.window="1h"
 source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
 #@ freshness.window="30m" freshness.fallback="refuse"
 source: ext is daily extend { dimension: z is 1 }
 `);
-      // The one release of grace: the extension's 30m and refuse still fold
-      // into its base's table, and freshness-key-on-follower warns. From
-      // the next release the warning fails the load.
-      expect(entry(pkg, "daily")?.freshness).toEqual({
-         window: "30m",
-         fallback: "refuse",
-      });
-      expect(entry(pkg, "ext")).toBeUndefined();
-      const [w] = warnings(pkg, KEY_ON_FOLLOWER);
-      expect(w?.subject).toBe("ext");
-      expect(w?.message).toContain('served from the stored table of "daily"');
-   });
-
-   it("fills a key the extension does not write from its base's own declaration before the package default, as 0.25.0 did", async () => {
-      // Base 24h, extension fallback=refuse, package 1h: the fold's window
-      // is the base's 24h, never the package's 1h (which would rebuild the
-      // table 24 times as often).
-      const pkg = await load(
+      const [line] = lines(message, KEY_ON_FOLLOWER);
+      expect(line).toContain('"ext" declares');
+      expect(line).toContain('served from the stored table of "daily"');
+      // One base's fallback key alone fails it too.
+      const fallback = await refusal(
          `${HEAD}
 #(materialize) freshness.window="24h"
 source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
@@ -185,22 +223,7 @@ source: ext is daily extend { dimension: z is 1 }
 `,
          { freshness: { window: "1h" } },
       );
-      expect(entry(pkg, "daily")?.freshness).toEqual({
-         window: "24h",
-         fallback: "refuse",
-      });
-   });
-
-   it("does not fold the freshness of sources sharing one table: each keeps its own", async () => {
-      const pkg = await load(`${HEAD}
-#(materialize) freshness.window="1h"
-source: a is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
-#(materialize) freshness.window="24h"
-source: b is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
-`);
-      // Before v1 both carried the narrowest, 1h.
-      expect(entry(pkg, "a")?.freshness).toEqual({ window: "1h" });
-      expect(entry(pkg, "b")?.freshness).toEqual({ window: "24h" });
+      expect(lines(fallback, KEY_ON_FOLLOWER)).toHaveLength(1);
    });
 });
 
@@ -219,18 +242,17 @@ source: persisted is ${ROWS} -> { select: * } extend {
       expect(warnings(pkg, KEY_ON_FOLLOWER)).toEqual([]);
    });
 
-   it("a rollup over a stored base that writes a key is warned (and its key still read this release)", async () => {
-      const pkg = await load(`${HEAD}
+   it("a rollup over a stored base that writes a key fails the load", async () => {
+      const message = await refusal(`${HEAD}
 #(materialize) freshness.window="6h"
 source: persisted is ${ROWS} -> { select: * } extend {
   #(rollup) grain=["category"] freshness.window="1h"
   measure: total is amount.sum()
 }
 `);
-      expect(rollupOf(pkg, "persisted")?.freshness).toEqual({ window: "1h" });
-      const [w] = warnings(pkg, KEY_ON_FOLLOWER);
-      expect(w?.message).toContain('freshness.window="1h"');
-      expect(w?.message).toContain('its base "persisted" has a stored table');
+      const [line] = lines(message, KEY_ON_FOLLOWER);
+      expect(line).toContain('freshness.window="1h"');
+      expect(line).toContain('its base "persisted" has a stored table');
    });
 
    it("a rollup declared on an extension of a stored source follows that source's table", async () => {
@@ -251,7 +273,7 @@ source: e is p extend {
       expect(warnings(pkg, READER_FRESHER)).toEqual([]);
       // A key it writes is a follower's key, and p's table is the one it
       // follows, never an input it is fresher than.
-      const keyed = await load(`${HEAD}
+      const keyed = await refusal(`${HEAD}
 #(materialize) freshness.window="1h"
 source: p is ${ROWS} -> { select: * }
 source: e is p extend {
@@ -259,8 +281,8 @@ source: e is p extend {
   measure: total is amount.sum()
 }
 `);
-      expect(warnings(keyed, KEY_ON_FOLLOWER)).toHaveLength(1);
-      expect(warnings(keyed, READER_FRESHER)).toEqual([]);
+      expect(lines(keyed, KEY_ON_FOLLOWER)).toHaveLength(1);
+      expect(lines(keyed, READER_FRESHER)).toEqual([]);
    });
 
    it("a rollup over a live source takes its own keys, else the package default", async () => {
@@ -309,30 +331,30 @@ describe("check 1: a schedule with any window", () => {
 #(materialize)
 source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
 `;
-   it("warns on the package default window", async () => {
-      const pkg = await load(MODEL, {
+   it("fails on the package default window", async () => {
+      const message = await refusal(MODEL, {
          scope: "version",
          schedule: "0 2 * * *",
          freshness: { window: "24h" },
       });
-      const [w] = warnings(pkg, SCHEDULE_WITH_WINDOW);
-      expect(w?.message).toContain("materialization.freshness.window");
+      const [line] = lines(message, SCHEDULE_WITH_WINDOW);
+      expect(line).toContain("materialization.freshness.window");
    });
 
-   it("warns on a table's own window, naming it", async () => {
-      const pkg = await load(
+   it("fails on a table's own window, naming it", async () => {
+      const message = await refusal(
          `${HEAD}
 #(materialize) freshness.window="1h"
 source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
 `,
          { scope: "version", schedule: "0 2 * * *" },
       );
-      const [w] = warnings(pkg, SCHEDULE_WITH_WINDOW);
-      expect(w?.subject).toBe("daily");
+      const [line] = lines(message, SCHEDULE_WITH_WINDOW);
+      expect(line).toContain('"daily" declares freshness.window="1h"');
    });
 
-   it("warns on an index's window", async () => {
-      const pkg = await load(
+   it("fails on an index's window", async () => {
+      const message = await refusal(
          `${HEAD}
 source: plain is ${ROWS} extend {
   #(index) freshness.window="1h"
@@ -341,8 +363,8 @@ source: plain is ${ROWS} extend {
 `,
          { scope: "version", schedule: "0 2 * * *" },
       );
-      const [w] = warnings(pkg, SCHEDULE_WITH_WINDOW);
-      expect(w?.message).toContain('#(index) on "plain.cat"');
+      const [line] = lines(message, SCHEDULE_WITH_WINDOW);
+      expect(line).toContain('#(index) on "plain.cat"');
    });
 
    it("allows a schedule beside a fallback, and a window with no schedule", async () => {
@@ -368,26 +390,18 @@ source: reader is base extend { dimension: big is amount > 0 }
    const w = (window: string) =>
       window ? ` freshness.window="${window}"` : "";
 
-   it("warns on 1h over 24h, naming both tables and the two fixes", async () => {
-      const pkg = await load(chain(w("1h"), w("24h")));
-      const [found] = warnings(pkg, READER_FRESHER);
-      expect(found?.subject).toBe("reader");
-      expect(found?.message).toContain('"base"');
-      expect(found?.message).toContain('"reader"');
-      expect(found?.message).toContain("Tighten");
-      expect(found?.message).toContain("loosen");
+   it("fails on a direct link of 1h over 24h, naming both tables and the two fixes", async () => {
+      const message = await refusal(chain(w("1h"), w("24h")));
+      const [line] = lines(message, READER_FRESHER);
+      expect(line).toContain('"base"');
+      expect(line).toContain('"reader"');
+      expect(line).toContain("Tighten");
+      expect(line).toContain("loosen");
    });
 
-   it("marks a direct link certain (it fails the load once enforced: R1)", async () => {
-      const pkg = await load(chain(w("1h"), w("24h")));
-      expect(findings(pkg, READER_FRESHER)).toEqual([
-         expect.objectContaining({ subject: "reader", enforceable: true }),
-      ]);
-   });
-
-   it("warns on 1h over none", async () => {
-      const pkg = await load(chain(w("1h"), ""));
-      expect(warnings(pkg, READER_FRESHER)).toHaveLength(1);
+   it("fails on 1h over none", async () => {
+      const message = await refusal(chain(w("1h"), ""));
+      expect(lines(message, READER_FRESHER)).toHaveLength(1);
    });
 
    it("loads 24h over 1h, 1h over 1h, 24h over 1d and none over 1h", async () => {
@@ -439,7 +453,7 @@ query: q is base -> { group_by: category; aggregate: n is count() }
 `);
       expect(warnings(pkg, READER_FRESHER)).toHaveLength(2);
       // A link through a view or a named query is structural: it stays a
-      // warning when the certain ones fail the load (R1).
+      // warning, where a certain one fails the load (R1).
       expect(findings(pkg, READER_FRESHER).map((f) => f.enforceable)).toEqual([
          false,
          false,
@@ -485,16 +499,16 @@ source: by_inline is ${ROWS} extend {
 });
 
 describe("check 3: a freshness key on a follower", () => {
-   it("warns on an index over a stored source, not over a live one", async () => {
-      const stored = await load(`${HEAD}
+   it("fails on an index over a stored source, not over a live one", async () => {
+      const stored = await refusal(`${HEAD}
 #(materialize) freshness.window="6h"
 source: persisted is ${ROWS} -> { select: * } extend {
   #(index) freshness.window="1h"
   dimension: cat is category
 }
 `);
-      const [w] = warnings(stored, KEY_ON_FOLLOWER);
-      expect(w?.message).toContain('#(index) on "persisted.cat"');
+      const [line] = lines(stored, KEY_ON_FOLLOWER);
+      expect(line).toContain('#(index) on "persisted.cat"');
       const live = await load(`${HEAD}
 source: plain is ${ROWS} extend {
   #(index) freshness.window="1h"
@@ -504,23 +518,23 @@ source: plain is ${ROWS} extend {
       expect(warnings(live, KEY_ON_FOLLOWER)).toEqual([]);
    });
 
-   it("warns the extension that writes a key, not one that extends it and writes none", async () => {
-      const pkg = await load(`${HEAD}
+   it("fails on the extension that writes a key, not one that extends it and writes none", async () => {
+      const message = await refusal(`${HEAD}
 #@ persist
 source: p is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
 #@ freshness.window="1h"
 source: e is p extend { dimension: z is 1 }
 source: r is e extend { dimension: y is 2 }
 `);
-      expect(warnings(pkg, KEY_ON_FOLLOWER).map((w) => w.subject)).toEqual([
-         "e",
-      ]);
+      const found = lines(message, KEY_ON_FOLLOWER);
+      expect(found).toHaveLength(1);
+      expect(found[0]).toStartWith('model.malloy: "e" declares');
    });
 
-   it("warns an index on an extension a model imports from a dot directory", async () => {
+   it("fails on an index on an extension a model imports from a dot directory", async () => {
       // No model list holds `.shared/b.malloy`; the planner records `e`
       // there, as the file that declares it.
-      const pkg = await load({
+      const message = await refusal({
          "base.malloy": `${HEAD}
 #(materialize) freshness.window="6h"
 source: p is ${ROWS} -> { select: * }
@@ -537,8 +551,8 @@ import ".shared/b.malloy"
 source: m is e extend { dimension: q is 1 }
 `,
       });
-      const [w] = warnings(pkg, KEY_ON_FOLLOWER);
-      expect(w?.message).toContain('#(index) on "e.cat"');
+      const [line] = lines(message, KEY_ON_FOLLOWER);
+      expect(line).toContain('#(index) on "e.cat"');
    });
 
    it("does not warn an extension that writes no key", async () => {
@@ -558,11 +572,11 @@ source: a is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
 #(materialize) freshness.window="${b}"
 source: b is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
 `;
-   it("warns when sources sharing a table resolve differently", async () => {
-      const pkg = await load(two("1h", "24h"));
-      const [w] = warnings(pkg, SHARED_MISMATCH);
-      expect(w?.message).toContain('"a"');
-      expect(w?.message).toContain('"b"');
+   it("fails when sources sharing a table resolve differently", async () => {
+      const message = await refusal(two("1h", "24h"));
+      const [line] = lines(message, SHARED_MISMATCH);
+      expect(line).toContain('"a"');
+      expect(line).toContain('"b"');
    });
 
    it("compares after resolution: 24h equals 1d", async () => {
@@ -572,38 +586,38 @@ source: b is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
 });
 
 describe("check 5: freshness.max below the resolved window", () => {
-   it("warns on a max under the package default window", async () => {
-      const pkg = await load(
+   it("fails on a max under the package default window", async () => {
+      const message = await refusal(
          `${HEAD}
 #(materialize) freshness.max="2h"
 source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
 `,
          { freshness: { window: "24h" } },
       );
-      const [w] = warnings(pkg, MAX_BELOW_WINDOW);
-      expect(w?.message).toContain("package default window");
+      const [line] = lines(message, MAX_BELOW_WINDOW);
+      expect(line).toContain("package default window");
    });
 
-   it("warns a rollup's own window over the max of the stored table it follows", async () => {
+   it("fails on a rollup's own window over the max of the stored table it follows", async () => {
       // 6h/9h on the base; the rollup writes 12h and no max, so it is held
       // to a 12h window and the base's 9h bound: a pair no one declaration
       // wrote, so no route's own check saw it.
-      const pkg = await load(`${HEAD}
+      const message = await refusal(`${HEAD}
 #(materialize) freshness.window="6h" freshness.max="9h"
 source: persisted is ${ROWS} -> { select: * } extend {
   #(rollup) grain=["category"] freshness.window="12h"
   measure: total is amount.sum()
 }
 `);
-      const [w] = warnings(pkg, MAX_BELOW_WINDOW);
-      expect(w?.message).toContain('freshness.window="12h"');
-      expect(w?.message).toContain("(9h)");
-      // Its key on a follower is still its own warning.
-      expect(warnings(pkg, KEY_ON_FOLLOWER)).toHaveLength(1);
+      const [line] = lines(message, MAX_BELOW_WINDOW);
+      expect(line).toContain('freshness.window="12h"');
+      expect(line).toContain("(9h)");
+      // Its key on a follower is its own line.
+      expect(lines(message, KEY_ON_FOLLOWER)).toHaveLength(1);
    });
 
-   it("reports a stored base's max once: a rollup that follows it and declares nothing is not warned again", async () => {
-      const pkg = await load(
+   it("reports a stored base's max once: a rollup that follows it and declares nothing is not reported again", async () => {
+      const message = await refusal(
          `${HEAD}
 #(materialize) freshness.max="2h"
 source: persisted is ${ROWS} -> { select: * } extend {
@@ -615,10 +629,9 @@ source: persisted is ${ROWS} -> { select: * } extend {
       );
       // The rollup is held to the same 24h window and 2h bound, which it
       // takes from its base and does not declare.
-      expect(rollupOf(pkg, "persisted")?.freshnessMaxSeconds).toBe(2 * 3600);
-      const found = warnings(pkg, MAX_BELOW_WINDOW);
+      const found = lines(message, MAX_BELOW_WINDOW);
       expect(found).toHaveLength(1);
-      expect(found[0]?.subject).toBe("persisted");
+      expect(found[0]).toStartWith('model.malloy: "persisted" declares');
    });
 
    it("does not warn a max at or above the default", async () => {
@@ -634,15 +647,15 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum
 });
 
 describe("checks 6 and 8 on #(index): fallback and refresh", () => {
-   it("warns freshness.fallback and refresh on a live-source index", async () => {
-      const pkg = await load(`${HEAD}
+   it("fails on freshness.fallback and refresh on a live-source index", async () => {
+      const message = await refusal(`${HEAD}
 source: plain is ${ROWS} extend {
   #(index) freshness.fallback="live" refresh="full"
   dimension: cat is category
 }
 `);
-      expect(warnings(pkg, FALLBACK_NOT_ALLOWED)).toHaveLength(1);
-      expect(warnings(pkg, FRESHNESS_KEY_UNKNOWN)[0]?.message).toContain(
+      expect(lines(message, FALLBACK_NOT_ALLOWED)).toHaveLength(1);
+      expect(lines(message, FRESHNESS_KEY_UNKNOWN)[0]).toContain(
          'refresh="full"',
       );
    });
@@ -664,14 +677,12 @@ describe("checks 7 and 8 on publisher.json", () => {
 #(materialize)
 source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
 `;
-   it("warns an unknown key under materialization, and freshness.max with its own message", async () => {
-      const pkg = await load(MODEL, {
+   it("fails on an unknown key under materialization, and freshness.max with its own message", async () => {
+      const message = await refusal(MODEL, {
          cadence: "daily",
          freshness: { window: "24h", max: "48h", check: "select 1" },
       });
-      const keys = warnings(pkg, MATERIALIZATION_KEY_UNKNOWN).map(
-         (w) => w.message,
-      );
+      const keys = lines(message, MATERIALIZATION_KEY_UNKNOWN);
       expect(keys.some((m) => m.includes('"materialization.cadence"'))).toBe(
          true,
       );
@@ -682,8 +693,8 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum
                m.includes("#(materialize) freshness.max"),
          ),
       ).toBe(true);
-      const [check] = warnings(pkg, FRESHNESS_KEY_UNKNOWN);
-      expect(check?.message).toContain('"materialization.freshness.check"');
+      const [check] = lines(message, FRESHNESS_KEY_UNKNOWN);
+      expect(check).toContain('"materialization.freshness.check"');
    });
 
    it("does not warn the keys it reads, the deprecated queryMetadata included", async () => {
@@ -702,13 +713,13 @@ describe("check 9: freshness.max under a schedule's gap", () => {
 #(materialize) freshness.max="${max}"
 source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
 `;
-   it("warns a max shorter than the longest gap between firings", async () => {
-      const pkg = await load(MODEL("1d"), {
+   it("fails on a max shorter than the longest gap between firings", async () => {
+      const message = await refusal(MODEL("1d"), {
          scope: "version",
          schedule: "0 0 * * 0",
       });
-      const [w] = warnings(pkg, MAX_BELOW_GAP);
-      expect(w?.message).toContain("1w");
+      const [line] = lines(message, MAX_BELOW_GAP);
+      expect(line).toContain("1w");
    });
 
    it("does not warn a max at least the gap", async () => {
@@ -719,8 +730,8 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum
       expect(warnings(pkg, MAX_BELOW_GAP)).toEqual([]);
    });
 
-   it("reports a stored base's max once: a rollup that follows it and declares nothing is not warned again", async () => {
-      const pkg = await load(
+   it("reports a stored base's max once: a rollup that follows it and declares nothing is not reported again", async () => {
+      const message = await refusal(
          `${HEAD}
 #(materialize) freshness.max="1d"
 source: persisted is ${ROWS} -> { select: * } extend {
@@ -730,19 +741,18 @@ source: persisted is ${ROWS} -> { select: * } extend {
 `,
          { scope: "version", schedule: "0 0 * * 0" },
       );
-      expect(rollupOf(pkg, "persisted")?.freshnessMaxSeconds).toBe(86_400);
-      const found = warnings(pkg, MAX_BELOW_GAP);
+      const found = lines(message, MAX_BELOW_GAP);
       expect(found).toHaveLength(1);
-      expect(found[0]?.subject).toBe("persisted");
+      expect(found[0]).toStartWith('model.malloy: "persisted" declares');
    });
 
-   it("warns a max shorter than the gap of a schedule that fires more than once a day", async () => {
-      const pkg = await load(MODEL("30m"), {
+   it("fails on a max shorter than the gap of a schedule that fires more than once a day", async () => {
+      const message = await refusal(MODEL("30m"), {
          scope: "version",
          schedule: "0 * * * *",
       });
-      const [w] = warnings(pkg, MAX_BELOW_GAP);
-      expect(w?.message).toContain("1h");
+      const [line] = lines(message, MAX_BELOW_GAP);
+      expect(line).toContain("1h");
    });
 });
 
@@ -753,10 +763,10 @@ describe("a package-scope compile checks the manifest it plans with", () => {
 #(materialize) freshness.max="2h"
 source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
 `,
-         { scope: "version", schedule: "0 0 * * *" },
+         { scope: "version", schedule: "0 * * * *" },
       );
-      // Served daily: a 24h gap over a 2h max.
-      expect(warnings(pkg, MAX_BELOW_GAP)).toHaveLength(1);
+      // Served hourly: no gap over 2h, so it loads.
+      expect(pkg.getPackageName()).toBeDefined();
       const { env, name } = loaded!;
       const gapFindings = async () =>
          (
@@ -769,29 +779,132 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum
                "package",
             )
          ).problems.filter((p) => p.code === MAX_BELOW_GAP);
-      // The compile runs the check: daily in the file too.
-      expect(await gapFindings()).toHaveLength(1);
+      expect(await gapFindings()).toEqual([]);
       const manifest = path.join(envPath, name, "publisher.json");
       const json = JSON.parse(await fs.readFile(manifest, "utf8"));
-      json.materialization.schedule = "0 * * * *";
+      json.materialization.schedule = "0 0 * * *";
       await fs.writeFile(manifest, JSON.stringify(json));
-      // Hourly in the file: no gap over 2h, so the compile says nothing.
-      expect(await gapFindings()).toEqual([]);
+      // Daily in the file: a 24h gap over the 2h max, which the compile
+      // reports as the load would refuse it.
+      const found = await gapFindings();
+      expect(found).toHaveLength(1);
+      // An error, at its model, as the load refuses it.
+      expect(found[0]).toMatchObject({
+         severity: "error",
+         model: "model.malloy",
+      });
+   });
+});
+
+describe("a PATCH of the policy is judged as the load judges it", () => {
+   const MODEL = (max: string) => `${HEAD}
+#(materialize) freshness.max="${max}"
+source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
+`;
+
+   it("refuses a schedule the load would refuse, and keeps the old metadata", async () => {
+      await load(MODEL("2h"), { scope: "version", schedule: "0 * * * *" });
+      const { env, name } = loaded!;
+      const pkg = await env.getPackage(parsePackageName(name), false);
+      const before = pkg.getPackageMetadata().materialization;
+      let error: unknown;
+      try {
+         await env.updatePackage(name, {
+            name,
+            materialization: { schedule: "0 0 * * *" },
+         });
+      } catch (err) {
+         error = err;
+      }
+      expect(error, "the PATCH is refused").toBeInstanceOf(Error);
+      const [line] = lines((error as Error).message, MAX_BELOW_GAP);
+      expect(line).toStartWith('model.malloy: "daily" declares');
+      expect(pkg.getPackageMetadata().materialization).toEqual(before);
+      expect(pkg.formatLoadGateText()).toBe("");
+   });
+
+   it("refuses a window added beside the schedule, with the check's code", async () => {
+      await load(MODEL("2d"), { scope: "version", schedule: "0 * * * *" });
+      const { env, name } = loaded!;
+      let error: unknown;
+      try {
+         await env.updatePackage(name, {
+            name,
+            materialization: {
+               schedule: "0 * * * *",
+               freshness: { window: "1h" },
+            },
+         });
+      } catch (err) {
+         error = err;
+      }
+      expect(error, "the PATCH is refused").toBeInstanceOf(Error);
+      expect(
+         lines((error as Error).message, SCHEDULE_WITH_WINDOW),
+      ).toHaveLength(1);
+   });
+
+   it("refuses a package window that a table's own max is now below", async () => {
+      await load(MODEL("2h"), {
+         scope: "version",
+         freshness: { window: "1h" },
+      });
+      const { env, name } = loaded!;
+      const pkg = await env.getPackage(parsePackageName(name), false);
+      expect(pkg.formatLoadGateText()).toBe("");
+      let error: unknown;
+      try {
+         await env.updatePackage(name, {
+            name,
+            materialization: { freshness: { window: "4h" } },
+         });
+      } catch (err) {
+         error = err;
+      }
+      expect(error, "the PATCH is refused").toBeInstanceOf(Error);
+      expect(lines((error as Error).message, MAX_BELOW_WINDOW)).toHaveLength(1);
+      expect(pkg.getPackageMetadata().materialization?.freshness).toEqual({
+         window: "1h",
+      });
+   });
+
+   it("accepts a schedule the load accepts", async () => {
+      await load(MODEL("2d"), { scope: "version", schedule: "0 * * * *" });
+      const { env, name } = loaded!;
+      await env.updatePackage(name, {
+         name,
+         materialization: { schedule: "0 0 * * *" },
+      });
+      const pkg = await env.getPackage(parsePackageName(name), false);
+      expect(pkg.getPackageMetadata().materialization?.schedule).toBe(
+         "0 0 * * *",
+      );
    });
 });
 
 describe("a package-scope compile runs the #(index) checks the load runs", () => {
-   it("reports an index's fallback and refresh, as the load does", async () => {
-      const pkg = await load(`${HEAD}
+   it("reports an index's fallback and refresh, which the load refuses", async () => {
+      await load(`${HEAD}
+#(materialize)
+source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
+source: plain is ${ROWS} extend {
+  #(index)
+  dimension: cat is category
+}
+`);
+      const { env, name } = loaded!;
+      // The file as edited since the load.
+      await fs.writeFile(
+         path.join(envPath, name, "model.malloy"),
+         `${HEAD}
 #(materialize)
 source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
 source: plain is ${ROWS} extend {
   #(index) freshness.fallback="live" refresh="full"
   dimension: cat is category
 }
-`);
-      expect(warnings(pkg, FALLBACK_NOT_ALLOWED)).toHaveLength(1);
-      const { env, name } = loaded!;
+`,
+      );
       const problems = (
          await env.compileSource(
             name,
@@ -817,13 +930,14 @@ source: plain is ${ROWS} extend {
 
 describe("the checks are cheap on every package read", () => {
    it("answers a package's findings once per plan generation", async () => {
-      const pkg = await load(
-         `${HEAD}
-#(materialize) freshness.max="1d"
-source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
-`,
-         { scope: "version", schedule: "0 0 * * 0" },
-      );
+      // A structural link, which only warns, so the package loads.
+      const pkg = await load(`${HEAD}
+#(materialize) freshness.window="24h"
+source: base is ${ROWS} -> { select: * } extend {
+  #(materialize) freshness.window="1h"
+  view: by_category is { group_by: category; aggregate: total is amount.sum() }
+}
+`);
       const mz = (
          pkg as unknown as { mz: { freshnessCheckFindings(): unknown } }
       ).mz;
