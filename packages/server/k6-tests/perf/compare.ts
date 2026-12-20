@@ -1,0 +1,280 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+// Old-versus-new: run fleet scenarios against a released Publisher (by
+// default the last release before the catalog became the system of record;
+// see perf/CLAIMS.md) and against this checkout's build, on the same
+// generated data and the same machine, one after the other, and write a
+// side-by-side compare.md.
+//
+//   bun perf/compare.ts [--baseline 0.25.5] [--scenarios scale,tenants] [fleet options…]
+//
+// Every other option goes to both runs unchanged (perf/fleet.ts --help).
+// Run the baseline's npx download first so it is not counted as boot:
+//   npx --yes @malloy-publisher/server@0.25.5 --help
+
+import { spawn } from "bun";
+import { mkdirSync, writeFileSync } from "fs";
+import path from "path";
+import {
+   findOp,
+   loadRun,
+   mib,
+   PER_PACKAGE_OPS,
+   type LoadedRun,
+} from "./fleet-report.ts";
+import { ms, table } from "./report.ts";
+import type { FleetEntry } from "./fleet.ts";
+
+const K6_DIR = path.resolve(import.meta.dir, "..");
+export const DEFAULT_BASELINE = "0.25.5";
+
+function parse(argv: string[]): {
+   baseline: string;
+   scenarios: string;
+   rest: string[];
+   out: string;
+} {
+   let baseline = DEFAULT_BASELINE;
+   let scenarios = "scale,tenants";
+   let out: string | undefined;
+   const rest: string[] = [];
+   for (let i = 0; i < argv.length; i++) {
+      const a = argv[i]!;
+      if (a === "--help" || a === "-h") {
+         console.log(
+            "usage: bun perf/compare.ts [--baseline <version>] [--scenarios scale,tenants] [--out DIR] [fleet options]",
+         );
+         process.exit(0);
+      }
+      if (a === "--baseline") baseline = argv[++i]!;
+      else if (a === "--scenarios") scenarios = argv[++i]!;
+      else if (a === "--out") out = argv[++i]!;
+      else if (a === "--server")
+         throw new Error("--server is set by compare.ts itself");
+      else rest.push(a);
+   }
+   const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+   return {
+      baseline,
+      scenarios,
+      rest,
+      out: path.resolve(
+         out ??
+            path.join(
+               K6_DIR,
+               "results",
+               `compare-${baseline}-vs-local-${stamp}`,
+            ),
+      ),
+   };
+}
+
+async function runFleet(args: string[]): Promise<number> {
+   const proc = spawn(
+      ["bun", path.join(import.meta.dir, "fleet.ts"), ...args],
+      {
+         cwd: K6_DIR,
+         stdout: "inherit",
+         stderr: "inherit",
+      },
+   );
+   return await proc.exited;
+}
+
+const key = (e: FleetEntry): string => `${e.scenario}/${e.label}`;
+
+const cmp = (a: number | undefined, b: number | undefined): string =>
+   a === undefined || b === undefined || a <= 0
+      ? "–"
+      : `${(b / a).toFixed(2)}×`;
+
+export function buildCompare(old: LoadedRun, cur: LoadedRun): string {
+   const out: string[] = [];
+   out.push(
+      `# Old versus new: ${old.context.server} (${old.context.publisherVersion}) → ${cur.context.server} (${cur.context.publisherVersion})`,
+      "",
+      `Same templates, seed ${cur.context.seed}, size \`${cur.context.size}\`, one machine (${cur.context.machine.cpu}, ${cur.context.machine.cores} cores), runs one after the other. "new/old" below 1× means the new build is faster or smaller.`,
+      "",
+   );
+   const pairs = cur.entries
+      .map((e) => [old.entries.find((o) => key(o) === key(e)), e] as const)
+      .filter(
+         (p): p is readonly [FleetEntry, FleetEntry] => p[0] !== undefined,
+      );
+
+   out.push("## Boot and memory", "");
+   out.push(
+      table(
+         [
+            "run",
+            "boot old",
+            "boot new",
+            "new/old",
+            "warm old",
+            "warm new",
+            "new/old",
+            "RSS warm old MiB",
+            "RSS warm new MiB",
+            "RSS peak old",
+            "RSS peak new",
+         ],
+         pairs.map(([o, n]) => [
+            key(n),
+            String(o.bootMs),
+            String(n.bootMs),
+            cmp(o.bootMs, n.bootMs),
+            String(o.warmBootMs ?? "–"),
+            String(n.warmBootMs ?? "–"),
+            cmp(o.warmBootMs, n.warmBootMs),
+            mib(o.rssAfterWarmBootBytes),
+            mib(n.rssAfterWarmBootBytes),
+            mib(o.samples["tree_rss_bytes"]?.max),
+            mib(n.samples["tree_rss_bytes"]?.max),
+         ]),
+      ),
+      "",
+      "A release runs under Node through npx, this checkout under Bun, so boot includes npx's start-up for the old one; compare the curve over N more than a single cell.",
+      "",
+   );
+
+   const scale = pairs.filter(([, n]) => n.scenario === "scale");
+   if (scale.length > 0) {
+      out.push("## scale: p95 ms per op as the environment grows", "");
+      const ops = [
+         ...new Set(
+            scale.flatMap(([, n]) =>
+               (cur.ops.get(n) ?? []).map((r) => r.tags.op!),
+            ),
+         ),
+      ];
+      out.push(
+         table(
+            [
+               "op",
+               ...scale.flatMap(([, n]) => [
+                  `old N=${n.step}`,
+                  `new N=${n.step}`,
+               ]),
+               "old growth",
+               "new growth",
+            ],
+            ops.map((op) => {
+               const o = scale.map(
+                  ([oe]) => findOp(old.ops.get(oe) ?? [], op)?.p95,
+               );
+               const n = scale.map(
+                  ([, ne]) => findOp(cur.ops.get(ne) ?? [], op)?.p95,
+               );
+               return [
+                  `${op}${PER_PACKAGE_OPS.includes(op) ? " *" : ""}`,
+                  ...o.flatMap((v, i) => [
+                     v === undefined ? "–" : ms(v),
+                     n[i] === undefined ? "–" : ms(n[i]!),
+                  ]),
+                  cmp(o[0], o.at(-1)),
+                  cmp(n[0], n.at(-1)),
+               ];
+            }),
+         ),
+         "",
+         "\\* a per-package op: CLAIMS.md S1 expects its growth to stay near 1× on the new build. Growth is p95 at the largest step over the smallest.",
+         "",
+      );
+   }
+
+   for (const [o, n] of pairs.filter(([, e]) => e.scenario === "tenants")) {
+      out.push(
+         `## tenants (${n.environments} environments, ${n.packages} packages)`,
+         "",
+      );
+      const rows = (cur.ops.get(n) ?? []).filter(
+         (r) => r.tags.tier && r.count > 0,
+      );
+      out.push(
+         table(
+            [
+               "op",
+               "tier",
+               "p50 old",
+               "p50 new",
+               "p95 old",
+               "p95 new",
+               "p95 new/old",
+               "err % old",
+               "err % new",
+            ],
+            rows
+               .sort(
+                  (a, b) =>
+                     a.tags.op!.localeCompare(b.tags.op!) ||
+                     a.tags.tier!.localeCompare(b.tags.tier!),
+               )
+               .map((r) => {
+                  const or = findOp(old.ops.get(o) ?? [], r.tags.op!, {
+                     tier: r.tags.tier!,
+                  });
+                  return [
+                     r.tags.op!,
+                     r.tags.tier!,
+                     or ? ms(or.med) : "–",
+                     ms(r.med),
+                     or ? ms(or.p95) : "–",
+                     ms(r.p95),
+                     cmp(or?.p95, r.p95),
+                     or ? (or.failRate * 100).toFixed(1) : "–",
+                     (r.failRate * 100).toFixed(1),
+                  ];
+               }),
+         ),
+         "",
+      );
+   }
+   out.push(
+      `Raw runs: [old](${path.relative(path.dirname(cur.dir), old.dir)}/report.md), [new](${path.relative(path.dirname(cur.dir), cur.dir)}/report.md).`,
+      "",
+   );
+   return out.join("\n");
+}
+
+if (import.meta.main) {
+   const o = parse(process.argv.slice(2));
+   mkdirSync(o.out, { recursive: true });
+   const dataDir = path.join(o.out, "data");
+   const oldDir = path.join(o.out, `old-${o.baseline}`);
+   const newDir = path.join(o.out, "new-local");
+   const common = [o.scenarios, "--data-dir", dataDir, ...o.rest];
+   console.log(
+      `[compare] baseline ${o.baseline}, then this checkout; results in ${o.out}`,
+   );
+   const oldExit = await runFleet([
+      ...common,
+      "--server",
+      o.baseline,
+      "--out",
+      oldDir,
+   ]);
+   const newExit = await runFleet([
+      ...common,
+      "--server",
+      "local",
+      "--out",
+      newDir,
+   ]);
+   for (const [dir, code] of [
+      [oldDir, oldExit],
+      [newDir, newExit],
+   ] as const) {
+      if (!(await Bun.file(path.join(dir, "runs.json")).exists())) {
+         console.error(
+            `[compare] ${dir} has no results (fleet exited ${code}); see its logs`,
+         );
+         process.exit(1);
+      }
+   }
+   const report = buildCompare(loadRun(oldDir), loadRun(newDir));
+   writeFileSync(path.join(o.out, "compare.md"), report);
+   console.log(`\n${report}`);
+   console.log(`[compare] results in ${o.out}`);
+   if (oldExit !== 0 || newExit !== 0) process.exitCode = 1;
+}
