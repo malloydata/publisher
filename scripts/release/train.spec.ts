@@ -523,6 +523,21 @@ describe("small parts", () => {
       acceptedGates({ ...run(base), workflowName: "build" }, "h").accepted,
     ).toBe(false);
     expect(acceptedGates(run([mac]), "h").accepted).toBe(false);
+    // a run caught before a gate started lists none of its jobs
+    expect(acceptedGates(run([base[0], mac]), "h").why).toEqual([
+      expect.stringContaining("upgrade"),
+      expect.stringContaining("main thread"),
+    ]);
+    expect(acceptedGates(run([base[0], base[1], mac]), "h").accepted).toBe(
+      false,
+    );
+    // a gate the reuse step skipped shows its skipped call
+    expect(
+      acceptedGates(
+        run([base[0], job("Gate (upgrade)", "completed", "skipped"), base[2]]),
+        "h",
+      ).accepted,
+    ).toBe(true);
   });
 
   it("costsOf sums whole minutes per job by OS", () => {

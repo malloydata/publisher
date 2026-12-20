@@ -218,6 +218,12 @@ export function isGreen(runsByWorkflow, head, workflows = GREEN_WORKFLOWS) {
 export const WAIVABLE_GATE_JOB =
   /^(?:Gate \(macOS, Windows\) \/|Mark the gates$|Next release issue$)/;
 
+/** The gates `--accept-gates` still requires: each must show a job. */
+export const REQUIRED_GATES = [
+  /^Gate \(upgrade\)(?: \/|$)/,
+  /^Gate \(main thread\)(?: \/|$)/,
+];
+
 /** Whether a release-gates run, `{headSha, workflowName, jobs: [{name,
  * status, conclusion}]}`, is accepted for `head` with the macOS/Windows gate
  * waived: every other job completed with success or skipped. */
@@ -232,7 +238,13 @@ export function acceptedGates(run, head) {
   const others = (run.jobs ?? []).filter(
     (j) => !WAIVABLE_GATE_JOB.test(j.name),
   );
-  if (!others.length) why.push("run has no gate jobs besides macOS/Windows");
+  // A gate is a reusable-workflow call whose jobs exist only once it starts,
+  // so a run caught early lists none of them: each required gate must show
+  // at least one job (a gate the reuse step skipped shows its skipped call).
+  for (const gate of REQUIRED_GATES) {
+    if (!others.some((j) => gate.test(j.name)))
+      why.push(`no ${gate.source} job: the gate has not run`);
+  }
   for (const j of others) {
     if (
       j.status !== "completed" ||
