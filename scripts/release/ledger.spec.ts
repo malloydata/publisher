@@ -9,14 +9,20 @@ import path from "node:path";
 import {
   claim,
   commitCommand,
+  cost,
+  DEFAULT_PRICES,
+  except,
   findCycle,
   isPatch,
   LEASE_MS,
   LedgerError,
   markDone,
   patchGatePassed,
+  recordRun,
   routeOut,
+  runCost,
   summary,
+  transcriptUsage,
   validate,
 } from "./ledger.mjs";
 
@@ -504,5 +510,268 @@ describe("the write commands, from the CLI", () => {
     expect(cli("done", "plan-review", "--bogus", "1", dir).stderr).toContain(
       "unknown flag",
     );
+  });
+});
+
+describe("named exceptions at approval", () => {
+  const base = live[1].ledger;
+  const approve = (adds: string[], l = base) =>
+    except(l, {
+      issue: 2901,
+      pr: 2902,
+      approvedBy: "kjnesbit",
+      what: "adds an opt-in setting",
+      consumerRow: "service row 12",
+      adds,
+    });
+
+  it("appends the exception with its adds, and the ledger still holds", () => {
+    const next = approve([
+      "settings:auth.bearerTokens",
+      "reasons:ErrorReason: UNAUTHENTICATED",
+    ]);
+    expect(next.namedExceptions.at(-1)).toEqual({
+      issue: 2901,
+      pr: 2902,
+      what: "adds an opt-in setting",
+      approvedBy: "kjnesbit",
+      adds: [
+        "settings:auth.bearerTokens",
+        "reasons:ErrorReason: UNAUTHENTICATED",
+      ],
+      consumerRow: "service row 12",
+    });
+    expect(validate(next, { now }).problems).toEqual([]);
+    expect(base.namedExceptions.length).toBe(next.namedExceptions.length - 1);
+  });
+
+  it("refuses an add another exception, or this one, already lists", () => {
+    const once = approve(["settings:auth.bearerTokens"]);
+    expect(() => approve(["settings:auth.bearerTokens"], once)).toThrow(
+      /already a named exception's add/,
+    );
+    expect(() => approve(["codes:x", "codes:x"])).toThrow(LedgerError);
+  });
+
+  it("refuses an id with no surface, an unknown surface, or missing fields", () => {
+    expect(() => approve(["auth.bearerTokens"])).toThrow(/not a patch-gate id/);
+    expect(() => approve(["setting:auth.bearerTokens"])).toThrow(
+      /not a patch-gate id/,
+    );
+    expect(() => approve(["settings:"])).toThrow(/not a patch-gate id/);
+    expect(() => approve([])).toThrow(/at least one --add/);
+    expect(() =>
+      except(base, {
+        issue: "x",
+        pr: 1,
+        approvedBy: "a",
+        what: "b",
+        consumerRow: "c",
+        adds: ["codes:y"],
+      }),
+    ).toThrow(/--issue/);
+  });
+});
+
+describe("agent runs and their cost", () => {
+  const usageLine = (id: string, u: Record<string, number>, extra = {}) =>
+    JSON.stringify({
+      type: "assistant",
+      timestamp: "2026-12-20T09:00:00.000Z",
+      message: { id, content: [{ type: "text", text: "private" }], usage: u },
+      ...extra,
+    });
+  const transcript = [
+    JSON.stringify({ type: "user", timestamp: "2026-12-20T08:59:00.000Z" }),
+    // one message streamed as two lines: counted once, with its last usage
+    usageLine("m1", {
+      input_tokens: 10,
+      cache_creation_input_tokens: 1000,
+      cache_read_input_tokens: 0,
+      output_tokens: 5,
+    }),
+    usageLine("m1", {
+      input_tokens: 10,
+      cache_creation_input_tokens: 1000,
+      cache_read_input_tokens: 0,
+      output_tokens: 50,
+    }),
+    usageLine("m2", {
+      input_tokens: 20,
+      cache_creation_input_tokens: 0,
+      cache_read_input_tokens: 4000,
+      output_tokens: 150,
+    }),
+    "not json",
+    "",
+  ].join("\n");
+
+  it("sums a transcript's usage per assistant message, and keeps no content", () => {
+    expect(transcriptUsage(transcript)).toEqual({
+      usage: {
+        inputTokens: 30,
+        cacheWriteTokens: 1000,
+        cacheReadTokens: 4000,
+        outputTokens: 200,
+      },
+      startedAt: "2026-12-20T08:59:00.000Z",
+      messages: 2,
+    });
+  });
+
+  it("records a run, and validates the runs list", () => {
+    const next = recordRun(live[1].ledger, {
+      pr: 2902,
+      kind: "review",
+      model: "claude-opus-5-5",
+      step: "plan-review",
+      usage: transcriptUsage(transcript).usage,
+      startedAt: "2026-12-20T08:59:00.000Z",
+    });
+    expect(next.runs).toEqual([
+      {
+        pr: 2902,
+        release: "0.28.2",
+        step: "plan-review",
+        model: "claude-opus-5-5",
+        kind: "review",
+        startedAt: "2026-12-20T08:59:00.000Z",
+        inputTokens: 30,
+        cacheWriteTokens: 1000,
+        cacheReadTokens: 4000,
+        outputTokens: 200,
+      },
+    ]);
+    expect(validate(next, { now }).problems).toEqual([]);
+    const bad = copy(next);
+    bad.runs[0].kind = "chat";
+    bad.runs[0].outputTokens = -1;
+    bad.runs[0].transcript = "/x.jsonl";
+    const p = validate(bad, { now }).problems.join("\n");
+    expect(p).toContain('runs[0].kind "chat"');
+    expect(p).toContain("runs[0].outputTokens");
+    expect(p).toContain('runs[0]: unknown key "transcript"');
+    expect(() =>
+      recordRun(live[1].ledger, { pr: 1, kind: "chat", model: "m" }),
+    ).toThrow(/--kind/);
+    expect(() =>
+      recordRun(live[1].ledger, {
+        pr: 1,
+        kind: "doc",
+        model: "m",
+        step: "nope",
+      }),
+    ).toThrow(/no step "nope"/);
+  });
+
+  it("prices runs per PR and per kind, at list prices", () => {
+    const run = (pr: number, kind: string, model: string, u = {}) => ({
+      pr,
+      release: "0.28.2",
+      model,
+      kind,
+      startedAt: "2026-12-20T09:00:00Z",
+      ...u,
+    });
+    const million = {
+      inputTokens: 1e6,
+      cacheWriteTokens: 1e6,
+      cacheReadTokens: 1e6,
+      outputTokens: 1e6,
+    };
+    // Opus: 4 + 5 (1.25 x 4) + 0.20 + 20; Sonnet: 2 + 2.50 + 0.10 + 10.
+    expect(runCost(run(1, "review", "claude-opus-5-5", million))).toBeCloseTo(
+      29.2,
+    );
+    expect(runCost(run(1, "review", "claude-sonnet-5-5", million))).toBeCloseTo(
+      14.6,
+    );
+    // a dated id takes its family's price; an unknown model or no usage is unpriced
+    expect(
+      runCost(run(1, "doc", "claude-opus-5-5-20261201", { outputTokens: 1e5 })),
+    ).toBeCloseTo(2);
+    expect(runCost(run(1, "doc", "other-model", million))).toBeNull();
+    expect(runCost(run(1, "doc", "claude-opus-5-5"))).toBeNull();
+    const ledger = {
+      release: "0.28.2",
+      runs: [
+        run(10, "implement", "claude-opus-5-5", { outputTokens: 1e6 }),
+        run(10, "review", "claude-sonnet-5-5", { inputTokens: 1e6 }),
+        run(11, "review", "claude-opus-5-5", { cacheReadTokens: 1e6 }),
+        run(11, "doc", "claude-opus-5-5"),
+      ],
+    };
+    const r = cost(ledger);
+    expect(r.total).toBeCloseTo(22.2);
+    expect(r.byPr.get(10)).toBeCloseTo(22);
+    expect(r.byPr.get(11)).toBeCloseTo(0.2);
+    expect(r.byKind.get("implement")).toBeCloseTo(20);
+    expect(r.byKind.get("review")).toBeCloseTo(2.2);
+    expect(r.unpriced.length).toBe(1);
+    // a prices table replaces the defaults; cacheWrite defaults to 1.25 x input
+    const custom = { "claude-opus-5-5": { input: 1, output: 1, cacheRead: 1 } };
+    expect(
+      runCost(run(1, "doc", "claude-opus-5-5", million), custom),
+    ).toBeCloseTo(4.25);
+    expect(DEFAULT_PRICES["claude-opus-5-5"].cacheWrite).toBe(5);
+  });
+
+  it("except, run and cost work from the CLI, and run writes no transcript content", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "ledger-spec-"));
+    cpSync(path.join(FIXTURES, "0282"), dir, { recursive: true });
+    const cli = (...args: string[]) =>
+      spawnSync("node", [path.join(import.meta.dir, "ledger.mjs"), ...args], {
+        encoding: "utf8",
+      });
+    const exceptArgs = [
+      "except",
+      dir,
+      "--issue",
+      "2901",
+      "--pr",
+      "2902",
+      "--approved-by",
+      "kjnesbit",
+      "--what",
+      "adds a setting",
+      "--consumer-row",
+      "row 12",
+      "--add",
+      "settings:auth.bearerTokens",
+      "--add",
+      "codes:auth-missing",
+    ];
+    let r = cli(...exceptArgs);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("ledger: named exception #2901 [skip ci]");
+    r = cli(...exceptArgs);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("already a named exception's add");
+    const file = path.join(dir, "t.jsonl");
+    writeFileSync(file, transcript);
+    r = cli(
+      "run",
+      dir,
+      "--pr",
+      "2902",
+      "--kind",
+      "implement",
+      "--model",
+      "claude-opus-5-5",
+      "--usage-from",
+      file,
+    );
+    expect(r.status).toBe(0);
+    const raw = readFileSync(path.join(dir, "ledger.json"), "utf8");
+    expect(raw).not.toContain("private");
+    expect(raw).not.toContain("t.jsonl");
+    expect(JSON.parse(raw).runs[0].outputTokens).toBe(200);
+    expect(cli("validate", dir, "--now", new Date().toISOString()).status).toBe(
+      0,
+    );
+    r = cli("cost", dir);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("#2902");
+    expect(r.stdout).toContain("implement");
   });
 });

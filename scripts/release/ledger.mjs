@@ -12,8 +12,20 @@
 //   ledger.mjs claim <step> --by <name> [<dir>] [--now <ISO time>]
 //   ledger.mjs done <step> [--pr N] [--merge <sha>] [--commit <sha>] [--evidence <text>]... [<dir>]
 //   ledger.mjs route-out <issue> --to <version> --why <text> [<dir>]
+//   ledger.mjs except [<dir>] --issue N --pr N --approved-by <login> --what <text>
+//              --consumer-row <text> --add <surface>:<id> [--add ...]
+//   ledger.mjs run [<dir>] --pr N --kind <kind> --model <id> [--step <step>]
+//              [--usage-from <transcript.jsonl>]
+//   ledger.mjs cost [<ledger.json or its directory>] [--prices <prices.json>]
 //
-// The three write commands change ledger.json, refuse a change that would not
+// `except` records a named exception when the maintainer approves it, with its
+// `adds` as patch-gate ids, so the gate's --allow reads them from the ledger.
+// `run` records one agent run against the PR it worked on; with --usage-from
+// it sums the token usage of a Claude Code transcript (only the four totals
+// are written, never the transcript's content or path). `cost` prices the
+// recorded runs per PR and per kind.
+//
+// The write commands change ledger.json, refuse a change that would not
 // validate (nothing is written then), rewrite SUMMARY.md, and print the commit
 // and push command the release-run skill's "Every ledger write" gives. They
 // never commit or push themselves.
@@ -36,6 +48,7 @@
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { SURFACES } from "./patch-gate.mjs";
 
 /** A claim's lease: two hours, renewed while the step is worked. */
 export const LEASE_MS = 2 * 60 * 60 * 1000;
@@ -51,6 +64,7 @@ const RELEASE_KEYS = {
   train: "optional",
   namedExceptions: "optional",
   routedOut: "optional",
+  runs: "optional",
   steps: "required",
 };
 const STEP_KEYS = {
@@ -77,6 +91,33 @@ const EXCEPTION_KEYS = [
   "consumerRow",
 ];
 const ROUTED_KEYS = ["to", "issue", "why"];
+/** What an agent run did for its PR. */
+export const RUN_KINDS = [
+  "implement",
+  "review",
+  "security",
+  "mechanical",
+  "plan",
+  "doc",
+];
+/** A run's token counts, as Claude reports them in `message.usage`. */
+const USAGE_KEYS = {
+  inputTokens: "input_tokens",
+  cacheWriteTokens: "cache_creation_input_tokens",
+  cacheReadTokens: "cache_read_input_tokens",
+  outputTokens: "output_tokens",
+};
+const RUN_KEYS = [
+  "pr",
+  "release",
+  "step",
+  "model",
+  "kind",
+  "startedAt",
+  ...Object.keys(USAGE_KEYS),
+];
+/** A patch-gate id: `<surface>:<item>`, the surface one the gate reports. */
+const SURFACE_NAMES = SURFACES.map(([name]) => name);
 
 const VERSION = /^\d+\.\d+\.\d+$/;
 const ISO =
@@ -197,6 +238,42 @@ export function validate(ledger, { now = new Date() } = {}) {
         if (!isIssue(r.issue)) bad(`${at}.issue must be an issue number`);
         if (!VERSION.test(String(r.to))) bad(`${at}.to must be a version`);
         if (!isText(r.why)) bad(`${at}.why must be text`);
+      }
+    }
+  }
+
+  if ("runs" in ledger) {
+    if (!Array.isArray(ledger.runs)) bad("runs must be a list");
+    else {
+      for (const [i, r] of ledger.runs.entries()) {
+        const at = `runs[${i}]`;
+        if (!isObject(r)) {
+          bad(`${at} must be an object`);
+          continue;
+        }
+        for (const k of Object.keys(r)) {
+          if (!RUN_KEYS.includes(k)) bad(`${at}: unknown key "${k}"`);
+        }
+        if (!isIssue(r.pr)) bad(`${at}.pr must be a PR number`);
+        if (!VERSION.test(String(r.release))) {
+          bad(`${at}.release must be a version`);
+        }
+        if ("step" in r && !isText(r.step)) bad(`${at}.step must be text`);
+        if (!isText(r.model)) bad(`${at}.model must be text`);
+        if (!RUN_KINDS.includes(r.kind)) {
+          bad(`${at}.kind "${r.kind}" is not one of ${RUN_KINDS.join(", ")}`);
+        }
+        if (
+          !ISO.test(String(r.startedAt)) ||
+          Number.isNaN(Date.parse(r.startedAt))
+        ) {
+          bad(`${at}.startedAt must be an ISO 8601 time with a zone`);
+        }
+        for (const k of Object.keys(USAGE_KEYS)) {
+          if (k in r && !(Number.isInteger(r[k]) && r[k] >= 0)) {
+            bad(`${at}.${k} must be a whole number of at least 0`);
+          }
+        }
       }
     }
   }
@@ -557,6 +634,203 @@ export function routeOut(ledger, issue, { to, why }) {
   return next;
 }
 
+/** Whether `id` is a patch-gate id: `<surface>:<item>` with a known surface. */
+export function isGateId(id) {
+  const m = /^([a-z][a-z0-9-]*):(.+)$/.exec(String(id));
+  return Boolean(m && SURFACE_NAMES.includes(m[1]) && m[2].trim() !== "");
+}
+
+/** The ledger with a named exception appended, as the maintainer approved it:
+ * each `adds` id must be a patch-gate id no exception already lists. */
+export function except(
+  ledger,
+  { issue, pr, approvedBy, what, consumerRow, adds = [] },
+) {
+  const number = (flag, v) => {
+    if (!/^\d+$/.test(String(v)) || Number(v) < 1) {
+      throw new LedgerError(`except needs ${flag} <number>, not ${v}`);
+    }
+    return Number(v);
+  };
+  const entry = {
+    issue: number("--issue", issue),
+    pr: number("--pr", pr),
+    what,
+    approvedBy,
+    adds,
+    consumerRow,
+  };
+  for (const [flag, v] of [
+    ["--approved-by", approvedBy],
+    ["--what", what],
+    ["--consumer-row", consumerRow],
+  ]) {
+    if (!isText(v)) throw new LedgerError(`except needs ${flag} <text>`);
+  }
+  if (!adds.length) {
+    throw new LedgerError("except needs at least one --add <surface>:<id>");
+  }
+  const listed = new Set(
+    (ledger.namedExceptions ?? []).flatMap((e) =>
+      Array.isArray(e.adds) ? e.adds : [],
+    ),
+  );
+  const seen = new Set();
+  for (const id of adds) {
+    if (!isGateId(id)) {
+      throw new LedgerError(
+        `--add "${id}" is not a patch-gate id: write <surface>:<item>, the surface one of ${SURFACE_NAMES.join(", ")}`,
+      );
+    }
+    if (listed.has(id) || seen.has(id)) {
+      throw new LedgerError(`--add "${id}" is already a named exception's add`);
+    }
+    seen.add(id);
+  }
+  const next = structuredClone(ledger);
+  (next.namedExceptions ??= []).push(entry);
+  return next;
+}
+
+/** The token usage of a Claude Code transcript (JSONL): the sum, over each
+ * assistant message, of its `message.usage`. A message streamed as several
+ * lines repeats its id, so each id counts once, with its last usage. Only the
+ * totals and the first timestamp come back, never the content. */
+export function transcriptUsage(text) {
+  const byId = new Map();
+  let startedAt;
+  let anonymous = 0;
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    let entry;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!startedAt && isText(entry?.timestamp)) startedAt = entry.timestamp;
+    const usage = entry?.message?.usage;
+    if (entry?.type !== "assistant" || !isObject(usage)) continue;
+    byId.set(entry.message.id ?? `#${anonymous++}`, usage);
+  }
+  const totals = Object.fromEntries(Object.keys(USAGE_KEYS).map((k) => [k, 0]));
+  for (const usage of byId.values()) {
+    for (const [k, from] of Object.entries(USAGE_KEYS)) {
+      const n = usage[from];
+      if (Number.isInteger(n) && n > 0) totals[k] += n;
+    }
+  }
+  return { usage: totals, startedAt, messages: byId.size };
+}
+
+/** The ledger with one agent run appended to `runs`. */
+export function recordRun(
+  ledger,
+  { pr, kind, model, step, usage, startedAt, now = new Date() },
+) {
+  if (!/^\d+$/.test(String(pr)) || Number(pr) < 1) {
+    throw new LedgerError(`run needs --pr <number>, not ${pr}`);
+  }
+  if (!RUN_KINDS.includes(kind)) {
+    throw new LedgerError(`run needs --kind, one of ${RUN_KINDS.join(", ")}`);
+  }
+  if (!isText(model)) throw new LedgerError("run needs --model <model id>");
+  if (step !== undefined) stepNamed(ledger, step);
+  const run = {
+    pr: Number(pr),
+    release: ledger.release,
+    ...(step !== undefined ? { step } : {}),
+    model,
+    kind,
+    startedAt: new Date(startedAt ?? now).toISOString(),
+    ...(usage ?? {}),
+  };
+  const next = structuredClone(ledger);
+  (next.runs ??= []).push(run);
+  return next;
+}
+
+// Dollars per million tokens, from Anthropic's list prices as of 2026-12-20.
+// A cache write is billed at 1.25 times the input price (five-minute cache).
+// --prices <file> replaces this table: the same shape, keyed by model id.
+export const DEFAULT_PRICES = {
+  "claude-opus-5-5": { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
+  "claude-sonnet-5-5": {
+    input: 2,
+    output: 10,
+    cacheRead: 0.1,
+    cacheWrite: 2.5,
+  },
+};
+
+/** The price row for a model id: an exact key, else the longest key the id
+ * starts with (so a dated id such as claude-opus-5-5-20261201 matches). */
+function priceFor(prices, model) {
+  if (prices[model]) return prices[model];
+  const key = Object.keys(prices)
+    .filter((k) => String(model).startsWith(k))
+    .sort((a, b) => b.length - a.length)[0];
+  return key ? prices[key] : undefined;
+}
+
+/** The dollar cost of one run, or null when its usage or price is unknown. */
+export function runCost(run, prices = DEFAULT_PRICES) {
+  const p = priceFor(prices, run.model);
+  const known = Object.keys(USAGE_KEYS).some((k) => k in run);
+  if (!p || !known) return null;
+  const write = p.cacheWrite ?? p.input * 1.25;
+  return (
+    ((run.inputTokens ?? 0) * p.input +
+      (run.cacheWriteTokens ?? 0) * write +
+      (run.cacheReadTokens ?? 0) * p.cacheRead +
+      (run.outputTokens ?? 0) * p.output) /
+    1e6
+  );
+}
+
+/** The ledger's runs priced: totals per PR and per kind, and the runs that
+ * could not be priced (no usage recorded, or a model with no price). */
+export function cost(ledger, prices = DEFAULT_PRICES) {
+  const byPr = new Map();
+  const byKind = new Map();
+  let total = 0;
+  const unpriced = [];
+  for (const run of ledger.runs ?? []) {
+    const c = runCost(run, prices);
+    if (c === null) {
+      unpriced.push(run);
+      continue;
+    }
+    total += c;
+    byPr.set(run.pr, (byPr.get(run.pr) ?? 0) + c);
+    byKind.set(run.kind, (byKind.get(run.kind) ?? 0) + c);
+  }
+  return { byPr, byKind, total, unpriced };
+}
+
+/** The cost report `ledger.mjs cost` prints. */
+export function formatCost(ledger, report) {
+  const usd = (n) => `$${n.toFixed(2)}`;
+  const out = [
+    `${ledger.release}: ${usd(report.total)} over ${(ledger.runs ?? []).length - report.unpriced.length} priced runs`,
+  ];
+  out.push("", "Per PR:");
+  for (const [pr, c] of [...report.byPr].sort((a, b) => b[1] - a[1])) {
+    out.push(`  #${pr}  ${usd(c)}`);
+  }
+  out.push("", "Per kind:");
+  for (const [kind, c] of [...report.byKind].sort((a, b) => b[1] - a[1])) {
+    out.push(`  ${kind}  ${usd(c)}`);
+  }
+  if (report.unpriced.length) {
+    out.push(
+      "",
+      `Not priced (no usage recorded, or no price for the model): ${report.unpriced.length} run${report.unpriced.length === 1 ? "" : "s"}`,
+    );
+  }
+  return out.join("\n");
+}
+
 /** The commit-and-push command the release-run skill gives for a ledger write. */
 export function commitCommand(ledger, dir, what) {
   const v = ledger.release.replaceAll(".", "");
@@ -568,7 +842,9 @@ export function commitCommand(ledger, dir, what) {
   ].join("\n");
 }
 
-const WRITE_COMMANDS = ["claim", "done", "route-out"];
+const WRITE_COMMANDS = ["claim", "done", "route-out", "except", "run"];
+/** Write commands whose first positional is the ledger, not a step or issue. */
+const LEDGER_FIRST = ["except", "run"];
 const VALUE_FLAGS = [
   "now",
   "by",
@@ -578,9 +854,20 @@ const VALUE_FLAGS = [
   "evidence",
   "to",
   "why",
+  "issue",
+  "approved-by",
+  "what",
+  "consumer-row",
+  "add",
+  "kind",
+  "model",
+  "step",
+  "usage-from",
+  "prices",
 ];
+const REPEATED = { evidence: "evidence", add: "add" };
 
-/** Split argv into positionals and flags; --evidence may repeat. */
+/** Split argv into positionals and flags; --evidence and --add may repeat. */
 function parseArgs(rest) {
   const positional = [];
   const flags = {};
@@ -595,7 +882,7 @@ function parseArgs(rest) {
       if (value === undefined) {
         throw new LedgerError(`${a} needs a value`);
       }
-      if (name === "evidence") (flags.evidence ??= []).push(value);
+      if (name in REPEATED) (flags[name] ??= []).push(value);
       else flags[name] = value;
     } else positional.push(a);
   }
@@ -603,7 +890,45 @@ function parseArgs(rest) {
 }
 
 function write(command, ledger, positional, flags, now) {
-  const [first, dir] = positional;
+  if (command === "except") {
+    const next = except(ledger, {
+      issue: flags.issue,
+      pr: flags.pr,
+      approvedBy: flags["approved-by"],
+      what: flags.what,
+      consumerRow: flags["consumer-row"],
+      adds: flags.add,
+    });
+    return { next, what: `named exception #${flags.issue}` };
+  }
+  if (command === "run") {
+    let read = {};
+    if (flags["usage-from"] !== undefined) {
+      let text;
+      try {
+        text = readFileSync(flags["usage-from"], "utf8");
+      } catch (error) {
+        throw new LedgerError(`cannot read --usage-from: ${error.message}`);
+      }
+      read = transcriptUsage(text);
+      if (!read.messages) {
+        throw new LedgerError(
+          "--usage-from holds no assistant message with usage",
+        );
+      }
+    }
+    const next = recordRun(ledger, {
+      pr: flags.pr,
+      kind: flags.kind,
+      model: flags.model,
+      step: flags.step,
+      usage: read.usage,
+      startedAt: read.startedAt,
+      now,
+    });
+    return { next, what: `${flags.kind} run on #${flags.pr}` };
+  }
+  const [first] = positional;
   if (!first)
     throw new LedgerError(
       `${command} needs a ${command === "route-out" ? "issue number" : "step"}`,
@@ -627,17 +952,20 @@ function write(command, ledger, positional, flags, now) {
     next = routeOut(ledger, first, flags);
     what = `route #${first} out to ${flags.to}`;
   }
-  return { next, what, dir: dir ?? "." };
+  return { next, what };
 }
 
 function main(argv) {
   const [command, ...rest] = argv;
-  if (!["validate", "summary", ...WRITE_COMMANDS].includes(command)) {
+  if (!["validate", "summary", "cost", ...WRITE_COMMANDS].includes(command)) {
     console.error(
       "usage: ledger.mjs validate|summary [<ledger.json or dir>] [--now <ISO>] [--check]\n" +
         "       ledger.mjs claim <step> --by <name> [<dir>]\n" +
         "       ledger.mjs done <step> [--pr N] [--merge <sha>] [--commit <sha>] [--evidence <text>] [<dir>]\n" +
-        "       ledger.mjs route-out <issue> --to <version> --why <text> [<dir>]",
+        "       ledger.mjs route-out <issue> --to <version> --why <text> [<dir>]\n" +
+        "       ledger.mjs except [<dir>] --issue N --pr N --approved-by <login> --what <text> --consumer-row <text> --add <surface>:<id>...\n" +
+        "       ledger.mjs run [<dir>] --pr N --kind <kind> --model <id> [--step <step>] [--usage-from <transcript.jsonl>]\n" +
+        "       ledger.mjs cost [<ledger.json or dir>] [--prices <prices.json>]",
     );
     return 1;
   }
@@ -655,7 +983,8 @@ function main(argv) {
     return 1;
   }
   const writing = WRITE_COMMANDS.includes(command);
-  const target = writing ? positional[1] : positional[0];
+  const target =
+    writing && !LEDGER_FIRST.includes(command) ? positional[1] : positional[0];
   const file = ledgerPath(target ?? ".");
   let ledger;
   try {
@@ -689,6 +1018,19 @@ function main(argv) {
     console.log(
       "\nIf the push is rejected, fetch and re-read: a rejected claim is never rebased (release-run skill, 'Every ledger write').",
     );
+    return 0;
+  }
+  if (command === "cost") {
+    let prices = DEFAULT_PRICES;
+    if (flags.prices !== undefined) {
+      try {
+        prices = JSON.parse(readFileSync(flags.prices, "utf8"));
+      } catch (error) {
+        console.error(`ledger: cannot read --prices: ${error.message}`);
+        return 1;
+      }
+    }
+    console.log(formatCost(ledger, cost(ledger, prices)));
     return 0;
   }
   if (command === "validate") {
