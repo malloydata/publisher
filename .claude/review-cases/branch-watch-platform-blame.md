@@ -26,7 +26,7 @@ on it and passed; a check that did not run there leaves the culprit unbounded. B
 failing check name, and when no earlier commit ran that check, report it unbounded and do not
 auto-revert.
 
-Key terms: culprit, check
+Key terms: did not run|never ran|didn't run|not run, check name|per check|per-check|platform
 
 ## Control added
 

@@ -84,7 +84,10 @@ the case and its control travel together:
    deployment names, and a security case written at class level.
 
 Your record is how many cases you catch when replayed at their `head_sha`
-(`node scripts/release/review-cases.mjs check <dir>`), alongside your live reviews. That record, not
+(`node scripts/release/review-cases.mjs check <dir>`), alongside your live reviews. A replay runs
+in a worktree at the case's `head_sha` with `.claude/review-cases/` removed
+(`review-cases.mjs replay <id> <worktree-dir>` prints the commands), and the replaying reviewer gets
+only the PR number and the diff. That record, not
 a staged rollout, is what earns a role more trust (decided 2026-12-20).
 
 ## Decide, ask, never

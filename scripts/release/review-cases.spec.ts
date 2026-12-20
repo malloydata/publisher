@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   ancestryError,
+  findings,
+  replayCommands,
   check,
   loadCases,
   parseCase,
@@ -119,8 +121,35 @@ describe("score", () => {
     expect(score(report, anchor, terms)).toBe("missed");
   });
 
+  it("reads a nested sub-bullet as part of its parent finding", () => {
+    const report =
+      "- blocking: `src/x.ts:40` is wrong\n  - it reads the next plan\n  - so the floor is off\n- nit: elsewhere";
+    expect(score(report, anchor, terms)).toBe("found");
+    const loose =
+      "- blocking: `src/x.ts:40` is wrong\n\n  - it reads the plan's floor";
+    expect(score(loose, anchor, terms)).toBe("found");
+  });
+
   it("ignores a reviewer's own claim of a find", () => {
     expect(score("review-case: found", anchor, terms)).toBe("missed");
+  });
+});
+
+describe("findings", () => {
+  it("splits at top-level bullets and paragraphs only", () => {
+    expect(findings("- a\n  - a1\n- b\n\nc\n  d")).toEqual([
+      "- a\n  - a1",
+      "- b",
+      "c\n  d",
+    ]);
+  });
+});
+
+describe("replayCommands", () => {
+  it("checks out head_sha and removes the cases before the review", () => {
+    const cmds = replayCommands(parseCase(caseText()), "/tmp/r");
+    expect(cmds[0]).toBe(`git worktree add --detach /tmp/r ${SHA}`);
+    expect(cmds[1]).toBe("rm -rf /tmp/r/.claude/review-cases");
   });
 });
 

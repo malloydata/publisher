@@ -4,6 +4,7 @@
 // Review cases: lists them, and scores a reviewer's replay of them.
 //
 //   node scripts/release/review-cases.mjs list [--cases <dir>]
+//   node scripts/release/review-cases.mjs replay <id> <worktree-dir> [--cases <dir>]
 //   node scripts/release/review-cases.mjs check <reviewer-output-dir> [--cases <dir>]
 //
 // A case is `.claude/review-cases/<id>.md` (README.md there gives the shape).
@@ -16,6 +17,10 @@
 //           cites the expected finding's path with a line within LINE_SLACK of
 //           its anchor, and holds every key term of the case;
 //   missed  anything else, a missing report included.
+//
+// `replay` prints the commands that set up one case's replay: a detached
+// worktree at head_sha with `.claude/review-cases/` removed, so the reviewer
+// cannot read the expected finding, and the diff it reviews.
 //
 // The score is mechanical on purpose: nothing the reviewer writes about its
 // own result counts, and the reviewer replaying a case is given only the PR
@@ -139,10 +144,14 @@ export function loadCases(dir = CASES_DIR) {
     });
 }
 
-/** A report split into findings: paragraphs, list items and heading blocks. */
+/**
+ * A report split into findings: top-level paragraphs, list items and heading
+ * blocks. An indented line (a nested sub-bullet, a continuation) belongs to
+ * the finding above it, even after a blank line.
+ */
 export function findings(report) {
   return report
-    .split(/\n\s*\n|\n(?=\s*(?:[-*+]|\d+\.|#{1,6})\s)/)
+    .split(/\n\s*\n(?=\S)|\n(?=(?:[-*+]|\d+\.|#{1,6})\s)/)
     .map((f) => f.trim())
     .filter(Boolean);
 }
@@ -203,6 +212,16 @@ export function ancestryError(c, git = defaultGit) {
   return null;
 }
 
+/** The shell commands that set up the replay of case `c` in `dir`. */
+export function replayCommands(c, dir) {
+  const { base_sha: base, head_sha: head, introducing_pr: pr } = c.fields;
+  return [
+    `git worktree add --detach ${dir} ${head}`,
+    `rm -rf ${dir}/.claude/review-cases`,
+    `git -C ${dir} diff ${base} ${head}   # the diff of #${pr} the reviewer reviews, from ${dir}`,
+  ];
+}
+
 /** Scores every case: `{ results: [{ id, result }], found, total }`. */
 export function check(outDir, cases) {
   const results = cases.map(({ case: c }) => ({
@@ -227,11 +246,12 @@ function main(argv) {
   const [cmd, out] = args;
   if (
     !dir ||
-    (cmd !== "list" && cmd !== "check") ||
-    (cmd === "check" && !out)
+    !["list", "check", "replay"].includes(cmd) ||
+    (cmd === "check" && !out) ||
+    (cmd === "replay" && (!out || !args[2]))
   ) {
     console.error(
-      "usage: review-cases.mjs list | check <reviewer-output-dir> [--cases <dir>]",
+      "usage: review-cases.mjs list | replay <id> <worktree-dir> | check <reviewer-output-dir> [--cases <dir>]",
     );
     return 2;
   }
@@ -249,6 +269,15 @@ function main(argv) {
   const bad = cases.filter((c) => c.errors.length);
   for (const b of bad) console.error(`${b.file}: ${b.errors.join("; ")}`);
   if (bad.length) return 1;
+  if (cmd === "replay") {
+    const hit = cases.find((c) => c.case.fields.id === out);
+    if (!hit) {
+      console.error(`no case ${out}`);
+      return 2;
+    }
+    for (const line of replayCommands(hit.case, args[2])) console.log(line);
+    return 0;
+  }
   if (cmd === "list") {
     for (const { case: c } of cases) {
       const f = c.fields;
