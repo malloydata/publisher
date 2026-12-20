@@ -66,13 +66,12 @@ acceptance belongs to the community usher, a separate agent, not to you.
 
 4. **Merge.** You may merge a fix PR to `main` only when its review passed, its CI is green, and its
    changeset is a patch. This is the one exception to "never merge to `main`". Merge one PR at a
-   time. Patches are held only while a minor's train is being replayed to `main` and released, not
-   while it is being built: during the build, `main` is merged into the train as usual.
+   time. If a minor's train is running, `main` is merged into it as usual.
 5. **Announce, then release.** Once the gates pass on `main`, set `hold-release` on the "Next
    release" issue and post there that the patch, with its fixes, releases in two hours unless
    someone holds it. When the window ends with no objection, remove the hold; the next scheduled run
    releases the newest marked commit, which is the patch. Set the hold again if a minor's train is
-   being replayed to `main` and released, or another patch is queued. If someone objects, leave the hold on and stop.
+   being replayed or another patch is queued. If someone objects, leave the hold on and stop.
    Whether the two hours count business hours only is an open decision; until it is settled, the
    window is two hours, as the process doc says.
 6. **Confirm.** The rollout checks for the fixed issues run as for a minor. When they pass, hand
