@@ -112,12 +112,14 @@ interface Entry {
    refresh?: string;
    upstreamReuse?: string;
    builtAt?: string;
+   generation?: number;
    ledger?: Record<string, unknown> & {
       parent?: {
          sourceEntityId: string;
          advancedBy?: string;
          seededBy?: string;
          builtAt?: string;
+         generation?: number;
          coveredThrough?: string;
          coveredThroughType?: string;
       };
@@ -126,6 +128,7 @@ interface Entry {
       sourceEntityId: string;
       physicalTableName: string;
       builtAt?: string;
+      generation?: number;
       coveredThrough?: string;
    }[];
 }
@@ -470,11 +473,14 @@ for (const tier of databaseTiers) {
          }
          // An incremental extension's boundary names the parent build it
          // was reached over.
+         // A build writes its generation: never absent on either side.
+         expect(parent.generation).toBeGreaterThanOrEqual(1);
          expect(entryNamed(first, "ext_rr")![1].ledger?.parent).toEqual({
             sourceEntityId: parentAddress,
             advancedBy: first.id,
             seededBy: first.id,
             builtAt: parent.builtAt,
+            generation: parent.generation,
             coveredThrough: parent.ledger?.coveredThrough as string,
             coveredThroughType: "timestamp",
          });
@@ -881,6 +887,7 @@ source: ext_rr is ev extend { dimension: big is amt > 5 }
                sourceEntityId: s.sourceEntityId,
                sourceID: s.sourceID,
                materializedTableId: `mt-${s.name}`,
+               generation: 1,
                physicalTableName: `${tier.prefix}host_${s.name}`,
                realization: "COPY",
                ...(reseed ? { reseed: true } : {}),
@@ -1068,6 +1075,7 @@ source: ext_rr is ev extend { dimension: big is amt > 5 }
                   sourceEntityId: s.sourceEntityId,
                   sourceID: s.sourceID,
                   materializedTableId: `mt-${s.name}`,
+                  generation: 1,
                   physicalTableName: host(s.name),
                   realization: "COPY",
                })),
@@ -1135,11 +1143,14 @@ source: ext_rr is ev extend { dimension: big is amt > 5 }
          const ext = echoed.find(
             (l) => l?.physicalTableName === host("ext_rr"),
          );
+         // A build writes its generation: never absent on either side.
+         expect(parent.generation).toBeGreaterThanOrEqual(1);
          expect(ext?.parent).toEqual({
             sourceEntityId: parentAddress,
             advancedBy: first.id,
             seededBy: first.id,
             builtAt: parent.builtAt,
+            generation: parent.generation,
             coveredThrough: parent.ledger?.coveredThrough as string,
             coveredThroughType: "timestamp",
          });
@@ -1251,6 +1262,7 @@ source: ext_rr is ev extend { dimension: big is amt > 5 }
                   sourceEntityId: s.sourceEntityId,
                   sourceID: s.sourceID,
                   materializedTableId: `mt-${s.name}`,
+                  generation: 1,
                   physicalTableName: host(s.name),
                   realization: "COPY",
                })),

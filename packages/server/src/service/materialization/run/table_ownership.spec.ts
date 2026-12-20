@@ -578,6 +578,7 @@ describe("on a DuckDB connection", () => {
          ({
             sourceEntityId: table,
             materializedTableId: `local-${table}`,
+            generation: 1,
             physicalTableName: table,
             realization: "COPY",
          }) as BuildInstruction;

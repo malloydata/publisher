@@ -171,6 +171,7 @@ describe("buildOneSource: incremental refresh", () => {
       const instruction = {
          sourceEntityId: "abcdef1234567890",
          materializedTableId: "mt-1",
+         generation: 1,
          physicalTableName: "orders_v1",
          realization: "COPY",
          ...(params.reseed === undefined ? {} : { reseed: params.reseed }),
@@ -458,6 +459,7 @@ describe("buildOneSource: incremental refresh", () => {
          instruction: {
             sourceEntityId: "abcdef1234567890",
             materializedTableId: "mt-1",
+            generation: 1,
             physicalTableName: "orders_v1",
             realization: "COPY",
          } as BuildInstruction,
@@ -789,6 +791,7 @@ describe("buildOneSource: incremental refresh", () => {
                         {
                            sourceEntityId: "abcdef1234567890",
                            materializedTableId: "mt-1",
+                           generation: 1,
                            physicalTableName: "orders_v1",
                         },
                      ],
