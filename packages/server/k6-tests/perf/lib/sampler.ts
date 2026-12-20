@@ -104,6 +104,8 @@ export class Sampler {
       private readonly baseUrl: string,
       private readonly pid: number,
       private readonly intervalMs = 1000,
+      /** Called once per sample too (the catalog store's connections, say). */
+      private readonly extra?: () => Promise<void>,
    ) {}
 
    private add(name: string, v: number | undefined): void {
@@ -124,6 +126,11 @@ export class Sampler {
          for (const g of SAMPLED_GAUGES) this.add(g, promSum(text, g));
       } catch {
          // A scrape that fails under load is a missing sample, not a failed run.
+      }
+      try {
+         await this.extra?.();
+      } catch {
+         // Likewise.
       }
    }
 

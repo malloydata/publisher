@@ -4,7 +4,7 @@
 // Turns a fleet results directory (written by perf/fleet.ts) into report.md:
 // the resources each run used, per-op latency (by tier for `tenants`, by
 // step for `scale`, by window for `churn`), and a verdict row for every claim
-// in perf/CLAIMS.md: holds, FAILS, or not measured by this run. Also the
+// in docs/load-test.md: holds, FAILS, or not measured by this run. Also the
 // loader perf/compare.ts uses.
 //
 //   bun perf/fleet-report.ts <results-dir>
@@ -12,11 +12,13 @@
 import { existsSync, readFileSync, writeFileSync } from "fs";
 import path from "path";
 import type { FleetContext, FleetEntry } from "./fleet.ts";
+import { D2_BUDGETS, versionsWithin, type M0Result } from "./lib/m0.ts";
+import type { FingerprintResult } from "./lib/fingerprint.ts";
 import { ms, opRows, pct, table, type OpRow, type Summary } from "./report.ts";
 
-/** CLAIMS.md S1, S5, C1: largest over smallest (or churn over baseline). */
+/** docs/load-test.md S1, S5, C1: largest over smallest (or churn over baseline). */
 export const FLAT_RATIO = 1.5;
-/** CLAIMS.md S3, S4: warm start and RSS after it, largest step over smallest. */
+/** docs/load-test.md S3, S4: warm start and RSS after it, largest step over smallest. */
 export const BOOT_RATIO = 2;
 /**
  * A ratio judged on milliseconds that differ by less than this holds: at a
@@ -41,6 +43,10 @@ export interface LoadedRun {
    entries: FleetEntry[];
    ops: Map<FleetEntry, OpRow[]>;
    summaries: Map<FleetEntry, Summary>;
+   /** scale's M0 measurement (m0.json), when the run made one. */
+   m0: M0Result[];
+   /** scale's entity fingerprint probe (fingerprints.json, #1727). */
+   fingerprints: FingerprintResult[];
 }
 
 const readJson = <T>(p: string): T => JSON.parse(readFileSync(p, "utf8")) as T;
@@ -62,7 +68,13 @@ export function loadRun(dir: string): LoadedRun {
          // An unreadable summary is reported under Problems.
       }
    }
-   return { dir, context, entries, ops, summaries };
+   const m0Path = path.join(dir, "m0.json");
+   const m0 = existsSync(m0Path) ? readJson<M0Result[]>(m0Path) : [];
+   const fpPath = path.join(dir, "fingerprints.json");
+   const fingerprints = existsSync(fpPath)
+      ? readJson<FingerprintResult[]>(fpPath)
+      : [];
+   return { dir, context, entries, ops, summaries, m0, fingerprints };
 }
 
 export const mib = (b: number | undefined): string =>
@@ -107,8 +119,13 @@ function growth(
 ): Verdict {
    const r = ratio(after, before);
    const measured = `${num(before)} → ${num(after)} ${unit} (${x(r)})`;
-   if (r === undefined || after === undefined || before === undefined) {
+   if (after === undefined || before === undefined) {
       return [claim, measured, "no data"];
+   }
+   // Nothing at either end (a request that reads no catalog row at all):
+   // within the floor, whatever the ratio would have been.
+   if (r === undefined) {
+      return [claim, measured, after - before < floor ? "holds" : "no data"];
    }
    return [
       claim,
@@ -124,7 +141,7 @@ const notMeasured = (claim: string, why: string): Verdict => [
 ];
 
 const verdictTable = (rows: Verdict[]): string[] => [
-   `Claims (perf/CLAIMS.md). A ratio of milliseconds within ${FLOOR_MS} ms holds whatever its ratio. A smoke-size run is too short and too small for any verdict to mean anything.`,
+   `Claims (docs/load-test.md). A ratio of milliseconds within ${FLOOR_MS} ms holds whatever its ratio. A smoke-size run is too short and too small for any verdict to mean anything.`,
    "",
    table(["claim", "measured", "verdict"], rows),
    "",
@@ -157,6 +174,7 @@ function resourcesTable(run: LoadedRun): string {
          num(g("publisher_db_sessions_in_use")?.max, 0),
          num(g("publisher_db_sessions_waiting")?.max, 0),
          num(g("publisher_duckdb_instances")?.max, 0),
+         catalogPerRequest(run, e),
          counters || "–",
       ];
    });
@@ -175,10 +193,24 @@ function resourcesTable(run: LoadedRun): string {
          "sessions",
          "waiting",
          "duckdb inst",
+         "catalog stmts/req (conns)",
          "rejections",
       ],
       rows,
    );
+}
+
+/** Catalog statements per k6 request over a run, and the store's peak connections. */
+function catalogPerRequest(run: LoadedRun, e: FleetEntry): string {
+   if (!e.catalog) return "–";
+   const reqs = metricValue(run.summaries.get(e), "http_reqs", "count");
+   if (!reqs) return "–";
+   const c = e.catalog;
+   const net = Math.max(
+      0,
+      c.raw.statements - (c.idlePerS.statements * c.wallMs) / 1000,
+   );
+   return `${num(net / reqs, 2)} (${c.backendsMax})`;
 }
 
 const statCells = (r: OpRow, seconds: number): string[] => [
@@ -357,7 +389,228 @@ function scaleSection(run: LoadedRun): string[] {
          "informational: see the table",
       ),
    );
+   out.push(...catalogSection(steps, verdicts));
    out.push(...verdictTable(verdicts));
+   out.push(...fingerprintSection(run));
+   out.push(...m0Section(run));
+   return out;
+}
+
+/** scale, #1727: per-load cost of entity fingerprinting, plain against indexed. */
+function fingerprintSection(run: LoadedRun): string[] {
+   const fp = run.fingerprints;
+   if (fp.length === 0) return [];
+   const plain = fp.find((f) => f.variant === "plain");
+   const indexed = fp.find((f) => f.variant === "indexed");
+   const cells = (f: FingerprintResult): string[] => [
+      num(f.fingerprintedDimensions, 0),
+      num(f.workerPlanMs),
+      num(f.phaseMeanMs.worker),
+      num(f.phaseMeanMs.entities),
+      num(f.phaseMeanMs.index_upstreams),
+      num(f.phaseMeanMs.total),
+      num(f.publishMeanMs),
+   ];
+   const diff = (
+      a: number | undefined,
+      b: number | undefined,
+      digits = 1,
+   ): string => (a === undefined || b === undefined ? "–" : num(b - a, digits));
+   const rows = fp.map((f) => [
+      `${f.variant}${f.failures.length ? ` (${f.failures.length} failed)` : ""}`,
+      String(f.loads),
+      ...cells(f),
+   ]);
+   if (plain && indexed) {
+      rows.push([
+         "**indexed − plain**",
+         "",
+         diff(
+            plain.fingerprintedDimensions,
+            indexed.fingerprintedDimensions,
+            0,
+         ),
+         diff(plain.workerPlanMs, indexed.workerPlanMs),
+         diff(plain.phaseMeanMs.worker, indexed.phaseMeanMs.worker),
+         diff(plain.phaseMeanMs.entities, indexed.phaseMeanMs.entities),
+         diff(
+            plain.phaseMeanMs.index_upstreams,
+            indexed.phaseMeanMs.index_upstreams,
+         ),
+         diff(plain.phaseMeanMs.total, indexed.phaseMeanMs.total),
+         diff(plain.publishMeanMs, indexed.publishMeanMs),
+      ]);
+   }
+   return [
+      `### Entity fingerprints: cost per load (#1727)`,
+      "",
+      `One ${fp[0]!.preset} package published under new names, each publish one load: \`plain\` has no \`#(index)\`, \`indexed\` tags the four indexable dimensions of every source. Fingerprinted dimensions and the worker's entities plan (fingerprint compiles included) are means over the "Package entities computed" log lines; the phases are means from \`publisher_package_load_phase_duration_ms\`; publish is client-side wall time. All in ms per load.`,
+      "",
+      table(
+         [
+            "variant",
+            "loads",
+            "fingerprinted dims",
+            "entities plan",
+            "worker",
+            "entities",
+            "index_upstreams",
+            "total",
+            "publish",
+         ],
+         rows,
+      ),
+      "",
+   ];
+}
+
+/** Ops of the catalog probe that name one package (or one environment). */
+const PROBE_PER_PACKAGE = ["env_get", "pkg_get", "models", "versions", "query"];
+
+/** scale --store-postgres: catalog statements, rows and pages per request, and S7. */
+function catalogSection(steps: FleetEntry[], verdicts: Verdict[]): string[] {
+   const probed = steps.filter((e) => e.catalog?.ops);
+   if (probed.length === 0) {
+      verdicts.push(
+         notMeasured(
+            "S7 a one-package request reads only that package's rows",
+            "needs --store-postgres (docs/load-test.md)",
+         ),
+      );
+      return [];
+   }
+   const ops = Object.keys(probed[0]!.catalog!.ops!);
+   const cell = (e: FleetEntry, op: string): string => {
+      const c = e.catalog?.ops?.[op];
+      return c
+         ? `${num(c.statements, 1)} / ${num(c.rows, 1)} / ${num(c.blocks, 0)}`
+         : "–";
+   };
+   const first = probed[0]!;
+   const last = probed.at(-1)!;
+   const nRatio = (last.step ?? 1) / (first.step ?? 1);
+   for (const op of ops) {
+      const a = first.catalog!.ops![op];
+      const b = last.catalog!.ops![op];
+      if (!a || !b) continue;
+      if (PROBE_PER_PACKAGE.includes(op)) {
+         verdicts.push(
+            growth(
+               `S7 ${op}: statements/request flat in N`,
+               a.statements,
+               b.statements,
+               FLAT_RATIO,
+               "stmts",
+               1,
+            ),
+            growth(
+               `S7 ${op}: rows/request flat in N`,
+               a.rows,
+               b.rows,
+               FLAT_RATIO,
+               "rows",
+               1,
+            ),
+         );
+      } else {
+         verdicts.push(
+            growth(
+               `S7 ${op}: rows/request grow no faster than N`,
+               a.rows,
+               b.rows,
+               nRatio,
+               "rows",
+               1,
+            ),
+         );
+      }
+   }
+   return [
+      `Catalog cost per request on the Postgres store (pg_stat_statements; statements / rows / shared pages touched), each op sent ${probed[0]!.catalog!.ops![ops[0]!]?.requests ?? "?"} times alone after the k6 run, less the idle server's own statements:`,
+      "",
+      table(
+         ["op", ...probed.map((e) => `N=${e.step}`)],
+         ops.map((op) => [op, ...probed.map((e) => cell(e, op))]),
+      ),
+      "",
+   ];
+}
+
+const mibOf = (b: number | undefined): string =>
+   b === undefined || !Number.isFinite(b) ? "–" : (b / 2 ** 20).toFixed(2);
+
+/**
+ * The 0.30.0 plan's M0: memory per loaded version, and the cap on loaded
+ * versions (D2) each budget would allow at that cost.
+ */
+function m0Section(run: LoadedRun): string[] {
+   if (run.m0.length === 0) return [];
+   const out = [
+      "### M0: memory per loaded version",
+      "",
+      "One package published as many versions, the server restarted warm, then versions loaded one by one (a query names each). Memory is the median of three samples a second after each step. RSS is from ps; heap is `publisher_heap_used_bytes`; external is RSS less the heap (what `publisher_memory_native_bytes` reports: native allocations, and under Bun also Buffer and ArrayBuffer memory). The loaded count is what `/status` reports; a warm start may already hold the `latest` version. Under Bun the heap gauge does not count the load threads' heaps (#2454), so read RSS first.",
+      "",
+   ];
+   for (const m of run.m0) {
+      out.push(
+         `**${m.preset}, ${m.shape}** (published ${m.points.at(-1)?.versions ?? 0} versions in ${m.publishMs} ms${m.failures.length ? `; ${m.failures.length} failures: ${m.failures.slice(0, 3).join("; ")}` : ""})`,
+         "",
+         table(
+            [
+               "versions asked",
+               "loaded",
+               "RSS MiB",
+               "heap MiB",
+               "external MiB",
+               "load ms",
+            ],
+            [
+               [
+                  "0 (warm start)",
+                  String(m.idle.loaded),
+                  mibOf(m.idle.rssBytes),
+                  mibOf(m.idle.heapBytes),
+                  mibOf(m.idle.externalBytes),
+                  "–",
+               ],
+               ...m.points.map((p) => [
+                  String(p.versions),
+                  String(p.loaded),
+                  mibOf(p.rssBytes),
+                  mibOf(p.heapBytes),
+                  mibOf(p.externalBytes),
+                  String(p.loadMs),
+               ]),
+            ],
+         ),
+         "",
+      );
+   }
+   out.push(
+      "Per loaded version (least-squares slope of memory over versions loaded), and the loaded versions a memory budget holds at that cost, which is what a default for `packageLoad.maxLoadedVersions` (0.30.0 plan, D2) is read from:",
+      "",
+      table(
+         [
+            "package, shape",
+            "RSS MiB/version",
+            "heap MiB/version",
+            "external MiB/version",
+            ...D2_BUDGETS.map((b) => `versions in ${b / 2 ** 20} MiB`),
+         ],
+         run.m0.map((m) => [
+            `${m.preset}, ${m.shape}`,
+            mibOf(m.perVersion.rss),
+            mibOf(m.perVersion.heap),
+            mibOf(m.perVersion.external),
+            ...D2_BUDGETS.map((b) =>
+               String(versionsWithin(b, m.perVersion.rss) ?? "–"),
+            ),
+         ]),
+      ),
+      "",
+      "A slope at or below zero (–) means the steps were too small for the allocator to show growth: run at a larger `--version-steps`. Not measured: a version with a manifest bound (the generated packages declare no materialization), and the encoded size of a compiled-model entry (no such entry exists before the 0.30.0 cache).",
+      "",
+   );
    return out;
 }
 
@@ -396,7 +649,7 @@ function churnSection(run: LoadedRun, e: FleetEntry): string[] {
          ]),
       ),
       "",
-      "Reloads here are of published versions, which a reload answers unchanged: the reloader exercises the route, not a recompile (CLAIMS.md).",
+      "Reloads here are of published versions, which a reload answers unchanged: the reloader exercises the route, not a recompile (docs/load-test.md).",
       "",
    );
    const base = findOp(rows, "query", { window: "baseline" });
@@ -471,7 +724,7 @@ export function buildFleetReport(dir: string): string {
    );
    out.push("## Resources", "", resourcesTable(run), "");
    out.push(
-      "RSS is the server process's (ps: the largest process the runner started, so an npx wrapper is not counted), sampled each second. Heap, event-loop delay, query slots, database sessions and DuckDB instances are the server's own /metrics gauges: – where the server does not export one (0.25.5 exports none of the event-loop or session gauges). Rejections are counter deltas over the run. Catalog statements per request are not reported: Publisher exports no such metric yet (see CLAIMS.md).",
+      "RSS is the server process's (ps: the largest process the runner started, so an npx wrapper is not counted), sampled each second. Heap, event-loop delay, query slots, database sessions and DuckDB instances are the server's own /metrics gauges: – where the server does not export one (0.25.5 exports none of the event-loop or session gauges). Rejections are counter deltas over the run. Catalog statements per request (and, in brackets, the store's peak open connections) are counted only when the run put the catalog on Postgres (`--store-postgres`): Publisher exports no such metric, so the harness reads pg_stat_statements; k6 requests include setup and warm-up.",
       "",
    );
    const tenants = run.entries.filter((e) => e.scenario === "tenants");

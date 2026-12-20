@@ -28,6 +28,12 @@ export interface PackageShape {
    measures: number;
    /** Extra generated views per source (beyond the fixed four). */
    views: number;
+   /**
+    * How many of the fixed string dimensions (category, brand, region,
+    * segment, in that order) carry `#(index)`: each is fingerprinted on every
+    * load (#1727). Absent or 0: none, as before.
+    */
+   indexed?: number;
 }
 
 export const PRESETS: Record<string, PackageShape> = {
@@ -209,6 +215,14 @@ const MEASURE_EXPRS = [
    (i: number) => `count(customer_id) { where: discount < ${(i % 30) / 100} }`,
 ];
 
+/** The fixed string dimensions, in the order `indexed` tags them. */
+const INDEXABLE = [
+   "category is products.category",
+   "brand is products.brand",
+   "region is stores.region",
+   "segment is customers.segment",
+];
+
 function factSource(m: number, s: number, shape: PackageShape): string {
    const name = sourceName(m, s);
    const dims: string[] = [];
@@ -245,10 +259,7 @@ source: ${name} is duckdb.table('data/fact.parquet') extend {
     order_month is order_date.month
     order_year is order_date.year
     line_total is quantity * unit_price * (1 - discount)
-    category is products.category
-    brand is products.brand
-    region is stores.region
-    segment is customers.segment
+${INDEXABLE.map((d, i) => `${i < (shape.indexed ?? 0) ? "    #(index)\n" : ""}    ${d}`).join("\n")}
 ${dims.join("\n")}
 
   measure:

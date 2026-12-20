@@ -1,0 +1,203 @@
+<!--
+Copyright (c) Credible Data Inc.
+SPDX-License-Identifier: MIT
+-->
+
+# Load test: multitenant workload, storage architecture
+
+The [performance harness](performance.md) measures one package at a time. This page covers its
+fleet scenarios, `tenants`, `scale` and `churn`, which measure many packages across many
+environments. They answer two questions:
+
+- Does the storage architecture that made the catalog the system of record (0.26.0, step 3 of
+  [publisher-v1.md](publisher-v1.md)) serve one package without loading, fetching or reading a
+  whole environment?
+- How does Publisher behave under a typical multitenant workload: a few hot tenants, a long cold
+  tail, and catalog writes concurrent with queries?
+
+The plan is tracked in [#2903](https://github.com/malloydata/publisher/issues/2903). This page
+states what the previous architecture did, turns each behaviour into a claim with a threshold,
+and says how to run the scenarios that test the claims. It gives shapes and thresholds only. No
+deployment's numbers appear here.
+
+## What the previous architecture did
+
+Before 0.26.0, the store was one embedded DuckDB file behind one mutex. Packages and environments
+lived in memory and were bulk-synced to that store. Several operations fetched, loaded or rewrote
+a whole environment to change or serve one thing.
+[publisher-v1.md §2.4](publisher-v1.md#24-the-storage), "Where it falls short", is the audit this
+list comes from.
+
+| #   | Operation                                                    | What it did                                                                                                                                                                                                                                                                                                                                        | Cost shape                                                                                                                             | Where it stands                                                                                                                                                                                                                                                                             |
+| --- | ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A   | Environment create, environment PATCH, config load or reload | `addEnvironmentToDatabase` mirrored the whole environment into the store. It upserted every connection, with a read and a write each under the connection lock. It upserted and pruned every storage destination. It loaded and compiled every package that was not in memory, then wrote each package's row in turn, each under its package lock. | Latency grows with packages × compile time. Every package ends up resident. Locks are held in sequence. One bad row fails the request. | The store writes were fixed in 0.26.0 by [#2544](https://github.com/malloydata/publisher/pull/2544) (`5e70707375`; issue [#2510](https://github.com/malloydata/publisher/issues/2510)): one transaction, only the rows that change. **The loads are still there**; see the next section.    |
+| B   | Package publish or PATCH                                     | Called `environment.listPackages()` to find its own row, and that loaded every registered package that was not resident. A load failure could be recorded against a package nobody touched ([#2249](https://github.com/malloydata/publisher/issues/2249)).                                                                                         | Write latency and memory grow with environment size.                                                                                   | Fixed in 0.21.0 by [#2213](https://github.com/malloydata/publisher/pull/2213) (`2cae249fab`). This predates the comparison baseline, so it stays here as a regression check.                                                                                                                |
+| C   | Every store statement                                        | One store file per process behind one `async-mutex`, shared by the registry tables and the retrieval tables.                                                                                                                                                                                                                                       | Contention: a fast read waits behind any slow write.                                                                                   | 0.26.0 added a pooled Postgres store, `store.backend=postgres` ([#2525](https://github.com/malloydata/publisher/pull/2525), `afe30e63ac`). 0.27.0 added per-connection session pools and the catalog connection ([#2595](https://github.com/malloydata/publisher/pull/2595), `0652e336c5`). |
+| D   | Package load, build, rebind and reclaim                      | Folded the package's whole run history with no limit (`newestServingEntries` over `listMaterializations`), parsing both JSON blobs per row.                                                                                                                                                                                                        | Latency and memory grow with run history.                                                                                              | A cached run history in 0.21.0 (#2213). In 0.27.0, `serving_line` and `run_history` replaced the fold ([#2669](https://github.com/malloydata/publisher/pull/2669), `f00971d82f`).                                                                                                           |
+| E   | Boot                                                         | Loaded and compiled every package of every environment before reporting ready.                                                                                                                                                                                                                                                                     | Time to ready grows with packages × compile time. RSS after boot grows with N. CPU stalls at boot.                                     | **Open**: [#2749](https://github.com/malloydata/publisher/issues/2749), with [#2744](https://github.com/malloydata/publisher/issues/2744) (hydrate from a stored compiled model) and [#2753](https://github.com/malloydata/publisher/issues/2753).                                          |
+| F   | Whole-package work on a read or a write                      | A report write recompiled the whole package. A reload rewrote the retrieval tables wholesale. Every `GET …/models/{path}` rebuilt the served model on the main thread ([#2577](https://github.com/malloydata/publisher/issues/2577)).                                                                                                              | Main-thread stalls grow with package or model size.                                                                                    | #2577 is closed (2026-12-20). The retrieval rewrite is step 3's derived-state work. A report write still compiles the package.                                                                                                                                                              |
+
+### What still loads a whole environment on main
+
+Read at `7e8ef07a68`, in `packages/server/src/service/server_root/environment_store.ts`. Each of
+these calls `Environment.loadRegisteredPackages()`, which loads every registered package that is
+not resident (the `latest` of each versioned package):
+
+- **Boot, warm start** (old failure E): `restoreEnvironmentFromDatabase` loads every package of a
+  restored environment (l.1698 and l.1791). This is what #2749 changes.
+- **Environment create and the first config load** (old failure A): `addEnvironmentUncounted`
+  (l.3863) and `writeEnvironmentRows` (l.2852) call `writePackageRows`, which loads every package
+  before writing the missing rows (l.2885).
+- **The v0 environment PATCH** (old failure A): `updateEnvironment` loads every package so the v0
+  answer lists them loaded, as before (l.4108).
+
+Per-package reads (`GET …/packages/{p}`, models, queries) do not load other packages. On the
+Postgres store, the smoke run below shows a warm `pkg_get`, `models` or query reads no catalog
+row at all.
+
+## Claims
+
+Each claim names its scenario and its threshold. A smoke run proves the harness works and decides
+nothing. The thresholds apply at `--size default` or larger, on an idle, fixed machine (see
+[What limits accuracy](performance.md#what-limits-accuracy)). A ratio of milliseconds that differ
+by less than 5 ms holds whatever its value, because at a few milliseconds that difference is
+timer noise.
+
+**The comparison baseline is 0.25.5**, the last release before 0.26.0
+(`@malloy-publisher/server@0.25.5` on npm). It reads the same flag and variable names as main,
+so one harness drives both.
+
+### `scale`: one environment grown 10 → 100 → 1,000 packages, with versions
+
+These claims answer A, B and E, and the core question: does a request for one package touch only
+that package?
+
+| Claim | Statement                                                                                                                                                                                                                                                                                  | Threshold                                                                                                                                               |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| S1    | Warm single-package operations do not grow with the environment: `pkg_get`, `models`, `versions`, `env_get`, `query_hot` (one package) and `query_any` (a package chosen uniformly). The probe touches every package before it measures, so S1 compares warm costs; S5 is the first touch. | p95 at the largest N ≤ 1.5 × p95 at the smallest N                                                                                                      |
+| S2    | Listing reads the catalog, and loads no package to list it. Its cost grows with what it returns: N on the unpaged v0 list and on `status`. Once a paged list is served, it grows with the page size, not with N.                                                                           | v0 list and status: p95 ratio ≤ N ratio. A paged list: p95 ratio ≤ 1.5 at a fixed page size                                                             |
+| S3    | A warm start (same root, no `--init`) is bounded: it does not load and compile every package before ready.                                                                                                                                                                                 | warm start at the largest N ≤ 2 × the smallest N. **Expected to fail on main until #2749 lands**; this is its measurement                               |
+| S4    | Memory after a warm start follows what has been asked for, not N.                                                                                                                                                                                                                          | RSS after warm start at the largest N ≤ 2 × the smallest N. A build that loads everything at boot can pass S4 and S5 at small N: read them with S3      |
+| S5    | The first request to a cold package after a warm start costs one package's load, whatever N is.                                                                                                                                                                                            | median (GET + query) over three untouched packages at the largest N ≤ 1.5 × the smallest N                                                              |
+| S6    | Cold boot with `--init` publishes N packages, so it is O(N) by construction. It may grow linearly, and no faster.                                                                                                                                                                          | informational: compare the old and new curves                                                                                                           |
+| S7    | **A one-package request reads only that package's rows.** Catalog statements and rows per request of `env_get`, `pkg_get`, `models`, `versions` and a query do not grow with N. `status` and the list read rows that grow with N at most.                                                  | statements and rows per request at the largest N ≤ 1.5 × the smallest N, or within one. List and status: rows ratio ≤ N ratio. Needs `--store-postgres` |
+
+#### M0: memory per loaded version
+
+The 0.30.0 plan's first item (M0, from [#2454](https://github.com/malloydata/publisher/issues/2454)
+"Measure first") is measured in `scale` too. One package of the `--m0-preset` is published as V
+versions. The server restarts warm and loads versions one by one, a query naming each. At each step
+(`--version-steps`, default 1, 10, 50, 100) the runner records RSS, heap and external memory (RSS
+less the heap). The least-squares slope over the steps is the memory one more loaded version
+costs. The report then gives the number of loaded versions that 512 MiB, 1, 2 and 4 GiB would
+hold at that cost. A default for `packageLoad.maxLoadedVersions` (the plan's D2) is read off that
+table. `m0.json` in the results directory holds the raw points.
+
+Two of #2454's three shapes are measured. `identical` versions differ only in `publisher.json`'s
+`version`. In `changed` versions, one model file also differs: each adds a source to `model_01`.
+The third shape, a version with a manifest bound, is not measured, because the generated packages
+declare no materialization. Under Bun the heap gauge does not count the load threads' heaps, so
+read RSS first. An honest heap gauge is part of the 0.30.0 work.
+
+#### Entity fingerprints per load (#1727)
+
+Every package load plans the package's entities. For each `#(index)` dimension, the plan compiles
+one fingerprint query, and only `GET …/entities` reads the result
+([#1727](https://github.com/malloydata/publisher/issues/1727)). To size that cost, `scale`
+publishes one `--m0-preset` package `--fingerprint-loads` times under new names (each publish is
+one load), first with no `#(index)` (`plain`), then with the four indexable dimensions of every
+source tagged (`indexed`). It reports, per load, the mean of each phase of
+`publisher_package_load_phase_duration_ms` (`worker`, `entities`, `index_upstreams`, `total`),
+plus the fingerprinted dimensions and the worker's entities-plan time from the "Package entities
+computed" log line. The `indexed − plain` row is what the fingerprints cost one load. It is a
+measurement for deciding #1727's fix; the harness changes nothing about how loads plan entities.
+`fingerprints.json` holds the raw figures.
+
+### `tenants`: many environments, mixed sizes, skewed traffic
+
+These claims answer A and C under a representative mix: status, package lists, discovery,
+`get_context`, queries, reports, reloads and publishes. A few hot tenants carry most of the
+traffic over a long cold tail.
+
+| Claim | Statement                                                                                                                                  | Threshold                                                                                                                            |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
+| T1    | The cold tail does not tax the hot set. Hot-tier query latency stays what a warm package costs while cold packages load on first touch.    | hot-tier `query` p95 within 1.2 × a hot-only window of the same views. **Not judged yet**: needs a hot-only window                   |
+| T2    | A publish in one tenant's environment does not stall the others.                                                                           | `publish` p95 and hot-tier `query` p95 do not grow with the number of environments. **Not judged yet**: needs two environment counts |
+| T3    | No request fails at the nominal rate: no 5xx, no `get_context` tool error, no admission or pool rejection, no dropped iterations.          | error rate 0; rejection counters 0                                                                                                   |
+| T4    | Against 0.25.5, per-package ops are no slower and memory peaks lower. Memory follows the working set; on 0.25.5 every package is resident. | `compare.md`: p95 new/old ≤ 1.2, or within 5 ms; RSS peak new < old                                                                  |
+
+### `churn`: catalog writes, the scheduler and the memory governor, against query traffic
+
+These claims answer C and D: catalog writes must not serialize reads behind them, and nothing may
+leak.
+
+| Claim | Statement                                                                                                                  | Threshold                                                                                                                                  |
+| ----- | -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| C1    | Queries keep their latency while the catalog changes underneath them.                                                      | churn-window query p95 ≤ 1.5 × the baseline window, or within 5 ms, at the same arrival rate                                               |
+| C2    | Catalog writes interleave without lock waits turning into errors. A version's archive and delete unload only that version. | 0 errors on every churner op; no `VERSION_*` refusal other than the expected ones                                                          |
+| C3    | No growth that does not come back. RSS, heap and DuckDB instances return to a plateau once churn stops.                    | multi-hour soak: RSS slope over the last hour ≈ 0                                                                                          |
+| C4    | Session pools and query slots do not saturate at the nominal rate.                                                         | `publisher_db_sessions_waiting` max 0; `publisher_db_sessions_exhausted_total` and `publisher_query_concurrency_rejections_total` deltas 0 |
+
+## Run it
+
+From `packages/server/k6-tests`, after `bun install && bun run build` at the repository root and
+with `k6` on your `PATH`:
+
+```bash
+bun run perf:tenants --size smoke     # many environments, mixed sizes, skewed traffic
+bun run perf:scale   --size smoke     # one environment grown, then M0's loaded versions
+bun run perf:churn   --size smoke     # publishes, version archive/delete, reloads under query load
+bun run perf:fleet all                # all three at the default size
+bun run perf:compare --size smoke     # scale + tenants against 0.25.5, then this checkout
+```
+
+Each is `bun perf/fleet.ts <scenario> [options]`; `--help` lists every option. `--size smoke`
+finishes each scenario in a few minutes on a laptop. `--size default` is the regular run, with
+steps 10, 100 and 1,000 and M0 at 1, 10, 50 and 100 versions of a medium package. `--size large`
+is the exhaustive one. [performance.md](performance.md#fleet-scenarios-tenants-scale-and-churn)
+says what each scenario does and how to read its report.
+
+**Catalog statements per request.** Publisher exports no count of its store statements. To
+measure S7, put the catalog on a Postgres that preloads `pg_stat_statements`:
+
+```bash
+docker run -d --rm --name publisher-loadtest-pg -p 127.0.0.1:55432:5432 \
+  -e POSTGRES_USER=pf -e POSTGRES_PASSWORD=pf postgres:16 \
+  -c shared_preload_libraries=pg_stat_statements -c max_connections=300
+bun run perf:scale --size smoke --store-postgres postgres://pf:pf@127.0.0.1:55432/postgres
+```
+
+With `--store-postgres`, every fresh server root gets a database of its own on that server
+(`store.backend=postgres`), dropped when the run ends. The resources table gains the catalog
+statements per k6 request and the store's peak open connections. After each `scale` step's k6
+run, a serial probe sends each op alone and counts the statements, rows and shared pages each
+request costs, less what the idle server does in the same time. It applies to `--server local`
+only, since 0.25.5 has no Postgres store, and `compare.ts` refuses it, so both sides of a
+comparison read the same kind of store. The search index and other derived tables stay in
+`publisher.db` either way, so what it counts is the catalog of record.
+
+**In CI.** [`load-test.yml`](../.github/workflows/load-test.yml) runs any scenario at any size,
+with the Postgres catalog (except in a comparison), by hand or from
+[`nightly.yml`](../.github/workflows/nightly.yml), the one nightly suite
+([#1897](https://github.com/malloydata/publisher/issues/1897)). There its `load-test` job (the
+regression profile: all three scenarios at `default`) and its `soak` job (an hour of `churn`) are
+off on the schedule until the repository variables `NIGHTLY_LOAD_TEST` and `NIGHTLY_SOAK` are
+`'true'`. That waits on a decision about the runner they need; turning them on changes no file.
+
+## Not measured yet
+
+- **Catalog statements on the DuckDB store**, the default. The count needs the Postgres store; on
+  DuckDB, S7 is inferred from latency and memory.
+- **Environment PATCH and create as N grows** (A, still loading every package). A `scale` op for
+  each is the next addition.
+- **Builds, reclaim and GC.** The generated templates declare no materializations, so the
+  scheduler sweeps find nothing due and no build or reclaim runs. The only reclaim exercised is a
+  version delete. Old failure D has no claim until a materializing template exists. M0's third
+  shape, a version with a manifest bound, waits on the same template.
+- **Recompiles.** Every fleet package is published from a location, so it is an immutable version,
+  and `?reload=true` answers it unchanged. Reloads in `tenants` and `churn` exercise the route,
+  not a recompile. Old failure F waits on a watch-mode or unversioned fleet.
+- **B per publish.** `scale` reports the total time to publish one more version of every package,
+  not the cost of one publish against N.
+- **The mix itself.** The default `tenants` mix and Zipf skew are a stand-in shape, to be set from
+  an aggregated profile: weights only, no names or values.

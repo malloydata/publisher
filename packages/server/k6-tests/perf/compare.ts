@@ -3,7 +3,7 @@
 
 // Old-versus-new: run fleet scenarios against a released Publisher (by
 // default the last release before the catalog became the system of record;
-// see perf/CLAIMS.md) and against this checkout's build, on the same
+// see docs/load-test.md) and against this checkout's build, on the same
 // generated data and the same machine, one after the other, and write a
 // side-by-side compare.md.
 //
@@ -54,6 +54,12 @@ function parse(argv: string[]): {
       else if (a === "--out") out = argv[++i]!;
       else if (a === "--server")
          throw new Error("--server is set by compare.ts itself");
+      else if (a === "--store-postgres")
+         // The release has no Postgres store, so the two sides would read
+         // different stores and the comparison would not be like for like.
+         throw new Error(
+            "--store-postgres is for fleet.ts runs of this checkout; a comparison keeps both sides on the default store",
+         );
       else rest.push(a);
    }
    const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
@@ -182,7 +188,7 @@ export function buildCompare(old: LoadedRun, cur: LoadedRun): string {
             }),
          ),
          "",
-         "\\* a per-package op: CLAIMS.md S1 expects its growth to stay near 1× on the new build. Growth is p95 at the largest step over the smallest.",
+         "\\* a per-package op: docs/load-test.md S1 expects its growth to stay near 1× on the new build. Growth is p95 at the largest step over the smallest.",
          "",
       );
    }
@@ -234,7 +240,38 @@ export function buildCompare(old: LoadedRun, cur: LoadedRun): string {
          "",
       );
    }
-   // CLAIMS.md T4: per-package ops no slower, memory lower.
+   if (old.m0.length > 0 || cur.m0.length > 0) {
+      const mibv = (b: number | undefined): string =>
+         b === undefined ? "–" : (b / 2 ** 20).toFixed(2);
+      out.push("## scale, M0: memory per loaded version", "");
+      out.push(
+         table(
+            [
+               "package, shape",
+               "RSS MiB/version old",
+               "new",
+               "new/old",
+               "loaded at last step old",
+               "new",
+            ],
+            cur.m0.map((n) => {
+               const o = old.m0.find(
+                  (m) => m.shape === n.shape && m.preset === n.preset,
+               );
+               return [
+                  `${n.preset}, ${n.shape}`,
+                  mibv(o?.perVersion.rss),
+                  mibv(n.perVersion.rss),
+                  cmp(o?.perVersion.rss, n.perVersion.rss),
+                  String(o?.points.at(-1)?.loaded ?? "–"),
+                  String(n.points.at(-1)?.loaded ?? "–"),
+               ];
+            }),
+         ),
+         "",
+      );
+   }
+   // docs/load-test.md T4: per-package ops no slower, memory lower.
    const verdicts: string[][] = [];
    const tenantPair = pairs.find(([, n]) => n.scenario === "tenants");
    if (tenantPair) {

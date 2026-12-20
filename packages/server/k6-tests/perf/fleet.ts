@@ -11,11 +11,10 @@
 //   bun perf/fleet.ts <tenants|scale|churn|all> [options]
 //
 // It builds nothing: run `bun run build` at the repo root first. See
-// docs/performance.md#fleet-scenarios and perf/CLAIMS.md for what each
-// scenario is meant to falsify.
+// docs/load-test.md for what each scenario is meant to falsify.
 
 import { spawn, spawnSync } from "bun";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import os from "os";
 import path from "path";
 import {
@@ -28,7 +27,7 @@ import {
    type Size,
    type TemplateSet,
 } from "./lib/fleet.ts";
-import { counterDeltas, Sampler, type Stat } from "./lib/sampler.ts";
+import { counterDeltas, promSum, Sampler, type Stat } from "./lib/sampler.ts";
 import {
    checkPorts,
    parseServerKind,
@@ -40,6 +39,34 @@ import {
    type ServerKind,
 } from "./lib/server.ts";
 import { writeFleetReport } from "./fleet-report.ts";
+import { generatePackage, PRESETS } from "./gen-package.ts";
+import {
+   entitiesLogLines,
+   FINGERPRINT_VARIANTS,
+   INDEXED_DIMENSIONS,
+   LOAD_PHASES,
+   mean,
+   phaseHistogram,
+   type FingerprintResult,
+   type FingerprintVariant,
+} from "./lib/fingerprint.ts";
+import {
+   CatalogStore,
+   costPerRequest,
+   idleRate,
+   type CatalogCost,
+   type CatalogSnapshot,
+} from "./lib/catalog.ts";
+import {
+   loadedVersions,
+   M0_ROWS,
+   M0_SHAPES,
+   m0Versions,
+   slope,
+   type M0Point,
+   type M0Result,
+   type M0Shape,
+} from "./lib/m0.ts";
 
 const K6_DIR = path.resolve(import.meta.dir, "..");
 const REPO_ROOT = path.resolve(K6_DIR, "..", "..", "..");
@@ -60,6 +87,14 @@ interface SizePreset {
    steps: number[];
    versions: number;
    churnVus: number;
+   /** scale, M0: versions of one package loaded at each step. */
+   versionSteps: number[];
+   /** scale, M0: the gen preset the versioned package is generated from. */
+   m0Preset: string;
+   /** Serial requests per op in the catalog-statement probe (--store-postgres). */
+   probeRequests: number;
+   /** scale, #1727: publishes (loads) per variant in the fingerprint probe; 0 skips it. */
+   fingerprintLoads: number;
 }
 
 /**
@@ -72,12 +107,16 @@ export const SIZE_PRESETS: Record<string, SizePreset> = {
       envs: 3,
       packagesPerEnv: 4,
       rows: { tiny: 2_000, small: 20_000, medium: 50_000 },
-      durationS: 10,
-      rate: 5,
+      durationS: 20,
+      rate: 10,
       vus: 2,
       steps: [5, 20],
       versions: 2,
       churnVus: 1,
+      versionSteps: [1, 4],
+      m0Preset: "small",
+      probeRequests: 10,
+      fingerprintLoads: 3,
    },
    default: {
       envs: 10,
@@ -89,6 +128,10 @@ export const SIZE_PRESETS: Record<string, SizePreset> = {
       steps: [10, 100, 1000],
       versions: 2,
       churnVus: 2,
+      versionSteps: [1, 10, 50, 100],
+      m0Preset: "medium",
+      probeRequests: 30,
+      fingerprintLoads: 10,
    },
    large: {
       envs: 50,
@@ -100,6 +143,10 @@ export const SIZE_PRESETS: Record<string, SizePreset> = {
       steps: [10, 100, 1000, 3000],
       versions: 3,
       churnVus: 4,
+      versionSteps: [1, 10, 50, 100],
+      m0Preset: "large",
+      probeRequests: 50,
+      fingerprintLoads: 20,
    },
 };
 
@@ -122,6 +169,9 @@ export interface FleetOptions {
    keepTemp: boolean;
    serverEnv: Record<string, string>;
    maxErrorRate: string;
+   /** Admin URL of a Postgres to put the catalog on and count its statements. */
+   storePostgres?: string;
+   m0Shapes: M0Shape[];
 }
 
 const USAGE = `usage: bun perf/fleet.ts <tenants|scale|churn|all> [options]
@@ -138,6 +188,12 @@ const USAGE = `usage: bun perf/fleet.ts <tenants|scale|churn|all> [options]
   --tenant-mix a,b,…            tenants request mix, 10 weights (see tenants.ts)
   --steps 10,100,1000           scale: packages per step
   --versions V                  versions per package (scale) and template versions (churn)
+  --version-steps 1,10,50,100   scale, M0: loaded versions of one package at each step
+  --m0-preset small|medium|large   scale, M0: the package the versions are of (size's default)
+  --m0-shapes identical,changed|none   scale, M0: which version shapes (default both)
+  --fingerprint-loads N         scale, #1727: loads per variant in the entity fingerprint probe (0 skips)
+  --store-postgres URL          put the catalog on Postgres (a fresh database per server root)
+                                and count catalog statements per request (docs/load-test.md)
   --duration S                  seconds per measured run; churn uses S per window
   --rate R                      tenants/churn arrival rate, req/s
   --vus N                       scale probe VUs
@@ -219,7 +275,22 @@ export function parseFleetArgs(argv: string[]): FleetOptions {
       steps: ints("steps", base.steps).sort((a, b) => a - b),
       versions: num("versions", base.versions, 1),
       churnVus: num("churn-vus", base.churnVus, 1),
+      versionSteps: ints("version-steps", base.versionSteps).sort(
+         (a, b) => a - b,
+      ),
+      m0Preset: one("m0-preset") ?? base.m0Preset,
+      fingerprintLoads: num("fingerprint-loads", base.fingerprintLoads, 0),
    };
+   const shapesRaw = one("m0-shapes") ?? M0_SHAPES.join(",");
+   const m0Shapes: M0Shape[] =
+      shapesRaw === "none"
+         ? []
+         : shapesRaw.split(",").map((s) => {
+              if (!(M0_SHAPES as readonly string[]).includes(s)) {
+                 throw new Error(`--m0-shapes: unknown shape "${s}"`);
+              }
+              return s as M0Shape;
+           });
    const mix = (one("size-mix") ?? "70,25,5").split(",").map(Number);
    if (mix.length !== 3 || mix.some((w) => !(w >= 0))) {
       throw new Error("--size-mix needs three non-negative weights");
@@ -265,6 +336,8 @@ export function parseFleetArgs(argv: string[]): FleetOptions {
       keepTemp: flags.has("keep-temp"),
       serverEnv,
       maxErrorRate: one("max-error-rate") ?? "0.05",
+      storePostgres: one("store-postgres"),
+      m0Shapes,
    };
 }
 
@@ -304,6 +377,18 @@ export interface FleetEntry {
    samples: Record<string, Stat>;
    counters: Record<string, number>;
    loadErrorsAfter: number;
+   /** --store-postgres only: catalog statements over the k6 run, and per op (scale). */
+   catalog?: {
+      /** Deltas over the k6 run (setup and warm-up included). */
+      raw: CatalogSnapshot;
+      /** What the server did per second while idle just before, sampler running. */
+      idlePerS: CatalogSnapshot;
+      wallMs: number;
+      /** The store's open connections, most seen during the run. */
+      backendsMax: number;
+      /** scale: serial probe, per request of each op. */
+      ops?: Record<string, CatalogCost>;
+   };
 }
 
 export interface FleetContext {
@@ -387,7 +472,14 @@ async function metricsText(server: Server): Promise<string> {
 
 class Runner {
    readonly entries: FleetEntry[] = [];
+   readonly m0: M0Result[] = [];
+   readonly fingerprints: FingerprintResult[] = [];
    private tmp: string;
+   /** --store-postgres: the store, and the database each server root uses. */
+   catalog: CatalogStore | undefined;
+   private rootDb = new Map<string, { name: string; url: string }>();
+   /** The database of the server running now, when the catalog is on Postgres. */
+   private liveDb: string | undefined;
    private live: Server | undefined;
    private k6Proc: { kill(signal?: number | NodeJS.Signals): void } | undefined;
    publisherVersion = "unknown";
@@ -407,6 +499,9 @@ class Runner {
          this.live = undefined;
          await s.stop();
       }
+      const catalog = this.catalog;
+      this.catalog = undefined;
+      await catalog?.close();
       if (!this.o.keepTemp) rmSync(this.tmp, { recursive: true, force: true });
    }
 
@@ -416,9 +511,22 @@ class Runner {
       configPath: string,
       init: boolean,
       logName: string,
+      extraEnv: Record<string, string> = {},
    ): Promise<Server> {
       if (this.interrupted) throw new Error("interrupted");
       mkdirSync(root, { recursive: true });
+      const storeEnv: Record<string, string> = {};
+      this.liveDb = undefined;
+      if (this.catalog) {
+         let db = this.rootDb.get(root);
+         if (!db) {
+            db = await this.catalog.create();
+            this.rootDb.set(root, db);
+         }
+         storeEnv.PUBLISHER_STORE_BACKEND = "postgres";
+         storeEnv.PUBLISHER_STORE_POSTGRES_URL = db.url;
+         this.liveDb = db.name;
+      }
       const server = await startServer({
          server: this.o.server,
          serverRoot: root,
@@ -427,7 +535,12 @@ class Runner {
          mcpPort: this.o.mcpPort,
          logFile: path.join(this.o.out, logName),
          init,
-         env: { ...baseServerEnv(scenario), ...this.o.serverEnv },
+         env: {
+            ...baseServerEnv(scenario),
+            ...storeEnv,
+            ...extraEnv,
+            ...this.o.serverEnv,
+         },
          readyTimeoutMs: 1_800_000,
       });
       this.live = server;
@@ -486,6 +599,7 @@ class Runner {
          | "samples"
          | "counters"
          | "loadErrorsAfter"
+         | "catalog"
       >
    > {
       const summaryPath = path.join(this.o.out, `${base}.summary.json`);
@@ -502,8 +616,29 @@ class Runner {
          path.join(import.meta.dir, script),
       ];
       const before = await metricsText(server);
-      const sampler = new Sampler(server.baseUrl, server.proc.pid);
+      const db = this.liveDb;
+      const catalog = this.catalog;
+      let backendsMax = 0;
+      const sampler = new Sampler(
+         server.baseUrl,
+         server.proc.pid,
+         1000,
+         catalog && db
+            ? async () => {
+                 const s = await catalog.snapshot(db);
+                 backendsMax = Math.max(backendsMax, s.backends);
+              }
+            : undefined,
+      );
       sampler.start();
+      // What the server does on its own (timers, the sampler's scrapes) is
+      // measured with the sampler running, before and after the run, and the
+      // lower rate is subtracted: the window before can still hold the tail
+      // of the boot's own catalog work.
+      const idleBefore =
+         catalog && db ? await idleRate(catalog, db, 2000) : undefined;
+      const catalogBefore =
+         catalog && db ? await catalog.snapshot(db) : undefined;
       const started = Date.now();
       const proc = spawn(args, {
          cwd: K6_DIR,
@@ -527,6 +662,16 @@ class Runner {
       ]);
       this.k6Proc = undefined;
       const wallMs = Date.now() - started;
+      const catalogAfter =
+         catalog && db ? await catalog.snapshot(db) : undefined;
+      const idleAfter =
+         catalog && db ? await idleRate(catalog, db, 2000) : undefined;
+      const idle =
+         idleBefore && idleAfter
+            ? idleBefore.statements <= idleAfter.statements
+               ? idleBefore
+               : idleAfter
+            : undefined;
       const samples = await sampler.stop();
       const after = await metricsText(server);
       writeFileSync(logPath, `$ ${args.join(" ")}\n\n${stdout}\n${stderr}`);
@@ -550,7 +695,232 @@ class Runner {
          samples,
          counters: counterDeltas(before, after),
          loadErrorsAfter: await loadErrors(server).catch(() => -1),
+         catalog:
+            catalogBefore && catalogAfter && idle
+               ? {
+                    raw: {
+                       statements:
+                          catalogAfter.statements - catalogBefore.statements,
+                       rows: catalogAfter.rows - catalogBefore.rows,
+                       blocks: catalogAfter.blocks - catalogBefore.blocks,
+                       backends: catalogAfter.backends,
+                    },
+                    idlePerS: {
+                       statements: idle.statements * 1000,
+                       rows: idle.rows * 1000,
+                       blocks: idle.blocks * 1000,
+                       backends: idle.backends,
+                    },
+                    wallMs,
+                    backendsMax,
+                 }
+               : undefined,
       };
+   }
+
+   /**
+    * scale, #1727: what entity fingerprinting costs one package load. One
+    * server publishes the same generated package `fingerprintLoads` times
+    * under new names, first with no `#(index)` dimension, then with the four
+    * indexable ones tagged; each publish is one load. Info logging is on for
+    * this server only, for the "Package entities computed" lines.
+    */
+   private async fingerprintProbe(): Promise<FingerprintResult[]> {
+      const o = this.o;
+      const preset = o.preset.m0Preset;
+      const k = o.preset.fingerprintLoads;
+      const dirs = {} as Record<FingerprintVariant, string>;
+      for (const variant of FINGERPRINT_VARIANTS) {
+         const dir = path.join(
+            o.dataDir,
+            `fp-${preset}-r${M0_ROWS}-s${o.seed}-${variant}`,
+         );
+         const marker = path.join(dir, ".generated");
+         if (!existsSync(marker)) {
+            rmSync(dir, { recursive: true, force: true });
+            const shape = PRESETS[preset];
+            if (!shape) throw new Error(`unknown --m0-preset ${preset}`);
+            await generatePackage({
+               dir,
+               preset,
+               rows: M0_ROWS,
+               seed: o.seed,
+               name: `fp-${preset}-${variant}`,
+               version: "1.0.0",
+               shape: {
+                  ...shape,
+                  indexed: variant === "indexed" ? INDEXED_DIMENSIONS : 0,
+               },
+            });
+            writeFileSync(marker, "");
+         }
+         dirs[variant] = dir;
+      }
+      const configPath = path.join(this.tmp, "fp.config.json");
+      writeFileSync(
+         configPath,
+         JSON.stringify({
+            frozenConfig: false,
+            // One package seeds the environment (one with none is not
+            // created); the measured loads are the publishes below.
+            environments: [
+               {
+                  name: "fp",
+                  packages: [{ name: "seed", location: dirs.plain }],
+                  connections: [],
+               },
+            ],
+         }),
+      );
+      const logName = "fingerprint.server.log";
+      console.log(
+         `[fleet] scale #1727: entity fingerprint cost, ${preset} package, ${k} loads per variant`,
+      );
+      const server = await this.start(
+         "scale",
+         path.join(this.tmp, "fp-root"),
+         configPath,
+         true,
+         logName,
+         { PUBLISHER_LOGGING_LEVEL: "info" },
+      );
+      const publish = async (name: string, dir: string): Promise<string> => {
+         const res = await fetch(
+            `${server.baseUrl}/api/v0/environments/fp/packages`,
+            {
+               method: "POST",
+               headers: { "content-type": "application/json" },
+               body: JSON.stringify({ name, location: dir }),
+            },
+         );
+         const body = await res.text();
+         return res.ok ? "" : `${name}: ${res.status} ${body.slice(0, 200)}`;
+      };
+      // One untimed load first, so the process's first-ever compile (JIT,
+      // DuckDB start-up) lands on neither variant.
+      await publish("warm_0", dirs.plain);
+      const family = "publisher_package_load_phase_duration_ms";
+      const partial: Array<
+         Omit<FingerprintResult, "fingerprintedDimensions" | "workerPlanMs"> & {
+            names: Set<string>;
+         }
+      > = [];
+      for (const variant of FINGERPRINT_VARIANTS) {
+         const before = await metricsText(server);
+         const names = new Set<string>();
+         const failures: string[] = [];
+         const t0 = Date.now();
+         for (let i = 1; i <= k; i++) {
+            const name = `${variant}_${i}`;
+            names.add(name);
+            const err = await publish(name, dirs[variant]);
+            if (err) failures.push(err);
+         }
+         const publishMeanMs = (Date.now() - t0) / k;
+         const after = await metricsText(server);
+         const phaseMeanMs: FingerprintResult["phaseMeanMs"] = {};
+         for (const phase of LOAD_PHASES) {
+            const a = phaseHistogram(before, family, phase);
+            const b = phaseHistogram(after, family, phase);
+            if (b.count > a.count) {
+               phaseMeanMs[phase] = (b.sum - a.sum) / (b.count - a.count);
+            }
+         }
+         partial.push({
+            preset,
+            variant,
+            loads: k,
+            failures,
+            publishMeanMs,
+            phaseMeanMs,
+            names,
+         });
+      }
+      await this.stop();
+      const logFile = path.join(o.out, logName);
+      return partial.map(({ names, ...r }) => {
+         const lines = entitiesLogLines(logFile, names);
+         const result: FingerprintResult = {
+            ...r,
+            fingerprintedDimensions: mean(
+               lines.map((l) => l.fingerprintedDimensions),
+            ),
+            workerPlanMs: mean(lines.map((l) => l.workerPlanMs)),
+         };
+         console.log(
+            `[fleet]   ${r.variant}: publish ${r.publishMeanMs.toFixed(0)} ms/load, total phase ${r.phaseMeanMs.total?.toFixed(0) ?? "–"} ms, ${result.fingerprintedDimensions ?? "–"} fingerprinted dims, plan ${result.workerPlanMs?.toFixed(0) ?? "–"} ms${r.failures.length ? `, ${r.failures.length} failed` : ""}`,
+         );
+         return result;
+      });
+   }
+
+   /**
+    * scale, --store-postgres: send each op `probeRequests` times, one at a
+    * time, with nothing else running, and count the catalog statements, rows
+    * and pages each request cost. This is the direct form of "a one-package
+    * request reads only that package's rows" (S7 in docs/load-test.md).
+    */
+   private async catalogProbe(
+      server: Server,
+      fleet: Fleet,
+   ): Promise<Record<string, CatalogCost> | undefined> {
+      const catalog = this.catalog;
+      const db = this.liveDb;
+      if (!catalog || !db) return undefined;
+      const k = this.o.preset.probeRequests;
+      const env = fleet.envs[0]!;
+      const base = `${server.baseUrl}/api/v0`;
+      const pkgs = fleet.packages;
+      const pick = (i: number) => pkgs[(i * 7919) % pkgs.length]!;
+      const get = (url: string) => async () => {
+         const r = await fetch(url);
+         await r.arrayBuffer();
+         return r.ok;
+      };
+      const ops: Record<string, (i: number) => () => Promise<boolean>> = {
+         status: () => get(`${base}/status`),
+         env_get: () => get(`${base}/environments/${env}`),
+         pkg_list: () => get(`${base}/environments/${env}/packages`),
+         pkg_get: (i) =>
+            get(`${base}/environments/${env}/packages/${pick(i).name}`),
+         models: (i) =>
+            get(`${base}/environments/${env}/packages/${pick(i).name}/models`),
+         versions: (i) =>
+            get(
+               `${base}/environments/${env}/packages/${pick(i).name}/versions`,
+            ),
+         query: (i) => async () => {
+            const p = pick(i);
+            const r = await fetch(
+               `${base}/environments/${env}/packages/${p.name}/models/${p.modelPath}/query`,
+               {
+                  method: "POST",
+                  headers: { "content-type": "application/json" },
+                  body: JSON.stringify({
+                     query: `run: ${p.source} -> kpis`,
+                     compactJson: true,
+                  }),
+               },
+            );
+            await r.arrayBuffer();
+            return r.ok;
+         },
+      };
+      const idle = await idleRate(catalog, db, 2000);
+      const out: Record<string, CatalogCost> = {};
+      for (const [op, make] of Object.entries(ops)) {
+         // One untimed request first, so a cold path is not what is counted.
+         await make(0)();
+         const a = await catalog.snapshot(db);
+         const t0 = Date.now();
+         let failed = 0;
+         for (let i = 1; i <= k; i++) if (!(await make(i)())) failed++;
+         const b = await catalog.snapshot(db);
+         out[op] = costPerRequest(a, b, k, Date.now() - t0, idle);
+         if (failed)
+            console.log(`[fleet]   probe ${op}: ${failed}/${k} failed`);
+      }
+      return out;
    }
 
    async tenants(set: TemplateSet, churn = false): Promise<void> {
@@ -673,6 +1043,8 @@ class Runner {
             PERF_VUS: String(p.vus),
             PERF_DURATION: `${p.durationS}s`,
          });
+         const probe = await this.catalogProbe(server, fleet);
+         if (run.catalog && probe) run.catalog.ops = probe;
          await this.stop();
 
          // Warm start: the same root, no --init. Then touch a package nothing
@@ -755,7 +1127,187 @@ class Runner {
          });
          await this.stop();
       }
+      if (this.o.preset.fingerprintLoads > 0) {
+         this.fingerprints.push(...(await this.fingerprintProbe()));
+      }
+      if (this.o.preset.versionSteps.length === 0) return;
+      for (const shape of this.o.m0Shapes) {
+         this.m0.push(
+            await m0Probe(
+               {
+                  start: (root, config, init, log) =>
+                     this.start("scale", root, config, init, log),
+                  stop: () => this.stop(),
+                  tmp: this.tmp,
+               },
+               this.o,
+               shape,
+            ),
+         );
+      }
    }
+}
+
+/** Median of a few samples, so one GC pause does not set a step's figure. */
+function median(xs: Array<number | undefined>): number | undefined {
+   const v = xs
+      .filter((x): x is number => x !== undefined)
+      .sort((a, b) => a - b);
+   return v.length === 0 ? undefined : v[Math.floor((v.length - 1) / 2)];
+}
+
+/**
+ * scale, M0: publish one package as max(versionSteps) versions, restart warm,
+ * then load versions one by one (a query names each, which is what loads a
+ * version), recording memory at each step. Exported for Runner only.
+ */
+async function m0Probe(
+   r: {
+      start: (
+         root: string,
+         config: string,
+         init: boolean,
+         log: string,
+      ) => Promise<Server>;
+      stop: () => Promise<void>;
+      tmp: string;
+   },
+   o: FleetOptions,
+   shape: M0Shape,
+): Promise<M0Result> {
+   const steps = o.preset.versionSteps;
+   const max = steps.at(-1)!;
+   const v = await m0Versions(o.dataDir, o.preset.m0Preset, shape, max, o.seed);
+   const env = "m0";
+   const pkg = "pkg";
+   const configPath = path.join(r.tmp, `m0-${shape}.config.json`);
+   writeFileSync(
+      configPath,
+      JSON.stringify({
+         frozenConfig: false,
+         environments: [
+            {
+               name: env,
+               packages: [{ name: pkg, location: v.dirs[0] }],
+               connections: [],
+            },
+         ],
+      }),
+   );
+   const root = path.join(r.tmp, `m0-${shape}-root`);
+   const failures: string[] = [];
+   console.log(
+      `[fleet] scale M0: ${o.preset.m0Preset} package, ${shape} versions, steps ${steps.join(",")}`,
+   );
+   let server = await r.start(root, configPath, true, `m0-${shape}.server.log`);
+   const t0 = Date.now();
+   for (const dir of v.dirs.slice(1)) {
+      const res = await fetch(
+         `${server.baseUrl}/api/v0/environments/${env}/packages`,
+         {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ name: pkg, location: dir }),
+         },
+      );
+      if (!res.ok)
+         failures.push(
+            `publish ${path.basename(dir)}: ${res.status} ${(await res.text()).slice(0, 200)}`,
+         );
+      else await res.arrayBuffer();
+   }
+   const publishMs = Date.now() - t0;
+   await r.stop();
+
+   // Warm start: nothing is loaded until a request names it.
+   server = await r.start(
+      root,
+      configPath,
+      false,
+      `m0-${shape}.warm.server.log`,
+   );
+   const sample = async (): Promise<Omit<M0Point, "versions" | "loadMs">> => {
+      await sleep(1000);
+      const rss: number[] = [];
+      const heap: Array<number | undefined> = [];
+      const ext: Array<number | undefined> = [];
+      for (let i = 0; i < 3; i++) {
+         if (i) await sleep(300);
+         rss.push(serverRssBytes(server.proc.pid));
+         const text = await metricsText(server);
+         heap.push(promSum(text, "publisher_heap_used_bytes"));
+         // RSS less the JS heap. The governor exports it as
+         // publisher_memory_native_bytes only while it runs, so the harness
+         // computes the same thing from the two it always has.
+         const h = heap.at(-1);
+         ext.push(
+            promSum(text, "publisher_memory_native_bytes") ??
+               (h === undefined ? undefined : rss.at(-1)! - h),
+         );
+      }
+      const status = await getJson<unknown>(`${server.baseUrl}/api/v0/status`);
+      return {
+         loaded: loadedVersions(status, env, pkg),
+         rssBytes: median(rss)!,
+         heapBytes: median(heap),
+         externalBytes: median(ext),
+      };
+   };
+   const idle = await sample();
+   const points: M0Point[] = [];
+   let next = 1;
+   for (const step of steps) {
+      const t1 = Date.now();
+      for (; next <= step; next++) {
+         const res = await fetch(
+            `${server.baseUrl}/api/v0/environments/${env}/packages/${pkg}/models/index.malloy/query`,
+            {
+               method: "POST",
+               headers: { "content-type": "application/json" },
+               body: JSON.stringify({
+                  query: `run: ${v.source} -> kpis`,
+                  versionId: `1.0.${next}`,
+                  compactJson: true,
+               }),
+            },
+         );
+         if (!res.ok)
+            failures.push(
+               `load 1.0.${next}: ${res.status} ${(await res.text()).slice(0, 200)}`,
+            );
+         else await res.arrayBuffer();
+      }
+      const loadMs = Date.now() - t1;
+      const point = { versions: step, loadMs, ...(await sample()) };
+      points.push(point);
+      console.log(
+         `[fleet]   ${step} version(s) asked, ${point.loaded} loaded: RSS ${(point.rssBytes / 2 ** 20).toFixed(0)} MiB, heap ${point.heapBytes === undefined ? "–" : (point.heapBytes / 2 ** 20).toFixed(0)} MiB`,
+      );
+   }
+   await r.stop();
+   const xs = points.map((p) => p.loaded);
+   return {
+      preset: o.preset.m0Preset,
+      shape,
+      points,
+      idle,
+      perVersion: {
+         rss: slope(
+            xs,
+            points.map((p) => p.rssBytes),
+         ),
+         heap: slope(
+            xs,
+            points.map((p) => p.heapBytes),
+         ),
+         external: slope(
+            xs,
+            points.map((p) => p.externalBytes),
+         ),
+      },
+      publishMs,
+      failures,
+   };
 }
 
 export async function runFleet(o: FleetOptions): Promise<string> {
@@ -765,7 +1317,20 @@ export async function runFleet(o: FleetOptions): Promise<string> {
       );
    }
    mkdirSync(o.out, { recursive: true });
+   let catalog: CatalogStore | undefined;
+   if (o.storePostgres) {
+      if (o.server.kind === "local") {
+         catalog = await CatalogStore.open(o.storePostgres);
+      } else {
+         // A release before 0.26.0 has no Postgres store; counting a
+         // release's catalog is left to a run with --server local.
+         console.log(
+            "[fleet] --store-postgres applies to --server local only; this run keeps the release's own store",
+         );
+      }
+   }
    const runner = new Runner(o);
+   runner.catalog = catalog;
    const onSignal = (): void => {
       console.error("\ninterrupted — stopping the server and cleaning up");
       void runner.cleanup().finally(() => process.exit(130));
@@ -832,6 +1397,18 @@ export async function runFleet(o: FleetOptions): Promise<string> {
          path.join(o.out, "runs.json"),
          JSON.stringify(runner.entries, null, 2),
       );
+      if (runner.fingerprints.length > 0) {
+         writeFileSync(
+            path.join(o.out, "fingerprints.json"),
+            JSON.stringify(runner.fingerprints, null, 2),
+         );
+      }
+      if (runner.m0.length > 0) {
+         writeFileSync(
+            path.join(o.out, "m0.json"),
+            JSON.stringify(runner.m0, null, 2),
+         );
+      }
       const report = writeFleetReport(o.out);
       if (runner.entries.some((e) => e.k6ExitCode !== 0)) process.exitCode = 1;
       return report;

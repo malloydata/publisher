@@ -211,8 +211,8 @@ Raw files beside the report: per run, `*.summary.json` (k6 `--summary-export`), 
 
 The scenarios above measure one package. Three more measure a fleet. They check that the catalog
 architecture 0.26.0 introduced never fetches or loads a whole environment to serve one package, and
-they capture a multitenant workload. Each claim they test, and the old failure behind it, is in
-[`perf/CLAIMS.md`](../packages/server/k6-tests/perf/CLAIMS.md).
+they capture a multitenant workload. Each claim they test, and what the previous architecture did
+that it checks, is in [load-test.md](load-test.md).
 
 ```bash
 bun run perf:tenants --size smoke     # many environments, mixed sizes, skewed traffic
@@ -242,7 +242,11 @@ regenerates it.
   `--versions` − 1 more versions of each. It touches every package once, then runs a fixed round
   robin of single-package ops, status and the list. Then it restarts on the same root without
   `--init` for a warm start, and times the first GET and query of three packages nothing has
-  touched. The report draws each op's p50/p95 over N.
+  touched. The report draws each op's p50/p95 over N. Then it measures memory per loaded version
+  (the 0.30.0 plan's M0): one package published as `max(--version-steps)` versions and loaded one
+  by one after a warm start, with RSS, heap and external memory at each step. It writes them to
+  `m0.json` and to a table that sizes a cap on loaded versions
+  ([load-test.md](load-test.md#m0-memory-per-loaded-version)).
 - **`churn`** has a baseline window and a churn window. During the churn window, publishers
   register, query and delete packages. Versioners publish the next version, make it latest, archive
   the old one and delete it. Reloaders reload fleet packages. The materialization scheduler and the
@@ -251,11 +255,12 @@ regenerates it.
   the route and not a recompile.
 - **Every report** ends each scenario with a verdict row per claim: holds, FAILS, or not measured.
 - **Per run**, besides k6 latency (p50/p95/p99), throughput and error rate, the runner samples the
-  server once a second. It records the server process's RSS (from `ps`, so it works on any release,
-  and an npx wrapper is not counted) and Publisher's own gauges: heap, event-loop delay, query slots, database session pools and
-  DuckDB instances. It also takes deltas of the rejection and pool-exhaustion counters. 0.25.5
+  server once a second. It records the server process's RSS (from `ps`, so it works on any
+  release, and an npx wrapper is not counted) and Publisher's own gauges: heap, event-loop delay,
+  query slots, database session pools and DuckDB instances. It also takes deltas of the rejection and pool-exhaustion counters. 0.25.5
   exports none of the event-loop or session gauges. Publisher exports no per-request count of
-  catalog statements yet; CLAIMS.md says what that leaves inferred.
+  catalog statements. With `--store-postgres <url>` the runner puts the catalog on Postgres and
+  counts them from `pg_stat_statements` ([load-test.md](load-test.md#run-it)).
 - **`perf:compare`** runs the fleet scenarios twice on the same templates and machine: first
   against a released version (`--baseline`, default `0.25.5`), then against this checkout. It
   writes `compare.md` side by side, with the T4 verdict. By default the release is installed once
