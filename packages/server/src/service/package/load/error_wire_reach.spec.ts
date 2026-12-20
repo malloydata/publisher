@@ -47,13 +47,17 @@ describe("the load worker's plain BadRequestError throw sites", () => {
       });
       expect(built.success).toBe(true);
       const files = Object.keys(built.metafile!.inputs)
-         .map((f) => path.relative(SERVER, path.resolve(f)))
+         // The metafile and path.relative use the platform's separator; the
+         // known set is written with "/".
+         .map((f) =>
+            path.relative(SERVER, path.resolve(f)).split(path.sep).join("/"),
+         )
          .filter((f) => f.startsWith("src/") && !f.endsWith(".spec.ts"));
       const sites: string[] = [];
       for (const file of files) {
          for (const line of fs
             .readFileSync(path.join(SERVER, file), "utf8")
-            .split("\n")) {
+            .split(/\r?\n/)) {
             if (!line.includes("new BadRequestError(")) continue;
             const text = line.trim();
             sites.push(
