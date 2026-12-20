@@ -144,6 +144,7 @@ source: plain is wh.table('orders') extend {
                model: "model.malloy",
                subject: STORED,
                code: "physical-table-read-by-name",
+               codes: ["physical-table-read-by-name"],
                severity: "warn",
                message: physicalTableReadMessage({
                   connection: "duckdb",

@@ -702,12 +702,23 @@ query: x is sales -> by_n
       await fs.mkdir(dir, { recursive: true });
       await fs.writeFile(path.join(dir, "x.malloy"), text);
    };
-   const reloadFindings = <T extends { code?: string }>(problems: T[]) =>
-      problems.filter(
-         (p) =>
-            p.code === "render-tag" ||
-            /^(report|artifact|givens|dashboard)-/.test(p.code ?? ""),
-      );
+   // A compile problem's `codes` leads with `code` (and, until 0.30.0, a
+   // renamed code's 0.28 codes, warning_former_codes.spec.ts): checked, then
+   // set aside.
+   const reloadFindings = <T extends { code?: string; codes?: string[] }>(
+      problems: T[],
+   ) =>
+      problems
+         .filter(
+            (p) =>
+               p.code === "render-tag" ||
+               /^(report|artifact|givens|dashboard)-/.test(p.code ?? ""),
+         )
+         .map(({ codes, ...rest }) => {
+            if (codes !== undefined)
+               expect(codes[0] as string | undefined).toBe(rest.code);
+            return rest;
+         });
    const compilePackage = async () => {
       const { CompileController } = await import(
          "../../controller/compile.controller"

@@ -320,6 +320,7 @@ import {
    physicalTableReadMessage,
 } from "../model/physical_table_reads";
 import { filterNoteWarnings } from "./filter_note_warnings";
+import { withFindingCodes } from "../core/annotations/former_codes";
 import {
    arrayQueryJoinRefusal,
    arrayQueryJoins,
@@ -4116,7 +4117,9 @@ export class Package implements LoadGatedPackage {
          }),
       ];
       if (allWarnings.length > 0) {
-         metadata.warnings = allWarnings;
+         metadata.warnings = allWarnings.map((w: ApiPackageWarning) =>
+            withFindingCodes(w),
+         );
       }
       return metadata;
    }

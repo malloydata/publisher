@@ -36,7 +36,7 @@ import {
    describeDialects,
    dialectsWith,
 } from "../domain/dialect";
-import { DURATION_UNIT_TEXT } from "../domain/freshness";
+import { DURATION_UNIT_TEXT, durationTooLong } from "../domain/freshness";
 import { MATERIALIZE_BAD_VALUE_CODE } from "../../core/annotations/annotation_reader";
 import {
    MAX_LOOKBACK_SECONDS,
@@ -429,9 +429,13 @@ function lookbackRejections(
 ): string[] {
    if (d.lookback === undefined) return [];
    const out: string[] = [];
+   // A duration past the longest any route reads parses to no seconds, but
+   // is past this bound too, so it is told this bound.
+   const tooLong = durationTooLong(d.lookback.text);
    if (
-      d.lookback.seconds !== undefined &&
-      d.lookback.seconds > MAX_LOOKBACK_SECONDS
+      tooLong ||
+      (d.lookback.seconds !== undefined &&
+         d.lookback.seconds > MAX_LOOKBACK_SECONDS)
    ) {
       out.push(
          `${where} declares lookback=${JSON.stringify(d.lookback.text)}, ` +
@@ -440,7 +444,7 @@ function lookbackRejections(
             `table (reseed) instead.`,
       );
    }
-   if (d.lookback.seconds === undefined) {
+   if (d.lookback.seconds === undefined && !tooLong) {
       out.push(
          `${where} declares lookback=${JSON.stringify(d.lookback.text)}, ` +
             `which is not a duration. Write a positive whole number and one ` +

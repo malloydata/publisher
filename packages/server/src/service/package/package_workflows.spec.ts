@@ -795,6 +795,7 @@ describe("package workflows", () => {
          ).toEqual([
             {
                code: "package-agents-not-read",
+               codes: ["package-agents-not-read"],
                message:
                   '"agents" is no longer read. Fix: declare "workflows" instead; the "Migrating from agents and a root skills/" section of the packages guide shows how each agent maps onto one',
                severity: "warn",
@@ -820,6 +821,7 @@ describe("package workflows", () => {
          ).toEqual([
             {
                code: "package-skills-dir-not-read",
+               codes: ["package-skills-dir-not-read"],
                message:
                   'skills/ is no longer read, so none of its skills is served. Fix: add "skillSets": { "default": { "path": "skills" } } to publisher.json, listing in its "overrides" each skill that replaces a bundled one, keeping anything private out of a skill folder, and using a .skillignore to tidy what is served; the "Migrating from agents and a root skills/" section of the packages guide has the details',
                severity: "warn",

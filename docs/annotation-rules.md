@@ -239,9 +239,9 @@ are not about an annotation as written:
   valid rollup over a measure no rollup can merge) and `extract-and-stored` (two valid routes on one
   object). Each fails the load except `annotation-deleted-key-reset`, which warns.
 
-A `loadErrors` entry's `codes` carries, until 0.30.0, each renamed code followed by the 0.28 codes it
-replaces (the deprecation register's `annotation-codes-renamed`); a package warning carries the new
-code alone. [upgrading-to-0.29.md](upgrading-to-0.29.md) maps every old code to its new one.
+Until 0.30.0, `codes` on a `loadErrors` entry, a package warning and a compile problem carries each
+renamed code followed by the 0.28 codes it replaces (the deprecation register's
+`annotation-codes-renamed`); `code` and a message's `[code]` carry the new code alone. [upgrading-to-0.29.md](upgrading-to-0.29.md) maps every old code to its new one.
 
 **The extract family is the exception.** An `extract-*` code's outcome is set by what the finding is
 about, and for some findings by whether a generation is already bound, not by its suffix

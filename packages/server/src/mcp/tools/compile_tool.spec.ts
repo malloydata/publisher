@@ -104,11 +104,32 @@ describe("compile_model tool", () => {
             severity: "error",
             message: "'nope' is not defined",
             code: "field-not-found",
+            codes: ["field-not-found"],
             line: 2,
             character: 3,
             endLine: 2,
             endCharacter: 7,
          },
+      ]);
+   });
+
+   it("lists a renamed annotation code's 0.28 codes after it in codes", async () => {
+      const handler = captureHandler(
+         storeReturning([
+            {
+               severity: "error",
+               message: "a bad name=",
+               code: "persist-bad-value",
+            },
+         ]),
+      );
+      const parsed = parse(await handler(args));
+      expect(parsed.diagnostics[0].code).toBe("persist-bad-value");
+      expect(parsed.diagnostics[0].codes).toEqual([
+         "persist-bad-value",
+         "persist-invalid",
+         "persist-view-invalid",
+         "persist-query-invalid",
       ]);
    });
 
@@ -344,6 +365,7 @@ describe("compile_model tool", () => {
          severity: "error",
          message: "no location",
          code: "syntax",
+         codes: ["syntax"],
       });
    });
 

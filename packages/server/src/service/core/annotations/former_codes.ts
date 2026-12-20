@@ -3,10 +3,10 @@
 
 /**
  * The 0.28 annotation codes 0.29.0 renamed to `<route>-<problem>`, kept for
- * one minor: a load failure's `codes` carries each renamed code followed by
- * every 0.28 code it replaces, so a client that matched an old code still
- * matches (deprecation register `annotation-codes-renamed`, removed in
- * 0.30.0). A package warning carries the new code alone.
+ * one minor: a load failure's `codes`, and the `codes` of a package warning
+ * or a compile problem, carry each renamed code followed by every 0.28 code
+ * it replaces, so a client that matched an old code still matches
+ * (deprecation register `annotation-codes-renamed`, removed in 0.30.0).
  *
  * The table writes old codes, which no finding is ever coded with, so the
  * metrics spec's scan of code producers skips this file.
@@ -23,6 +23,18 @@ import {
    nearMissRoutes,
    routeCodeWord,
 } from "./annotation_reader";
+
+/**
+ * A finding with its `codes`: its `code` followed by the 0.28 codes it
+ * replaces, as a package warning and a compile problem carry it until 0.30.0.
+ * A finding with no `code` is returned as it is.
+ */
+export function withFindingCodes<
+   T extends { code?: string; message?: unknown },
+>(finding: T): T & { codes?: string[] } {
+   if (finding.code === undefined) return finding;
+   return { ...finding, codes: withFormerCodes([finding.code]) };
+}
 
 /** `codes` with each renamed code followed by the 0.28 codes it replaces. */
 export function withFormerCodes(codes: readonly string[]): string[] {
@@ -102,6 +114,8 @@ const ROUTE_BAD_VALUE_CODES = [
    "extract-bad-value",
    "extract-misplaced",
    "filter-misplaced",
+   "authorize-bad-value",
+   "access-filter-bad-value",
 ];
 
 function buildFormerCodeTable(): Map<string, readonly string[]> {

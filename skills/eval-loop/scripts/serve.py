@@ -36,7 +36,7 @@ friction log, item 7) is caught here rather than 25 hours later.
 A restart PRESERVES the server root. `--init` is passed only to seed a fresh
 one, when `--reinit` asks for a wipe, or, with --role, when the config this
 script writes differs from the one on disk, because it drops every table
-including `entity_embeddings` and a restart that re-embeds makes every call
+including the retrieval index (on servers before 0.12.0) and a restart that re-embeds makes every call
 during the sync answer `retrieval: "indexing"` instead of ranking. Reading
 `publisher.config.json` is the flag's other job, so without --role `--reinit`
 is how a hand edit to it takes effect. With --role, an eval.toml edit to the
@@ -148,7 +148,7 @@ def listening(port: int) -> bool:
 # `--init` only when there is no store to preserve, or when asked for.
 #
 # It sets `force=true` on `initializeSchema`, which calls `dropAllTables`, and
-# that list includes `entity_embeddings` -- the semantic retrieval index.
+# on servers before 0.12.0 that list included the semantic retrieval index.
 # Passed on every start, as it was, each restart wiped the embedded facets and
 # the next `get_context` re-embedded all of them. The cost is real money and
 # ~180 log lines, but the reason this is a correctness bug rather than a slow

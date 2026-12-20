@@ -113,6 +113,8 @@ export const ANNOTATION_FINDING_CODES = [
    // A note on an owned route where it does not attach (annotation_placement.ts).
    "access-filter-misplaced",
    "authorize-misplaced",
+   "authorize-bad-value",
+   "access-filter-bad-value",
    "carries-misplaced",
    "classification-misplaced",
    "dbmeta-misplaced",

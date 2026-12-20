@@ -119,7 +119,7 @@ export const DEPRECATIONS = [
       kind: "deprecation",
       surface: "log-code",
       oldForm:
-         "the 0.28 annotation finding codes (`materialize-invalid`, `<route>-view-invalid`, `materialization-near-miss`, `annotation-near-miss`, `annotation-gate-near-miss`, `storage-retired`, `deprecated-<route>` and the rest), carried in a load failure's `loadErrors[].codes` after the code that replaces each",
+         "the 0.28 annotation finding codes (`materialize-invalid`, `<route>-view-invalid`, `materialization-near-miss`, `annotation-near-miss`, `annotation-gate-near-miss`, `storage-retired`, `deprecated-<route>` and the rest), carried after the code that replaces each in a load failure's `loadErrors[].codes`, a package warning's `codes` and a compile problem's `codes`",
       replacement:
          "the `<route>-<problem>` code alone (docs/upgrading-to-0.29.md maps each old code to its new one)",
       stage: "accepted",

@@ -1111,6 +1111,11 @@ const TEMPLATED: Readonly<Record<string, readonly string[]>> = {
       ),
    "service/core/annotations/annotation_placement.ts: `${routeCodeWord(route)}-unparseable`":
       parseCodes(),
+   // A gate with no condition (assertNoEmptyGates).
+   "service/governance/authorize.ts: `${routeCodeWord(route)}-bad-value`": [
+      "authorize-bad-value",
+      "access-filter-bad-value",
+   ],
    "service/core/annotations/annotation_reader.ts: `${routeCodeWord(route)}-near-miss`":
       nearMissRoutes().map(nearMissCode),
    "service/core/annotations/annotation_reader.ts: `${word}-deprecated`":

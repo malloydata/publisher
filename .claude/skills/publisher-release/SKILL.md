@@ -79,6 +79,10 @@ is not breaking (a fix, an additive field), so it is not read as part of the bre
   takes the newest commit whose `publisher/cross-platform`, `publisher/main-thread` and
   `publisher/upgrade` statuses (from
   the CI evidence App, `malloy-publisher-ci-evidence[bot]`) are successes.
+- **Now, a named commit** (repository admins only; a patch releases the commit its ledger's
+  `gates-on-main` step names, so `main` may move on): `gh workflow run release.yml --repo malloydata/publisher --ref main -f task=release -f commit=<sha>`.
+  The plan refuses a commit that is not on `main`'s first-parent line since the last release, or
+  that lacks the three marks; the notes and version count only up to it.
 - **Now, including a commit that has not been gated yet:** run `release-gates.yml` by hand on
   `main` (about an hour for the macOS and Windows legs), then task `release`.
 - **Now, at a version chosen by hand** (repository admins only; the Publisher line only, never the

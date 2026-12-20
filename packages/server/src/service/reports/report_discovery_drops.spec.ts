@@ -137,6 +137,7 @@ describe("report discovery: what it does with a report it cannot read", () => {
       expect(warningsOf(pkg)).toContainEqual({
          model: "grid.malloy",
          code: "report-unreadable",
+         codes: ["report-unreadable"],
          subject: "grid",
          message: DROPPED("grid.malloy"),
          severity: "error",
@@ -165,6 +166,7 @@ describe("report discovery: what it does with a report it cannot read", () => {
          expect(warningsOf(pkg)).toContainEqual({
             model: modelPath,
             code: "report-unreadable",
+            codes: ["report-unreadable"],
             subject: modelPath.replace(/\.malloy$/, ""),
             message: DROPPED(modelPath),
             severity: "error",
@@ -205,6 +207,7 @@ describe("report discovery: what it does with a report it cannot read", () => {
       ).toEqual([
          {
             code: "report-lint-incomplete",
+            codes: ["report-lint-incomplete"],
             message:
                "Report lint stopped early, so this list is incomplete: an " +
                "unknown subset of the tile, report, drill, given, curation " +
@@ -220,6 +223,7 @@ describe("report discovery: what it does with a report it cannot read", () => {
       expect(warnings).toContainEqual({
          model: "grid.malloy",
          code: "report-unreadable",
+         codes: ["report-unreadable"],
          subject: "grid",
          message: DROPPED("grid.malloy"),
          severity: "error",

@@ -12,7 +12,8 @@ problems: `misplaced`, `multi-declaration`, `unparseable`, `unknown-key`, `bad-v
 `materialization-near-miss`, `annotation-near-miss` and `annotation-gate-near-miss` become the
 `-near-miss` code of the route the note reached for; `storage-retired` becomes the route's
 `-retired-key`; `deprecated-<route>` becomes `<route>-deprecated`. What each finding does is
-unchanged. `loadErrors[].codes` carries each old code after the new one until 0.30.0; package
-warnings, compile problems and the message carry the new code alone, and the
-`publisher_annotation_findings_total` `code` label changes with them. docs/upgrading-to-0.29.md maps
+unchanged. Until 0.30.0, `codes` carries each old code after the new one, on a load failure
+(`loadErrors[].codes`), a package warning and a compile problem (`codes` is new on the last two), so
+a client matching an old code in `codes` still matches. `code` and the message carry the new code
+alone, and the `publisher_annotation_findings_total` `code` label changes with them. docs/upgrading-to-0.29.md maps
 every old code to its new one.

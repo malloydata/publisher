@@ -738,7 +738,7 @@ export interface RouteSpec {
    /**
     * Where the route may be written: the placements its reader reads it on.
     * A note on the route anywhere else does nothing, and fails the load as
-    * `<route>-invalid` (`annotation_placement.ts`).
+    * `<route>-misplaced` (`annotation_placement.ts`).
     */
    attachesTo: readonly Placement[];
    /**

@@ -6465,8 +6465,8 @@ components:
                   replaces (`materialize-bad-value`, then
                   `materialize-invalid`, `materialize-view-invalid` and
                   `materialize-query-invalid`), so a client matching an old
-                  code still matches; a package warning carries the new code
-                  alone. A load cancelled at its
+                  code still matches; a package warning's and a compile
+                  problem's `codes` carry them the same way. A load cancelled at its
                   deadline (PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS, or twice
                   PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS for its compile)
                   carries `package-load-timeout`. Absent when the message
@@ -9641,6 +9641,19 @@ components:
             curation findings (`report-on-surface`,
             `index-is-not-a-report`). The message wording may change; the
             code does not.
+        codes:
+          type: array
+          items:
+            type: string
+          description: >-
+            `code`, followed until 0.30.0 by every 0.28 code it replaces when
+            0.29.0 renamed it to the `<route>-<problem>` grammar
+            (`extract-bad-value`, then `extract-invalid`), so a client that
+            matched an old code on a warning still matches. Match on `codes`
+            rather than `code` to keep matching across the rename; from
+            0.30.0 it carries `code` alone. Set on `Package.warnings`; absent
+            on `SkillSet.warnings` and `Workflow.warnings`, whose codes were
+            never renamed, and absent when there is no `code`.
         reason:
           type: string
           description: >-
@@ -15306,6 +15319,17 @@ components:
           x-audience: [host, public]
           type: string
           description: Machine-readable error code
+        codes:
+          x-audience: [host, public]
+          type: array
+          items:
+            type: string
+          description: >-
+            `code`, followed until 0.30.0 by every 0.28 code it replaces when
+            0.29.0 renamed it to the `<route>-<problem>` grammar
+            (`persist-bad-value`, then `persist-invalid`,
+            `persist-view-invalid` and `persist-query-invalid`), as
+            `PackageWarning.codes`. Absent when there is no `code`.
         model:
           x-audience: [host, public]
           type: string
