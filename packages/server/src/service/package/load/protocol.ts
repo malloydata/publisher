@@ -137,8 +137,10 @@ import type { PackageWorkflowsWire } from "../../skills/package_workflows";
  * 20: `LoadPackageResult.indexFreshness`.
  *
  * 21: `ConnectionMetadata.extractAddresses` and `ConnectionMetadata.movesTo`.
+ *
+ * 22: `SerializedError.isBadRequest`.
  */
-export const PACKAGE_LOAD_PROTOCOL_VERSION = 21;
+export const PACKAGE_LOAD_PROTOCOL_VERSION = 22;
 
 /**
  * What a load does about a published version's input contracts
@@ -707,6 +709,12 @@ export interface SerializedError {
    isManifestError?: boolean;
    /** A `PackageManifestError`'s status when it is not the default 424. */
    manifestStatus?: 400;
+   /**
+    * Set when the error originated as a plain `BadRequestError` (a load
+    * refusal of the package's text, such as a gate with no condition), so it
+    * answers 400 on the main thread too.
+    */
+   isBadRequest?: boolean;
    /** Errno fields, so the receiver can recognize a refused filesystem access. */
    errno?: SerializedErrno;
 }
