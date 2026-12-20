@@ -74,14 +74,15 @@ describe("a DuckLake attach's data path", () => {
       expect(r.attach()).toContain(`(${REFUSE})`);
    });
 
-   it("refuses on a read-write connection attach too", async () => {
+   it("attaches read-only for an operator look even when the connection is read-write", async () => {
       const r = recorder();
       await attachDuckLakeReadOnly(
          r.conn,
          "lake",
          withoutPath({ readOnly: false }),
       );
-      expect(r.attach()).toContain(REFUSE);
+      expect(r.attach()).toContain("(READ_ONLY true)");
+      expect(r.attach()).not.toContain("CREATE_IF_NOT_EXISTS");
    });
 
    it("adds nothing to a read-only attach, which never creates", async () => {

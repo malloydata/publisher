@@ -393,14 +393,16 @@ async function setManagedSearchPath(
 
 /**
  * Read-only DuckLake attach on a caller-owned session, for an operator path that
- * only looks (listing a storage destination's tables).
+ * only looks (listing a storage destination's tables). Read-only whatever the
+ * config's `readOnly` says: that flag is for serving the connection.
  */
 export async function attachDuckLakeReadOnly(
    connection: DuckDBConnection,
    dbName: string,
    ducklakeConfig: components["schemas"]["DucklakeConnection"],
 ): Promise<void> {
-   await attachDuckLake(connection, dbName, ducklakeConfig, {
+   await attachDuckLakeWithMode(connection, dbName, ducklakeConfig, {
+      readOnly: true,
       origin: "storage-destination",
    });
 }
