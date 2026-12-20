@@ -93,7 +93,7 @@ type ApiClassificationSummary = components["schemas"]["ClassificationSummary"];
  * (its new `servedRevision` and `sourceContentSha` among them), and which
  * path ran.
  */
-export type ReloadedPackage = {
+type ReloadedPackage = {
    metadata: ApiPackage;
    operational: ReturnType<Package["getOperationalFields"]>;
    mode: PackageReloadMode;
@@ -115,7 +115,7 @@ function reloadedSummary(pkg: Package): {
  * which overwrites on-disk edits. `unchanged` answers for a published version,
  * which is immutable: nothing is recompiled or re-fetched.
  */
-export type PackageReloadMode = "recompiled" | "reinstalled" | "unchanged";
+type PackageReloadMode = "recompiled" | "reinstalled" | "unchanged";
 
 /**
  * The environment's version rules, or a 503 naming it. A publish from a
@@ -155,7 +155,7 @@ function reinstallInPlaceRefused(packageName: string): PackageVersionError {
  * route, so it is not warned. Every request is still counted in
  * `publisher_deprecated_usage_total`.
  */
-export function warnPackagePatchDeprecated(
+function warnPackagePatchDeprecated(
    environmentName: string,
    packageName: string,
 ): void {
