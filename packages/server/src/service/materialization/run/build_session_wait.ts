@@ -19,10 +19,10 @@ const LONGEST_WAIT_MS = 2_147_483_647;
  * timer when that is `0`, none), in place of the interactive
  * `sessions.waitMs`. A build queued behind its connection's other builds is
  * admitted when one finishes, rather than failed after the interactive
- * wait. A stop or a run deadline ends the wait of every statement still
- * queued (the build scope's `waitSignal`, the run's signal), so a stopped
- * run settles at once; a statement that asks after the stop, the build's
- * cleanup, waits as before. Read as each statement asks. A connection's own
+ * wait. A stop or a run deadline ends the wait of a statement that carries
+ * the run's signal in its scope (a materialize build's CTAS); any other
+ * statement of a stopped build waits until a session comes free, then
+ * stops. Read as each statement asks. A connection's own
  * `buildStatementTimeoutMs` is not read: the scope spans every connection
  * a build touches, and the broker reads the wait without the connection.
  */

@@ -33,7 +33,7 @@ describe("optsOutOfPersist", () => {
       expect(withNote("#@ - persist")).toBe(false);
       expect(withNote("#@- persist")).toBe(false);
       expect(withNote("#@ -persisted")).toBe(false);
-      expect(withNote("#@ persist")).toBe(false);
+      expect(withNote("#(materialize)")).toBe(false);
    });
 });
 

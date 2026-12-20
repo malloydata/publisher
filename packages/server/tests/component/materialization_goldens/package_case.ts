@@ -43,6 +43,7 @@ import {
 } from "../../../src/test_helpers/conformance/package_runner";
 import {
    addressesOf,
+   fixedTextAddresses,
    GeneratedFiles,
    internalPlans,
    learnAddresses,
@@ -146,7 +147,17 @@ export async function runCase(c: GoldenCase): Promise<CaseGoldens> {
                planError =
                   error instanceof Error ? error.message : String(error);
             }
-            addresses = compiled ? addressesOf(compiled) : [];
+            // Each address under fixed connection identities: the same on
+            // every machine, whatever path the package's sandbox reads.
+            addresses = compiled
+               ? addressesOf(
+                    compiled,
+                    await fixedTextAddresses(
+                       compiled,
+                       await pkg.storedAddressPort(),
+                    ),
+                 )
+               : [];
             learnAddresses(normalizer, addresses);
 
             plan = {

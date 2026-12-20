@@ -22,6 +22,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { Environment } from "../../src/service/environment";
 import { parsePackageName } from "../../src/service/identity";
+import { writeRecordsIn } from "../../src/service/materialization/domain/serving_line";
 import type { MaterializationService } from "../../src/service/materialization/run/materialization_service";
 import { __setPackageLoadPoolForTests } from "../../src/package_load/package_load_pool";
 import type {
@@ -242,10 +243,10 @@ describe("an incremental source's boundary, read by the run service", () => {
       );
       const killed = await reseedKilledAfterSwap();
       expect(
-         (killed.metadata?.reseededTables as { table: string }[]).map(
-            (r) => r.table,
-         ),
-      ).toEqual(["events"]);
+         writeRecordsIn(killed.metadata ?? null)
+            .filter((r) => r.rebuilt)
+            .map((r) => [r.physicalTableName, typeof r.generation]),
+      ).toEqual([["events", "number"]]);
       await sql(
          `DELETE FROM ev WHERE id = 2 AND amt = 20.0 AND rowid = (SELECT max(rowid) FROM ev WHERE id = 2)`,
       );
@@ -255,6 +256,18 @@ describe("an incremental source's boundary, read by the run service", () => {
       await tick();
       const next = await build();
       expect(entryOf(next).refresh).toBe("full");
+      // The generation the killed run swapped in is never minted again.
+      const swapped = writeRecordsIn(killed.metadata ?? null).find(
+         (r) => r.rebuilt,
+      )!.generation!;
+      expect(entryOf(next).generation).toBeGreaterThan(swapped);
+      // The reseed's own commit settles it: the failed run's record
+      // forces no further seed.
+      await sql(
+         `INSERT INTO ev VALUES (4, date_trunc('second', LOCALTIMESTAMP - INTERVAL 1 MINUTE)::TIMESTAMP, 400.0)`,
+      );
+      await tick();
+      expect(entryOf(await build()).refresh).toBe("delta");
    });
 
    it("host: seeds, echoing no ledger, after a rebuild here swapped in and failed to commit, though the bound manifest records the older boundary", async () => {
@@ -277,6 +290,9 @@ describe("an incremental source's boundary, read by the run service", () => {
                sourceID: plan.sourceID,
                materializedTableId: "mt-events",
                physicalTableName: events.physicalTableName,
+               // A build after the seed's (generation 1, which the
+               // standalone run minted): the same one again is a re-send.
+               generation: 2,
                realization: "COPY",
             },
          ],
@@ -304,6 +320,9 @@ describe("an incremental source's boundary, read by the run service", () => {
                sourceID: plan.sourceID,
                materializedTableId: "mt-events",
                physicalTableName: events.physicalTableName,
+               // A build after the seed's (generation 1, which the
+               // standalone run minted): the same one again is a re-send.
+               generation: 2,
                realization: "COPY",
             },
          ],

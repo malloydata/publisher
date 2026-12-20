@@ -97,14 +97,14 @@ const ELIGIBILITY_REFUSALS_PER_REFUSED_SOURCE = 1;
 // time.
 const NOW_SOURCE = `##! experimental { persistence givens }
 given: ORG :: number is 1
-#@ persist
+#(materialize)
 source: recent is duckdb.sql("select 1 as id, now() as at") -> { where: at > now() - 1 day; select: id } extend { where: id = $ORG }
 `;
 
 const FREE_PARAMETER_SOURCE = `##! experimental { persistence parameters }
 source: orders is duckdb.sql("select 1 as id, 'a' as category")
 
-#@ persist
+#(materialize)
 source: by_category(x::number) is orders -> { group_by: category; aggregate: n is count() }
 `;
 
@@ -332,6 +332,7 @@ describe("the build loop's instruments", () => {
    ): BuildInstruction => ({
       sourceEntityId,
       materializedTableId: `mt-${physicalTableName}`,
+      generation: 1,
       physicalTableName,
       realization: "COPY",
    });

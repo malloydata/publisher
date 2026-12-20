@@ -50,11 +50,8 @@ describe("the neverLive contract", () => {
       }
    }
 
-   it("is derived from the resolved fallback: refuse (and the retired stale_ok, and an extract's fixed refuse), never live or none", () => {
+   it("is derived from the resolved fallback: refuse (and an extract's fixed refuse), never live or none", () => {
       expect(neverLiveOf({ fallback: "refuse" })).toEqual({ neverLive: true });
-      expect(neverLiveOf({ fallback: "stale_ok" })).toEqual({
-         neverLive: true,
-      });
       expect(neverLiveOf({ fallback: EXTRACT_FALLBACK })).toEqual({
          neverLive: true,
       });

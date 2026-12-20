@@ -95,6 +95,8 @@ import {
 } from "./connection_type";
 import { UnknownConnectionKeys } from "./address/stored_identity";
 import { storedAddressPortOf } from "./stored_address_port";
+import type { VersionFiles } from "./versions/package_content_hash";
+import { droppedEntryWarnings } from "./versions/version_file_hashes";
 import {
    readTargetContainers,
    readUpstreamSchemas,
@@ -2303,6 +2305,16 @@ export class Package implements LoadGatedPackage {
             withEntities: true,
             readWorkflows: { bundledSkillNames: BUNDLED_SKILL_NAMES },
             ...(versionId !== undefined ? { publishedVersion: true } : {}),
+            ...(versionId !== undefined
+               ? {
+                    version: {
+                       versionId,
+                       ...(inputs?.versionFiles
+                          ? { files: inputs.versionFiles }
+                          : {}),
+                    },
+                 }
+               : {}),
             ...(refreshSchemas ? { refreshSchemas: true } : {}),
             // A published version's inferred contract, captured from what
             // this compile reads (docs/inputs.md, §2).
@@ -2520,6 +2532,8 @@ export class Package implements LoadGatedPackage {
          modelPolicy,
       );
       pkg.dryRun = dryRun;
+      // What its tables' addresses fold for its files, as its load's did.
+      pkg.versionFiles = inputs?.versionFiles;
       pkg.compiledFrom = pkg.compiledFromOf(models, outcome.fileDigests);
       pkg.refreshesUpstreamSchemas = refreshSchemas;
       pkg.inputs = inputs?.contract
@@ -3315,10 +3329,38 @@ export class Package implements LoadGatedPackage {
          environmentName: this.environmentName,
          packageName: this.packageName,
          versionId: this.getVersionId(),
-         // No store keeps a version's file hashes yet: a published version
-         // folds its id wherever a source reads one of its files.
+         ...(this.versionFiles ? { files: this.versionFiles } : {}),
          unknownKeys: this.unknownConnectionKeys,
       });
+   }
+
+   /**
+    * The file manifest the published version it is was published with
+    * (`versions.files`); none for a version published before it was kept,
+    * whose sources fold its id.
+    */
+   private versionFiles: VersionFiles | undefined;
+
+   /** Set the manifest its version was published with. */
+   public useVersionFiles(files: VersionFiles | undefined): void {
+      this.versionFiles = files;
+   }
+
+   /**
+    * The version a load of it is, with its file manifest, for the load's
+    * text addresses (`LoadPackageRequest.version`); none when unversioned.
+    */
+   public storedAddressVersion(): {
+      version?: { versionId: string; files?: VersionFiles };
+   } {
+      const versionId = this.getVersionId();
+      if (versionId === undefined) return {};
+      return {
+         version: {
+            versionId,
+            ...(this.versionFiles ? { files: this.versionFiles } : {}),
+         },
+      };
    }
 
    /** See `BuildPlanPackage.plansProxiesAsHost`. */
@@ -4023,6 +4065,9 @@ export class Package implements LoadGatedPackage {
             ) ?? []),
          ...(this.workflows.skillsDirNotRead ? [SKILLS_DIR_NOT_READ] : []),
          ...(this.locationRefWarning ? [this.locationRefWarning] : []),
+         // What its publish removed from its tree: a link out of it,
+         // dangling or looping, or a special file.
+         ...droppedEntryWarnings(this.versionFiles),
          ...this.workflows.warnings,
          // A long-lived DuckDB attach on a database too small for one.
          ...sessionCapFindingsOf(this.malloyConfig).map(
@@ -4133,6 +4178,7 @@ export class Package implements LoadGatedPackage {
                ...(this.getVersionId() !== undefined
                   ? { publishedVersion: true }
                   : {}),
+               ...this.storedAddressVersion(),
                // Behind publishes, reloads and compiles: a connection edit's
                // re-derivations never hold a user's load up for more than
                // the one already running.

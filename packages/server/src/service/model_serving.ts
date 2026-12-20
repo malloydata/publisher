@@ -938,7 +938,7 @@ export class ModelServing {
     *   live (a join the table does not store) can refuse it.
     * - A query answered live is refused when a stored table on the queried
     *   source's chain is past its bound and its `freshness.fallback` refuses
-    *   (`refuse`, or the retired `stale_ok`), with `load-table-expired`; and
+    *   (`refuse`), with `load-table-expired`; and
     *   when it reaches an input bound to the refusal provider (through its
     *   source, any source it extends or joins, or any source it names): a
     *   `live` fallback answers live only over a bound upstream.
@@ -1123,8 +1123,7 @@ export class ModelServing {
 
    /**
     * Whether a stored answer stands for a table whose `freshness.fallback`
-    * refuses rather than answers live (`refuse`, or the retired
-    * `stale_ok`): a table it read, or, for a rollup, the rollup's own entry
+    * refuses rather than answers live (`refuse`): a table it read, or, for a rollup, the rollup's own entry
     * or its base's table. Such an answer is never retried on the warehouse
     * when its store fails (docs/freshness.md).
     */
@@ -1499,6 +1498,69 @@ export class ModelServing {
          columns: compiled.resultExplore.allFields.map((f) => f.name),
          reads,
       };
+   }
+
+   /**
+    * The SQL a query would run when a stored table answers it, prepared and
+    * never run, or undefined when it answers live: pinned, admitted,
+    * prepared, routed and governed exactly as {@link run} does, so a table
+    * past its window or not bound previews live as it runs live. `/compile`'s
+    * `includeSql` reads it, whose own compile cannot substitute a table the
+    * served copy reads. Uses the caller's surface, as set around it.
+    */
+   async routedSql(
+      audit: QueryAudit,
+      request: QueryRequest,
+      privileges: QueryPrivileges,
+   ): Promise<string | undefined> {
+      this.assertCompiled();
+      if (!this.host.modelMaterializer() || !this.host.modelDef()) {
+         return undefined;
+      }
+      const servedCopy = this.host.servedCopy();
+      const pinned = this.pin();
+      return withPinnedExtracts(pinned, async () => {
+         const startTime = performance.now();
+         const admission: AdmissionContext = {
+            audit,
+            request,
+            privileges,
+            startTime,
+            mode: simulationActive() ? "simulated" : pinned.snapshot.mode,
+         };
+         const admitted = await this.admit(admission);
+         const ctx: QueryContext = Object.assign(admission, {
+            target: queryTargetOf(request),
+         });
+         let prepared: Prepared;
+         let answer: Answer;
+         try {
+            prepared = await this.prepare(ctx);
+            answer = await this.route(
+               ctx,
+               prepared,
+               pinned,
+               admitted,
+               servedCopy,
+            );
+         } catch (error) {
+            throw this.preparationError(ctx, error);
+         }
+         if (answer.leg === "live") return undefined;
+         const governed = await this.govern(ctx, admitted, prepared, answer);
+         const routed = routedRead(
+            answer,
+            pinned,
+            this.host.withoutPreaggregateEntries(pinnedManifest(pinned)),
+         );
+         return preparedSQL(governed.runnable, {
+            givens: prepared.surfaceGivens,
+            buildManifest: routed.effectiveBuildManifest,
+            ...(answer.answer.virtualMap
+               ? { virtualMap: answer.answer.virtualMap }
+               : {}),
+         });
+      });
    }
 
    // ---- Stage 4: govern -------------------------------------------------

@@ -473,7 +473,7 @@ source: kids is duckdb.table('kids_raw') extend {
   measure: kid_amt is v.sum()
 }
 
-#@ persist
+#(materialize)
 source: parent is duckdb.table('orders_raw') extend {
   primary_key: id
   join_many: kids on kids.pid = id

@@ -54,7 +54,7 @@ given: ORG_ID :: number is 1
 
 source: orders is orders_pg.table('public.xt_orders')
 
-#@ persist name="xt_rows" refresh="incremental" watermark="batch" merge_key="order_id"
+#(materialize) name="xt_rows" refresh="incremental" watermark="batch" merge_key="order_id"
 source: order_rows is orders -> {
   group_by: order_id, org_id, batch
   aggregate: amount_total is amount.sum()

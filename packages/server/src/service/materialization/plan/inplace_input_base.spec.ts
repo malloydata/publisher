@@ -25,11 +25,7 @@ import {
    sourcesIn,
    targetsIn,
 } from "../../../test_helpers/materialization_test_fixtures";
-import {
-   buildSQLOf,
-   compilerBuildId,
-   computeSourceEntityId,
-} from "./addressing";
+import { buildSQLOf, compilerBuildId, plannedAddressOf } from "./addressing";
 
 const packages = planPackages();
 
@@ -97,10 +93,10 @@ async function planned(model: string | Record<string, string>) {
       return [...out].sort();
    };
    const address = (name: string) =>
-      computeSourceEntityId(
+      plannedAddressOf(
+         c,
+         sourcesIn(c)[idOf(name)].sourceID,
          sourcesIn(c)[idOf(name)],
-         c.connectionDigests,
-         targetsIn(c)?.[idOf(name)],
       );
    /** `reader`'s build SQL with `stored`'s table in the build manifest. */
    const buildSQL = (reader: string, stored: string) => {
@@ -226,17 +222,15 @@ source: pq is pa extend { dimension: c3 is lower(c2) } -> { group_by: c3 }`);
    );
 
    it(
-      "still builds from the warehouse over a #(materialize) source",
+      "reads a #(materialize) source's table, as one #(materialize) source over another does",
       async () => {
          const p = await planned(`#(materialize) name="pa"
 source: pa is raw -> { group_by: id, c }
 
 #@ persist name="pq"
 source: pq is pa extend { dimension: c2 is upper(c) } -> { group_by: c2 }`);
-         expect(p.dependsOn("pq")).toEqual([]);
-         const sql = p.buildSQL("pq", "pa");
-         expect(sql).toContain("Uptown Station");
-         expect(sql).not.toContain("pa_tbl");
+         expect(p.dependsOn("pq")).toEqual(["pa"]);
+         expect(p.buildSQL("pq", "pa")).toContain("pa_tbl");
       },
       { timeout: 30000 },
    );

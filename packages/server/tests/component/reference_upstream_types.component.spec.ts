@@ -49,10 +49,10 @@ source: raw is warehouse.sql("""
   ) AS t(cat, amt)
 """)
 
-#@ persist name="rt_a"
+#(materialize) name="rt_a"
 source: a is raw -> { select: cat, amt }
 
-#@ persist name="rt_b"
+#(materialize) name="rt_b"
 source: b is a -> { group_by: cat; aggregate: total is amt.sum() }
 `;
 
@@ -110,6 +110,7 @@ describe("a host's reference is checked against the nativeSchema it carries", ()
                sourceID: b.sourceID,
                materializedTableId: `mt-${table}`,
                physicalTableName: table,
+               generation: 1,
                realization: "COPY",
             },
          ],

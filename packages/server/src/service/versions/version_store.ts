@@ -19,6 +19,12 @@ import {
    hashPackageTreeWithFiles,
    type VersionFiles,
 } from "./package_content_hash";
+import { normalizePackageTree } from "./normalize_package_tree";
+import {
+   decodeVersionFiles,
+   versionFilesDiffer,
+   withDropped,
+} from "./version_file_hashes";
 import { isSemver, versionDirName } from "../../semver";
 import {
    type PackageManifestRead,
@@ -119,6 +125,27 @@ export interface LegacyTree {
 }
 
 /**
+ * A staged tree as a version places it: its content hash as fetched (a
+ * version republished from the same source keeps it, whatever normalizing
+ * changes), then the tree made plain (every link copied or removed), and the
+ * file manifest of the plain tree, read again only when normalizing changed
+ * it. What a publish keeps and a dry run of it loads with alike.
+ */
+export async function placeableTree(
+   stagingPath: string,
+): Promise<{ contentHash: string; files: VersionFiles }> {
+   const walked = await hashPackageTreeWithFiles(stagingPath);
+   const dropped = await normalizePackageTree(stagingPath);
+   const files = withDropped(
+      walked.files.refused.size > 0 || dropped.length > 0
+         ? (await hashPackageTreeWithFiles(stagingPath)).files
+         : walked.files,
+      dropped,
+   );
+   return { contentHash: walked.contentHash, files };
+}
+
+/**
  * The files of a package's versions, under the environment directory:
  *
  *  - `<pkg>/<dir>/` holds one version, written once and never changed. `<dir>`
@@ -165,9 +192,7 @@ export class VersionStore {
       try {
          const fetched = await downloader(stagingPath);
          const manifest = await readManifestVersion(stagingPath);
-         // One read of every file for both.
-         const { contentHash, files } =
-            await hashPackageTreeWithFiles(stagingPath);
+         const { contentHash, files } = await placeableTree(stagingPath);
          return {
             packageName,
             stagingPath,
@@ -332,7 +357,13 @@ export class VersionStore {
     */
    async restore(
       packageName: string,
-      expected: { versionId: string; dirName: string; contentHash: string },
+      expected: {
+         versionId: string;
+         dirName: string;
+         contentHash: string;
+         /** The manifest it was published with, when one was kept. */
+         fileManifest?: string | null;
+      },
       downloader: (stagingPath: string) => Promise<PackageFetched | void>,
    ): Promise<"placed" | "mismatch" | "failed"> {
       if (await this.isPlaced(packageName, expected.dirName)) return "placed";
@@ -357,7 +388,13 @@ export class VersionStore {
     */
    async fetchForRestore(
       packageName: string,
-      expected: { versionId: string; dirName: string; contentHash: string },
+      expected: {
+         versionId: string;
+         dirName: string;
+         contentHash: string;
+         /** The manifest it was published with, when one was kept. */
+         fileManifest?: string | null;
+      },
       downloader: (stagingPath: string) => Promise<PackageFetched | void>,
    ): Promise<StagedVersion | "mismatch" | "failed"> {
       let staged: StagedVersion;
@@ -371,9 +408,15 @@ export class VersionStore {
          });
          return "failed";
       }
+      // A file a link reaches is named by the content hash only by its
+      // target: the kept manifest holds its content.
+      const kept = decodeVersionFiles(expected.fileManifest);
+      const differ =
+         kept && staged.files ? versionFilesDiffer(kept, staged.files) : [];
       if (
          staged.versionId !== expected.versionId ||
-         staged.contentHash !== expected.contentHash
+         staged.contentHash !== expected.contentHash ||
+         differ.length > 0
       ) {
          logger.warn(
             "A missing version's location no longer holds what was published; it stays missing",
@@ -381,6 +424,9 @@ export class VersionStore {
                packageName,
                versionId: expected.versionId,
                fetchedVersion: staged.versionId,
+               ...(differ.length > 0
+                  ? { filesDiffer: differ.slice(0, 5) }
+                  : {}),
             },
          );
          await this.discard(staged);

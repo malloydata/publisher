@@ -38,7 +38,7 @@ batch it arrived in, which is exactly the situation `merge_key=` exists for.
 
 source: orders is orders_pg.table('public.ivm_orders')
 
-#@ persist name="ivm_rows" refresh="incremental" watermark="batch" merge_key="order_id"
+#(materialize) name="ivm_rows" refresh="incremental" watermark="batch" merge_key="order_id"
 source: order_rows is orders -> {
   group_by: order_id, batch
   aggregate: amount_total is amount.sum()

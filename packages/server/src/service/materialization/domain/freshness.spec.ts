@@ -96,12 +96,7 @@ describe("freshnessOf", () => {
    });
 
    it("keeps a table past its window and within its bound, stale, whatever its fallback", () => {
-      for (const freshnessFallback of [
-         "live",
-         "refuse",
-         "stale_ok",
-         undefined,
-      ] as const) {
+      for (const freshnessFallback of ["live", "refuse", undefined] as const) {
          const entry: FreshnessAwareManifestEntry = {
             tableName: "t",
             dataAsOf: asOf(7000),
@@ -211,24 +206,27 @@ describe("withDeclaredFreshness: the declaration alone decides", () => {
 });
 
 describe("refusesPastBound", () => {
-   it("is true for refuse and the retired stale_ok, false for live or none", () => {
+   it("is true for refuse, false for live or none", () => {
       expect(refusesPastBound("refuse")).toBe(true);
-      expect(refusesPastBound("stale_ok")).toBe(true);
       expect(refusesPastBound("live")).toBe(false);
       expect(refusesPastBound(undefined)).toBe(false);
    });
 });
 
 describe("freshness.fallback values", () => {
-   it("accepts live and refuse, and still reads the retired stale_ok", () => {
-      for (const value of ["live", "refuse", "stale_ok"]) {
+   it("accepts live and refuse", () => {
+      for (const value of ["live", "refuse"]) {
          expect(isFreshnessFallback(value)).toBe(true);
          expect(freshnessFallbackProblem(value)).toBeUndefined();
       }
    });
 
-   it("refuses the retired fail by name, and any other value", () => {
+   it("refuses the retired fail and stale_ok by name, and any other value", () => {
       expect(isFreshnessFallback("fail")).toBe(false);
+      expect(isFreshnessFallback("stale_ok")).toBe(false);
+      expect(freshnessFallbackProblem("stale_ok")).toContain(
+         '`freshness.fallback="stale_ok"` is no longer supported: write freshness.fallback="refuse"',
+      );
       expect(freshnessFallbackProblem("fail")).toBe(
          '`freshness.fallback="fail"` is no longer supported: remove it, or use "live" or "refuse"',
       );
@@ -298,9 +296,9 @@ describe("declaredFreshnessFacts", () => {
       expect(declaredFreshnessFacts({})).toBeUndefined();
    });
 
-   it("stamps the retired stale_ok as refuse", () => {
+   it("stamps a declared refuse", () => {
       expect(
-         declaredFreshnessFacts({ window: "a while", fallback: "stale_ok" }),
+         declaredFreshnessFacts({ window: "a while", fallback: "refuse" }),
       ).toEqual({ freshnessFallback: "refuse" });
    });
 });

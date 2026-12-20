@@ -259,21 +259,6 @@ export interface DatabaseFinding {
    message: string;
 }
 
-/**
- * `/status`'s `databases` entry: one per connection now (the name is kept
- * for the deprecation window), its catalog connection's sessions counted in.
- */
-export interface DatabaseStatus {
-   connections: DatabaseConnectionRef[];
-   open: number;
-   inUse: number;
-   waiting: number;
-   cap: number;
-   capEffective: number;
-   breaker: "closed" | "open";
-   findings?: DatabaseFinding[];
-}
-
 /** One pool's figures, for `/status`. */
 export interface PoolStatus {
    open: number;
@@ -383,7 +368,7 @@ interface Waiter<S> {
    member: Member<S>;
    /** The pool it is lent from. */
    cls: PoolClass;
-   /** Its lane: the lend's settings, the metrics and the 503's `lane`. */
+   /** Its lane: the settings it is lent with. */
    lane: Lane;
    path: string;
    k: number;
@@ -788,44 +773,6 @@ export class SessionBroker {
 
    // -- /status ------------------------------------------------------------
 
-   /** `/status`'s `databases` block, one entry per connection (kept for the deprecation window). */
-   status(): DatabaseStatus[] {
-      const out: DatabaseStatus[] = [];
-      for (const conn of this.sortedConns()) {
-         if (conn.role === "catalog") continue;
-         const catalog = this.catalogOf(conn);
-         const both = catalog ? [conn, catalog] : [conn];
-         const pools = (c: Conn<unknown>) =>
-            c.role === "attach"
-               ? 0
-               : this.sizeOf(c.current, "query") +
-                 (c.role === "catalog" ? 0 : this.sizeOf(c.current, "build"));
-         const effective = (c: Conn<unknown>) =>
-            c.role === "attach"
-               ? this.openOf(c)
-               : this.effectiveSize(c.current, "query") +
-                 (c.role === "catalog"
-                    ? 0
-                    : this.effectiveSize(c.current, "build"));
-         out.push({
-            connections: [this.refOf(conn)],
-            open: both.reduce((s, c) => s + this.openOf(c), 0),
-            inUse: both.reduce((s, c) => s + this.inUseOf(c), 0),
-            waiting: both.reduce((s, c) => s + this.waitingIn(c), 0),
-            cap:
-               conn.role === "attach"
-                  ? this.openOf(conn)
-                  : both.reduce((s, c) => s + pools(c), 0),
-            capEffective: both.reduce((s, c) => s + effective(c), 0),
-            breaker: both.some((c) => c.breakerCap !== undefined)
-               ? "open"
-               : "closed",
-            ...this.findingsOf(conn),
-         });
-      }
-      return out;
-   }
-
    /** `/status.connections`: each connection's pools, and its catalog connection's. */
    connectionStatus(): ConnectionStatus[] {
       const out: ConnectionStatus[] = [];
@@ -919,14 +866,6 @@ export class SessionBroker {
       return n;
    }
 
-   private inUseOf<S>(conn: Conn<S>): number {
-      let n = 0;
-      for (const gen of conn.gens.values()) {
-         n += gen.inUse.query + gen.inUse.build;
-      }
-      return n;
-   }
-
    private findingsOf<S>(conn: Conn<S>): { findings?: DatabaseFinding[] } {
       const standing = this.standingRefusals(conn);
       if (standing.length === 0) return {};
@@ -1003,7 +942,6 @@ export class SessionBroker {
                const p = this.poolStatus(conn, cls);
                return {
                   class: cls,
-                  lane: catalog ? "metadata" : cls,
                   inUse: p.inUse,
                   waiting: p.waiting,
                   capEffective: p.sizeEffective,
@@ -1118,12 +1056,6 @@ export class SessionBroker {
             : "query"
          : classOf(lane);
       const signal = scope?.signal;
-      // Only a wait under way when the run stops gives up: a statement that
-      // asks after it (the build's cleanup) waits as before.
-      const waitSignal =
-         scope?.waitSignal && !scope.waitSignal.aborted
-            ? scope.waitSignal
-            : undefined;
       const limits = this.limits();
       // A load's, publish's or bind's read waits until its own deadline;
       // every other caller, sessions.waitMs.
@@ -1158,7 +1090,6 @@ export class SessionBroker {
          const queue = gen.queues[cls];
          const wait: { timer?: ReturnType<typeof setTimeout> } = {};
          let onAbort: (() => void) | undefined;
-         let onWaitAbort: (() => void) | undefined;
          let settled = false;
          const waiter: Waiter<S> = {
             conn,
@@ -1193,8 +1124,6 @@ export class SessionBroker {
             detach: () => {
                clearTimeout(wait.timer);
                if (onAbort) signal?.removeEventListener("abort", onAbort);
-               if (onWaitAbort)
-                  waitSignal?.removeEventListener("abort", onWaitAbort);
                const at = queue.indexOf(waiter);
                if (at >= 0) queue.splice(at, 1);
             },
@@ -1225,15 +1154,6 @@ export class SessionBroker {
             };
             signal.addEventListener("abort", onAbort, { once: true });
          }
-         if (waitSignal) {
-            // Until the waiter settles with its lease: a login under way is
-            // abandoned as a scope signal's is (lendTo gives the lease back).
-            onWaitAbort = () => {
-               waiter.settle({ error: abortError(waitSignal) });
-               this.pump(conn);
-            };
-            waitSignal.addEventListener("abort", onWaitAbort, { once: true });
-         }
          this.pump(conn);
          if (queue.includes(waiter) && queue.length - 1 >= limits.queueMax) {
             waiter.settle({ error: this.exhausted(waiter, "queue_full") });
@@ -1253,15 +1173,13 @@ export class SessionBroker {
       this.recordWait(waiter, waitedMs);
       recordSessionExhausted(
          conn.connectionName,
-         waiter.lane,
-         cause,
          waiter.cls,
          conn.role === "catalog",
+         cause,
       );
       const queue = waiter.gen.queues[waiter.cls];
       const detail = {
          connection: waiter.member.connectionName,
-         lane: waiter.lane,
          class: waiter.cls,
          ...(conn.role === "catalog"
             ? { catalogConnection: true as const }
@@ -1672,10 +1590,9 @@ export class SessionBroker {
       waiter.waitRecorded = true;
       recordSessionWait(
          waiter.conn.connectionName,
-         waiter.lane,
-         waitedMs,
          waiter.cls,
          waiter.conn.role === "catalog",
+         waitedMs,
       );
    }
 

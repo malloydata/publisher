@@ -354,6 +354,7 @@ describe("reclaiming an archived version's tables", () => {
                sourceID: source!.sourceID,
                sourceEntityId: source!.sourceEntityId,
                physicalTableName: table,
+               generation: 1,
                realization: "COPY",
             },
          ] as never,
@@ -1453,7 +1454,7 @@ describe("reclaiming an archived version's tables", () => {
                "model.malloy": [
                   "##! experimental.persistence",
                   'source: base is warehouse.sql("SELECT 7 AS answer")',
-                  "#@ persist",
+                  "#(materialize)",
                   "source: summary is base -> { group_by: answer }",
                   "",
                ].join("\n"),
@@ -1839,6 +1840,17 @@ describe("reclaiming an archived version's tables", () => {
          expect(await tablesIn(env)).toEqual([]);
          expect(await targetsOf(swept.id)).toEqual([]);
          expect(await statusOf(swept.id)).toBe("FAILED");
+      });
+
+      it("marks a swept run that left no target open as repaired, so no later load reads its targets", async () => {
+         await publish("1.0.0", 1, "version", { detail: true });
+         const swept = await sweptRun("1.0.0");
+         expect(swept.metadata?.targetsRepaired).toBeUndefined();
+         await service.reclaimSweptRunTables(ENV, PKG);
+         expect(
+            (await repo.getMaterializationById(swept.id))?.metadata
+               ?.targetsRepaired,
+         ).toBe(true);
       });
 
       it("are dropped when another run derives the plan, and that run's own tables stay", async () => {
@@ -2602,6 +2614,7 @@ describe("the archive hook and the startup sweep, as main_server.ts wires them",
                sourceID: source.sourceID,
                sourceEntityId: source.sourceEntityId,
                physicalTableName: hostTable(version),
+               generation: 1,
                realization: "COPY",
             },
          ] as never,

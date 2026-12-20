@@ -30,7 +30,6 @@ const postgres = {
 function refusal(): ConnectionPoolExhaustedError {
    return ConnectionPoolExhaustedError.forSessions({
       connection: postgres.name,
-      lane: "metadata",
       class: "query",
       catalogConnection: true,
       cap: 4,
@@ -63,7 +62,12 @@ describe("POST /connections/test when the server has no database session", () =>
       expect(answer.headers?.["Retry-After"]).toBe("5");
       expect(answer.json).toMatchObject({
          reason: "CONNECTION_POOL_EXHAUSTED",
-         pool: { connection: postgres.name, lane: "metadata", cause: "cap" },
+         pool: {
+            connection: postgres.name,
+            class: "query",
+            catalogConnection: true,
+            cause: "cap",
+         },
       });
    });
 

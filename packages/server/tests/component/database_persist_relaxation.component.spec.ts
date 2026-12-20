@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// End-to-end proof for the database `#@ persist` authorize relaxation
+// End-to-end proof for the database `#(materialize)` authorize relaxation
 // (`assertDatabasePersistNotAuthorizeGated`'s `row_level` + `attributed`
 // branch, `materialization_eligibility.ts`). `materialization_eligibility.spec.ts`
 // and `build_plan_gate_classification.spec.ts` already pin the compile-time
@@ -10,7 +10,7 @@
 // artifact enforces the same row filter a live query would, over a REAL
 // compiled package with a REAL bound manifest, not a mock.
 //
-// A database `#@ persist` source with an unproven or rejected `#(authorize)`
+// A database `#(materialize)` source with an unproven or rejected `#(authorize)`
 // gate never builds at all; only the proven row_level + attributed shape
 // does. Every scenario below binds a manifest entry pointing at a
 // table that is NOT what the live query would read from (deliberately
@@ -19,7 +19,7 @@
 // applied on top of it.
 //
 // Every persist source here is a `query_source` (`X is <sql_select> -> {...}`)
-// rather than a bare `#@ persist` directly on a `sql_select`/`table`-typed
+// rather than a bare `#(materialize)` directly on a `sql_select`/`table`-typed
 // source. That is not an arbitrary style choice: an experiment against a bare
 // `duckdb.sql(...)` persisted directly (ungated, to isolate the variable) found
 // its database `buildManifest` substitution never engages at query time
@@ -176,7 +176,7 @@ source: base is duckdb.sql("""
 """)
 
 #(access_filter) org_id = $ORG
-#@ persist name="orders"
+#(materialize) name="orders"
 source: orders is base -> { select: org_id, amount } extend {}
 `,
          });
@@ -238,7 +238,7 @@ source: locked is duckdb.sql("""
   SELECT * FROM (VALUES (1, 10), (2, 20)) AS t(org_id, amount)
 """) extend {}
 
-#@ persist name="derived"
+#(materialize) name="derived"
 source: derived is locked extend {} -> { select: org_id, amount }
 `,
          });
@@ -283,7 +283,7 @@ source: base is duckdb.sql("""
 """)
 
 #(access_filter) org_id in $GROUPS
-#@ persist name="locked_out"
+#(materialize) name="locked_out"
 source: locked_out is base -> { select: org_id, amount } extend {}
 `,
          });
@@ -319,7 +319,7 @@ source: base is duckdb.sql("""
 """)
 
 #(access_filter) org_id = $ORG
-#@ persist name="orders"
+#(materialize) name="orders"
 source: orders is base -> { select: org_id, amount } extend {}
 `,
          });
@@ -377,10 +377,10 @@ source: raw is duckdb.sql("""
 """)
 
 #(access_filter) org_id = $ORG
-#@ persist name="base_orders"
+#(materialize) name="base_orders"
 source: base_orders is raw -> { select: org_id, amount }
 
-#@ persist name="rollup"
+#(materialize) name="rollup"
 source: rollup is base_orders -> { select: org_id, amount }
 `,
          });
@@ -441,7 +441,7 @@ source: member_b is duckdb.sql("""
 
 source: combo is compose(member_a, member_b)
 
-#@ persist name="comp"
+#(materialize) name="comp"
 source: comp is combo -> { select: org_id, amount }
 `,
          });
@@ -484,7 +484,7 @@ source: base is duckdb.sql("""
   SELECT * FROM (VALUES (1, 'org1', 10), (2, 'org2', 20)) AS t(id, org_id, amount)
 """)
 
-#@ persist name="orders"
+#(materialize) name="orders"
 #(access_filter) org_id = $ORG
 source: orders is base -> { select: id, org_id, amount } extend {
 }
@@ -531,7 +531,7 @@ source: base is duckdb.sql("""
 """)
 
 #(access_filter) org_id in $GROUPS
-#@ persist name="orders"
+#(materialize) name="orders"
 source: orders is base -> { select: id, org_id, amount }
 `,
          });
@@ -584,7 +584,7 @@ source: base is duckdb.sql("""
 """)
 
 #(access_filter) org_id = $ORG
-#@ persist name="orders"
+#(materialize) name="orders"
 source: orders is base -> { select: amount }
 `,
             }),

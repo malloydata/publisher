@@ -101,16 +101,11 @@ An interactive caller waits `sessions.waitMs` (default 10 s); a package load, a 
 wait until their own deadline ([§4](#4-the-catalog-connection)). A materialization or extract
 build's statement waits as long as a build statement may run (`sessions.buildStatementTimeoutMs`,
 60 min by default; with `0`, without limit), so builds past a connection's `build` pool queue and
-are admitted as others finish, rather than failing. Stopping the run, or its passing
-`materialization.runTimeoutSeconds`, ends the wait of every statement of the build still queued for a
-session when it lands, an extract's origin read and its attach included, so the run gives up its
-place under the scheduler's cap without waiting for a session. It cancels nothing already given a
-session but the statements that carry the run's signal ([materialization.md](materialization.md)). A
-statement that asks after the stop (the build's cleanup, such as dropping its staging table, or a read
-between two of the build's own checks for a stop) waits as before. From the
-swap of a table onto its served name the build finishes: a stop no longer ends a wait there. The
-longer wait covers every statement of the build, its catalog reads too, except a read that keeps its
-own shorter deadline. An interactive caller past its wait
+are admitted as others finish, rather than failing. Stopping the run ends the wait of a materialized
+table's build statement; any other statement of a stopped build waits until a session comes free.
+The longer wait covers every statement of the build, its catalog reads too, except a read that keeps
+its own shorter deadline. A run stopped, or past `materialization.runTimeoutSeconds`, while such a
+statement waits keeps its place until the wait ends. An interactive caller past its wait
 fails with `503 CONNECTION_POOL_EXHAUSTED` ([§5](#5-admission-the-queue-and-refusal)); a load or a
 publish that reaches its deadline answers `504 PACKAGE_LOAD_TIMEOUT` (§13), and a bind's read its own
 timeout.
@@ -348,7 +343,6 @@ carries `pool`:
 | `connection` | the connection's own name |
 | `class` | `query` or `build`: the pool it asked. A catalog read's is `query` |
 | `catalogConnection` | `true`, present only for a catalog read: refused by the connection's catalog connection |
-| `lane` | kept for the deprecation window beside `class`: `query`, `build`, or `metadata` for a catalog read |
 | `cap` | that pool's size in force (lowered while the breaker holds it down); for a connection test, the login burst |
 | `inUse`, `waiting` | the pool's sessions in use and callers waiting |
 | `waitedMs` | how long this caller waited |
@@ -363,9 +357,6 @@ carries `pool`:
 | `breaker` | the breaker is cooling down, and only a new login could serve it |
 | `login_rate` | the login token bucket is empty |
 | `total` | `sessions.total` is full |
-
-`lane` and `statements` stay listed in the enum for the deprecation window and are never sent; they
-are removed in a later release.
 
 A build or extract the broker refused records the same on its `SourceFailure`: `code:
 "connection_pool_exhausted"`, `retryAfterSeconds` and `pool`, with `retryable: true`. The v1 API's
@@ -610,10 +601,6 @@ with a long-lived attach is listed too, with its reservation and any refusal. Tw
 database are two entries; no credentials appear. A draft connection's throwaway catalog connection
 is not listed.
 
-**`/status.databases`** is still served for the deprecation window, now one entry per connection, its
-catalog connection's sessions counted in, with `cap` and `capEffective` the sums of its pools. It is
-deprecated: read `connections`.
-
 **The `pool` body** on `503 CONNECTION_POOL_EXHAUSTED` is in §5.
 
 **Metrics.** The instrument names are unchanged:
@@ -627,8 +614,7 @@ deprecated: read `connections`.
 
 The `connection` label is the connection's own name. The labels `class` (`query` or `build`) and
 `catalog` (`true` or `false`) say which pool, matching the body, where a catalog read is the `query`
-class on a catalog connection. `lane` is kept beside them for the deprecation window; a dashboard
-filtering `lane="metadata"` moves to `catalog="true"`. `publisher_db_sessions_cap_effective` is per
+class on a catalog connection. `publisher_db_sessions_cap_effective` is per
 pool (labels `connection`, `class`, `catalog`); `publisher_db_sessions_open` has `connection` and
 `catalog`. The metrics carry no environment label.
 

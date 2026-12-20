@@ -144,9 +144,8 @@ export interface CompiledBuildPlan<Finding = unknown> {
    >;
    /**
     * Each planned table's text address (`publisher-stored/1`), or why it has
-    * none, by sourceID: computed beside {@link addresses}, read by nothing
-    * until the flip. Absent when the plan was not given the package's
-    * answers (the load worker's plan).
+    * none, by sourceID: what {@link addresses} keys each table by, with the
+    * reason a table has none. Absent from a plan a spec assembles.
     */
    textAddresses?: Readonly<Record<string, string | { untextable: string }>>;
    /** Findings on the authored `#@` annotations (see annotation_reader). */

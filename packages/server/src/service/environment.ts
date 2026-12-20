@@ -200,8 +200,6 @@ import {
    simulateBuild,
    simulationNoteMessage,
    snapshotsChangingTables,
-   gateReadsOfSource,
-   queryFilterReadsOfQuery,
 } from "./materialization";
 import {
    ownedDuckDBCallsInFlight,
@@ -259,11 +257,13 @@ import {
 import type { UnloadCause } from "./versions/version_cache";
 import { versionSpellingKey } from "../semver";
 import { isVersionFault } from "./versions/load_fault";
+import { decodeVersionFiles } from "./versions/version_file_hashes";
 import { StatusSnapshot } from "./status_snapshot";
 import { recordedInliningLimit } from "./dialects/ducklake_inlining";
 import { getPackageLoadWorkerCount } from "../package_load/package_load_pool";
 import {
    PENDING_PLACEMENTS_DIR,
+   placeableTree,
    readManifestVersion,
    VersionStore,
 } from "./versions/version_store";
@@ -2273,12 +2273,6 @@ export class Environment {
          destinationConfig: () => this.getStorageDestinationMalloyConfig(),
          root: this.environmentPath,
          snapshotsChangingTables,
-         gateReads: (struct, modelDef) => gateReadsOfSource(struct, modelDef),
-         queryFilterReads: (runnable) =>
-            queryFilterReadsOfQuery(runnable, new Set(), {
-               fromStage: 0,
-               namedMeasures: true,
-            }),
       };
    }
 
@@ -7116,6 +7110,8 @@ export class Environment {
          hostOwned: boolean;
          contentHash?: string;
          gitRef?: string | null;
+         /** Its file manifest as published (`Version.fileManifest`). */
+         fileManifest?: string | null;
       },
       refreshSchemas: boolean = false,
       contractLocation?: string,
@@ -7217,6 +7213,10 @@ export class Environment {
                !ownerChanged
             ) {
                loaded = compiled;
+               // What its stored tables' addresses fold for its files.
+               compiled.useVersionFiles(
+                  decodeVersionFiles(version.fileManifest),
+               );
                // From here a record applied before the copy reaches the
                // cache is applied to it as well (applyBindingRecord).
                slot.copies.accepted = new WeakRef(compiled);
@@ -7367,7 +7367,11 @@ export class Environment {
    private compileVersionCopy(
       packageName: string,
       versionPath: string,
-      version: { versionId: string; contentHash?: string },
+      version: {
+         versionId: string;
+         contentHash?: string;
+         fileManifest?: string | null;
+      },
       refreshSchemas: boolean,
       inputs: PackageLoadInputs,
       manifest: Promise<FetchedManifest> | undefined,
@@ -7401,6 +7405,10 @@ export class Environment {
             ...(refreshSchemas ? { refreshSchemas } : {}),
             inputs: {
                ...inputs,
+               // What its stored tables' addresses fold for its files.
+               ...((files) => (files ? { versionFiles: files } : {}))(
+                  decodeVersionFiles(version.fileManifest),
+               ),
                // A check that does not finish keeps the verdicts of the
                // copy this load replaces.
                previousVerdicts:
@@ -8700,7 +8708,7 @@ export class Environment {
       // load, after every gate and publish check, so a refused publish and a
       // PATCH that re-runs the gates count nothing.
       recordAnnotationFindings(pkg.annotationFindingWarnings());
-      // The deprecated forms its warnings name (`storage=`, `stale_ok`).
+      // The deprecated forms its warnings name.
       recordDeprecatedFindings(pkg.getPackageMetadata().warnings);
       this.notifyPackageLoaded(pkg);
       // Serving, and a package that failed earlier is fixed without a restart.
@@ -8994,6 +9002,13 @@ export class Environment {
          const versionId = options.readVersion
             ? (await readManifestVersion(stagingPath)).versionId
             : undefined;
+         // The tree and the file manifest the publish would place, so its
+         // stored tables' text addresses fold the version's files by
+         // content, as the version's load and runs fold them.
+         const versionFiles =
+            versionId !== undefined
+               ? (await placeableTree(stagingPath)).files
+               : undefined;
          // As the version it would publish, so it is judged as the
          // versioned publish judges it (a scope: version package names its
          // tables per version).
@@ -9004,7 +9019,14 @@ export class Environment {
             {
                dryRun: true,
                ...(versionId !== undefined ? { versionId } : {}),
-               ...(options.inputs ? { inputs: options.inputs } : {}),
+               ...(options.inputs || versionFiles
+                  ? {
+                       inputs: {
+                          ...options.inputs,
+                          ...(versionFiles ? { versionFiles } : {}),
+                       },
+                    }
+                  : {}),
             },
          );
          try {

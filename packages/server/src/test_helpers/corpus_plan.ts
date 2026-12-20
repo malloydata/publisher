@@ -3,9 +3,10 @@
 
 /**
  * One persist-corpus model planned as a package load plans a model, and each
- * planned source's addressing under a fixed connection digest: the shared
- * core of the materialization corpus goldens and the address-parity spec,
- * which compares today's addresses with the ones the goldens recorded.
+ * planned source's addressing under a fixed connection identity and digest:
+ * the shared core of the materialization corpus goldens and the
+ * address-parity spec, which compares today's addresses with the ones the
+ * goldens recorded.
  */
 
 import {
@@ -15,13 +16,21 @@ import {
    Runtime,
    type URLReader,
 } from "@malloydata/malloy";
+import * as fs from "fs";
 import * as path from "path";
 import { pathToFileURL } from "url";
+import { UnknownConnectionKeys } from "../service/address/stored_identity";
+import type { StoredAddressPort } from "../service/materialization/domain/plan_input";
 import {
    buildSQLOf,
    compilerBuildId,
-   computeSourceEntityId,
 } from "../service/materialization/plan/addressing";
+import {
+   packageFileCandidates,
+   type StoredAddressInputs,
+   textAddressesOf,
+} from "../service/materialization/plan/text_addresses";
+import { storedAddressPortOf } from "../service/stored_address_port";
 import {
    collectModelBuildPlan,
    modelPlanArgs,
@@ -34,9 +43,62 @@ import { newCrossFileCompanions } from "../service/materialization/plan/material
 import { overlayKey } from "../service/overlay_key";
 import { type CorpusModel, HAMMER_URL } from "./persist_corpus";
 
-/** The digest every golden address is computed with, per connection. */
+/** The digest every golden compiler key is computed with, per connection. */
 export function fixedDigest(connectionName: string): string {
    return `golden-digest:${connectionName}`;
+}
+
+/** The stored identity every golden address is computed with, per connection. */
+export function fixedIdentity(connectionName: string): string {
+   return `golden-identity:${connectionName}`;
+}
+
+/**
+ * `port`'s answers for `compiled`'s text addresses, each connection's
+ * stored identity the fixed one ({@link fixedIdentity}), so an address is
+ * the same on every machine.
+ */
+export async function fixedAddressInputs(
+   compiled: Pick<CompiledBuildPlan, "addressReads" | "tables">,
+   port: StoredAddressPort,
+): Promise<StoredAddressInputs> {
+   const identities: Record<string, string> = {};
+   for (const { source } of Object.values(compiled.tables)) {
+      identities[source.connectionName] = fixedIdentity(source.connectionName);
+   }
+   const packageFiles = new Map<
+      string,
+      Awaited<ReturnType<StoredAddressPort["packageFiles"]>>
+   >();
+   for (const { connectionName, handle } of packageFileCandidates(
+      compiled.addressReads ?? {},
+   )) {
+      const files = await port.packageFiles(connectionName, handle);
+      if (files.length > 0) {
+         packageFiles.set(JSON.stringify([connectionName, handle]), files);
+      }
+   }
+   const { connectionIdentity: _i, packageFiles: _f, ...rest } = port;
+   return { port: rest, identities, packageFiles };
+}
+
+/**
+ * Each of `compiled`'s text addresses under the fixed identities
+ * ({@link fixedAddressInputs}), by sourceID; a table with none is left out.
+ */
+export async function fixedTextAddresses(
+   compiled: FinishedBuildPlan,
+   port: StoredAddressPort,
+): Promise<Record<string, string>> {
+   const computed = textAddressesOf(
+      compiled,
+      await fixedAddressInputs(compiled, port),
+   );
+   return Object.fromEntries(
+      Object.entries(computed).flatMap(([id, a]) =>
+         typeof a === "string" ? [[id, a]] : [],
+      ),
+   );
 }
 
 /** One planned source's addressing, as the build would compute it. */
@@ -61,10 +123,17 @@ export interface SourceAddressing {
    chainedBuildSQL?: string;
 }
 
-/** Each planned source's addressing, in build order, each source once. */
-export function addressesOf(compiled: CompiledBuildPlan): SourceAddressing[] {
+/**
+ * Each planned source's addressing, in build order, each source once:
+ * `fixed`, each address under the fixed identities
+ * ({@link fixedTextAddresses}), absent when the plan's own are.
+ */
+export function addressesOf(
+   compiled: CompiledBuildPlan,
+   fixed: Readonly<Record<string, string>> = {},
+): SourceAddressing[] {
    const digests = compiled.connectionDigests;
-   const fixed: Record<string, string> = {};
+   const fixedDigests: Record<string, string> = {};
    const seen = new Set<string>();
    const ordered: { source: PersistSource; reads: string[] }[] = [];
    for (const build of compiled.builds) {
@@ -72,7 +141,9 @@ export function addressesOf(compiled: CompiledBuildPlan): SourceAddressing[] {
          const source = compiled.tables[sourceID]?.source;
          if (!source || seen.has(sourceID)) continue;
          seen.add(sourceID);
-         fixed[source.connectionName] = fixedDigest(source.connectionName);
+         fixedDigests[source.connectionName] = fixedDigest(
+            source.connectionName,
+         );
          ordered.push({ source, reads: build.dependsOn[sourceID] ?? [] });
       }
    }
@@ -97,23 +168,14 @@ export function addressesOf(compiled: CompiledBuildPlan): SourceAddressing[] {
       };
       const target = compiled.tables[source.sourceID]?.target;
       try {
-         const folds = compiled.tableFolds;
-         // The upstream readings are folded on both sides: only the
-         // digest is fixed.
-         const realAddress = computeSourceEntityId(
-            source,
-            digests,
-            target,
-            folds,
-            compiled.upstreamSchemas,
-         );
-         const address = computeSourceEntityId(
-            source,
-            fixed,
-            target,
-            folds,
-            compiled.upstreamSchemas,
-         );
+         // Unkeyable: reported below.
+         buildSQLOf(source, { entries: {} }, target);
+         const planned = compiled.addresses?.[source.sourceID];
+         if (typeof planned !== "string") {
+            throw new Error(planned?.unaddressable ?? "no planned address");
+         }
+         const realAddress = planned;
+         const address = fixed[source.sourceID] ?? planned;
          const addressSQL = target
             ? target.sql
             : buildSQLOf(source, { entries: {} });
@@ -141,7 +203,7 @@ export function addressesOf(compiled: CompiledBuildPlan): SourceAddressing[] {
             address,
             realKey,
             key: keyIsSqlDigest
-               ? makeDigest(fixed[source.connectionName], addressSQL)
+               ? makeDigest(fixedDigests[source.connectionName], addressSQL)
                : undefined,
             ...(keyIsSqlDigest ? {} : { keyIsNotSqlDigest: true as const }),
             addressSQL,
@@ -273,6 +335,21 @@ async function planCorpusPackage(
    for (const [name, c] of model.connections) {
       connectionDigests[name] = await c.getDigest();
    }
+   // Each definition's text as the package's files hold it, each
+   // connection's identity the fixed one.
+   fs.mkdirSync(packagePath, { recursive: true });
+   const port = await storedAddressPortOf({
+      packagePath,
+      environmentName: "corpus",
+      packageName: relative[0],
+      versionId: undefined,
+      unknownKeys: new UnknownConnectionKeys(() => {}),
+      overlay: new Map(
+         [...model.files]
+            .filter(([url]) => url.startsWith(prefix))
+            .map(([url, text]) => [url.slice(prefix.length), text]),
+      ),
+   });
    // As a package's plan is: each `name=` its own table, before anything
    // reads an address, and every author collision refused.
    return finishBuildPlan(parts, {
@@ -280,5 +357,6 @@ async function planCorpusPackage(
       connections: new Map([...model.connections]),
       versionScoped: false,
       keepIncrementalUnbuildable: true,
+      storedAddress: await fixedAddressInputs(parts, port),
    });
 }
