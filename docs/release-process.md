@@ -349,7 +349,11 @@ once, labels the issue `needs-info`, and closes it after 14 days without a reply
   maintainer's approval: it is additive and opt-in (such as an optional request field and one new
   error code, off unless the host sends it), named in the plan, and carries a consumer row showing
   the consumer tolerates it.
-- At most one patch a day, and at most five fixes in one.
+- At most one patch a day, and at most five user-visible fixes in one. Only a change a user can
+  see counts. Behaviour-preserving work (a refactor, dead-code removal, tests, docs) that passes the
+  patch gates above rides without a slot: its ledger `fix-` step (the id prefix is what the count reads) carries `"userVisible": false`, and once
+  done it records the patch-gate pass in its evidence, or `ledger.mjs validate` fails. A change that
+  fails a patch gate is not behaviour-preserving, whatever its author calls it.
 - A fix that fails its rollout check is reverted in the next patch. A second failed fix for the same
   issue goes to a person.
 - A patch never carries a breaking changeset; the release check refuses one.
