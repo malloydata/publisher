@@ -12,6 +12,11 @@ import {
 } from "../secrets";
 import { newId, Row, rowRevision, rowTimestamps, updateRow } from "./rows";
 
+/** An error's message, or the thrown value as text. */
+function messageOf(err: unknown): string {
+   return err instanceof Error ? err.message : String(err);
+}
+
 export class ConnectionRepository {
    constructor(private db: CatalogDriver) {}
 
@@ -23,9 +28,12 @@ export class ConnectionRepository {
          );
          return rows.map(mapToConnection);
       } catch (err: unknown) {
-         const error = err as Error;
-         logger.error("Failed to get connections:", error.message);
-         throw error;
+         // As a field: winston (no splat format) drops a positional detail.
+         logger.error("Failed to get connections:", {
+            environmentId,
+            error: messageOf(err),
+         });
+         throw err;
       }
    }
 
@@ -90,9 +98,12 @@ export class ConnectionRepository {
             updatedAt: now,
          };
       } catch (err: unknown) {
-         const error = err as Error;
-         logger.error("Failed to create connection:", error.message);
-         throw error;
+         logger.error("Failed to create connection:", {
+            environmentId: connection.environmentId,
+            connectionName: connection.name,
+            error: messageOf(err),
+         });
+         throw err;
       }
    }
 
