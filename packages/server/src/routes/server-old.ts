@@ -328,7 +328,7 @@ export function registerLegacyRoutes(
             ),
          ),
       );
-      // GET queryData was removed in 0.29.0: POST sqlQuery takes its place.
+      // No GET queryData: POST sqlQuery takes the SQL in the body.
       app.post(
          `${prefix}/sqlQuery`,
          querySlots.middleware,
