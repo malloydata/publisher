@@ -117,6 +117,11 @@ Its files and lease are set in the process doc's
 - `regressionTest` and `rolloutCheck` are on each fix step: the test that reproduces the issue,
   and the check that confirms the fix downstream (`none beyond CI` when there is none). A
   platform-sensitive fix step also carries `"crossPlatform": true`.
+- `caps.fixes` counts a patch's user-visible `fix-` steps only. A behaviour-preserving step
+  (refactor, dead code, tests, docs) that passes the patch gates carries `"userVisible": false` and
+  rides without a slot; once `done` it must record the pass in `evidence`, as
+  `{ "patchGate": "pass", "run": "<link>" }`, or `ledger.mjs validate` fails. A change that fails a
+  patch gate is never marked this way: it is routed out.
 - `namedExceptions` lists each fix the maintainer let past a patch gate, with its `adds` list and
   its `consumerRow`; it is `[]` when there are none. `routedOut` lists each fix moved to another
   release, and why; it is present only when a fix was routed out.
