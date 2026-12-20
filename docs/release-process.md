@@ -70,7 +70,7 @@ minor completes with at most two rounds of questions.
 
 The plan is a file, `docs/plans/<minor>-plan.md`, opened as a PR so its review is on record. Plans
 live in `docs/plans/` in both this repository and the downstream service's. Copy
-[the template](releases/TEMPLATE-plan.md). It has sixteen parts, from scope to the last production
+[the template](plans/TEMPLATE-plan.md). It has sixteen parts, from scope to the last production
 check, and a rubric. After kickoff it is the record every agent reads. One plan covers a minor
 across both Publisher and its downstream consumer, so it names consumer steps and PR numbers, but no
 deployment cells, customers or metric values.
