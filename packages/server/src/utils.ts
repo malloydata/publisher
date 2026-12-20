@@ -302,8 +302,8 @@ export async function confinedPackagePath(
  * is the package root or inside it is read; anything else, a symlink inside
  * the package that leads out of it included, is refused with
  * {@link ImportOutsidePackageError} before the file is opened. Both sides are
- * realpath'd, so a package mounted as a symlink (watch mode) reads its own
- * files. A missing file inside the package fails as a missing file.
+ * realpath'd, so a package reached through a link (an older release's watch
+ * mount, or a symlinked temp directory) reads its own files. A missing file inside the package fails as a missing file.
  */
 export async function readPackageURL(
    packageRoot: string,

@@ -160,7 +160,7 @@ beforeAll(async () => {
 
    const dev = await s.environment("dev");
    const modelOf = (pkg: string) =>
-      path.join(dev.getEnvironmentPath(), pkg, "model.malloy");
+      path.join(dev.packageRoot(pkg), "model.malloy");
    await step(
       "02 unversioned reload that fails to compile (stale)",
       async () => {
