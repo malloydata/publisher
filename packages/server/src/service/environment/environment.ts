@@ -10,7 +10,6 @@ import { recordInputCheckDuration } from "../inputs/inputs_metrics";
 import { settings } from "../../settings";
 import {
    contractForms,
-   contractsMalloyText,
    ContractTypeUncheckedError,
    type DecodedContract,
    decodeContractInputs,
@@ -7056,8 +7055,6 @@ export class Environment {
       if (!contract || !loaded.capturedInputContract()) return undefined;
       return {
          contract: JSON.stringify(contract),
-         contractsMalloy: contractsMalloyText(contract),
-         capturedAt: contract.capturedAt,
       };
    }
 
@@ -7098,8 +7095,6 @@ export class Environment {
             {
                contentHash: version.contentHash ?? null,
                contract: JSON.stringify(contract),
-               contractsMalloy: contractsMalloyText(contract),
-               capturedAt: contract.capturedAt,
             },
          );
          this.storedCaptures.add(loaded);

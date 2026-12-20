@@ -15,6 +15,7 @@ import {
    initializeSchema,
    planColumnReconcile,
 } from "./schema";
+import { RETIRED_COLUMNS, shapeDifferences } from "./schema_shape";
 
 const TEST_DB_DIR = path.join(os.tmpdir(), "duckdb-column-reconcile-tests");
 
@@ -427,5 +428,76 @@ describe("planColumnReconcile", () => {
       expect(constrained.get("t.a")).toEqual(["PRIMARY KEY", "NOT NULL"]);
       expect(constrained.get("t.b")).toEqual(["PRIMARY KEY"]);
       expect(constrained.get("t.c")).toEqual(["CHECK"]);
+   });
+});
+
+describe("shapeDifferences and RETIRED_COLUMNS (#2851)", () => {
+   const col = (table: string, name: string): ColumnShape => ({
+      table_name: table,
+      column_name: name,
+      data_type: "VARCHAR",
+      is_nullable: true,
+      column_default: null,
+   });
+   const shape = (columns: ColumnShape[]) => ({
+      columns,
+      constrained: new Map<string, string[]>(),
+   });
+
+   it("accepts a store that has dropped a retired column, so the retiring release is a rollback target", () => {
+      for (const key of [
+         "packages.metadata",
+         "packages.manifest_path",
+         "version_contracts.contracts_malloy",
+         "version_contracts.captured_at",
+      ]) {
+         expect(RETIRED_COLUMNS.has(key)).toBe(true);
+      }
+      const declared = shape([
+         col("packages", "id"),
+         col("packages", "manifest_path"),
+         col("packages", "metadata"),
+         col("version_contracts", "contract"),
+         col("version_contracts", "contracts_malloy"),
+         col("version_contracts", "captured_at"),
+      ]);
+      expect(
+         shapeDifferences(
+            declared,
+            shape([
+               col("packages", "id"),
+               col("version_contracts", "contract"),
+            ]),
+         ),
+      ).toEqual([]);
+   });
+
+   it("still checks a retired column the store has", () => {
+      const declared = shape([
+         col("packages", "id"),
+         { ...col("packages", "manifest_path"), is_nullable: false },
+      ]);
+      expect(
+         shapeDifferences(
+            declared,
+            shape([col("packages", "id"), col("packages", "manifest_path")]),
+         ),
+      ).toEqual([
+         "packages.manifest_path (nullability on disk NULL, declared NOT NULL)",
+      ]);
+   });
+
+   it("still refuses a store missing a column that is not retired", () => {
+      const declared = shape([
+         col("packages", "id"),
+         col("packages", "manifest_path"),
+         col("packages", "name"),
+      ]);
+      expect(
+         shapeDifferences(
+            declared,
+            shape([col("packages", "id"), col("packages", "manifest_path")]),
+         ),
+      ).toEqual(["packages.name VARCHAR (column missing)"]);
    });
 });

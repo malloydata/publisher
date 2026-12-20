@@ -137,7 +137,6 @@ describe("deleting a package's row and retrieval's rows for it", () => {
       const pkg = await packages.createPackage({
          environmentId: env.id,
          name: "pkg",
-         manifestPath: "/tmp/env/pkg/publisher.json",
       });
       await seedRetrievalRows("env", "pkg");
       return { id: pkg.id, envId: env.id };
@@ -263,7 +262,6 @@ describe("deleting an environment's rows and retrieval's rows for it", () => {
       await packages.createPackage({
          environmentId: env.id,
          name: "pkg",
-         manifestPath: "/tmp/env/pkg/publisher.json",
       });
       return env.id;
    }
