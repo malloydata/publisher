@@ -347,6 +347,12 @@ of them:
   packages. The other heavy workflows (`connection-integration-tests.yml`, `store-migrations.yml`,
   `main-thread-regression.yml`, `skills-npm.yml`) already run only on the paths they test. Markdown
   under `skills/` is not documentation here: the skills bundle ships it.
+- **A draft runs the quick tier** (below). The spec lists every workflow a pull request triggers as
+  one whose suites wait for `ready_for_review` (each of its jobs but the quick tier, gates and
+  stand-ins guards on `github.event.pull_request.draft`) or one that runs on a draft as on a ready PR
+  (the `Release` check, the Trivy source scans, and the label-driven `cross-platform` and
+  `warehouse-conformance` suites), so a new heavy workflow has to choose. A draft that needs the full
+  run is marked ready, or takes the `cross-platform` label for macOS and Windows.
 
 ### Pinned driver resolutions
 

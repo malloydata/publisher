@@ -187,6 +187,7 @@ Runners are shared by every PR, `main` and the gates, so CI spends them only on 
 - **A documentation-only change skips the suites.** Every required check still reports, so the PR
   can merge; a doc a spec reads (`CHECKED_DOCS` in `scripts/ci/docs-only.mjs`) and Markdown under
   `skills/`, `packages/` or `examples/` are not documentation-only and run everything.
+- **A draft runs the quick tier only.** Marking it ready starts the full run on the same head.
 
 ### For PR authors
 

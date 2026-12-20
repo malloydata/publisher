@@ -303,3 +303,117 @@ describe("a documentation-only change", () => {
     expect(on.push["paths-ignore"]).toEqual(docs);
   });
 });
+
+/**
+ * Pull-request workflows that run a suite: on a draft each of their jobs is
+ * skipped, but those listed, which are the quick tier, a gate over skipped
+ * jobs, a stand-in for one, or a job that never runs on a pull request.
+ */
+const DRAFT_SKIPS: Record<string, string[]> = {
+  "build.yml": [
+    "test_gate",
+    "docs_checks",
+    "lint",
+    "lint_format",
+    "runtime_test_skipped",
+    "checkpoint",
+    "cross_platform_test",
+  ],
+  "app-playwright.yml": ["test_gate", "playwright"],
+  "connection-integration-tests.yml": ["connection-integration-tests"],
+  "image-scan.yml": ["published-image"],
+  "main-thread-regression.yml": [],
+  "skills-npm.yml": [],
+  "store-migrations.yml": [],
+};
+/**
+ * Pull-request workflows that run on a draft as on a ready PR: cheap checks, or
+ * a suite a person asks for with a label.
+ */
+const DRAFT_RUNS = [
+  "release-check.yml",
+  "security-scan.yml",
+  "cross-platform-nightly.yml", // the `cross-platform` label
+  "warehouse-conformance.yml", // the `warehouse-conformance` label
+];
+
+const DRAFT_GUARD =
+  /^(!github\.event\.pull_request\.draft|github\.event\.pull_request\.draft == false)$/;
+
+/**
+ * The top-level `&&` conjuncts an `if:` holds on a pull request: its one
+ * top-level `||` side that is not `github.event_name != 'pull_request'`, split
+ * on `&&`. A condition with any other `||` at the top has none, so a guard
+ * inside a disjunction does not count.
+ */
+function conjuncts(cond: string): string[] {
+  const body = cond
+    .trim()
+    .replace(/^\$\{\{\s*/, "")
+    .replace(/\s*\}\}$/, "")
+    .replace(/\s+/g, " ");
+  const split = (text: string, op: string) => {
+    const parts: string[] = [];
+    let depth = 0;
+    let start = 0;
+    for (let i = 0; i < text.length; i++) {
+      if (text[i] === "(") depth++;
+      else if (text[i] === ")") depth--;
+      else if (depth === 0 && text.startsWith(op, i)) {
+        parts.push(text.slice(start, i).trim());
+        start = i + op.length;
+      }
+    }
+    parts.push(text.slice(start).trim());
+    return parts;
+  };
+  const unwrap = (t: string) =>
+    /^\(.*\)$/.test(t) ? t.slice(1, -1).trim() : t;
+  const sides = split(body, " || ").filter(
+    (side) => side !== "github.event_name != 'pull_request'",
+  );
+  if (sides.length !== 1) return [];
+  return split(unwrap(sides[0]!), " && ").map(unwrap);
+}
+
+describe("a draft pull request", () => {
+  it("classifies every workflow a pull request triggers", () => {
+    const pr = FILES.filter((f) => wf(f).on?.pull_request !== undefined).sort();
+    expect(pr).toEqual([...Object.keys(DRAFT_SKIPS), ...DRAFT_RUNS].sort());
+  });
+
+  it.each(Object.keys(DRAFT_SKIPS))(
+    "%s runs its suites only once the PR is ready for review",
+    (file) => {
+      const w = wf(file);
+      expect(w.on.pull_request.types).toContain("ready_for_review");
+      for (const [id, job] of Object.entries(w.jobs)) {
+        if (DRAFT_SKIPS[file]!.includes(id)) continue;
+        const guarded = conjuncts(String(job.if ?? "")).some((c) =>
+          DRAFT_GUARD.test(c),
+        );
+        expect(`${file} ${id}: ${job.if ?? ""} guarded=${guarded}`).toEndWith(
+          "guarded=true",
+        );
+      }
+    },
+  );
+
+  it("runs only the server unit shards of the Linux suite", () => {
+    expect(wf("build.yml").jobs.cross_platform_test!.with!.unit_only).toBe(
+      "${{ github.event.pull_request.draft == true }}",
+    );
+    for (const [id, job] of Object.entries(
+      wf("cross-platform-tests.yml").jobs,
+    )) {
+      const cond = String(job.if ?? "");
+      if (
+        !cond.includes("inputs.linux") ||
+        !cond.includes("!inputs.skip_tests")
+      )
+        continue;
+      if (id === "linux_server_unit") continue;
+      expect(`${id}: ${cond}`).toContain("!inputs.unit_only");
+    }
+  });
+});
