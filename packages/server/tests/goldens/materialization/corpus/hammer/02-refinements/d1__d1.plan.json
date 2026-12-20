@@ -113,6 +113,7 @@
     "refusedSources": {},
     "sources": {
       "daily_orders@<hammer>/d1/d1.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "d1_daily"
         },
@@ -145,7 +146,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "1c18e73bc37a3997f1734e7b211b2c2361a79eab0258860864b5de33c55d2f3d",
+        "sourceEntityId": "28c9b7b0939de45a4da8cfbe7d1aaf87bbc341b116e9d3d66bddbab2f224e957",
         "sourceID": "daily_orders@<hammer>/d1/d1.malloy",
         "sql": "sha256:deb1411dd9bbc08f"
       }

@@ -217,6 +217,7 @@
     "refusedSources": {},
     "sources": {
       "deals@<hammer>/frpw/frpw.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "frpw_deals_t"
         },
@@ -253,11 +254,12 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "2485b1a18bf2d06376435e605ab6484e9e53eb88ad3e65e135be3ea92a1b37fc",
+        "sourceEntityId": "54ca58635fb51e88db51ea97550bebd1b351c559c0f86a5ccd7df0f813683941",
         "sourceID": "deals@<hammer>/frpw/frpw.malloy",
         "sql": "sha256:fa1b445f2356c066"
       },
       "w@<hammer>/frpw/frpw.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "frpw_w"
         },
@@ -282,7 +284,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "ad677b226dc500eab6e8a8d135cc323ac8e9313e4cae1ba3574055908a467b2f",
+        "sourceEntityId": "4d2ce8ce1ec284eebb073a76e5bef910073328990532fd46c4acd2d4e5d4d46c",
         "sourceID": "w@<hammer>/frpw/frpw.malloy",
         "sql": "sha256:0281fe9d76bc7604"
       }

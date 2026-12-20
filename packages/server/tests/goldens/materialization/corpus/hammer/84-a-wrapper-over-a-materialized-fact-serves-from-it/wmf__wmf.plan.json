@@ -181,6 +181,7 @@
     "refusedSources": {},
     "sources": {
       "_orders_fact@<hammer>/wmf/wmf.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "wmf_orders_fact"
         },
@@ -211,7 +212,7 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "f53e38ebc79dae53078691595c194b4e45f21c3a6a8284b4163b76abf28242c6",
+        "sourceEntityId": "f450065535a6f7a86a8072120c95397959008d08601b87e06b4f18d753187ca9",
         "sourceID": "_orders_fact@<hammer>/wmf/wmf.malloy",
         "sql": "sha256:6ef54ac9444e1bcc",
         "strippedTerms": [

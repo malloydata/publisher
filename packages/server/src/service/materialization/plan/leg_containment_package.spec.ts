@@ -12,6 +12,10 @@
  *    build writes.
  */
 
+import {
+   storedAddressFor,
+   withStoredAddress,
+} from "../../../test_helpers/text_address_packages";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
@@ -103,7 +107,7 @@ async function planPackage(
          });
          if (mode === "per-model parts") mergeBuildPlanParts(parts, own);
       }
-      return parts;
+      return await withStoredAddress(parts, dir);
    } finally {
       restore();
    }
@@ -113,6 +117,7 @@ async function planPackage(
 function outcome(parts: BuildPlanParts) {
    const packagePlan = derivePackagePlan(
       finishBuildPlan(parts, {
+         ...storedAddressFor(parts),
          connectionDigests: { duckdb: "digest" },
          connections: new Map(),
          versionScoped: false,

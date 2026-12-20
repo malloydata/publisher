@@ -5,8 +5,8 @@
 -- ==== source daily
 -- sourceID: daily@<hammer>/powi/powi.malloy
 -- connection: orders_pg
--- sourceEntityId: 72c8e7597aa004c6d27b153ae061c530acd6b3397aad171a8fbf9db0f13e8074
--- compiler key: 72c8e7597aa004c6d27b153ae061c530acd6b3397aad171a8fbf9db0f13e8074 (the sourceEntityId)
+-- sourceEntityId: 1bf3b74aaf8a23c57f4f6db174d4e95c29accee3abd625936a66628c6f745643
+-- compiler key: 72c8e7597aa004c6d27b153ae061c530acd6b3397aad171a8fbf9db0f13e8074
 -- build SQL:
 SELECT 
    base."order_date" as "order_date",
@@ -19,8 +19,8 @@ ORDER BY 1 desc NULLS LAST
 -- sourceID: rollup_wide@<hammer>/powi/powi.malloy
 -- connection: orders_pg
 -- reads: daily@<hammer>/powi/powi.malloy
--- sourceEntityId: 5080767c07613eb7c9cd94c81a4093ca10a07841e3ba8b2af57456dbd06d7937
--- compiler key: 5080767c07613eb7c9cd94c81a4093ca10a07841e3ba8b2af57456dbd06d7937 (the sourceEntityId)
+-- sourceEntityId: a668cd56de2a8f66b85b54ec59a7feec4c7d4e5c531317d0b31bc33ed3870abf
+-- compiler key: 5080767c07613eb7c9cd94c81a4093ca10a07841e3ba8b2af57456dbd06d7937
 -- build SQL:
 WITH __stage0 AS (
   SELECT 

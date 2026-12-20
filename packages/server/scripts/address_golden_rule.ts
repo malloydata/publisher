@@ -9,7 +9,9 @@
  * bumps a scheme or an epoch (a version constant of the address module, or
  * an entry of `DIALECT_EPOCHS`), or one of its changesets carries an
  * `address: shape-only` line naming the dialects whose SQL changed shape
- * only. The `upgrade-malloy` pull request falls under it like any other.
+ * only, or an `address: moved` line saying why every stored address moves
+ * (the 0.28.0 flip to the text address, whose scheme constant predates it).
+ * The `upgrade-malloy` pull request falls under it like any other.
  *
  * Self-attested: CI checks that the choice was made, not that it is right.
  * The cross-release captures catch a wrong `shape-only`.
@@ -44,6 +46,8 @@ export const BUMP_SITES: Readonly<Record<string, RegExp>> = {
 };
 
 const SHAPE_ONLY = /^[ \t]*address:[ \t]*shape-only[ \t]+\S/m;
+/** Every stored address moves, for the reason the line gives. */
+const MOVED = /^[ \t]*address:[ \t]*moved[ \t]+\S/m;
 
 export interface GoldenRuleInput {
    /** Every file the pull request changes. */
@@ -105,12 +109,17 @@ export function addressGoldenVerdict(
          return head !== undefined && head !== bumpValueOf(texts.base, re);
       });
    if (bumped) return undefined;
-   if (input.changesets.some((text) => SHAPE_ONLY.test(text))) return undefined;
+   if (
+      input.changesets.some((text) => SHAPE_ONLY.test(text) || MOVED.test(text))
+   ) {
+      return undefined;
+   }
    return (
       `This pull request changes ${goldens.length} golden(s) that record what a build writes ` +
       `(${goldens.slice(0, 3).join(", ")}${goldens.length > 3 ? ", …" : ""}). ` +
       "Say whether stored addresses follow: bump a scheme or a dialect's epoch " +
       "(docs/addressing-design.md §2), or add a changeset line " +
-      "`address: shape-only <dialects>` naming the dialects whose SQL changed shape only."
+      "`address: shape-only <dialects>` naming the dialects whose SQL changed shape only, " +
+      "or `address: moved <why>` when every stored address moves."
    );
 }

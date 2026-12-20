@@ -121,6 +121,7 @@
     "refusedSources": {},
     "sources": {
       "two_stage@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "two_stage"
         },
@@ -147,7 +148,7 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "921510abab0f740ae898b326a5a3b03a271691c3a156ffd02ece7916f74c78f0",
+        "sourceEntityId": "f58aeea53601060ef41472142cf69470ed74ce9f0cb42186f64123eca7e28c9e",
         "sourceID": "two_stage@<pkg>/m.malloy",
         "sql": "sha256:3bad007cf49c9676"
       }

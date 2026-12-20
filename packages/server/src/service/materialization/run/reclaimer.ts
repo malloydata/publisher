@@ -667,6 +667,79 @@ function activeWrites(listed: Materialization[], writer?: string): string[] {
 }
 
 /**
+ * The address flip's leftover sweep, decided (docs/addressing-design.md
+ * §4.1): for each database table committed run `runId` names, the staging
+ * and backup names (build_table_names.ts) derived from every other key any
+ * run of the package recorded the same table under. A crash part-way
+ * through a 0.27 build's swap left its copies under its old address's
+ * suffix, which no 0.28 build or drop names again. Read, never adopted: a
+ * record under another key only names what to drop. A table another run is
+ * writing now is left alone, since its copies may be that run's.
+ *
+ * For one release: removed in 0.29.0, with the old addresses it reads
+ * (deprecation:address-leftover-sweep).
+ */
+export function addressLeftovers(
+   runs: readonly Materialization[],
+   runId: string,
+): { connectionName: string; physicalTableName: string; names: string[] }[] {
+   const run = runs.find((m) => m.id === runId);
+   if (run?.status !== "MANIFEST_FILE_READY") return [];
+   const written = new Set(
+      activeWrites([...runs], runId).map(leafReferenceKey),
+   );
+   const out: {
+      connectionName: string;
+      physicalTableName: string;
+      names: string[];
+   }[] = [];
+   const seen = new Set<string>();
+   for (const entry of Object.values(run.manifest?.entries ?? {})) {
+      const { physicalTableName, connectionName } = entry;
+      if (!physicalTableName || !connectionName || entryDestination(entry)) {
+         continue;
+      }
+      const key = recordedTableKey(entry);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (written.has(leafReferenceKey(physicalTableName))) continue;
+      const current = new Set([
+         stagingNameOf(physicalTableName, entry.sourceEntityId),
+         backupNameOf(physicalTableName, entry.sourceEntityId),
+      ]);
+      const names = new Set<string>();
+      for (const other of runs) {
+         for (const recorded of reclaimableEntries(other)) {
+            if (
+               recorded.sourceEntityId === entry.sourceEntityId ||
+               // Recorded under the text address: a 0.28 build drops its own
+               // copies, so only a pre-flip key can have left one.
+               recorded.addressScheme !== undefined ||
+               entryDestination(recorded) ||
+               recordedTableKey(recorded) !== key
+            ) {
+               continue;
+            }
+            for (const name of [
+               stagingNameOf(physicalTableName, recorded.sourceEntityId),
+               backupNameOf(physicalTableName, recorded.sourceEntityId),
+            ]) {
+               if (!current.has(name)) names.add(name);
+            }
+         }
+      }
+      if (names.size > 0) {
+         out.push({
+            connectionName,
+            physicalTableName,
+            names: [...names].sort(),
+         });
+      }
+   }
+   return out;
+}
+
+/**
  * The key {@link tablesStillReferenced} holds a table segment under, so a
  * reclaim keeps any table a committed run names anywhere under that segment.
  */
@@ -1207,6 +1280,12 @@ type DropManifestEntries = Reclaimer["dropManifestEntries"];
  * the package still references.
  */
 export class Reclaimer {
+   /**
+    * The address leftovers this process has dropped, by environment,
+    * package, connection and name ({@link reclaimAddressLeftovers}).
+    */
+   private readonly sweptLeftovers = new Set<string>();
+
    constructor(
       private readonly deps: {
          repository: () => RunStore;
@@ -3051,6 +3130,142 @@ export class Reclaimer {
             }
          },
       );
+   }
+
+   /**
+    * The address flip's leftover sweep (docs/addressing-design.md §4.1),
+    * once run `runId` has committed: drop the staging and backup copies a
+    * crashed build left under another key of each table the run names
+    * ({@link addressLeftovers}), `DROP TABLE IF EXISTS` each. Decided and
+    * dropped under the package's run lock, from a fresh read of its runs, and
+    * only while `runId` is the newest run `reader` serves. Never drops a name
+    * the keep-set holds ({@link keepSet}): a table a committed run names,
+    * one an active run writes, one a loaded copy is bound to or a registered
+    * manifest names; nothing at all while a copy cannot say what it holds.
+    *
+    * Only where one physical table is built under two addresses: standalone
+    * Publisher, which reuses its names. A host that reuses physical names
+    * across addresses and rolls replicas drains 0.27 builds before any 0.28
+    * build runs, or this may drop an in-flight 0.27 build's backup, then its
+    * only served copy. For one release: removed in 0.29.0
+    * (deprecation:address-leftover-sweep). Best-effort: never throws.
+    * Answers the names dropped.
+    */
+   async reclaimAddressLeftovers(
+      environmentName: string,
+      packageName: string,
+      runId: string,
+      reader: ServingReader,
+   ): Promise<string[]> {
+      const dropped: string[] = [];
+      try {
+         const environmentId = await this.resolveEnvironmentId(environmentName);
+         const environment = await this.deps.host.getEnvironment(
+            parseEnvironmentName(environmentName),
+            false,
+         );
+         const connectionFor = await this.connectionResolverFor(
+            environment,
+            packageName,
+            reader.versionId ?? null,
+         );
+         await this.underRunLock(
+            environment,
+            environmentId,
+            packageName,
+            reader.versionId,
+            async () => {
+               const runs =
+                  (await readRunHistory(
+                     this.repository,
+                     environmentId,
+                     packageName,
+                  )) ?? [];
+               if (newestServingRun(runs, reader)?.id !== runId) return;
+               const leftovers = addressLeftovers(runs, runId);
+               if (leftovers.length === 0) return;
+               const kept = await this.keepSet(
+                  environment,
+                  environmentId,
+                  runs,
+                  {
+                     references: () => true,
+                     writer: runId,
+                  },
+               );
+               if ("unknownCopy" in kept) {
+                  logger.warn(
+                     "Keeping the copies a crashed build left under an old address: a loaded copy or a registered build manifest cannot say which tables it holds",
+                     { packageName, runId, copy: kept.unknownCopy },
+                  );
+                  return;
+               }
+               for (const table of leftovers) {
+                  const connection = await connectionFor(table.connectionName);
+                  if (!connection) continue;
+                  for (const name of table.names) {
+                     if (kept.keep.has(leafReferenceKey(name))) continue;
+                     // Dropped once already by this process: the old run
+                     // stays in history, so it would be named every commit.
+                     const sweptKey = JSON.stringify([
+                        environmentName,
+                        packageName,
+                        table.connectionName,
+                        name,
+                     ]);
+                     if (this.sweptLeftovers.has(sweptKey)) continue;
+                     try {
+                        await onWritableConnection(
+                           environment,
+                           table.connectionName,
+                           connection,
+                           (writable) =>
+                              DATABASE.drop(
+                                 {
+                                    connection: writable,
+                                    runOptions: dropRunSQLOptions(
+                                       environment,
+                                       table.connectionName,
+                                       environmentName,
+                                       packageName,
+                                       runId,
+                                    ),
+                                 },
+                                 { physicalTableName: name },
+                              ),
+                        );
+                        recordDropTables("success", "database", "reclaim");
+                        this.sweptLeftovers.add(sweptKey);
+                        dropped.push(name);
+                     } catch (err) {
+                        recordDropTables("failed", "database", "reclaim");
+                        logger.warn(
+                           "Could not drop a copy a crashed build left under an old address",
+                           {
+                              packageName,
+                              runId,
+                              physicalTableName: name,
+                              code: errorCodeOf(err),
+                           },
+                        );
+                     }
+                  }
+               }
+               if (dropped.length > 0) {
+                  logger.info(
+                     "Dropped the copies crashed builds left under an old address",
+                     { packageName, runId, tables: dropped },
+                  );
+               }
+            },
+         );
+      } catch (err) {
+         logger.warn(
+            "The sweep of copies left under an old address did not complete",
+            { packageName, runId, code: errorCodeOf(err) },
+         );
+      }
+      return dropped;
    }
 
    /**

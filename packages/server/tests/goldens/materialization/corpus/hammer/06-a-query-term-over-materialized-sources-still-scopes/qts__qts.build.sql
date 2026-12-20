@@ -5,8 +5,8 @@
 -- ==== source orders_all
 -- sourceID: orders_all@<hammer>/qts/qts.malloy
 -- connection: orders_pg
--- sourceEntityId: cc23d682c888b6f522ba261b7951ef52145a1b30b3f1b532ac237c9b5bed7777
--- compiler key: cc23d682c888b6f522ba261b7951ef52145a1b30b3f1b532ac237c9b5bed7777 (the sourceEntityId)
+-- sourceEntityId: a48b6dd2754d64b4edd1ccc77e25fb34091051f1171a032b84175c3c3bf1f5ac
+-- compiler key: cc23d682c888b6f522ba261b7951ef52145a1b30b3f1b532ac237c9b5bed7777
 -- build SQL:
 SELECT 
    base."amount" as "amount",
@@ -18,8 +18,8 @@ FROM (SELECT order_id, org_id, list_id, amount FROM public.qts_orders) as base
 -- ==== source vis_all
 -- sourceID: vis_all@<hammer>/qts/qts.malloy
 -- connection: orders_pg
--- sourceEntityId: 078aa0b9c4af42d0dbfe0de503073ec707e9dfd2ebd4b9d37772740cee5ae011
--- compiler key: 078aa0b9c4af42d0dbfe0de503073ec707e9dfd2ebd4b9d37772740cee5ae011 (the sourceEntityId)
+-- sourceEntityId: 46a15a0da2904b9709d53eea47c59a89687c9c6453ddb490adda1e5452c2cf24
+-- compiler key: 078aa0b9c4af42d0dbfe0de503073ec707e9dfd2ebd4b9d37772740cee5ae011
 -- build SQL:
 SELECT 
    base."list_id" as "list_id",

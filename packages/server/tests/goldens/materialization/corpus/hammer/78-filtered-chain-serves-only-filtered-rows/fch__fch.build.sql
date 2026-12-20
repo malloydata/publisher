@@ -5,7 +5,7 @@
 -- ==== source deals
 -- sourceID: deals@<hammer>/fch/fch.malloy
 -- connection: orders_pg
--- sourceEntityId: 236df6a74f584bdafe1071b6d0692bc163b8b7624800d74054b385d11d24afad
+-- sourceEntityId: 1f0ae27557f16668bc7d2377b5f5ba80c08e376171c873e78c79f6656fe19294
 -- compiler key: 0661ea6f1ff1c4b38c274b4742f96bac1ebcf1b6b2ef0dfe34c114274b6ff586
 -- build SQL:
 SELECT deal_id, amount, is_deleted, is_open FROM public.fch_deals
@@ -13,7 +13,7 @@ SELECT deal_id, amount, is_deleted, is_open FROM public.fch_deals
 -- ==== source pipeline_now
 -- sourceID: pipeline_now@<hammer>/fch/fch.malloy
 -- connection: orders_pg
--- sourceEntityId: 3cf1e97a12cdd2c16a7efae6a0df2f0dd4aba0fdf914b73e31a0ac03ed725260
+-- sourceEntityId: fe7be7acae31ae83b54b0e983656abf5fe6660c77b7b79b6aecc14b825ec265f
 -- compiler key: 0661ea6f1ff1c4b38c274b4742f96bac1ebcf1b6b2ef0dfe34c114274b6ff586
 -- build SQL:
 SELECT deal_id, amount, is_deleted, is_open FROM public.fch_deals

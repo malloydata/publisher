@@ -2090,6 +2090,7 @@ async function loadPackageInWorker(ctx: CompileContext) {
          ...(ctx.pkg.getVersionId() !== undefined
             ? { publishedVersion: true }
             : {}),
+         ...ctx.pkg.storedAddressVersion(),
          // The lint below reports the entities' findings, as a reload does.
          withEntities: true,
          replacement:

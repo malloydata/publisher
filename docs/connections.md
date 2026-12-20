@@ -185,9 +185,10 @@ Constraints:
   that read a BigQuery source through DuckDB — DuckDB's `BIGQUERY` secret authenticates with
   a service account key, not a token. Both cases are rejected with an explicit error.
 - If you also set the connection-level `fingerprint`, make it vary with the impersonated
-  identity: the fingerprint replaces the derived connection digest verbatim, and the derived
-  digest already incorporates the impersonation reference precisely so that two environments
-  with different identities never share persisted-table ids.
+  identity: the fingerprint replaces the derived connection digest verbatim. A stored table's
+  address does not read the fingerprint; its connection's stored identity incorporates the
+  impersonation reference, so two environments with different identities never share
+  persisted-table ids.
 
 ## BigQuery table and column descriptions (`dbmeta`)
 
@@ -974,6 +975,10 @@ gives that connection's persisted sources new identities, and they are built aga
 build. A connection that sets neither keeps the identity it had before. Together with the build
 bound above, this means raising a timeout that cancelled a build also rebuilds every persisted
 source on a connection without a `fingerprint`.
+
+## The principal and stored tables
+
+A connection's user, role, impersonated service account or auth client is its principal. The principal a connection runs as is not part of a stored table's identity, so one stored table serves every principal on the connection, built with what its first builder could see. A connection whose principals see different rows (warehouse row-level security, masking policies, authorized views) must not use stored tables, or must be split into one connection per visibility class. See [materialization.md](materialization.md#one-stored-table-serves-every-principal-on-a-connection).
 
 ## Credentials in API responses
 

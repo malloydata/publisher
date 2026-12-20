@@ -288,8 +288,7 @@ export async function compilePackageBuildPlan(
       keyCheckCompilers: keyChecks.keyCheckCompilers,
       keepIncrementalUnbuildable,
       ...upstreamReaderOf(pkg, "run"),
-      // A build's plan computes each table's text address beside its
-      // address, from the connections as built.
+      // Each table's text address, from the connections as built.
       ...(await storedAddressPortOf(pkg)),
    });
 }
@@ -321,6 +320,8 @@ export async function computeLoadPlan(
          planProxiesAsHost: pkg.plansProxiesAsHost?.() === true,
          extractReaderStored: (await pkg.extractReaderStored?.()) ?? [],
          ...upstreamReaderOf(pkg, "load"),
+         // The load's plan addresses each table as the run that builds it.
+         ...(await storedAddressPortOf(pkg)),
       });
       return derivePackagePlan(compiled, pkg.getMaterializationConfig());
    });
@@ -348,11 +349,6 @@ export function runLoadGateText(
    return loadGateText(packagePlan, judgement);
 }
 
-/**
- * Whether the package's tables are named per version: a published version
- * of a `scope: "version"` package (the run's `ownedVersionOf`). An
- * unversioned package writes an author's `name=` as given whatever its scope.
- */
 /** The package's answers for its tables' text addresses, when it gives them. */
 async function storedAddressPortOf(
    pkg: BuildPlanPackage,
@@ -361,6 +357,11 @@ async function storedAddressPortOf(
    return port ? { storedAddressPort: port } : {};
 }
 
+/**
+ * Whether the package's tables are named per version: a published version
+ * of a `scope: "version"` package (the run's `ownedVersionOf`). An
+ * unversioned package writes an author's `name=` as given whatever its scope.
+ */
 function versionOwnsTables(pkg: BuildPlanPackage): boolean {
    return (
       pkg.getPackageMetadata().scope === "version" &&

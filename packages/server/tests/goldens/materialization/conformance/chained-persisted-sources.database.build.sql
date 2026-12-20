@@ -5,8 +5,8 @@
 -- ==== source orders_base
 -- sourceID: orders_base@<pkg>/base.malloy
 -- connection: duckdb
--- sourceEntityId: 97cee6ed0a8888fb660e2e917f3c4f607e64b96bf1a7a16fb0fa46ef2a3c72ef
--- compiler key: 97cee6ed0a8888fb660e2e917f3c4f607e64b96bf1a7a16fb0fa46ef2a3c72ef (the sourceEntityId)
+-- sourceEntityId: 625a92a24c8b175a7f400c7ef78c7aa6cdb056d1b70180a27b8c66624be0e87d
+-- compiler key: 97cee6ed0a8888fb660e2e917f3c4f607e64b96bf1a7a16fb0fa46ef2a3c72ef
 -- build SQL:
 SELECT 
    base."region" as "region",
@@ -28,8 +28,8 @@ ORDER BY 3 desc NULLS LAST
 -- sourceID: orders_rollup@<pkg>/base.malloy
 -- connection: duckdb
 -- reads: orders_base@<pkg>/base.malloy
--- sourceEntityId: b6534da2ba5d208bc5b68eb2c803c48c2b7b07e91c58e988059c3ddd45063463
--- compiler key: b6534da2ba5d208bc5b68eb2c803c48c2b7b07e91c58e988059c3ddd45063463 (the sourceEntityId)
+-- sourceEntityId: f760b9f36e521801bfb129c868cf54b16e75acabc4c1a88aaff770e06fa6143c
+-- compiler key: b6534da2ba5d208bc5b68eb2c803c48c2b7b07e91c58e988059c3ddd45063463
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -68,8 +68,8 @@ ORDER BY 2 desc NULLS LAST
 -- sourceID: orders_rollup_x@<pkg>/rollup.malloy
 -- connection: duckdb
 -- reads: orders_base@<pkg>/base.malloy
--- sourceEntityId: 45a4da84fffc90542390bef0d62f1c943d873438f24950c85b63b050632755bd
--- compiler key: 45a4da84fffc90542390bef0d62f1c943d873438f24950c85b63b050632755bd (the sourceEntityId)
+-- sourceEntityId: e0c9454d868da83dae52c391aed1eda81671b08b5d81c60a3c4d7e58f89f14d6
+-- compiler key: 45a4da84fffc90542390bef0d62f1c943d873438f24950c85b63b050632755bd
 -- build SQL:
 WITH __stage0 AS (
   SELECT 

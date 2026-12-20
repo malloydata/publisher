@@ -5,7 +5,7 @@
 -- ==== source named
 -- sourceID: named@<hammer>/onx/onx.malloy
 -- connection: orders_pg
--- sourceEntityId: ef97927677a2ebbc7880fb96a8bd76de728a4f8a8ec784108fc1c9c6110089c8
+-- sourceEntityId: c67be44bb899edd36f8621c6ad6e137ad0a5e6f8eb11b39462173c75068fcbad
 -- compiler key: 79429f9e70eec112a3557fb48c642abb9f72202b0b25e95210ac406f00b2a5bc
 -- build SQL:
 SELECT 
@@ -18,8 +18,8 @@ ORDER BY 1 desc NULLS LAST
 -- ==== source z_daily
 -- sourceID: z_daily@<hammer>/onx/onx.malloy
 -- connection: orders_pg
--- sourceEntityId: 79429f9e70eec112a3557fb48c642abb9f72202b0b25e95210ac406f00b2a5bc
--- compiler key: 79429f9e70eec112a3557fb48c642abb9f72202b0b25e95210ac406f00b2a5bc (the sourceEntityId)
+-- sourceEntityId: 919e5d4cea76ce16cbf9062ca69821e3c6e6a0ac02099a6e3a2ff4cafeef2bc1
+-- compiler key: 79429f9e70eec112a3557fb48c642abb9f72202b0b25e95210ac406f00b2a5bc
 -- build SQL:
 SELECT 
    base."order_date" as "order_date",

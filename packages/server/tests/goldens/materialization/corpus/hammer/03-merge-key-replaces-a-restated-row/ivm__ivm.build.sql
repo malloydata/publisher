@@ -5,8 +5,8 @@
 -- ==== source order_rows
 -- sourceID: order_rows@<hammer>/ivm/ivm.malloy
 -- connection: orders_pg
--- sourceEntityId: 0590287a429e95b9a7f1c85100e5da24bf537419ecef8ac84d2556d481d83ee3
--- compiler key: 0590287a429e95b9a7f1c85100e5da24bf537419ecef8ac84d2556d481d83ee3 (the sourceEntityId)
+-- sourceEntityId: 1b9faef5bc16af973b499dcb17947f206cafbce4ec9a454f021b0d448f105b40
+-- compiler key: 0590287a429e95b9a7f1c85100e5da24bf537419ecef8ac84d2556d481d83ee3
 -- build SQL:
 SELECT 
    base."order_id" as "order_id",

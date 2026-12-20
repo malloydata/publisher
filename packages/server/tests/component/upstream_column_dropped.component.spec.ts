@@ -55,8 +55,10 @@ source: by_cat is warehouse.table('t') -> { group_by: cat; aggregate: total is a
 #@ persist
 source: by_n is warehouse.table('t') -> { group_by: cat; aggregate: n is count() }
 
+// Its own SQL too (a max beside the sum): sources that build the same SQL
+// share one table, and one table has one freshness.
 #(materialize) freshness.window="1s" freshness.fallback="live"
-source: by_cat_w_live is warehouse.table('t') -> { group_by: cat; aggregate: total is amt.sum() }
+source: by_cat_w_live is warehouse.table('t') -> { group_by: cat; aggregate: total is amt.sum(), top is amt.max() }
 // Its own SQL, so its own table: a table two sources share refuses only
 // when every one of them does.
 #(materialize) freshness.window="1s" freshness.fallback="refuse"

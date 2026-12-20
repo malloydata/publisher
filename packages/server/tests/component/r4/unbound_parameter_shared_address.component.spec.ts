@@ -3,12 +3,13 @@
 
 /**
  * An unbound parameter is one source's own: four unnamed database
- * `#@ persist` sources with the same SQL, so one content address, one with
- * an unbound parameter (`pc`), two whose parameters are bound by their
- * defaults (`pd`, `pe`), and one with none (`pb`). Through the real package
- * path (load, plan, build, bind, query): `pc` is refused `free_parameter`,
- * and the others plan, build one table and are served from it, equal to
- * live, with no warning that they share a table with a refused source.
+ * `#@ persist` sources with the same SQL, one with an unbound parameter
+ * (`pc`), two whose parameters are bound by their defaults (`pd`, `pe`), and
+ * one with none (`pb`). Their texts differ, so each has its own text
+ * address. Through the real package path (load, plan, build, bind, query):
+ * `pc` is refused `free_parameter`, and the others plan, each build its own
+ * table and are served from it, equal to live, with no warning that they
+ * share a table with a refused source.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -46,7 +47,7 @@ const QUERY = (from: string) =>
 const BOUND = ["pd", "pe", "pb"].map((s) => ({ source: s, malloy: QUERY(s) }));
 const UNBOUND = { source: "pc", malloy: QUERY("pc(x is 1)") };
 
-describe("an unbound parameter on one source of a shared database address", () => {
+describe("an unbound parameter on one of four sources of one SQL", () => {
    let restore: () => void;
    let loader: Awaited<ReturnType<typeof loadFixture>>;
    let fixture: LoadedFixture;
@@ -72,7 +73,7 @@ describe("an unbound parameter on one source of a shared database address", () =
       await freshLoadPool();
    });
 
-   it("refuses only the source with the unbound parameter, and plans the bound ones on one table", () => {
+   it("refuses only the source with the unbound parameter, and plans the bound ones a table each", () => {
       expect(fixture.buildErrors).toEqual({});
       const plan = fixture.pkg.getBuildPlan();
       expect(
@@ -84,13 +85,13 @@ describe("an unbound parameter on one source of a shared database address", () =
          new Set(
             Object.values(plan?.sources ?? {}).map((s) => s.sourceEntityId),
          ).size,
-      ).toBe(1);
+      ).toBe(3);
       expect(
          Object.values(plan?.refusedSources ?? {}).map(
             (r) => `${r.name}:${r.tier}:${r.reason}`,
          ),
       ).toEqual(["pc:database:free_parameter"]);
-      expect(fixture.built).toHaveLength(1);
+      expect(fixture.built).toHaveLength(3);
       expect(
          fixture.warnings.filter((w) =>
             (w.message ?? "").includes("shares its table"),

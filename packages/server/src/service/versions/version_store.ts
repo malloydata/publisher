@@ -125,6 +125,27 @@ export interface LegacyTree {
 }
 
 /**
+ * A staged tree as a version places it: its content hash as fetched (a
+ * version republished from the same source keeps it, whatever normalizing
+ * changes), then the tree made plain (every link copied or removed), and the
+ * file manifest of the plain tree, read again only when normalizing changed
+ * it. What a publish keeps and a dry run of it loads with alike.
+ */
+export async function placeableTree(
+   stagingPath: string,
+): Promise<{ contentHash: string; files: VersionFiles }> {
+   const walked = await hashPackageTreeWithFiles(stagingPath);
+   const dropped = await normalizePackageTree(stagingPath);
+   const files = withDropped(
+      walked.files.refused.size > 0 || dropped.length > 0
+         ? (await hashPackageTreeWithFiles(stagingPath)).files
+         : walked.files,
+      dropped,
+   );
+   return { contentHash: walked.contentHash, files };
+}
+
+/**
  * The files of a package's versions, under the environment directory:
  *
  *  - `<pkg>/<dir>/` holds one version, written once and never changed. `<dir>`
@@ -171,20 +192,7 @@ export class VersionStore {
       try {
          const fetched = await downloader(stagingPath);
          const manifest = await readManifestVersion(stagingPath);
-         // The content hash of the tree as fetched: a version republished
-         // from the same source keeps it, whatever normalizing changes.
-         const walked = await hashPackageTreeWithFiles(stagingPath);
-         const { contentHash } = walked;
-         // Then plain: every link copied or removed, before it is placed.
-         const dropped = await normalizePackageTree(stagingPath);
-         // The manifest is of the plain tree; read again only when
-         // normalizing changed it.
-         const files = withDropped(
-            walked.files.refused.size > 0 || dropped.length > 0
-               ? (await hashPackageTreeWithFiles(stagingPath)).files
-               : walked.files,
-            dropped,
-         );
+         const { contentHash, files } = await placeableTree(stagingPath);
          return {
             packageName,
             stagingPath,
