@@ -2184,7 +2184,15 @@ export class Package implements LoadGatedPackage {
             return [{ modelPath: model.modelPath, problems }];
          });
       } finally {
-         await closeMalloyConfig(malloyConfig).catch(() => undefined);
+         await closeMalloyConfig(malloyConfig).catch((err: unknown) => {
+            logger.debug(
+               "A package-scope compile's connections did not close",
+               {
+                  packageName,
+                  code: errorCodeOf(err),
+               },
+            );
+         });
       }
    }
 

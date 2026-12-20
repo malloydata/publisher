@@ -433,7 +433,14 @@ export class PackageMaterialization {
             inputs,
             fromWorker,
          );
-      } catch {
+      } catch (err) {
+         logger.warn(
+            "Package index reaches could not be recorded; each reads unknown",
+            {
+               packageName: this.owner.packageName(),
+               code: errorCodeOf(err),
+            },
+         );
          this.indexEntries = dimensions.map(
             ({ recorded: _, ...dimension }) => ({
                dimension,

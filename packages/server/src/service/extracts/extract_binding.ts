@@ -4859,8 +4859,16 @@ export class ExtractBinder {
          let compiled: CompiledExtractQuery | undefined;
          try {
             compiled = await this.compile(d, scan);
-         } catch {
+         } catch (err) {
             compiled = undefined;
+            logger.debug(
+               "An extract target's query did not compile for the plan",
+               {
+                  packageName: this.pkg.packageName,
+                  sourceName: d.sourceName,
+                  code: errorCodeOf(err),
+               },
+            );
          }
          // One whose origin could not describe it is planned for a build
          // while its query compiles; when it does not, nothing could build

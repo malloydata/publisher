@@ -3561,7 +3561,14 @@ export class EnvironmentStore
          manifest = await EnvironmentStore.reloadEnvironmentManifest(
             this.serverRootPath,
          );
-      } catch {
+      } catch (err) {
+         // Read as no local source; say why, or a malformed config looks
+         // like a package with none.
+         logger.warn("Could not read the config for a package's local source", {
+            environmentName,
+            packageName,
+            code: errorCodeOf(err),
+         });
          return undefined;
       }
       const location = manifest.environments
