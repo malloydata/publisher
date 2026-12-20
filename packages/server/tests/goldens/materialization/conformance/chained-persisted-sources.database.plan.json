@@ -1,76 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 30,
-              "line": 3
-            },
-            "start": {
-              "character": 0,
-              "line": 3
-            }
-          },
-          "url": "<pkg>/base.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"orders_base\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "base.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"orders_base\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "orders_base"
-      },
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 32,
-              "line": 9
-            },
-            "start": {
-              "character": 0,
-              "line": 9
-            }
-          },
-          "url": "<pkg>/base.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"orders_rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "base.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"orders_rollup\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "orders_rollup"
-      },
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 34,
-              "line": 3
-            },
-            "start": {
-              "character": 0,
-              "line": 3
-            }
-          },
-          "url": "<pkg>/rollup.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"orders_rollup_x\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "rollup.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"orders_rollup_x\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "orders_rollup_x"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "duckdb",
@@ -127,7 +57,6 @@
         "persist": {
           "name": "orders_base"
         },
-        "persistSynonym": true,
         "sourceID": "orders_base@<pkg>/base.malloy",
         "sourceName": "orders_base",
         "storedColumns": [
@@ -187,7 +116,6 @@
         "persist": {
           "name": "orders_rollup"
         },
-        "persistSynonym": true,
         "sourceID": "orders_rollup@<pkg>/base.malloy",
         "sourceName": "orders_rollup",
         "storedColumns": [
@@ -251,7 +179,6 @@
         "persist": {
           "name": "orders_rollup_x"
         },
-        "persistSynonym": true,
         "sourceID": "orders_rollup_x@<pkg>/rollup.malloy",
         "sourceName": "orders_rollup_x",
         "storedColumns": [
@@ -292,29 +219,7 @@
       "orders_rollup_x@<pkg>/rollup.malloy": "rollup.malloy"
     }
   },
-  "loadWarnings": [
-    {
-      "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"orders_base\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`); write `#(materialize) name=\"orders_base\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-      "model": "base.malloy",
-      "severity": "warn",
-      "subject": "orders_base"
-    },
-    {
-      "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"orders_rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`); write `#(materialize) name=\"orders_rollup\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-      "model": "base.malloy",
-      "severity": "warn",
-      "subject": "orders_rollup"
-    },
-    {
-      "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"orders_rollup_x\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`); write `#(materialize) name=\"orders_rollup_x\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-      "model": "rollup.malloy",
-      "severity": "warn",
-      "subject": "orders_rollup_x"
-    }
-  ],
+  "loadWarnings": [],
   "wirePlan": {
     "graphs": [
       {
@@ -357,6 +262,7 @@
     "refusedSources": {},
     "sources": {
       "orders_base@<pkg>/base.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "orders_base"
         },
@@ -383,11 +289,12 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "97cee6ed0a8888fb660e2e917f3c4f607e64b96bf1a7a16fb0fa46ef2a3c72ef",
+        "sourceEntityId": "625a92a24c8b175a7f400c7ef78c7aa6cdb056d1b70180a27b8c66624be0e87d",
         "sourceID": "orders_base@<pkg>/base.malloy",
-        "sql": "sha256:7ce750cd92b20304"
+        "sql": "sha256:5538f2bdc4e828f4"
       },
       "orders_rollup@<pkg>/base.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "orders_rollup"
         },
@@ -414,11 +321,12 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "b6534da2ba5d208bc5b68eb2c803c48c2b7b07e91c58e988059c3ddd45063463",
+        "sourceEntityId": "f760b9f36e521801bfb129c868cf54b16e75acabc4c1a88aaff770e06fa6143c",
         "sourceID": "orders_rollup@<pkg>/base.malloy",
-        "sql": "sha256:4616a35ab1d7a3d5"
+        "sql": "sha256:6ccf9c22a6c70b11"
       },
       "orders_rollup_x@<pkg>/rollup.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "orders_rollup_x"
         },
@@ -445,9 +353,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "45a4da84fffc90542390bef0d62f1c943d873438f24950c85b63b050632755bd",
+        "sourceEntityId": "e0c9454d868da83dae52c391aed1eda81671b08b5d81c60a3c4d7e58f89f14d6",
         "sourceID": "orders_rollup_x@<pkg>/rollup.malloy",
-        "sql": "sha256:24f37bab542ba050"
+        "sql": "sha256:15dad5cb86fdc000"
       }
     }
   }

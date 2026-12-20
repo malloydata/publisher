@@ -10,6 +10,7 @@ import * as fs from "fs/promises";
 import os from "os";
 import path from "path";
 import { pathToFileURL } from "url";
+import { ManifestBindFailedError } from "../../../errors";
 import { logger } from "../../../logger";
 import { ManifestEntry } from "../domain/types";
 import {
@@ -117,7 +118,7 @@ describe("fetchManifestEntries", () => {
       const dataAsOf = "2026-07-07T00:00:00.000Z";
       for (const sent of [
          { freshnessWindowSeconds: 3600, freshnessFallback: "refuse" },
-         { freshnessWindowSeconds: 3600, freshnessFallback: "stale_ok" },
+         { freshnessWindowSeconds: 3600, freshnessFallback: "refuse" },
          { freshnessFallback: "fail" },
          { freshnessFallback: "bogus" },
          { freshnessWindowSeconds: 0 },
@@ -176,6 +177,24 @@ describe("fetchManifestEntries", () => {
       expect(tableNameManifest).toEqual({ good: { tableName: "t1" } });
    });
 
+   it("refuses an entry whose table name is present and no string as an invalid manifest, never a TypeError", async () => {
+      for (const physicalTableName of [5, true, {}, ["t"]]) {
+         const file = await writeManifest({
+            entries: { bad: { sourceEntityId: "bad", physicalTableName } },
+         });
+         const error = await fetchManifestEntries(file).catch(
+            (e: unknown) => e,
+         );
+         expect(error, JSON.stringify(physicalTableName)).toBeInstanceOf(
+            ManifestUnusableError,
+         );
+         expect((error as ManifestUnusableError).problem).toBe("invalid");
+         // A fixed detail: the entry's key is the body's text, never quoted back.
+         expect((error as Error).message).toContain("physicalTableName");
+         expect((error as Error).message).not.toContain("bad");
+      }
+   });
+
    describe("digest: the sha256 of the bytes as stored", () => {
       const sha256 = (bytes: Uint8Array) =>
          createHash("sha256").update(bytes).digest("hex");
@@ -228,6 +247,7 @@ describe("fetchManifestEntries", () => {
          digest: createHash("sha256")
             .update(await fs.readFile(file, "utf8"))
             .digest("hex"),
+         bytes: (await fs.stat(file)).size,
       });
 
       const file2 = await writeManifest({});
@@ -237,12 +257,19 @@ describe("fetchManifestEntries", () => {
       });
    });
 
-   it("throws on malformed JSON", async () => {
+   it("throws on malformed JSON, naming no text of the file", async () => {
       const file = path.join(dir, "bad.json");
-      await fs.writeFile(file, "{ not json", "utf8");
-      await expect(fetchManifestEntries(file)).rejects.toThrow(
-         /Failed to parse build manifest/,
-      );
+      await fs.writeFile(file, '{ "internal-host-secret": nope', "utf8");
+      const error = (await fetchManifestEntries(file).catch(
+         (e: unknown) => e,
+      )) as ManifestUnusableError;
+      expect(error).toBeInstanceOf(ManifestUnusableError);
+      expect(error.problem).toBe("invalid");
+      expect(error.message).toMatch(/is not a JSON manifest/);
+      // The parser's text quotes the body; it stays in the cause, for the log.
+      expect(error.message).not.toContain("internal-host-secret");
+      expect(error.message).not.toMatch(/Unexpected|JSON\.parse|position/);
+      expect((error.cause as Error).message).toMatch(/JSON|Unexpected/);
    });
 
    it("throws when the file does not exist", async () => {
@@ -306,6 +333,28 @@ describe("fetchManifestEntries", () => {
 });
 
 describe("splitManifestEntries", () => {
+   it("binds a stored entry with the generation that last wrote its table, and one written before generations without", () => {
+      const split = splitManifestEntries(
+         {
+            current: {
+               sourceEntityId: "current",
+               physicalTableName: "orders_current",
+               connectionName: "wh",
+               builtAddress: "current",
+               generation: 4,
+            },
+            older: {
+               sourceEntityId: "older",
+               physicalTableName: "orders_older",
+               connectionName: "wh",
+            },
+         },
+         "test",
+      );
+      expect(split.tableNameManifest.current?.generation).toBe(4);
+      expect("generation" in split.tableNameManifest.older!).toBe(false);
+   });
+
    it("skips an entry with no table name rather than serving it", () => {
       // The split reads `physicalTableName` to decide an entry is servable, so a
       // malformed entry that carries no name must be dropped rather than bound to
@@ -331,6 +380,8 @@ describe("splitManifestEntries", () => {
          split.extractEntries.nameless,
          "an entry with no table name must not reach a serve binding either",
       ).toBeUndefined();
+      // Counted as left out, as an unusable name is, so a re-read that drops it is not taken for the whole manifest.
+      expect(split.skippedEntries).toEqual(["nameless"]);
    });
 
    it("logs a skipped entry, unless the split is quiet", () => {
@@ -586,6 +637,48 @@ describe("readLocationBounded on a gs:// location", () => {
          expect((error as { code?: unknown }).code).toBe(404);
       } finally {
          request.mockRestore();
+      }
+   });
+});
+
+describe("a location named in a read's or a bind's error", () => {
+   const SECRETS = ["SECRET1", "SECRET2", "SECRET3"];
+   const LOCATION = "gs://u:SECRET1@bucket/c.json?key=SECRET2#SECRET3";
+
+   it("is named without its userinfo, query or fragment when the read times out", async () => {
+      const { GoogleAuth } = await import("google-auth-library");
+      const { PassThrough } = await import("stream");
+      const request = spyOn(GoogleAuth.prototype, "request").mockImplementation(
+         (async () => ({ data: new PassThrough(), status: 200 })) as never,
+      );
+      try {
+         const error = (await readLocationBounded(LOCATION, {
+            maxBytes: 1024,
+            timeoutMs: 1,
+         }).catch((e: unknown) => e)) as Error;
+         expect(error.message).toContain("Timed out");
+         expect(error.message).toContain("gs://bucket/c.json");
+         for (const secret of SECRETS) {
+            expect(error.message).not.toContain(secret);
+         }
+      } finally {
+         request.mockRestore();
+      }
+   });
+
+   it("is named without its credential by a malformed manifest location, the cause a bind refusal quotes", async () => {
+      for (const location of [
+         "gs://u:SECRET1@bucket/",
+         "s3://u:SECRET1@bucket?key=SECRET2",
+      ]) {
+         const error = (await fetchManifestEntries(location).catch(
+            (e: unknown) => e,
+         )) as Error;
+         const quoted = new ManifestBindFailedError(location, error, false);
+         expect(error.message).toContain("Malformed manifest URI");
+         for (const secret of SECRETS) {
+            expect(`${error.message} ${quoted.message}`).not.toContain(secret);
+         }
       }
    });
 });

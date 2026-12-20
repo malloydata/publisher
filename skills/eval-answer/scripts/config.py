@@ -223,6 +223,10 @@ SCHEMA: dict[str, dict[str, Any]] = {
     # `turned_on_by`. Read through golden_rules.signoff, which falls back to a
     # person, and says so, for anything it cannot use.
     "signoff": {"by": str, "turned_on_by": str},
+    # The command `R decide` runs to serve each model for its reruns
+    # (eval-loop reference/keep-rule.md): `{side}` is `candidate` or
+    # `baseline`, `{candidate}` the candidate's id. $R_SERVE overrides it.
+    "optimize": {"serve": str},
 }
 
 BUILTIN: dict[tuple[str, str], Any] = {

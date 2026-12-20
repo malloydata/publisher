@@ -215,6 +215,7 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
          versions.set(key, {
             ...version,
             hostOwned: version.hostOwned === true,
+            owner: version.hostOwned === true ? "host:legacy" : "standalone",
             archived: false,
             archivedAt: null,
             promotedAt: null,
@@ -317,6 +318,17 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
          target.revision += 1;
          return { ...target };
       },
+      setVersionFiles: async (
+         environmentId: string,
+         packageName: string,
+         versionId: string,
+         fileManifest: string,
+      ) => {
+         const row = versions.get(
+            versionKey(environmentId, packageName, versionId),
+         );
+         if (row && !row.fileManifest) row.fileManifest = fileManifest;
+      },
       setVersionRestoreStatus: async (
          environmentId: string,
          packageName: string,
@@ -336,7 +348,11 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
          const target = versions.get(
             versionKey(environmentId, packageName, versionId),
          );
-         if (target) target.hostOwned = true;
+         if (target) {
+            target.hostOwned = true;
+            if (!target.owner?.startsWith("host:"))
+               target.owner = "host:legacy";
+         }
       },
       deleteVersion: async (
          environmentId: string,

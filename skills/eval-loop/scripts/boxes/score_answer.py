@@ -342,6 +342,10 @@ def rate(vs: list[dict[str, Any]], prefix: str) -> dict[str, Any]:
             f"{prefix}_pass_rate": score_rules.pass_rate(rows)}
 
 
+# The version of the rule below (an answer Scorecard's totals), to be stored beside each fact it makes.
+TOTALS_VERSION = 1
+
+
 def totals(verdicts: list[dict[str, Any]], settings: dict[str, Any]) -> dict[str, Any]:
     count = {s: sum(1 for v in verdicts if v["status"] == s) for s in (*STATUSES, UNDECIDED)}
     return {"items": len(verdicts), **count, "doubted": sum(1 for v in verdicts if v["doubted"]),

@@ -3,7 +3,7 @@
 
 /**
  * End to end, through the real package and environment: a database-tier
- * `#@ persist` and `#(materialize)` table storing `day`, `week`, `month`,
+ * `#(materialize)` and `#(materialize)` table storing `day`, `week`, `month`,
  * `quarter` and `year` truncations of a date (and of a timestamp) holds each
  * as the warehouse returned it, often a timestamp where Malloy declares a
  * `date`. That is the type its build wrote, so the bind's column read is no

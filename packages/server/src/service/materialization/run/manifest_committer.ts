@@ -15,7 +15,7 @@
  */
 
 import { errorCodeOf } from "../../../error_code";
-import { redactSecrets } from "../../../redaction";
+import { redactLocation, redactSecrets } from "../../../redaction";
 import { boundNativeSchemaOf, boundSchemaOf } from "../stored_column_types";
 import { logger } from "../../../logger";
 import { recordAutoLoadOutcome, recordRebind } from "./run_telemetry";
@@ -24,7 +24,9 @@ import { parseEnvironmentName } from "../../identity";
 import { resolveEnvironmentId } from "../../resolve_environment";
 import {
    newestIncrementalEntries,
-   reseededAfter,
+   rebuiltSince,
+   type WrittenGeneration,
+   writtenGenerationsIn,
    ServingReader,
    newestServingEntries,
    SUPERSEDED_TABLES_KEY,
@@ -46,13 +48,16 @@ import {
    entryDestination,
 } from "../domain/types";
 import { addressMoved } from "../domain/binding";
+import { entryGeneration, isGeneration, sameBuild } from "../domain/generation";
 import {
    fetchManifestEntries,
    MANIFEST_FETCH_TIMEOUT_MS,
    splitManifestEntries,
+   type FetchedManifest,
 } from "./manifest_loader";
 import { type RunLifecycle } from "./run_lifecycle";
 import { readRunHistory } from "./run_history";
+import { RESUME_OF_KEY } from "./run_resume";
 
 /**
  * What a run records when it reaches MANIFEST_FILE_READY about its manifest
@@ -130,6 +135,39 @@ export function notServed(
 }
 
 /**
+ * The manifest at `manifestLocation`, read again, when it holds nothing the
+ * bind would refuse: the bind's own entry check (`splitManifestEntries`, run
+ * by the read) left no entry out. Best-effort: a failed read or a refused
+ * entry drops the read, for the caller's snapshot.
+ */
+async function rereadBound(
+   manifestLocation: string,
+): Promise<FetchedManifest | undefined> {
+   const named = redactLocation(manifestLocation);
+   try {
+      // Bounded as a bind's fetch is: a blackholed store must not hold the
+      // run, and its build lane, until the SDK gives up.
+      const read = await fetchManifestEntries(manifestLocation, {
+         timeoutMs: MANIFEST_FETCH_TIMEOUT_MS,
+      });
+      if (read.skippedEntries?.length) {
+         logger.warn(
+            "Build upstream resolution: the bound manifest now holds an entry the bind refuses; using the manifest as bound",
+            { manifestLocation: named, skipped: read.skippedEntries.length },
+         );
+         return undefined;
+      }
+      return read;
+   } catch (err) {
+      logger.warn(
+         "Build upstream resolution: bound manifest fetch failed; ignoring",
+         { manifestLocation: named, code: errorCodeOf(err) },
+      );
+      return undefined;
+   }
+}
+
+/**
  * A run's manifest, from commit to serving: it commits the manifest a build
  * assembled, binds it into the package models, rebinds every loaded slot of a
  * package from the store, and reads back the committed manifests a later run
@@ -195,6 +233,13 @@ export class ManifestCommitter {
       metadata: Record<string, unknown>,
       serve?: (finish: (served: Served) => Promise<void>) => Promise<void>,
       serveTimeoutMs: number = AUTO_LOAD_TIMEOUT_MS,
+      /**
+       * The final write lands only while the package's `latest` is
+       * `version` (or unset), read in the same statement. When `latest` has
+       * moved off it, nothing is written and `moved` runs instead; it
+       * throws, and the run settles as the throw says.
+       */
+      whileLatest?: { version: string; moved: () => Promise<never> },
    ): Promise<Record<string, unknown>> {
       const manifest: BuildManifestResult = {
          builtAt: new Date().toISOString(),
@@ -230,14 +275,16 @@ export class ManifestCommitter {
          const write = async () => {
             const current = await this.repository.getMaterializationById(id);
             const superseded = current?.metadata?.[SUPERSEDED_TABLES_KEY];
-            // The deprecated inputs the run was created with: the final
-            // write replaces the metadata, so they are carried over too.
-            const deprecations = current?.metadata?.deprecations;
-            await this.deps.lifecycle.transition(id, "MANIFEST_FILE_READY", {
+            // The run it resumes: the final write replaces the metadata, so
+            // it is carried over too.
+            const resumeOf = current?.metadata?.[RESUME_OF_KEY];
+            const record = {
                completedAt: new Date(),
                manifest,
                metadata: {
-                  ...(deprecations !== undefined ? { deprecations } : {}),
+                  ...(resumeOf !== undefined
+                     ? { [RESUME_OF_KEY]: resumeOf }
+                     : {}),
                   ...metadata,
                   ...(superseded !== undefined
                      ? { [SUPERSEDED_TABLES_KEY]: superseded }
@@ -245,7 +292,23 @@ export class ManifestCommitter {
                   ...served.metadata,
                },
                ...(served.error !== undefined ? { error: served.error } : {}),
-            });
+            };
+            if (whileLatest === undefined) {
+               await this.deps.lifecycle.transition(
+                  id,
+                  "MANIFEST_FILE_READY",
+                  record,
+               );
+            } else if (
+               (await this.deps.lifecycle.transitionWhileLatest(
+                  id,
+                  "MANIFEST_FILE_READY",
+                  record,
+                  whileLatest.version,
+               )) === null
+            ) {
+               await whileLatest.moved();
+            }
          };
          if (this.deps.withTableLock && rowsReady) {
             await this.deps.withTableLock(
@@ -342,10 +405,17 @@ export class ManifestCommitter {
                   ? { contract: entry.contract }
                   : {}),
                ...(entry.builtAt ? { builtAt: entry.builtAt } : {}),
+               // The build that last wrote its table.
+               ...(isGeneration(entry.generation)
+                  ? { generation: entry.generation }
+                  : {}),
                // The address its build ran at: a bind declines it filed
                // under another (`address_moved`).
                ...(entry.builtAddress !== undefined
                   ? { builtAddress: entry.builtAddress }
+                  : {}),
+               ...(entry.addressScheme !== undefined
+                  ? { addressScheme: entry.addressScheme }
                   : {}),
                // The stored tables its build read, as a load from the store
                // binds them (manifest_loader.ts): read admission judges a
@@ -426,18 +496,35 @@ export class ManifestCommitter {
       return newestIncrementalEntries(list, reader, excludeId);
    }
 
-   /** See materialization_scope.ts, `reseededAfter`: over every run of the package. */
-   async reseededAfter(
+   /** See domain/serving_line.ts, `rebuiltSince`: over every run of the package. */
+   async rebuiltSince(
       environmentId: string,
       packageName: string,
       excludeId: string,
-   ): Promise<
-      (physicalTableName: string, builtAt: string | undefined) => boolean
-   > {
+   ): Promise<ReturnType<typeof rebuiltSince>> {
       const list =
          (await readRunHistory(this.repository, environmentId, packageName)) ??
          [];
-      return reseededAfter(list, excludeId);
+      return rebuiltSince(list, excludeId);
+   }
+
+   /**
+    * Every generation (domain/serving_line.ts, writtenGenerationsIn) every
+    * run of the package but `excludeId` wrote, whatever its status: its
+    * write records' and those of the targets a reclaim dropped, committed or
+    * not, which a standalone run mints past.
+    */
+   async writtenGenerations(
+      environmentId: string,
+      packageName: string,
+      excludeId: string,
+   ): Promise<WrittenGeneration[]> {
+      const list =
+         (await readRunHistory(this.repository, environmentId, packageName)) ??
+         [];
+      return list
+         .filter((m) => m.id !== excludeId)
+         .flatMap((m) => writtenGenerationsIn(m.metadata ?? null));
    }
 
    /**
@@ -499,6 +586,7 @@ export class ManifestCommitter {
          const merged: ManifestEntry = withoutForeignBuild(
             { ...unstamped },
             ref,
+            sourceEntityId,
          );
          for (const [key, value] of Object.entries(ref)) {
             if (value !== undefined) {
@@ -514,8 +602,9 @@ export class ManifestCommitter {
     * references. A reference is an IDENTITY, not a full copy. Upstream
     * entries are filled in DESCENDING precedence from:
     *   1. the `referenceManifest` in this call;
-    *   2. the package's BOUND manifest (`manifestLocation`), which lets a
-    *      worker that never built the upstream reuse its table;
+    *   2. the package's BOUND manifest (a signed https one as the bind read
+    *      it, any other read again from its location), which lets a worker
+    *      that never built the upstream reuse its table;
     *   3. this worker's most recent local manifest.
     * Each fills the fields a reference omits (sourceName, schema). Each step
     * is best-effort: a fetch/read failure leaves the entries as they are. A
@@ -524,7 +613,8 @@ export class ManifestCommitter {
     */
    async seedFromReferences(
       referenceManifest: ManifestReference[] | undefined,
-      pkg: { getPackageMetadata(): { manifestLocation?: string | null } },
+      pkg: { getReadableManifestLocation(): string | null },
+      snapshot: FetchedManifest | undefined,
       instructions: BuildInstruction[],
       store: {
          environmentId: string;
@@ -537,6 +627,7 @@ export class ManifestCommitter {
       await this.seedFromBoundManifest(
          carried,
          pkg,
+         snapshot,
          instructions,
          movedReferences(referenceManifest),
       );
@@ -553,40 +644,33 @@ export class ManifestCommitter {
    }
 
    /**
-    * Seed upstream reuse from the package's BOUND manifest (`manifestLocation`),
-    * so a worker that never built an upstream can still reuse its table. Adds
-    * bound upstreams not already carried and fills gaps in thin references; an
-    * explicit `referenceManifest` field always wins. Sources this build produces
-    * are skipped, and so are the addresses in `declined` (a reference the run
-    * declined, which the bound entry never stands in for) and a bound entry
-    * whose `builtAddress` is not its key (`address_moved`). Best-effort: a
-    * fetch failure is ignored. Mutates `carried`.
+    * Seed upstream reuse from the package's BOUND manifest, so a worker that
+    * never built an upstream can still reuse its table. A manifest bound from
+    * a signed link is recorded without its signature and cannot be read again,
+    * so it seeds from `snapshot`, the manifest the bind fetched; any other
+    * location, an ordinary https one included, is read again (and so is a
+    * signed one with no snapshot), and the snapshot stands in for a read that
+    * fails or holds an entry the bind refuses. A package whose content names a
+    * manifest this server may not read has none to seed from
+    * (Package.getReadableManifestLocation). Adds bound upstreams not already carried and fills gaps in thin
+    * references; an explicit `referenceManifest` field always wins. Sources
+    * this build produces are skipped, and so are the addresses in `declined`
+    * (a reference the run declined, which the bound entry never stands in
+    * for) and a bound entry whose `builtAddress` is not its key
+    * (`address_moved`). Best-effort. Mutates `carried`.
     */
    async seedFromBoundManifest(
       carried: Record<string, ManifestEntry>,
-      pkg: { getPackageMetadata(): { manifestLocation?: string | null } },
+      pkg: { getReadableManifestLocation(): string | null },
+      snapshot: FetchedManifest | undefined,
       instructions: BuildInstruction[],
       declined: ReadonlySet<string> = new Set(),
    ): Promise<void> {
-      const manifestLocation = pkg.getPackageMetadata().manifestLocation;
+      const manifestLocation = pkg.getReadableManifestLocation();
       if (!manifestLocation) return;
-      let fetched;
-      try {
-         // Bounded as a bind's fetch is: a blackholed store must not hold
-         // the run, and its build lane, until the SDK gives up.
-         fetched = await fetchManifestEntries(manifestLocation, {
-            timeoutMs: MANIFEST_FETCH_TIMEOUT_MS,
-         });
-      } catch (err) {
-         logger.warn(
-            "Build upstream resolution: bound manifest fetch failed; ignoring",
-            {
-               manifestLocation,
-               code: errorCodeOf(err),
-            },
-         );
-         return;
-      }
+      let fetched = snapshot?.credentialed ? snapshot : undefined;
+      fetched ??= (await rereadBound(manifestLocation)) ?? snapshot;
+      if (!fetched) return;
       // Storage entries carry their full shape; database ones are rebuilt from
       // the tableName manifest.
       const bound: Record<string, ManifestEntry> = {
@@ -601,6 +685,11 @@ export class ManifestCommitter {
                // Which build of an incremental table it is, for an extension
                // over it (incremental_upstream.ts).
                ...(e.builtAt ? { builtAt: e.builtAt } : {}),
+               // The build that last wrote it, which a run that carries it
+               // keeps.
+               ...(e.generation !== undefined
+                  ? { generation: e.generation }
+                  : {}),
                // The address it was built at, held to its key below.
                ...(e.builtAddress !== undefined
                   ? { builtAddress: e.builtAddress }
@@ -637,6 +726,7 @@ export class ManifestCommitter {
          const merged: ManifestEntry = withoutForeignBuild(
             { ...entry },
             existing,
+            eid,
          );
          for (const [key, value] of Object.entries(existing)) {
             if (value !== undefined) {
@@ -831,6 +921,11 @@ export function referenceManifestToEntries(
          ...(ref.dataAsOf ? { dataAsOf: ref.dataAsOf } : {}),
          // Which build of it a downstream's builtFrom names.
          ...(ref.builtAt ? { builtAt: ref.builtAt } : {}),
+         // Its generation, as the host echoed it: which build of it a
+         // downstream's builtFrom, and an extract's upstream, name.
+         ...(ref.generation !== undefined
+            ? { generation: ref.generation }
+            : {}),
          // The address it was built at (its own), carried onto the run's
          // manifest with the entry.
          ...(typeof ref.builtAddress === "string"
@@ -849,29 +944,31 @@ export function referenceManifestToEntries(
 }
 
 /**
- * `base` without the facts that name one build of the table when `ref` names
- * another: its `ledger` when `ref` carries another `builtAt`, and its
- * `builtAt` when `ref` carries a ledger entry another run advanced. The
+ * `base`, the entry filed at `address`, without the facts that name one
+ * build of the table when `ref` names another: its `ledger`, its `builtAt`,
+ * its `mergeKeyNotUnique` (a finding of
+ * one build of one table), its `builtAddress` and its `generation`. The
  * merged entry would otherwise carry one build's boundary beside another's
- * `builtAt`, and an extension over it would read that boundary as the build
- * it is (incremental_upstream.ts). Its `mergeKeyNotUnique`, a finding of one
- * build of one table, goes whenever `ref` names a build not shown to be
- * `base`'s: another `builtAt`, a ledger entry another run (or no named run)
- * advanced, or another table or connection; so does its `builtAddress`.
+ * generation, and an extension over it would read that boundary as the build
+ * it is (incremental_upstream.ts). Builds are compared by generation at the
+ * address they count at (domain/generation.ts, `sameBuild`), a reference that
+ * names none only by the clock-era facts it carries: another `builtAt`, or a
+ * ledger entry another run (or no named run) advanced. Another table or
+ * connection is never the same build either.
  */
 function withoutForeignBuild(
    base: ManifestEntry,
    ref: ManifestEntry,
+   address: string,
 ): ManifestEntry {
    const out = { ...base };
-   const otherBuiltAt =
-      ref.builtAt !== undefined && ref.builtAt !== base.builtAt;
-   const otherAdvance =
-      ref.ledger !== undefined &&
-      (ref.ledger.advancedBy === undefined ||
-         ref.ledger.advancedBy !== base.ledger?.advancedBy);
-   if (otherBuiltAt) delete out.ledger;
-   if (out.builtAt !== undefined && ref.builtAt === undefined && otherAdvance) {
+   const otherBuild =
+      entryGeneration(ref) !== undefined
+         ? !sameBuild({ entry: base, at: address }, { entry: ref, at: address })
+         : unnumberedOtherBuild(base, ref);
+   // What `ref` names of its own build replaces these as it is merged over.
+   if (otherBuild) {
+      delete out.ledger;
       delete out.builtAt;
    }
    const otherTable =
@@ -879,7 +976,7 @@ function withoutForeignBuild(
          ref.physicalTableName !== base.physicalTableName) ||
       (ref.connectionName !== undefined &&
          ref.connectionName !== base.connectionName);
-   if (otherBuiltAt || otherAdvance || otherTable) {
+   if (otherBuild || otherTable) {
       delete out.mergeKeyNotUnique;
    }
    // Another table's columns are not this one's: a reference that names
@@ -892,8 +989,28 @@ function withoutForeignBuild(
    // The address `base`'s table was built at says nothing of another table
    // or another build: left unknown, as the reference left it, rather than
    // claimed for a table whose build never supplied it.
-   if (otherTable || otherBuiltAt || otherAdvance) {
+   if (otherTable || otherBuild) {
       delete out.builtAddress;
+      delete out.generation;
    }
    return out;
+}
+
+/**
+ * Whether a reference that names no generation names another build than
+ * `base`, by the facts it does carry: another `builtAt`, or a ledger entry
+ * another run (or no named run) advanced.
+ * deprecation:stored-entry-without-generation
+ */
+function unnumberedOtherBuild(
+   base: ManifestEntry,
+   ref: ManifestEntry,
+): boolean {
+   const otherBuiltAt =
+      ref.builtAt !== undefined && ref.builtAt !== base.builtAt;
+   const otherAdvance =
+      ref.ledger !== undefined &&
+      (ref.ledger.advancedBy === undefined ||
+         ref.ledger.advancedBy !== base.ledger?.advancedBy);
+   return otherBuiltAt || otherAdvance;
 }

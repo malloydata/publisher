@@ -29,6 +29,10 @@ import { versionLineage } from "./0025_version_lineage";
 import { versionSeqUnique } from "./0026_version_seq_unique";
 import { runControlColumns } from "./0027_run_control_columns";
 import { settingsAndSecrets } from "./0028_settings_and_secrets";
+import { versionsOwner } from "./0029_versions_owner";
+import { syncs } from "./0030_syncs";
+import { versionFiles } from "./0031_version_files";
+import { materializationTargets } from "./0032_materialization_targets";
 import type { Migration } from "./migration";
 
 /**
@@ -67,4 +71,8 @@ export const MIGRATIONS: readonly Migration[] = [
    versionSeqUnique,
    runControlColumns,
    settingsAndSecrets,
+   versionsOwner,
+   syncs,
+   versionFiles,
+   materializationTargets,
 ];

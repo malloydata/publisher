@@ -19,7 +19,7 @@ import {
    throwIfLoadAborted,
 } from "./package_load_deadline";
 import { codesOfLines, joinLoadMessages } from "./annotation_reader";
-import { initFailedLine, redactSecrets } from "../redaction";
+import { initFailedLine, redactLocation, redactSecrets } from "../redaction";
 import { localPackageFingerprint } from "./configured_publish_retry";
 import crypto from "crypto";
 import * as fs from "fs";
@@ -48,12 +48,16 @@ import {
    ConnectionSaveError,
    EnvironmentNotFoundError,
    FrozenConfigError,
+   internalErrorToHttpError,
    messageWithFilesystemCause,
+   PackageArchiveInvalidError,
+   PackageFetchFailedError,
    PackageNotFoundError,
+   PackageVersionError,
+   PayloadTooLargeError,
    PublisherConfigError,
    withFilesystemPath,
    PackageLoadTimeoutError,
-   PackageVersionError,
 } from "../errors";
 import { getOperationalState, markNotReady, markReady } from "../health";
 import { errorCodeOf } from "../error_code";
@@ -137,6 +141,7 @@ import {
 import { trackBackgroundWork } from "./background_work";
 import type { PackageMemoryGovernor } from "./package_memory_governor";
 import { SERVER_VERSION } from "../version";
+import { PROCESS_BOOT_ID } from "../boot_id";
 import { destinationSessionsReady } from "./destination_sessions";
 import {
    duckDBMemoryOvercommit,
@@ -148,6 +153,7 @@ import type {
    EnvironmentAdmin,
    EnvironmentPeek,
    LoadedEnvironmentsReader,
+   MaterializationScheduleReader,
    McpExposureReader,
    PackageAdmin,
    ServerStatusBody,
@@ -155,6 +161,7 @@ import type {
    StatusReader,
 } from "./environment_ports";
 import {
+   assertNoGitHubQuery,
    isGitHubURL,
    isLocalPath,
    PackageSources,
@@ -164,8 +171,15 @@ import {
    parseGitHubUrl,
    resolvePackageLocation,
 } from "./package_sources";
+import { toPublicSync } from "./connection_public_view";
+import { refuseNestedSyncs, SyncService, type SyncPlan } from "./sync_service";
 import { sessionBroker } from "./sessions/instance";
-import { environmentKeyOf, type EnvironmentKey } from "./registry_keys";
+import {
+   environmentKeyOf,
+   type EnvironmentKey,
+   packageKeyOf,
+} from "./registry_keys";
+import { sha256Hex, short } from "./address/digest";
 type ApiEnvironment = components["schemas"]["Environment"];
 type ApiConnection = components["schemas"]["Connection"];
 /** A load failure's `codes`, when its message carries any (`[code]` lines). */
@@ -463,10 +477,9 @@ function validateEnvironmentAzureUrls(environment: ApiEnvironment): void {
    }
 }
 
-// Clear a prior mount target before (re)mounting. A symlink is unlinked, never
-// rm'd recursively, which could traverse into and damage the linked source.
-// Both mount modes call this so toggling watch mode across runs cannot leave
-// an entry that breaks the next mount.
+// Clear a prior mount target before placing a copy there. A link (an older
+// release's watch-mode mount) is unlinked, never rm'd recursively, which could
+// traverse into and damage the linked source.
 async function clearMountTarget(targetPath: string): Promise<void> {
    try {
       const stats = await fs.promises.lstat(targetPath);
@@ -677,6 +690,14 @@ interface EnvironmentHooks {
    packageRetiring:
       | ((environmentName: string, packageName: string) => Promise<void>)
       | null;
+   /**
+    * A package delete, holding the package's locks, before it removes
+    * anything: drops the tables its auto-runs built, and throws when any is
+    * left, so the delete fails closed. Takes the Environment itself.
+    */
+   packageReclaim:
+      | ((environment: Environment, packageName: string) => Promise<void>)
+      | null;
    versionArchived:
       | ((
            environmentName: string,
@@ -690,6 +711,21 @@ interface EnvironmentHooks {
            packageName: string,
            versionId: string,
         ) => void)
+      | null;
+   /**
+    * `latest` moved to `versionId`: one event for everything that follows a
+    * package's `latest`, fanned out to each listener added with
+    * {@link EnvironmentStore.addLatestMovedListener} (SD-F9(ii) stops the
+    * shared-table builds of every other version; SD-E6's scheduler re-arms
+    * the package-scoped schedule). A signal, called under the move's lock;
+    * never waits for a run to settle.
+    */
+   latestMoved:
+      | ((
+           environmentName: string,
+           packageName: string,
+           versionId: string,
+        ) => Promise<void>)
       | null;
    /**
     * An unarchive is about to put a version back in service. Takes the
@@ -758,6 +794,8 @@ const ATTACH_HOOK: {
       env.setPackageRetiringHook(
          hook && ((pkg) => hook(env.getEnvironmentName(), pkg)),
       ),
+   packageReclaim: (env, hook) =>
+      env.setPackageReclaimHook(hook && ((pkg) => hook(env, pkg))),
    versionArchived: (env, hook) =>
       env.setVersionArchivedHook(
          hook &&
@@ -775,6 +813,12 @@ const ATTACH_HOOK: {
          hook &&
             ((packageName, versionId) => hook(env, packageName, versionId)),
       ),
+   latestMoved: (env, hook) =>
+      env.setLatestMovedHook(
+         hook &&
+            ((packageName, versionId) =>
+               hook(env.getEnvironmentName(), packageName, versionId)),
+      ),
    owedReclaim: (env, hook) =>
       env.setOwedReclaimHook(
          hook &&
@@ -783,12 +827,17 @@ const ATTACH_HOOK: {
 };
 
 /** Handed to every Environment when it is created. */
-const PACKAGE_HOOKS = ["packageLoaded", "packageRetiring"] as const;
+const PACKAGE_HOOKS = [
+   "packageLoaded",
+   "packageRetiring",
+   "packageReclaim",
+] as const;
 
 /** Picked up when an Environment's version registry is bound. */
 const VERSION_HOOKS = [
    "versionArchived",
    "versionDeleted",
+   "latestMoved",
    "versionUnarchived",
    "owedReclaim",
 ] as const;
@@ -912,14 +961,22 @@ export class EnvironmentStore
    private started = false;
    private isInitialized: boolean = false;
    public storageManager: StorageManager;
+   /** The syncs of this store's environments. */
+   public readonly syncs = new SyncService(() =>
+      this.storageManager.getRepository(),
+   );
    /** Brings a package location (git, GCS, S3, Azure, local, zip) to disk. */
    private packageSources: PackageSources;
    private memoryGovernor: PackageMemoryGovernor | null = null;
+   /** The standalone scheduler, once one runs. */
+   private scheduleReader: MaterializationScheduleReader | undefined;
    private hooks: EnvironmentHooks = {
       packageLoaded: null,
       packageRetiring: null,
+      packageReclaim: null,
       versionArchived: null,
       versionDeleted: null,
+      latestMoved: null,
       versionUnarchived: null,
       owedReclaim: null,
       packageDeleted: null,
@@ -927,10 +984,12 @@ export class EnvironmentStore
    };
 
    /**
-    * Environments (from `PUBLISHER_WATCH`) whose package directories under
-    * `publisher_data/<env>/` are symlinks to the local sources rather than
-    * copies, so source edits live-reload. The default copy keeps source and
-    * served package decoupled. Remote locations always copy.
+    * Environments (from `PUBLISHER_WATCH`) whose local-directory packages are
+    * served from their source directories, where they are, so source edits
+    * live-reload (Environment.setLiveRoot). Nothing is written under
+    * `publisher_data/<env>/` for them. Elsewhere a package is a copy, which
+    * keeps source and served package decoupled. Remote locations always
+    * copy.
     */
    private inPlaceEnvs = new Set<string>();
 
@@ -999,17 +1058,6 @@ export class EnvironmentStore
       return this.initialization;
    }
 
-   /** True if this env should mount package dirs in place (symlinks). */
-   public isInPlace(environmentName: string): boolean {
-      return this.inPlaceEnvs.has(environmentName);
-   }
-
-   /** Add an env to in-place mode at runtime. Caller is responsible for
-    *  triggering a re-mount if the env was already loaded with copies. */
-   public markInPlace(environmentName: string): void {
-      this.inPlaceEnvs.add(environmentName);
-   }
-
    /**
     * Attach (or detach with `null`) the shared {@link PackageMemoryGovernor},
     * for existing and future Environments, so back-pressure is process-wide.
@@ -1048,6 +1096,60 @@ export class EnvironmentStore
       hook: EnvironmentHooks["packageRetiring"],
    ): void {
       this.setHook("packageRetiring", hook);
+   }
+
+   /** What {@link addLatestMovedListener} added, in order. */
+   private readonly latestMovedListeners: Array<
+      (
+         environmentName: string,
+         packageName: string,
+         versionId: string,
+      ) => Promise<void> | void
+   > = [];
+
+   /**
+    * Run `listener` each time a package's `latest` moves, after the ones
+    * added before it: the one `latestMoved` event fans out to every
+    * listener, so adding one never replaces another. Each is a signal: it
+    * must not wait for runs to settle, and a listener that throws is logged
+    * and does not stop the rest.
+    */
+   public addLatestMovedListener(
+      listener: (
+         environmentName: string,
+         packageName: string,
+         versionId: string,
+      ) => Promise<void> | void,
+   ): void {
+      this.latestMovedListeners.push(listener);
+      if (this.latestMovedListeners.length > 1) return;
+      this.setHook(
+         "latestMoved",
+         async (environmentName, packageName, versionId) => {
+            for (const each of this.latestMovedListeners) {
+               try {
+                  await each(environmentName, packageName, versionId);
+               } catch (error) {
+                  logger.warn("A listener on a move of latest failed", {
+                     environmentName,
+                     packageName,
+                     code: errorCodeOf(error),
+                  });
+               }
+            }
+         },
+      );
+   }
+
+   /**
+    * Attach (or detach with `null`) the callback a package delete runs
+    * before it removes anything, which drops the tables the package's
+    * auto-runs built and throws, failing the delete, when any is left.
+    */
+   public setPackageReclaimHook(
+      hook: EnvironmentHooks["packageReclaim"],
+   ): void {
+      this.setHook("packageReclaim", hook);
    }
 
    /**
@@ -1188,6 +1290,8 @@ export class EnvironmentStore
                        storageDestinations: environment.storageDestinations,
                     }
                   : {}),
+               // Only asserted when the file declares `syncs`; absent, the stored ones stay.
+               syncs: environment.syncs,
                packages: asVersions ? [] : environment.packages,
             },
             true,
@@ -1560,6 +1664,7 @@ export class EnvironmentStore
                      resource: environmentResource(environmentConfig.name),
                      connections: environmentConfig.connections,
                      storageDestinations: environmentConfig.storageDestinations,
+                     syncs: environmentConfig.syncs,
                      packages: environmentConfig.packages,
                   },
                   true,
@@ -1640,6 +1745,8 @@ export class EnvironmentStore
          // restart. The only path that did so before versions existed;
          // environments created at runtime still do not.
          environmentInstance.restoreUnversionedBindingsFromLocalStore();
+         // Before any package loads and attaches a connection that reads a sync's schema.
+         await this.landSyncs(environmentInstance);
 
          // Registered as configured, not serving: none is loaded yet, and
          // the first request for each loads it (listing never loads).
@@ -1647,10 +1754,25 @@ export class EnvironmentStore
          packages.forEach((pkg) => {
             environmentInstance.registerConfiguredPackage(pkg.name);
          });
+         // Watch mode on any boot, not only the one that first loaded the
+         // environment: each watched package is read from its source
+         // directory, whatever this server root held for it before (a copy,
+         // published versions, which stay, or an older release's link).
+         const stored = new Set(packages.map((pkg) => pkg.name));
+         const liveRoots = await this.configuredLiveRoots(
+            dbEnvironment.name,
+            environmentConfig?.packages.filter((pkg) => stored.has(pkg.name)),
+         );
+         await this.setLiveRoots(environmentInstance, liveRoots);
 
          this.environments.set(
             environmentKeyOf(dbEnvironment.name),
             environmentInstance,
+         );
+         // In the map first, as a first boot's publish is (addEnvironment).
+         await this.publishUnplacedConfigured(
+            environmentInstance,
+            environmentConfig?.packages.filter((pkg) => stored.has(pkg.name)),
          );
 
          await environmentInstance.loadRegisteredPackages();
@@ -2449,7 +2571,7 @@ export class EnvironmentStore
                path: aside,
                kind: "environment delete folder",
                reason: `the delete of environment '${name}' set its folder aside here; its row is gone, but publisher.db opened with no write-ahead log, so it may be a row it lost rather than the delete's commit`,
-               recovery: `${restore} if that delete had answered success, remove ${aside}; if it had not, move ${aside} out of ${data_}, start, create '${name}', and publish its packages again from the moved copy; then start again.`,
+               recovery: `${restore} if that delete had answered success, remove ${aside}; if it had not, remove ${aside}, start, and, to keep '${name}', create it again and publish its packages from their source location (the delete removed each package before it set the folder aside, so it holds none).`,
             });
          }
       }
@@ -2670,10 +2792,16 @@ export class EnvironmentStore
       {
          syncPath = "request",
          row,
+         syncPlan,
+         landingPushed = false,
       }: {
          syncPath?: EnvironmentSyncPath;
          /** The row {@link bindEnvironmentRow} already wrote and bound. */
          row?: { id: string };
+         /** The syncs a push carried, written once their environment has a row and before any package loads. */
+         syncPlan?: SyncPlan;
+         /** The push carried `connections` or `storageDestinations`, either of which may change a sync's landing pair. */
+         landingPushed?: boolean;
       } = {},
    ): Promise<void> {
       const environmentName = environment.metadata?.name;
@@ -2703,6 +2831,11 @@ export class EnvironmentStore
       } catch (error) {
          listsFailed = error;
       }
+      await this.settleSyncs(environment, syncPlan, {
+         read: true,
+         land: syncPath !== "request" || landingPushed,
+         write: true,
+      });
       await this.writePackageRows(environment, dbEnvironment.id);
 
       if (listsFailed === undefined) {
@@ -3107,6 +3240,20 @@ export class EnvironmentStore
     * reads nothing from the database and never starts a load, whatever else
     * the server is doing.
     */
+   /** Attach the standalone scheduler the server runs, for reads of it. */
+   public attachMaterializationScheduler(
+      reader: MaterializationScheduleReader,
+   ): void {
+      this.scheduleReader = reader;
+   }
+
+   /** The running standalone scheduler; undefined when none runs. */
+   public materializationScheduler():
+      | MaterializationScheduleReader
+      | undefined {
+      return this.scheduleReader;
+   }
+
    public async getStatus(
       options: StatusOptions = {},
    ): Promise<ServerStatusBody> {
@@ -3217,6 +3364,7 @@ export class EnvironmentStore
          frozenConfig: isPublisherConfigFrozen(),
          operationalState,
          version: SERVER_VERSION,
+         bootId: PROCESS_BOOT_ID,
       };
       status.versionPromotion = getVersionPromotionMode();
       // The Console's model page. Absent, as from a server that predates the
@@ -3226,6 +3374,11 @@ export class EnvironmentStore
       // offers a hidden file's Code view only where it would be answered.
       status.includeHiddenFilesAndSources =
          isRestIncludeHiddenFilesAndSources();
+      // Counts only, from memory: each package's detail is on the package.
+      status.materializationScheduler =
+         this.scheduleReader?.schedulerStatus() ?? {
+            enabled: false,
+         };
       return status;
    }
 
@@ -3240,10 +3393,10 @@ export class EnvironmentStore
       if (unrecoverable.length > 0) {
          status.unrecoverable = unrecoverable;
       }
-      // Absent, not empty, while no brokered database is held.
-      const databases = sessionBroker().status();
-      if (databases.length > 0) {
-         status.databases = databases;
+      // Absent, not empty, while no brokered connection is held.
+      const connections = sessionBroker().connectionStatus();
+      if (connections.length > 0) {
+         status.connections = connections;
       }
       // The binding check's findings (docs/inputs.md, §4): reported only.
       // Absent, not empty, when every checked version matches its contract.
@@ -3414,7 +3567,8 @@ export class EnvironmentStore
     * Never loads, so it cannot bring back an environment that was removed.
     */
    public peekEnvironment(name: string): Environment | undefined {
-      return this.environments.get(environmentKeyOf(name));
+      const environment = this.environments.get(environmentKeyOf(name));
+      return environment?.deleting ? undefined : environment;
    }
 
    public async getEnvironment(
@@ -3428,6 +3582,19 @@ export class EnvironmentStore
       const environment = this.environments.get(
          environmentKeyOf(environmentName),
       );
+      // Being deleted: not found from the delete's start (SD-F7).
+      if (environment?.deleting) {
+         throw new EnvironmentNotFoundError(
+            `Environment "${environmentName}" is being deleted.`,
+            {
+               environmentName,
+               availableEnvironments: [...this.environments.values()]
+                  .filter((e) => !e.deleting)
+                  .map((e) => e.getEnvironmentName())
+                  .sort(),
+            },
+         );
+      }
       // The built-in environment is not in the config to reload from: a
       // reload answers it as it is.
       if (
@@ -3489,6 +3656,7 @@ export class EnvironmentStore
                           environmentConfig.storageDestinations,
                     }
                   : {}),
+               syncs: environmentConfig?.syncs,
             },
             false,
             // The config's list (empty for an environment created over the
@@ -3618,6 +3786,10 @@ export class EnvironmentStore
       const existingEnvironment = this.environments.get(
          environmentKeyOf(environmentName),
       );
+      // Before any disk work: a bad sync refuses the whole request.
+      const planned = await this.planSyncs(environmentName, environment);
+      environment = planned.environment;
+      const syncPlan = planned.plan;
       if (!existingEnvironment && syncPath === "request") {
          // Refused on a create only: a configured pair that loads today keeps
          // loading, with a warning (getProcessedPublisherConfig).
@@ -3659,6 +3831,7 @@ export class EnvironmentStore
                         environmentName,
                         environmentId,
                         change,
+                        syncPlan,
                      ),
                },
             );
@@ -3666,6 +3839,12 @@ export class EnvironmentStore
                environmentKeyOf(environmentName),
                updatedEnvironment,
             );
+            await this.settleSyncs(updatedEnvironment, syncPlan, {
+               read: syncPlan !== undefined,
+               land:
+                  environment.connections !== undefined ||
+                  environment.storageDestinations !== undefined,
+            });
             // Loads its packages, and writes a row for any that has none (a
             // first create whose package row did not save): never over one.
             await this.writePackageRows(updatedEnvironment, environmentId);
@@ -3683,7 +3862,13 @@ export class EnvironmentStore
          if (connectionsAreFallback) {
             updatedEnvironment.markConnectionsUnknown();
          }
-         await this.writeEnvironmentRows(updatedEnvironment, { syncPath });
+         await this.writeEnvironmentRows(updatedEnvironment, {
+            syncPath,
+            syncPlan,
+            landingPushed:
+               environment.connections !== undefined ||
+               environment.storageDestinations !== undefined,
+         });
          return updatedEnvironment;
       }
       const environmentManifest =
@@ -3698,6 +3883,7 @@ export class EnvironmentStore
             environmentConfig.packages.length > 0);
       let absoluteEnvironmentPath: string;
       let mountErrors: ReadonlyMap<string, string> = new Map();
+      let liveRoots: ReadonlyMap<string, string> = new Map();
       // The packages are mounted under a dot-named folder and moved into the
       // environment's only once its row is in (#2345): a crash or a failed
       // row write must not leave package folders under an environment no
@@ -3720,6 +3906,7 @@ export class EnvironmentStore
                staged,
             );
             mountErrors = loaded.mountErrors;
+            liveRoots = loaded.liveRoots;
          } catch (error) {
             await removeSetAside(staged);
             throw error;
@@ -3756,6 +3943,8 @@ export class EnvironmentStore
       for (const [packageName, message] of mountErrors) {
          newEnvironment.setPackageMountError(packageName, message);
       }
+      // Before any package loads: a watched one is read where it is.
+      await this.setLiveRoots(newEnvironment, liveRoots);
 
       // Its row and version rules before it is served: an environment in the
       // map with no version rules would take a publish from a location it
@@ -3829,6 +4018,7 @@ export class EnvironmentStore
       await this.writeEnvironmentRows(newEnvironment, {
          syncPath,
          row,
+         syncPlan,
       });
       // The package rows are in: the stage, and its record, go.
       if (staged) await removeSetAside(staged);
@@ -3862,6 +4052,9 @@ export class EnvironmentStore
       // this answers 404) or waits for it: an update never brings a deleted
       // environment, or its rows, back.
       return this.withEnvironmentLock(environmentName, async () => {
+         // Refused before anything changes: a bad sync. Planned under the mutex,
+         // against the syncs an update ahead of this one has stored.
+         const planned = await this.planSyncs(environmentName, environment);
          const existingEnvironment = this.environments.get(
             environmentKeyOf(environmentName),
          );
@@ -3877,13 +4070,14 @@ export class EnvironmentStore
          // Writes only what the body carried, before memory changes: a readme
          // alone writes the description, and no connection or package.
          const updatedEnvironment = await existingEnvironment.update(
-            environment,
+            planned.environment,
             {
                persist: (change) =>
                   this.persistEnvironmentUpdate(
                      environmentName,
                      environmentId,
                      change,
+                     planned.plan,
                   ),
             },
          );
@@ -3891,10 +4085,88 @@ export class EnvironmentStore
             environmentKeyOf(environmentName),
             updatedEnvironment,
          );
+         await this.settleSyncs(updatedEnvironment, planned.plan, {
+            read: planned.plan !== undefined,
+            land:
+               planned.environment.connections !== undefined ||
+               planned.environment.storageDestinations !== undefined,
+         });
          // v0 answers with the environment's packages loaded, as before.
          await updatedEnvironment.loadRegisteredPackages();
          return updatedEnvironment;
       });
+   }
+
+   /** The environment as the routes answer it: its syncs in their public view. */
+   public async serializeEnvironment(
+      environment: Environment,
+   ): Promise<ApiEnvironment> {
+      return {
+         ...(await environment.serialize()),
+         syncs: (await this.syncs.list(environment.getEnvironmentName())).map(
+            toPublicSync,
+         ),
+      };
+   }
+
+   // An absent `syncs` list leaves the stored syncs as they are.
+   private async planSyncs(
+      environmentName: string,
+      environment: ApiEnvironment,
+   ): Promise<{ environment: ApiEnvironment; plan: SyncPlan | undefined }> {
+      refuseNestedSyncs("Connection", environment.connections);
+      refuseNestedSyncs("Storage destination", environment.storageDestinations);
+      const { syncs, ...rest } = environment;
+      if (syncs === undefined) return { environment, plan: undefined };
+      return {
+         environment: rest,
+         plan: await this.syncs.plan(environmentName, syncs),
+      };
+   }
+
+   /**
+    * The tail of every write that may carry syncs, before any package loads:
+    * stores the plan when `write` (a create; an update's plan went with its
+    * environment change), hands the environment its syncs, and lands their
+    * schemas. The stored syncs are read back when `read` (the request carried
+    * some, or the environment is just loaded); otherwise the environment's own
+    * are used, so a request that carried none reads nothing else. Lands when the
+    * request carried syncs or `land`, so a push that repeats an earlier one
+    * retries a landing that failed; the environment's receipts keep that from
+    * opening a catalog it has landed in, which a host pushing on a loop needs.
+    */
+   private async settleSyncs(
+      environment: Environment,
+      plan: SyncPlan | undefined,
+      {
+         read,
+         land,
+         write = false,
+      }: { read: boolean; land: boolean; write?: boolean },
+   ): Promise<void> {
+      const added = plan
+         ? write
+            ? await this.syncs.apply(environment.getEnvironmentName(), plan)
+            : plan.added
+         : [];
+      const names = read
+         ? await this.publishSyncs(environment)
+         : [...environment.syncs()];
+      if (land || plan !== undefined) {
+         await environment.landSyncs(names, { reopen: added.length > 0 });
+      }
+   }
+
+   /** Hands the environment the names of its stored syncs, and returns them. */
+   private async publishSyncs(environment: Environment): Promise<string[]> {
+      const names = await this.syncs.names(environment.getEnvironmentName());
+      environment.setSyncs(names);
+      return names;
+   }
+
+   /** Creates the schemas of the environment's stored syncs where its landing connections read them. */
+   private async landSyncs(environment: Environment): Promise<void> {
+      await environment.landSyncs(await this.publishSyncs(environment));
    }
 
    /**
@@ -3921,14 +4193,16 @@ export class EnvironmentStore
    }
 
    /**
-    * One environment request's change, written in one transaction. A failure
-    * changes nothing, in the database or (the caller has not applied it yet)
-    * in memory, and answers a ConnectionSaveError the caller can retry.
+    * One environment request's change, written in one transaction, with the
+    * request's syncs when `syncs` is its plan. A failure changes nothing, in the
+    * database or (the caller has not applied it yet) in memory, and answers a
+    * ConnectionSaveError the caller can retry.
     */
    private async persistEnvironmentUpdate(
       environmentName: string,
       environmentId: string,
       change: EnvironmentUpdate,
+      syncs?: SyncPlan,
    ): Promise<void> {
       try {
          await this.storageManager
@@ -3947,6 +4221,7 @@ export class EnvironmentStore
                        ),
                     }
                   : {}),
+               ...(syncs ? { syncs: syncs.decide } : {}),
             });
       } catch (error) {
          connectionSaveFailureCounter().add(1, { path: "request" });
@@ -3995,6 +4270,26 @@ export class EnvironmentStore
       }
 
       const environmentPath = environment.metadata?.location;
+      // Before anything is removed: a folder another environment also
+      // serves from is refused, never shared in a delete.
+      await this.assertFolderNotShared(environment, environmentPath);
+      // Lookups answer 404 from here (composite 1, SD-F7). Then every
+      // package is deleted as `DELETE …/packages/{pkg}` deletes it: its
+      // runs aborted and settled, and its warehouse tables dropped before
+      // anything of it goes, failing closed. A package that cannot be
+      // reclaimed fails the environment's delete: the environment returns
+      // to live with whatever is left, and a retry finishes it.
+      environment.markDeleting(true);
+      try {
+         // No package write starts from here; one admitted before it (a
+         // publish that resolved the environment first) finishes before
+         // the packages are listed, so none lands after.
+         await environment.drainPackageWrites();
+         await this.deleteEveryPackage(environment);
+      } catch (error) {
+         environment.markDeleting(false);
+         throw error;
+      }
       // Its node dies once this, and whatever waits on its lock, is done.
       this.environmentNodes.markDeleting(environmentName);
 
@@ -4081,6 +4376,53 @@ export class EnvironmentStore
             });
          }
          return null;
+      }
+   }
+
+   /**
+    * Refuse the delete of an environment whose folder is also another
+    * registered environment's, or holds it, or lies inside it: 409
+    * `ENVIRONMENT_FOLDER_SHARED`. Environments are registered as spelled
+    * until 0.28 (SD-Q1), and config may load `Prod` and `prod`, which a
+    * case-insensitive file system (macOS's and Windows's defaults) gives one
+    * folder; a config `location` may also put one environment's folder
+    * inside another's. Deleting one would remove the other's files, its
+    * packages' folders included, and leave it registered with its folder
+    * gone, so the delete fails closed with nothing removed. Two folders are
+    * one when they are one directory on disk (device and inode, read as
+    * bigints, which Windows needs), which catches a case-insensitive file
+    * system and a symbolic link alike.
+    */
+   private async assertFolderNotShared(
+      environment: Environment,
+      environmentPath: string | undefined,
+   ): Promise<void> {
+      if (!environmentPath) return;
+      const own = await folderChain(environmentPath);
+      if (own.length === 0) return;
+      for (const other of this.environments.values()) {
+         if (other === environment) continue;
+         const otherPath = other.metadata?.location;
+         if (!otherPath) continue;
+         const theirs = await folderChain(otherPath);
+         if (theirs.length === 0) continue;
+         const how =
+            own[0] === theirs[0]
+               ? "is also"
+               : theirs.includes(own[0])
+                 ? "holds"
+                 : own.includes(theirs[0])
+                   ? "lies inside"
+                   : undefined;
+         if (!how) continue;
+         const otherName = other.getEnvironmentName();
+         throw new PackageVersionError(
+            "ENVIRONMENT_FOLDER_SHARED",
+            `Environment ${environment.getEnvironmentName()} was not deleted: its folder ${how} environment ` +
+               `${otherName}'s folder${how === "is also" ? " (their names differ only in letter case, and the file system does not tell them apart)" : ""}, ` +
+               `so deleting it would delete ${otherName}'s files. Nothing was removed. Remove one of the two from ` +
+               `publisher.config.json and restart, or give them folders apart.`,
+         );
       }
    }
 
@@ -4234,6 +4576,99 @@ export class EnvironmentStore
       }
    }
 
+   /**
+    * An environment delete's step (c): delete each of its packages, fail
+    * closed, as a package delete does: every package registered, every
+    * package row, and every package a run record still names (the owed runs
+    * of a package deleted before), so nothing it owns outlives it. Throws
+    * `DELETE_INCOMPLETE` naming the environment when one cannot be.
+    */
+   private async deleteEveryPackage(environment: Environment): Promise<void> {
+      // Listed again until a listing finds no name not yet deleted: a
+      // package a listing missed is deleted by the next. A name listed
+      // again (an orchestrated run's record, which the reclaim keeps) is
+      // not deleted twice.
+      let done = new Set<string>();
+      for (;;) {
+         const deleted = await this.deleteEveryPackageOnce(environment, done);
+         if (deleted.size === 0) return;
+         done = new Set([...done, ...deleted]);
+      }
+   }
+
+   /**
+    * One listing of {@link deleteEveryPackage}: deletes each package found
+    * that `done` does not hold, and returns the names it deleted.
+    */
+   private async deleteEveryPackageOnce(
+      environment: Environment,
+      done: ReadonlySet<string>,
+   ): Promise<Set<string>> {
+      const deletedNow = new Set<string>();
+      const environmentName = environment.getEnvironmentName();
+      const repository = this.storageManager.getRepository();
+      const row = await repository.getEnvironmentByName(environmentName);
+      // One spelling per folded name (SD-A6): the registered one, else the
+      // row's, else the first run record's. Another spelling of it, which
+      // only a run record can hold (one written before 0.27), would fail
+      // the delete's spelling check on every retry, so its runs are
+      // reclaimed under that name, under the package's lock, instead.
+      const spelled = new Map<string, string>();
+      const variants: string[] = [];
+      const add = (name: string) => {
+         const key = packageKeyOf(name);
+         const held = spelled.get(key);
+         if (held === undefined) spelled.set(key, name);
+         else if (held !== name && !variants.includes(name)) {
+            variants.push(name);
+         }
+      };
+      environment.registeredPackageNames().forEach(add);
+      if (row) {
+         for (const pkg of await repository.listPackages(row.id)) {
+            add(pkg.name);
+         }
+         for (const run of await repository.listEnvironmentMaterializations(
+            row.id,
+         )) {
+            add(run.packageName);
+         }
+      }
+      const steps = [
+         ...[...spelled.values()].map((name) => ({ name, variant: false })),
+         ...variants.map((name) => ({ name, variant: true })),
+      ].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+      for (const { name: packageName, variant } of steps) {
+         if (done.has(packageName)) continue;
+         deletedNow.add(packageName);
+         try {
+            if (variant) {
+               await environment.withPackageLock(packageName, async () => {
+                  await this.hooks.packageReclaim?.(environment, packageName);
+               });
+               continue;
+            }
+            await environment.deletePackage(packageName, {
+               removeRecords: () =>
+                  this.deletePackageFromDatabase(environmentName, packageName),
+            });
+         } catch (error) {
+            if (
+               error instanceof PackageVersionError &&
+               error.reason === "DELETE_INCOMPLETE"
+            ) {
+               throw new PackageVersionError(
+                  "DELETE_INCOMPLETE",
+                  `Environment ${environmentName} was not deleted: ${error.message} ` +
+                     `The packages deleted before it stay deleted; delete the environment again to finish.`,
+               );
+            }
+            throw error;
+         }
+      }
+      return deletedNow;
+   }
+
    public static async reloadEnvironmentManifest(
       serverRootPath: string,
    ): Promise<ProcessedPublisherConfig> {
@@ -4335,19 +4770,137 @@ export class EnvironmentStore
       packageNames: string[],
       mountErrors: Map<string, string>,
    ): void {
-      // Without a query or fragment, where a token would be (an Azure SAS
-      // token, which the fetch refuses, arrives here as written).
+      // Redacted: a signed link's userinfo, query and fragment are credentials.
       logger.error(
-         `Failed to download or mount location "${location.replace(/[?#].*$/s, "")}"`,
+         `Failed to download or mount location "${redactLocation(location)}"`,
          extractErrorDataFromError(error),
       );
+      // What a request for the package would be answered: a refusal's own words, and for a failure it cannot place a fixed text, never git's or an SDK's, which can name this server's paths (the log above has them).
       const message = redactSecrets(
-         messageWithFilesystemCause(error),
+         String(
+            internalErrorToHttpError(error as Error, { log: false }).json
+               .message,
+         ),
          "operator",
       );
       for (const packageName of packageNames) {
          mountErrors.set(packageName, message);
       }
+   }
+
+   /**
+    * Serve each of `roots` (package name to source directory) from where it
+    * is. One whose directory cannot be read is recorded as its load error.
+    */
+   private async setLiveRoots(
+      environment: Environment,
+      roots: ReadonlyMap<string, string>,
+   ): Promise<void> {
+      for (const [packageName, root] of roots) {
+         try {
+            await environment.setLiveRoot(packageName, root);
+            if (!(await fs.promises.stat(root)).isDirectory()) {
+               throw new Error(`${root} is not a directory`);
+            }
+         } catch (error) {
+            environment.setPackageMountError(
+               packageName,
+               `Watch mode could not read the package's source directory: ${errMessage(error)}`,
+            );
+         }
+      }
+   }
+
+   /**
+    * On a boot that does not watch the environment, publish each configured
+    * local package that only a watched boot ever served: it has a row, but
+    * no version and nothing under the environment's folder, since a watched
+    * package is read from its source directory. It is published as the
+    * version its publisher.json declares, as a first boot publishes it, so a
+    * boot without --watch-env serves it rather than failing to find its
+    * directory.
+    */
+   private async publishUnplacedConfigured(
+      environment: Environment,
+      packages: ProcessedEnvironment["packages"] | undefined,
+   ): Promise<void> {
+      const versions = environment.getVersionService();
+      if (
+         !versions ||
+         !packages ||
+         this.inPlaceEnvs.has(environment.getEnvironmentName())
+      ) {
+         return;
+      }
+      const unplaced: ProcessedEnvironment["packages"] = [];
+      for (const pkg of packages) {
+         if (!isLocalPath(pkg.location) || environment.isLive(pkg.name)) {
+            continue;
+         }
+         // A placed package (versions, a copy, an older release's link)
+         // has its folder: only one without is read from the database.
+         const placed = await Promise.resolve()
+            .then(() =>
+               fs.promises.lstat(
+                  safeJoinUnderRoot(environment.getEnvironmentPath(), pkg.name),
+               ),
+            )
+            .then(() => true)
+            .catch(() => false);
+         if (placed) continue;
+         try {
+            if (await versions.hasVersionRecords(pkg.name)) continue;
+         } catch (error) {
+            // Its records could not be read: the environment's other
+            // packages still load. A transient error is left to the
+            // package's own load to report; any other is its load error.
+            const message = redactSecrets(
+               `Could not read the package's versions to publish it: ${errMessage(error)}`,
+               "operator",
+            );
+            logger.warn(message, {
+               environmentName: environment.getEnvironmentName(),
+               packageName: pkg.name,
+            });
+            if (!isTransientDatabaseError(error)) {
+               environment.setPackageMountError(pkg.name, message, error);
+            }
+            continue;
+         }
+         unplaced.push(pkg);
+      }
+      if (unplaced.length === 0) return;
+      logger.info(
+         "Publishing configured packages a watched boot served from their source, now that the environment is not watched",
+         {
+            environmentName: environment.getEnvironmentName(),
+            packages: unplaced.map((pkg) => pkg.name),
+         },
+      );
+      await this.publishConfiguredPackages(environment, unplaced);
+   }
+
+   /**
+    * The configured packages of a watched environment that are served from
+    * their source directories: each local location that is not an archive,
+    * by package name. One that is not a readable directory is set by
+    * setLiveRoots as that package's load error, so a watched boot never
+    * quietly serves a version an earlier boot published in its place.
+    */
+   private async configuredLiveRoots(
+      environmentName: string,
+      packages: readonly { name?: string; location?: string }[] | undefined,
+   ): Promise<Map<string, string>> {
+      const roots = new Map<string, string>();
+      if (!this.inPlaceEnvs.has(environmentName)) return roots;
+      for (const pkg of packages ?? []) {
+         if (!pkg.name || !pkg.location) continue;
+         if (!isLocalPath(pkg.location) || pkg.location.endsWith(".zip")) {
+            continue;
+         }
+         roots.set(pkg.name, this.resolveLocalPath(pkg.location));
+      }
+      return roots;
    }
 
    /**
@@ -4372,11 +4925,13 @@ export class EnvironmentStore
       const mountErrors = new Map<string, string>();
       // The ref each package's GitHub clone came from (PackageFetched.gitRef).
       const gitRefs = new Map<string, string>();
+      // A watched package's source directory, served where it is.
+      const liveRoots = new Map<string, string>();
 
       await fs.promises.mkdir(absoluteTargetPath, { recursive: true });
 
       if (!packages || packages.length === 0) {
-         throw new PackageNotFoundError(
+         throw new BadRequestError(
             `No packages found for environment ${environmentName}`,
          );
       }
@@ -4389,11 +4944,11 @@ export class EnvironmentStore
 
       for (const _package of packages) {
          if (!_package.name) {
-            throw new PackageNotFoundError(`Package has no name specified`);
+            throw new BadRequestError(`Package has no name specified`);
          }
 
          if (!_package.location) {
-            throw new PackageNotFoundError(
+            throw new BadRequestError(
                `Package ${_package.name} has no location specified`,
             );
          }
@@ -4402,6 +4957,18 @@ export class EnvironmentStore
          // packages at one ref share a clone and different refs do not.
          let locationKey = _package.location;
          if (isGitHubURL(_package.location)) {
+            try {
+               assertNoGitHubQuery(_package.location);
+            } catch (error) {
+               // Refused before grouping, so it fails this package alone and joins no clone.
+               this.recordMountFailure(
+                  error,
+                  _package.location,
+                  [_package.name],
+                  mountErrors,
+               );
+               continue;
+            }
             const githubInfo = parseGitHubUrl(_package.location);
             if (githubInfo) {
                const ref = gitHubTreeRef(_package.location);
@@ -4418,15 +4985,15 @@ export class EnvironmentStore
          });
       }
 
-      const totalPackages = packages.length;
+      // Refused packages joined no group, so they are not in the count.
+      const totalPackages = [...locationGroups.values()].reduce(
+         (sum, group) => sum + group.length,
+         0,
+      );
       let mountedCount = 0;
       for (const [groupedLocation, packagesForLocation] of locationGroups) {
          // A short hash keeps paths under Windows MAX_PATH.
-         const locationHash = crypto
-            .createHash("sha256")
-            .update(groupedLocation)
-            .digest("hex")
-            .substring(0, 16);
+         const locationHash = short(sha256Hex(groupedLocation), 16);
          const tempDownloadPath = safeJoinUnderRoot(
             absoluteTargetPath,
             `.temp_${locationHash}`,
@@ -4496,7 +5063,7 @@ export class EnvironmentStore
                      sourcePath = tempDownloadPath;
                   } else if (isLocalPath(_package.location)) {
                      // Resolved as in `downloadOrMountLocation`, so a relative
-                     // location can reach the in-place mount branch.
+                     // location can reach the watched branch.
                      sourcePath = this.resolveLocalPath(_package.location);
                   } else {
                      sourcePath = safeJoinUnderRoot(
@@ -4512,66 +5079,33 @@ export class EnvironmentStore
                   .catch(() => false);
 
                if (sourceExists) {
-                  // Watch mode links a local-dir package in place so source
-                  // edits live-reload. Not an archive: its extracted copy is
-                  // removed after this loop.
-                  const isInPlace =
+                  // Watch mode serves a local-dir package from its source
+                  // directory, where it is, so source edits live-reload:
+                  // nothing is placed under the environment. Not an archive:
+                  // its extracted copy is removed after this loop.
+                  const isLive =
                      this.inPlaceEnvs.has(environmentName) &&
                      isLocalPath(_package.location) &&
                      !isLocalArchive;
-                  if (isInPlace) {
-                     await clearMountTarget(absolutePackagePath);
-                     const absoluteSourcePath = path.resolve(sourcePath);
-                     // On Windows a "dir" symlink needs elevation and a
-                     // junction does not; chokidar watches through both.
-                     const linkType =
-                        process.platform === "win32" ? "junction" : "dir";
-                     try {
-                        await fs.promises.symlink(
-                           absoluteSourcePath,
-                           absolutePackagePath,
-                           linkType,
-                        );
-                        logger.info(
-                           `In-place mount (watch mode): linked package "${packageDir}" -> "${absoluteSourcePath}" (${++mountedCount}/${totalPackages})`,
-                        );
-                     } catch (linkError) {
-                        // Degrade to a copy (e.g. locked-down Windows denying
-                        // even junctions): it serves, without live reload.
-                        const code =
-                           (linkError as NodeJS.ErrnoException)?.code ??
-                           String(linkError);
-                        logger.warn(
-                           `In-place mount failed for package "${packageDir}" (${code}); falling back to a copy. Source-edit live reload is disabled for this package.`,
-                        );
-                        await clearMountTarget(absolutePackagePath);
-                        await fs.promises.mkdir(absolutePackagePath, {
-                           recursive: true,
-                        });
-                        await fs.promises.cp(sourcePath, absolutePackagePath, {
-                           recursive: true,
-                           // A relative link stays relative, so an in-package link still
-                           // leads inside the copy rather than back into the source.
-                           verbatimSymlinks: true,
-                        });
-                        logger.info(
-                           `Copied package "${packageDir}" (${++mountedCount}/${totalPackages})`,
-                        );
-                     }
+                  if (isLive) {
+                     liveRoots.set(packageDir, path.resolve(sourcePath));
+                     logger.info(
+                        `Watch mode: package "${packageDir}" is served from its source directory "${path.resolve(sourcePath)}" (${++mountedCount}/${totalPackages})`,
+                     );
                   } else {
                      if (
                         this.inPlaceEnvs.has(environmentName) &&
                         !isLocalPath(_package.location)
                      ) {
                         logger.warn(
-                           `Watch mode: package "${packageDir}" has remote location "${_package.location}" — falling back to copy. Source-edit live reload won't work for this package; clone the source locally and use a local-dir location to enable it.`,
+                           `Watch mode: package "${packageDir}" has remote location "${redactLocation(_package.location)}" — falling back to copy. Source-edit live reload won't work for this package; clone the source locally and use a local-dir location to enable it.`,
                         );
                      } else if (
                         this.inPlaceEnvs.has(environmentName) &&
                         isLocalArchive
                      ) {
                         logger.warn(
-                           `Watch mode: package "${packageDir}" is an archive "${_package.location}" — extracted and copied. Source-edit live reload won't work for this package; use an unpacked local-dir location to enable it.`,
+                           `Watch mode: package "${packageDir}" is an archive "${redactLocation(_package.location)}" — extracted and copied. Source-edit live reload won't work for this package; use an unpacked local-dir location to enable it.`,
                         );
                      }
                      // Clear a stale target first (e.g. a symlink from a prior
@@ -4636,7 +5170,7 @@ export class EnvironmentStore
          }
       }
 
-      return { path: absoluteTargetPath, mountErrors, gitRefs };
+      return { path: absoluteTargetPath, mountErrors, gitRefs, liveRoots };
    }
 
    private async downloadOrMountLocation(
@@ -4651,8 +5185,9 @@ export class EnvironmentStore
          targetPath,
       );
       if (!selected) {
-         const errorMsg = `Invalid package path: "${location}". Must be an absolute mounted path or a GCS, S3, Azure Blob Storage or GitHub URI.`;
-         logger.error(errorMsg, { environmentName, location });
+         const named = redactLocation(location);
+         const errorMsg = `Invalid package path: "${named}". Must be an absolute mounted path or a GCS, S3, Azure Blob Storage or GitHub URI, or an https URL of a .zip.`;
+         logger.error(errorMsg, { environmentName, location: named });
          throw new PackageNotFoundError(errorMsg);
       }
       try {
@@ -4670,14 +5205,27 @@ export class EnvironmentStore
             `Failed to ${selected.action} "${selected.subject}"`,
             errorData,
          );
+         // A location that failed to fetch keeps its own class, and any other
+         // failure its own too: 404 means only that the environment does not
+         // hold the package, which a bug or a disk fault is not.
+         if (
+            error instanceof PackageFetchFailedError ||
+            error instanceof PackageArchiveInvalidError ||
+            error instanceof PayloadTooLargeError ||
+            (error instanceof PackageVersionError &&
+               error.reason === "INVALID_REQUEST")
+         ) {
+            throw error;
+         }
          // A local location is a path on this server: the answer names the
-         // package instead. A remote one (a URL) is the caller's own text.
-         throw new PackageNotFoundError(
-            selected.source === this.packageSources.local
-               ? `Failed to ${selected.action} for package "${packageName}"`
-               : `Failed to ${selected.action}: ${selected.subject}`,
-            { cause: error },
-         );
+         // package instead, as a plain failure of the server's own.
+         if (selected.source === this.packageSources.local) {
+            throw new Error(
+               `Failed to ${selected.action} for package "${packageName}"`,
+               { cause: error },
+            );
+         }
+         throw error;
       }
    }
 }
@@ -4772,5 +5320,33 @@ function refuseCaseVariantPackageList(packages: { name?: string }[]): void {
          "PACKAGE_NAME_CASE_CONFLICT",
          `Packages ${pair[0]} and ${pair[1]} differ only in letter case, and the two would share a folder on a case-insensitive file system. Keep one of them, or rename one so the names differ in more than case.`,
       );
+   }
+}
+
+/**
+ * The on-disk identity (device and inode) of `folder` and of each folder
+ * above it, nearest first, so one folder lying inside another is found
+ * whatever the case or the links in its path. Empty when `folder` is not
+ * there.
+ */
+async function folderChain(folder: string): Promise<string[]> {
+   const chain: string[] = [];
+   let at: string;
+   try {
+      // Its real path, so the folders above it are the real ones.
+      at = await fs.promises.realpath(folder);
+   } catch {
+      return [];
+   }
+   for (;;) {
+      try {
+         const stat = await fs.promises.stat(at, { bigint: true });
+         chain.push(`${stat.dev}:${stat.ino}`);
+      } catch {
+         if (chain.length === 0) return [];
+      }
+      const parent = path.dirname(at);
+      if (parent === at) return chain;
+      at = parent;
    }
 }

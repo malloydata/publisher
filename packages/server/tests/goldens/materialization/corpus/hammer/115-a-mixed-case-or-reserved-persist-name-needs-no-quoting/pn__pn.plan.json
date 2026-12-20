@@ -131,6 +131,7 @@
     "refusedSources": {},
     "sources": {
       "mixed@<hammer>/pn/pn.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "OrdersDaily"
         },
@@ -159,11 +160,12 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "a51ea7715acc059bbbc4cb6e96ac5b06046f3fa5b706b94d2730641fe175680a",
+        "sourceEntityId": "feb085aadd19a435d1cbc9d311e491a0f6b67fb83d1ea16f98c518fb4f8de5e1",
         "sourceID": "mixed@<hammer>/pn/pn.malloy",
         "sql": "sha256:396756a1dac6012a"
       },
       "reserved@<hammer>/pn/pn.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "order"
         },
@@ -196,7 +198,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "fa038734dd366af9ed31c6a3c5ba118ae2b4064c8faa6e483a47d68454bfd827",
+        "sourceEntityId": "7a259844483f9cea91d04d7faefc92b62fbc00b48379393e1d5f63cbbab9cfe3",
         "sourceID": "reserved@<hammer>/pn/pn.malloy",
         "sql": "sha256:f5163fa9a3f9937c"
       }

@@ -341,12 +341,23 @@ describe("the standalone scheduler at shutdown", () => {
       });
       try {
          const hooks: Array<() => void> = [];
+         let latestMoved:
+            | ((environmentName: string, packageName: string) => void)
+            | null = null;
          const scheduler = startMaterializationSchedulerFromEnv(
-            {} as never,
+            {
+               addLatestMovedListener: (hook: typeof latestMoved) =>
+                  (latestMoved = hook),
+               attachMaterializationScheduler: () => {},
+            } as never,
             {} as never,
             (hook) => hooks.push(hook),
          );
          expect(scheduler).not.toBeNull();
+         // A move of latest reaches the scheduler, which re-arms.
+         const rearm = sinon.spy(scheduler!, "latestMoved");
+         latestMoved!("env", "pkg");
+         expect(rearm.calledOnceWith("env", "pkg")).toBe(true);
          const timer = () => (scheduler as unknown as { timer: unknown }).timer;
          expect(timer()).not.toBeNull();
          expect(hooks).toHaveLength(1);
@@ -436,7 +447,7 @@ describe("with simulation on, the other materialization writes refuse", () => {
          serverRootPath: "/nonexistent",
       } as unknown as EnvironmentStore;
 
-      it("refuses a change on the admin API and the deprecated main routes", async () => {
+      it("refuses a change on the admin API", async () => {
          const watchMode = new WatchModeController(store);
          await expectRefused(() => watchMode.watch("dev"));
          await expectRefused(() => watchMode.unwatch());
@@ -450,24 +461,6 @@ describe("with simulation on, the other materialization writes refuse", () => {
          expect(
             (await request(admin).delete("/api/v0/watch-mode")).status,
          ).toBe(409);
-
-         const main = buildRouteApp({
-            watchModeController: watchMode,
-            environmentStore: store,
-         });
-         // The deprecated routes keep their legacy `{ error }` body.
-         for (const res of [
-            await request(main)
-               .post("/api/v0/watch-mode/start")
-               .send({ environmentName: "dev" }),
-            await request(main).post("/api/v0/watch-mode/stop"),
-         ]) {
-            expect(res.status).toBe(409);
-            expect(res.body.reason).toBeUndefined();
-            expect(res.body.error).toContain(
-               "is refused while simulated materialization is on",
-            );
-         }
       });
    });
 

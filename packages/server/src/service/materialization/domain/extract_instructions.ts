@@ -13,9 +13,12 @@
 
 import type { BuildInstruction, ManifestEntry } from "./types";
 import {
-   generationTable,
+   instructionGeneration,
    isGeneration,
    namedGeneration,
+} from "./generation";
+import {
+   generationTable,
    tableGeneration,
    type EchoedGeneration,
    type ExtractBuildOrder,
@@ -121,11 +124,18 @@ export function readEchoedGeneration(
 }
 
 /**
+ * Whether a stored table's instruction must name its generation: every
+ * build commits one, the host's number for it (docs/materialization.md).
+ */
+const STORED_GENERATION_REQUIRED = true;
+
+/**
  * A host's instructions, split: those whose `sourceEntityId` is an extract's
  * plan entry, each checked against the contract, and the rest, untouched.
  * Every problem found is listed in `problems` (each the text of a 400):
  * an extract's instruction with no `extract`, or one that is not an
- * extract's with one; a generation that is not an integer of 1 or more; a
+ * extract's with one; a generation, on any instruction, that is missing or
+ * not an integer of 1 or more; a
  * table name that is not exactly `<address>__g<generation>`, bare (its
  * base's for an incremental generation); a destination that is not the one
  * over the target connection's catalog; an `incremental` mode on an extract
@@ -139,15 +149,12 @@ export function checkExtractInstructions(
    extracts: ExtractBuildOrder[];
    others: BuildInstruction[];
    problems: string[];
-   /** The extracts whose instructions named their generation by the deprecated `extract.generation` alone, by sourceEntityId. */
-   generationAliases: string[];
 } {
    const byEntity = new Map(planned.map((p) => [p.sourceEntityId, p]));
    const extracts: ExtractBuildOrder[] = [];
    const others: BuildInstruction[] = [];
    const problems: string[] = [];
    const seen = new Set<string>();
-   const generationAliases: string[] = [];
    for (const instruction of instructions) {
       const p = byEntity.get(instruction.sourceEntityId);
       if (!p) {
@@ -155,10 +162,18 @@ export function checkExtractInstructions(
             problems.push(
                `buildInstructions for '${instruction.sourceEntityId}' carry extract, which only an extract's instruction takes: it is not an extract's plan entry`,
             );
+            others.push(instruction);
+            continue;
          }
-         if (instruction.generation !== undefined) {
+         // A stored table's generation, held to the rule an extract's is:
+         // written back on the entry its build commits.
+         const named = instructionGeneration(
+            { generation: instruction.generation },
+            STORED_GENERATION_REQUIRED,
+         );
+         if ("problem" in named) {
             problems.push(
-               `buildInstructions for '${instruction.sourceEntityId}' carry generation, which only an extract's instruction takes: it is not an extract's plan entry`,
+               `buildInstructions for '${instruction.sourceEntityId}' ${named.problem}`,
             );
          }
          others.push(instruction);
@@ -178,12 +193,8 @@ export function checkExtractInstructions(
          continue;
       }
       extracts.push(checked);
-      const named = namedGeneration(instruction);
-      if (!("problem" in named) && named.viaAlias) {
-         generationAliases.push(instruction.sourceEntityId);
-      }
    }
-   return { extracts, others, problems, generationAliases };
+   return { extracts, others, problems };
 }
 
 /** One extract's instruction as an order, or what is wrong with it. */
@@ -195,19 +206,13 @@ function checkExtractInstruction(
    if (p.refusal) {
       return `name an extract refused when the package loaded (${p.refusal.code}): it is never built`;
    }
-   if (given.generation === undefined && given.extract === undefined) {
-      return "carry no generation: an extract's instruction names the generation it builds, as generation: <n>";
+   if ("problem" in namedGeneration(given)) {
+      return "name their generation only as extract.generation, which is no longer read: an extract's instruction names the generation it builds as generation: <n>";
    }
-   const named = namedGeneration(given);
-   if ("problem" in named)
-      return `carry a generation that does not hold: ${named.problem}`;
-   if (!isGeneration(named.generation)) {
-      return `name generation ${String(named.generation)}, which is not an integer of 1 or more`;
-   }
-   const generation = named.generation;
-   // The instruction as the rest of the run reads it: its generation in
-   // both places, whichever the host sent.
-   const extract = { ...given.extract, generation };
+   const named = instructionGeneration(given, true);
+   if ("problem" in named) return named.problem;
+   const generation = named.generation!;
+   const extract = { ...given.extract };
    const instruction: BuildInstruction = { ...given, generation, extract };
    const mode = extract.mode ?? "full";
    if (mode !== "full" && mode !== "incremental") {
@@ -297,8 +302,8 @@ function checkMode(
       return "ask for an incremental generation with no base generation: name the generation whose table it commits onto, as base: {generation: <n>}";
    }
    const base = extract.base!.generation;
-   if (base >= extract.generation!) {
-      return `name base generation ${base}, which is not before generation ${String(extract.generation)}`;
+   if (base >= instruction.generation!) {
+      return `name base generation ${base}, which is not before generation ${String(instruction.generation)}`;
    }
    return base;
 }

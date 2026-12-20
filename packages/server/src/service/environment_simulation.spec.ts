@@ -140,6 +140,7 @@ function storeResolver(env: Environment): sinon.SinonStub {
 const sharedVersion = {
    getVersionId: () => "1.0.0",
    getPackageMetadata: () => ({ scope: "package" }),
+   bindingFacts: { settled: false, storeUnread: false },
 };
 
 describe("run-store rebinds, simulation on", () => {
@@ -206,6 +207,7 @@ describe("package writes, simulation on", () => {
    it("refuses the delete of a package that has versions, and keeps it", async () => {
       internals(ctx.env).versionService = {
          isVersioned: async () => true,
+         hasVersionRecords: async () => true,
          cache: { loadedVersionsOf: () => [] },
       };
       await expect(ctx.env.deletePackage("pkg")).rejects.toBeInstanceOf(

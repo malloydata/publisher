@@ -14,10 +14,10 @@ import {
 } from "../errors";
 import { buildEnvironmentMalloyConfig } from "./connection";
 import { ConnectionService } from "./connection_service";
-import { sessionBroker } from "./sessions/instance";
 import { Environment } from "./environment";
 import { fakeOf } from "../test_helpers/store_fakes";
 import type { ConnectionAdmin } from "./environment_ports";
+import { sessionTotals } from "../test_helpers/session_totals";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -91,6 +91,8 @@ describe("service/connection_service", () => {
             listApiConnections: sinon.stub().returns([]),
             listStorageDestinations: sinon.stub().returns([]),
             updateConnections: sinon.stub(),
+            syncs: sinon.stub().returns(["shop"]),
+            landSyncs: sinon.stub().resolves(),
             metadata: { location: "/test/path" },
          };
 
@@ -116,6 +118,15 @@ describe("service/connection_service", () => {
          expect(createCall.args[0].type).toBe("postgres");
          expect(createCall.args[0].config.name).toBe("new-connection");
          expect(mockProject.updateConnections.called).toBe(true);
+         // The new config is in place first: a sync's schema is made for the connection that lists it.
+         expect(
+            (mockProject.landSyncs as sinon.SinonStub).calledOnceWith(["shop"]),
+         ).toBe(true);
+         expect(
+            (mockProject.landSyncs as sinon.SinonStub).calledAfter(
+               mockProject.updateConnections,
+            ),
+         ).toBe(true);
       });
 
       it("releases the candidate's session registrations when storing it fails", async () => {
@@ -129,6 +140,8 @@ describe("service/connection_service", () => {
             listApiConnections: sinon.stub().returns([]),
             listStorageDestinations: sinon.stub().returns([]),
             updateConnections: sinon.stub(),
+            syncs: sinon.stub().returns(["shop"]),
+            landSyncs: sinon.stub().resolves(),
             metadata: { location: "/test/path" },
          });
          (mockRepository.createConnection as sinon.SinonStub).rejects(
@@ -149,13 +162,11 @@ describe("service/connection_service", () => {
             .catch((e) => e);
          expect((err as Error).message).toBe("store failed");
          await new Promise((r) => setTimeout(r, 20));
-         // Its sessionLimit no longer lowers the database's cap.
+         // Its retired sessionLimit sizes nothing; the refused add leaves nothing behind.
          expect(
-            sessionBroker()
-               .status()
-               .some((d) =>
-                  d.connections.some((c) => c.connection === "limited"),
-               ),
+            sessionTotals().some((d) =>
+               d.connections.some((c) => c.connection === "limited"),
+            ),
          ).toBe(false);
       });
 
@@ -280,6 +291,8 @@ describe("service/connection_service", () => {
             listApiConnections: sinon.stub().returns([existingConnection]),
             listStorageDestinations: sinon.stub().returns([]),
             updateConnections: sinon.stub(),
+            syncs: sinon.stub().returns(["shop"]),
+            landSyncs: sinon.stub().resolves(),
             metadata: { location: "/test/path" },
          };
 
@@ -338,6 +351,8 @@ describe("service/connection_service", () => {
             listApiConnections: sinon.stub().returns([existingConnection]),
             listStorageDestinations: sinon.stub().returns([]),
             updateConnections: sinon.stub(),
+            syncs: sinon.stub().returns(["shop"]),
+            landSyncs: sinon.stub().resolves(),
             metadata: { location: "/test/path" },
          };
 
@@ -515,6 +530,8 @@ describe("service/connection_service", () => {
                },
             ]),
             updateConnections: sinon.stub(),
+            syncs: sinon.stub().returns(["shop"]),
+            landSyncs: sinon.stub().resolves(),
             metadata: { location: "/test/path" },
          };
 
@@ -559,6 +576,9 @@ describe("service/connection_service", () => {
          ).toBe(true);
 
          expect(mockProject.updateConnections.called).toBe(true);
+         expect(
+            (mockProject.landSyncs as sinon.SinonStub).calledOnceWith(["shop"]),
+         ).toBe(true);
 
          expect(
             (mockRepository.updateConnection as sinon.SinonStub).called,
@@ -613,6 +633,8 @@ describe("service/connection_service", () => {
                .stub()
                .returns([connection1, connection2]),
             updateConnections: sinon.stub(),
+            syncs: sinon.stub().returns(["shop"]),
+            landSyncs: sinon.stub().resolves(),
             metadata: { location: "/test" },
          };
 
@@ -660,6 +682,8 @@ describe("service/connection_service", () => {
             listApiConnections: sinon.stub().returns([existingConnection]),
             listStorageDestinations: sinon.stub().returns([]),
             updateConnections: sinon.stub(),
+            syncs: sinon.stub().returns(["shop"]),
+            landSyncs: sinon.stub().resolves(),
             metadata: { location: "/test" },
          };
 
@@ -721,6 +745,8 @@ describe("service/connection_service", () => {
             listApiConnections: sinon.stub().returns([dbConnection]),
             listStorageDestinations: sinon.stub().returns([]),
             updateConnections: sinon.stub(),
+            syncs: sinon.stub().returns(["shop"]),
+            landSyncs: sinon.stub().resolves(),
             metadata: { location: "/test" },
          };
 
@@ -812,6 +838,8 @@ describe("service/connection_service", () => {
             listApiConnections: sinon.stub().returns([duckdbConnection]),
             getApiConnection: sinon.stub().returns(duckdbConnection),
             updateConnections: sinon.stub(),
+            syncs: sinon.stub().returns(["shop"]),
+            landSyncs: sinon.stub().resolves(),
             retireDuckDBConnectionFile: sinon.stub().resolves(removeRetired),
             metadata: { location: "/test/path" },
          };

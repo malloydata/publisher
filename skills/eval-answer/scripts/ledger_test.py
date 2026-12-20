@@ -67,7 +67,7 @@ class Contaminated(unittest.TestCase):
 
     def test_is_contaminated_reads_a_bool_and_refuses_a_string(self):
         # An old run's string is converted, never read: "false" read as a bool is True.
-        with self.assertRaisesRegex(ValueError, "got 'false'. Fix: convert the run"):
+        with self.assertRaisesRegex(ValueError, "got 'false'. Fix: start a new run"):
             ledger.is_contaminated({"contaminated": "false"})
         self.assertFalse(ledger.is_contaminated({"contaminated": False}))
         self.assertTrue(ledger.is_contaminated({"contaminated": True}))
@@ -89,8 +89,8 @@ class StoredRuns(unittest.TestCase):
         return d
 
     def test_a_string_on_disk_is_an_error(self):
-        # An old run's "false" is converted to a bool (convert_record.py); one
-        # left as a string is refused, never read as contaminated.
+        # An old run's "false" string is refused, never read as contaminated:
+        # nothing of an older run is converted.
         d = self._run_dir([{"kind": "attempt", **ATTEMPT,
                             "contaminated": "false"}])
         errors, _ = ledger.validate_run(d)
@@ -292,4 +292,4 @@ class Findings(unittest.TestCase):
             f.write(json.dumps({"kind": "issue", "issue_id": "x"}) + "\n")
         errors, _ = ledger.validate_run(d)
         self.assertIn("events.jsonl:2: a issue event belongs in findings.jsonl "
-                      "(eval-loop's convert_record.py moves it)", errors)
+                      "(an older run's ledger is not converted: start a new run)", errors)

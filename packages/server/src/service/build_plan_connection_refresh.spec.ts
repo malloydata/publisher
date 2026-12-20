@@ -2,10 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import type { PackageMaterialization } from "./materialization/package_materialization";
-import {
-   sourcesIn,
-   targetsIn,
-} from "../test_helpers/materialization_test_fixtures";
+import { sourcesIn } from "../test_helpers/materialization_test_fixtures";
 import {
    afterEach,
    beforeEach,
@@ -29,7 +26,7 @@ import {
    BuildPlanUnavailableError,
 } from "../errors";
 import { compilePackageBuildPlan } from "./materialization/plan/build_plan_compile";
-import { computeSourceEntityId } from "./materialization/plan/addressing";
+import { plannedAddressOf } from "./materialization/plan/addressing";
 import { installSettings } from "../test_helpers/settings_env";
 import { writePackageFiles } from "../test_helpers/temp_package";
 import {
@@ -49,7 +46,8 @@ source: daily is duck.sql("SELECT 1 AS id, 2 AS amount") -> { select: id, amount
 `;
 /**
  * An environment DuckDB connection whose digest is `fingerprint`: an edit to
- * it is an edit that changes the data the connection reaches.
+ * it is an edit the package's plan re-derives over. A fingerprint no longer
+ * feeds a stored address, so the address it hands out does not move.
  */
 function duck(fingerprint: string) {
    return {
@@ -161,11 +159,7 @@ function planned(pkg: Package): string[] {
 async function compiled(pkg: Package): Promise<string[]> {
    const plan = await compilePackageBuildPlan(pkg);
    return Object.values(sourcesIn(plan)).map((s) =>
-      computeSourceEntityId(
-         s,
-         plan.connectionDigests,
-         targetsIn(plan)?.[s.sourceID],
-      ),
+      plannedAddressOf(plan, s.sourceID, s),
    );
 }
 
@@ -193,13 +187,14 @@ function instruction(address: string) {
    return {
       sourceEntityId: address,
       materializedTableId: "mt-1",
+      generation: 1,
       physicalTableName: "daily_g1",
       realization: "COPY" as const,
    };
 }
 
-// ms2data/service#6145. A content address folds in the connection's digest,
-// which reads connection config, so a connection edit moves it. The plan
+// ms2data/service#6145. A content address folds in the connection's identity,
+// which reads connection config, so a connection edit can move it. The plan
 // computed at load used to keep the old address: a host echoed ledger entries
 // recorded under it, create-time validation passed against that same stale
 // plan, and the run's own compile refused them as "measured under a different
@@ -216,8 +211,9 @@ describe("a connection edit re-derives the loaded build plans", () => {
       await editConnection(env, "data-2");
       await v1.whenBuildPlanCurrent();
 
+      // Re-derived; a fingerprint feeds no stored address, so it holds.
       const after = await compiled(v1);
-      expect(after).not.toEqual(before);
+      expect(after).toEqual(before);
       expect(planned(v1)).toEqual(after);
    });
 
@@ -251,7 +247,7 @@ source: daily_live is daily extend {
       await editConnection(env, "data-4");
       await v1.whenBuildPlanCurrent();
 
-      expect(planned(v1)).not.toEqual(before);
+      expect(planned(v1)).toEqual(before);
       expect(reads()).toEqual([planned(v1)]);
    });
 
@@ -312,7 +308,7 @@ describe("re-deriving after a connection edit", () => {
                   route: "@",
                   outcome: "malformed",
                   code: "persist-unknown-key",
-                  message: '#@ persist source "s": `nmae=` is not a key',
+                  message: '#(materialize) source "s": `nmae=` is not a key',
                   model: "m.malloy",
                },
             ],
@@ -340,19 +336,19 @@ describe("re-deriving after a connection edit", () => {
    it("run creation waits for the re-derivation and validates against the new plan, end to end", async () => {
       const env = await newEnvironment();
       const v1 = (await publish(env, source("1.0.0"))).loaded;
-      const [before] = planned(v1);
+      const unplanned = "0".repeat(64);
 
       await editConnection(env, "data-4");
       // Not awaited: run creation must wait for the re-derivation itself.
       const err = await serviceOver(env)
          .createMaterialization("testEnv", PKG, {
-            buildInstructions: [instruction(before)],
+            buildInstructions: [instruction(unplanned)],
          })
          .catch((e: unknown) => e);
-      // The pre-edit address is refused at validation, never let through to
-      // fail later as "measured under a different definition".
+      // An address the plan does not hold is refused at validation, never
+      // let through to fail later as "measured under a different definition".
       expect(err).toBeInstanceOf(BadRequestError);
-      expect(String((err as Error).message)).toContain(before);
+      expect(String((err as Error).message)).toContain(unplanned);
       expect(planned(v1)).toEqual(await compiled(v1));
    });
 
@@ -583,8 +579,11 @@ source: weekly is duck2.sql("SELECT 3 AS id, 4 AS amount") -> { select: id, amou
       expect(calls).toBe(1);
       expect(v1.isBuildPlanUnavailable()).toBe(true);
       expect(
-         (env as unknown as { planRefreshBackoff: Map<unknown, unknown> })
-            .planRefreshBackoff.size,
+         (
+            env as unknown as {
+               planRefreshes: { backoff: Map<unknown, unknown> };
+            }
+         ).planRefreshes.backoff.size,
       ).toBe(0);
       refreshes.mockRestore();
    }, 15_000);
@@ -596,16 +595,20 @@ source: weekly is duck2.sql("SELECT 3 AS id, 4 AS amount") -> { select: id, amou
          getPackageName: () => "gone",
          getVersionId: () => undefined,
       };
-      const internals = env as unknown as {
-         schedulePlanRetry(p: unknown): void;
-         planRefreshBackoff: Map<unknown, unknown>;
-         planRefreshQueue: Set<unknown>;
-      };
-      internals.schedulePlanRetry(gone);
-      expect(internals.planRefreshBackoff.size).toBe(1);
+      const internals = (
+         env as unknown as {
+            planRefreshes: {
+               scheduleRetry(p: unknown): void;
+               backoff: Map<unknown, unknown>;
+               queued: Map<unknown, unknown>;
+            };
+         }
+      ).planRefreshes;
+      internals.scheduleRetry(gone);
+      expect(internals.backoff.size).toBe(1);
       await new Promise((resolve) => setTimeout(resolve, 2_500));
-      expect(internals.planRefreshBackoff.size).toBe(0);
-      expect(internals.planRefreshQueue.size).toBe(0);
+      expect(internals.backoff.size).toBe(0);
+      expect(internals.queued.size).toBe(0);
    }, 15_000);
 
    it("is retried with backoff, and a successful retry clears the 409", async () => {

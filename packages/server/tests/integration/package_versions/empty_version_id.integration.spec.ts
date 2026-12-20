@@ -510,6 +510,8 @@ describe("an empty versionId answers as no versionId", () => {
                body: {
                   code: 409,
                   message: `Materialization ${built.id} is MANIFEST_FILE_READY, cannot stop`,
+                  retry: "none",
+                  scope: "all",
                },
             });
             expect(await stop("&versionId=")).toEqual(stopNone);

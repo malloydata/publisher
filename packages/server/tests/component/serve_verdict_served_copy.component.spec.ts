@@ -370,7 +370,7 @@ describe("a package that serves every table, then one gone stale", () => {
    });
 });
 
-// Two `#@ persist` tables and a `#(materialize)` one, rebound by hand so the
+// Two `#(materialize)` tables and a `#(materialize)` one, rebound by hand so the
 // verdicts can be read the moment a bind's commit returns.
 const AFTER_BIND = `${SERVED}
 #(materialize) name="carriers_m"

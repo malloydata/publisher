@@ -62,7 +62,7 @@ import { type RenderTagTarget, renderTagTargets } from "./render_tag_targets";
 import { modelInfoOf } from "./model_info";
 import { logger } from "../logger";
 import { readPackageURL } from "../utils";
-import { type QueryAudit } from "./access_record";
+import { type QueryAudit, previewUnrecorded } from "./access_record";
 import {
    type Binding,
    EMPTY_SNAPSHOT,
@@ -246,6 +246,7 @@ import {
    parseContract,
 } from "./materialization/domain/column_contract";
 import { type AnnotationFinding, routeGroup } from "./annotation_reader";
+import { isTooLargeToSerialize } from "./model_limits";
 export { QueryPrivileges } from "./model_query_request";
 export type { QueryRequest } from "./model_query_request";
 
@@ -416,6 +417,20 @@ function withViewNamed(
    };
 }
 
+/**
+ * `JSON.stringify(value)`, or undefined when the runtime cannot build the
+ * text (`RangeError`: longer than its string limit, or nested past its
+ * stack). Any other error is thrown as before.
+ */
+export function stringifyOrUndefined(value: unknown): string | undefined {
+   try {
+      return JSON.stringify(value);
+   } catch (error) {
+      if (isTooLargeToSerialize(error)) return undefined;
+      throw error;
+   }
+}
+
 export class Model {
    private packageName: string;
    private modelPath: string;
@@ -554,10 +569,14 @@ export class Model {
       planSourceRollups,
       rollupGateEnforcedAtRead,
    });
-   /** {@link sourceChains}, keyed by the model it was read from. */
+   /**
+    * {@link sourceChains}, keyed by the model it was read from and the
+    * served copy's context its declared ancestors are read under.
+    */
    private sourceChainCache:
       | {
            modelDef: ModelDef | undefined;
+           context: unknown;
            chains: ReadonlyMap<string, readonly string[]>;
         }
       | undefined;
@@ -3793,6 +3812,26 @@ export class Model {
    }
 
    /**
+    * The SQL serving runs for caller query text when a stored table answers
+    * it (ModelServing.routedSql), or undefined when it answers live: what
+    * `/compile`'s `includeSql` shows for text appended to this model. Not the
+    * query boundary, which `/compile` does not apply; every gate applies.
+    */
+   public async routedSql(
+      query: string,
+      givens: QueryRequest["givens"],
+   ): Promise<string | undefined> {
+      if (this.modelType !== "model" || this.isNotebook()) return undefined;
+      return previewUnrecorded((audit) =>
+         this.serving.routedSql(
+            audit,
+            { query, ...(givens ? { givens } : {}) },
+            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+         ),
+      );
+   }
+
+   /**
     * Refuse a request whose value for one of this model's `filter<T>` givens
     * does not parse, with a 400 naming the given and the parser's reason. Run
     * by a query and a notebook cell after their authorize gate, so a denied
@@ -4098,19 +4137,41 @@ export class Model {
    /**
     * Every source's `sourceID` chain in this model, by the source's own: the
     * queried source's chain and the path report's `notConsidered`. Read once
-    * per compile ({@link prepareServedCopy} reads it at load).
+    * per compile ({@link prepareServedCopy} reads it at load). A source
+    * built on a stored source this model holds no node for (an import of an
+    * import, which Malloy records no edge for) has that ancestor on its
+    * chain too, after the ones Malloy records, as the served copy reaches it.
     */
    private sourceChains(): ReadonlyMap<string, readonly string[]> {
       const modelDef = this.modelDef;
+      const context = this.servedCopyContext;
       const cached = this.sourceChainCache;
-      if (cached && cached.modelDef === modelDef) return cached.chains;
+      if (
+         cached &&
+         cached.modelDef === modelDef &&
+         cached.context === context
+      ) {
+         return cached.chains;
+      }
+      const declared = new Map<string, string[]>();
+      if (modelDef && context) {
+         for (const [ancestor, named] of this.declaredAncestors()) {
+            for (const id of named) {
+               declared.set(id, [...(declared.get(id) ?? []), ancestor]);
+            }
+         }
+      }
       const chains = new Map<string, readonly string[]>();
       for (const entry of Object.values(modelDef?.contents ?? {})) {
          if (!isSourceDef(entry)) continue;
          const chain = sourceChain(entry, modelDef);
-         if (chain[0] && !chains.has(chain[0])) chains.set(chain[0], chain);
+         if (!chain[0] || chains.has(chain[0])) continue;
+         const beyond = (declared.get(chain[0]) ?? []).filter(
+            (id) => !chain.includes(id),
+         );
+         chains.set(chain[0], [...chain, ...beyond]);
       }
-      this.sourceChainCache = { modelDef, chains };
+      this.sourceChainCache = { modelDef, context, chains };
       return chains;
    }
 
@@ -4225,14 +4286,37 @@ export class Model {
     * the names the file publishes, this package's extracts named by their
     * targets. For a read that did not build it but must filter by it (the
     * lock's run filter, model.controller.ts), never to be returned there.
+    *
+    * Undefined when the runtime cannot write it. Written as JSON, every
+    * source repeats in full each source it joins or is built from, so a
+    * model of deeply layered sources (a few MB in memory) can come to more
+    * than a string may hold, which failed the whole route with a 500.
     */
    public servedModelDefText(
       published: Set<string> | undefined = this.publishedNames(),
    ): string | undefined {
-      return this.withoutExtractInternals(
-         JSON.stringify(this.publishedModelDef(published)),
-      );
+      // A model whose definition was too large once is too large every time:
+      // each try builds up to the runtime's string limit (hundreds of MB)
+      // before it fails, so a failure is remembered per published set.
+      const key = published ? [...published].sort().join("\u0000") : "";
+      if (this.unwritableModelDefs.has(key)) return undefined;
+      const text = stringifyOrUndefined(this.publishedModelDef(published));
+      if (text === undefined) {
+         this.unwritableModelDefs.add(key);
+         logger.warn(
+            "The model's definition is too large to write as JSON: the model GET leaves out modelDef",
+            { packageName: this.packageName, modelPath: this.modelPath },
+         );
+         return undefined;
+      }
+      return this.withoutExtractInternals(text);
    }
+
+   /**
+    * The published sets whose `modelDef` was too large to write
+    * ({@link servedModelDefText}), by their sorted names.
+    */
+   private readonly unwritableModelDefs = new Set<string>();
 
    private getStandardModel(parts: ModelReadParts): ApiCompiledModel {
       const published = this.publishedNames();

@@ -157,7 +157,7 @@ describe("Materialization REST API: single-call (E2E)", () => {
             expect(built.status).toBe("MANIFEST_FILE_READY");
 
             // The manifest carries the self-assigned physical table name (from
-            // `#@ persist name="order_summary"`).
+            // `#(materialize) name="order_summary"`).
             const manifest = built.manifest as Record<string, unknown>;
             expect(manifest).toBeDefined();
             const entries = manifest.entries as Record<
@@ -184,12 +184,20 @@ describe("Materialization REST API: single-call (E2E)", () => {
                200,
             );
 
-            // Cleanup: delete the record, as an older client does, with
-            // dropTables=false, which asks for what a delete does.
-            const deleteRes = await fetch(
+            // dropTables=false, accepted until 0.27.0, is refused too.
+            const refusedFalse = await fetch(
                url(`/materializations/${id}?dropTables=false`),
                { method: "DELETE" },
             );
+            expect(refusedFalse.status).toBe(400);
+            expect((await fetch(url(`/materializations/${id}`))).status).toBe(
+               200,
+            );
+
+            // Cleanup: delete the record.
+            const deleteRes = await fetch(url(`/materializations/${id}`), {
+               method: "DELETE",
+            });
             expect(deleteRes.status).toBe(204);
          },
          { timeout: 120_000 },
@@ -216,6 +224,7 @@ describe("Materialization REST API: single-call (E2E)", () => {
                         sourceEntityId: source.sourceEntityId,
                         sourceID: source.sourceID,
                         materializedTableId: "mt-order-summary",
+                        generation: 1,
                         physicalTableName,
                         realization: "COPY",
                      },
@@ -266,6 +275,7 @@ describe("Materialization REST API: single-call (E2E)", () => {
                   {
                      sourceEntityId: "not-a-real-build-id",
                      materializedTableId: "mt",
+                     generation: 1,
                      physicalTableName: "t",
                      realization: "COPY",
                   },
@@ -348,7 +358,7 @@ describe("Materialization REST API: single-call (E2E)", () => {
             expect(await compiledSql()).toContain("data/orders.csv");
 
             // Build + auto-load in one pass (self-assigns physicalTableName =
-            // "order_summary" from `#@ persist name="order_summary"`, read as
+            // "order_summary" from `#(materialize) name="order_summary"`, read as
             // `#(materialize) name="order_summary"`).
             const createRes = await createMaterialization();
             expect(createRes.status).toBe(201);
@@ -360,7 +370,7 @@ describe("Materialization REST API: single-call (E2E)", () => {
             // no longer recomputes from the base CSV. Asked at once: an auto-run
             // reports MANIFEST_FILE_READY only after its manifest is loaded.
             expect(built.metadata).toMatchObject({ autoLoad: "loaded" });
-            // `#@ persist` on a source is `#(materialize)`'s synonym: the served
+            // `#(materialize)` on a source is `#(materialize)`'s synonym: the served
             // copy answers from the table, and the path report carries the SQL
             // it read the table with.
             const routed = await servedBy();

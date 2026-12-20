@@ -8,10 +8,7 @@
  * pinned generations (`withPinnedExtracts`) for every statement.
  */
 
-import { describe, expect, it, spyOn } from "bun:test";
-import { resetDeprecatedUsageMetricsForTest } from "../../deprecated_usage_metrics";
-import { logger } from "../../logger";
-import { startMetricsHarness } from "../../test_helpers/metrics_harness";
+import { describe, expect, it } from "bun:test";
 import { ExtractBinder } from "../extracts/extract_binding";
 import {
    makeBuildPlan,
@@ -25,6 +22,7 @@ import {
 import { BindingLifecycle } from "./binding_lifecycle";
 import type { ManifestEntry } from "./domain/types";
 import { extractEntriesOf, makeSnapshot, pin } from "./domain/binding";
+import { entryGeneration } from "./domain/generation";
 import { PlanLifecycle } from "./plan_lifecycle";
 
 const ADDRESS = "t__x0123456789abcdef";
@@ -35,7 +33,8 @@ const generation = (n: number): Record<string, ManifestEntry> => ({
       physicalTableName: `${ADDRESS}__g${n}`,
       destination: "lake",
       dataAsOf: "2026-01-01T00:00:00.000Z",
-      extract: { target: "t", address: ADDRESS, generation: n },
+      generation: n,
+      extract: { target: "t", address: ADDRESS },
    } as unknown as ManifestEntry,
 });
 
@@ -126,7 +125,7 @@ const pinExtracts = (entries: readonly ManifestEntry[] | undefined) =>
    );
 
 const generationsOf = (entries: readonly ManifestEntry[] | undefined) =>
-   (entries ?? []).map((e) => e.extract?.generation);
+   (entries ?? []).map((e) => e.generation);
 
 describe("extract generations in the snapshot", () => {
    it("holds the bound generations, and a bind does not move a pinned snapshot", async () => {
@@ -142,53 +141,21 @@ describe("extract generations in the snapshot", () => {
       expect(generationsOf(binding.boundExtractEntries())).toEqual([2]);
    });
 
-   it("reads an entry whose host sent only extract.generation, logging it once per lineage across binds and a reload, and counting each bind", async () => {
-      const harness = await startMetricsHarness();
-      resetDeprecatedUsageMetricsForTest();
-      const warn = spyOn(logger, "warn");
-      const code = "deprecated-extract-generation-entry";
-      const logged = () =>
-         warn.mock.calls.filter(
-            (call) =>
-               ((call as unknown[])[1] as { code?: string } | undefined)
-                  ?.code === code,
-         );
-      try {
-         const first = await lifecycle();
-         await first.bindCompiled({ extracts: generation(1) });
-         await first.bindCompiled({ extracts: generation(1) });
-         // A reload: a new lifecycle over the same package's files.
-         const reloaded = await lifecycle();
-         await reloaded.bindCompiled({ extracts: generation(1) });
-         expect(generationsOf(reloaded.boundExtractEntries())).toEqual([1]);
-         expect(logged()).toHaveLength(1);
-         expect(String((logged()[0] as unknown[])[0])).toContain(
-            "the host should send the entry's generation as top-level generation",
-         );
-         expect(
-            await harness.collectCounter("publisher_deprecated_usage_total", {
-               feature: "extract_generation_entry",
-            }),
-         ).toBe(3);
-         // An entry that names generation is neither logged nor counted.
-         const top = Object.fromEntries(
-            Object.entries(generation(2)).map(([k, e]) => [
-               k,
-               { ...e, generation: 2 },
-            ]),
-         );
-         await reloaded.bindCompiled({ extracts: top });
-         expect(logged()).toHaveLength(1);
-         expect(
-            await harness.collectCounter("publisher_deprecated_usage_total", {
-               feature: "extract_generation_entry",
-            }),
-         ).toBe(3);
-      } finally {
-         warn.mockRestore();
-         resetDeprecatedUsageMetricsForTest();
-         await harness.shutdown();
-      }
+   it("reads no generation from an entry whose host sent only extract.generation", async () => {
+      const binding = await lifecycle();
+      const nestedOnly = Object.fromEntries(
+         Object.entries(generation(1)).map(([k, { generation: n, ...e }]) => [
+            k,
+            {
+               ...e,
+               extract: { ...e.extract!, generation: n },
+            } as ManifestEntry,
+         ]),
+      );
+      await binding.bindCompiled({ extracts: nestedOnly });
+      expect(
+         binding.boundExtractEntries().map((e) => entryGeneration(e)),
+      ).toEqual([undefined]);
    });
 
    it("is the same snapshot while nothing changes", async () => {

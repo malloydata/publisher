@@ -38,7 +38,7 @@ DAY_S = 86_400
 
 # The price card: every `[performance]` input that prices a query, a build or
 # a stored byte, or bounds an option, as (column, type, allowed values). It is
-# record.py's `price_card` table after its bookkeeping columns, and the local
+# the price card columns of record.py's `workflow` row, and the local
 # optimization package's price_card.csv; reference/latency-data.md gives each
 # its unit and what null means.
 PRICE_CARD: tuple[tuple[str, str, tuple[str, ...] | None], ...] = (

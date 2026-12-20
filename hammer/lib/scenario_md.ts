@@ -329,7 +329,12 @@ type Step =
    | { kind: "store"; label: string; sql: string }
    /** `## Rows <label>`: read the stopped store with SQL, compared to Expect:. */
    | { kind: "rows"; label: string; sql: string; expect: Table }
-   | { kind: "ledger"; expect?: Table; count?: number | "all" }
+   | {
+        kind: "ledger";
+        expect?: Table;
+        /** A row total, or `all` less `fewer` of this build's migrations. */
+        count?: number | { all: true; fewer: number };
+     }
    | { kind: "move" }
    | {
         /** `## Version <pkg>@<x.y.z>`: publish an immutable version. */
@@ -1285,21 +1290,23 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                   );
                }
             }
-            // `all`: as many rows as this build has migrations, so a scenario
-            // does not need editing each time a migration is added.
-            const count: number | "all" | undefined =
+            // `all`: as many rows as this build has migrations, and `all - n`
+            // that many fewer, so a scenario does not need editing each time a
+            // migration is added.
+            const relative = countKey?.trim().match(/^all(?:\s*-\s*(\d+))?$/);
+            const count: number | { all: true; fewer: number } | undefined =
                countKey === undefined
                   ? undefined
-                  : countKey.trim() === "all"
-                    ? "all"
+                  : relative
+                    ? { all: true, fewer: Number(relative[1] ?? 0) }
                     : Number(countKey);
             if (
                count !== undefined &&
-               count !== "all" &&
+               typeof count === "number" &&
                !Number.isInteger(count)
             ) {
                throw new Error(
-                  `## ${sec.header}: count: must be a whole number or \`all\``,
+                  `## ${sec.header}: count: must be a whole number, \`all\` or \`all - <n>\``,
                );
             }
             steps.push({ kind: "ledger", expect, count });
@@ -2086,12 +2093,58 @@ interface OrchestratedBody {
          materializedTableId: string;
          physicalTableName: string;
          realization: string;
+         generation: number;
       }[];
       referenceManifest?: {
          sourceEntityId: string;
          physicalTableName: string;
          connectionName?: string;
       }[];
+   };
+}
+
+/**
+ * The generations this harness has handed out, per server, package and
+ * address: a host never mints one twice, whether or not its build committed.
+ */
+const mintedGenerations = new Map<string, number>();
+
+/**
+ * Mints each address's generation as a host does (every build instruction
+ * names one): one past the newest it knows there, from every run's manifest
+ * entries on the server and every generation this harness already handed out.
+ */
+async function generationMinter(
+   rest: Rest,
+   pkg: string,
+): Promise<(address: string) => number> {
+   const known = new Map<string, number>();
+   const note = (address: string, generation: unknown) => {
+      if (
+         typeof generation === "number" &&
+         generation > (known.get(address) ?? 0)
+      ) {
+         known.set(address, generation);
+      }
+   };
+   for (const run of await rest.listMaterializations(pkg)) {
+      const entries =
+         (
+            run.manifest as
+               | { entries?: Record<string, { generation?: unknown }> }
+               | undefined
+         )?.entries ?? {};
+      for (const [address, entry] of Object.entries(entries)) {
+         note(address, entry?.generation);
+      }
+   }
+   return (address) => {
+      const key = `${rest.baseUrl}|${rest.env}|${pkg}|${address}`;
+      note(address, mintedGenerations.get(key));
+      const next = (known.get(address) ?? 0) + 1;
+      known.set(address, next);
+      mintedGenerations.set(key, next);
+      return next;
    };
 }
 
@@ -2121,6 +2174,7 @@ async function buildOrchestratedBody(
    reuseEids: Map<string, UpstreamReuse>;
 }> {
    const eids = await rest.sourceEntityIds(step.pkg);
+   const mint = await generationMinter(rest, step.pkg);
    const failedEids = new Set<string>();
    const reuseEids = new Map<string, UpstreamReuse>();
    const sources = step.sources.map((s) => {
@@ -2137,6 +2191,7 @@ async function buildOrchestratedBody(
          materializedTableId: `mt-${s.name}`,
          physicalTableName: s.name,
          realization: "COPY",
+         generation: mint(eid),
       };
    });
    const referenceManifest: {
@@ -3370,9 +3425,10 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                );
                if (step.count !== undefined) {
                   const want =
-                     step.count === "all"
-                        ? Object.keys(await releaseChecksums()).length
-                        : step.count;
+                     typeof step.count === "number"
+                        ? step.count
+                        : Object.keys(await releaseChecksums()).length -
+                          step.count.fewer;
                   assert.eq("ledger: rows", rows.length, want);
                }
                if (step.expect) {

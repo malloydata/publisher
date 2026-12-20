@@ -12,12 +12,15 @@
  * - a managed DuckLake connection's build, which writes with the storage
  *   destination's credentials, records none of the destination's secrets;
  * - #2379: a DuckDB INTERNAL or FATAL error is recorded as fixed words, not
- *   DuckDB's text, which can quote a value or a server path.
+ *   DuckDB's text, which can quote a value or a server path;
+ * - a re-send refused by a swap it could not settle carries its bounded
+ *   code, `cut_swap_unsettled`, and is retryable.
  */
 
 import { describe, expect, it } from "bun:test";
 import { recordInstructedBuildFailure } from "./materialization_instructed_run";
 import { SessionBroker } from "../../sessions/broker";
+import { CutSwapUnsettledError } from "../../../errors";
 
 const ID = "srcaaaaaaaaaaaa";
 
@@ -165,10 +168,11 @@ describe("a source's failure record", () => {
    });
 
    it("reports a build the session broker refused, with when to retry and why", async () => {
-      // A database at cap 5, its build lane's one session held: the build's
-      // statement waits out its wait.
+      // A connection whose build pool of 1 is held: the build's statement
+      // waits out its wait.
       const broker = new SessionBroker(() => ({
-         perDatabase: 5,
+         queryPoolSize: 5,
+         buildPoolSize: 1,
          total: 64,
          waitMs: 30,
          queueMax: 10,
@@ -176,11 +180,9 @@ describe("a source's failure record", () => {
          maxLifetimeMs: 0,
          loginsPerSecond: 100,
          loginBurst: 100,
-         statementsPerDatabase: undefined,
          breaker: true,
       }));
       const member = broker.register<object>({
-         databaseKey: "db",
          groupKey: "g",
          connectionName: "wh",
          reuse: true,
@@ -194,11 +196,11 @@ describe("a source's failure record", () => {
             isRefusal: () => false,
          },
       });
-      const release = await member.reserve("build", 1, "attach");
+      const held = await member.acquire("build", "build");
       const refused = await member
          .acquire("build", "build")
          .catch((e: Error) => e);
-      release();
+      held.release();
       await member.close();
       // As a build reports it: wrapped, the broker's refusal its cause.
       const failure = record(
@@ -211,9 +213,20 @@ describe("a source's failure record", () => {
          retryable: true,
          pool: expect.objectContaining({
             connection: "wh",
-            lane: "build",
-            cause: "lane",
+            class: "build",
+            cause: "cap",
          }),
+      });
+   });
+
+   it("a re-send refused by a swap it could not settle carries code cut_swap_unsettled, retryable", () => {
+      const failure = record(
+         runOf(),
+         new CutSwapUnsettledError("lake.orders_t", "its backup did not move"),
+      ) as Record<string, unknown>;
+      expect(failure).toMatchObject({
+         code: "cut_swap_unsettled",
+         retryable: true,
       });
    });
 });

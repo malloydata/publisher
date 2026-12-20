@@ -62,6 +62,8 @@ describe("a package whose extract declarations cannot be bound", () => {
          json: {
             code: 400,
             message: MESSAGE,
+            retry: "none",
+            scope: "all",
             extractFindings: [
                {
                   code: "extract-in-notebook",
@@ -140,6 +142,8 @@ describe("a package whose extract declarations cannot be bound", () => {
             message:
                "The package's #(extract) declarations cannot be bound:\n" +
                `m.malloy:2: [extract-destination-unconfigured] ${finding.message}`,
+            retry: "none",
+            scope: "all",
             extractFindings: [finding],
          },
       });

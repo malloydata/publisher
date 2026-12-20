@@ -7,7 +7,7 @@ import * as os from "os";
 import * as path from "path";
 
 import { Environment } from "./environment";
-import { sessionBroker } from "./sessions/instance";
+import { sessionTotals } from "../test_helpers/session_totals";
 
 /**
  * An environment whose construction fails releases the connection config it
@@ -35,11 +35,9 @@ describe("Environment.create, when construction fails", () => {
          throw new Error("conflicting destinations");
       });
       const listed = () =>
-         sessionBroker()
-            .status()
-            .some((d) =>
-               d.connections.some((c) => c.connection === "pg_env_fail"),
-            );
+         sessionTotals().some((d) =>
+            d.connections.some((c) => c.connection === "pg_env_fail"),
+         );
       try {
          const created = Environment.create("env_fail", rootDir, [
             {

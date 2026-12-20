@@ -20,331 +20,97 @@ import type { Deprecation } from "./types";
 
 const SERVICE = "service" as const;
 
-/** Kyle's 2026-12-17 slips: removal waits on Credible's service. */
-const SLIP_TO_0_28 = {
-   from: "0.27.0",
-   to: "0.28.0",
-   date: "2026-12-17",
-   reason: "waits on service",
-   approvedBy: "Kyle Nesbit",
-} as const;
-
 export const DEPRECATIONS = [
-   // ── Removed in 0.27.0: nothing in Credible reads them ─────────────────────
-
-   // ── Gated on Credible's service, slipped to 0.28.0 ─────────────────────────
+   // ── The session broker's retired settings: kept until 1.0.0 ─────────────
    {
-      id: "storage-rewrite",
-      kind: "deprecation",
-      surface: "annotation",
-      oldForm: "`storage=` on `#(materialize)` or `#@ persist`",
-      replacement: "`#(extract) into=…`",
-      stage: "warns",
-      deprecatedIn: "0.19.0",
-      removeIn: "0.28.0",
-      waitsOn: {
-         party: SERVICE,
-         note: "the control plane models `storage=` placement (MaterializedSourceDao.java); customer packages that declare it are republished",
-         slips: [SLIP_TO_0_28],
-      },
-      uses: [
-         {
-            feature: "storage_rewrite",
-            countedAt:
-               "each `storage-rewritten` package warning, per package load accepted for serving",
-            findingCodes: ["storage-rewritten"],
-         },
-      ],
-      docs: "docs/extracts.md",
-   },
-   {
-      id: "persist-origin",
-      kind: "deprecation",
-      surface: "api-value",
-      oldForm: "`origin`/`kind` `persist` on plans, entries and bindings",
-      replacement: "`materialize`",
-      stage: "accepted",
-      deprecatedIn: "0.27.0",
-      removeIn: "0.28.0",
-      waitsOn: {
-         party: SERVICE,
-         note: 'the app\'s `"persist"` kind checks (17 files, RerunScopeDialog.tsx among them)',
-         slips: [
-            {
-               from: "0.27.0",
-               to: "0.28.0",
-               date: "2026-12-17",
-               reason:
-                  "deprecated with the register in 0.27.0; removal follows the #@ persist refusal in 0.28.0 (Kyle approved option A on 2026-12-17; the plan had targeted removal in 0.27.0)",
-               approvedBy: "Kyle Nesbit",
-            },
-         ],
-      },
-      uses: [],
-      uncountedBecause:
-         "a value the server writes: it cannot see whether a client reads it",
-      docs: "docs/materialization.md",
-   },
-   {
-      id: "preaggregate-origin",
-      kind: "deprecation",
-      surface: "api-value",
-      oldForm: "`origin: preaggregate` on a manifest entry",
-      replacement: "`rollup`",
-      stage: "accepted",
-      deprecatedIn: "0.15.0",
-      removeIn: "0.28.0",
-      waitsOn: {
-         party: SERVICE,
-         note: "Credible redistributes the manifests stored before 2026-12-14, the last to carry it (the service has sent `rollup` since); removed once `entry_origin_preaggregate` reads zero",
-         slips: [
-            {
-               ...SLIP_TO_0_28,
-               reason:
-                  "manifests stored before 2026-12-14 still carry `preaggregate`, and Credible asked that 0.27.0 keep reading it until their redistribution",
-            },
-         ],
-      },
-      uses: [
-         {
-            feature: "entry_origin_preaggregate",
-            countedAt:
-               "each bound database entry with that origin, per bind, a host's manifest bind and a rebind included (service/materialization/binding_lifecycle.ts)",
-         },
-      ],
-      docs: "docs/preaggregation.md",
-   },
-   {
-      id: "stale-ok",
-      kind: "deprecation",
-      surface: "annotation",
-      oldForm: '`freshness.fallback="stale_ok"`',
-      replacement: "`refuse`, which it is read as today",
-      stage: "warns",
-      deprecatedIn: "0.25.0",
-      removeIn: "0.28.0",
-      waitsOn: {
-         party: SERVICE,
-         note: "a per-cell scan of authors' models for it, and a republish of each package that declares it",
-         slips: [
-            {
-               ...SLIP_TO_0_28,
-               reason:
-                  "it comes from authors' model annotations, so Credible needs a per-cell scan and republishes first",
-            },
-         ],
-      },
-      uses: [
-         {
-            feature: "stale_ok",
-            countedAt:
-               "each `freshness-stale-ok-retired` package warning, per package load accepted for serving",
-            findingCodes: ["freshness-stale-ok-retired"],
-         },
-      ],
-      docs: "docs/freshness.md",
-   },
-   {
-      id: "extract-generation",
-      kind: "deprecation",
-      surface: "api-field",
-      oldForm:
-         "`extract.generation` on a build instruction and on a manifest entry (the read alias and the write mirror)",
-      replacement: "top-level `generation`",
-      stage: "warns",
-      deprecatedIn: "0.26.0",
-      removeIn: "0.28.0",
-      waitsOn: {
-         party: SERVICE,
-         note: "ExtractInstruction.java sends both; MaterializationStore.java and ManifestPublisher.java read the entry's `extract.generation`",
-         slips: [SLIP_TO_0_28],
-      },
-      uses: [
-         {
-            feature: "extract_generation",
-            countedAt:
-               "each extract's build instruction that names it alone, at the run's create",
-            warning: {
-               code: "deprecated-extract-generation-alias",
-               text: "An extract's build instruction names its generation as extract.generation. Deprecated in 0.26.0, refusal (400) planned for 0.27.0: send BuildInstruction.generation",
-            },
-         },
-         {
-            feature: "extract_generation_entry",
-            countedAt: "each bound extract entry that names it alone, per bind",
-            warning: {
-               code: "deprecated-extract-generation-entry",
-               text: "A bound extract entry names its generation only as extract.generation. Deprecated in 0.26.0, refusal planned for 0.27.0: the host should send the entry's generation as top-level generation",
-            },
-         },
-      ],
-      docs: "docs/extracts.md",
-   },
-   {
-      id: "build-instruction-destination",
-      kind: "deprecation",
-      surface: "api-field",
-      oldForm:
-         "`BuildInstruction.destination` on a managed connection's stored table, ignored",
-      replacement: "omit it",
-      stage: "warns",
-      deprecatedIn: "0.26.0",
-      removeIn: "0.28.0",
-      waitsOn: {
-         party: SERVICE,
-         note: "the counter is the evidence; no send was found in CreateRequests.java",
-         slips: [SLIP_TO_0_28],
-      },
-      uses: [
-         {
-            feature: "build_instruction_destination",
-            countedAt: "each such build instruction, at the run's create",
-            warning: {
-               code: "deprecated-build-instruction-destination",
-               text: "A build instruction names a destination for a stored table of a managed connection, which is ignored: the table is built in the connection. Deprecated in 0.26.0, refusal (400) planned for 0.27.0: omit destination for a stored table",
-            },
-         },
-      ],
-      docs: "docs/materialization.md",
-   },
-   {
-      id: "strict-upstreams",
-      kind: "deprecation",
-      surface: "api-field",
-      oldForm: "`buildInstructions.strictUpstreams`, accepted and ignored",
-      replacement: "omit it: every build is strict",
-      stage: "ignored",
-      deprecatedIn: "0.18.0",
-      removeIn: "0.27.0",
-      waitsOn: {
-         party: SERVICE,
-         note: "CreateRequests.java always sends `true`",
-      },
-      uses: [
-         {
-            feature: "strict_upstreams",
-            countedAt: "each run create that sends it",
-            warning: {
-               text: "buildInstructions options are deprecated and ignored: every build is strict",
-            },
-         },
-      ],
-      docs: "docs/materialization.md",
-   },
-   {
-      id: "entry-freshness-fields",
-      kind: "deprecation",
-      surface: "api-field",
-      oldForm:
-         "`ManifestEntry.freshnessWindowSeconds` and `freshnessFallback`, ignored",
-      replacement: "the declaration's own freshness",
-      stage: "ignored",
-      deprecatedIn: "0.25.1",
-      removeIn: "0.28.0",
-      waitsOn: {
-         party: SERVICE,
-         note: "the service stops writing them once no cell rolls back below 0.25.1, and its stored manifests no longer carry them",
-         slips: [
-            {
-               ...SLIP_TO_0_28,
-               reason:
-                  "the service keeps writing them so a cell can roll back below 0.25.1, and stored manifests carry them",
-            },
-         ],
-      },
-      uses: [
-         {
-            feature: "entry_freshness_fields",
-            countedAt:
-               "each bound database entry that carries either, per bind, a host's manifest bind and a rebind included (service/materialization/binding_lifecycle.ts)",
-         },
-      ],
-      docs: "docs/freshness.md",
-   },
-   {
-      id: "drop-tables-false",
-      kind: "deprecation",
-      surface: "api-field",
-      oldForm: "`dropTables=false` on a materialization delete, accepted",
-      replacement: "omit it: a delete is record-only",
-      stage: "ignored",
-      deprecatedIn: "0.15.0",
-      removeIn: "0.27.0",
-      waitsOn: {
-         party: SERVICE,
-         note: "18 e2e tests send it",
-      },
-      uses: [
-         {
-            feature: "drop_tables_false",
-            countedAt: "each delete that sends it (route_params.ts)",
-         },
-      ],
-      docs: "docs/materialization.md",
-   },
-   {
-      id: "package-inline-fields",
+      id: "sessions-per-database",
       kind: "deprecation",
       surface: "setting",
       oldForm:
-         "`PUBLISHER_PACKAGE_INLINE_FIELDS=on` and the deprecated `Package` fields it keeps inline",
+         "`sessions.perDatabase` (and its old names `PUBLISHER_POSTGRES_POOL_MAX`, `--postgres-pool-max` and the file's `postgres.poolMax`) and `sessions.statementsPerDatabase`, ignored",
       replacement:
-         "`GET …/status`, `…/build-plan`, `…/entities`, `…/embedding-index`, `…/classification`",
-      stage: "accepted",
-      deprecatedIn: "0.12.1",
-      removeIn: "0.27.0",
+         "`sessions.queryPoolSize` and `sessions.buildPoolSize`, or a connection's own `queryPoolSize` and `buildPoolSize`",
+      stage: "ignored",
+      deprecatedIn: "0.27.0",
+      removeIn: "1.0.0",
       waitsOn: {
          party: SERVICE,
-         note: "DraftCheckpointService.java reads `Package.secureGivens`; WorkerPool.java reads `manifestBindingStatus`",
-      },
-      uses: [
-         {
-            feature: "package_inline_fields",
-            countedAt:
-               "each single-package response served with the fields inline (controller/package.controller.ts)",
-         },
-      ],
-      docs: "docs/configuration.md",
-   },
-   {
-      id: "watch-mode-routes",
-      kind: "deprecation",
-      surface: "api-route",
-      oldForm: "`/api/v0/watch-mode/{status,start,stop}`",
-      replacement: "the admin API's watch-mode routes",
-      stage: "accepted",
-      deprecatedIn: "0.10.1",
-      removeIn: "0.27.0",
-      waitsOn: {
-         party: SERVICE,
-         note: "dataplane-public-api-doc.yaml declares them; AGENTS.md §6 moves in the same PR. Publisher's own Console must move first too, which is ours, not the service's: it polls `GET /api/v0/watch-mode/status` from the Package and Model pages (packages/app useWatchedEnvironment.ts), and the admin route is on another listener, so it needs a main-API answer to read",
-      },
-      uses: [
-         {
-            feature: "watch_mode_routes",
-            countedAt:
-               "each request (routes/api.ts), which answers `Deprecation: true`; the Console's own status polls count too, so the label reaches zero only once the Console has moved",
-         },
-      ],
-      docs: "docs/configuration.md",
-   },
-   {
-      id: "agent-hidden-field",
-      kind: "deprecation",
-      surface: "api-field",
-      oldForm: "`SourceEntities.agentHidden`, always false",
-      replacement: "`index.malloy` curation",
-      stage: "accepted",
-      deprecatedIn: "0.23.0",
-      removeIn: "0.27.0",
-      waitsOn: {
-         party: SERVICE,
-         note: "the service spec copy and PublisherEntitiesTranslator.java:155",
+         note: "the control plane still sends `sessions.perDatabase`; kept, as the other retired settings are, until 1.0.0",
       },
       uses: [],
       uncountedBecause:
-         "a response field: the server cannot see whether a client reads it",
-      docs: "docs/discovery-and-access.md",
+         "read by nothing: startup warns about each one set (settings/registry/retired.ts), before telemetry starts",
+      docs: "docs/database-sessions.md",
+   },
+   {
+      id: "connection-session-limit",
+      kind: "deprecation",
+      surface: "api-field",
+      oldForm: "a connection's `sessionLimit`, ignored",
+      replacement: "the connection's `queryPoolSize` and `buildPoolSize`",
+      stage: "ignored",
+      deprecatedIn: "0.27.0",
+      removeIn: "1.0.0",
+      waitsOn: {
+         party: SERVICE,
+         note: "the 0.27 guide announced its refusal for no release, and a connection the control plane stores may carry it; the `connection_session_limit` counter is the evidence",
+      },
+      uses: [
+         {
+            feature: "connection_session_limit",
+            countedAt:
+               "each load of a connection that sets it (connection_config.ts)",
+            warning: {
+               text: "Connection '{{connection}}' sets sessionLimit, which is ignored: pools are per connection now. Size this connection with queryPoolSize and buildPoolSize, or every connection with sessions.queryPoolSize and sessions.buildPoolSize. sessionLimit is refused in a later release.",
+            },
+         },
+      ],
+      docs: "docs/database-sessions.md",
+   },
+   // ── Removed in 0.29.0, with the stale-generation fence ─────────────────────
+   {
+      id: "stored-entry-without-generation",
+      kind: "deprecation",
+      surface: "api-field",
+      oldForm:
+         "a stored table's manifest entry with no top-level `generation` (written before 0.28.0)",
+      replacement:
+         "the entry's `generation`, the build that last wrote its table, as its build wrote it",
+      stage: "accepted",
+      deprecatedIn: "0.28.0",
+      removeIn: "0.29.0",
+      waitsOn: {
+         party: SERVICE,
+         note: "the host binds only entries a 0.28.0 build wrote, each with its generation, and echoes `generation` on every stored entry it stores and sends",
+      },
+      uses: [
+         {
+            feature: "stored_entry_without_generation",
+            countedAt:
+               "each bound stored entry a build wrote (it names `builtAt` or `builtAddress`) that names no generation, per bind, a host's manifest bind and a rebind included (service/materialization/binding_lifecycle.ts)",
+            warning: {
+               code: "deprecated-stored-entry-without-generation",
+               text: "A bound stored table's manifest entry names no generation. Accepted through 0.28.x, refusal planned for 0.29.0: bind the entry a 0.28.0 build wrote, which carries its generation",
+            },
+         },
+      ],
+      docs: "docs/materialization.md",
+   },
+   {
+      id: "reseeded-tables-write",
+      kind: "deprecation",
+      surface: "manifest",
+      oldForm:
+         "`reseededTables` (`{ table, at }`) on a run record, still written beside each `rebuilt` record in `writes` so a 0.27.x server a cell rolls back to reseeds, rather than appends onto, a table a 0.28.0 run rebuilt",
+      replacement:
+         "the run's `writes` records marked `rebuilt`, which 0.28.0 reads; removed once 0.27.x is no longer a supported rollback target",
+      stage: "accepted",
+      deprecatedIn: "0.28.0",
+      removeIn: "0.29.0",
+      uses: [],
+      uncountedBecause:
+         "written by the server for the release it may roll back to: nothing sends it, and 0.28.0 never reads the copy",
+      docs: "docs/upgrading-to-0.28.md",
    },
 
    // ── Gated, kept until 1.0.0 unless pulled forward ─────────────────────────
@@ -650,65 +416,54 @@ export const DEPRECATIONS = [
       docs: "docs/publisher-v1.md",
    },
 
-   // ── Time-boxed: deprecated now, removed in 0.28.0 ─────────────────────────
+   // ── Slipped to 0.29.0 ──────────────────────────────────────────────────────
    {
-      id: "persist-directive",
+      id: "content-manifest-location",
       kind: "deprecation",
-      surface: "annotation",
+      surface: "manifest",
       oldForm:
-         "a positive `#@ persist` an author writes: on a source, a view or a named query",
-      replacement: "`#(materialize)` (`#@ -persist` stays valid)",
-      stage: "warns",
-      deprecatedIn: "0.27.0",
-      removeIn: "0.28.0",
-      waitsOn: {
-         party: SERVICE,
-         note: "customer packages, and the app's detectors (docAnnotations.ts, sourceMaterializationState.ts)",
-      },
-      uses: [
-         {
-            feature: "persist_directive",
-            countedAt:
-               "each `deprecated-persist` or `deprecated-persist-keys` package warning, per package load accepted for serving",
-            findingCodes: ["deprecated-persist", "deprecated-persist-keys"],
-            warning: {
-               code: "deprecated-persist",
-               text: "`#@ persist` on {{position}} is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`)",
-            },
-         },
-      ],
-      docs: "docs/materialization-migration.md",
-   },
-   {
-      id: "incremental-step-ledger-reasons",
-      kind: "deprecation",
-      surface: "api-value",
-      oldForm:
-         "the `reason` label values `ledger_unreadable`, `ledger_unheld`, `plan_error` and `merge_key_not_unique` on `publisher_materialization_incremental_step_total`",
+         "`manifestLocation` in the `publisher.json` of a package with no versions, read from the content and bound at every load",
       replacement:
-         "none: retired with the per-process ledger, they are never counted, and stay known for one release so a query on them reads zero",
+         "`PUT …/versions/{version}/manifest`, on a published version: a request to this server names the manifest",
       stage: "accepted",
       deprecatedIn: "0.27.0",
-      removeIn: "0.28.0",
+      removeIn: "0.29.0",
+      waitsOn: {
+         party: "publisher",
+         note: "the install record, which keeps a location a request named apart from content: an unversioned `PATCH` writes `manifestLocation` into `publisher.json` and is kept until 1.0.0, so removing the content read first would stop binding what a request named. The record holds only `location` today",
+         slips: [
+            {
+               from: "0.28.0",
+               to: "0.29.0",
+               date: "2026-12-18",
+               reason:
+                  "the install record does not yet hold a request-named `manifestLocation`",
+               approvedBy: "Kyle Nesbit",
+            },
+         ],
+      },
       uses: [],
       uncountedBecause:
-         "never emitted: no step is counted under them since the ledger was retired",
-      docs: "docs/configuration.md",
+         "read as a stored value (a PATCH writes it there too), so a load cannot tell content from a request",
+      docs: "docs/security-posture.md",
    },
+
+   // ── Time-boxed: transitional at the address flip, removed in 0.29.0 ───────
    {
-      id: "freshness-check-warnings",
+      id: "address-leftover-sweep",
       kind: "deprecation",
-      surface: "log-code",
+      surface: "manifest",
       oldForm:
-         "the freshness checks that warn for one release (`freshness-max-below-window` and the other `freshness-*` checks of plan/freshness_checks.ts and package_manifest.ts)",
-      replacement: "a load failure, from 0.28.0, when freshness is enforced",
-      stage: "warns",
-      deprecatedIn: "0.26.0",
-      removeIn: "0.28.0",
+         "a staging or backup copy a 0.27 build left under a stored table's old address, which the 0.28 leftover sweep drops",
+      replacement:
+         "none: every stored table has its text address from 0.28.0, and a build drops its own copies",
+      stage: "accepted",
+      deprecatedIn: "0.28.0",
+      removeIn: "0.29.0",
       uses: [],
       uncountedBecause:
-         "each is a coded package warning, which names its source on the package's `warnings`",
-      docs: "docs/freshness.md",
+         "nothing sends it: a crashed 0.27 build left it, and each drop is counted as a reclaim",
+      docs: "docs/upgrading-to-0.28.md",
    },
 ] as const satisfies readonly Deprecation[];
 

@@ -50,9 +50,9 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    // Not in the design's tables: a setting added since takes its derived name
    // from the start, as the design asks of a new setting.
    callerHeader: "PUBLISHER_CALLER_HEADER",
-   packageInlineFields: "PUBLISHER_PACKAGE_INLINE_FIELDS",
    modelPage: "PUBLISHER_MODEL_PAGE",
    versionPromotion: "PUBLISHER_VERSION_PROMOTION",
+   "inputs.recheckSweepSeconds": "PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS",
    root: "PUBLISHER_ROOT",
    config: "PUBLISHER_CONFIG",
    useBundledDefault: "PUBLISHER_USE_BUNDLED_DEFAULT",
@@ -105,7 +105,8 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "packageLoad.jobTimeoutMs": "PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS",
    "packageLoad.timeoutMs": "PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS",
    "packageLoad.schemaCacheBytes": "PUBLISHER_PACKAGE_LOAD_SCHEMA_CACHE_BYTES",
-   "sessions.perDatabase": "PUBLISHER_SESSIONS_PER_DATABASE",
+   "sessions.queryPoolSize": "PUBLISHER_SESSIONS_QUERY_POOL_SIZE",
+   "sessions.buildPoolSize": "PUBLISHER_SESSIONS_BUILD_POOL_SIZE",
    "sessions.total": "PUBLISHER_SESSIONS_TOTAL",
    "sessions.waitMs": "PUBLISHER_SESSIONS_WAIT_MS",
    "sessions.queueMax": "PUBLISHER_SESSIONS_QUEUE_MAX",
@@ -113,8 +114,6 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "sessions.maxLifetimeMs": "PUBLISHER_SESSIONS_MAX_LIFETIME_MS",
    "sessions.loginsPerSecond": "PUBLISHER_SESSIONS_LOGINS_PER_SECOND",
    "sessions.loginBurst": "PUBLISHER_SESSIONS_LOGIN_BURST",
-   "sessions.statementsPerDatabase":
-      "PUBLISHER_SESSIONS_STATEMENTS_PER_DATABASE",
    "sessions.breaker": "PUBLISHER_SESSIONS_BREAKER",
    "sessions.queryStatementTimeoutMs":
       "PUBLISHER_SESSIONS_QUERY_STATEMENT_TIMEOUT_MS",
@@ -146,6 +145,11 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
       "PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED",
    "materialization.schedulerIntervalMs":
       "PUBLISHER_MATERIALIZATION_SCHEDULER_INTERVAL_MS",
+   "materialization.schedulerMaxRuns":
+      "PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_RUNS",
+   "materialization.runTimeoutSeconds":
+      "PUBLISHER_MATERIALIZATION_RUN_TIMEOUT_SECONDS",
+   "materialization.resumeOnBoot": "PUBLISHER_MATERIALIZATION_RESUME_ON_BOOT",
    "allow.proxyConnections": "PUBLISHER_ALLOW_PROXY_CONNECTIONS",
    "allow.duckdbSetupSql": "PUBLISHER_ALLOW_DUCKDB_SETUP_SQL",
    "allow.unverifiedSshHostKey": "PUBLISHER_ALLOW_UNVERIFIED_SSH_HOST_KEY",
@@ -159,6 +163,8 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "shutdown.drainDurationSeconds": "PUBLISHER_SHUTDOWN_DRAIN_DURATION_SECONDS",
    "shutdown.gracefulCloseTimeoutSeconds":
       "PUBLISHER_SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS",
+   "shutdown.runDrainSeconds": "PUBLISHER_SHUTDOWN_RUN_DRAIN_SECONDS",
+   "shutdown.runCancelSeconds": "PUBLISHER_SHUTDOWN_RUN_CANCEL_SECONDS",
    "retrieval.embedding.apiKey": "PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY",
    "retrieval.embedding.model": "PUBLISHER_RETRIEVAL_EMBEDDING_MODEL",
    "retrieval.embedding.baseUrl": "PUBLISHER_RETRIEVAL_EMBEDDING_BASE_URL",
@@ -835,8 +841,8 @@ describe("flags", () => {
             cwd: dir,
          }).warnings.map((warning) => warning.message);
          expect(warnings).toEqual([
-            "PERSIST_STORAGE_MODE is ignored: persist.storageMode was removed, and a storage= declaration is rewritten at load into an extract (see the release notes).",
-            "--persist-storage-mode is ignored: persist.storageMode was removed, and a storage= declaration is rewritten at load into an extract (see the release notes).",
+            "PERSIST_STORAGE_MODE is ignored: persist.storageMode was removed, and a storage= declaration fails the load (storage-retired): write #(extract) into=… (see the release notes).",
+            "--persist-storage-mode is ignored: persist.storageMode was removed, and a storage= declaration fails the load (storage-retired): write #(extract) into=… (see the release notes).",
             "PERSIST_COLLISION_ENFORCE is ignored: persist.collisionEnforcementEnabled was removed, and two persist sources resolving to the same table always fail the publish and the load (see the release notes).",
             `"persist.collisionEnforcementEnabled" in ${path.join(dir, "publisher.config.json")} is ignored: persist.collisionEnforcementEnabled was removed, and two persist sources resolving to the same table always fail the publish and the load (see the release notes).`,
             "PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION is ignored: persist.addressIncludesDestination was removed, and no table is built in a storage destination but an extract, whose address is its own (see the release notes).",
@@ -997,6 +1003,39 @@ describe("flags", () => {
             `"workloadLog.retentionDays" in ${file} ${why("workloadLog.retentionDays")}`,
             `--workload-log-max-rows ${why("workloadLog.maxRows")}`,
          ]);
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
+   it("warns that the per-database session caps are ignored, by each name, and translates nothing (j)", () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "retired-"));
+      const file = path.join(dir, "publisher.config.json");
+      try {
+         fs.writeFileSync(
+            file,
+            JSON.stringify({
+               postgres: { poolMax: 10 },
+               sessions: { statementsPerDatabase: 3 },
+            }),
+         );
+         const loaded = Settings.load({
+            argv: ["--sessions-per-database", "8"],
+            env: { PUBLISHER_POSTGRES_POOL_MAX: "10" },
+            cwd: dir,
+         });
+         const messages = loaded.warnings.map((warning) => warning.message);
+         const perConnection =
+            "pools are per connection now: it sizes nothing, and nothing is translated from it. Size each connection with sessions.queryPoolSize and sessions.buildPoolSize (a connection's own queryPoolSize and buildPoolSize), against the database's max_connections; it is refused in a later release (see the release notes).";
+         expect(messages).toEqual([
+            `PUBLISHER_POSTGRES_POOL_MAX is ignored: sessions.perDatabase was removed, and ${perConnection}`,
+            `--sessions-per-database is ignored: sessions.perDatabase was removed, and ${perConnection}`,
+            `"postgres" in ${file} is ignored: postgres.poolMax was removed, and ${perConnection}`,
+            `"sessions.statementsPerDatabase" in ${file} is ignored: sessions.statementsPerDatabase was removed, and a connection's pool size is its statement limit (sessions.queryPoolSize, sessions.buildPoolSize); it is refused in a later release (see the release notes).`,
+         ]);
+         // Nothing is sized from them: the pools stay at their defaults.
+         expect(loaded.get("sessions.queryPoolSize")).toBe(4);
+         expect(loaded.get("sessions.buildPoolSize")).toBe(2);
       } finally {
          fs.rmSync(dir, { recursive: true, force: true });
       }
@@ -1568,7 +1607,6 @@ describe("step 2: the derived names", () => {
       // would derive is unknown, so startup fails and the setting keeps its
       // default.
       const noFlag: Array<[SettingKey, string, string, string]> = [
-         ["packageInlineFields", "--package-inline-fields", "on", "off"],
          ["modelPage", "--model-page", "viewer", "explorer"],
       ];
       for (const [key, flag, given, unchanged] of noFlag) {

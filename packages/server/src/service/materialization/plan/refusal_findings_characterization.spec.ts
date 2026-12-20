@@ -37,14 +37,14 @@ source: baked is ${ROWS} -> { where: region = $REGION; select: * } extend {
 }
 
 source: viewed is ${ROWS} extend {
-  #@ persist
+  #(materialize)
   view: by_region is { where: region = $REGION; group_by: category; aggregate: n is count() }
 }
 
-#@ persist
+#(materialize)
 query: per_caller is viewed -> { where: region = $REGION; group_by: category }
 
-#@ persist refresh="incremental" watermark="id"
+#(materialize) refresh="incremental" watermark="id"
 source: no_delta is ${ROWS} -> { group_by: id; calculate: prev is lag(id) }
 
 #(materialize)
@@ -106,45 +106,16 @@ describe("refusal findings, byte for byte", () => {
    const MAT_GIVEN =
       "Source 'm_baked' cannot be materialized (database): its persisted query references a given. A given the persisted query is built with is substituted at BUILD time, so the table would hold the default's rows and serve them to every caller, ignoring the value each one supplies. Keep the given OUT of the persisted query and apply it when the source is read — a `where:` in the source's extend block, or a dimension, measure or join declared there — where it binds per caller over the materialized rows. Otherwise stop persisting this source.";
    const VIEW_GIVEN =
-      '#@ persist on view "by_region" of source "viewed" is not built, so the view is served live: its result reads a given, so it differs per caller and a table holds one caller\'s result.';
+      '#(materialize) on view "by_region" of source "viewed" is not built, so the view is served live: its result reads a given, so it differs per caller and a table holds one caller\'s result.';
    const QUERY_GIVEN =
-      '#@ persist on query "per_caller" is not built, so the query is answered live: its result reads a given, so it differs per caller and a table holds one caller\'s result. To store its result, persist a source over it instead (`#(materialize)` on `source: per_caller_result is per_caller`) and query that source.';
+      '#(materialize) on query "per_caller" is not built, so the query is answered live: its result reads a given, so it differs per caller and a table holds one caller\'s result. To store its result, persist a source over it instead (`#(materialize)` on `source: per_caller_result is per_caller`) and query that source.';
    const ROLLUP_GIVEN =
       '#(rollup) rollup of source "baked" at (category) is not built, so its measures are served live: its rows read a given, and a table holds one value\'s rows.';
-   // `#@ persist` on a source is read as `#(materialize)`: its refusal is
-   // that route's, word for word.
-   const PERSIST_INCREMENTAL =
+   const INCREMENTAL =
       '#(materialize) on source "no_delta" is not built, so the source is served live: it declares refresh="incremental" but computes "prev" with calculate:. A window function is not supported on an incremental source yet: a delta recomputes only rows inside its range, so a frame that reaches outside that range assigns already-materialized rows values that later data changes, below the range start where no delta ever rewrites them. Frames strictly BACKWARD along the watermark ordering are stable and will become legal; every other frame will not. Use refresh="full", or move the window computation into the query that reads this source (plain non-additive aggregates like count_distinct are fine: a delta recomputes whole output rows from full input and never merges partial aggregates).';
 
    it("warns once per refusal, in this order, with these exact words", () => {
       expect(normalized(pkg.getPackageMetadata().warnings)).toEqual([
-         {
-            // A bare `#@ persist` on a named query is deprecated.
-            model: "m.malloy",
-            subject: "per_caller",
-            message:
-               '#@ persist query "per_caller": `#@ persist` on a named query is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`); write `#(materialize)` in place of the `#@ persist` line (`#@ -persist` stays valid)',
-            code: "deprecated-persist",
-            severity: "warn",
-         },
-         {
-            // A bare `#@ persist` on a view is deprecated.
-            model: "m.malloy",
-            subject: "viewed -> by_region",
-            message:
-               '#@ persist view "viewed -> by_region": `#@ persist` on a view is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`); write `#(materialize)` in place of the `#@ persist` line (`#@ -persist` stays valid)',
-            code: "deprecated-persist",
-            severity: "warn",
-         },
-         {
-            // A source's `#@ persist` keys warn until 0.28.0.
-            model: "m.malloy",
-            subject: "no_delta",
-            message:
-               '#@ persist source "no_delta": `refresh`, `watermark` on `#@ persist` is deprecated: Publisher\'s keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`); write `#(materialize) refresh="incremental" watermark="id"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild',
-            code: "deprecated-persist-keys",
-            severity: "warn",
-         },
          {
             message: MAT_GIVEN,
             code: "materialize-not-built",
@@ -157,7 +128,7 @@ describe("refusal findings, byte for byte", () => {
             model: "m.malloy",
             subject: "viewed -> by_region",
             message: VIEW_GIVEN,
-            code: "persist-view-not-built",
+            code: "materialize-view-not-built",
             reason: "reads_given",
             severity: "warn",
          },
@@ -165,7 +136,7 @@ describe("refusal findings, byte for byte", () => {
             model: "m.malloy",
             subject: "per_caller",
             message: QUERY_GIVEN,
-            code: "persist-query-not-built",
+            code: "materialize-query-not-built",
             reason: "reads_given",
             severity: "warn",
          },
@@ -180,7 +151,7 @@ describe("refusal findings, byte for byte", () => {
          {
             model: "m.malloy",
             subject: "no_delta",
-            message: PERSIST_INCREMENTAL,
+            message: INCREMENTAL,
             code: "materialize-not-built",
             reason: "incremental_unsupported",
             severity: "warn",
@@ -239,7 +210,7 @@ describe("refusal findings, byte for byte", () => {
             "no_delta",
             "m.malloy",
             "incremental_unsupported",
-            PERSIST_INCREMENTAL,
+            INCREMENTAL,
             "materialize",
          ),
       });

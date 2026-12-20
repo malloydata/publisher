@@ -8,12 +8,12 @@
  * only reads the decision:
  *
  *  - over a `#@ persist` upstream, the compile keeps the upstream's own
- *    `#@ persist`, which leaves the downstream's fully inlined SQL, and so
- *    its address, unchanged: the two addresses must be equal;
+ *    `#@ persist`, which leaves the downstream's fully inlined SQL
+ *    unchanged: the two must be equal;
  *  - over a `#(materialize)` upstream, the upstream is re-rooted on its
  *    generated build source, which moves the downstream's SQL, so its own
- *    address cannot match. The build source must instead be at the
- *    upstream's planned address (the same build source, so the same table),
+ *    SQL cannot match. The build source must instead compile to the
+ *    upstream's planned SQL (the same build source, so the same table),
  *    the downstream's SQL rendered over that table alone must read it, and
  *    its columns must be the planned downstream's, by name, type and
  *    numeric subtype.
@@ -22,8 +22,9 @@
  * guards a drift between the second compile and the plan and fails closed:
  * a view or query that fails it is refused at plan (`generated_build_failed`),
  * a rollup builds from the warehouse (build_plan.ts).
- * Addresses are compared over one connection digest for both sources, which
- * share a connection, so the comparison needs no live connection.
+ * The compiled SQL is compared, never the table's address, which hashes its
+ * text and so says nothing of what a second compile emits; no live
+ * connection is needed.
  */
 
 import type { PersistSource } from "@malloydata/malloy";
@@ -32,9 +33,9 @@ import { outputColumnsOf } from "../../governance/ir/compiled_model";
 import { readsTable } from "../domain/table_name";
 import type { OverStoredBase } from "../domain/table_plans";
 import {
+   addressSQL,
    buildSQLOf,
    compilerBuildId,
-   computeSourceEntityId,
    presentAs,
 } from "./addressing";
 
@@ -59,11 +60,15 @@ export function overStoredProven(
    plannedOf: (sourceID: string) => PersistSource | undefined = () => undefined,
 ): boolean {
    try {
-      const address = (s: PersistSource) =>
-         computeSourceEntityId(s, { [s.connectionName]: "proof" });
-      // Equal addresses are equal SQL: the same table, columns and all.
+      // What each compiles to, fully inlined: equal for the same table.
+      const address = (s: PersistSource) => addressSQL(s);
+      // The same table, columns and all: the same compiled SQL, and the
+      // same compiler key and build SQL.
       if (!variant.baseBuildSource) {
-         return address(variant.source) === address(planned);
+         return (
+            address(variant.source) === address(planned) &&
+            sameBuild(variant.source, planned)
+         );
       }
       if (!sameColumns(variant.source, planned)) return false;
       const first = base ?? variant.plannedBaseSource;
@@ -89,6 +94,9 @@ export function overStoredProven(
          });
          const baseAddress = address(b.planned);
          if (address(buildSource) !== baseAddress) return false;
+         // And the same compiler key and build SQL as the planned base,
+         // checked directly, not through the address.
+         if (!sameBuild(buildSource, b.planned)) return false;
          const table = tableOfAddress.get(baseAddress) ?? `${PROOF_TABLE}_${k}`;
          tableOfAddress.set(baseAddress, table);
          const key = compilerBuildId(buildSource);
@@ -133,6 +141,23 @@ export function overStoredProven(
 }
 
 /**
+ * Whether `a` and `b` build the same thing: the same compiler key and the
+ * same build SQL, with nothing built. Never throws: a source either cannot
+ * key is not the same.
+ */
+function sameBuild(a: PersistSource, b: PersistSource): boolean {
+   try {
+      const empty = () => new Manifest().buildManifest;
+      return (
+         compilerBuildId(a) === compilerBuildId(b) &&
+         buildSQLOf(a, empty()) === buildSQLOf(b, empty())
+      );
+   } catch {
+      return false;
+   }
+}
+
+/**
  * For each of `buildSources`, whether `source`'s build SQL reads its table:
  * rendered with that build source's table alone in the manifest, under its
  * address and the key the compiler files it by (as {@link overStoredProven}
@@ -154,12 +179,6 @@ export function storedTablesRead(
       return buildSources.map((buildSource, k) => {
          const table = `${PROOF_TABLE}_${k}`;
          const manifest = new Manifest();
-         manifest.update(
-            computeSourceEntityId(buildSource, {
-               [buildSource.connectionName]: "proof",
-            }),
-            { tableName: table },
-         );
          manifest.update(compilerBuildId(buildSource), { tableName: table });
          const sql = buildSQLOf(source, manifest.buildManifest);
          if (sql === live) {

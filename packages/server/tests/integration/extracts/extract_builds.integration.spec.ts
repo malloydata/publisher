@@ -208,8 +208,8 @@ describe.skipIf(!url)("extract builds", () => {
             ? base.physicalTableName
             : `${p.address}__g${generation}`,
          destination: "credible",
+         generation,
          extract: {
-            generation,
             ...(base
                ? {
                     mode: "incremental" as const,
@@ -251,12 +251,13 @@ describe.skipIf(!url)("extract builds", () => {
    let restoreSettings: (() => void) | undefined;
 
    beforeAll(async () => {
-      // The races below hold two builds of one database open at once, each
-      // with its attach's session reserved from the build lane. At the
-      // default cap of 5 that lane's ceiling is 1 and the second would wait
-      // out sessions.waitMs; at 10 it is 3.
+      // The races below hold two builds of one connection open at once, and
+      // each federated build reserves two slots of its source connection's
+      // build pool (its attach and its own statement). At the default pool
+      // of 2 the second would wait for the first, which waits at the read
+      // barrier for the second; at 4 both reach it.
       restoreSettings = installSettings({
-         env: { PUBLISHER_SESSIONS_PER_DATABASE: "10" },
+         env: { PUBLISHER_SESSIONS_BUILD_POOL_SIZE: "4" },
       }).restore;
       const parsed = new URL(url!);
       pg = {
@@ -421,10 +422,10 @@ describe.skipIf(!url)("extract builds", () => {
          physicalTableName: `${p.address}__g1`,
          destination: "credible",
          rowCount: 2,
+         generation: 1,
          extract: {
             target: "credible.full",
             address: p.address,
-            generation: 1,
          },
       });
       // A full generation names its snapshot too: the tagged commit.
@@ -474,8 +475,8 @@ describe.skipIf(!url)("extract builds", () => {
       expect(g2.failure).toBeUndefined();
       expect(g2.entry).toMatchObject({
          physicalTableName: `${p.address}__g1`,
+         generation: 2,
          extract: {
-            generation: 2,
             base: { generation: 1 },
             watermark: expect.stringContaining("2026-01-06"),
          },
@@ -539,9 +540,9 @@ describe.skipIf(!url)("extract builds", () => {
       const missing = await build(p, 2, {
          ...g1,
          physicalTableName: `${p.address}__g1`,
+         generation: 1,
          extract: {
             ...g1.extract!,
-            generation: 1,
          },
       });
       expect(missing.failure).toBeUndefined();
@@ -1072,14 +1073,16 @@ describe.skipIf(!url)("extract builds", () => {
             materializedTableId: "d1",
             physicalTableName: `${down.address}__g1`,
             destination: "credible",
-            extract: { generation: 1 },
+            generation: 1,
+            extract: {},
          },
          {
             sourceEntityId: up.sourceEntityId,
             materializedTableId: "u1",
             physicalTableName: `${up.address}__g1`,
             destination: "credible",
-            extract: { generation: 1 },
+            generation: 1,
+            extract: {},
          },
       ];
       const checked = checkExtractInstructions(instructions, all);
@@ -1670,7 +1673,8 @@ describe.skipIf(!url)("extract builds", () => {
                   expect(g2.failure).toBeUndefined();
                   expect(g2.entry).toMatchObject({
                      physicalTableName: `${p.address}__g1`,
-                     extract: { generation: 2, base: { generation: 1 } },
+                     generation: 2,
+                     extract: { base: { generation: 1 } },
                   });
                   const rows = await lake([
                      "SET TimeZone = 'UTC'",

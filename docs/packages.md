@@ -70,8 +70,8 @@ Unknown top-level keys are ignored and preserved. Inside `retrieval` they are no
 package load with a message naming the valid ones. `version` is read when the package is published
 from a location (`POST …/packages` with a `location`): it numbers the immutable version that publish
 creates, and a publish without one is refused. A package in `publisher.config.json` is published
-the same way, unless its environment is watched (`--watch-env`), which mounts it in place and
-ignores it. See [package-versions.md](package-versions.md). (One more field, `manifestLocation`, exists for orchestrated
+the same way, unless its environment is watched (`--watch-env`), which serves it from its source
+directory and ignores it. See [package-versions.md](package-versions.md). (One more field, `manifestLocation`, exists for orchestrated
 control-plane deployments; a locally authored package never needs it. It is deprecated and goes
 away with the package `PATCH` that writes it: bind a version's build manifest with
 `PUT …/versions/{v}/manifest` instead. See [#1540](https://github.com/malloydata/publisher/issues/1540).)
@@ -311,18 +311,93 @@ A package cannot declare its own warehouse connection. Connections to BigQuery, 
 Postgres, and the rest are defined per environment, in the server's config; the name `duckdb` is
 reserved for the per-package sandbox. See [connections.md](connections.md).
 
+### Symbolic links in a package
+
+A published version holds only regular files and directories. When a version is published (or
+its files are fetched again after they went missing), Publisher makes its tree plain before it
+places it:
+
+- a link that leads to a file or a directory inside the package becomes a copy of what it points
+  at, so the version serves the file itself;
+- a link that leads out of the package, a link to nothing, a link that leads back into itself,
+  and any special file (a socket, a FIFO) are removed. Each one is reported as a
+  `package-link-dropped` package warning naming its path, never where it pointed. Every link
+  removed is reported the same way, whatever it led to, so a publish never says whether a path
+  outside the package exists.
+
+To serve such a file, put the file itself in the package. A link is judged where the package
+was fetched to, so an absolute link to a path in the package's source directory leads out of the
+package and is removed; write it relative.
+
+The copies the links make are held to the fixed limits an archive is: 100,000 entries and 8 GiB.
+A package whose links copy past them (links to directories that hold links to directories, say)
+answers `413` and nothing is placed.
+
+The version's content hash is taken before the tree is made plain, so publishing the same source
+again is the same version. A version placed before 0.28.0 keeps its folder as it was, links
+included, until its files are fetched again. A package served from a directory in place (not a
+published version) is read as it is on disk, links included.
+
 ## Serving a package
 
 There is no directory scan: a package on disk serves only once it is registered. Two main ways:
 
 - A `{ "name": "...", "location": "..." }` entry under an environment in `publisher.config.json`.
   The `location` can be a local path (absolute, `~/`, or relative to the config file, written
-  `./sales`) or a `https://github.com/...`, `gs://`, or `s3://` URL. See
+  `./sales`) or a `https://github.com/...`, `gs://`, or `s3://` URL, or an `https://` URL of a `.zip`
+  (a short-lived signed URL, for a caller with no cloud identity; it is fetched once and an
+  https redirect is followed). Publisher answers and records a location without its userinfo, query
+  and fragment, since a signed URL's query is a credential, so a package installed from one cannot be
+  fetched again: publish it again. A `manifestLocation` may be an `https://` URL the same way: the
+  request that names it reads it once.
+  The server keeps the manifest that request read in memory only: [after a restart a signed link must be
+  bound again](#a-signed-link-after-a-restart).
+  An Azure Blob URL (`https://<account>.blob.core.windows.net/<container>/<blob>.zip`) with a SAS query is
+  such a signed link, and installs and binds the same way, with the same recording without the query. One in its plain
+  form, with no query (`https://<account>.blob.core.windows.net/<container>/<blob>`), is read as the server's own Azure
+  identity (see [configuration.md](configuration.md#bring-your-own-config)).
+  An `https://` manifest (any but an Azure identity URL in that plain form, which is read as the server's own identity; a `:443` or trailing-dot spelling of the host is not that plain form, so a package with no versions does not bind it, though a version's bind reads it through the server's Azure identity) binds to a published
+  version only, and only a request to this server names it: a publish, `PUT …/manifest` or the versioned
+  `PATCH`. A package's own `publisher.json` never causes a fetch of one (a load, a reload, a drop's check and an orchestrated build's upstream reuse included): a version binds the manifest its
+  request named and does not read the field, and a package with no versions does not bind it (its `PATCH` naming
+  one answers `400`, "an https manifestLocation binds only to a published version: publish a version and bind it there, or leave manifestLocation out of this request to change the other fields (a read of the package returns the one its publisher.json names, so a whole-object echo carries it)", before the package is loaded; one in its `publisher.json` is
+  logged, the package serves live, reports `bind_failed` after a load (`unbound` where no bind ran), and carries a `content-manifest-not-bound` warning, which a package added by `POST` with no bind shows too).
+  The download connects to the host directly and does not use `HTTPS_PROXY`, so a server whose only
+  egress is a proxy cannot fetch an https location. It must finish within an hour whatever it sends: a
+  download that trickles bytes past that, redirects included, is cut off and answers `502 PACKAGE_FETCH_FAILED`, as an idle
+  connection (five minutes) does. An archive download, over https or from a `gs://` or `s3://` `.zip`, is also capped at 2 GiB (`413`); the extract limits (8 GiB and 100,000
+  entries) apply to every zip. See
   [configuration.md](configuration.md#bring-your-own-config) for the full recipe.
 - On a running server, `POST /api/v0/environments/{env}/packages` with
   `{"name": "...", "location": "/absolute/path"}`. See [api-overview.md](api-overview.md). Like
   the rest of the API this endpoint is unauthenticated, so keep the server on localhost or behind
   a gateway.
+
+### A signed link after a restart
+
+Publisher keeps no signature. It records a signed link's location without its userinfo, query and
+fragment, and keeps the manifest a signed request read in memory only, and may drop it: a reload or an unload
+under memory pressure binds from that copy while it is kept, and deleting the package or version drops it. A restart, an
+archive, an eviction or a first signed bind that failed transiently leaves none, and a signed read that failed is never
+retried by reading the bare URL: the binding stays `bind_failed` until the host binds again. A `PUT` of the bare URL that the host refuses (`400`) leaves the version bound from the kept copy, loaded or not.
+
+**After a restart, a version bound from a signed link must be bound again by the host with a
+fresh link, and so must one whose binding reports `bind_failed`.** What the server does meanwhile is a fallback, not
+part of the contract, and a later release may refuse it instead (for example, once installs record that they were
+signed). Today a lazy load reads the bare recorded URL: a host that needs the signature refuses it and the version
+serves live, reporting `bind_failed`, and one that does not binds what the URL serves. A version installed from a signed `.zip` is not fetched
+again to restore its files: the restore answers the files-missing `424` (no `reason`), "installed from an https URL:
+publish it again", as an Azure SAS link's does (its recorded location is the bare blob URL, which a restore reads through
+the server's Azure identity when it has one with access, and answers that `424` when the fetch fails). A manifest read with
+no identity answers `500`, as a `gs://` or `s3://` one does with no credentials.
+
+`PUT …/versions/{version}/manifest` reads the location it is sent, every time. Naming a recorded location again that the
+server can no longer read unsigned (after a restart, say) answers as any read the host refuses (`400` or `503`), and a
+fresh signed link reads and binds the new bytes. The copy the server keeps of a signed read serves a version's loads, never a request's own read, by whichever path the PUT loads the version (a contract location or a binding record that loads it again, a lazy load already running). To change only the contract of a version bound from a signed link, send a fresh link: the bare URL reads bare. The versioned `PATCH` treats `manifestLocation` as it treats every other field it is
+sent back unchanged: an `https://` location equal to the recorded one, with no query, fragment or userinfo and not an Azure
+identity URL in its plain form, is no change. Nothing is read, its other fields apply, and the binding stays as it
+is. Any other location, a fresh signed link, and a `gs://`, `s3://`, `file://`, path or Azure identity one even when equal, is
+read as before. To re-read an equal `https://` location, `PUT` it; to bind a rebuilt signed manifest, send a fresh signed link, or a different location.
 
 ### Annotations that do nothing
 
@@ -437,8 +512,8 @@ compiles it, and serves it. A package that declares no `version` fails to load. 
   nothing, and neither does a reload: `GET …/packages/{pkg}?reload=true` or `reload_package`
   answers the version unchanged. To ship an edit, bump `version` in `publisher.json` and publish
   again. See [package-versions.md](package-versions.md).
-- In watch mode (`--watch-env <env>`), the environment's local packages are mounted in place as
-  symlinks instead, with no versions, and an edit is read: reload the package to recompile it,
+- In watch mode (`--watch-env <env>`), the environment's local packages are served from their
+  source directories instead, where they are, with no versions, and an edit is read: reload the package to recompile it,
   `GET /api/v0/environments/{env}/packages/{pkg}?reload=true` over REST or the `reload_package`
   MCP tool. A reload that fails to compile leaves the files alone and keeps serving the previous
   model.
@@ -472,8 +547,9 @@ follow from how an install is recorded:
   is refused (409 `PACKAGE_NOT_VERSIONED`), so a `PATCH` never changes the recorded location. To
   fetch the same location again, reload the package.
 - A `PATCH` naming a `manifestLocation` that cannot be fetched or bound is refused with `reason`
-  `MANIFEST_UNAVAILABLE`: 400 when nothing is at it, 422 when what is there is not a build
-  manifest, 503 when it failed on a transient database error (send it again shortly), and
+  `MANIFEST_UNAVAILABLE`: 400 when nothing is at it or the location refused the read (an
+  expired signed URL, say), 422 when what is there is not a build manifest, 503 when the location
+  could not be reached or the bind failed on a transient database error (send it again shortly), and
   otherwise 500; nothing of that `PATCH` is applied: `publisher.json` and the
   package's metadata stay as they were, and it serves what it served before. A manifest that binds
   with a table declined (one the warehouse does not hold) answers 200, with that source live.

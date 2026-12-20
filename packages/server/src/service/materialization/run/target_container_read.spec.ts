@@ -468,12 +468,13 @@ describe("DuckDB: duckdb_schemas()", () => {
 describe("a build's container precheck", () => {
    const refused = ConnectionPoolExhaustedError.forSessions({
       connection: "pg",
-      lane: "metadata",
+      class: "query",
+      catalogConnection: true,
       cap: 5,
       inUse: 5,
       waiting: 1,
       waitedMs: 10_000,
-      cause: "lane",
+      cause: "cap",
    });
    const failing = async () =>
       ({
@@ -500,7 +501,8 @@ describe("a build's container precheck", () => {
 
    it("throws a pool refusal for a build whose check timed out still waiting for a session", async () => {
       const broker = new SessionBroker(() => ({
-         perDatabase: 1,
+         queryPoolSize: 1,
+         buildPoolSize: 2,
          total: 64,
          waitMs: 60_000,
          queueMax: 100,
@@ -508,11 +510,11 @@ describe("a build's container precheck", () => {
          maxLifetimeMs: 0,
          loginsPerSecond: 100,
          loginBurst: 100,
-         statementsPerDatabase: undefined,
          breaker: true,
       }));
+      // The connection's catalog connection, which its catalog reads take.
       const member = broker.register<object>({
-         databaseKey: "db",
+         role: "catalog",
          groupKey: "g",
          connectionName: "pg",
          reuse: true,
@@ -526,7 +528,7 @@ describe("a build's container precheck", () => {
             isRefusal: () => false,
          },
       });
-      const held = await member.acquire("query", "q");
+      const held = await member.acquire("metadata", "q");
       const queued = async () =>
          ({
             dialectName: "postgres",
@@ -551,7 +553,8 @@ describe("a build's container precheck", () => {
 
    it("reads a check that timed out during its own login as unread, not a full pool", async () => {
       const broker = new SessionBroker(() => ({
-         perDatabase: 5,
+         queryPoolSize: 5,
+         buildPoolSize: 2,
          total: 64,
          waitMs: 60_000,
          queueMax: 100,
@@ -559,12 +562,12 @@ describe("a build's container precheck", () => {
          maxLifetimeMs: 0,
          loginsPerSecond: 100,
          loginBurst: 100,
-         statementsPerDatabase: undefined,
          breaker: true,
       }));
       // The database accepts the login and never finishes it.
+      // The connection's catalog connection, which its catalog reads take.
       const member = broker.register<object>({
-         databaseKey: "db_slow",
+         role: "catalog",
          groupKey: "g",
          connectionName: "pg",
          reuse: true,

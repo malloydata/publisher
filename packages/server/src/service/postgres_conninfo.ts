@@ -13,7 +13,6 @@
  */
 
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
-import { createHash } from "crypto";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "fs";
 import os from "os";
 import path from "path";
@@ -25,6 +24,7 @@ import { logger } from "../logger";
 import { externalEnv, type ExternalVariable } from "../settings";
 import { escapeSQL } from "./duckdb_session_setup";
 import type { ProxyEndpoint } from "./proxy";
+import { sha256Hex, short } from "./address/digest";
 
 // TLS modes accepted on a postgres connection, proxied or direct, so
 // config-load validation and the connect-time builders share one list.
@@ -987,10 +987,7 @@ export function pgClientSsl(
  * credentials from: one per handle, unique however two handles sanitize.
  */
 export function pgAttachSecretName(handle: string): string {
-   const digest = createHash("sha256")
-      .update(handle)
-      .digest("hex")
-      .slice(0, 12);
+   const digest = short(sha256Hex(handle), 12);
    return `pg_attach_${handle.replace(/[^a-zA-Z0-9_]/g, "_")}_${digest}`.toLowerCase();
 }
 
@@ -1110,7 +1107,7 @@ export function ambientTrustBundlePath(): string {
    const pem =
       [...tls.rootCertificates, ...(extraPem ? [extraPem] : [])].join("\n") +
       "\n";
-   const digest = createHash("sha256").update(pem).digest("hex").slice(0, 16);
+   const digest = short(sha256Hex(pem), 16);
    ambientTrustDir ??= mkdtempSync(
       path.join(os.tmpdir(), "publisher-ambient-ca-"),
    );

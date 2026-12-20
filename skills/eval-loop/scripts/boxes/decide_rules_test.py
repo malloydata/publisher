@@ -560,5 +560,30 @@ class OneHome(unittest.TestCase):
         self.assertEqual(list(s["phases"]), ["start", "search", "answer"])
 
 
+
+class ReviewedRules(unittest.TestCase):
+    """What a review of the facts found (PR #2686)."""
+
+    def test_the_tenth_change_of_a_run_is_numbered_after_the_second(self):
+        got = dr.kind_numbers([{"candidate_id": f"261201_ab12_c{n}", "target": "t", "kind": "quality"}
+                               for n in (10, 2, 1)])
+        self.assertEqual(got, {"261201_ab12_c1": 1, "261201_ab12_c2": 2, "261201_ab12_c10": 3})
+
+    def test_a_question_over_its_tries_is_read_one_way(self):
+        for outcomes in (["pass"], ["pass", "fail"], ["fail"], ["unsure"], ["pass", "unsure"], [None, "pass"]):
+            self.assertEqual(dr.question_reading(iter(outcomes)), cr.check_reading(list(outcomes))["reading"], outcomes)
+        # A generator is read once: the reading of one right try is `every`, not `none`.
+        self.assertEqual(cr.check_reading(o for o in ["pass"])["reading"], "every")
+
+    def test_events_in_one_second_have_one_order_for_every_reader(self):
+        es = [{"candidate_id": "c", "event": "dropped", "at": "2026-01-01T10:00:00"},
+              {"candidate_id": "c", "event": "kept", "at": "2026-01-01T10:00:00"},
+              {"candidate_id": "c", "event": "open", "at": "2026-01-01T10:00:00"}]
+        ordered = sorted(es, key=dr.event_order)
+        self.assertEqual([e["event"] for e in ordered], ["open", "kept", "dropped"])
+        self.assertEqual((dr.standing(e["event"] for e in ordered), dr.newest_event(es)["event"]), ("dropped", "dropped"))
+        self.assertEqual(dr.kept_changes(es), [])
+
+
 if __name__ == "__main__":
     unittest.main()

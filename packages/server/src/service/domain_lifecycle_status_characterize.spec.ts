@@ -95,11 +95,14 @@ function normalize(value: unknown, root: string): unknown {
 async function snapshot(): Promise<unknown> {
    const status = (await server.store.getStatus({
       includeLoading: true,
-   })) as { environments: Array<{ name?: string }>; databases?: unknown };
-   // The session broker is process-wide: its databases are whatever earlier
-   // specs in the same bun process left brokered, never this DuckDB-only
-   // server's.
-   delete status.databases;
+   })) as {
+      environments: Array<{ name?: string }>;
+      connections?: unknown;
+   };
+   // The session broker is process-wide: its connections are
+   // whatever earlier specs in the same bun process left brokered, never
+   // this DuckDB-only server's.
+   delete status.connections;
    status.environments.sort((a, b) =>
       (a.name ?? "").localeCompare(b.name ?? ""),
    );
@@ -155,7 +158,7 @@ beforeAll(async () => {
 
    const dev = await s.environment("dev");
    const modelOf = (pkg: string) =>
-      path.join(dev.getEnvironmentPath(), pkg, "model.malloy");
+      path.join(dev.packageRoot(pkg), "model.malloy");
    await step(
       "02 unversioned reload that fails to compile (stale)",
       async () => {

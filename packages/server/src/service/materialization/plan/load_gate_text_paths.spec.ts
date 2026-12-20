@@ -41,19 +41,19 @@ const VIEW_INCREMENTAL = `${HEADER}source: orders is ${ROWS} extend {
 }
 `;
 
-/** A `#@ persist` whose `name=` is unsafe, which the raw text reads. */
+/** A `#(materialize)` whose `name=` is unsafe, which the raw text reads. */
 const UNSAFE_NAME = `${HEADER}source: raw is ${ROWS}
-#@ persist name="t; drop"
+#(materialize) name="t; drop"
 source: daily is raw -> { group_by: category }
 `;
 
 /** An unsafe `name=` holding an escaped quote, as an injection would. */
 const ESCAPED_QUOTE_NAME = `${HEADER}source: raw is ${ROWS}
-#@ persist name="t\\"; DROP TABLE x; --"
+#(materialize) name="t\\"; DROP TABLE x; --"
 source: daily is raw -> { group_by: category }
 `;
 
-/** A `#@ persist` whose `name=` is not quoted, which only the raw text reads. */
+/** A retired `#@ persist` whose `name=` is not quoted, which only the raw text reads. */
 const UNQUOTED_NAME = `${HEADER}source: raw is ${ROWS}
 #@ persist name=t
 source: daily is raw -> { group_by: category }
@@ -119,21 +119,22 @@ describe("the load gate's text on the load and on a derived plan", () => {
    it("reads an unsafe name= as the raw text's one line on both", async () => {
       const load = await loadText(UNSAFE_NAME);
       expect(load.split("\n")).toHaveLength(1);
-      expect(load).toContain('Offending annotation: #@ persist name="t; drop"');
+      expect(load).toContain('its name= "t; drop" is not a plain identifier');
+      expect(load).toContain("[materialize-invalid]");
       expect(await planText(UNSAFE_NAME)).toBe(load);
    }, 60000);
 
    it("reads an unsafe name= holding an escaped quote as one line on both, and still fails", async () => {
       const load = await loadText(ESCAPED_QUOTE_NAME);
       expect(load.split("\n")).toHaveLength(1);
-      expect(load).toContain("[persist-invalid]");
+      expect(load).toContain("[materialize-invalid]");
       expect(load).toContain("DROP TABLE x");
       expect(await planText(ESCAPED_QUOTE_NAME)).toBe(load);
    }, 60000);
 
-   it("fails an unquoted name= on both", async () => {
+   it("fails a retired #@ persist line with an unquoted name= on both", async () => {
       const load = await loadText(UNQUOTED_NAME);
-      expect(load).toContain("[persist-invalid]");
+      expect(load).toContain("[persist-retired]");
       expect(await planText(UNQUOTED_NAME)).toBe(load);
    }, 60000);
 });

@@ -15,7 +15,16 @@ import {
    safeJoinUnderRoot,
 } from "../../path_safety";
 import { noteLoadFailure } from "../package_load_deadline";
-import { hashPackageTree } from "./package_content_hash";
+import {
+   hashPackageTreeWithFiles,
+   type VersionFiles,
+} from "./package_content_hash";
+import { normalizePackageTree } from "./normalize_package_tree";
+import {
+   decodeVersionFiles,
+   versionFilesDiffer,
+   withDropped,
+} from "./version_file_hashes";
 import { isSemver, versionDirName } from "../../semver";
 import {
    type PackageManifestRead,
@@ -98,6 +107,11 @@ export interface StagedVersion {
    versionId: string;
    dirName: string;
    contentHash: string;
+   /**
+    * Its file manifest, read in the same pass as `contentHash`: what a
+    * stored source that reads one of its files folds. Not kept yet.
+    */
+   files?: VersionFiles;
    /** The `description` of the version's own publisher.json. */
    description: string | null;
    /** The ref a GitHub clone came from (PackageFetched.gitRef). */
@@ -108,6 +122,27 @@ export interface StagedVersion {
 export interface LegacyTree {
    packageName: string;
    heldPath: string;
+}
+
+/**
+ * A staged tree as a version places it: its content hash as fetched (a
+ * version republished from the same source keeps it, whatever normalizing
+ * changes), then the tree made plain (every link copied or removed), and the
+ * file manifest of the plain tree, read again only when normalizing changed
+ * it. What a publish keeps and a dry run of it loads with alike.
+ */
+export async function placeableTree(
+   stagingPath: string,
+): Promise<{ contentHash: string; files: VersionFiles }> {
+   const walked = await hashPackageTreeWithFiles(stagingPath);
+   const dropped = await normalizePackageTree(stagingPath);
+   const files = withDropped(
+      walked.files.refused.size > 0 || dropped.length > 0
+         ? (await hashPackageTreeWithFiles(stagingPath)).files
+         : walked.files,
+      dropped,
+   );
+   return { contentHash: walked.contentHash, files };
 }
 
 /**
@@ -157,12 +192,14 @@ export class VersionStore {
       try {
          const fetched = await downloader(stagingPath);
          const manifest = await readManifestVersion(stagingPath);
+         const { contentHash, files } = await placeableTree(stagingPath);
          return {
             packageName,
             stagingPath,
             versionId: manifest.versionId,
             dirName: versionDirName(manifest.versionId),
-            contentHash: await hashPackageTree(stagingPath),
+            contentHash,
+            files,
             description: manifest.description,
             ...(fetched?.gitRef !== undefined
                ? { gitRef: fetched.gitRef }
@@ -312,19 +349,54 @@ export class VersionStore {
 
    /**
     * Put a registered version's missing folder back, from `downloader` (its
-    * `source_location`). Kept only when it hashes to the published hash: a
-    * location whose content has changed must not be served under the old
-    * version's name. A folder already present is left alone. Returns `placed`
-    * when the folder is in place afterwards, `mismatch` when the location was
-    * fetched but holds other content (fetching it again would only repeat
-    * that), and `failed` when the fetch itself failed.
+    * `source_location`): {@link fetchForRestore}, then {@link place}. A
+    * folder already present is left alone. Returns `placed` when the folder
+    * is in place afterwards, `mismatch` when the location was fetched but
+    * holds other content (fetching it again would only repeat that), and
+    * `failed` when the fetch itself failed.
     */
    async restore(
       packageName: string,
-      expected: { versionId: string; dirName: string; contentHash: string },
+      expected: {
+         versionId: string;
+         dirName: string;
+         contentHash: string;
+         /** The manifest it was published with, when one was kept. */
+         fileManifest?: string | null;
+      },
       downloader: (stagingPath: string) => Promise<PackageFetched | void>,
    ): Promise<"placed" | "mismatch" | "failed"> {
       if (await this.isPlaced(packageName, expected.dirName)) return "placed";
+      const fetched = await this.fetchForRestore(
+         packageName,
+         expected,
+         downloader,
+      );
+      if (typeof fetched === "string") return fetched;
+      await this.place(fetched);
+      return "placed";
+   }
+
+   /**
+    * Fetch a registered version's missing folder again into staging, kept
+    * only when it hashes to the published hash: a location whose content
+    * has changed must not be served under the old version's name. Takes no
+    * lock and places nothing: the caller places the staged tree (or discards
+    * it) once it has checked, under the folder's lock, that the version still
+    * wants it. `mismatch` when the location holds other content, `failed`
+    * when the fetch itself failed.
+    */
+   async fetchForRestore(
+      packageName: string,
+      expected: {
+         versionId: string;
+         dirName: string;
+         contentHash: string;
+         /** The manifest it was published with, when one was kept. */
+         fileManifest?: string | null;
+      },
+      downloader: (stagingPath: string) => Promise<PackageFetched | void>,
+   ): Promise<StagedVersion | "mismatch" | "failed"> {
       let staged: StagedVersion;
       try {
          staged = await this.stage(packageName, downloader);
@@ -336,9 +408,15 @@ export class VersionStore {
          });
          return "failed";
       }
+      // A file a link reaches is named by the content hash only by its
+      // target: the kept manifest holds its content.
+      const kept = decodeVersionFiles(expected.fileManifest);
+      const differ =
+         kept && staged.files ? versionFilesDiffer(kept, staged.files) : [];
       if (
          staged.versionId !== expected.versionId ||
-         staged.contentHash !== expected.contentHash
+         staged.contentHash !== expected.contentHash ||
+         differ.length > 0
       ) {
          logger.warn(
             "A missing version's location no longer holds what was published; it stays missing",
@@ -346,13 +424,15 @@ export class VersionStore {
                packageName,
                versionId: expected.versionId,
                fetchedVersion: staged.versionId,
+               ...(differ.length > 0
+                  ? { filesDiffer: differ.slice(0, 5) }
+                  : {}),
             },
          );
          await this.discard(staged);
          return "mismatch";
       }
-      await this.place(staged);
-      return "placed";
+      return staged;
    }
 
    /**
@@ -508,7 +588,8 @@ export class VersionStore {
     *    folders, each with a publisher.json, and no publisher.json of its
     *    own: a new package's first publish placed it and crashed before its
     *    commit wrote the rows. A real package always has its own
-    *    publisher.json, and a symlink (a watch mount) is never touched.
+    *    publisher.json, and a symlink (an older release's watch mount) is
+    *    never touched.
     *  - Last, a pending placement's marker goes once a row owns its folder
     *    or the folder is known to be gone, and is kept otherwise.
     */
@@ -622,7 +703,8 @@ export class VersionStore {
       }
       for (const entry of entries) {
          const name = entry.name;
-         // A symlink is a watch mount, and a dot-folder the server's own.
+         // A symlink is an older release's watch mount, and a dot-folder the
+         // server's own.
          if (!entry.isDirectory() || name.startsWith(".")) continue;
          if (packagesWithRows.has(name)) continue;
          try {

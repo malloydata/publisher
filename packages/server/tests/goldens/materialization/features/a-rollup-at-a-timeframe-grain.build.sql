@@ -5,8 +5,8 @@
 -- ==== source orders__rollup__m_region__75e7c0f9
 -- sourceID: orders__rollup__m_region__75e7c0f9@<pkg>/m.malloy.preaggregate.malloy
 -- connection: duckdb
--- sourceEntityId: 63ab64738419e7bc208520ea3386607248fa4a63e035a05092114b5fbc7085f7
--- compiler key: 63ab64738419e7bc208520ea3386607248fa4a63e035a05092114b5fbc7085f7 (the sourceEntityId)
+-- sourceEntityId: 5d278b4c0db1105b080685f8f52229adabbe6f3525d5ab71d31affa75f34e0ee
+-- compiler key: 63ab64738419e7bc208520ea3386607248fa4a63e035a05092114b5fbc7085f7
 -- build SQL:
 SELECT 
    DATE_TRUNC('month', base."created_at") as "m",

@@ -90,6 +90,18 @@ export interface DeploymentFacts {
     * package-scoped schedule the scheduler arms.
     */
    versionsOf?(packageName: string): readonly Version[] | undefined;
+   /**
+    * The package's `latest` as this server last read it: null when it has
+    * none, undefined when not read.
+    */
+   latestOf?(packageName: string): string | null | undefined;
+   /**
+    * Where a plan re-derived in the background is installed: a wrapper for
+    * {@link PlanLifecycle.refresh}'s `install`, made when the refresh is
+    * asked for, that installs under the package's lock and only while no
+    * connection edit has landed since. Absent: installed as derived.
+    */
+   planInstaller?(): (apply: () => void) => Promise<boolean>;
 }
 
 /** What the verdicts read of the facade that holds them. */
@@ -880,7 +892,8 @@ interface CompiledServedCopy {
  * table it shares (an extension inheriting `#@ persist`, one content
  * address); an extension with a table of its own read through its base does
  * not read that table. Every model that holds it (its compiled model
- * declares or imports it, or a warning names it) and does not read it is
+ * declares or imports it, a warning names it, or its copy re-roots it and
+ * declines it for a gate) and does not read it is
  * listed, with every `served-copy-not-served` reason it gives for the source
  * (its own, and its whole copy's), most actionable first, then
  * `inherited_gate` whenever the copy re-roots it, or reads it through a
@@ -916,8 +929,11 @@ export function servedCopyOutcomeOf(
          continue;
       }
       const own = copy.problems.filter((p) => p.sourceID === sourceID);
+      // A source the copy re-roots and declines for its gate is held, named
+      // or not (an import of an import, held only as a named source's base).
       const holds =
          own.length > 0 ||
+         gateDeclined ||
          SourceMap.of(copy.modelDef).node(sourceID) !== undefined;
       if (!holds) continue;
       const whole = copy.problems.filter((p) => p.sourceID === undefined);

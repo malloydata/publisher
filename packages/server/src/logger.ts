@@ -10,7 +10,13 @@ import {
 import { AxiosError } from "axios";
 import { RequestHandler } from "express";
 import winston from "winston";
-import { isSecretFieldName, redactSecrets } from "./redaction";
+import {
+   isSecretFieldName,
+   LOCATION_FIELDS,
+   redactLocation,
+   redactRequestTarget,
+   redactSecrets,
+} from "./redaction";
 
 const isTelemetryEnabled = Boolean(externalEnv("OTEL_EXPORTER_OTLP_ENDPOINT"));
 
@@ -97,6 +103,18 @@ function masked(value: unknown, walk: Walk, depth: number): unknown {
    }
 }
 
+/** A field's value masked, a location field's as {@link redactLocation} shows it. */
+function maskedField(
+   key: string,
+   value: unknown,
+   walk: Walk,
+   depth: number,
+): unknown {
+   return LOCATION_FIELDS.has(key) && typeof value === "string"
+      ? maskedString(redactLocation(value))
+      : masked(value, walk, depth);
+}
+
 /**
  * An array's items or an object's own enumerable fields, masked: the original
  * when none changes and no cycle reached it, else a copy (a plain object for
@@ -124,7 +142,7 @@ function maskedFields(value: object, walk: Walk, depth: number): unknown {
             if (k !== keys[i] && !maskedKeys) maskedKeys = keys.slice(0, i);
             maskedKeys?.push(k);
             const v = record[keys[i]];
-            const m = masked(v, walk, depth + 1);
+            const m = maskedField(keys[i], v, walk, depth + 1);
             if (m !== v && !out) {
                out = keys.slice(0, i).map((key) => record[key]);
             }
@@ -226,7 +244,12 @@ const maskSignedUrlSecrets = winston.format((info) => {
       // A metadata key can quote a signed URL too.
       const outKey = maskedString(key);
       try {
-         out[outKey] = masked((info as Record<string, unknown>)[key], walk, 0);
+         out[outKey] = maskedField(
+            key,
+            (info as Record<string, unknown>)[key],
+            walk,
+            0,
+         );
       } catch {
          out[outKey] = UNREADABLE;
       }
@@ -434,9 +457,12 @@ export function redactSensitive(
    }
    const result: Record<string, unknown> = {};
    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+      // A location can carry userinfo or a signed URL's query.
       result[key] = isSecretFieldName(key)
          ? REDACTED
-         : redactSensitive(val, seen);
+         : LOCATION_FIELDS.has(key) && typeof val === "string"
+           ? redactLocation(val)
+           : redactSensitive(val, seen);
    }
    return result;
 }
@@ -511,7 +537,7 @@ export const loggerMiddleware: RequestHandler = (req, res, next) => {
       if (traceId) {
          logMetadata.traceId = traceId;
       }
-      logger.info(`${req.method} ${req.url}`, logMetadata);
+      logger.info(`${req.method} ${redactRequestTarget(req.url)}`, logMetadata);
    });
    next();
 };

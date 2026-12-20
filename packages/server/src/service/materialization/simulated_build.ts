@@ -21,6 +21,7 @@
  * until an explicit reload ({@link SimulationCache}).
  */
 
+import { STORED_ADDRESS_SCHEME } from "../address/stored_address";
 import type {
    Connection as MalloyConnection,
    PersistSource,
@@ -763,6 +764,7 @@ export async function simulateTable(
       contract,
       builtAt,
       builtAddress: planned.address,
+      addressScheme: STORED_ADDRESS_SCHEME,
       mode: "simulated",
    };
    return { ...base, keys, facts, contract, entry };

@@ -36,15 +36,15 @@ afterAll(() => restoreConnectionTypes());
 const ROWS = `duckdb.sql("select * from (values (1, 'east', 10), (2, 'west', 20)) as t(id, region, amount)")`;
 
 const ORDERS = `##! experimental.persistence
-#@ persist name="orders_t"
+#(materialize) name="orders_t"
 source: orders is ${ROWS} -> { select: * }
 
-#@ persist name="staging_t"
+#(materialize) name="staging_t"
 source: staging is ${ROWS} -> { group_by: region; aggregate: total is amount.sum() }
 
-// Its own name=: an extension that only inherited orders' #@ persist would
-// have no table of its own, and no item.
-#@ name="orders_public_t"
+// Its own #(materialize): an extension that declared none would have no
+// table of its own, and no item.
+#(materialize) name="orders_public_t"
 source: orders_public is orders extend {
    measure: total is amount.sum()
 }
@@ -133,18 +133,15 @@ describe("a package's materialization summary", () => {
       expect(after?.counts.failed).toBe(1);
    });
 
-   it("names the table as the origin of a window an extension's keys fold into its base, and of a rollup that follows that base", async () => {
+   it("names the table as the origin of its own window, and of a rollup that follows that base", async () => {
       loaded = await loadTempPackage(
          {
             "orders.malloy": `##! experimental.persistence
-#(materialize) name="base_t"
+#(materialize) name="base_t" freshness.window="1h"
 source: base is ${ROWS} -> { select: * } extend {
   #(rollup) grain=["region"]
   measure: total is amount.sum()
 }
-
-#@ freshness.window="1h"
-source: ext is base extend { dimension: z is 1 }
 `,
          },
          {
@@ -312,9 +309,9 @@ source: orders is ${ROWS} -> { select: * }
       expect(await nextDue(schedule, true)).toBeDefined();
       expect(await nextDue(schedule, false)).toBeUndefined();
       expect(await nextDue(schedule, true, true)).toBeUndefined();
-      // A schedule beside a window: the policy disarms it.
-      expect(
-         await nextDue(
+      // A schedule beside a window fails the load.
+      await expect(
+         nextDue(
             {
                materialization: {
                   schedule: "0 6 * * *",
@@ -323,10 +320,10 @@ source: orders is ${ROWS} -> { select: * }
             },
             true,
          ),
-      ).toBeUndefined();
+      ).rejects.toThrow("[freshness-schedule-with-window]");
    });
 
-   it("reports a package-scoped schedule's next due time only on its package's newest active version, as the scheduler arms it", async () => {
+   it("reports a package-scoped schedule's next due time only on its package's latest (else newest active) version, as the scheduler arms it", async () => {
       const MODEL = `##! experimental.persistence
 #(materialize) name="orders_t"
 source: orders is ${ROWS} -> { select: * }
@@ -342,6 +339,7 @@ source: orders is ${ROWS} -> { select: * }
          scope: "package" | "version",
          versionId: string,
          versions: Version[] | undefined,
+         latest: string | null = null,
       ) => {
          const { restore } = installSettings({
             env: { PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED: "true" },
@@ -361,6 +359,7 @@ source: orders is ${ROWS} -> { select: * }
             mz.setDeploymentFacts({
                connectionCanHoldTable: () => undefined,
                versionsOf: () => versions,
+               latestOf: () => latest,
             });
             return mz.materializationSummary()?.items[0]?.nextDueAt;
          } finally {
@@ -377,6 +376,9 @@ source: orders is ${ROWS} -> { select: * }
       expect(
          await nextDue("package", "1.0.0", [row("1.0.0"), row("2.0.0", true)]),
       ).toBeDefined();
+      // Latest moved back to 1.0.0: its schedule is the one armed.
+      expect(await nextDue("package", "1.0.0", two, "1.0.0")).toBeDefined();
+      expect(await nextDue("package", "2.0.0", two, "1.0.0")).toBeUndefined();
       // A version-scoped schedule fires for each version.
       expect(await nextDue("version", "1.0.0", two)).toBeDefined();
       // Before the version rows are read, which version is newest is not
@@ -410,11 +412,11 @@ source: orders is ${ROWS} -> { select: * }
    it("does not name a hidden source that shares an exported source's name in another file", async () => {
       loaded = await loadTempPackage({
          "a.malloy": `##! experimental.persistence
-#@ persist name="dup_a"
+#(materialize) name="dup_a"
 source: dup is ${ROWS} -> { select: * }
 `,
          "b.malloy": `##! experimental.persistence
-#@ persist name="dup_b"
+#(materialize) name="dup_b"
 source: dup is ${ROWS} -> { select: id }
 `,
          "index.malloy": `import "a.malloy"\nexport { dup }\n`,
@@ -430,10 +432,10 @@ source: dup is ${ROWS} -> { select: id }
    it("names a renamed export by the source it declares, not by its local name", async () => {
       loaded = await loadTempPackage({
          "m.malloy": `##! experimental.persistence
-#@ persist name="orders_t"
+#(materialize) name="orders_t"
 source: orders is ${ROWS} -> { select: * }
 
-#@ persist name="internal_orders_t"
+#(materialize) name="internal_orders_t"
 source: internal_orders is ${ROWS} -> { select: id }
 `,
          "index.malloy": `import { orders is internal_orders } from "m.malloy"\nexport { orders }\n`,

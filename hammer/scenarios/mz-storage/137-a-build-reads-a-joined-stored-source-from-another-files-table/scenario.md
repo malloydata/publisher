@@ -41,7 +41,7 @@ The entry model, declared first so queries run against it.
 ##! experimental.persistence
 import "daily.malloy"
 
-#@ persist name="xjs_rollup"
+#(materialize) name="xjs_rollup"
 source: rollup is daily -> {
   aggregate:
     grand_total is total_amount.sum()
@@ -55,7 +55,7 @@ source: rollup is daily -> {
 ##! experimental.persistence
 import "counts.malloy"
 
-#@ persist name="xjs_daily"
+#(materialize) name="xjs_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -71,7 +71,7 @@ source: daily is orders -> {
 
 source: orders is orders_pg.table('public.xjs_orders')
 
-#@ persist name="xjs_counts"
+#(materialize) name="xjs_counts"
 source: counts is orders -> {
   group_by: order_date
   aggregate: order_count is count()

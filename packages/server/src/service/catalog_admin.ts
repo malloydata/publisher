@@ -19,7 +19,7 @@
 import { isDuckDBOutOfMemory } from "../driver_errors";
 import { settings } from "../settings";
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
-import { createHash, randomUUID } from "crypto";
+import { randomUUID } from "crypto";
 import { Client, type QueryConfig } from "pg";
 import type { components } from "../api";
 import { BadRequestError, ConflictError } from "../errors";
@@ -62,6 +62,7 @@ import {
 import {
    cleanupStorageFiles,
    dropStorageTable,
+   schemaExists,
 } from "./materialization/run/storage_admin";
 import { parseS3Endpoint } from "./gcs_s3_utils";
 import { canonicalSha } from "./package_revision";
@@ -106,6 +107,7 @@ import {
    parseOwnedTableComment,
    readDuckLakeTableStats,
 } from "./materialization";
+import { sha256Hex, short } from "./address/digest";
 
 type ApiConnection = components["schemas"]["Connection"];
 type DucklakeStorage = NonNullable<
@@ -310,6 +312,12 @@ const TABLE_LOCK_KEY = "hashtextextended($1, 0)";
 /** A table's name within a catalog, folded as the engine folds it: how a load's record and the table's lock name it. */
 const foldedTableName = (schema: string, table: string) =>
    `${schema.toLowerCase()}.${table.toLowerCase()}`;
+
+/** A catalog's create lock name, which no table's or schema's lock name can spell. */
+const catalogCreateLockName = (catalog: string) => `create:${catalog}`;
+
+/** How long a create waits for a running create of the same catalog. */
+const CREATE_WAIT_MILLIS = 30_000;
 
 /** How long the fence waits for each backend it ends. */
 const FENCE_WAIT_MILLIS = 3_000;
@@ -522,6 +530,9 @@ const pgLiteral = (value: string) => sqlString(value, "postgres");
 /** Postgres's own identifier quoting, for SQL sent through `postgres_query`. */
 const pgIdent = (name: string) => quoteIdentifier(name, "postgres");
 
+/** The refusal a failed create's removal raises on a catalog that holds tables. */
+const HOLDS_TABLES = "the catalog holds tables";
+
 export class CatalogAdmin {
    /** This process's pool for heavy writes; specs hold a slot through it. */
    readonly slots: LoadSlots;
@@ -685,49 +696,214 @@ export class CatalogAdmin {
       }
       const schemaNames = schemas.map((s) => schemaName(s, "schemas[]"));
 
-      const owner = await this.withCatalogDatabase(async (pg) => {
-         if (await this.catalogExists(pg, name)) {
-            throw new CatalogAdminError(
-               409,
-               "CATALOG_EXISTS",
-               `A DuckLake catalog named '${name}' already exists.`,
-            );
-         }
-         return this.schemaOwner(pg, name);
-      });
-      const { session, dispose, workDir } = createIsolatedBuildSession(
-         `admin_create_${name}`,
-      );
-      try {
-         await applySessionResourceLimits(session, { tempDirectory: workDir });
-         await attachDuckLakeForCreate(
-            session,
-            name,
-            this.ducklake(name, owner, dataPath),
-            { encrypted, dataInliningRowLimit: limit },
+      const exists = () =>
+         new CatalogAdminError(
+            409,
+            "CATALOG_EXISTS",
+            `A DuckLake catalog named '${name}' already exists.`,
          );
-         await setOptions(session, name, { limit, grace });
-         for (const schema of schemaNames) {
-            await session.runSQL(
-               `CREATE SCHEMA IF NOT EXISTS ${q(name)}.${q(schema)}`,
+      // DuckLake's attach opens a catalog that exists as readily as it creates
+      // one, so a create that lost the race to another would be handed the
+      // winner's catalog as its own. Creates of one name therefore run one at a
+      // time, each checking for the catalog under the lock.
+      await this.withCatalogCreateLock(name, async (assertHeld, drop) => {
+         const { owner, provisioned } = await this.withCatalogDatabase(
+            async (pg) => {
+               if (await this.catalogExists(pg, name)) throw exists();
+               return {
+                  owner: await this.schemaOwner(pg, name),
+                  // A schema an orchestrator made for it: a failed create
+                  // leaves it as it found it.
+                  provisioned: await this.schemaExists(pg, name),
+               };
+            },
+         );
+         const { session, dispose, workDir } = createIsolatedBuildSession(
+            `admin_create_${name}`,
+         );
+         let attached = false;
+         // An ATTACH of this create's succeeded on a catalog the check did not
+         // find, so a failure after it removes the catalog, when it can show
+         // the catalog is its own (removeFailedCreate): a half-made catalog
+         // would refuse a retry as existing.
+         let made = false;
+         let failed = false;
+         try {
+            await applySessionResourceLimits(session, {
+               tempDirectory: workDir,
+            });
+            await assertHeld();
+            await attachDuckLakeForCreate(
+               session,
+               name,
+               this.ducklake(name, owner, dataPath),
+               {
+                  encrypted,
+                  dataInliningRowLimit: limit,
+                  // Set by the ATTACH statement itself: a failure in the setup
+                  // after it (the storage secret) is this create's own, on the
+                  // catalog it just made, and is surfaced as it is.
+                  onAttached: () => {
+                     attached = true;
+                     made = true;
+                  },
+               },
             );
-         }
-      } catch (error) {
-         // Another create of this catalog, begun after the check above, made it
-         // first.
-         if (isDuckLakeInitRace(error)) {
-            throw new CatalogAdminError(
-               409,
-               "CATALOG_EXISTS",
-               `A DuckLake catalog named '${name}' already exists.`,
+            // Whatever made a catalog in the window the lock cannot close (a
+            // creator outside this API, between the check and the attach) is
+            // refused before anything is written into it, when it says so.
+            // One that does not, or a read here that fails, is not known to
+            // be another's: the cleanup below checks again before it removes.
+            const recorded = await this.withCatalogDatabase((pg) =>
+               this.metadata(pg, name),
             );
+            if ((recorded.encrypted === "true") !== encrypted) {
+               // Another's, not this create's: left as it is.
+               made = false;
+               throw exists();
+            }
+            await setOptions(session, name, { limit, grace });
+            for (const schema of schemaNames) {
+               await session.runSQL(
+                  `CREATE SCHEMA IF NOT EXISTS ${q(name)}.${q(schema)}`,
+               );
+            }
+         } catch (error) {
+            failed = true;
+            // An attach that failed because a catalog appeared after the check:
+            // DuckLake's own create race, or a catalog made with settings this
+            // attach cannot open it with.
+            if (
+               !attached &&
+               !(error instanceof CatalogAdminError) &&
+               (isDuckLakeInitRace(error) ||
+                  (await this.withCatalogDatabase((pg) =>
+                     this.catalogExists(pg, name),
+                  ).catch(() => false)))
+            ) {
+               logger.info(
+                  "A catalog create met a catalog made after its check",
+                  {
+                     catalog: name,
+                     error: redactSecrets(errMessage(error), "operator"),
+                  },
+               );
+               throw exists();
+            }
+            throw this.redacted(error);
+         } finally {
+            await dispose();
+            // After the session that attached it is gone, still under the
+            // create lock, so no other create meets it half-made.
+            if (failed && made) {
+               await this.removeFailedCreate(name, {
+                  owner,
+                  provisioned,
+                  encrypted,
+                  execute: drop,
+               });
+            }
          }
-         throw this.redacted(error);
-      } finally {
-         await dispose();
-      }
+      });
       logger.info("Created a DuckLake catalog", { catalog: name, encrypted });
       return this.getCatalog(name);
+   }
+
+   /**
+    * Remove the catalog a failed create made, failing closed: only one that
+    * records the encryption this create asked for and has never held a table
+    * (no row in `ducklake_table`, checked under a lock in the same
+    * transaction as the drop), so no data file names it. Anything else, or a
+    * check that cannot be read, is left, logged, and the create's own error
+    * surfaces. The lock serializes creates through this API, but not an
+    * outside creator (another tool, or a read-write DuckLake attach of this
+    * server's that makes a missing catalog) that made the catalog between the
+    * check and the ATTACH: such a catalog, if it matches and holds no table,
+    * is removed too, losing only its settings and schemas. It drops DuckLake's
+    * metadata tables, and their schema unless it was there before (an
+    * orchestrator's, provisioned for the catalog), as the schema's owner, as
+    * the attach acted.
+    */
+   private async removeFailedCreate(
+      name: string,
+      {
+         owner,
+         provisioned,
+         encrypted,
+         execute,
+      }: {
+         owner: string | undefined;
+         provisioned: boolean;
+         encrypted: boolean;
+         execute: (
+            text: string,
+            values?: unknown[],
+         ) => Promise<Record<string, unknown>[]>;
+      },
+   ): Promise<void> {
+      const schema = pgIdent(name);
+      const leave = (reason: string, error?: unknown) =>
+         logger.warn(
+            "Left the catalog a failed create met: it could not be shown to be the create's own",
+            {
+               catalog: name,
+               reason,
+               ...(error !== undefined
+                  ? { error: redactSecrets(errMessage(error), "operator") }
+                  : {}),
+            },
+         );
+      let recorded: Record<string, string>;
+      try {
+         recorded = await this.metadata((sql) => execute(sql), name);
+      } catch (error) {
+         leave("its recorded settings could not be read", error);
+         return;
+      }
+      if ((recorded.encrypted === "true") !== encrypted) {
+         leave("it records other encryption than the create asked for");
+         return;
+      }
+      let tables: Record<string, unknown>[];
+      try {
+         tables = await execute(
+            "SELECT tablename FROM pg_tables WHERE schemaname = $1 AND tablename LIKE 'ducklake\\_%'",
+            [name],
+         );
+      } catch (error) {
+         leave("its tables could not be listed", error);
+         return;
+      }
+      const statements = provisioned
+         ? tables.map(
+              (t) =>
+                 `DROP TABLE IF EXISTS ${schema}.${pgIdent(String(t.tablename))}`,
+           )
+         : [`DROP SCHEMA IF EXISTS ${schema} CASCADE`];
+      try {
+         await execute(
+            [
+               "BEGIN",
+               ...(owner ? [`SET LOCAL ROLE ${pgIdent(owner)}`] : []),
+               `LOCK TABLE ${schema}.ducklake_table IN ACCESS EXCLUSIVE MODE`,
+               `DO $$ BEGIN IF EXISTS (SELECT 1 FROM ${schema}.ducklake_table) THEN RAISE EXCEPTION '${HOLDS_TABLES}'; END IF; END $$`,
+               ...statements,
+               "COMMIT",
+            ].join("; "),
+         );
+      } catch (error) {
+         await execute("ROLLBACK").catch(() => undefined);
+         leave(
+            errMessage(error).includes(HOLDS_TABLES)
+               ? "it holds tables"
+               : "the removal failed",
+            error,
+         );
+         return;
+      }
+      logger.info("Removed the catalog a failed create made", {
+         catalog: name,
+      });
    }
 
    async updateCatalog(
@@ -804,11 +980,19 @@ export class CatalogAdmin {
             // before the statement it guards, as a load checks its table lock
             // before its commit.
             await assertHeld();
+            // A sync or destination declared since admission owns the schema now; checked in memory, in the tick the drop is sent.
+            this.refuseDestinationSchema(name, schema);
             await s.runSQL(
                `DROP SCHEMA IF EXISTS ${q(name)}.${q(schema)} CASCADE`,
             );
          }),
       );
+      // A landing that ran while the drop was in flight recorded a receipt for a schema the drop then removed.
+      const lake = this.connection(name, undefined);
+      for (const environment of this.environments?.getLoadedEnvironments() ??
+         []) {
+         environment.forgetLanded(lake, schema);
+      }
       logger.info("Dropped a schema from a DuckLake catalog", {
          catalog: name,
          schema,
@@ -980,17 +1164,21 @@ export class CatalogAdmin {
          async (lock) => {
             const { pg, tag, assertLockHeld } = lock;
             const owner = await this.schemaOwner(pg, name);
-            const { exists, owner: marked } = await readLiveTable(
-               pg,
-               name,
-               schema,
-               table,
-            );
+            const {
+               exists,
+               storedName,
+               owner: marked,
+            } = await readLiveTable(pg, name, schema, table);
             if (exists && ifAbsent) {
                throw tableExistsRefusal(name, schema, table);
             }
             if (marked !== undefined) {
                throw tableOwnedElsewhere(schema, table, marked);
+            }
+            // The engine resolves a name whatever its case, so a replace
+            // spelled another way would rename the table it replaces.
+            if (storedName !== undefined && storedName !== table) {
+               throw tableNameCaseConflict(name, schema, table, storedName);
             }
             const mode = ifAbsent ? "create" : "replace";
             try {
@@ -1261,6 +1449,100 @@ export class CatalogAdmin {
    }
 
    /**
+    * Runs `fn` holding catalog `name`'s create lock, in the catalog database so
+    * every replica contends for the same one, on a connection of its own. A
+    * create of the same name waits for it, up to {@link CREATE_WAIT_MILLIS},
+    * and then finds the catalog; one still running past that is refused 409
+    * `CATALOG_EXISTS`.
+    */
+   private async withCatalogCreateLock<T>(
+      name: string,
+      fn: (
+         assertHeld: () => Promise<void>,
+         execute: (
+            text: string,
+            values?: unknown[],
+         ) => Promise<Record<string, unknown>[]>,
+      ) => Promise<T>,
+   ): Promise<T> {
+      const wait = CREATE_WAIT_MILLIS;
+      let lost = false;
+      let client: Client;
+      try {
+         client = await connectPgClient(
+            "The catalog database",
+            this.config.catalogDatabase,
+            () => {
+               lost = true;
+            },
+            this.config.lockQueryTimeoutMillis,
+         );
+      } catch (error) {
+         throw this.redacted(error);
+      }
+      // A session lock dies with its connection, so losing that connection
+      // lets another create in: this one stops, and a retry finds whichever
+      // catalog the other made.
+      const gone = () =>
+         new Error(
+            `The lock on creating catalog '${name}' was lost; retry the create.`,
+         );
+      try {
+         try {
+            // On this connection only: lock_timeout bounds the wait, and a
+            // role's own statement_timeout cannot cut it short.
+            await client.query(
+               `SET lock_timeout = ${wait}; SET statement_timeout = 0`,
+            );
+            await client.query({
+               text: `SELECT pg_advisory_lock(${TABLE_LOCK_KEY})`,
+               values: [catalogCreateLockName(name)],
+               query_timeout: wait + ARRIVAL_READ_MARGIN_MILLIS,
+            } as QueryConfig);
+         } catch (error) {
+            const code = (error as { code?: string }).code;
+            if (code === "55P03" || code === "57014") {
+               throw new CatalogAdminError(
+                  409,
+                  "CATALOG_EXISTS",
+                  `Another create of DuckLake catalog '${name}' is still running.`,
+               );
+            }
+            lost = true;
+            logger.warn("Could not take a catalog's create lock", {
+               catalog: name,
+               code: errorCodeOf(error),
+            });
+            throw gone();
+         }
+         return await fn(
+            async () => {
+               if (lost) throw gone();
+               try {
+                  await client.query("SELECT 1");
+               } catch {
+                  lost = true;
+                  throw gone();
+               }
+               if (lost) throw gone();
+            },
+            async (text, values) => {
+               if (lost) throw gone();
+               const result = await client.query(text, values);
+               // A multi-statement query answers one result per statement.
+               const last = Array.isArray(result) ? result.at(-1) : result;
+               return (last?.rows ?? []) as Record<string, unknown>[];
+            },
+         );
+      } finally {
+         // Ending the session frees its lock. end() on a connection that
+         // stopped answering never settles: its socket is destroyed instead.
+         if (lost) destroyConnection(client);
+         else await client.end().catch(() => destroyConnection(client));
+      }
+   }
+
+   /**
     * Runs `fn` holding schema `schema`'s lock exclusive, in the catalog
     * database, on a connection of its own. Held by a table write (shared), it
     * is refused (503 `LOAD_BUSY`), never waited on.
@@ -1357,7 +1639,7 @@ export class CatalogAdmin {
       arrival?: Arrival<T>,
    ): Promise<T> {
       const key = tableLockName(catalog, schema, table);
-      const tag = `publisher-load:${createHash("sha256").update(key).digest("hex").slice(0, 16)}`;
+      const tag = `publisher-load:${short(sha256Hex(key), 16)}`;
       let lost = false;
       let locked = false;
       let client: Client;
@@ -1401,9 +1683,7 @@ export class CatalogAdmin {
          // Hashed here, since the statement below cannot take a bind parameter and must carry no request text.
          const lockId = BigInt.asIntN(
             64,
-            BigInt(
-               `0x${createHash("sha256").update(`arrive:${key}:${keyDigest}`).digest("hex").slice(0, 16)}`,
-            ),
+            BigInt(`0x${short(sha256Hex(`arrive:${key}:${keyDigest}`), 16)}`),
          );
          try {
             // Both timeouts are session state: statement_timeout is lifted so a role's own cannot cut the wait, and the implicit transaction rolls both back on a failed wait.
@@ -1914,7 +2194,8 @@ export class CatalogAdmin {
       if (body && Object.keys(body).length > 0) {
          throw badRequest("The request takes no body.");
       }
-      this.refuseDestinationSchema(name, schema);
+      // A compaction changes no row, so a sync's schema is allowed.
+      this.refuseDestinationSchema(name, schema, { syncs: false });
       return this.admitted(name, schema, table, undefined, async (lock) => {
          const { pg, pgAfterCommit, assertLockHeld, fence, tag } = lock;
          if (!(await liveTableExists(pg, name, schema, table))) {
@@ -2257,8 +2538,28 @@ export class CatalogAdmin {
       }
    }
 
+   /** A sync's schema is the one its landed tables are to go in, so an admin write there is refused, in memory, from the environments' configured syncs. */
+   private refuseSyncSchema(catalog: string, schema: string): void {
+      const lake = this.connection(catalog, undefined);
+      for (const environment of this.environments?.getLoadedEnvironments() ??
+         []) {
+         if (environment.syncSchemasIn(lake).includes(schema.toLowerCase())) {
+            throw new CatalogAdminError(
+               409,
+               "SCHEMA_IS_DESTINATION",
+               `'${schema}' is a sync's schema: environment '${environment.getEnvironmentName()}' declares a sync of that name, whose tables land there, so tables you write belong in another schema, created with PUT /catalogs/{catalog}/schemas/{schema}.`,
+            );
+         }
+      }
+   }
+
    /** A person's table in a destination's build schema would feed the incompatible-table rebuild and be served as the build's, and dropping the schema would remove every build table. */
-   private refuseDestinationSchema(catalog: string, schema: string): void {
+   private refuseDestinationSchema(
+      catalog: string,
+      schema: string,
+      { syncs = true }: { syncs?: boolean } = {},
+   ): void {
+      if (syncs) this.refuseSyncSchema(catalog, schema);
       const lake = this.connection(catalog, undefined);
       for (const environment of this.environments?.getLoadedEnvironments() ??
          []) {
@@ -2386,6 +2687,16 @@ export class CatalogAdmin {
       } finally {
          await dispose();
       }
+   }
+
+   private async schemaExists(
+      pg: (sql: string) => Promise<Record<string, unknown>[]>,
+      name: string,
+   ): Promise<boolean> {
+      const found = await pg(
+         `SELECT 1 FROM pg_namespace WHERE nspname = '${escapeSQL(name)}'`,
+      );
+      return found.length > 0;
    }
 
    private async catalogExists(
@@ -2560,6 +2871,20 @@ const tableExistsRefusal = (catalog: string, schema: string, table: string) =>
       412,
       "TABLE_EXISTS",
       `Table '${schema}.${table}' already exists in catalog '${catalog}'.`,
+   );
+
+/** A replace that names an existing table in another letter case: the write would rename it, so it is refused, as a package name that differs only in case is. */
+const tableNameCaseConflict = (
+   catalog: string,
+   schema: string,
+   table: string,
+   storedName: string,
+) =>
+   new CatalogAdminError(
+      409,
+      "TABLE_NAME_CASE_CONFLICT",
+      `Table '${schema}.${table}' differs only in letter case from table '${schema}.${storedName}' in catalog '${catalog}', which a replace would rename. Name it '${storedName}' to replace it.`,
+      { storedName },
    );
 
 /** What a table PUT's body asks for: a copy of one object, or the definition of an empty table. */
@@ -2903,7 +3228,7 @@ function idempotencyKeyDigest(key: string | undefined): string | undefined {
          `'Idempotency-Key' must be 1 to ${MAX_IDEMPOTENCY_KEY} characters.`,
       );
    }
-   return createHash("sha256").update(key).digest("hex");
+   return sha256Hex(key);
 }
 
 /** A page position as a list's `after`: opaque to the caller, a snapshot id to this server. */
@@ -2974,7 +3299,7 @@ const liveTable = (
    meta: string,
    schema: string,
    table: string,
-   column: "table_id" | "begin_snapshot",
+   column: "table_id" | "begin_snapshot" | "table_name",
 ) =>
    `(SELECT t.${column} FROM ${meta}.ducklake_table t JOIN ${meta}.ducklake_schema sc ON t.schema_id = sc.schema_id ` +
    `WHERE lower(sc.schema_name) = lower(${pgLiteral(schema)}) AND lower(t.table_name) = ${pgLiteral(table.toLowerCase())} ` +
@@ -2993,21 +3318,22 @@ async function liveTableExists(
    return found.length > 0;
 }
 
-/** Whether the catalog records a live table by this folded name, and the package a build's ownership mark on it names (`<environment>/<package>`), in one read. */
+/** Whether the catalog records a live table by this folded name, its name as stored (`storedName`), and the package a build's ownership mark on it names (`<environment>/<package>`), in one read. */
 async function readLiveTable(
    pg: CatalogQuery,
    catalog: string,
    schema: string,
    table: string,
-): Promise<{ exists: boolean; owner?: string }> {
+): Promise<{ exists: boolean; storedName?: string; owner?: string }> {
    const meta = pgIdent(catalog);
    const [row] = await pg(
-      `SELECT tag.value FROM (SELECT ${liveTable(meta, schema, table, "table_id")} AS id) t ` +
+      `SELECT t.name, tag.value FROM (SELECT ${liveTable(meta, schema, table, "table_id")} AS id, ${liveTable(meta, schema, table, "table_name")} AS name) t ` +
          `LEFT JOIN ${meta}.ducklake_tag tag ON tag.object_id = t.id AND tag.key = 'comment' AND tag.end_snapshot IS NULL ` +
          "WHERE t.id IS NOT NULL ORDER BY tag.begin_snapshot DESC LIMIT 1",
    );
    return {
       exists: row !== undefined,
+      storedName: typeof row?.name === "string" ? row.name : undefined,
       owner: parseOwnedTableComment(row?.value),
    };
 }
@@ -3391,19 +3717,6 @@ function refuseReserved(schema: string, hint = ""): void {
          `'${schema}' is a reserved schema name${hint}.`,
       );
    }
-}
-
-async function schemaExists(
-   session: DuckDBConnection,
-   catalog: string,
-   schema: string,
-): Promise<boolean> {
-   const found = await rows(
-      session,
-      `SELECT 1 FROM duckdb_schemas() WHERE database_name = '${escapeSQL(catalog)}' ` +
-         `AND schema_name = '${escapeSQL(schema)}'`,
-   );
-   return found.length > 0;
 }
 
 async function requireSchema(

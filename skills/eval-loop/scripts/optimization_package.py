@@ -177,7 +177,7 @@ REBUILT_TYPES: dict[str, dict[str, str]] = {
 }
 
 # Written from eval.toml [performance] at every install: one row, overwritten.
-# Its columns are record.SCHEMA's `price_card` after the bookkeeping ones
+# Its columns are the price card's on a record's workflow row
 # (costmodel.PRICE_CARD), so the card has one definition.
 import costmodel  # noqa: E402
 PRICE_TYPES: dict[str, str] = {c: t.upper() for c, t, _ in costmodel.PRICE_CARD}

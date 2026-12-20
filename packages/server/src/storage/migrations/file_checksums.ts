@@ -29,6 +29,8 @@ function text(file: string): string {
  * file, to its `run` step, or to a guard it calls changes its checksum.
  */
 export function fileChecksum(file: string): string {
+   // Its own hash call and framing, kept: publisher.db stores every checksum
+   // forever, so this module depends on nothing a refactor could move.
    const own = text(file);
    const hash = createHash("sha256").update(own);
    const siblings = [...own.matchAll(/from "\.\/([a-z0-9_]+)"/g)]

@@ -27,9 +27,12 @@ export interface Slip {
    readonly approvedBy: string;
 }
 
-/** Who must change first before the old form can go. */
+/**
+ * Who must change first before the old form can go: a host, or Publisher
+ * itself when the removal needs work of its own that has not landed.
+ */
 export interface WaitsOn {
-   readonly party: "service" | "db-publisher";
+   readonly party: "service" | "db-publisher" | "publisher";
    /** What has to change over there, naming a file or a PR. */
    readonly note: string;
    readonly slips?: readonly Slip[];
@@ -65,8 +68,9 @@ export type Stage = "accepted" | "warns" | "ignored" | "refused";
 export type Kind = "deprecation" | "tombstone" | "guard";
 
 /**
- * The warning a use logs. `text` is the log line, kept byte-for-byte as it
- * was before the register; `{{name}}` is filled from the call's `vars`.
+ * The warning a use logs. `text` is the log line, kept as it was before the
+ * register except where the release it names changes; match on `code`, not
+ * on the text. `{{name}}` is filled from the call's `vars`.
  * `code`, when set, is the log line's `code` field and the start of the
  * lineage it is logged once for.
  */

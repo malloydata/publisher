@@ -1,11 +1,10 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { noteDeprecated } from "../deprecation_notes";
 import { logger } from "../logger";
 import type { components } from "../api";
 import { BuildInstructionsInvalidError, PackageVersionError } from "../errors";
-import { toApiRun } from "../storage/mappers/run";
+import { toApiRun, toApiTarget } from "../storage/mappers/run";
 import {
    BuildInstruction,
    LedgerEntry,
@@ -15,6 +14,7 @@ import {
 import { MaterializationService } from "../service/materialization/run/materialization_service";
 import { VersionRef } from "../service/identity";
 import { isUsableTableName } from "../service/materialization";
+import { isGeneration } from "../service/materialization/domain/generation";
 import { queryMetadataViolations } from "../service/query_metadata";
 import {
    refuseBuiltinEnvironment,
@@ -110,13 +110,6 @@ export class MaterializationController {
          if (parsed.referenceManifest !== undefined) {
             result.referenceManifest = parsed.referenceManifest;
          }
-         const deprecated = parsed.deprecatedOptions;
-         if (deprecated.length > 0) {
-            // Once per request that sends it; it does not change the run.
-            noteDeprecated("strict_upstreams", {
-               fields: { ...context, options: deprecated },
-            });
-         }
          if (parsed.ledger !== undefined) {
             result.ledger = parsed.ledger;
          }
@@ -203,9 +196,9 @@ export class MaterializationController {
 
    /**
     * Validate the orchestrated `buildInstructions` payload (BuildInstructions:
-    * `{ sources: BuildInstruction[], referenceManifest?, strictUpstreams? }`)
-    * into the parts the service consumes: the flattened instruction list, the
-    * optional upstream reference manifest, and the strict flag.
+    * `{ sources: BuildInstruction[], referenceManifest?, ledger? }`) into the
+    * parts the service consumes: the flattened instruction list, the optional
+    * upstream reference manifest, and the caller's ledger.
     */
    private validateBuildInstructions(
       raw: unknown,
@@ -213,8 +206,6 @@ export class MaterializationController {
    ): {
       sources: BuildInstruction[];
       referenceManifest?: ManifestReference[];
-      /** The deprecated options the payload sent, which are ignored. */
-      deprecatedOptions: "strictUpstreams"[];
       ledger?: LedgerEntry[];
       malformedLedger?: MalformedLedgerEntry[];
    } {
@@ -233,14 +224,12 @@ export class MaterializationController {
       const result: {
          sources: BuildInstruction[];
          referenceManifest?: ManifestReference[];
-         deprecatedOptions: "strictUpstreams"[];
          ledger?: LedgerEntry[];
          malformedLedger?: MalformedLedgerEntry[];
       } = {
          sources: sources.map((instruction) =>
             this.validateInstruction(instruction),
          ),
-         deprecatedOptions: [],
       };
       if (
          obj.referenceManifest !== undefined &&
@@ -255,17 +244,15 @@ export class MaterializationController {
             this.validateManifestReference(ref, context),
          );
       }
-      if (obj.strictUpstreams !== undefined) {
-         if (typeof obj.strictUpstreams !== "boolean") {
-            throw new BuildInstructionsInvalidError(
-               "buildInstructions.strictUpstreams must be a boolean",
-            );
-         }
-         result.deprecatedOptions.push("strictUpstreams");
-      }
       // Removed, and refused by name so a caller learns it is gone. Null is
       // read as absent: Credible's clients drop null fields, so null and
       // absent must mean the same.
+      if (obj.strictUpstreams !== undefined && obj.strictUpstreams !== null) {
+         throw new BuildInstructionsInvalidError(
+            "buildInstructions.strictUpstreams was removed: every build is " +
+               "strict, so there is nothing for it to choose; omit it",
+         );
+      }
       if (obj.warehouseReach !== undefined && obj.warehouseReach !== null) {
          throw new BuildInstructionsInvalidError(
             "buildInstructions.warehouseReach was removed: every build is " +
@@ -370,6 +357,12 @@ export class MaterializationController {
             : {}),
          ...(ref.builtAt !== undefined
             ? { builtAt: referenceInstant(ref.builtAt, "builtAt") }
+            : {}),
+         // The upstream entry's generation, carried with the reference: the
+         // build a downstream's builtFrom and an extract's upstream name.
+         // One that is not a generation is dropped, never refused.
+         ...(isGeneration(ref.generation)
+            ? { generation: ref.generation }
             : {}),
          // The address its table was built at: a reference filed under
          // another seeds nothing (`address_moved`, manifest_committer.ts).
@@ -514,9 +507,7 @@ export class MaterializationController {
             : {}),
          // The generation a table built in generations writes (today an
          // extract's), checked by the run's create
-         // (domain/extract_instructions.ts), which reads
-         // `extract.generation` as its deprecated alias.
-         // deprecation:extract-generation
+         // (domain/extract_instructions.ts).
          ...(instruction.generation !== undefined
             ? { generation: instruction.generation as number }
             : {}),
@@ -537,7 +528,7 @@ export class MaterializationController {
          typeof v === "object" && v !== null && !Array.isArray(v);
       if (!isObject(raw)) {
          throw new BuildInstructionsInvalidError(
-            "Build instruction 'extract' must be an object, as extract: {generation: <n>}",
+            "Build instruction 'extract' must be an object, as extract: {mode: \"full\"}",
          );
       }
       if (raw.base !== undefined && !isObject(raw.base)) {
@@ -654,14 +645,20 @@ export class MaterializationController {
       materializationId: string,
       versionId: VersionRef = VersionRef.LATEST,
    ) {
-      return toApiRun(
-         await this.materializationService.getMaterialization(
-            environmentName,
-            packageName,
-            materializationId,
-            versionId,
-         ),
+      const run = await this.materializationService.getMaterialization(
+         environmentName,
+         packageName,
+         materializationId,
+         versionId,
       );
+      // Each table the run builds and how far its build got: read only for
+      // a run this package and version answer for.
+      const targets =
+         await this.materializationService.getMaterializationTargets(run.id);
+      const answer: ReturnType<typeof toApiRun> & {
+         targets: ReturnType<typeof toApiTarget>[];
+      } = Object.assign(toApiRun(run), { targets: targets.map(toApiTarget) });
+      return answer;
    }
 
    /**

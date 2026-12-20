@@ -44,7 +44,7 @@ after each edit.
 - The chat model that picks the fields of a `get_context` answer, exported
   the same way. `serve` passes these to the model server whenever they are
   set, so the model picks by default. With none set the server returns each
-  target's top 2 measures and top 5 dimensions, `serve` says so, and the
+  target's top 3 measures and top 5 dimensions, `serve` says so, and the
   run goes on. For a Vertex model:
 
       export PUBLISHER_RETRIEVAL_LLM_PROVIDER=vertex

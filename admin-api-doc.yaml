@@ -258,9 +258,11 @@ paths:
       description: |
         Drops the schema and every table in it. A schema that does not exist
         answers 204 as well, so a retried drop is free. A reserved name is `400
-        SCHEMA_RESERVED`. The schema a storage destination builds into is `409
-        SCHEMA_IS_DESTINATION`, since dropping it would remove every table the
-        build wrote (as is a `DELETE` of one of its tables, from 0.26.0). The
+        SCHEMA_RESERVED`. The schema a storage destination builds into, or one an
+        environment's sync lands in, is `409 SCHEMA_IS_DESTINATION`, since
+        dropping it would remove every table the build or the sync wrote (as is
+        a `DELETE` of one of its tables, from 0.26.0; a sync's schema is
+        refused from 0.27.3). The
         drop holds the schema's lock, which every table write (a PUT, a load,
         a compaction) holds shared: while a write of one of its tables runs,
         the drop answers `503 LOAD_BUSY` (`detail.cause` `lock`), and a write
@@ -280,7 +282,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: The schema is the one a storage destination of an environment on this server builds into in this catalog (`SCHEMA_IS_DESTINATION`); or the server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`); or the catalog's owner role is not a plain name, so no session can act as it (`CATALOG_OWNER_UNSUPPORTED`)
+          description: The schema is the one a storage destination of an environment on this server builds into in this catalog, or one an environment's sync lands in (`SCHEMA_IS_DESTINATION`); or the server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`); or the catalog's owner role is not a plain name, so no session can act as it (`CATALOG_OWNER_UNSUPPORTED`)
           content:
             application/json:
               schema:
@@ -392,10 +394,11 @@ paths:
       operationId: put-table
       summary: Create or replace a table from a source, or define an empty one
       description: |
-        The schema may not be the one a storage destination builds into
-        (`409 SCHEMA_IS_DESTINATION`, below). The body is exactly one of
-        `source` (a copy, below) and `columnsFrom` (a define, further below);
-        both, neither or any other key is `400 INVALID_REQUEST`.
+        The schema may not be the one a storage destination builds into, or
+        one an environment's sync lands in (`409 SCHEMA_IS_DESTINATION`,
+        below). The body is exactly one of `source` (a copy, below) and
+        `columnsFrom` (a define, further below); both, neither or any other key
+        is `400 INVALID_REQUEST`.
 
         **A copy** writes the table from `source`: one CSV, Parquet, Excel or JSON object
         under the catalog's data path, the only location the session can read.
@@ -418,7 +421,11 @@ paths:
         table from the same object again. `201` when the table is new,
         `200` when it replaced one; with `If-None-Match: *` an existing table is
         refused with `412 TABLE_EXISTS`, which finds the table by its name
-        whatever the case. Synchronous: it answers when the table is written.
+        whatever the case. A replace that names an existing table in another
+        letter case (`Orders` for `orders`) is refused with
+        `409 TABLE_NAME_CASE_CONFLICT`, because the engine resolves the name
+        whatever its case and the write would rename the table; `detail.storedName`
+        is the name to send. Synchronous: it answers when the table is written.
         The snapshot that writes the table carries a copy record
         (`{"publisherTable":1,"kind":"copy",…}`), which is no load and which
         the Load resource never lists.
@@ -518,7 +525,7 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           description: |
-            The schema is the one a storage destination of an environment on this server builds into in this catalog (`SCHEMA_IS_DESTINATION`). Or the PUT would replace a table that carries the ownership mark of a materialization build (`TABLE_OWNED_ELSEWHERE`); nothing was written, so write another table. A create-only PUT answers `TABLE_EXISTS` first. Or the `Idempotency-Key` was used for a different request to this table, a different `source` or a load (`IDEMPOTENCY_KEY_REUSED`). Or the key is held by a copy still running after the 30-second wait, or by an earlier write of the table that has not ended (`LOAD_IN_PROGRESS`, with `Retry-After`): resend the same request: it replays that write if the first send committed, and otherwise runs. Or a define's commit was refused because another request changed the schema or table while it ran (`LOAD_CONFLICT`); nothing was written, retry. Or the server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`). Or the catalog's owner role is not a plain name, so no session can act as it (`CATALOG_OWNER_UNSUPPORTED`)
+            The schema is the one a storage destination of an environment on this server builds into in this catalog, or one an environment's sync lands in (`SCHEMA_IS_DESTINATION`). Or the PUT would replace a table that carries the ownership mark of a materialization build (`TABLE_OWNED_ELSEWHERE`); nothing was written, so write another table. A create-only PUT answers `TABLE_EXISTS` first. Or a replace names an existing table in another letter case, which the write would rename (`TABLE_NAME_CASE_CONFLICT`, with `detail.storedName`); nothing was written, so send the stored name. Or the `Idempotency-Key` was used for a different request to this table, a different `source` or a load (`IDEMPOTENCY_KEY_REUSED`). Or the key is held by a copy still running after the 30-second wait, or by an earlier write of the table that has not ended (`LOAD_IN_PROGRESS`, with `Retry-After`): resend the same request: it replays that write if the first send committed, and otherwise runs. Or a define's commit was refused because another request changed the schema or table while it ran (`LOAD_CONFLICT`); nothing was written, retry. Or the server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`). Or the catalog's owner role is not a plain name, so no session can act as it (`CATALOG_OWNER_UNSUPPORTED`)
           headers:
             Retry-After:
               description: Seconds to wait before resending, on `LOAD_IN_PROGRESS`
@@ -563,7 +570,8 @@ paths:
         Drops the table. A table that does not exist answers 204 as well, so a
         retried drop is free. A table in the schema a storage destination
         builds into is `409 SCHEMA_IS_DESTINATION` (from 0.26.0; earlier
-        releases dropped it): Publisher built it and may be serving it. While
+        releases dropped it): Publisher built it and may be serving it. So is
+        a table in a schema an environment's sync lands in (from 0.27.3). While
         a run record of the package names the table (an extract's generation,
         or a stored table an earlier release built there), drop it with the
         serving API's `drop-storage-materialized-table`, which checks whether
@@ -600,7 +608,8 @@ paths:
       summary: Apply Parquet objects to a table by key
       description: |
         The schema may not be `main` (`400 SCHEMA_RESERVED`), nor the one a
-        storage destination builds into (`409 SCHEMA_IS_DESTINATION`, below).
+        storage destination builds into, nor one an environment's sync lands in
+        (`409 SCHEMA_IS_DESTINATION`, below).
 
         Applies Parquet objects under the catalog's data path to the table,
         creating it when it does not exist (or, with the layout of the objects,
@@ -793,7 +802,7 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           description: |
-            DuckLake refused the commit because another request changed the table (replaced, dropped or created it) while the load ran (`LOAD_CONFLICT`); nothing was written, retry. Or the `Idempotency-Key` was used for a different request to this table (`IDEMPOTENCY_KEY_REUSED`). Or the key is held by a write still running after the 30-second wait, or by an earlier write of the table that has not ended (`LOAD_IN_PROGRESS`, with `Retry-After`): resend the same request: it replays that write if the first send committed, and otherwise runs. Or the schema is the one a storage destination of an environment on this server builds into in this catalog (`SCHEMA_IS_DESTINATION`). Or the table carries the ownership mark of a materialization build (`TABLE_OWNED_ELSEWHERE`); nothing was written, so write another table. Or the server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`). Or the catalog's owner role is not a plain name, so no session can act as it (`CATALOG_OWNER_UNSUPPORTED`)
+            DuckLake refused the commit because another request changed the table (replaced, dropped or created it) while the load ran (`LOAD_CONFLICT`); nothing was written, retry. Or the `Idempotency-Key` was used for a different request to this table (`IDEMPOTENCY_KEY_REUSED`). Or the key is held by a write still running after the 30-second wait, or by an earlier write of the table that has not ended (`LOAD_IN_PROGRESS`, with `Retry-After`): resend the same request: it replays that write if the first send committed, and otherwise runs. Or the schema is the one a storage destination of an environment on this server builds into in this catalog, or one an environment's sync lands in (`SCHEMA_IS_DESTINATION`). Or the table carries the ownership mark of a materialization build (`TABLE_OWNED_ELSEWHERE`); nothing was written, so write another table. Or the server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`). Or the catalog's owner role is not a plain name, so no session can act as it (`CATALOG_OWNER_UNSUPPORTED`)
           headers:
             Retry-After:
               description: Seconds to wait before resending, on `LOAD_IN_PROGRESS`
@@ -956,7 +965,7 @@ paths:
         it never races a load or another compaction of the table (`503
         LOAD_BUSY`, with a `LoadBusyDetail`). `main` is allowed unless a
         storage destination builds into it, and any schema one builds into is
-        refused (`409 SCHEMA_IS_DESTINATION`).
+        refused (`409 SCHEMA_IS_DESTINATION`). A sync's schema is compacted.
 
         If a commit's reply is lost and DuckLake then deletes the files it wrote
         (DuckLake issue 1985), the compaction answers `424 LOAD_FILES_LOST`: the
@@ -1833,7 +1842,7 @@ components:
             Machine-readable: CATALOG_NOT_FOUND, CATALOG_EXISTS,
             CATALOG_DATABASE_NOT_CONFIGURED, CATALOG_OWNER_UNSUPPORTED,
             CATALOG_SETTING_UNREADABLE, SCHEMA_NOT_FOUND, TABLE_NOT_FOUND,
-            TABLE_EXISTS, OBJECT_OUTSIDE_DATA_PATH,
+            TABLE_EXISTS, TABLE_NAME_CASE_CONFLICT, OBJECT_OUTSIDE_DATA_PATH,
             INVALID_REQUEST, SCHEMA_EXISTS, SCHEMA_RESERVED,
             SCHEMA_IS_DESTINATION, LOAD_BUSY, LOAD_IN_PROGRESS,
             LOAD_CONFLICT, LOAD_COLUMN_MISMATCH, LOAD_DELETE_LIMIT_EXCEEDED,
@@ -1867,7 +1876,10 @@ components:
             sets none) that a storage destination of an environment on this
             server builds into in this catalog, which Publisher builds; the
             message names the environment and the destination, and tables you
-            write belong in another schema. A table DELETE there is refused too (0.26.0). A connection's
+            write belong in another schema. A table DELETE there is refused too (0.26.0), and in a
+            sync's schema (from 0.27.3), which the same reason refuses for a table PUT, a load, a
+            table DELETE and a schema DELETE (a compaction is allowed); the message
+            then names the environment and the schema. A connection's
             `destinationSchema` is not a destination's. The check reads the
             environments the server has loaded, so an admin-only listener, with
             no environments, a server still loading its environments, and an

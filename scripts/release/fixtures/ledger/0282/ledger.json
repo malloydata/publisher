@@ -1,0 +1,205 @@
+{
+  "release": "0.28.2",
+  "plan": "this ledger (patch plan; plan review needed: two named exceptions touch public API shape and a security property)",
+  "previous": "0.28.1",
+  "patchGates": "API spec unchanged; no error code, reason value, message text or default changes; consumer plan-diff clean",
+  "caps": {
+    "fixes": 5,
+    "patchesPerDay": 1
+  },
+  "spent": {
+    "linuxMinutes": 0,
+    "crossPlatformMinutes": 0,
+    "toolCalls": 0
+  },
+  "namedExceptions": [
+    {
+      "issue": 2783,
+      "pr": 2807,
+      "what": "the fence: additive and off unless the host opts in",
+      "approvedBy": "maintainer, 2026-12-19",
+      "adds": "pending: the fix agent lists every field, code and setting",
+      "consumerRow": "pending: the consumer confirms it tolerates the addition"
+    },
+    {
+      "issue": 2814,
+      "pr": null,
+      "what": "listener authentication: additive and off unless auth.bearerTokens is set; amends v1 decision A43",
+      "approvedBy": "maintainer, 2026-12-19",
+      "adds": "pending: the fix agent lists every setting, header, code and spec change",
+      "consumerRow": "pending: the consumer confirms it tolerates the addition"
+    }
+  ],
+  "steps": [
+    {
+      "id": "plan-review",
+      "dependsOn": [],
+      "inputs": {},
+      "doneCheck": "maintainer approves the two named exceptions with their adds lists and consumer rows",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "fix-2783",
+      "dependsOn": [
+        "0.28.1/release"
+      ],
+      "inputs": {
+        "issue": 2783,
+        "pr": 2807,
+        "title": "The fence (SD-D3), opt-in"
+      },
+      "regressionTest": "fence spec: a stale epoch is refused at claim, in-place write and create when the host opts in; nothing changes when it does not",
+      "rolloutCheck": "no fence refusals in a deployment that has not opted in",
+      "doneCheck": "test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset",
+      "status": "claimed",
+      "claimedBy": "fix agent (coordinator session)",
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "fix-2814",
+      "dependsOn": [
+        "0.28.1/release"
+      ],
+      "inputs": {
+        "issue": 2814,
+        "pr": null,
+        "title": "Opt-in listener authentication"
+      },
+      "regressionTest": "auth spec: with tokens unset nothing changes; with tokens set, a request without one answers 401",
+      "rolloutCheck": "no 401s in a deployment that has not set tokens",
+      "doneCheck": "test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset",
+      "status": "claimed",
+      "claimedBy": "fix agent (coordinator session)",
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "fix-2784",
+      "dependsOn": [
+        "0.28.1/release"
+      ],
+      "inputs": {
+        "issue": 2784,
+        "pr": null,
+        "title": "C4 follow-through: the standalone generation minter reads the run's write records"
+      },
+      "regressionTest": "minter spec: generations follow the run's write records",
+      "rolloutCheck": "none beyond CI",
+      "doneCheck": "test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "merge-2783",
+      "dependsOn": [
+        "fix-2783",
+        "plan-review"
+      ],
+      "inputs": {
+        "pr": 2807
+      },
+      "doneCheck": "squash-merged at the reviewed head; main moved; issue In release",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "merge-2814",
+      "dependsOn": [
+        "fix-2814",
+        "merge-2783"
+      ],
+      "inputs": {
+        "pr": null
+      },
+      "doneCheck": "squash-merged at the reviewed head; main moved; issue In release",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "merge-2784",
+      "dependsOn": [
+        "fix-2784",
+        "merge-2814"
+      ],
+      "inputs": {
+        "pr": null
+      },
+      "doneCheck": "squash-merged at the reviewed head; main moved; issue In release",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "gates-on-main",
+      "dependsOn": [
+        "merge-2784"
+      ],
+      "inputs": {},
+      "doneCheck": "release gate marks on main's head (upgrade, main-thread; cross-platform where a fix is platform-sensitive)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "announce",
+      "dependsOn": [
+        "gates-on-main"
+      ],
+      "inputs": {
+        "issue": 2227
+      },
+      "doneCheck": "hold-release set; comment on #2227 that 0.28.2 releases in two hours unless held",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "release",
+      "dependsOn": [
+        "announce"
+      ],
+      "inputs": {},
+      "doneCheck": "window passed with no objection; hold lifted; 0.28.2 on npm and Docker; hold set again if another patch is queued",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "confirm",
+      "dependsOn": [
+        "release"
+      ],
+      "inputs": {},
+      "doneCheck": "each fix's rollout check passed downstream; issues handed to the rollout agent",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    }
+  ]
+}

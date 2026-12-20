@@ -43,7 +43,6 @@
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { AsyncLocalStorage } from "async_hooks";
-import { createHash } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import {
@@ -83,6 +82,7 @@ import {
    duckDBInstanceId,
    isInstanceLocked,
    markInstanceLocked,
+   isNetworkedTempDirectory,
    openTimeLockdownOptions,
    preloadExcel,
    recordInstancePin,
@@ -98,6 +98,7 @@ import {
 } from "./duckdb_open_transaction";
 import { sqlString } from "./quoting";
 import { assertTestSeam } from "../test_seam";
+import { sha256Hex } from "./address/digest";
 
 /** A connection's setupSQL must end every transaction it begins (duckdb_open_transaction.ts). */
 async function refuseOpenSetupTransaction(
@@ -579,6 +580,7 @@ export function installDuckDBInstanceSharing(): void {
       // secrets off, so an open that ever bypassed init stays closed to them.
       const lockdown = openTimeLockdownOptions(
          restricted || !opening.has(this),
+         isNetworkedTempDirectory(this.normalized.tempDirectory),
       );
       if (lockdown.secret_directory !== undefined) {
          openedSecretDirectory.set(this, lockdown.secret_directory);
@@ -1175,7 +1177,7 @@ function scopeKeyOf(connection: DuckDBConnectionInternals): string {
    connectionScopes.set(connection, key);
    if (scope?.current) connectionCurrent.set(connection, scope.current);
    if (scope !== undefined) {
-      const digest = createHash("sha256").update(key).digest("hex");
+      const digest = sha256Hex(key);
       connection.shareKey = `${connection.shareKey}:scope:${digest}`;
    }
    return key;

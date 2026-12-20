@@ -162,8 +162,8 @@ continues next turn (the step stays open).
 
 SCHEMA in this file is the only declaration of tables, columns, types, keys and
 allowed values. The writers here and history_model.py both read it. A record
-written by an older eval-loop is converted once with convert_record.py, the
-only code that understands old shapes; nothing here reads them.
+written by an older eval-loop is never read or converted: nothing of an older
+record migrates (RECORD_SCHEMA_VERSION). Start a new record.
 
 What is stored, and what is not:
 
@@ -201,6 +201,7 @@ import argparse
 import base64
 import contextlib
 import csv
+import io
 import datetime
 import hashlib
 import json
@@ -209,6 +210,7 @@ import pathlib
 import re
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -223,8 +225,9 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 from boxes import compare_rules, diagnose_rules, golden_rules, propose_rules, score_rules  # noqa: E402
+from boxes import facts as fact_columns  # noqa: E402
 from boxes import decide_rules  # noqa: E402  (the keep rules, their numbers and words)
-from boxes import measure_rules  # noqa: E402
+from boxes import loop_rules, measure_rules  # noqa: E402
 EVAL_PY = HERE / "eval.py"
 
 PREFIX = "opt_"
@@ -264,11 +267,18 @@ KIND_LABEL = {"measure_quality": "Measure quality", "improve_quality": "Improve 
 # open. A candidate's status (history_model.py CANDIDATE_STATUS) is its latest
 # outcome, a release step past a kept outcome, or else its furthest life event.
 OUTCOMES = decide_rules.OUTCOMES
-RELEASE_EVENTS = ("pr_opened", "merged", "published")
-KEPT_STATES = ("kept", *RELEASE_EVENTS)  # a candidate whose edit the next one is built on
-EVENTS = ("open", "predicted", *OUTCOMES, *RELEASE_EVENTS, "reopened")
+# A change's events and where they leave it are Decide's (decide_rules.standing).
+RELEASE_EVENTS = decide_rules.RELEASE_EVENTS
+KEPT_STATES = decide_rules.KEPT_STATES  # a candidate whose edit the next one is built on
+EVENTS = decide_rules.CANDIDATE_EVENTS
+# Not steps of a candidate's life: R could not serve a model the run goes on from (serve_owed: the tree to
+# serve, as candidate_id's side, and the tree the files held then; owe_model), and later served it
+# (owed_served). A resume reads them back, so it owes what the state owed (resume_owed_serve). No status or
+# timeline reads them.
+SERVE_EVENTS = decide_rules.SERVE_EVENTS
 EVENT_CODE = {"open": "op", "predicted": "pd", "kept": "kp", "dropped": "dp", "undecided": "ud",
-              "pr_opened": "pr", "merged": "mg", "published": "pb", "reopened": "ro"}
+              "pr_opened": "pr", "merged": "mg", "published": "pb", "reopened": "ro",
+              "serve_owed": "ow", "owed_served": "os"}
 STATUS_LABEL = {"done": "done", "stopped": "stopped", "skipped": "skipped", "running": "running",
                 # A command that failed and then passed when it was run again
                 # (history_model.py decides it; R never stores it).
@@ -297,12 +307,8 @@ STEP_REASON_LABEL = {"logs_unreadable": "the logs could not be read",
                      "golden_read": "the golden audit found a call that names a place a held-out golden is kept",
                      "golden_audit_skipped": "no transcript to audit, so nobody checked the held-out goldens"}
 STEP_REASON = re.compile(r"exit \d+|[a-z][a-z0-9_]{1,39}")
-# The reasons that end a run normally, never a stop: a latency run whose
-# fastest option is the model as it is ends with nothing_to_do (step 3.2).
-# R end stores such an end done, whatever --status says, so no page counts
-# it as a run that stopped early. (convert_record.py turns an older stored
-# stop with one of these reasons into done.)
-NORMAL_END_REASONS = ("nothing_to_do",)
+# The reasons that end a run normally, never a stop, are the run's (loop_rules.step_end).
+NORMAL_END_REASONS = loop_rules.NORMAL_END_REASONS
 # The reasons `R reject` takes (decide_rules.REASONS, each a drop).
 REJECT_REASONS = ("no_table_serves", "worse_than_predicted", "serving_rule", "constraint", "trade", "other")
 FLIP_LABEL = {"model_ambiguous": "the model allows two readings", "question_or_rubric": "the question or rubric is open",
@@ -392,7 +398,7 @@ FALLBACK_LABEL = {"small_set": f"the set has fewer than {FOCUS_MIN_SET} question
                   "base_kept_on_all": "the candidate it builds on was measured on every question"}
 # The 95% Wilson score interval around a pass rate (concepts.md, "How sure a
 # pass rate is").
-WILSON_Z = 1.959963984540054
+WILSON_Z = score_rules.WILSON_Z
 ROLES = ("baseline", "candidate", "confirm")
 # What a latency prediction is stated in. The default goal is per-query
 # latency, so `p95_ms` (or `p50_ms`); the others are for a cost goal.
@@ -438,7 +444,7 @@ BOX_INSTRUMENTS = ("search", "answer", "simulation", "replay")
 # The base a latency confirm was compared with: the untouched package
 # replayed beside it (`beside`), a replay of the same workflow run
 # (`same_run`, the run's baseline), or a baseline of another run.
-BASE_KINDS = ("beside", "same_run", "baseline")
+BASE_KINDS = decide_rules.BASE_KINDS
 # What the keep rule decided (Decide's three results; the reason code beside
 # it in `reason`), and the part each question played: a target, unstable
 # (the base passed it only sometimes, so the score set it aside:
@@ -470,6 +476,23 @@ SPEND_KEY = {"agent_call": "agent_usd", "search_probe": "probe_usd"}
 SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | None]]]] = {
     "workflow": (("workflow_run_id",), [
         ("workflow_run_id", "varchar", V), ("target", "varchar", V),
+        # The set audit `R begin` runs before a quality run (set_audit.py, reference/sizing-a-set.md), on the
+        # run's own row: when (`set_audit_at`), the tier and group sizes, whether it found gaps, the gaps with
+        # their fixes, and the reason when a person ran anyway. The JSON columns carry each check's status, the
+        # questions per pattern and group, and each held-out question's patterns that have no working question.
+        # Also the search mode the model server is set up for, and the previous run's, so a change of mode is
+        # seen. Empty on a run that audited nothing.
+        ("set_audit_at", "timestamp", V),
+        ("questions", "integer", V), ("dev", "integer", V), ("holdout", "integer", V), ("test", "integer", V),
+        ("tier", "varchar", ("regression", "growing", "reliability", "")), ("ok", "boolean", V),
+        ("skip_reason", "varchar", V), ("label", "varchar", V), ("gaps_json", "varchar", V),
+        ("checks_json", "varchar", V), ("patterns_json", "varchar", V), ("no_working_json", "varchar", V),
+        ("retrieval_configured", "varchar", V), ("retrieval_previous", "varchar", V),
+        # The set's `[performance]` price card as the run priced its options with it (`R options`), on the
+        # run's own row: when (`price_card_at`) and costmodel.PRICE_CARD's columns. Readers take each target's
+        # newest card; the history package's cost.malloy prices from it. `R options` writes the whole row back
+        # (write_workflow_row), so no other column of it is blanked.
+        ("price_card_at", "timestamp", V), *costmodel.PRICE_CARD,
         ("origin", "varchar", ("local", "hosted")), ("started_at", "timestamp", V),
         ("base_version", "varchar", V), ("request", "varchar", V), ("agents_version", "varchar", V),
         # The commit of the skills this run's scripts and agents read, and
@@ -499,7 +522,10 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # who conducts when it is not an agent session: `optimize` for
         # `eval.py optimize`, whose conductor calls are the transcripts the
         # golden audit reads. Both empty when not set. A resume reads them.
-        ("budget_usd", "double", V), ("conductor", "varchar", ("optimize", ""))]),
+        ("budget_usd", "double", V), ("conductor", "varchar", ("optimize", "")),
+        # The record shape the loop that began the run wrote (RECORD_SCHEMA_VERSION): a run an older loop began
+        # stores rows this loop never reads, so a resume refuses it.
+        ("record_shape", "integer", V)]),
     "step": (("workflow_run_id", "seq", "event"), [
         ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("seq", "integer", V),
         ("task", "varchar", tuple(TASK_KIND)), ("kind", "varchar", KINDS),
@@ -684,14 +710,14 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("qid", "varchar", V), ("attempt", "integer", V), ("seq", "integer", V), ("part", "integer", V),
         ("parts", "integer", V), ("role", "varchar", V), ("kind", "varchar", message_rows.KINDS),
         ("tool", "varchar", V), ("tool_use_id", "varchar", V), ("is_error", "boolean", V), ("text", "varchar", V)]),
-    # A finding, one row per question it names (the run's findings.jsonl).
-    # `issue_id` is the diagnosis's own id, new each run. `issue_key` names
-    # the same gap from run to run (diagnose_rules.finding_key: target, cause,
-    # subject). `subject` is what it is about (a field, a term or a source),
-    # `kind` quality or performance, and `status` its latest issue_status.
-    "issue": (("run_id", "issue_id", "qid"), [
+    # A Finding of the diagnose agent (the run's findings.jsonl), stored in `finding` (a kind of it), one row an
+    # issue; the questions it names are its `finding_item` rows. `finding_id` is `<run_id>:<the diagnosis's own
+    # issue id>` (stored_issue_id): a script names its issue the same in every run. `issue_key` names the same
+    # gap from run to run (diagnose_rules.finding_key: target, cause, subject). `subject` is what it is about (a
+    # field, a term or a source), `kind` quality or performance, and `status` its latest issue_status.
+    "issue": (("finding_id",), [
         ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
-        ("issue_id", "varchar", V), ("qid", "varchar", V), ("code", "varchar", ISSUE_CODES),
+        ("finding_id", "varchar", V), ("code", "varchar", ISSUE_CODES),
         ("owner", "varchar", (*diagnose_rules.OWNERS, "")), ("component", "varchar", V),
         ("issue_key", "varchar", V), ("subject", "varchar", V), ("kind", "varchar", diagnose_rules.KINDS),
         ("status", "varchar", ISSUE_STATUSES),
@@ -782,11 +808,17 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("qid", "varchar", V)]),
     "candidate_event": (("candidate_id", "event"), [
         ("candidate_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
-        ("at", "timestamp", V), ("event", "varchar", EVENTS), ("metric", "varchar", (*METRICS, "")),
+        ("at", "timestamp", V), ("event", "varchar", (*EVENTS, *SERVE_EVENTS)),
+        ("metric", "varchar", (*METRICS, "")),
         ("before", "double", V), ("after", "double", V), ("basis", "varchar", (*BASES, "")),
-        # An outcome's reason code (decide_rules.REASONS); on `reopened`, why.
+        # An outcome's reason code (decide_rules.REASONS); on `reopened`, why; on serve_owed and owed_served,
+        # the debt's id (when R owed it, to the microsecond: `at` holds seconds, and R may pay one debt and
+        # owe the next within a second).
         ("reason", "varchar", V), ("pr_number", "integer", V), ("pr_url", "varchar", V),
-        ("version", "varchar", V), ("dry_run", "varchar", (*DRY_RUNS, ""))]),
+        ("version", "varchar", V), ("dry_run", "varchar", (*DRY_RUNS, "")),
+        # On serve_owed: the model R owes (owe_model): the git tree to serve, the side the serve command is
+        # asked for (of candidate_id), and the git tree the model's files held when the serve failed.
+        ("tree", "varchar", V), ("side", "varchar", ("candidate", "baseline", "")), ("files", "varchar", V)]),
     # Each time the keep rule read a quality candidate's runs (`R decide`):
     # its result (DECISION_RESULTS) and reason (decide_rules.REASONS: the
     # first rule that failed, or `more_runs` when it asks for a rerun round),
@@ -985,13 +1017,6 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # A replay's count: when it ran, and the --as-of cutoff it counted
         # to (null: every row the source held when it ran).
         ("counted_at", "timestamp", V), ("as_of", "timestamp", V)]),
-    # The set's `[performance]` price card as a workflow run priced its
-    # options with it (`R options`): costmodel.PRICE_CARD's columns. Readers
-    # take each target's newest card; the history package's cost.malloy
-    # prices from it.
-    "price_card": (("workflow_run_id",), [
-        ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("at", "timestamp", V),
-        *costmodel.PRICE_CARD]),
     # A version of the set a quality run measured, by its hash
     # (measurement.set_sha): written the first time a workflow run measures
     # it, with a `set_member` row per question and each member's `case` and
@@ -1005,20 +1030,6 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("target", "varchar", V), ("set_sha", "varchar", V), ("qid", "varchar", V),
         ("workflow_run_id", "varchar", V), ("split", "varchar", ("dev", "holdout", "test", "")),
         ("state", "varchar", CASE_STATES), ("case_sha", "varchar", V), ("golden_sha", "varchar", V)]),
-    # The set audit `R begin` runs before a quality run (set_audit.py,
-    # reference/sizing-a-set.md): the tier and group sizes, whether it found
-    # gaps, the gaps with their fixes, and the reason when a person ran
-    # anyway. The JSON columns carry each check's status, the questions per
-    # pattern and group, and each held-out question's patterns that have no
-    # working question. Also the search mode the model server is set up for,
-    # and the previous run's, so a change of mode is seen.
-    "set_audit": (("workflow_run_id",), [
-        ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("at", "timestamp", V),
-        ("questions", "integer", V), ("dev", "integer", V), ("holdout", "integer", V), ("test", "integer", V),
-        ("tier", "varchar", ("regression", "growing", "reliability", "")), ("ok", "boolean", V),
-        ("skip_reason", "varchar", V), ("label", "varchar", V), ("gaps_json", "varchar", V),
-        ("checks_json", "varchar", V), ("patterns_json", "varchar", V), ("no_working_json", "varchar", V),
-        ("retrieval_configured", "varchar", V), ("retrieval_previous", "varchar", V)]),
     # A workflow run's pin of each golden (boxes/pin.workload's golden_sha, the
     # hash of the golden's fixed part), one row per question, written when its
     # improve-quality step begins (pin 1, `why` begin) and never written again.
@@ -1374,12 +1385,17 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("qid", "varchar", V), ("seq", "integer", V), ("query", "varchar", V), ("model_path", "varchar", V),
         ("source", "varchar", V), ("view", "varchar", V), ("joins", "varchar", V), ("fields_json", "varchar", V),
         ("failed", "boolean", V), ("error", "varchar", V), ("final", "boolean", V), ("known", "boolean", V)]),
-    # A golden's routes on one model version (boxes/values.Routes, golden_routes.py): one row per
-    # route, and one row with no query for a question with no route. Its parents are the Workload
-    # and the Subject; `golden_sha` is the fixed part the routes were checked against.
-    "route": (("routes_id", "qid", "seq"), [
+    # A Routes value (boxes/values.Routes, golden_routes.py): the routes of a workload's goldens on one model
+    # version, one row a value. Its parents are the Workload and the Subject; `content_hash` is the model
+    # version, `at` when it was stored. Its routes are its `route` rows.
+    "routes": (("routes_id",), [
         ("routes_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("workload_id", "varchar", V), ("subject_id", "varchar", V), ("content_hash", "varchar", V),
+        ("at", "timestamp", V)]),
+    # A route of a question in a Routes value: one row per route, and one row with no query for a question
+    # with no route. `golden_sha` is the fixed part the routes were checked against.
+    "route": (("routes_id", "qid", "seq"), [
+        ("routes_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("qid", "varchar", V), ("golden_sha", "varchar", V), ("seq", "integer", V),
         # The question's best route state, or nothing_to_find (it rests on a definition the model
         # lacks) or none.
@@ -1390,11 +1406,11 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("state", "varchar", (*dict.fromkeys((*golden_rules.ROUTE_STATES, *golden_rules.COPY_STATES)), "")),
         ("why_state", "varchar", V),
         # The definitions the model lacks, as `term: why` lines, on every row of the question.
-        ("missing_json", "varchar", V), ("at", "timestamp", V),
+        ("missing_json", "varchar", V),
         # Where the route came from (golden_rules.ROUTE_ORIGINS: the golden agent, a copy of another
         # route's source, or a right answer's final query), that in words (the source a copy is built on, the
         # run an answer came from), and for a copy the file its query was sent to and how it is built.
-        # `content_hash` is the model version the route's `state` holds for.
+        # Its Routes' `content_hash` is the model version the route's `state` holds for.
         ("origin", "varchar", (*golden_rules.ROUTE_ORIGINS, "")), ("origin_from", "varchar", V),
         ("sent_to", "varchar", V), ("built", "varchar", V),
         # `judges` on a route taken from a right answer whose value no script could find in its query's
@@ -1431,7 +1447,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("named_in_docs", "varchar", V),
         # Who picked the fields of this try's answers (measure_rules.PICKED), read from the answers.
         ("picked_by", "varchar", ("model", "none", "degraded", "")),
-        # True on a try convert_record.py made from a search check stored before this measure: the old
+        # True on a try an older loop's converter made from a search check stored before this measure: the old
         # check sent ONE merged request a question, so the try cannot show a second search or a listing.
         ("converted", "boolean", V)]),
     # Each field the final query of an answer read, with which call first returned it on the source the
@@ -1465,6 +1481,106 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("picked_by_model", "boolean", V), ("cut_by", "varchar", (*measure_rules.CUT_WORDS, ""))]),
 }
 
+# The stored facts (boxes/facts.py): each a column on the row of the box that owns it, worked out by one
+# rule of that box, and `fact_rules` naming each rule and version that made the row's facts. `check_item`
+# is one row a question of a check. fill_facts writes them, after every command that stores a row (write_facts).
+for _table, _cols in fact_columns.COLUMNS.items():
+    SCHEMA[_table][1].extend([*((c, t, V) for c, t, _, _ in _cols), (fact_columns.FACT_RULES, "varchar", V)])
+for _item, _ in fact_columns.ITEM_KINDS.values():
+    SCHEMA[_item[0]] = (_item[1], [*((c, t, V) for c, t in _item[2]), (fact_columns.FACT_RULES, "varchar", V)])
+
+# ---- The stored tables, and the kinds of row that share one (HISTORY-MODEL-tables-per-box.md) ----
+# A value's table holds one row a value, and its items table one row an item. Rows of several kinds that are one
+# thing a reader lists together share a table: each kind keeps its own columns, key and allowed values (ROW_KINDS, what
+# a writer writes and a reader reads by the kind's name), and its rows say which kind they are in `from_table`.
+# Their `key` is the kind's own key after the kind's name ("step|<wf>|3|ended"), so two kinds' rows never collide.
+# write() and read_rows() take a kind's name: no writer or reader of a kind knows where it is stored.
+MERGED_INTO: dict[str, str] = {
+    **dict.fromkeys(("step", "spend", "golden_pin", "candidate_event", "measurement_void", "run_copy",
+                     "answer_override", "candidate_run", "judge_check"), "workflow_event"),
+    **dict.fromkeys(("check_item", "check_try_run", "check_try_split", "candidate_route"), "check_item"),
+    **dict.fromkeys(("search_try", "search_need", "try_field"), "search_try"),
+    **dict.fromkeys(("tool_call", "query_run", "replay_call"), "call"),
+    **dict.fromkeys(("search_target", "search_hit", "search_candidate"), "call_field"),
+    # A Finding of a script, and one of the diagnose agent (an issue): both a Finding, their questions items.
+    **dict.fromkeys(("finding", "issue"), "finding")}
+# A kind's mark in its batch names, so two kinds' batches of one table never share a file name.
+KIND_CODE = {"step": "st", "spend": "sp", "golden_pin": "gp", "candidate_event": "ce", "measurement_void": "mv",
+             "run_copy": "rc", "answer_override": "ao", "candidate_run": "cr", "judge_check": "jc",
+             "check_item": "ci", "check_try_run": "tr", "check_try_split": "ts", "candidate_route": "cq",
+             "search_try": "sy", "search_need": "sn", "try_field": "tf",
+             "tool_call": "tc", "query_run": "qr", "replay_call": "rp",
+             "search_target": "sg", "search_hit": "sh", "search_candidate": "sc", "finding": "fd", "issue": "is"}
+FROM_TABLE = "from_table"
+# The record's shape. A record written under another shape is refused, never read in part: a store or a folder
+# that holds a table a kind was merged out of (an older loop's `step`, say) is an older record.
+RECORD_SCHEMA_VERSION = 3
+# Tables an older record shape had whose rows are now columns of another table's row: their files are refused.
+MERGED_AWAY = {"set_audit": "workflow", "price_card": "workflow"}
+ROW_KINDS = {k: SCHEMA.pop(k) for k in list(MERGED_INTO)}
+_DOC_KIND = {"workflow_event": "one thing a workflow run did or recorded", "check_item": "a question of a check, a "
+             "run of a side, a side's split, or the routes a change's page reads for a question", "search_try": "a try, a need, or a field under one search verdict",
+             "call": "a call an answerer, a search check or a replay made", "call_field": "a search target of a "
+             "call, or an entity it returned or ranked", "finding": "a Finding, a script's or the diagnose agent's"}
+for _t in dict.fromkeys(MERGED_INTO.values()):
+    _cols: dict[str, tuple] = {FROM_TABLE: (FROM_TABLE, "varchar", tuple(k for k, t in MERGED_INTO.items() if t == _t)),
+                               "kind_key": ("kind_key", "varchar", V)}
+    for _k in (k for k, t in MERGED_INTO.items() if t == _t):
+        for _c, _ty, _ in ROW_KINDS[_k][1]:
+            if _c in _cols and _cols[_c][1] != _ty:
+                raise SystemExit(f"Invalid record.SCHEMA: {_c} is {_cols[_c][1]} in one kind of {_t} and {_ty} in {_k}.")
+            _cols.setdefault(_c, (_c, _ty, V))
+    SCHEMA[_t] = ((FROM_TABLE, "kind_key"), list(_cols.values()))
+del _t, _k, _c, _ty, _cols
+
+
+STORAGE_DOC = HERE.parent / "reference" / "recording.md"
+STORAGE_BEGIN = "<!-- stored tables: generated by record.write_storage_reference() from record.SCHEMA -->"
+STORAGE_END = "<!-- end of the stored tables -->"
+
+
+def storage_reference() -> str:
+    """The table of stored tables recording.md shows: each table of record.SCHEMA, its key, how many columns
+    it has, and the kinds of row it holds (MERGED_INTO). Written from SCHEMA, so it is never stale
+    (record_test checks)."""
+    lines = [STORAGE_BEGIN, "", "| Table | One row a | Columns | Kinds of row (`from_table`) |", "|---|---|---|---|"]
+    for t, (keys, cols) in sorted(SCHEMA.items()):
+        kinds = [k for k, x in MERGED_INTO.items() if x == t]
+        one = " and ".join(f"`{k}`" for k in keys) if not kinds else "kind and the kind's key"
+        lines.append(f"| `{t}` | {one} | {len(cols)} | {', '.join(f'`{k}`' for k in kinds)} |")
+    return "\n".join(lines + ["", STORAGE_END])
+
+
+def write_storage_reference() -> None:
+    """Write storage_reference() into recording.md between its markers."""
+    text = STORAGE_DOC.read_text()
+    a, b = text.index(STORAGE_BEGIN), text.index(STORAGE_END) + len(STORAGE_END)
+    STORAGE_DOC.write_text(text[:a] + storage_reference() + text[b:])
+
+
+def kind_of(name: str) -> tuple[tuple[str, ...], list[tuple]]:
+    """A stored table's or a kind's keys and columns."""
+    return SCHEMA[name] if name not in ROW_KINDS else ROW_KINDS[name]
+
+
+def stored_table(name: str) -> str:
+    """The stored table a kind's rows are in (a table is its own)."""
+    return MERGED_INTO.get(name, name)
+
+
+def as_stored(kind: str, row: dict) -> dict:
+    """A kind's checked row as its stored table holds it: `from_table` names the kind, the key is the kind's
+    key after its name, and every other kind's column is empty."""
+    t = MERGED_INTO[kind]
+    return {**dict.fromkeys(table_columns(t)), **row, FROM_TABLE: kind, "kind_key": row["key"], "key": f"{kind}|{row['key']}"}
+
+
+def as_kind(kind: str, row: dict) -> dict:
+    """A stored row of a shared table as its kind holds it: the kind's columns, its own key."""
+    return {"key": row.get("kind_key") or str(row.get("key") or "").split("|", 1)[-1],
+            **{c: row.get(c, "") for c, _, _ in ROW_KINDS[kind][1]}}
+
+
 # The package that holds every target's history in an environment (the history
 # package): the history model over these tables, its app, and each quality
 # target's frozen truth model under truth/<target>/. One per environment,
@@ -1482,8 +1598,8 @@ STORED_TEXT = {("candidate", "title"): 200, ("candidate", "summary"): 2000, ("st
                ("search_target", "search_text"): 1000, ("search_candidate", "target_text"): 1000, ("host_build_unit", "message"): 2000,
                ("host_build", "error"): 1000, ("decision", "explanation"): 2000, ("decision", "detail"): 8000, ("candidate", "why"): 2000, ("candidate", "attested_source"): 500,
                ("candidate", "overfit_why"): 1000,
-               ("workflow", "caveat"): 2000, ("set_audit", "skip_reason"): 2000,
-               ("set_audit", "label"): 400, ("candidate_event", "reason"): 1000,
+               ("workflow", "caveat"): 2000, ("workflow", "skip_reason"): 2000,
+               ("workflow", "label"): 400, ("candidate_event", "reason"): 1000,
                ("step", "why"): 1000, ("measurement_void", "why"): 1000,
                # An answer's own text, beside its item and verdict (the whole is in their JSON).
                ("measurement_item", "final_query"): 16000, ("measurement_item", "answer_text"): 16000,
@@ -1573,6 +1689,12 @@ class Refused(SystemExit):
 
 
 def columns(table: str) -> list[str]:
+    """A kind's or a stored table's columns, `key` first: a kind's when the name is both (`check_item`)."""
+    return ["key", *(c for c, _, _ in kind_of(table)[1])]
+
+
+def table_columns(table: str) -> list[str]:
+    """A stored table's columns as stored, `key` first."""
     return ["key", *(c for c, _, _ in SCHEMA[table][1])]
 
 
@@ -1597,9 +1719,10 @@ def digests(path: pathlib.Path) -> tuple[str, str]:
     return sha.hexdigest(), base64.b64encode(md5.digest()).decode()
 
 
-def check_row(table: str, row: dict) -> dict:
-    """Refuse a value outside a column's allowed set; fill `key`."""
-    keys, cols = SCHEMA[table]
+def check_row(table: str, row: dict, stored: bool = False) -> dict:
+    """Refuse a value outside a column's allowed set; fill `key`. `stored`: `table` names a stored table, not a
+    kind of the same name."""
+    keys, cols = SCHEMA[table] if stored else kind_of(table)
     for c, _, allowed in cols:
         v = row.get(c)
         if allowed is not None and v not in (None, "") and v not in allowed:
@@ -1628,7 +1751,11 @@ def content_sha(row: dict) -> str:
     return hashlib.sha256(json.dumps(norm, sort_keys=True).encode()).hexdigest()
 
 
-def table_name(table: str, batch: str) -> str:
+def table_name(table: str, batch: str, stored: bool = False) -> str:
+    """A batch's file name, without its suffix. A kind of a shared table (ROW_KINDS) is written in that table's
+    batches, its own mark (KIND_CODE) first; `stored`: `table` names the stored table, not a kind."""
+    if table in ROW_KINDS and not stored:
+        table, batch = MERGED_INTO[table], f"{KIND_CODE[table]}_{batch}"
     name = f"{PREFIX}{table}__{slug(batch)}"
     if not NAME.match(name):
         raise SystemExit(f"Table name {name!r} is {len(name)} characters, over 63, or not a plain name.")
@@ -1701,45 +1828,57 @@ def shipped(out: pathlib.Path) -> set[str]:
     return names
 
 
-def write(out: pathlib.Path, table: str, batch: str, rows: list[dict], strict: bool = False) -> None:
+def write(out: pathlib.Path, table: str, batch: str, rows: list[dict], strict: bool = False,
+          stored: bool = False) -> None:
     """Write one batch of `table`'s rows. `strict` refuses a row that lacks
     one of the table's columns or has one it does not; otherwise a missing
     column is null, and an unknown one is dropped unless the environment
     sets REFUSE_UNKNOWN_COLUMNS to 1."""
-    name = table_name(table, batch)
     if not rows:
         return
+    # `stored`: the rows are already as their stored table holds them (write_stored).
+    kind = table if table in ROW_KINDS and not stored else None
+    if kind:
+        table, batch = MERGED_INTO[kind], f"{KIND_CODE[kind]}_{batch}"
+    name = table_name(table, batch, stored=True)
     if strict or os.environ.get(REFUSE_UNKNOWN_COLUMNS) == "1":
         for i, r in enumerate(rows):
-            fields = columns(table)[1:]
+            fields = (columns(kind) if kind else table_columns(table))[1:]
             # Not strict: only a column the table lacks is refused.
             why = row_mismatch(fields, r if strict else {**dict.fromkeys(fields), **r})
             if why:
-                raise SystemExit(f"Invalid {table} row {i + 1} in batch {batch}: {why}. Fix: write every "
-                                 f"column of record.SCHEMA[{table!r}], null where unknown, and no other.")
-    rows = [check_row(table, dict(r)) for r in rows]
+                raise SystemExit(f"Invalid {kind or table} row {i + 1} in batch {batch}: {why}. Fix: write every "
+                                 f"column of record.SCHEMA[{kind or table!r}], null where unknown, and no other.")
+    rows = ([as_stored(kind, check_row(kind, dict(r))) for r in rows] if kind
+            else [check_row(table, dict(r), stored=True) for r in rows])
     out.mkdir(parents=True, exist_ok=True)
     path = out / f"{name}.csv"
     if path.is_file() and path.name in shipped(out):
         tmp = out / f".{name}.new"
-        write_csv(tmp, columns(table), rows)
+        write_csv(tmp, table_columns(table), rows)
         if tmp.read_bytes() == path.read_bytes():
             tmp.unlink()
             return
         n = 2
-        while (out / f"{table_name(table, f'{batch}_w{n}')}.csv").exists():
+        while (out / f"{table_name(table, f'{batch}_w{n}', stored=True)}.csv").exists():
             n += 1
-        name = table_name(table, f"{batch}_w{n}")
+        name = table_name(table, f"{batch}_w{n}", stored=True)
         path = out / f"{name}.csv"
         tmp.rename(path)
     else:
-        write_csv(path, columns(table), rows)
+        write_csv(path, table_columns(table), rows)
     with (out / WRITTEN).open("a") as f:
         f.write(path.name + "\n")
     if (out / BATCHING).exists():
         print(f"# {name}: written; R flush prints it to load", file=sys.stderr)
         return
     print(load_line(path, table, len(rows)), flush=True)
+
+
+def write_stored(out: pathlib.Path, table: str, batch: str, rows: list[dict]) -> None:
+    """Write a stored table's batch whose rows are already as stored (a shared table's file written again whole,
+    each kind's row as its kind wrote it): each row is checked as its table, not as a kind."""
+    write(out, table, batch, [{k: v for k, v in r.items() if k != "key"} for r in rows], stored=True)
 
 
 # ---------------------------------------------------------------- batch names
@@ -1967,11 +2106,18 @@ def stopped_after_paying(a, run: pathlib.Path, asked: int) -> tuple[str, str] | 
             f"the check")
 
 
+def batch_names_run(f: pathlib.Path, run_id: str) -> bool:
+    """Whether a batch file holds a row of the run labelled `run_id`."""
+    with f.open(newline="") as fh:
+        return any(r.get("run_id") == run_id for r in csv.DictReader(fh))
+
+
 def set_aside_unfinished(a, run: pathlib.Path, asked: int = 0) -> None:
     """Move a run that ended incomplete or aborted out of runs/, so the next
     R measure runs it again under the same label instead of re-reading it.
     Its folder is kept, in <workdir>/set-aside/; the rerun writes the
-    label's measurement rows again, with the new status. A rerun of a
+    label's measurement rows again, with the new status, and the store keeps
+    the first run's under <label>-<k> (Store.keep_replaced). A rerun of a
     candidate's questions never reaches here with a recorded label:
     rerun_label gives the next try a label of its own. A run that stopped
     with every answer of its `asked` questions paid for is not set aside:
@@ -1987,6 +2133,28 @@ def set_aside_unfinished(a, run: pathlib.Path, asked: int = 0) -> None:
     paid = stopped_after_paying(a, run, asked) if asked else None
     if paid:
         raise Refused(*paid)
+    # A judgement of this run is keyed on its label, and the run made again takes the label: it would read as a
+    # judgement of the new run's answers (Store.keep_replaced copies the run's own rows, not these).
+    judged = [t for t in ("answer_override", "measurement_void", "judge_check")
+              if read_rows(pathlib.Path(a.out), t, run_id=run.name)]
+    if judged:
+        raise Refused(f"{run.name} ended {status!r} and would be measured again under the same label, but "
+                      f"{' and '.join(judged)} row(s) name it. They judged this run's answers, and would be read as "
+                      f"the new run's.",
+                      "R check --abandon drops this check; the next R measure measures under new labels")
+    # Rows of this run already stored (a push loaded them, or a flush printed them for the host) cannot be taken
+    # back: a keyed load never deletes a row, and a new write of a stored batch goes to a batch of its own. Any row
+    # the run made again does not write over (a search call it no longer makes) would stay under the label and read
+    # as the new run's.
+    out = pathlib.Path(a.out)
+    stored = [f for f in sorted(shipped(out)) if (out / f).is_file()
+              and batch_names_run(out / f, run.name)]
+    if stored:
+        raise Refused(f"{run.name} ended {status!r} and would be measured again under the same label, but "
+                      f"{len(stored)} batch(es) of its rows are already stored ({stored[0]}"
+                      + (", ..." if len(stored) > 1 else "") + "). A stored row cannot be taken back, so any the "
+                      "new run does not write again would read as the new run's.",
+                      "R check --abandon drops this check; the next R measure measures under new labels")
     aside = workdir(a) / "set-aside"
     aside.mkdir(parents=True, exist_ok=True)
     k = 1
@@ -1995,6 +2163,169 @@ def set_aside_unfinished(a, run: pathlib.Path, asked: int = 0) -> None:
     run.rename(aside / f"{run.name}-{k}")
     print(f"# {run.name} was {status!r}: moved to {aside / f'{run.name}-{k}'} and run again.",
           file=sys.stderr)
+
+
+def fill_facts(rows_dir: pathlib.Path, to: pathlib.Path | None = None, at: str | None = None,
+               whole: bool = True) -> dict[str, int]:
+    """Work out every stored fact of the record in `rows_dir` from its stored
+    rows (boxes/facts.derive) and write it on the row that owns it, with the
+    rules and versions that made it (`fact_rules`). Returns how many rows of
+    each table changed.
+
+    With no `to`, the rows are written where they are: each batch file that
+    holds a changed row is written again under its own name, as any writer
+    writes a row again, so a later write of the row by its own writer still
+    comes after it. Only R's batches can be written that way. With `to`, the
+    whole record is written to that folder: each table that holds a fact as
+    one batch, facts filled, and every other table's files as they are. That
+    is how a stored record (a Parquet store, which is one file a table) is
+    rebuilt after a rule changed.
+
+    `whole` says the folder holds the target's whole record. Without it, the
+    facts that span runs (facts.CROSS_RUN) are not written: each such column
+    keeps what the row holds, the row's `fact_rules` names its rule as
+    pending, and each run's row says `facts_pending`."""
+    got = fact_columns.derive(lambda t: read_rows(rows_dir, t), at or now())
+    if not whole:
+        got = fact_columns.within_run(got)
+    changed: dict[str, int] = {}
+
+    def filled(table: str, r: dict) -> dict:
+        key = tuple(str(r.get(k) or "") for k in kind_of(table)[0])
+        facts_ = got.get(table, {}).get(key)
+        row = {c: (None if r.get(c) in ("", None) else r.get(c)) for c in columns(table)[1:]}
+        if facts_ is None:
+            return row
+        # A fact the rules no longer give this row (a change whose every try was voided has no effect) is empty,
+        # never what an earlier fill wrote. A fact that spans runs is left as stored when the folder is not the
+        # whole record (within_run took it out).
+        cross = () if whole else fact_columns.CROSS_RUN.get(table, ())
+        cleared = {c: None for c, *_ in fact_columns.COLUMNS[table] if c not in cross}
+        new = {**row, **cleared, **facts_, fact_columns.FACT_RULES: fact_columns.rules_of(table, whole, facts_)}
+        if any(cell(new[c]) != cell(row[c]) for c in new):
+            changed[table] = changed.get(table, 0) + 1
+        return new
+
+    def cell(v: object) -> str:
+        # A value as its file holds it, and a number in one form: 1, 1.0 and "1.0" are the same cell.
+        if v is None or isinstance(v, bool):
+            return "" if v is None else "true" if v else "false"
+        if isinstance(v, str) and not re.fullmatch(r"-?\d+(\.\d+)?(e-?\d+)?", v):
+            return v  # text, a name that only looks like a number ("nan", "inf") included
+        n = float(v)  # type: ignore[arg-type]
+        return str(v) if not math.isfinite(n) else str(int(n)) if n == int(n) else repr(n)
+    # The kinds of row whose every column is a fact (check_item, candidate_route), each written whole.
+    items_of = {kind: [{**r, fact_columns.FACT_RULES: fact_columns.rules_of(kind)} for _, r in sorted(got[kind].items())]
+                for kind in fact_columns.ITEM_KINDS}
+    with contextlib.redirect_stdout(io.StringIO() if to else sys.stdout):
+        if to:
+            to.mkdir(parents=True, exist_ok=True)
+            for f in sorted(f for f in rows_dir.rglob("*") if f.is_file() and not f.name.startswith(".")):
+                # A table that holds no fact is copied as it is stored: its rows are not written again, so
+                # what the set sealed by content (a case, a golden) is byte for byte what it was.
+                # A shared table is copied too: it holds other kinds' rows, and its facts' kinds are written
+                # after it, so their rows replace the copied ones by key.
+                if table_of(f) and (table_of(f) not in fact_columns.COLUMNS and table_of(f) not in fact_columns.ITEM_KINDS
+                                    or table_of(f) in MERGED_INTO.values()):
+                    shutil.copy2(f, to / f.name)
+            for table in fact_columns.COLUMNS:
+                write(to, table, "rebuilt", [filled(table, r) for r in read_rows(rows_dir, table)])
+            for kind, items in items_of.items():
+                write(to, kind, "rebuilt", items)
+                changed[kind] = len(items)
+            return changed
+        for table in fact_columns.COLUMNS:
+            home = stored_table(table)
+            files = sorted((f for f in rows_dir.glob(f"{PREFIX}{home}__*.csv") if table_of(f) == home), key=name_order)
+            # Only the row a key is read from (the last batch that holds it) is filled. An older batch's row of the
+            # key (a run's workflow row before its caveat was written) is left as it is: written again, it would be
+            # loaded after the newer one and a keyed load would keep it.
+            last: dict[str, pathlib.Path] = {}
+            for f in files:
+                with f.open(newline="") as fh:
+                    for r in csv.DictReader(fh):
+                        last[r.get("key") or ""] = f
+            for f in files:
+                with f.open(newline="") as fh:
+                    rows = list(csv.DictReader(fh))
+                before = changed.get(table, 0)
+                if table in ROW_KINDS:
+                    # A kind's rows in its shared table: only its own are filled, every other kind's row as it is.
+                    mine = [r.get(FROM_TABLE) == table and last.get(r.get("key") or "") == f for r in rows]
+                    rows = [as_stored(table, {**filled(table, as_kind(table, r)), "key": as_kind(table, r)["key"]}) if m
+                            else {c: (None if r.get(c) in ("", None) else r.get(c)) for c in table_columns(home)}
+                            for r, m in zip(rows, mine)]
+                    if changed.get(table, 0) > before:
+                        write_stored(rows_dir, home, f.stem[len(PREFIX) + len(home) + 2:], rows)
+                    continue
+                rows = [filled(table, r) if last.get(r.get("key") or "") == f else
+                        {c: (None if r.get(c) in ("", None) else r.get(c)) for c in columns(table)[1:]} for r in rows]
+                if changed.get(table, 0) > before:
+                    write(rows_dir, table, f.stem[len(PREFIX) + len(table) + 2:], rows)
+        for kind, items in items_of.items():
+            was = read_rows(rows_dir, kind)
+            if [{k: cell(v) for k, v in r.items()} for r in items] != [{k: r.get(k, "") for k in x} for r, x in zip(was, items)] \
+                    or len(was) != len(items):
+                write(rows_dir, kind, "facts", items)
+                changed[kind] = len(items)
+    return changed
+
+
+def written_count(out: pathlib.Path) -> int:
+    """How many batches R has written in `out` (WRITTEN): grows with every write."""
+    try:
+        return len((out / WRITTEN).read_text().splitlines())
+    except OSError:
+        return 0
+
+
+def write_facts(a) -> None:
+    """Write the facts the rows a command just stored changed, each on the row that owns it, by its owner's
+    rule (boxes/facts.py; fill_facts). Every R command that stores a row calls this before it returns (main),
+    so a fact is written when its owner decides it: a candidate's status when R decide stores the decision,
+    a check's questions when R check stores it, a step's reading when the step ends. A page read while the
+    run goes reads them; it is not left for `R end`. The same for a local record and a hosted one: on a
+    hosted one each batch written again is printed as a load, as any batch is. A record stored before this
+    is filled with fill_facts.py.
+
+    What the facts are worked out from is the rows this out folder holds. A local record's folder holds the
+    target's record; when two runs wrote to two folders, the push to their one store works the facts out
+    again over the whole store (local_load). A hosted one's holds this run's rows only, so there the facts that span runs
+    (facts.CROSS_RUN: the kept changes numbered across a target, the current search check, the recently asked
+    window, ...) are not written: they keep what the row holds, its `fact_rules` says pending, and the run's
+    row says `facts_pending`, which its page shows. fill_facts.py over the whole record fills them.
+
+    A fill that fails leaves the command's own rows stored and every fact as it was. The open run's row is
+    then written again saying `facts_pending`, so a reader can tell a fact not filled from a fact the rules
+    gave; the next fill that succeeds writes it false again."""
+    out = pathlib.Path(a.out)
+    if not any(out.glob(f"{PREFIX}*.csv")):
+        return
+    local = False
+    try:
+        local = holds_whole_record(out)
+        # A local record's batches are loaded by nobody: their load lines are not printed.
+        with contextlib.redirect_stdout(io.StringIO()) if local else contextlib.nullcontext():
+            fill_facts(out, whole=local)
+    except (KeyError, ValueError, TypeError, OSError) as exc:
+        print(f"# The stored facts were not filled ({type(exc).__name__}: {exc}). Fix: python3 "
+              f"{HERE / 'fill_facts.py'} {shlex.quote(str(out))}" + ("" if local else " --run-only"),
+              file=sys.stderr)
+        try:
+            st = State.load(out)
+            if st.get("workflow"):
+                with contextlib.redirect_stdout(io.StringIO()) if local else contextlib.nullcontext():
+                    write_workflow_row(a, st, {"facts_pending": True})
+                st.save()
+        except (KeyError, ValueError, TypeError, OSError) as again:
+            print(f"# The run's row could not say its facts are pending ({type(again).__name__}: {again}).",
+                  file=sys.stderr)
+
+
+def holds_whole_record(out: pathlib.Path) -> bool:
+    """Whether the out folder holds the target's whole record, so every fact can be worked out from it. A local
+    record's does. A hosted run's holds its own rows only (write_facts)."""
+    return (read_rows(out, "workflow") or [{}])[-1].get("origin") == "local" and not (out / BATCHING).exists()
 
 
 def need_dir(path: pathlib.Path, what: str) -> pathlib.Path:
@@ -2027,8 +2358,8 @@ def command_step(a, st: State, words: list[str], run_id: str = "",
     if rc == 3:
         print(f"# exit 3: continue next turn; step {seq} stays open.", file=sys.stderr)
     else:
-        write_step(a, st, seq, "ended", task, command=True, status="done" if rc == 0 else "stopped",
-                   reason="" if rc == 0 else f"exit {rc}", run_id=run_id, label=label)
+        status, reason = loop_rules.command_status(rc)
+        write_step(a, st, seq, "ended", task, command=True, status=status, reason=reason, run_id=run_id, label=label)
     return rc, out, seq
 
 
@@ -2064,22 +2395,36 @@ def watch_guard(a) -> None:
         return
     base, env = cfg.model_publisher(), cfg.get("model", "environment")
     try:
-        status = publisher_rest.get_json(base, "api/v0/watch-mode/status")
+        watched = watched_environment(base)
     except (OSError, ValueError) as exc:
         print(f"# cannot read {base}'s watch mode ({exc}): check that it watches {env} before the "
               f"first edit", file=sys.stderr)
         return
-    status = status if isinstance(status, dict) else {}
-    if status.get("enabled") and status.get("environmentName") == env:
+    if watched == env:
         return
-    now_ = (f"it watches {status.get('environmentName')}" if status.get("enabled")
-            else "it is not in watch mode")
+    now_ = f"it watches {watched}" if watched else "it is not in watch mode"
     raise Refused(f"the model server at {base} does not watch {env} ({now_}). An improve loop edits the "
                   f"target's files and reloads them; a published version never changes, so a reload "
                   f"answers it unchanged and every candidate would measure the base.",
                   f"stop it, then start it watching: python3 eval.py serve model --set {a.set_dir} "
-                  f"--watch-env {env} --reinit (--reinit, once, when the package was first loaded "
-                  f"without watching). See reference/optimizing-locally.md")
+                  f"--watch-env {env} (on a release before 0.28.0, add --reinit once when the package "
+                  f"was first loaded without watching). See reference/optimizing-locally.md")
+
+
+def watched_environment(base: str) -> str | None:
+    """The environment the Publisher at `base` watches, or None when it watches none. `GET /status`
+    names it as `watchedEnvironment`; a server older than 0.27.0 leaves that out and answers
+    `GET /watch-mode/status` instead, a route 0.27.0 removed. Raises when `/status` cannot be read."""
+    status = publisher_rest.get_json(base, "api/v0/status")
+    if isinstance(status, dict) and status.get("watchedEnvironment"):
+        return status["watchedEnvironment"]
+    try:
+        old = publisher_rest.get_json(base, "api/v0/watch-mode/status")
+    except (OSError, ValueError):  # 0.27.0 or newer: nothing is watched
+        return None
+    if isinstance(old, dict) and old.get("enabled"):
+        return old.get("environmentName") or None
+    return None
 
 
 def repo_guard(a) -> None:
@@ -2174,7 +2519,7 @@ def show_report(a, st: State) -> dict:
     rep["model_reading"] = model_reading(a, st) if base or (st.get("step") or {}).get("task") == "improve-quality" \
         else None
     runs = set(base_check(st)[1]) if base else set()
-    for r in stored_rows(a, "issue"):
+    for r in issue_rows(a):
         if r.get("workflow_run_id") != st.get("workflow") or (runs and r.get("run_id") not in runs):
             continue
         i = issues.setdefault(r.get("issue_id") or "", {"issue": r.get("issue_id"), "code": r.get("code"),
@@ -2400,10 +2745,12 @@ def cmd_show(a) -> int:
     if rep["judge_check"]:
         out.append(f"judge check: {rep['judge_check']}")
     if (st.get("index") or {}).get("line"):
-        # The search index as R read it before the last measurement it started (index_whole). A measurement
-        # refused after that read never ran, so this is not said as the index a measurement ran on.
-        out.append(f"read before the last measurement started: {st['index']['line']}"
-                   + (f" (measured as it is: {st['index']['as_is']})" if st["index"].get("as_is") else ""))
+        # The search index as R last read it for a measurement attempt (index_whole). An attempt refused after
+        # that read never ran, so this is not said as the index a measurement ran on, and --index-as-is is said
+        # as the reason given, not as a measurement made.
+        out.append(f"latest index read for a measurement attempt: {st['index']['line']}"
+                   + (f" (reason given to measure the index as it is: {st['index']['as_is']})"
+                      if st["index"].get("as_is") else ""))
     out += [f"headline: {x}" for x in headline_lines(rep.get("headline"))]
     for ck in rep["checks"]:
         who = ck["role"] + (f" c{ck['candidate']}" if ck["candidate"] else "")
@@ -2969,7 +3316,10 @@ def begin(a) -> int:
            "signoff_by": st["signoff"]["by"], "signoff_turned_on_by": st["signoff"].get("turnedOnBy") or None,
            "search_mode": mode or None,
            "start_tree": st.get("start_tree") or None,
-           "budget_usd": getattr(a, "budget_usd", None), "conductor": getattr(a, "conductor", None) or None}
+           "budget_usd": getattr(a, "budget_usd", None), "conductor": getattr(a, "conductor", None) or None,
+           "record_shape": RECORD_SCHEMA_VERSION,
+           # The set audit is the run's own: its columns on the run's row.
+           **({**audit, "set_audit_at": now()} if audit is not None else {})}
     if getattr(a, "budget_usd", None) is not None:
         st["budget_usd"] = float(a.budget_usd)
     if getattr(a, "conductor", None) == "optimize":
@@ -2978,8 +3328,6 @@ def begin(a) -> int:
     st["workflow_row"] = row  # `R caveat` writes it again, with its caveat
     if a.task == "improve-quality":
         pin_goldens(a, st)
-    if audit is not None:
-        write(a.out, "set_audit", wf, [{**audit, "workflow_run_id": wf, "target": a.target, "at": now()}])
     seq = st.next_seq()
     st["step"] = {"seq": seq, "task": a.task}
     st.save()
@@ -3035,8 +3383,8 @@ def run_set_audit(a) -> dict | None:
                       f"fix each gap ({set_audit.GUIDE}), or run anyway with "
                       f"R begin ... --skip-set-audit \"<why this run goes ahead>\"")
     return {"questions": r["questions"], **r["counts"], "tier": r["tier"], "ok": r["ok"],
-            "skip_reason": clip("set_audit", "skip_reason", skip) if not r["ok"] else None,
-            "label": clip("set_audit", "label", r["label"]), "gaps_json": json.dumps(r["gaps"]),
+            "skip_reason": clip("workflow", "skip_reason", skip) if not r["ok"] else None,
+            "label": clip("workflow", "label", r["label"]), "gaps_json": json.dumps(r["gaps"]),
             "checks_json": json.dumps({k: c["status"] for k, c in r["checks"].items()}),
             "patterns_json": json.dumps(r["patterns"]), "no_working_json": json.dumps(r["no_working_pattern"]),
             "retrieval_configured": mode, "retrieval_previous": previous}
@@ -3408,17 +3756,37 @@ def storage_note(a) -> None:
 # history package, one per table (`<table>.jsonl`, or `<table>.json` holding a
 # list), which `R begin --resume <W> --print-queries` says how to fetch.
 
+class OlderRecord(SystemExit):
+    """A record (a folder of batches, or a store) written by a loop of an older record shape."""
+
+
 def table_of(f: pathlib.Path) -> str | None:
+    """The stored table a batch or a store's file holds; None for a file that is not one. A file of a table an
+    older record shape had, which is now a kind of a shared table (ROW_KINDS), is refused: an older loop wrote it,
+    and its rows would be read by no one."""
     stem = f.stem
     if stem.startswith(PREFIX) and "__" in stem:
         t = stem[len(PREFIX):].split("__", 1)[0]
-        return t if t in SCHEMA else None
-    return stem if stem in SCHEMA and f.suffix in (".jsonl", ".json", ".parquet") else None
+    elif f.suffix in (".jsonl", ".json", ".parquet"):
+        t = stem
+    else:
+        return None
+    if t in MERGED_AWAY:
+        raise OlderRecord(f"Invalid record: {f} holds `{t}` rows as a table of its own, which an older loop wrote. "
+                          f"This loop stores them as columns of {MERGED_AWAY[t]} (record shape "
+                          f"{RECORD_SCHEMA_VERSION}) and never reads that file. Fix: start a new record (a new local "
+                          f"store, or the hosted tables loaded empty), and run the loop again.")
+    if t in ROW_KINDS and t not in SCHEMA:
+        raise OlderRecord(f"Invalid record: {f} holds `{t}` rows as a table of its own, which an older loop wrote "
+                          f"(an older record shape). This loop stores them in {MERGED_INTO[t]} "
+                          f"(record shape {RECORD_SCHEMA_VERSION}) and never reads that file. Fix: start a new record "
+                          f"(a new local store, or the hosted tables loaded empty), and run the loop again.")
+    return t if t in SCHEMA else None
 
 
 def name_order(f: pathlib.Path) -> list:
     """A file's place in name order, with each run of digits compared as a
-    number: a batch's tenth rewrite (`_caveat10`, `_w10`) comes after its
+    number: a batch's tenth rewrite (`_row10`, `_w10`) comes after its
     ninth, where plain text order put it before."""
     return [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", str(f))]
 
@@ -3428,7 +3796,16 @@ def read_rows(rows_dir: pathlib.Path, table: str, **where: str) -> list[dict]:
     wins: a stored table first, then files in name order, and a later batch
     holds the later row), kept where every `where` column equals its value.
     A Parquet file is a local store's table, or batches R flush merged for a
-    load (`load/opt_<table>__<batch>.parquet`)."""
+    load (`load/opt_<table>__<batch>.parquet`). A kind (ROW_KINDS) is read from
+    the table it is stored in, as its kind holds it."""
+    if table in ROW_KINDS:
+        return [as_kind(table, r) for r in stored_rows_of(rows_dir, MERGED_INTO[table], from_table=table)
+                if all(as_kind(table, r).get(c) == v for c, v in where.items())]
+    return stored_rows_of(rows_dir, table, **where)
+
+
+def stored_rows_of(rows_dir: pathlib.Path, table: str, **where: str) -> list[dict]:
+    """read_rows of a stored table, as the table holds them (a shared table's rows of every kind)."""
     keys = SCHEMA[table][0]
     out: dict[tuple, dict] = {}
     files = sorted((f for f in rows_dir.rglob("*") if f.is_file() and f.suffix in (".csv", ".jsonl", ".json", ".parquet")
@@ -3465,9 +3842,7 @@ def read_rows(rows_dir: pathlib.Path, table: str, **where: str) -> list[dict]:
     return list(out.values())
 
 
-def cand_n(cid: str) -> int | None:
-    m = re.search(r"_c(\d+)$", cid or "")
-    return int(m[1]) if m else None
+cand_n = loop_rules.cand_n
 
 
 def truthy(v) -> bool:
@@ -3486,7 +3861,8 @@ STORED_SOURCE = "stored_{}"
 def stored_source(table: str) -> str:
     """The history model's source for the stored table `table`, rows as stored."""
     if table not in SCHEMA:
-        raise ValueError(f"Invalid table {table!r}: expected a table record.py stores (record.SCHEMA).")
+        raise ValueError(f"Invalid table {table!r}: expected a table record.py stores (record.SCHEMA). A kind of a "
+                         f"shared table (record.ROW_KINDS) is read from its table, by from_table.")
     return STORED_SOURCE.format(table)
 
 
@@ -3499,10 +3875,11 @@ def stored_source(table: str) -> str:
 # No verdict is read: a verdict holds the judge's reason, which quotes the golden, and the rows of these
 # queries land in a folder the conductor's session reads. A verb that needs a run's verdicts on another
 # machine gets them from a script (pull_set.py --answers), into files the golden audit counts.
-RESUME_TABLES = ("workflow", "golden_pin", "run_copy", "spend", "step", "measurement", "check", "candidate",
-                 "candidate_run", "candidate_event", "decision", "golden", "log_sample", "option",
-                 "candidate_target", "measurement_void",
-                 "scorecard", "comparison", "workload", "workload_item", "subject")
+RESUME_TABLES = ("workflow", "workflow_event", "measurement", "check", "candidate", "decision", "golden",
+                 "log_sample", "option", "candidate_target", "scorecard", "comparison", "workload", "workload_item",
+                 "subject")
+# The kinds of row a resume reads out of those tables (record.MERGED_INTO), each split off by its from_table.
+RESUME_KINDS = ("golden_pin", "run_copy", "spend", "step", "candidate_run", "candidate_event", "measurement_void")
 # A table a resume reads that also holds a golden's content (golden_audit.CONTENT_COLUMNS): the columns the
 # resume reads of it, and nothing else of it is fetched. A golden: which question, which revision, its
 # status (what the run repaired, what it holds for a person), and the run that stored the row.
@@ -3566,16 +3943,12 @@ def rebuild_opened(st: State, R: dict[str, list[dict]]) -> dict[str, dict[str, d
                               **({"unattested_why": r.get("why") or ""}
                                  if propose_rules.unattested(r.get("edit_kind"), r.get("attested_source")) else {})}
     events: dict[str, dict[str, dict]] = {}  # candidate id -> event -> its newest row
-    for r in sorted(R["candidate_event"], key=lambda r: r.get("at") or ""):
+    for r in sorted(R["candidate_event"], key=decide_rules.event_order):
         n = cand_n(r["candidate_id"])
         events.setdefault(r["candidate_id"], {})[r["event"]] = r
         c = st.cands().setdefault(str(n), {"id": r["candidate_id"], "last": "open", "kind": ""})
-        if r["event"] == "reopened":
-            c["last"] = "open"
-        elif r["event"] in OUTCOMES or (
-                r["event"] in EVENTS and EVENTS.index(r["event"]) >= EVENTS.index(c.get("last", "open"))):
-            # An outcome is read by time: the latest one is the candidate's.
-            c["last"] = r["event"]
+        # Where the candidate stands after this event (an outcome is read by time: the latest is its).
+        c["last"] = decide_rules.standing_after(c.get("last", "open"), r["event"])
     return events
 
 
@@ -3593,7 +3966,7 @@ def resume(a) -> int:
                       f"R begin --resume {wf} --print-queries says what to fetch; or pass the out folder "
                       f"or the local store's rows folder")
     rows_dir = pathlib.Path(a.rows).resolve()
-    R = {t: read_rows(rows_dir, t, workflow_run_id=wf) for t in RESUME_TABLES}
+    R = {t: read_rows(rows_dir, t, workflow_run_id=wf) for t in (*RESUME_TABLES, *RESUME_KINDS)}
     cut = [t for t in RESUME_TABLES if len(R[t]) >= RESUME_ROW_LIMIT]
     if cut:
         raise Refused(f"{cut[0]} holds {len(R[cut[0]]):,} rows, the limit of its query, so rows may be missing"
@@ -3603,22 +3976,46 @@ def resume(a) -> int:
     if not any(R[t] for t in ("workflow", "step", "measurement")):
         raise Refused(f"no stored row of workflow run {wf} in {rows_dir}.",
                       "check the id (R ends every reply with it), and fetch its rows (--print-queries)")
+    if not R["workflow"]:
+        # The run's own row says which record shape began it, and holds what a rewrite of it keeps (its caveat,
+        # budget, origin): a resume without it would neither check the shape nor keep the row whole.
+        raise Refused(f"no workflow row of workflow run {wf} in {rows_dir}: it says which record shape began the "
+                      f"run, and a resume keeps it whole.",
+                      f"fetch it with the run's other rows (R begin --resume {wf} --print-queries), or begin a new run")
+    # Any shape but this loop's is refused, a newer one too: a later loop may move rows to tables this one never
+    # reads, and a resume that read only what it knows would rebuild the run without them.
+    other = [r for r in R["workflow"] if str(r.get("record_shape") or "") != str(RECORD_SCHEMA_VERSION)]
+    if len(other) == len(R["workflow"]):
+        shape = str(other[0].get("record_shape") or "")
+        newer = shape.isdigit() and int(shape) > RECORD_SCHEMA_VERSION
+        raise Refused(f"workflow run {wf} was begun by {'a newer' if newer else 'an older'} loop that stores record "
+                      f"shape {shape or 'older than 2'}; this loop stores and reads shape {RECORD_SCHEMA_VERSION}, so "
+                      f"the run's rows " + ("this loop does not know are not read." if newer
+                                            else "of the tables merged since are not read."),
+                      "resume it with the loop that began it" if newer else
+                      "begin a new run (R begin) on a record of this shape: nothing of an older record migrates")
     target = a.target or next((r["target"] for t in R.values() for r in t if r.get("target")), "") \
         or set_target(a.set_dir)
     if not target:
         raise Refused(f"cannot tell the target of {wf}.", "pass --target <target>")
     # Every decision is written by one function now (boxes/store.Store.write_decision), and a resume reads
     # what that writer stores: the rule that decided, its version, the round, an undecided confirm check.
-    # convert_record.py is the only reader of the older shape.
+    # An older record is never converted: start a new one.
     old = [d for d in R.get("decision") or [] if not d.get("decision_id") or not d.get("lost_json")]
     if old:
         raise Refused(f"{len(old)} decision row(s) of {wf} in {rows_dir} were written before every decision had "
                       f"one writer: they hold no decision id, or no rule version, words and lost items of their own.",
-                      f"convert the folder once, then resume again: python3 {HERE / 'convert_record.py'} {rows_dir}")
-    wfrow = (R["workflow"] or [{}])[-1]
+                      "start a new record (a new local store, or the hosted tables loaded empty) and begin a "
+                      "new run: nothing of an older record migrates")
+    wfrow = R["workflow"][-1]
+    # The row as stored, and how many times it was written again (`<wf>_row<n>`): a rewrite after the resume
+    # (write_workflow_row) starts from the whole row and sorts after every rewrite before it.
+    row_n = max((int(m.group(1)) for d in {pathlib.Path(a.out), rows_dir} if d.is_dir() for f in d.iterdir()
+                 for m in [re.match(rf"{PREFIX}workflow__{re.escape(wf)}_row(\d+)", f.name)] if m), default=0)
     st = State()
     st.path = a.out / "state.json"
     st.update(workflow=wf, target=target, base_version=wfrow.get("base_version") or "", checks={}, candidates={},
+              workflow_row={k: (v if v != "" else None) for k, v in wfrow.items() if k != "key"}, workflow_n=row_n,
               check_n=0, replay_n=0, option_n=0, resumed=True, tag=random_hex()[:4],
               started_at=wfrow.get("started_at") or "", rows_dir=str(rows_dir),
               # The model an improve-latency run started from (kept_tree).
@@ -3679,7 +4076,7 @@ def resume(a) -> int:
     # A voided measurement is no run of its check or round. Not in
     # RESUME_TABLES until the history model has a source for it, so only a
     # folder of rows that holds the table says so.
-    voided = {r["run_id"] for r in read_rows(rows_dir, "measurement_void", workflow_run_id=wf)}
+    voided = measure_rules.voided_measurements(read_rows(rows_dir, "measurement_void", workflow_run_id=wf))
     confirm_reruns: dict[int, dict] = {}  # confirm check -> the reruns it paid for, and their rounds
     for r in sorted(R["measurement"], key=lambda r: (r.get("started_at") or "", r["run_id"])):
         if r.get("kind") == "latency":
@@ -3860,6 +4257,7 @@ def resume(a) -> int:
         # The next candidate is built on the newest kept edit, whichever check kept it (cmd_decide,
         # measure_search): R serves that one as its base.
         st["base_candidate"] = kept_quality(st)[-1][1]["id"]
+    resume_owed_serve(st, R["candidate_event"])
     if not wfrow.get("signoff_by"):
         # Every workflow row written since these were stored says who signs off: this one is older.
         print(f"# the record of workflow run {wf} was written before a run's budget, its spend outside the run "
@@ -3879,6 +4277,27 @@ def resume(a) -> int:
     audit_at_begin(a, st)
     issue_mark(st)
     return 0
+
+
+def resume_owed_serve(st: State, rows: list[dict]) -> None:
+    """On resume: the model R owed and had not served yet (owe_model), from the newest serve_owed row, so
+    the next command that serves or measures serves it first, or refuses, as it would have. R owes one
+    model at a time, and an owed_served row names the debt it paid (both carry its id in `reason`). The
+    server's content hashes are not stored, so the first serve of it asks the server to read the files
+    (unconfirmed_write) rather than take files that match as served."""
+    owed = [r for r in rows if r.get("event") == "serve_owed"]
+    if not owed:
+        return
+    o = max(owed, key=lambda r: r.get("reason") or "")
+    debt, cid = o.get("reason") or "", o["candidate_id"]
+    if any(r.get("event") == "owed_served" and (r.get("reason") or "") == debt for r in rows):
+        return
+    st["owed"] = {"side": o.get("side") or "candidate", "id": cid, "tree": o.get("tree"), "files": o.get("files"),
+                  "what": f"the model R owed for {cid} when the record was written", "debt": debt}
+    if o.get("tree"):
+        st["unconfirmed_write"] = {"tree": o["tree"]}
+    print(f"# {cid}: R owed a model the run goes on from when the record was written, and had not served it: "
+          f"the next command that serves or measures serves it first, or refuses", file=sys.stderr)
 
 
 def undecided_confirm(decisions: list[dict], ids: list[str], since) -> dict | None:
@@ -4167,23 +4586,10 @@ def cmd_caveat(a) -> int:
     wf = st.get("workflow")
     if not wf:
         raise Refused("no workflow run is open.", "R begin --task <task> --target <target> --caveat \"...\"")
-    row = st.get("workflow_row")
-    if not row:
-        # A run begun before begin kept its row: read it from its unloaded CSV.
-        path = a.out / f"{table_name('workflow', wf)}.csv"
-        if not path.is_file():
-            raise Refused(f"the workflow row of {wf} is not in {a.out}: it was loaded before begin kept a copy.",
-                          "begin the next run with R begin --caveat \"...\"")
-        with path.open(newline="") as f:
-            row = {k: (v if v != "" else None) for k, v in next(csv.DictReader(f)).items() if k != "key"}
-    row = {**row, "caveat": a.text.strip() or None}
-    # A batch of its own: the run's first batch may be loaded already, and a
-    # loaded batch never changes. Its name sorts after the first, and a later
-    # batch's row wins when the rows are read.
-    n = int(st.get("caveat_n") or 0) + 1
-    write(a.out, "workflow", f"{wf}_caveat{n}", [row])
-    st["workflow_row"] = row
-    st["caveat_n"] = n
+    if not st.get("workflow_row") and not read_rows(a.out, "workflow", workflow_run_id=wf):
+        raise Refused(f"the workflow row of {wf} is not in {a.out}: it was loaded before begin kept a copy.",
+                      "begin the next run with R begin --caveat \"...\"")
+    row = write_workflow_row(a, st, {"caveat": a.text.strip() or None})
     st.save()
     print(f"# caveat {'set' if row['caveat'] else 'cleared'} on workflow {wf}", file=sys.stderr)
     return 0
@@ -4191,10 +4597,12 @@ def cmd_caveat(a) -> int:
 
 def settle_open_change(a, st: State) -> None:
     """Before a run ends: a change still open is not left with no decision and no diff (paid run 10: c3
-    ended "open" because its check could not be compared). Its diff is stored and it is recorded undecided
-    for `run_ended` (leave_undecided, so it can be decided again), and its edit is put back so the model
-    served after the run is one the run decided. Files changed after the edit was measured are not written
-    over. A run that was found void has already recorded its changes undecided."""
+    ended "open" because its check could not be compared). Its edit is put back first, so the model served
+    after the run is one the run decided; then its diff is stored and it is recorded undecided for
+    `run_ended` (leave_undecided, so it can be decided again). When the edit cannot be put back where R
+    serves models, R end refuses and records nothing: the step stays open and R end, run again, puts the
+    edit back before it records. Files changed after the edit was measured are not written over. A run
+    that was found void has already recorded its changes undecided."""
     oc = st.open_candidate()
     if not oc:
         return
@@ -4209,11 +4617,18 @@ def settle_open_change(a, st: State) -> None:
             record_tree(a, st, c)
         except (Refused, OSError):
             pass
+    put_back_before_recording(a, st, c, on_disk)
     leave_undecided(a, st, c, "run_ended")
+
+
+def put_back_before_recording(a, st: State, c: dict, on_disk: str | None) -> None:
+    """Put an open change's edit back before R end records it undecided (settle_open_change)."""
     # Its edit is put back only while it is the model served: the files hold it, or R served it. A caller
     # that already put a model back (eval.py optimize serves the model before every unconfirmed edit) is
     # left as it is.
-    served = c.get("serving") == "candidate" or bool(
+    # A put-back that failed is tried again whatever the files hold: R may have written them and the server
+    # not taken them up.
+    served = c.get("serving") in ("candidate", "unknown") or c.get("put_back_pending") or bool(
         on_disk and on_disk == c.get("cand_tree") and on_disk != c.get("base_tree"))
     if not served:
         return
@@ -4222,6 +4637,20 @@ def settle_open_change(a, st: State) -> None:
     # lose work that no tree and no stored diff of this run holds, so they are left, and R says where they
     # stand. With a serve command the files are not what is served, and the command is asked as before.
     recorded = {t for x in st.cands().values() for t in (x.get("cand_tree"), x.get("base_tree")) if t}
+    if on_disk and on_disk not in recorded and not serve_command(a) and c.get("put_back_pending"):
+        # R's own put-back stopped part way (a file written, the next not), or the files were changed after
+        # it: either way they hold no model this run recorded, and the edit may still be served. The step
+        # stays open rather than record a change whose edit nobody has put back.
+        repo = model_repo(a)
+        want = (st.get("unconfirmed_write") or {}).get("tree") or c.get("base_tree") or ""
+        raise Refused(f"{c['id']}'s edit was being put back, and the model's files now hold neither its edit nor a "
+                      f"model this run recorded (git tree {on_disk[:12]}): the put-back stopped part way, or they "
+                      f"were changed since. R will not write over them, so the run is not ended: nothing is "
+                      f"recorded and the step stays open.",
+                      f"make the model's files the model before the edit again"
+                      + (f" (git -C {repo} restore --source={want} -- {' '.join(map(shlex.quote, model_paths(a, repo)))}, after "
+                         f"putting aside any work of your own in them)" if repo and want else "")
+                      + ", then R end again: it serves that model and records the change undecided")
     if on_disk and on_disk not in recorded and not serve_command(a):
         print(f"# {c['id']}: the model's files hold neither its recorded edit nor a model this run recorded: "
               f"they were changed after the edit was measured. They are left as they are, and nothing is put "
@@ -4229,12 +4658,26 @@ def settle_open_change(a, st: State) -> None:
               f"diff is of the edit that was measured. Put the model back by hand before the next run, or "
               f"open what the files hold as a new change", file=sys.stderr)
         return
+    c["put_back_pending"] = True
+    st.save()
     try:
         back = serve_before(a, st, c)
-    except (Refused, OSError):
+    except (Refused, OSError) as exc:
+        print(f"# {c['id']}: putting its edit back stopped: {exc}", file=sys.stderr)
         back = False
-    print(f"# {c['id']}: its edit is put back: the model served is the one before it" if back else
-          f"# {c['id']}: its edit could not be put back from here (no [model] repo and no serve command): undo it "
+    if back:
+        c.pop("put_back_pending", None)
+        st.save()
+        print(f"# {c['id']}: its edit is put back: the model served is the one before it", file=sys.stderr)
+        return
+    if serve_command(a) or model_repo(a):
+        raise Refused(f"{c['id']}'s edit could not be put back (the line above says why), so the run is not "
+                      f"ended: nothing is recorded, the step stays open, and the edit may still be served.",
+                      "fix what the line above names (the serve command, git in the model's repository, or the "
+                      "model server), then R end again: it puts the edit back first, then records the change "
+                      "undecided")
+    c.pop("put_back_pending", None)
+    print(f"# {c['id']}: its edit could not be put back from here (no [model] repo and no serve command): undo it "
           f"by hand; its diff is stored with the change", file=sys.stderr)
 
 
@@ -4249,7 +4692,6 @@ def cmd_end(a) -> int:
                       f"--reason {' | '.join(STEP_REASON_LABEL)}, or a code of your own such as "
                       f"warehouse_down; put the sentence in your reply")
     held = sorted(st.get("held") or [])
-    reason = a.reason or ("needs_person" if held else "")
     # Audited before the step is written, so a golden read is recorded on the
     # step itself: a run with no candidate has no candidate event to carry it,
     # and the audit file alone let `R end` exit 0 on a void run.
@@ -4260,12 +4702,12 @@ def cmd_end(a) -> int:
     except AuditUnavailable as exc:
         strong, unaudited = ([st["void"]] if st.get("void") else []), exc
         unaudited = None if strong else exc
+    # The model the run leaves served is one it decided: a model R owes (a decision's, or kept edits R could
+    # not serve again) is served before anything is recorded, or R end refuses and the step stays open.
+    pay_owed(a, st, "R end")
     settle_open_change(a, st)
-    status = "stopped" if strong or unaudited else a.status
-    reason = ("golden_read" if strong else "golden_audit_failed" if unaudited
-              else reason or ("golden_audit_skipped" if st.get("golden_audit_skipped") else ""))
-    if status == "stopped" and reason in NORMAL_END_REASONS:
-        status = "done"
+    status, reason = loop_rules.step_end(a.status, a.reason or "", bool(held), bool(strong), bool(unaudited),
+                                         bool(st.get("golden_audit_skipped")))
     # What the audit found goes on the step, so the app says that and not only "golden_read".
     write_step(a, st, step["seq"], "ended", step["task"], status=status, reason=reason,
                why=(st.get("void") or {}).get("found", "") if strong else "")
@@ -4273,6 +4715,8 @@ def cmd_end(a) -> int:
     st["after_end"] = []
     st["ended"] = {"status": status, "reason": reason, "why": (st.get("void") or {}).get("found", "") if strong else ""}
     st.save()
+    # The run's facts as it ends (write_facts): before the lock is released, so the next run reads them.
+    write_facts(a)
     record_commits(a, st)
     release_lock(a)
     if held:
@@ -4819,34 +5263,87 @@ from check_contamination import STORED_TABLE  # noqa: E402
 import publisher_rest  # noqa: E402
 
 
-def serve_kept_again(a, st: State) -> None:
-    """Serve the kept edits a question repair could not serve again
-    (reanswer_base), or refuse. With the model's files in a repository, they
-    are written only over the files the repair left (the model before the kept
-    edits), never over an edit made since: the conductor's open candidate, or
-    a side R served for a rerun. Files that are the kept edits already need
-    nothing more."""
-    if not st.get("kept_unserved"):
-        return
-    kept = next((c for c in st.cands().values() if c["id"] == st["kept_unserved"]), None)
-    first = min(st.cands().items(), key=lambda kv: int(kv[0]), default=(None, None))[1]
-    now_tree = snapshot_tree(a)
-    if kept and now_tree and now_tree == kept.get("cand_tree"):
-        pass
-    elif now_tree and now_tree not in ((first or {}).get("base_tree"), (origin_candidate(st) or {}).get("cand_tree")):
-        raise Refused(f"the kept edits ({st['kept_unserved']}) were not served again after a reworded question "
-                      f"was answered on the model before them, and the model's files have changed since, so R "
-                      f"will not write over them.",
-                      "make the model's files the kept edits again (put aside any edit made since), then "
-                      "measure again")
-    elif not kept or not serve_model(a, st, kept, "candidate"):
-        raise Refused(f"the kept edits ({st['kept_unserved']}) were not served again after a reworded "
-                      f"question was answered on the model before them, so a measurement now would "
-                      f"measure the wrong model.",
-                      "fix what stopped R serving them (the serve command, or git in the model's "
-                      "repository), then measure again: R serves them first")
-    st.pop("kept_unserved")
+def owe_model(a, st: State, side: str, who: str, tree: str | None, what: str) -> None:
+    """R could not serve a model the run goes on from (the line before says why): the model after a
+    decision, or the kept edits after R answered questions on the model before them. Kept as one record,
+    in the state and as a serve_owed row, with exactly what to serve: the serve command's `side` of
+    candidate `who`, and the git `tree` written back without one. The tree the files hold now (what the
+    failed serve left) is kept too: R writes the owed model over those files, never over an edit made
+    since. Every command that serves or measures serves it first (pay_owed), or refuses."""
+    try:
+        files = snapshot_tree(a)
+    except (Refused, OSError):
+        files = None
+    debt = utcnow().isoformat(timespec="microseconds")
+    st["owed"] = {"side": side, "id": who, "tree": tree, "files": files, "what": what, "debt": debt}
     st.save()
+    event(a, st, who, "serve_owed", reason=debt, tree=tree or None, side=side, files=files or None)
+    print(f"# {what} could not be served: R measures nothing until it is (the next command that serves or "
+          f"measures serves it first, or refuses)", file=sys.stderr)
+
+
+def pay_owed(a, st: State, then: str) -> None:
+    """At the start of a command that serves or measures, before it serves the model it wants: serve the
+    model R owes (owe_model), or refuse. `then` names the command the refusal says to run again. The files
+    are written only over what the failed serve left, the owed model itself, or a model this run recorded;
+    anything else is an edit made since, which no tree of this run holds. With a serve command the files
+    are not what is served. Files that hold the owed model already are not taken as served: the server is
+    asked to read them (unconfirmed_write)."""
+    old = {k: st[k] for k in ("kept_unserved", "serve_owed") if st.get(k)}
+    if old:
+        # Written by an older loop, which kept a debt under these keys; this loop does not read them.
+        key, val = next(iter(old.items()))
+        who = val if isinstance(val, str) else (val.get("id") if isinstance(val, dict) else val)
+        what = f"the kept edits of {who}" if key == "kept_unserved" else f"the model the run goes on from after {who}"
+        raise Refused(f"this run's state was written by an older loop and owes a serve ({key}: {json.dumps(val)}) "
+                      f"that this loop does not read, so {then} would run on another model.",
+                      f"serve {what} by hand and remove the {key} key from {st.path}; or R check --abandon, "
+                      f"or start a new run")
+    owed = st.get("owed")
+    if not owed:
+        return
+    what, tree = owed.get("what") or f"the model of {owed['id']}", owed.get("tree")
+    now_tree = snapshot_tree(a)
+    recorded = {t for x in st.cands().values() for t in (x.get("cand_tree"), x.get("base_tree")) if t}
+    left = {owed.get("files"), tree, (st.get("unconfirmed_write") or {}).get("tree")} - {None}
+    if now_tree and not serve_command(a) and now_tree not in recorded | left:
+        raise Refused(f"{what} is not served, and the model's files have changed since (git tree "
+                      f"{now_tree[:12]}), so R will not write it over them.",
+                      f"put aside the edit made since, so the files hold what R left, then {then} again: R serves "
+                      f"that model first")
+    if now_tree and tree and now_tree == tree:
+        st["unconfirmed_write"] = {"tree": tree}
+        st.save()
+    if not serve_as(a, st, owed["side"], owed["id"], tree):
+        raise Refused(f"{what} is not served (the line above says why), so "
+                      + ("the run would end on another model." if then == "R end" else
+                         "a measurement now would measure another model."),
+                      f"fix what the line above names (the serve command, git in the model's repository, or the "
+                      f"model server), then {then} again: R serves it first")
+    st.pop("owed")
+    st.save()
+    event(a, st, owed["id"], "owed_served", reason=owed.get("debt") or "")
+    print(f"# {what} is served now", file=sys.stderr)
+
+
+def owed_guard(st: State) -> None:
+    """Before a measurement: nothing is measured while R owes a model. The command paid what it owed when
+    it started (pay_owed), so a debt here is a serve that failed inside this command."""
+    owed = st.get("owed")
+    if owed:
+        raise Refused(f"{owed.get('what') or 'a model the run goes on from'} is not served (a serve failed in this "
+                      f"command: the line above says why), so a measurement now would measure another model.",
+                      "fix what the line above names, then run the command again: it serves that model first")
+
+
+def serve_kept_edits(a, st: State, kept: dict) -> bool:
+    """Serve the kept edits (`kept`, the newest of them) again after R served the model before them to
+    answer questions on it, or owe them (owe_model). True when served."""
+    if serve_model(a, st, kept, "candidate"):
+        return True
+    owe_model(a, st, "candidate", kept["id"], kept.get("cand_tree"), f"the model with the kept edits ({kept['id']})")
+    return False
+
 
 def served_guards(a, st: State, role: str) -> None:
     """Before every measurement, from what the model server serves:
@@ -4862,9 +5359,10 @@ def served_guards(a, st: State, role: str) -> None:
        edit can be on the draft before this run made one.
 
     Skipped, with a note, when the set has no eval.toml (no server named).
-    First of all, kept edits a repair could not serve again are served
-    (reanswer_base); until they are, nothing is measured."""
-    serve_kept_again(a, st)
+    First of all, nothing is measured while R owes a model (owed_guard): the
+    command served it when it started (pay_owed), so a debt here is a serve
+    that failed inside it."""
+    owed_guard(st)
     try:
         import config
         cfg = config.load(a.set_dir)
@@ -4957,33 +5455,9 @@ def role_for(st: State, kind: str, confirm: str | None) -> tuple[str, int | None
     return "", None, ""
 
 
-def kept_quality(st: State) -> list[tuple[int, dict]]:
-    """This run's quality candidates the keep rule kept, oldest first."""
-    return sorted(((int(k), c) for k, c in st.cands().items()
-                   if c.get("kind") == "quality" and c.get("last") == "kept"), key=lambda x: x[0])
-
-
-# How a kept candidate may have been screened before every question was
-# answered on it: a focus check, or the search check. Its edit then
-# waits for the confirm check.
-SCREENS = ("focus", "search")
-
-
-def base_check(st: State) -> tuple[int, list[str]]:
-    """The newest valid check of the current base model, and its runs: what
-    the next quality candidate is compared with, and the runs to diagnose
-    (improve-quality.md, 2.1). A kept candidate screened on focus or at
-    search answered only some questions, so the base is then the check of
-    every question it stands on (concepts.md, "Selection")."""
-    kept = kept_quality(st)
-    if kept and kept[-1][1].get("selection") in SCREENS and st.get("origin"):
-        o = st["origin"]
-        return int(o["check"]), list(o["a"]) + list(o["b"])
-    n = int(st["baseline_check"])
-    ck = st["checks"][str(n)]
-    return n, list(st.get("base_labels") or ck["a"] + ck["b"])
-
-
+kept_quality = loop_rules.kept_quality
+SCREENS = loop_rules.SCREENS
+base_check = loop_rules.base_check
 # The verdicts one diagnose call covers: a wrong answer. With --both-arms a
 # question wrong in either run of the check is covered, so an unstable one is too.
 DIAGNOSE_VERDICTS = ("no_match",)
@@ -5053,72 +5527,11 @@ def diagnose_words(a, st: State, n: int) -> str:
             f"about ${plan['usd']:.2f}")
 
 
-def confirm_due(st: State) -> list[str]:
-    """The kept candidates a confirm check must still measure: every kept
-    edit no confirm check decided yet, once any candidate of this run was
-    screened (on `focus`, which left most dev questions unanswered, or by
-    the search check, which answered none). Empty when none was screened:
-    no confirm check. Empty too when the newest kept edit was kept on a check
-    of every question: that check measured every kept edit beneath it against
-    the baseline check of every question (base_is_origin), so it is their
-    confirm check."""
-    if not (st.get("focus_used") or st.get("search_screened")):
-        return []
-    cf = st.get("confirm") or {}
-    done = set(st.get("confirmed") or []) | (set(cf.get("cids") or []) if cf.get("decided") else set())
-    due = [c for _, c in kept_quality(st) if c["id"] not in done]
-    return [c["id"] for c in due] if due and due[-1].get("selection") in SCREENS else []
-
-
-def covered_edits(st: State, n: int | None) -> list[str]:
-    """The edits kept at search that open candidate `n` stands on and no
-    answer check covered yet: its check of every question covers them too,
-    so they need no check of their own. Empty for an edit reopened to be
-    confirmed again, which gets its own."""
-    if n is None or str(n) not in st.cands() or not base_is_origin(st, n):
-        return []
-    due = set(confirm_due(st))
-    return [c["id"] for k, c in kept_quality(st) if k < n and c["id"] in due and c.get("selection") == "search"
-            and not c.get("reconfirm")]
-
-
-def base_is_origin(st: State, n: int) -> bool:
-    """Whether candidate `n`'s keep rule compares with the baseline check of
-    every question: true for the first candidate, and for one built on a
-    kept candidate screened on `focus`. False for one built on a candidate
-    kept on `all`, whose runs are its base, as before selections existed."""
-    c, origin = st.cands()[str(n)], st.get("origin")
-    if not origin:
-        return False
-    if c.get("base_labels"):
-        return sorted(c["base_labels"]) == sorted(origin["a"] + origin["b"])
-    kept = [k for k, x in st.cands().items() if int(k) < n and x.get("kind") == "quality"
-            and x.get("last") in KEPT_STATES]
-    return not kept or st.cands()[max(kept, key=int)].get("selection") in SCREENS
-
-
-def origin_candidate(st: State) -> dict | None:
-    """The kept candidate whose model the baseline check of every question
-    (st["origin"]) measured: after a confirm check kept the search edits, the
-    origin is that check's runs, which measured the newest of them with every
-    edit beneath it. None when the origin measured the model before any edit
-    of this workflow run."""
-    cid = (st.get("origin") or {}).get("candidate")
-    return next((c for c in st.cands().values() if c["id"] == cid and c.get("last") in KEPT_STATES), None)
-
-
-def base_candidate_of(st: State, c: dict) -> dict | None:
-    """The kept candidate whose model candidate c's base runs measured: its
-    base holds that edit and every kept edit beneath it. None when the base
-    is the model before any edit of this workflow run. One answer for every
-    place that serves or names c's base."""
-    n = cand_n(c.get("id") or "")
-    if n is not None and str(n) in st.cands() and base_is_origin(st, n):
-        return origin_candidate(st)
-    return next((x for x in st.cands().values() if x["id"] == c.get("base_candidate")
-                 and x.get("last") in KEPT_STATES), None)
-
-
+confirm_due = loop_rules.confirm_due
+covered_edits = loop_rules.covered_edits
+base_is_origin = loop_rules.base_is_origin
+origin_candidate = loop_rules.origin_candidate
+base_candidate_of = loop_rules.base_candidate_of
 def side_verdicts(a, labels: list[str], rows_dir: str | None) -> dict[str, str | None]:
     """qid -> verdict over one side of a check (its slices together), from the
     run folders or, when they are gone, the stored answer rows."""
@@ -5214,38 +5627,10 @@ def choose_selection(a, st: State, role: str, cand: int | None) -> dict:
     return {"selection": "focus", "requested": "focus", "params": params, "members": members, "confirm": None}
 
 
-def wilson(passed: int, n: int) -> tuple[float, float] | None:
-    """The 95% Wilson score interval for `passed` of `n`, as fractions.
-
-    None when nothing was scored: there is no rate to put a range around.
-    Wilson, not the plain normal range, because a small split is often all
-    pass, where the normal range shrinks to a single point.
-    """
-    if n <= 0:
-        return None
-    p, z2 = passed / n, WILSON_Z ** 2
-    centre = (p + z2 / (2 * n)) / (1 + z2 / n)
-    half = WILSON_Z * math.sqrt(p * (1 - p) / n + z2 / (4 * n * n)) / (1 + z2 / n)
-    # At 0 of n and n of n the bound is exactly 0 or 1; say so, not 0.9999999999999999.
-    low = 0.0 if passed == 0 else max(0.0, centre - half)
-    high = 1.0 if passed == n else min(1.0, centre + half)
-    return low, high
+wilson = score_rules.wilson
 
 
-def split_counts(rows: list[dict]) -> dict[str, dict[str, int]]:
-    """passed and scored per split, and `all` for the whole set. Scored is
-    the pass rate's denominator (score_rules.pass_rate): passed plus failed,
-    over the answers that count, so "judges not sure" and an
-    answer whose golden the judge says is wrong are in neither. `passed` on a
-    row is already None for those. A case with no split is counted under
-    `none`."""
-    out: dict[str, dict[str, int]] = {}
-    for r in rows:
-        for k in ("all", r.get("split") or "none"):
-            c = out.setdefault(k, {"passed": 0, "scored": 0})
-            c["scored"] += r.get("passed") is not None
-            c["passed"] += r.get("passed") is True
-    return out
+split_counts = score_rules.split_counts
 
 
 def quality_summary(run: pathlib.Path, set_dir: pathlib.Path) -> dict:
@@ -5408,16 +5793,7 @@ def with_summary(a, r: dict, rows_dir: str | None = None) -> dict:
     return r
 
 
-def stored_summary(rows: list[dict]) -> dict:
-    """quality_summary's numbers from a run's stored answers (stored_answers)."""
-    return {"rows": rows, "verdicts": {r["qid"]: r["verdict"] for r in rows},
-            # Each answer as Compare's series reads it (compare_rules.series_try): its try outcome as Score
-            # stored it (score_rules.TRY_OUTCOMES), or "unsure" for a try the judges left for a person.
-            "outcomes": {r["qid"]: compare_rules.series_try(r.get("try_outcome"), r.get("outcome")) for r in rows},
-            "no_golden": sorted(r["qid"] for r in rows if r["no_golden"]),
-            "scored": sum(r["verdict"] is not None for r in rows),
-            "passed": sum(r["passed"] is True for r in rows),
-            "splits": split_counts(rows), "doubted": sorted(r["qid"] for r in rows if r["doubted"])}
+stored_summary = compare_rules.stored_summary
 
 
 def total(*costs) -> float | None:
@@ -5472,19 +5848,42 @@ def write_searches(out: pathlib.Path, base: dict, rid: str, run: pathlib.Path, c
 
 
 def write_issues(a, st: State, run: pathlib.Path, batch: str) -> None:
-    """The run's findings (its findings.jsonl) as issue rows."""
+    """The run's findings (its findings.jsonl): one `issue` row a finding (a kind of `finding`), and a
+    `finding_item` row for each question it names, in the order it names them."""
     import ledger
     events = ledger.read_findings(run)
     status = propose_rules.statuses(events)
+    issues = [e for e in events if e.get("kind") == "issue" and e.get("qids")]
     write(a.out, "issue", batch, [{
-        **base_row(st), "run_id": run.name, "issue_id": e.get("issue_id"), "qid": q,
+        **base_row(st), "run_id": run.name, "finding_id": stored_issue_id(run.name, e.get("issue_id")),
         "code": diagnose_rules.stored_code(e.get("primary_code")),
         "owner": e.get("owner") if e.get("owner") in diagnose_rules.OWNERS else "",
         "component": e.get("component"), "issue_key": issue_key(st["target"], e),
         "subject": diagnose_rules.subject_of(e), "kind": diagnose_rules.kind_of(e),
         "status": status.get(e.get("issue_id")) or "open",
         "failure_group": diagnose_rules.finding_group(diagnose_rules.stored_code(e.get("primary_code")))}
-        for e in events if e.get("kind") == "issue" for q in (e.get("qids") or [])])
+        for e in issues])
+    write(a.out, "finding_item", f"{batch}_is", [
+        {**base_row(st), "finding_id": stored_issue_id(run.name, e.get("issue_id")), "qid": q, "seq": n}
+        for e in issues for n, q in enumerate(dict.fromkeys(e["qids"]), 1)])
+
+
+def stored_issue_id(run_id: str, issue_id: str | None) -> str:
+    """An issue's `finding_id`: its run, then the diagnosis's own id. A script names its issue the same in every
+    run (`perf-items`, `review-<check>-<owner>`), and `finding` is keyed on the id alone, so the run is part of it
+    (issue_rows takes it off again). The app says an id by its last part (words.js issueWords)."""
+    return f"{run_id}:{issue_id or ''}"
+
+
+def issue_rows(a) -> list[dict]:
+    """Each stored issue with each question it names, one row a question (run_id, workflow_run_id, issue_id,
+    qid and the issue's columns): its `issue` row joined to its `finding_item` rows. `issue_id` is the
+    diagnosis's own id, as its findings.jsonl names it."""
+    items: dict[str, list[str]] = {}
+    for r in sorted(stored_rows(a, "finding_item"), key=lambda r: int(r.get("seq") or 0)):
+        items.setdefault(r.get("finding_id") or "", []).append(r.get("qid"))
+    return [{**i, "issue_id": (i.get("finding_id") or "").removeprefix(f"{i.get('run_id')}:"), "qid": q}
+            for i in stored_rows(a, "issue") for q in items.get(i.get("finding_id") or "", [])]
 
 
 def issue_key(target: str, issue: dict) -> str:
@@ -5500,11 +5899,8 @@ def host_of(url: str | None) -> str | None:
     return urllib.parse.urlparse(url).netloc or None if url else None
 
 
-def full_measurement(status: str | None, rerun: int | None, selection: str) -> bool:
-    """The one definition of a full measurement (measurement.full): complete,
-    not a rerun, and of every question. An empty selection is `all`, as on a
-    row stored before selections existed; `focus` and `rerun` are not."""
-    return status == "complete" and rerun is None and (selection or "all") == "all"
+# The one definition of a full measurement (measurement.full) is Measure's (boxes/measure_rules.py).
+full_measurement = measure_rules.full_measurement
 
 
 def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, role: str,
@@ -5546,6 +5942,10 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
         "model_sha": meta.get("modelSha"),
         **dict(zip(("latency_band", "min_delta_ms"), replay_bounds(a, meta) if base else (None, None)))}
     out: dict = {"label": rid, "slice": slice_, "status": meta.get("status")}
+    from boxes import store as box_store
+    # A label measured again: the first run's rows are copied under their own name before any of this run's are
+    # written, as the search rows below are written over before the Measurement is.
+    box_store.Store(a.out, st["target"], quiet=False, workflow_run_id=st.wf).keep_replaced(rid, "", meta.get("started"))
     if kind == "quality":
         st["last_quality_run"] = rid
         import set_store
@@ -5812,13 +6212,29 @@ def live_search_mode(a) -> str | None:
         return None
 
 
+def write_workflow_row(a, st: State, cols: dict) -> dict:
+    """The run's workflow row written again whole with `cols` changed (`R caveat`, a pinned search mode, `R
+    options`' price card): a keyed load keeps a key's last row whole, so a row with only some columns would blank
+    the rest. The row is the one the state keeps, else the newest stored in --out. Each rewrite is a batch of its
+    own, numbered in one sequence (`<wf>_row<n>`), so the newest sorts last whichever command wrote it: the run's
+    first batch may be loaded already, and a loaded batch never changes."""
+    row = st.get("workflow_row")
+    if not row:
+        got = read_rows(a.out, "workflow", workflow_run_id=st.wf)
+        row = {k: (v if v != "" else None) for k, v in got[-1].items() if k != "key"} if got else \
+            {"workflow_run_id": st.wf, "target": st.get("target")}
+    row = {**row, **cols}
+    n = int(st.get("workflow_n") or 0) + 1
+    write(a.out, "workflow", f"{st.wf}_row{n}{resumed_tag(st)}", [row])
+    st["workflow_row"], st["workflow_n"] = row, n
+    return row
+
+
 def pin_search_mode(a, st: State, mode: str) -> None:
     """The run's search mode, pinned by its first measurement when R begin could not read it: in the state
     and on the run's workflow row, so a resume reads it back."""
     st["pinned_search_mode"] = mode
-    row = {**(st.get("workflow_row") or {"workflow_run_id": st.wf, "target": st.get("target")}), "search_mode": mode}
-    write(a.out, "workflow", f"{st.wf}_mode", [row])
-    st["workflow_row"] = row
+    write_workflow_row(a, st, {"search_mode": mode})
     st.save()
     print(f"# search mode pinned: {measure_rules.mode_words(mode)}. A measurement on a server in another mode "
           f"is refused before it starts.", file=sys.stderr)
@@ -5845,39 +6261,79 @@ def search_mode_guard(a, st: State) -> None:
                       "begin a new run")
 
 
+def identity_or_none(base, env, target) -> dict | None:
+    """publisher_rest.package_identity, or None when the server does not say (or eval.toml names no
+    environment to ask in)."""
+    try:
+        return publisher_rest.package_identity(base, env, target) or None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+# How many times R reads the index again when the server loaded the target while R read it.
+INDEX_READ_TRIES = 3
+
+
 def search_ready(a, st: State) -> None:
     """Before every measurement of the served model: its index is built (wait_for_index), and it searches as
-    the run pinned (search_mode_guard)."""
-    if wait_for_index(a, st):
+    the run pinned (search_mode_guard), and the index R keeps for it was read on one load (index_whole). A
+    load between the reads starts a new build, so R waits for it and reads again."""
+    for _ in range(INDEX_READ_TRIES):
+        if not wait_for_index(a, st):
+            return
         search_mode_guard(a, st)
-        index_whole(a, st)
+        if index_whole(a, st):
+            return
+        print("# the server loaded the target again while R read its index: R waits for it and reads again",
+              file=sys.stderr)
+    raise Refused(f"the server loaded {st.get('target')} again each of the {INDEX_READ_TRIES} times R read its "
+                  f"index, so no index R read belongs to one load of it. Nothing was measured and nothing was "
+                  f"paid for.",
+                  "stop whatever is saving the model's files or reloading the server, then run this again")
 
 
-def index_whole(a, st: State) -> None:
+def index_whole(a, st: State) -> bool:
     """Before every measurement of the served model, once its index has finished building: the index is
     whole (pin_rules.index_not_whole, read against the run's search mode), and its state is kept for the
     measurement that follows: in the state (R show says the line) and in <out>/search_index.json, which the
     answer runner copies into run.json and the search check stores as the Measurement's `index` setting.
     A server whose index cannot be read is not refused here, and what an earlier measurement kept is taken
-    out: it is not this measurement's, and the runner then reads the index itself."""
+    out: it is not this measurement's, and the runner then reads the index itself.
+
+    The load the server serves is read on both sides of the index (`index_load`, which moved_during compares
+    after the run), whether or not the index could be read. False, with nothing kept, when the two differ:
+    the index may be the load before's, so the caller waits and reads again."""
     from boxes import pin_rules
     f = pathlib.Path(a.out) / pin_rules.INDEX_FILE
 
-    def none_kept() -> None:
+    def none_kept(load: dict | None = None) -> bool:
         st.pop("index", None)
+        if load:
+            st["index_load"] = load
+        else:
+            st.pop("index_load", None)
         f.unlink(missing_ok=True)
         st.save()
+        return True
     try:
         import config
         cfg = config.load(a.set_dir)
         base, env = cfg.model_publisher(), cfg.get("model", "environment")
         target = st.get("target") or cfg.get("model", "package")
-        index = index_state(base, env, target)
     except Exception:  # noqa: BLE001 -- wait_for_index said what it could not read
         return none_kept()
-    kept = pin_rules.index_record(index)
+    before = identity_or_none(base, env, target)
+    try:
+        index = index_state(base, env, target)
+    except Exception:  # noqa: BLE001 -- wait_for_index said what it could not read
+        index = None
+    load = identity_or_none(base, env, target)
+    if before != load:
+        none_kept()
+        return False
+    kept = pin_rules.index_record(index) if index is not None else None
     if kept is None:
-        return none_kept()
+        return none_kept(load)
     as_is = (getattr(a, "index_as_is", "") or "").strip()
     mode = st.get("pinned_search_mode")
     why = pin_rules.index_not_whole(index, mode, reason_given=bool(as_is))
@@ -5894,9 +6350,256 @@ def index_whole(a, st: State) -> None:
         kept = {**kept, "as_is": as_is}
         print(f"# measured on the index as it is: {as_is}", file=sys.stderr)
     st["index"] = kept
+    # The load the index was read on, so moved_during can tell whether the server loaded again while the
+    # measurement ran (a watching server rebuilds its index on every save).
+    if load:
+        st["index_load"] = load
+    else:
+        st.pop("index_load", None)
     f.write_text(json.dumps(kept))
     st.save()
     print(f"# {target}: {kept['line']}", file=sys.stderr)
+    return True
+
+
+def moved_during(a, st: State, mark: dict | None = None) -> str | None:
+    """After a measurement ran: why the model it was recorded with is not the one it ran on, or None. The
+    index R read before it (index_whole) is tied to the load it was read on; a server that loaded again
+    since, or whose index now reads otherwise, served some of the answers from another model or index.
+    None as well when nothing was kept to compare, or the server cannot be read now (said). `mark` is the
+    load and index line kept for one run before it started (answer_run); without it, the state's."""
+    from boxes import pin_rules
+    was, then = ((mark.get("load"), mark.get("line")) if mark is not None
+                 else (st.get("index_load"), (st.get("index") or {}).get("line")))
+    if not was:
+        return None
+    try:
+        import config
+        cfg = config.load(a.set_dir)
+        base, env = cfg.model_publisher(), cfg.get("model", "environment")
+        target = st.get("target") or cfg.get("model", "package")
+    except Exception as exc:  # noqa: BLE001
+        print(f"# what the server serves could not be read after the measurement ({exc}): not compared",
+              file=sys.stderr)
+        return None
+    # The load first, and whether or not the index can be read: it is what says the server loaded again.
+    now = identity_or_none(base, env, target)
+    if not now:
+        print("# what the server serves could not be read after the measurement: not compared", file=sys.stderr)
+    if now and now != was:
+        what = ("another model" if now.get("sourceContentSha") != was.get("sourceContentSha")
+                else "the same model, loaded again, which rebuilt its index")
+        return (f"the server loaded {target} again while it ran ({what}: load {str(was.get('servedRevision'))[:12]} "
+                f"became {str(now.get('servedRevision'))[:12]})")
+    try:
+        index = pin_rules.index_record(index_state(base, env, target)) if then else None
+    except Exception as exc:  # noqa: BLE001
+        print(f"# the search index could not be read after the measurement ({exc}): its line is not compared",
+              file=sys.stderr)
+        index = None
+    if then and index and index.get("line") != then:
+        return f"{target}'s search index changed while it ran: it read \"{then}\" before, and \"{index['line']}\" now"
+    return None
+
+
+def answer_run(a, st: State, words: list[str], run: pathlib.Path, seq: int, task: str, label: str,
+               words_: str, again: str) -> int:
+    """Run one answer run R measures with (`EVAL run`), and take it only when the server held one model
+    through it: a run moved_during finds the server moved under is set aside and refused
+    (set_aside_moved). Every measurement R runs goes through here: a candidate's check, its reruns, and
+    the reruns a confirm check runs on its own. A run is shared to the set's [store] only after that check
+    passes, as `eval.py run` would have shared it (a record, or `--share` among the words), and never when
+    the caller said `--no-share`: the runner is told not to share it itself, because a run it shared before
+    R refused it holds its label in the store. The runner's exit code; the caller handles a run that wrote
+    no run.json."""
+    share, hold = "--share" in words, "--no-share" in words
+    words = [w for w in words if w not in ("--share", "--no-share")] + ["--no-share"]
+    # Kept before the runner starts, with the load and index read before it: a run.json R finds later
+    # without this check passed is checked then (moved_run_guard), not taken as it is. A run the runner
+    # stopped for the turn (its folder, no run.json) keeps the mark of its first turn, so the check covers
+    # every turn: a reload between turns sets the run aside.
+    marks = st.setdefault("run_marks", {})
+    first = marks.get(run.name)
+    first = first if first and not first.get("checked") and run_part_done(run) else None
+    from boxes import pin_rules
+    now, line = st.get("index_load"), (st.get("index") or {}).get("line")
+    ident = pin_rules.index_identity((st.get("index") or {}).get("counts") or {})
+    if first and same_content_served_by_r(st, first, now, ident):
+        # Between turns the only change is a load R's own serve made, of the content and index the run began
+        # on (a confirm check serves the kept edits back between its reruns, then the base again): it has not
+        # moved. This turn is checked against the load and full index line it begins on.
+        first = {**first, "load": now, "line": line}
+    marks[run.name] = {
+        "load": now, "line": line, "ident": ident,
+        **({"load": first.get("load"), "line": first.get("line"), "ident": first.get("ident")} if first else {}),
+        "seq": seq, "task": task, "label": words_, "share": None if hold else share}
+    st.save()
+    rc, _ = call(words, a.env_file)
+    if not (run / "run.json").is_file():
+        # Stopped for the turn: checked now, so a load during this turn is never hidden by a serve of R's
+        # between turns; then the load it ended on is kept for the next turn.
+        mark = marks[run.name]
+        moved = moved_during(a, st, mark)
+        if moved:
+            marks.pop(run.name, None)
+            st.save()
+            set_aside_moved(a, st, run, seq, task, label, words_, moved, again)
+        mark["turn_end"] = served_load(a, st)
+        st.save()
+        return rc
+    take_checked(a, st, run, label, again, share_it=rc == 0)
+    return rc
+
+
+def same_content_served_by_r(st: State, first: dict, now: dict | None, ident: dict) -> bool:
+    """Whether a run stopped for the turn (its first turn's mark `first`) may go on from load `now`: the
+    server loaded again since that turn ended, and the load it serves now is one R's own serve made, of the
+    same content (sourceContentSha) and an index that holds what the run began on (pin_rules.index_identity:
+    a rebuild changes its time and its written/reused split, never what it holds). A server that reports
+    no index on either turn holds the same (none); one that reports it on one turn only does not. A load R
+    did not make, other content, or another index is not: the run's end check then sets it aside."""
+    end, was = first.get("turn_end"), first.get("load") or {}
+    return bool(end and now and now != end and now == st.get("r_served_load")
+                and now.get("sourceContentSha") and now.get("sourceContentSha") == was.get("sourceContentSha")
+                and ident == (first.get("ident") or {}))
+
+
+# A rerun set aside this many times (the server moved under it) is refused rather than paid for again.
+MAX_SET_ASIDE = 2
+
+
+# The file archive_moved writes into a run it set aside because the server moved under it.
+MOVED_MARK = "set-aside-why.txt"
+
+
+def set_aside_bound(a, label: str, again: str) -> None:
+    """Refuse a run whose label the server moved under MAX_SET_ASIDE times already (archive_moved's mark; a
+    run set aside because it stopped incomplete is not counted): each time its answers were paid for and
+    not counted, and a run the server keeps moving under would be paid for without end."""
+    aside = workdir(a) / "set-aside"
+    n = len([p for p in aside.glob(f"{label}-*") if re.fullmatch(rf"{re.escape(label)}-\d+", p.name)
+             and (p / MOVED_MARK).is_file()]) if aside.is_dir() else 0
+    if n >= MAX_SET_ASIDE:
+        raise Refused(f"{label} was set aside {n} times: the model server loaded again while it ran each time, "
+                      f"so its answers were paid for and not counted. R will not pay for it again.",
+                      f"find what reloads the model server during a run (a watcher, a deploy, another session), "
+                      f"stop it, move {aside}/{label}-* out of {aside}, then {again}")
+
+
+def take_checked(a, st: State, run: pathlib.Path, label: str, again: str, share_it: bool = True) -> None:
+    """The movement check of a run the runner finished (answer_run): a run the server moved under is set
+    aside and R refuses (set_aside_moved); otherwise its mark says it was checked, so a run R stops before
+    recording is taken next time, and it is shared as asked."""
+    mark = (st.get("run_marks") or {}).get(run.name)
+    if mark is None or mark.get("checked"):
+        return
+    moved = moved_during(a, st, mark)
+    if moved:
+        st["run_marks"].pop(run.name, None)
+    else:
+        mark["checked"] = True
+    if moved:
+        set_aside_moved(a, st, run, mark.get("seq"), mark.get("task"), label, mark.get("label") or "", moved,
+                        again)
+    st.save()
+    if share_it and mark.get("share") is not None:
+        share_run(a, run, mark["share"])
+
+
+def share_run(a, run: pathlib.Path, share: bool) -> None:
+    """Share a run R took to the set's [store], by the store's own rule (run_store.after_run). Its words go to
+    stderr: stdout holds only the rows R writes. A store that refuses it is said, not fatal: the run is
+    taken here, and `eval.py push` shares it later."""
+    try:
+        import config
+        import run_store
+        with contextlib.redirect_stdout(sys.stderr):
+            run_store.after_run(config.load(a.set_dir), run, share)
+    except (SystemExit, Exception) as exc:  # noqa: BLE001
+        print(f"# {run.name} was not shared ({exc}). Share it with: eval.py push --set {a.set_dir} "
+              f"--label {run.name}", file=sys.stderr)
+
+
+def set_aside_moved(a, st: State, run: pathlib.Path, seq: int, task: str, label: str, words_: str,
+                    why: str, again: str) -> None:
+    """A measurement the server moved under (moved_during): its step is stopped, its run set aside in
+    <workdir>/set-aside/ (so the next R measure runs it again under the same label, and nothing of it is
+    recorded or compared), and R refuses with why. A run that could not be moved aside is still never
+    recorded: it has no measurement row and no mark, so moved_run_guard sets it aside next time."""
+    if task:  # a repair after the run ended answers with no step open
+        write_step(a, st, seq, "ended", task, command=True, status="stopped", reason="served_model_moved",
+                   run_id=label, label=words_)
+    archive_moved(a, st, run, label, why, again)
+
+
+def archive_moved(a, st: State, run: pathlib.Path, label: str, why: str, again: str) -> None:
+    """Move a run the server moved under to <workdir>/set-aside/, then refuse. Refuses either way."""
+    aside = workdir(a) / "set-aside"
+    try:
+        aside.mkdir(parents=True, exist_ok=True)
+        k = 1
+        while (aside / f"{run.name}-{k}").exists():
+            k += 1
+        run.rename(aside / f"{run.name}-{k}")
+        # Says why, and marks it as a run the server moved under, which set_aside_bound counts.
+        (aside / f"{run.name}-{k}" / MOVED_MARK).write_text(why + "\n")
+    except OSError as exc:
+        raise Refused(f"{label} is not recorded: {why}. R could not move its run out of the runs folder ({exc}), "
+                      f"so it stays in {run}, and R will not record it.",
+                      f"make {aside} a folder R can write (or move {run} out of the runs folder yourself), then "
+                      f"{again}: R moves the run aside first, then runs it again") from None
+    raise Refused(f"{label} is not recorded: {why}. Its answers were paid for but came from more than one model "
+                  f"or index, so they are not counted; the run is kept in {aside / f'{run.name}-{k}'}.",
+                  f"stop whatever saved the model's files or reloaded the server during the run, then {again}: "
+                  f"it runs again on the model served then")
+
+
+def run_part_done(run: pathlib.Path) -> bool:
+    """Whether the runner left anything in `run` (a run stopped for the turn, which --recover continues)."""
+    return run.is_dir() and any(run.iterdir())
+
+
+def moved_run_guard(a, st: State, run: pathlib.Path, label: str, again: str) -> None:
+    """Before a measurement reads or runs `run`, a run.json R finds there is taken only when R checked that
+    the server held one model through it. Its mark (answer_run's, in the state) says whether R checked it:
+    one R stopped before checking is checked now, against the load read before it ran. One with no mark
+    and no measurement row is one R cannot check: the server moved under it and R could not move it aside,
+    or R stopped and the state that held the mark is gone (a resume from rows). It is set aside, and R
+    refuses: the next measurement runs it again."""
+    mark = (st.get("run_marks") or {}).get(run.name)
+    marked = mark is not None
+    if not (run / "run.json").is_file():
+        if run_part_done(run) and not (mark and not mark.get("checked")):
+            # The runner stopped for a turn, and R has no mark from before the run began (a resume from
+            # rows): the answers it has may come from another model, so the run starts again.
+            aside = workdir(a) / "set-aside"
+            k = 1
+            while (aside / f"{run.name}-{k}").exists():
+                k += 1
+            try:
+                aside.mkdir(parents=True, exist_ok=True)
+                run.rename(aside / f"{run.name}-{k}")
+            except OSError as exc:
+                raise Refused(f"{label} stopped part way, and R has no record of the load it began on, so its "
+                              f"answers so far cannot be used. R could not move it out of the runs folder ({exc}).",
+                              f"move {run} to {aside / f'{run.name}-{k}'} yourself (or make {aside} a folder R "
+                              f"can write), then {again}: the run starts again") from None
+            print(f"# {label}: the runner stopped part way, and R has no record of the load it began on: "
+                  f"its answers so far are moved to {aside / f'{run.name}-{k}'} and the run starts again",
+                  file=sys.stderr)
+        elif run_part_done(run):
+            return  # its first turn's mark stays: answer_run checks the whole run against it
+        if marked:
+            st["run_marks"].pop(run.name)
+            st.save()
+        return
+    if marked:
+        take_checked(a, st, run, label, again)
+        return
+    if any(r.get("run_id") == run.name for r in read_rows(a.out, "measurement", workflow_run_id=st.wf)):
+        return
+    archive_moved(a, st, run, label, "R has no check that the model server held one model through it (R "
+                  "stopped before checking it, or could not move it aside when the server moved under it)", again)
 
 
 def wait_for_index(a, st: State) -> bool:
@@ -5951,6 +6654,7 @@ def cmd_measure(a) -> int:
     if kind is None:
         raise Refused(f"R measure has nothing to measure in the {st.task()} task.",
                       "R begin --task measure-quality (or measure-latency) first")
+    pay_owed(a, st, "R measure")
     extra = a.extra[1:] if a.extra[:1] == ["--"] else a.extra
     open_ = st.open_candidate() if kind == "quality" else None
     if open_ and open_[1].get("kind", "quality") == "quality" and not a.rerun and not a.confirm:
@@ -6274,11 +6978,18 @@ def with_cap(a, words: list[str], questions: int) -> list[str]:
     return [*words, "--max-cost-usd", f"{run_cap(a, questions):g}"]
 
 
+def recover_affordable(a, st: State, answers: int) -> bool:
+    """Whether the run's budget has room to answer this many voided answers again."""
+    b = st.get("budget_usd")
+    return not b or answers * answer_cost(a) <= float(b) - spent_usd(a, st)
+
+
 def auto_recover(a, st: State, labels: list[str]) -> None:
     """Answer each voided answer of these runs once more, in place, before
     anyone checks them (`R check --recover`'s answering, run by R measure
     itself). A run with no voided answer is left alone; one with more than
-    half voided is left for R check, which says the harness is broken."""
+    half voided is left for R check, which says the harness is broken, and
+    so is one the run's budget cannot pay to answer again."""
     for label in labels:
         run = run_dir(a, label)
         if not (run / "run.json").is_file():
@@ -6286,6 +6997,11 @@ def auto_recover(a, st: State, labels: list[str]) -> None:
         voided, recovered = voided_attempts(run)
         todo = sorted(q for q in voided if q not in recovered)
         if not todo or 2 * len(voided) > max(len(answered_in(run)), 1):
+            continue
+        if not recover_affordable(a, st, len(todo)):
+            print(f"# {label}: {len(todo)} voided answer(s) not answered again: it would cost about "
+                  f"${len(todo) * answer_cost(a):.2f}, more than the run's budget has left ({budget_line(a, st)}). "
+                  f"R check says they are voided.", file=sys.stderr)
             continue
         meta = json.loads((run / "run.json").read_text())
         print(f"# {label}: answering {len(todo)} voided answer(s) once more before the check: "
@@ -6368,6 +7084,8 @@ def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: 
                          *(["--only", ",".join(p["members"])] if p.get("selection") == "focus" else []), *extra],
                      size)
     rc = 0
+    set_aside_bound(a, label, "R measure again")
+    moved_run_guard(a, st, run, label, "R measure again")
     set_aside_unfinished(a, run, size)
     if not (run / "run.json").is_file():
         task = st.task()
@@ -6376,7 +7094,7 @@ def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: 
         words_ = measure_label(role, cand, p["n"], side, a.slice, confirm=bool(p.get("confirm")),
                                selection=p.get("selection") or "all")
         write_step(a, st, seq, "started", task, command=True, run_id=label, label=words_)
-        rc, _ = call(words, a.env_file)
+        rc = answer_run(a, st, words, run, seq, task, label, words_, "R measure again")
         if not (run / "run.json").is_file():
             if rc in (0, 3):
                 print(f"# {label}: no run.json, so the eval stopped for the turn. Continue next turn: "
@@ -7468,7 +8186,7 @@ def measure_search(a, st: State) -> int:
               file=sys.stderr)
     if sc.totals.get("picked_by") == "none":
         # Said by the answers, not by a setting: no chat model picked the fields. A flag, never a refusal.
-        print("# get_context is serving each target's top 2 measures and top 5 dimensions: no model picks. Set "
+        print("# get_context is serving each target's top 3 measures and top 5 dimensions: no model picks. Set "
               "PUBLISHER_RETRIEVAL_LLM_PROVIDER, _MODEL and _API_KEY to turn the picker on.", file=sys.stderr)
     errored = [i for i in m.items if i.get("error") and not measure_rules.skipped(i)]
     if errored:
@@ -8192,16 +8910,7 @@ def keep_routes(a, store, s):
     return r
 
 
-def edit_stands_on(st: State, base, cand: dict | None) -> list[dict]:
-    """The model versions an edit stands on, nearest first: each quality edit this run kept whose model
-    version was measured (newest first), then the base. Each is {"model": its content hash, "subject":
-    its Subject's id}. The edit's routes start from the nearest that holds routes for a question."""
-    kept = [c for _, c in sorted(kept_quality(st), key=lambda x: -x[0])
-            if c is not cand and c.get("model") and c.get("subject")]
-    return [*({"model": c["model"], "subject": c["subject"]} for c in kept),
-            {"model": base.content_hash, "subject": base.id}]
-
-
+edit_stands_on = loop_rules.edit_stands_on
 def routes_on_edit(a, st: State, store, base, content_hash: str, publisher: str, fields: list | None,
                    cand: dict | None) -> dict | None:
     """After an edit is served, and before anything is scored on it, the golden's routes for its model
@@ -8394,6 +9103,8 @@ def measure_rerun(a, st: State, extra: list[str]) -> int:
                      len(qs))
     rc = 0
     task = st.task()
+    set_aside_bound(a, label, "R measure --rerun again")
+    moved_run_guard(a, st, run, label, "R measure --rerun again")
     set_aside_unfinished(a, run, len(qs))
     if not (run / "run.json").is_file():
         seq = st.next_seq()
@@ -8401,7 +9112,7 @@ def measure_rerun(a, st: State, extra: list[str]) -> int:
         words_ = (f"Rerun {i} of {rerun_count(plan, side)} for candidate {n}, round {plan['round']}, on "
                   + ("the candidate" if side == "candidate" else "its base"))
         write_step(a, st, seq, "started", task, command=True, run_id=label, label=words_)
-        rc, _ = call(words, a.env_file)
+        rc = answer_run(a, st, words, run, seq, task, label, words_, "R measure --rerun again")
         if not (run / "run.json").is_file():
             if rc in (0, 3):
                 print(f"# {label}: no run.json, so the eval stopped for the turn. Continue next turn: "
@@ -8489,7 +9200,7 @@ def record_rows(a, table: str, wf: str) -> list[dict]:
             dirs.insert(0, where["dir"])
     except Refused:
         pass
-    keys, out = SCHEMA[table][0], {}
+    keys, out = kind_of(table)[0], {}
     for d in dirs:
         if pathlib.Path(d).is_dir():
             for r in read_rows(pathlib.Path(d), table, workflow_run_id=wf):
@@ -8509,7 +9220,7 @@ def stored_pin(a, cid: str) -> dict:
     st.update(workflow=wf, candidates={}, checks={})
     events = rebuild_opened(st, R)
     rebuild_candidates(st, R, events)
-    rebuild_replays(st, R, events, {r["run_id"] for r in record_rows(a, "measurement_void", wf)})
+    rebuild_replays(st, R, events, measure_rules.voided_measurements(record_rows(a, "measurement_void", wf)))
     c = next((c for c in st.cands().values() if c["id"] == cid), None)
     if c is None or not c.get("baseline"):
         return {}
@@ -8916,7 +9627,7 @@ def confirm_decision(a, st: State, run: pathlib.Path, sc, base: str | None, cid:
     band, floor = replay_bounds(a, json.loads((run / "run.json").read_text()))
     store = record_store(a, st)
     rows = store.rows("measurement", run_id=base)
-    kind = "beside" if beside else "same_run" if rows and rows[-1].get("workflow_run_id") == st.wf else "baseline"
+    kind = decide_rules.base_kind(beside, bool(rows) and rows[-1].get("workflow_run_id") == st.wf)
     c, d, lists, error = chain.confirm_replay(
         store, run, base, sc, aimed, cid, band, floor, noise=noise, at=now(),
         bookkeeping={"candidate_id": cid, "base_run_id": base, "candidate_run_id": run.name, "base_kind": kind})
@@ -9114,6 +9825,7 @@ def cmd_check(a) -> int:
     if a.abandon:
         return abandon_check(a, st, p)
     if a.recover:
+        pay_owed(a, st, "R check --recover")
         p = recover_check(a, st, p, slices)
     last = (st.get("checks") or {}).get(str(st.get("check_n") or ""))
     if not p and last and "quick" in (last.get("failed") or []):
@@ -9358,6 +10070,7 @@ def recover_check(a, st: State, p: dict | None, slices: dict[str, str]) -> dict:
             print(f"# {label}: no voided answer to answer again" + (
                 f" ({len(voided)} stay voided after their second attempt)" if voided else ""), file=sys.stderr)
             continue
+        budget_refusal(a, st, len(todo) * answer_cost(a), f"answering {len(todo)} voided answer(s) of {label} again")
         meta = json.loads((run / "run.json").read_text())
         print(f"# {label}: answering {len(todo)} voided answer(s) once more: "
               + ", ".join(f"{q} ({voided[q]})" for q in todo), file=sys.stderr)
@@ -9616,16 +10329,7 @@ def tries_line(sides: list[list[dict]]) -> str | None:
     return compare_rules.series_line(readings) + "; " + score_rules.score_line(left, tries=len(sides))
 
 
-def current_check(st: State) -> tuple[int, list[str]]:
-    """The newest check of the current model, and its runs: the confirm check
-    once it kept the edits it measured, else the base's (base_check). What
-    "right" is counted on: every try of it (compare_rules.series_reading)."""
-    cf = st.get("confirm") or {}
-    if cf.get("decided") == "kept" and cf.get("a") and cf.get("b"):
-        return int(cf["check"]), list(cf["a"]) + list(cf["b"])
-    return base_check(st)
-
-
+current_check = loop_rules.current_check
 def tries_of(a, st: State, labels: list[str]) -> dict[str, list]:
     """qid -> each try's outcome over these runs (Score's TRY_OUTCOMES names; None for no outcome)."""
     out: dict[str, list] = {}
@@ -10153,6 +10857,9 @@ def cmd_candidate(a) -> int:
     oc = st.open_candidate()
     if oc:
         raise Refused(f"candidate {oc[1]['id']} is still open.", "R decide, R predict or R reject it first")
+    # A model R owes is served before the next edit starts from it, so its base is that model and no restore
+    # later writes over the new edit (pay_owed refuses when the files changed).
+    pay_owed(a, st, "R candidate")
     skip = (getattr(a, "skip_search", "") or "").strip()
     if skip and kind != "quality":
         raise Refused("--skip-search is for a quality candidate.", "drop --skip-search")
@@ -10585,7 +11292,8 @@ def base_pair(st: State) -> tuple[list[str], str]:
     confirm replay ran after the base, so the base was not replayed beside
     the candidate."""
     runs = [r for r in (st.get("base_replays") or [st.get("baseline_replay")]) if r]
-    if len(runs) < 2:
+    pair = decide_rules.noise_and_base(runs)
+    if pair is None:
         raise Refused(f"the base has one replay ({runs[-1] if runs else None}). One replay cannot measure its own "
                       f"noise, and a first replay on a fresh server is often slow from a cold start.",
                       "R measure once more on the unchanged model: each query's moves between the replays are its "
@@ -10594,7 +11302,7 @@ def base_pair(st: State) -> tuple[list[str], str]:
         print(f"# the base {runs[-1]} was replayed before the last confirm replay: replay the unchanged model "
               f"again (R measure) right before opening this candidate, so its base is beside it.",
               file=sys.stderr)
-    return runs[:-1], runs[-1]
+    return pair
 
 
 def latency_aims(a, st: State, named: list[str]) -> tuple[list[str], str | None]:
@@ -10649,9 +11357,8 @@ def repaired_since(a, c: dict, at: datetime.datetime) -> list[str]:
     """The questions candidate c's decision read whose golden was repaired after it."""
     read = {q.get("qid") for q in decision_questions(a) if q.get("candidate_id") == c["id"]}
     read |= set(c.get("targets") or [])
-    return sorted({g["qid"] for g in stored_rows(a, "golden")
-                   if g.get("status") == "repaired" and g.get("qid") in read
-                   and (parse_at(g.get("at")) or at) > at} | set(c.get("repaired_after_decision") or []))
+    return sorted(decide_rules.repaired_after(read, stored_rows(a, "golden"), at, parse_at)
+                  | set(c.get("repaired_after_decision") or []))
 
 
 def answer_checks(st: State, coming: bool = False) -> int:
@@ -10770,6 +11477,9 @@ def reopen_candidate(a, st: State) -> int:
         raise Refused(f"nothing {c['id']} was decided on has changed since {at.isoformat()}: the same keep rule "
                       f"(version {ver}) and no golden it read repaired since.",
                       "open a new candidate if the edit is different; rerunning the same decision is not a reason")
+    # A model R owes (a serve after the decision that failed) is served before the candidate opens again:
+    # later its reruns serve its own sides, and nothing serves the owed model over them.
+    pay_owed(a, st, f"R candidate --reopen {c['id']}")
     if repaired:
         rejudge_reopened(a, st, c, repaired, len(c.get("reopened") or []) + 1)
     c["last"] = "open"
@@ -10866,7 +11576,7 @@ def base_findings(a, labels: list[str]) -> list[dict] | None:
                 e.get("kind") == "issue" for e in events)
             found += propose_rules.open_findings(events, kind="quality")
             continue
-        stored = stored if stored is not None else stored_rows(a, "issue")
+        stored = stored if stored is not None else issue_rows(a)
         by_id: dict[str, dict] = {}
         for r in stored:
             if r.get("run_id") == label:
@@ -10888,7 +11598,8 @@ def rejected_edits(a) -> list[dict]:
     # A candidate is dropped when its latest event says so (a reopened one is open again).
     last: dict[str, str] = {}
     for e in sorted(stored_rows(a, "candidate_event"), key=lambda e: str(e.get("at") or "")):
-        last[e.get("candidate_id")] = e.get("event")
+        if e.get("event") not in SERVE_EVENTS:
+            last[e.get("candidate_id")] = e.get("event")
     rejected = {c for c, ev in last.items() if ev == "dropped"}
     # "dropped": attempts.same_edit's word for an edit not kept.
     rows = [{"at": r.get("at"), "what": r.get("candidate_id"), "outcome": "dropped",
@@ -11065,6 +11776,8 @@ def cmd_decide(a) -> int:
         raise audit_refusal(exc, "no candidate is decided") from exc
     if read:
         raise void_refusal(a, st, "No candidate is decided.")
+    # Before any rerun serves the side it wants: a model R owes is served first, or R decide refuses.
+    pay_owed(a, st, "R decide")
     oc = st.open_candidate()
     cf = st.get("confirm") or {}
     if not oc and cf and not cf.get("decided"):
@@ -11245,9 +11958,15 @@ def cmd_decide(a) -> int:
         # base again.
         if c["last"] != "kept" and sd is not None and sd["result"] != "dropped":
             # The edits kept at search stand (kept, or not yet confirmed): the base is still them.
-            serve_tree(a, st, c, c.get("base_tree"), covered[-1]["id"])
+            ok = serve_tree(a, st, c, c.get("base_tree"), covered[-1]["id"])
+            model = ("candidate", covered[-1]["id"], c.get("base_tree"))
         else:
-            serve_model(a, st, c, "candidate" if c["last"] == "kept" else "baseline")
+            side = "candidate" if c["last"] == "kept" else "baseline"
+            ok = serve_model(a, st, c, side)
+            model = model_of(st, c, side)
+        if not ok:
+            # The model this serve tried, exactly, so the debt is paid with it whatever c is later.
+            owe_model(a, st, *model, f"the model the run goes on from after {c['id']} was decided")
     after_decision(a, st, c, read_result(result))
     return 0
 
@@ -11335,7 +12054,17 @@ def serve_tree(a, st: State, c: dict, tree: str | None, under: str) -> bool:
         c["serving"] = "baseline"
         st.save()
         print(f"# serving the base of {c['id']}: the edits kept at search, up to {under}", file=sys.stderr)
+    else:
+        serving_unknown(st, c)
     return ok
+
+
+def serving_unknown(st: State, c: dict) -> None:
+    """A serve of candidate c failed. Its files may be written already and the server not seen to take
+    them up, so neither side is said served (`unknown`): the next serve of either side is made, and R end
+    puts the edit back rather than take it as back already."""
+    c["serving"] = "unknown"
+    st.save()
 
 
 def serve_before(a, st: State, c: dict) -> bool:
@@ -11494,6 +12223,12 @@ def write_tree(a, tree: str) -> bool:
 # How long R waits for a watching server to take up files R wrote, and between two looks.
 WATCH_ADOPT_S = 60.0
 WATCH_ADOPT_PAUSE_S = 0.25
+# A load R has not seen this tree served as before must hold this long before R takes it: a burst of saves
+# makes a watching server load twice, and the first load may have read the files half written.
+WATCH_SETTLE_S = 1.0
+# How long a watching server may go on serving the load from before R wrote before R asks it to reload: a
+# write that changes no file the server recompiles for (a data file) never makes a new load.
+WATCH_QUIET_S = 5.0
 
 
 def served_load(a, st: State) -> dict | None:
@@ -11512,56 +12247,171 @@ def served_load(a, st: State) -> dict | None:
         return None
 
 
-def reload_target(a, st: State, was: dict | None = None) -> None:
-    """Make the model server read the target's files again, once. A server that watches the environment
-    recompiles a saved file by itself and builds its index: asking it to reload as well starts a second
-    build over the first (paid run 10: 22 builds on one server, five within seconds). So the reload is sent
-    only to a server that does not watch, or whose watch mode cannot be read. R measure waits for the index.
+def served_shas(st: State) -> dict:
+    """The content hash (`sourceContentSha`) the server served each model tree as, once R saw it served.
+    The hash is a function of the bytes the server read, so a tree served again must come back with it."""
+    return st.setdefault("served_shas", {})
 
-    A watching server takes the files up a moment after they are saved, and serves the load it had until
-    then. `was` is what it served before R wrote them (served_load): R waits until it serves another load,
-    up to WATCH_ADOPT_S, so the model is not said to be served while the one before still answers. Past
-    the bound R says so and goes on: a save that does not compile keeps the earlier load, and the
-    measurement's own guards refuse a stale package."""
+
+def reload_target(a, st: State, tree: str | None = None, was: dict | None = None,
+                  force: bool = False) -> str | None:
+    """Make the model server serve the target's files, which hold `tree`. None once the server is seen to
+    serve it, or when eval.toml names no server; otherwise why not, for the caller to refuse on.
+
+    A server that watches the environment recompiles a saved file by itself and builds its index: asking it
+    to reload as well starts a second build over the first (paid run 10: 22 builds on one server, five
+    within seconds). So the reload is sent only to a server that does not watch, or whose watch mode cannot
+    be read; its reply carries the content hash of what it read. A watching server is waited for instead
+    (adopted). Either way, a tree R saw served before must come back with the content hash it had then.
+    `force` sends the reload to a watching server too: for a write R could not see served before
+    (write_and_reload), where there is no load from before the write left to wait past."""
+    target = st.get("target")
     try:
         import config
         cfg = config.load(a.set_dir)
         if not cfg.path:
-            return
+            return None
         base, env = cfg.model_publisher(), cfg.get("model", "environment")
         try:
-            watch = publisher_rest.get_json(base, "api/v0/watch-mode/status")
+            watched = None if force else watched_environment(base)
         except (OSError, ValueError):
-            watch = None
-        if isinstance(watch, dict) and watch.get("enabled") and watch.get("environmentName") == env:
-            if was:
-                deadline = time.monotonic() + WATCH_ADOPT_S
-                while True:
-                    now = publisher_rest.package_identity(base, env, st.get("target"))
-                    if now and now != was:
-                        return
-                    if time.monotonic() >= deadline:
-                        break
-                    time.sleep(WATCH_ADOPT_PAUSE_S)
-                print(f"# {st.get('target')}: the watching server still serves the load it had before its "
-                      f"files were written ({WATCH_ADOPT_S:.0f} s): a save that does not compile keeps the "
-                      f"earlier model. GET {base.rstrip('/')}/api/v0/status names it under loadErrors",
-                      file=sys.stderr)
-            return
-        publisher_rest.get_json(base, f"api/v0/environments/{env}/packages/{st.get('target')}?reload=true")
+            watched = None
+        if watched == env:
+            return adopted(a, st, base, env, tree, was)
+        return reload_read(st, base, env, tree)
     except Exception as exc:  # noqa: BLE001
-        print(f"# reload of {st.get('target')} not confirmed ({exc}); watch mode reloads saved files",
-              file=sys.stderr)
+        return f"the reload of {target} was not confirmed ({exc})"
+
+
+def reload_read(st: State, base: str, env: str, tree: str | None) -> str | None:
+    """Ask the server to reload the target: the reply carries the content hash of the files it read then.
+    None when that is `tree`'s (or `tree` was never seen served, and the hash is learned as its own);
+    otherwise why not. Raises when the server does not answer."""
+    target = st.get("target")
+    got = publisher_rest.get_json(base, f"api/v0/environments/{env}/packages/{target}?reload=true")
+    sha = got.get("sourceContentSha") if isinstance(got, dict) else None
+    known = served_shas(st).get(tree) if tree else None
+    if known and sha and sha != known:
+        return (f"the reload of {target} serves content {sha[:12]}, and model tree {tree[:12]} was served "
+                f"as {known[:12]}: the server did not read the files R wrote")
+    if tree and sha:
+        served_shas(st)[tree] = sha
+        st.save()
+    return None
+
+
+def adopted(a, st: State, base: str, env: str, tree: str | None, was: dict | None) -> str | None:
+    """Wait, up to WATCH_ADOPT_S, for a watching server to serve `tree`, which R just wrote over the load
+    `was` (None when R wrote nothing: the files held it already, so only a known content hash is checked).
+    None once it does; otherwise why not.
+
+    A watching server serves the load it had until it takes the files up a moment after the save. A new
+    load proves a load happened, not what it read, so R checks its content: a tree R saw served before must
+    come back with the content hash it had then (the reload path, reload_target, holds the same rule), and
+    a tree new to R must hold for WATCH_SETTLE_S. The content hash of a tree R has never seen served is not
+    known beforehand (the server hashes the files it serves, and no route says which), so that last check
+    is the one a first serve rests on. A new tree that comes back with another tree's hash is either a load
+    of the files before R wrote them (a second load from a burst of saves) or a tree that serves the same
+    content: the hash covers only the files the server serves (models, skills, the manifest's
+    declarations), and the tree every file of the model's folder, so two trees that differ in a data file
+    share one hash. R cannot tell which from the hash, so it asks the server to reload (reload_read), which
+    reads the files as they are now and says what it read: the rule of a server that does not watch. The
+    same reload is sent when the server still serves the load from before the write after WATCH_QUIET_S:
+    a write that changes only a file the server does not recompile for (a data file) makes no new load, and
+    a save that does not compile makes the reload fail, which R refuses on."""
+    target = st.get("target")
+    shas = served_shas(st)
+    known = shas.get(tree) if tree else None
+    if was is None and not known:
+        return None  # nothing written, and nothing known to check what is served against
+    others = {v for k, v in shas.items() if k != tree}
+    start = time.monotonic()
+    deadline = start + WATCH_ADOPT_S
+    held = since = None
+    last = None
+    while True:
+        now = publisher_rest.package_identity(base, env, target) or None
+        last = now or last
+        sha = (now or {}).get("sourceContentSha")
+        if now and (was is None or now != was) and sha:
+            if known:
+                if sha == known:
+                    return None
+            elif sha in others:
+                return reload_read(st, base, env, tree)
+            else:
+                if now != held:
+                    held, since = now, time.monotonic()
+                if time.monotonic() - since >= WATCH_SETTLE_S:
+                    if tree:
+                        shas[tree] = sha
+                        st.save()
+                    return None
+        else:
+            # An unreadable answer, or one that is not the new load, ends the hold: the settle interval counts
+            # only looks in a row that each saw the same new load.
+            held = since = None
+            if was is not None and now == was and time.monotonic() - start >= WATCH_QUIET_S:
+                try:
+                    return reload_read(st, base, env, tree)
+                except Exception as exc:  # noqa: BLE001
+                    return (f"the watching server still serves the load it had before R wrote {target}'s files "
+                            f"({WATCH_QUIET_S:.0f} s), and R's own reload of it failed ({exc}): a save that "
+                            f"does not compile keeps the earlier model. GET {base.rstrip('/')}/api/v0/status "
+                            f"names it under loadErrors")
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(WATCH_ADOPT_PAUSE_S)
+    sha = (last or {}).get("sourceContentSha")
+    status = f"GET {base.rstrip('/')}/api/v0/status names a save that did not compile under loadErrors"
+    if not last:
+        return f"the watching server did not say what it serves for {target}"
+    if was is not None and last == was:
+        return (f"the watching server still serves the load it had before R wrote {target}'s files "
+                f"({WATCH_ADOPT_S:.0f} s): a save that does not compile keeps the earlier model. {status}")
+    if known:
+        return (f"the watching server serves {target} as content {(sha or '?')[:12]}, and model tree "
+                f"{(tree or '?')[:12]} was served as {known[:12]}: it does not hold the model R wrote "
+                f"({WATCH_ADOPT_S:.0f} s). {status}")
+    return (f"the watching server's load of {target} did not hold still for {WATCH_SETTLE_S:.0f} s "
+            f"within {WATCH_ADOPT_S:.0f} s")
 
 
 def write_and_reload(a, st: State, tree: str) -> bool:
-    """Make the model's files those of `tree` (write_tree) and have the model server read them
-    (reload_target, which waits for a watching server to take them up when a file changed). False when
-    the files could not be written."""
-    was = served_load(a, st) if snapshot_tree(a) != tree else None
+    """Make the model's files those of `tree` (write_tree) and have the model server serve them
+    (reload_target). False, with the reason said, when the files could not be written or the server is
+    not seen to serve them: the caller must not take the model as served.
+
+    A write R could not see served stays in the state (`unconfirmed_write`) until it is. Asked again for the
+    same tree, the files already hold it, so there is no write to wait past: R sends the target a reload of
+    its own, which reads the files as they are and says what it read, rather than take files that match as
+    a model served (a watching server that has not taken them up still serves the model before)."""
+    wrote = snapshot_tree(a) != tree
+    unconfirmed = (st.get("unconfirmed_write") or {}).get("tree") == tree
+    was = served_load(a, st) if wrote else None
+    if wrote:
+        # Kept before the first file is written: a write that stops half way is not served either.
+        st["unconfirmed_write"] = {"tree": tree}
+        st.save()
     if not write_tree(a, tree):
+        print(f"# the model's files could not be made model tree {tree[:12]} (git in the model's repository)",
+              file=sys.stderr)
         return False
-    reload_target(a, st, was) if was else reload_target(a, st)
+    if wrote and was is None and served_shas(st).get(tree) is None and served_load(a, st) is not None:
+        # The server answers now but did not before the write: R cannot tell its next load from the last.
+        print(f"# {st.get('target')}: not served: the model server did not say what it served before R wrote "
+              f"model tree {tree[:12]}, so R cannot tell the load of it from the one before. Fix: check the "
+              f"server answers, then serve it again", file=sys.stderr)
+        return False
+    # A reload of R's own reads the files and says what it read: for a write R could not see served (asked
+    # again with the files matching it), and for a write over a server that did not say what it served
+    # before, which has no load from before the write to wait past.
+    why = reload_target(a, st, tree, was, (unconfirmed and not wrote) or (wrote and was is None))
+    if why:
+        print(f"# {st.get('target')}: not served: {why}", file=sys.stderr)
+        return False
+    if st.pop("unconfirmed_write", None) is not None:
+        st.save()
     return True
 
 
@@ -11596,6 +12446,20 @@ def serve_model(a, st: State, c: dict, side: str) -> bool:
     run."""
     if side == "candidate" and not c.get("cand_tree"):
         record_tree(a, st, c)
+    ok = serve_as(a, st, *model_of(st, c, side))
+    if ok:
+        c["served_by_r"] = True
+        c["serving"] = side
+        st.save()
+        print(f"# serving {'the candidate' if side == 'candidate' else 'its base'} of {c['id']}", file=sys.stderr)
+    else:
+        serving_unknown(st, c)
+    return ok
+
+
+def model_of(st: State, c: dict, side: str) -> tuple[str, str, str | None]:
+    """The model serve_model serves for candidate c's `side`, as serve_as takes it: the serve command's side,
+    the candidate it is asked for, and the git tree written back without one."""
     under = base_candidate_of(st, c) if side == "baseline" and c.get("id") else None
     if side == "candidate":
         tree = c.get("cand_tree")
@@ -11604,14 +12468,7 @@ def serve_model(a, st: State, c: dict, side: str) -> bool:
     else:  # the model before any edit of this workflow run: where its first candidate started
         first = min(st.cands().items(), key=lambda kv: int(kv[0]), default=(None, {}))[1]
         tree = first.get("base_tree") or c.get("base_tree")
-    as_side, who = ("candidate", under["id"]) if under else (side, c["id"])
-    ok = serve_as(a, st, as_side, who, tree)
-    if ok:
-        c["served_by_r"] = True
-        c["serving"] = side
-        st.save()
-        print(f"# serving {'the candidate' if side == 'candidate' else 'its base'} of {c['id']}", file=sys.stderr)
-    return ok
+    return ("candidate", under["id"], tree) if under else (side, c["id"], tree)
 
 
 def serve_as(a, st: State, side: str, who: str, tree: str | None) -> bool:
@@ -11621,8 +12478,14 @@ def serve_as(a, st: State, side: str, who: str, tree: str | None) -> bool:
     cmd = serve_command(a)
     if cmd:
         rc, _ = call(["sh", "-c", cmd.format(side=side, candidate=who, tree=tree or "")], a.env_file)
-        return rc == 0
-    return bool(tree) and write_and_reload(a, st, tree)
+        ok = rc == 0
+    else:
+        ok = bool(tree) and write_and_reload(a, st, tree)
+    if ok:
+        # The load R's own serve left: a run continued across turns may span it (answer_run).
+        st["r_served_load"] = served_load(a, st)
+        st.save()
+    return ok
 
 
 def serve_for_confirm(a, st: State, side: str, top: dict) -> bool:
@@ -11670,6 +12533,11 @@ def confirm_reruns(a, st: State, cf: dict, kept: list[dict], want: dict[str, int
     if not top.get("cand_tree"):
         record_tree(a, st, top)  # the kept edits as they are now, to serve again afterwards: on its row too
     if not serve_for_confirm(a, st, "baseline", top):
+        # R may have written the model before the edits already: the kept edits are served again, or R owes
+        # them and nothing is measured until they are.
+        if not serve_for_confirm(a, st, "candidate", top):
+            owe_model(a, st, "candidate", top["id"], top.get("cand_tree"),
+                      f"the model with the kept edits ({top['id']})")
         return False
     print(f"# confirm check {cf['check']}: rerunning {len(want)} held-out question(s) on the model before the "
           f"edits, round {round_} of {MAX_RERUN_ROUNDS} ({len(plan)} run(s)); R serves each model.", file=sys.stderr)
@@ -11683,13 +12551,17 @@ def confirm_reruns(a, st: State, cf: dict, kept: list[dict], want: dict[str, int
             run = run_dir(a, label)
             words = with_cap(a, [*eval_run(a, label), "--skip-golden-check", "--no-coverage", "--parallel", "5",
                                  "--recover", "--only", ",".join(qs)], len(qs))
+            set_aside_bound(a, label, "R decide again")
+            moved_run_guard(a, st, run, label, "R decide again")
             set_aside_unfinished(a, run, len(qs))
             seq = st.next_seq()
             st.save()
             said = (f"Rerun {i} of {len(plan)} for confirm check {cf['check']}, round {round_}, on the model "
                     f"before the edits")
             write_step(a, st, seq, "started", task, command=True, run_id=label, label=said)
-            rc, _ = call(words, a.env_file)
+            # The same check as every other measurement: a run the server moved under is set aside and R
+            # refuses (the kept edits are served again below, whatever happened).
+            rc = answer_run(a, st, words, run, seq, task, label, said, "R decide again")
             done = (run / "run.json").is_file()
             write_step(a, st, seq, "ended", task, command=True, status="done" if rc == 0 and done else "stopped",
                        reason="" if rc == 0 and done else f"exit {rc}", run_id=label, label=said)
@@ -11705,8 +12577,9 @@ def confirm_reruns(a, st: State, cf: dict, kept: list[dict], want: dict[str, int
     finally:
         # Whatever happened, the model the run goes on from is the kept edits.
         if not serve_for_confirm(a, st, "candidate", top):
-            print(f"# R could not serve the kept edits again after the reruns: put {top['id']}'s edit back in the "
-                  f"model's files and reload before anything else is measured.", file=sys.stderr)
+            # The next command that serves or measures serves them first, or refuses.
+            owe_model(a, st, "candidate", top["id"], top.get("cand_tree"),
+                      f"the model with the kept edits ({top['id']})")
     cf["rounds"] = round_
     st.save()
     return True
@@ -11726,6 +12599,11 @@ def fill_reruns(a, st: State, n: int, c: dict) -> bool:
             break
         side = nxt[0]
         if c.get("serving") != side and not serve_model(a, st, c, side):
+            if serve_command(a) or model_repo(a):
+                raise Refused(f"R could not serve the {side} of {c['id']} for its rerun (the line above says "
+                              f"why); nothing was measured.",
+                              "fix what the line above names (the serve command, git in the model's "
+                              "repository, or the model server), then R decide again")
             if nxt == ("candidate", 1) or nxt[1] == 1:
                 print("# R cannot serve each model itself here (no $R_SERVE, no [model] repo): "
                       "you serve each before its rerun.", file=sys.stderr)
@@ -12057,8 +12935,8 @@ def decision_questions(a) -> list[dict]:
                                                        "candidate_passes"))
             out.append({**q, "candidate_id": d.get("candidate_id"), "round": d.get("round"),
                         "target": d.get("target"), "split": i.get("split") or "",
-                        "base_attempts": bt, "base_failed": None if bt is None else bt - (bp or 0),
-                        "candidate_attempts": ct, "candidate_failed": None if ct is None else ct - (cp or 0),
+                        "base_attempts": bt, "base_failed": decide_rules.not_passed(bt, bp),
+                        "candidate_attempts": ct, "candidate_failed": decide_rules.not_passed(ct, cp),
                         "base_fails": num(i.get("base_fails")), "candidate_fails": num(i.get("candidate_fails"))})
     return out
 
@@ -13120,6 +13998,17 @@ def cmd_override(a) -> int:
         raise Refused(said, fix or "--outcome right") from exc
     if not a.reviewer or not (a.why or "").strip():
         raise Refused("an override names who decided and why.", "--reviewer <name> --why '<one line>'")
+    # The answer's stored outcome is filled from this out folder's rows (write_facts). A hosted run's folder holds
+    # its own runs only: an override of an earlier run would be stored and change nothing anyone reads.
+    out = pathlib.Path(a.out)
+    if not holds_whole_record(out) and not read_rows(out, "measurement", run_id=a.run):
+        mine = sorted({m["run_id"] for m in read_rows(out, "measurement")})
+        raise Refused(f"run {a.run} was not measured by this workflow run, and on a hosted record R fills an "
+                      f"answer's stored outcome from this run's own rows. The override would be stored, but "
+                      f"{a.run}'s answers, counts and page would not change.",
+                      "override an answer of a run this workflow measured ("
+                      + (", ".join(mine) if mine else "none yet") + "). An earlier run of a hosted record "
+                      "cannot be corrected from a later run")
     n = int(st.get("override_n", 0)) + 1
     st["override_n"] = n
     st.save()
@@ -13665,8 +14554,18 @@ def cmd_repair(a) -> int:
         raise Refused(f"candidate {oc[1]['id']} is open, and a golden or rubric change never shares a candidate "
                       f"with a model edit.", "R decide or R reject it, then repair; the repair is measured "
                       "on its own")
+    if question and oc and oc[1].get("kind") == "quality":
+        # A reworded question is answered again on the base, and the model's files hold the open candidate's
+        # edit (served by R or written by the conductor): the answers would come from the edit, or the base
+        # would be written over it.
+        raise Refused(f"candidate {oc[1]['id']} is open, and a reworded question is answered again on the base, "
+                      f"which would be served over its edit.", "R decide or R reject it, then reword the question")
     changed = ("held" if a.hold else "retired" if a.retire else "question" if question
                else "key" if moved else "rename" if rename else "rubric")
+    if changed == "question":
+        # A reworded question is answered again on the model served now: the model the run owes is served
+        # first, or the repair refuses before it stores anything.
+        pay_owed(a, st, "R repair")
     needs = repair_needs(a, old, changed)
     note = {"reason": reason, "workflowRun": wf, "changed": changed,
             **({"reading": " ".join(a.reading.split())} if rubric_moved else {}),
@@ -14156,7 +15055,9 @@ def reanswer_base(a, st: State, qid: str, k: int, reason: str) -> None:
     is kept as it was. Nothing else is answered again. Each run answers it
     on the model it measured: after a kept edit, the baseline check of every
     question measured the model before it, which R serves for those runs
-    and then serves the kept edits again."""
+    and then serves the kept edits again. Each answer is checked like every
+    measurement (answer_run): one the server moved under is set aside, that
+    run sets the question aside, and R refuses once the others are done."""
     import shutil
     from ledger import read_jsonl
     m = dict(st.get("rejudged") or {})
@@ -14165,23 +15066,49 @@ def reanswer_base(a, st: State, qid: str, k: int, reason: str) -> None:
     now_ = set(rejudged(st, st.get("base_labels") or (bck.get("a") or []) + (bck.get("b") or [])))
     labels = list(dict.fromkeys(rejudged(st, base_labels_now(st))))
     labels.sort(key=lambda lab: lab not in now_)  # the served model's runs first
-    back = None
+    back = origin = None
+    ready = False  # whether the index of the model served now was read (search_ready)
+    moved: list[str] = []
     try:
         for lab in labels:
             src = run_dir(a, lab)
             if not (src / "run.json").is_file():
                 continue
-            if lab not in now_ and back is None:
-                back = serve_origin_model(a, st) or {}
-                if back:
-                    # Held before the wait, so a refused index still serves
-                    # the kept edits again below.
-                    search_ready(a, st)
+            if lab not in now_ and origin is None:
+                got = serve_origin_model(a, st)
+                origin, back = got is not False, got or None
+                # A model R served is read again; `back` is held before the read, so a refused index
+                # still serves the kept edits again below.
+                ready = ready and not back
+            if lab not in now_ and not origin:
+                # Its answer would come from another model and be read as this run's.
+                print(f"# {lab}: {qid} not answered again: the model it measured could not be served; that run "
+                      f"sets the question aside", file=sys.stderr)
+                continue
+            if not ready:
+                search_ready(a, st)
+                ready = True
             tiny, new = f"{lab}-rq{k}a", f"{lab}-rq{k}"
             budget_refusal(a, st, answer_cost(a), f"answering the reworded {qid} again")
-            rc, _ = call(with_cap(a, [*eval_run(a, tiny), "--only", qid,
-                                      "--skip-golden-check", "--no-coverage"], 1), a.env_file)
             t = run_dir(a, tiny)
+            # A step's command when a step is open; a repair after the run ended has none to write.
+            task, seq = (st.get("step") or {}).get("task"), st.next_seq()
+            st.save()
+            said = f"{qid} answered again after it was reworded, on the model {lab} measured"
+            if task:
+                write_step(a, st, seq, "started", task, command=True, run_id=tiny, label=said)
+            try:
+                rc = answer_run(a, st, with_cap(a, [*eval_run(a, tiny), "--only", qid, "--skip-golden-check",
+                                                    "--no-coverage"], 1), t, seq, task, tiny, said,
+                                "measure")
+            except Refused as exc:
+                moved.append(str(exc).split("\nFix:")[0].removeprefix("Refused: "))
+                print(f"# {lab}: {qid} not answered again: the server moved while it ran; that run sets the "
+                      f"question aside", file=sys.stderr)
+                continue
+            if task:
+                write_step(a, st, seq, "ended", task, command=True, status="done" if rc == 0 else "stopped",
+                           reason="" if rc == 0 else f"exit {rc}", run_id=tiny, label=said)
             if rc != 0 or not (t / "events.jsonl").is_file():
                 print(f"# {lab}: {qid} not answered again (exit {rc}); that run sets the question aside", file=sys.stderr)
                 continue
@@ -14198,27 +15125,34 @@ def reanswer_base(a, st: State, qid: str, k: int, reason: str) -> None:
             m[lab] = new
             done += 1
     finally:
-        if back and not serve_model(a, st, back, "candidate"):
-            # Every measurement from here would measure the model before the
-            # kept edits: served_guards refuses until they are served again.
-            st["kept_unserved"] = back["id"]
-            st.save()
-            print(f"# the kept edits ({back['id']}) could not be served again after {qid}'s answers on the "
-                  f"model before them: R measures nothing until they are", file=sys.stderr)
+        # R repair refuses a reworded question while a candidate is open, so the model served before the
+        # answers is the kept edits.
+        if back:
+            # Every measurement from here would measure the model before the kept edits: R owes them until
+            # they are served again.
+            serve_kept_edits(a, st, back)
     map_copies(a, st, m, [qid])
     st.setdefault("repairs", []).append({"qid": qid, "changed": "question", "reason": reason, "at": now(),
                                          "base_runs": done})
     st.save()
     print(f"# {qid}: reworded, so the base answered it again: {done} run(s), that question alone", file=sys.stderr)
+    if moved:
+        raise Refused(f"{qid}'s new wording is stored, but the server moved while it was answered again for "
+                      f"{len(moved)} run(s), so those answers are set aside and those runs set the question "
+                      f"aside. " + " ".join(moved),
+                      "stop whatever saved the model's files or reloaded the server before the next "
+                      "measurement; nothing needs running again for this repair")
 
 
-def serve_origin_model(a, st: State) -> dict | None:
+def serve_origin_model(a, st: State) -> dict | bool | None:
     """Serve the model the baseline check of every question measured: the
     base of this run's first candidate, or, once a confirm check kept the
     search edits, those edits (origin_candidate). Returns the kept candidate whose
     edits to serve again afterwards; None when R cannot serve models itself
-    here, and the runs are then answered on the model served now (said).
-    The caller waits for the index after holding what it returns."""
+    here, and the runs are then answered on the model served now (said);
+    False when R tried to serve it and could not, and the runs are not
+    answered (their answers would come from another model). The caller
+    waits for the index after holding what it returns."""
     first = min(st.cands().items(), key=lambda kv: int(kv[0]), default=(None, None))[1]
     kept = next((c for c in st.cands().values() if c["id"] == st.get("base_candidate")), None)
     under = origin_candidate(st)
@@ -14231,8 +15165,8 @@ def serve_origin_model(a, st: State) -> dict | None:
             st.save()
         if not serve_model(a, st, under, "candidate"):
             print(f"# the kept edits the baseline check measured ({under['id']}) could not be served: its runs "
-                  f"answer the reworded question on the model served now", file=sys.stderr)
-            return None
+                  f"do not answer the reworded question", file=sys.stderr)
+            return put_kept_back(a, st, kept)
         return kept
     if not first or not kept or not first.get("base_tree"):
         print("# the baseline check measured the model before the kept edits, and R cannot serve it here: "
@@ -14242,10 +15176,18 @@ def serve_origin_model(a, st: State) -> dict | None:
         record_tree(a, st, kept)  # the model served now: the kept edits
         st.save()
     if not serve_model(a, st, {"id": first["id"], "base_tree": first["base_tree"]}, "baseline"):
-        print("# the model before the kept edits could not be served: the baseline check's runs answer the "
-              "reworded question on the model served now", file=sys.stderr)
-        return None
+        print("# the model before the kept edits could not be served: the baseline check's runs do not answer "
+              "the reworded question", file=sys.stderr)
+        return put_kept_back(a, st, kept)
     return kept
+
+
+def put_kept_back(a, st: State, kept: dict) -> bool:
+    """After a model before the kept edits could not be served, R may have written its files already: the
+    kept edits are served again now, or, when they cannot be, R owes them (serve_kept_edits). Returns False:
+    the model asked for was not served."""
+    serve_kept_edits(a, st, kept)
+    return False
 
 
 def append_cases(src: pathlib.Path, dst: pathlib.Path) -> int:
@@ -14339,8 +15281,7 @@ def cmd_options(a) -> int:
                 **{c: yes.get(d.get(c)) for c in ("meets", "closest", "chosen")}}
                 for d in csv.DictReader(f) if d.get("option") and d.get("domain")])
     write(a.out, "source_size", f"{st.wf}_ss{st['option_n']}{resumed_tag(st)}", simulation_sizes(a, st))
-    write(a.out, "price_card", f"{st.wf}_pc{st['option_n']}{resumed_tag(st)}",
-          [{**base_row(st), "at": now(), **costmodel.price_card(priced_with(a))}])
+    write_workflow_row(a, st, {"price_card_at": now(), **costmodel.price_card(priced_with(a))})
     st.save()
     names = [r.get("option") or "?" for r in rows]
     print(f"# recorded {len(rows)} option{'s' if len(rows) != 1 else ''} from {a.simulation.name} "
@@ -14452,7 +15393,7 @@ def merge_sql(table: str, inputs: list[pathlib.Path], old: pathlib.Path | None, 
         parts.append(f"select {typed_columns(table, True)}, {i} as __o, row_number() over () as __n "
                      f"from read_csv({sql_text(f)}, all_varchar = true, header = true)")
     if not parts:
-        nulls = ", ".join(f'null as "{c}"' for c in columns(table))
+        nulls = ", ".join(f'null as "{c}"' for c in table_columns(table))
         parts.append(f"select {typed_columns(table, False)}, 0 as __o, 0 as __n from (select {nulls}) where false")
     keys = ", ".join(f'"{k}"' for k in LOAD_KEYS[table])
     union = "\n  union all by name\n  ".join(parts)
@@ -14502,7 +15443,7 @@ def missing_columns(stored: list[tuple[str, pathlib.Path]]) -> dict[str, list[st
     lacks = {}
     for table, f in stored:
         got = have.get(str(f))
-        cols = [c for c in columns(table) if c != "key" and got is not None and c not in got]
+        cols = [c for c in table_columns(table) if c != "key" and got is not None and c not in got]
         if cols:
             lacks[table] = cols
     return lacks
@@ -14625,7 +15566,7 @@ def cmd_flush(a) -> int:
             print("# nothing written since the last flush", file=sys.stderr)
             return 0
         try:
-            tables = local_load(auto["dir"], [a.out / f for f in pending])
+            tables = local_load(auto["dir"], [a.out / f for f in pending], a.out)
         except OSError as exc:
             # Nothing is marked flushed: the next flush stores it all again.
             print(f"# the batches could not be stored: {exc}", file=sys.stderr)
@@ -14658,7 +15599,7 @@ def cmd_flush(a) -> int:
     load = a.out / "load"
     load.mkdir(parents=True, exist_ok=True)
     groups = batches_by_table([a.out / f for f in pending])
-    jobs = [(t, files, None, load / f"{table_name(t, flush_batch(st, n, t))}.parquet") for t, files in groups.items()]
+    jobs = [(t, files, None, load / f"{table_name(t, flush_batch(st, n, t), stored=True)}.parquet") for t, files in groups.items()]
     write_parquet(jobs)
     lines = [load_line(dst, t, merged_rows(t, files)) for t, files, _, dst in jobs]
     st["flush_n"] = n
@@ -14782,20 +15723,48 @@ def store_file(store: pathlib.Path, table: str) -> pathlib.Path:
     return store / pathlib.PurePosixPath(record_tables("local")[table][2]).name
 
 
-def local_load(store: pathlib.Path, files: list[pathlib.Path]) -> list[str]:
+def local_load(store: pathlib.Path, files: list[pathlib.Path], out: pathlib.Path | None = None) -> list[str]:
     """Merge CSV batches into the local store, in one DuckDB run: each
     table's batches, in the order given, into <store>/<table>.parquet by key
     (a later row replaces an earlier one), typed from SCHEMA. A table with no
     file yet gets an empty one, so every source of the model reads a file.
     Returns the tables changed. The store's lock is held from the read to the
-    last replace (store_lock), so two writers at once both land."""
+    last replace (store_lock), so two writers at once both land.
+
+    `out` is the folder the batches came from. Its facts were worked out from
+    its own rows (write_facts). When the store holds a workflow run of its
+    targets that `out` does not (two runs written to two folders, pushed to one
+    store), the facts that span runs were worked out from part of the record:
+    they are worked out again over the whole store, under the same lock."""
     store.mkdir(parents=True, exist_ok=True)
     groups = batches_by_table(files)
     with store_lock(store):
         jobs = [(t, groups.get(t, []), store_file(store, t), store_file(store, t))
                 for t in SCHEMA if t in groups or not store_file(store, t).is_file()]
         write_parquet(jobs)
+        if out is not None and groups and runs_elsewhere(store, out):
+            refill_store(store)
     return [t for t in SCHEMA if t in groups]
+
+
+def runs_elsewhere(store: pathlib.Path, out: pathlib.Path) -> bool:
+    """Whether the local store holds a workflow run of `out`'s targets that `out` does not hold."""
+    mine = read_rows(out, "workflow")
+    targets = {r.get("target") for r in mine}
+    return bool({r["workflow_run_id"] for r in read_rows(store, "workflow") if r.get("target") in targets}
+                - {r["workflow_run_id"] for r in mine})
+
+
+def refill_store(store: pathlib.Path) -> None:
+    """Every fact of the local store worked out again over its whole record (fill_facts), and merged back by key.
+    The caller holds the store's lock."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as t:
+        filled = pathlib.Path(t) / "filled"
+        with contextlib.redirect_stdout(io.StringIO()):
+            fill_facts(store, to=filled)
+        groups = batches_by_table(sorted(filled.glob(f"{PREFIX}*__*.csv"), key=name_order))
+        write_parquet([(t_, fs, store_file(store, t_), store_file(store, t_)) for t_, fs in groups.items()])
 
 
 def run_loader(template: str, **values: str) -> tuple[int, str]:
@@ -14850,7 +15819,7 @@ def cmd_push(a) -> int:
     failed = 0
     try:
         if st["kind"] == "local":
-            local_load(st["dir"], new)
+            local_load(st["dir"], new, a.out)
             done_now = [(f, str(store_file(st["dir"], table_of(f)))) for f in new]
         else:
             load = a.out / "load"
@@ -15263,7 +16232,13 @@ def main(argv: list[str]) -> int:
         check_lock(a)
     if a.command in AUDIT_FIRST:
         audit_first(a)
-    rc = VERBS[a.command](a)
+    before = written_count(pathlib.Path(a.out))
+    try:
+        rc = VERBS[a.command](a)
+    finally:
+        # A command that stored rows writes the facts they changed (write_facts), even when it then refused.
+        if a.command != "end" and written_count(pathlib.Path(a.out)) > before:
+            write_facts(a)
     if a.command in LATENCY_NEXT_VERBS:
         print_latency_next(a)
     if a.command in AFTER_END_VERBS and not rc:

@@ -11,13 +11,13 @@
 import {
    autoGeneration,
    autoMode,
-   entryGeneration,
    generationPrefix,
    generationTable,
    type EchoedGeneration,
    type ExtractBuildOrder,
    type PlannedExtract,
 } from "../domain/extract_generation";
+import { entryGeneration } from "../domain/generation";
 import { readEchoedGeneration } from "../domain/extract_instructions";
 import { taggedSnapshots } from "../domain/extract_snapshots";
 import type { ManifestEntry } from "../domain/types";
@@ -144,8 +144,8 @@ export async function autoExtractOrders(
             materializedTableId: `${context.runId}:${p.address}__g${generation}`,
             physicalTableName: table,
             destination: site.destinationName,
+            generation,
             extract: {
-               generation,
                ...(mode.mode === "incremental"
                   ? { mode: "incremental", base: { generation: mode.base } }
                   : {}),

@@ -864,8 +864,8 @@ class Main(unittest.TestCase):
             sim.main(["--set", str(self.set), "--from", "perf-01", "--candidate", str(cand)])
         called.assert_not_called()
         self.assertEqual(str(e.exception),
-                         f"Invalid --candidate {cand}: `#@ persist` on source `orders`: it is deprecated, "
-                         f"and 0.28.0 fails the load. Fix: `#(materialize)` in its place. (an annotation "
+                         f"Invalid --candidate {cand}: `#@ persist` on source `orders`: it is retired, "
+                         f"and fails the load (`persist-retired`). Fix: `#(materialize)` in its place. (an annotation "
                          f"is added when [model] repo does not hold it)")
 
     def test_a_candidate_run_keeps_the_baselines_options_and_names_its_own_folder(self):
@@ -2096,6 +2096,15 @@ class Collation(unittest.TestCase):
         self.assertEqual(sim.collation_summary(preds), {"refused": ["f"], "probe": [], "unknown": []})
         self.assertIn("collation: 1 query (f) ran live in a replay instead of from a stored table",
                       "\n".join(sim.collation_lines(sim.collation_summary(preds))))
+
+    def test_a_replay_a_stored_view_answered_checks_the_answer_table(self):
+        # The path report says `view` (or `query`); the plan's table is an `answer`.
+        q = row("q", ["category"], ["total_sales"], 3000, filtered=["status"])
+        [t] = sim.answer_tables([{**q, "n_rows": 5, "query_cost_bytes": 2e9}])
+        evidence = sim.rules.stored_read_evidence(
+            {"perf-built": [{**q, "served_by": {"kind": "view", "measuredOn": "table"}, "median_ms": 40}]})
+        _, preds = sim.score([q], [t], {**self.OBJ, "stored_reads": evidence}, "o")
+        self.assertEqual((preds[0]["covered"], preds[0]["collation"]), (True, "served"))
 
     def test_an_older_server_s_sentence_alone_is_read_as_a_collation_decline(self):
         old = {k: v for k, v in self.DECLINED.items() if k not in ("declineCode", "comparison")}

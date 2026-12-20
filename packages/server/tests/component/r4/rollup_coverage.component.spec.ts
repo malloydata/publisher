@@ -6,7 +6,7 @@
  * live and, where it must be, from the rollup:
  *
  *  - join-to-rollup through a `#(rollup)`, the joining source
- *    live and stored by `#@ persist`;
+ *    live and stored by `#(materialize)`;
  *  - a rollup on a zoned source read through a join from a source in the
  *    same zone, the one reader a zoned rollup has;
  *  - the column types a rollup stores: a BIGINT partial past
@@ -79,7 +79,7 @@ source: segments is duckdb.table('segs_raw') extend {
 }
 ${
    stored
-      ? `#@ persist
+      ? `#(materialize)
 source: flights is duckdb.table('flights_raw') -> { select: * } extend {`
       : `source: flights is duckdb.table('flights_raw') extend {`
 }

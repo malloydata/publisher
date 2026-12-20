@@ -73,7 +73,7 @@ export interface MalformedLedgerEntry {
    connectionName?: string;
    defect: string;
    /** Set for a stale entry; a malformed one seeds under `ledger_entry_malformed`. */
-   reasonCode?: "lineage_changed" | "table_renamed";
+   reasonCode?: "lineage_changed" | "address_scheme_changed" | "table_renamed";
 }
 
 /** How a delta advances the serving table. */
@@ -105,6 +105,7 @@ export const SOURCE_FAILURE_CODES = [
    "table_owned_elsewhere",
    "table_ownership_unverified",
    "incremental_merge_key_null",
+   "cut_swap_unsettled",
    "extract_finding",
 ] as const;
 
@@ -121,18 +122,15 @@ export type RefusedSource = components["schemas"]["RefusedSource"];
 /** Why a valid declaration is not built (`RefusedSource.reason`). */
 export type RefusedReason = RefusedSource["reason"];
 
-/** Whether `entry` was built before the run started, so the run only carried it forward. */
-export function builtBefore(
-   entry: Pick<ManifestEntry, "builtAt"> | undefined,
-   startedAt: Date | string | number | null | undefined,
-): boolean {
-   const builtAt = Date.parse(entry?.builtAt ?? "");
-   return (
-      startedAt != null &&
-      !Number.isNaN(builtAt) &&
-      builtAt < new Date(startedAt).getTime()
-   );
-}
+/**
+ * Which build an entry is, as an incremental run reads it off a bound
+ * entry: when it finished, its ledger, its generation and the address it
+ * was built at.
+ */
+export type BoundBuild = Pick<
+   ManifestEntry,
+   "builtAt" | "ledger" | "generation" | "builtAddress"
+>;
 
 /**
  * Malloy-facing build manifest: maps a sourceEntityId to the physical table backing
@@ -165,7 +163,7 @@ export interface BuildManifest {
  *                 one freshness fact a wire entry gives.
  *  - `freshnessWindowSeconds`  the declared window. Absent ⇒ un-gated.
  *  - `freshnessFallback`       what the source answers past the bound
- *                              (`live`, `refuse`; the retired `stale_ok` reads as `refuse`).
+ *                              (`live`, `refuse`).
  */
 export interface FreshnessAwareManifestEntry {
    tableName: string;
@@ -204,7 +202,7 @@ export interface FreshnessAwareManifestEntry {
    connectionName?: string;
    dataAsOf?: string;
    freshnessWindowSeconds?: number;
-   freshnessFallback?: "live" | "refuse" | "stale_ok";
+   freshnessFallback?: "live" | "refuse";
    /**
     * The table's declared `freshness.max`, in seconds, once a snapshot
     * stamps it (`domain/freshness.ts` `withDeclaredFreshness`).
@@ -253,8 +251,14 @@ export interface FreshnessAwareManifestEntry {
     * `parseContract`): a table with none is never served from.
     */
    contract?: unknown;
-   /** The wire entry's `builtAt`: which build of the table a verdict judged. */
+   /** The wire entry's `builtAt`: when the build that wrote the table finished. */
    builtAt?: string;
+   /**
+    * The wire entry's `generation`: the build that last wrote the table,
+    * counted at its `builtAddress`. Absent on an entry written before
+    * stored generations.
+    */
+   generation?: number;
    /**
     * The wire entry's `builtAddress`: the content address its table was
     * built at. A bind declines an entry whose `builtAddress` is not its key
@@ -485,4 +489,46 @@ export function mergeKeyColumns(
       .map((n) => n.trim())
       .filter((n) => n.length > 0);
    return names.length > 0 ? names : undefined;
+}
+
+/**
+ * A fetched build manifest, split by tier. An entry in a storage destination
+ * (an extract's, which names its destination) lives on another connection and
+ * is bound by the extract binder, so it must never enter the same-connection
+ * `tableName` substitution.
+ */
+export interface FetchedManifest {
+   /** Database entries: same-connection `tableName` substitution. */
+   tableNameManifest: FreshnessManifest;
+   /**
+    * Entries in a storage destination by sourceEntityId, kept whole for the
+    * extract bindings: an extract's generations are bound, any other is
+    * declined at bind.
+    */
+   extractEntries: Record<string, ManifestEntry>;
+   /** The entries the split left out (no table name, or one this server would not put in SQL), which the bind serves live. */
+   skippedEntries?: string[];
+   /** Why each of {@link skippedEntries} was left out, by address: `no_table_name` or `unusable_name`. */
+   skippedReasons?: Record<string, "no_table_name" | "unusable_name">;
+   /**
+    * The sha256 (hex) of the manifest's bytes as fetched: what tells two
+    * builds' manifests at one URI apart (`boundManifestDigest`). Absent for
+    * entries that were not fetched from a manifest.
+    */
+   digest?: string;
+   /** The manifest's size in bytes as fetched, which bounds what an environment keeps in memory of the manifests it bound. */
+   bytes?: number;
+   /** Read with a credential its stored location has lost (a signed link), so a rebind binds this and never reads the location. */
+   credentialed?: true;
+}
+
+/**
+ * A manifest a request names by `location`, read once for that request, and
+ * never by a kept record of an earlier read. When the location carries a
+ * credential, `read` holds it, so nothing else does, and `location` is what is
+ * stored and logged; with no `read`, the request reads the bare location.
+ */
+export interface ManifestPreread {
+   location: string;
+   read?(options?: { timeoutMs?: number }): Promise<FetchedManifest>;
 }

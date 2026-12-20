@@ -23,9 +23,11 @@
  * repeat, not a corruption.
  */
 
+import { STORED_ADDRESS_SCHEME } from "../../address/stored_address";
+import type { BuildStamp } from "./table_mark_sql";
 import { BuildCancelledError } from "../domain/build_cancelled";
 import { runAsInternalStatement } from "../../duckdb_lockdown";
-import { withCancelSignal } from "../../sessions/scope";
+import { inMetadataLane, withCancelSignal } from "../../sessions/scope";
 import { logger } from "../../../logger";
 import { errorCodeOf } from "../../../error_code";
 import type { IncrementalStepReason } from "../../../materialization_metrics";
@@ -538,8 +540,14 @@ export async function probeTargetColumns(
       };
    }
    try {
+      // A statement per lease of committed state: a catalog read, on the
+      // connection's catalog connection (docs/database-sessions.md §4).
       const rows = probeRows(
-         (await runSQLBounded({ runSQL: runner }, sql)).rows,
+         (
+            await inMetadataLane("incremental", () =>
+               runSQLBounded({ runSQL: runner }, sql),
+            )
+         ).rows,
       ).filter(
          (r): r is Record<string, unknown> & { column_name: string } =>
             typeof r["column_name"] === "string" && r["column_name"] !== "",
@@ -1280,6 +1288,11 @@ export interface RecordedBoundary {
    physicalTableName: string;
    connectionName: string;
    /**
+    * The address scheme its `sourceEntityId` was computed under; absent on
+    * a boundary recorded before the text address.
+    */
+   addressScheme?: string;
+   /**
     * The keys of the wire entry this release does not know, exactly as
     * read. The ledger is opaque to hosts and the publisher may add keys to
     * it, so they are carried onto the entry the run reports
@@ -1319,6 +1332,20 @@ export function ledgerLineageMismatch(
    }
    const changed = (reason: string) =>
       ({ reasonCode: "lineage_changed", reason }) as const;
+   // Recorded under an address from before the text address: every
+   // incremental reseeds once at the flip, reported apart from an edit.
+   if (
+      entry.sourceEntityId !== lineage.sourceEntityId &&
+      entry.addressScheme !== STORED_ADDRESS_SCHEME
+   ) {
+      return {
+         reasonCode: "address_scheme_changed",
+         reason:
+            "the recorded boundary was measured under a stored address from " +
+            `before ${STORED_ADDRESS_SCHEME}, and every stored table is ` +
+            "rebuilt once under its text address",
+      };
+   }
    // A different content address means different build SQL. The declaration
    // checks below are still needed: moving `watermark=` or `merge_key=` does NOT
    // move the address (proven in incremental_compiler_contract.spec.ts).
@@ -1547,6 +1574,21 @@ export interface DeltaTarget {
     * scripting block, see incremental_delta_strategy.ts).
     */
    runSignal?: AbortSignal;
+   /**
+    * Told the range a delta applies just before its script runs, and awaited:
+    * the run records it (target_checkpoints.ts), and a record that fails
+    * stops the delta, with the table and its boundary as they were.
+    */
+   beforeDelta?(range: {
+      start: WatermarkBound;
+      end: WatermarkBound;
+   }): Promise<void>;
+   /**
+    * The build stamp on the table (table_mark_sql.ts), read before a delta
+    * is trusted: undefined when it carries none, `unread` when the read
+    * failed.
+    */
+   readStamp?(): Promise<BuildStamp | "unread" | undefined>;
    /** The table as the CREATE quoted it, for the DML and the emptiness probe. */
    quotedTablePath: string;
    /** The same table as a LOGICAL (unquoted) path, for the column metadata read. */
@@ -1639,7 +1681,11 @@ export function warehouseDeltaTarget(params: {
             return {
                types: read.typesOf(
                   probeRows(
-                     (await runSQLBounded({ runSQL: runner }, read.sql)).rows,
+                     (
+                        await inMetadataLane("incremental", () =>
+                           runSQLBounded({ runSQL: runner }, read.sql),
+                        )
+                     ).rows,
                   ),
                ),
             };
