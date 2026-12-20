@@ -20,6 +20,8 @@ import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const MAX_LISTED = 50;
+// GitHub shows at most 10 error annotations per step.
+const MAX_ANNOTATED = 10;
 
 const unescape = (s) =>
   s
@@ -112,12 +114,19 @@ export function annotations(found) {
   const esc = (s) =>
     s.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
   const prop = (s) => esc(s).replace(/:/g, "%3A").replace(/,/g, "%2C");
-  return flat(found)
-    .slice(0, MAX_LISTED)
+  const all = flat(found);
+  const lines = all
+    .slice(0, MAX_ANNOTATED)
     .map(
       (f) =>
         `::error title=${prop(`${f.layer}: failed spec`)}${f.file ? `,file=${prop(f.file)}` : ""}${f.line ? `,line=${f.line}` : ""}::${esc(`${f.name}: ${f.type} ${f.message}`.trim())}`,
     );
+  if (all.length > MAX_ANNOTATED) {
+    lines.push(
+      `::error title=more failed specs::and ${all.length - MAX_ANNOTATED} more; see the job summary and the JUnit artifact`,
+    );
+  }
+  return lines;
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
