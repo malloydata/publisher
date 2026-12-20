@@ -26,8 +26,12 @@
 //
 // The schema is the release-run skill's shape plus, per step, `regressionTest`
 // and `rolloutCheck` (required on a patch's `fix-` steps), and per release
-// `patchGates` (required on a patch), `namedExceptions` and `routedOut`. A
-// claim's lease is two hours (LEASE_MS), renewed while the step is worked.
+// `patchGates` (required on a patch), `namedExceptions` and `routedOut`.
+// `caps.fixes` (required on a patch) counts a patch's user-visible `fix-` steps; a step with
+// `"userVisible": false` is behaviour-preserving work (refactor, dead code,
+// tests, docs) that rides without a slot, and once done it must record a
+// patch-gate pass in its evidence (patchGatePassed).
+// A claim's lease is two hours (LEASE_MS), renewed while the step is worked.
 
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -62,6 +66,7 @@ const STEP_KEYS = {
   regressionTest: "optional",
   rolloutCheck: "optional",
   crossPlatform: "optional",
+  userVisible: "optional",
 };
 const EXCEPTION_KEYS = [
   "issue",
@@ -85,6 +90,12 @@ const isIssue = (v) => Number.isInteger(v) && v > 0;
 /** Whether a release version is a patch (its last number is not 0). */
 export function isPatch(release) {
   return VERSION.test(release ?? "") && !release.endsWith(".0");
+}
+
+/** Whether one evidence item records a patch-gate pass: an object with
+ * `"patchGate": "pass"` and a `run` link. */
+export function patchGatePassed(item) {
+  return isObject(item) && item.patchGate === "pass" && isText(item.run);
 }
 
 /** The ledger's problems (empty when it holds) and warnings (never fatal).
@@ -232,6 +243,21 @@ export function validate(ledger, { now = new Date() } = {}) {
         bad(`${at}: a patch's fix step needs "${k}"`);
       }
     }
+    if ("userVisible" in s) {
+      if (typeof s.userVisible !== "boolean") {
+        bad(`${at}.userVisible must be true or false`);
+      } else if (!patch || !/^fix-/.test(s.id ?? "")) {
+        bad(`${at}.userVisible is only for a patch's fix- steps`);
+      } else if (
+        !s.userVisible &&
+        s.status === "done" &&
+        !(Array.isArray(s.evidence) && s.evidence.some(patchGatePassed))
+      ) {
+        bad(
+          `${at} is not user-visible, so it rides without a fix slot only if it records a patch-gate pass in its evidence ({"patchGate": "pass"})`,
+        );
+      }
+    }
     if ("crossPlatform" in s && typeof s.crossPlatform !== "boolean") {
       bad(`${at}.crossPlatform must be true or false`);
     }
@@ -264,6 +290,17 @@ export function validate(ledger, { now = new Date() } = {}) {
     } else if (s.status === "pending" && (s.claimedBy || s.leaseUntil)) {
       bad(`${at} is pending but carries a claim`);
     }
+  }
+  // A patch's fixes cap counts only its user-visible fix steps.
+  const slots = steps.filter(
+    (s) => isObject(s) && /^fix-/.test(s.id ?? "") && s.userVisible !== false,
+  ).length;
+  if (patch && !Number.isFinite(ledger.caps?.fixes)) {
+    bad(`${ledger.release} is a patch: it needs "caps.fixes"`);
+  } else if (patch && slots > ledger.caps.fixes) {
+    bad(
+      `${slots} user-visible fix steps exceed caps.fixes ${ledger.caps.fixes}; mark behaviour-preserving ones "userVisible": false, or route the rest out`,
+    );
   }
   // Dependencies: a step of this ledger, or `<version>/<step>` in another.
   const deps = new Map();
@@ -323,7 +360,7 @@ export function findCycle(deps) {
 }
 
 const CAP_TEXT = {
-  fixes: (n) => `at most ${n} fix${n === 1 ? "" : "es"}`,
+  fixes: (n) => `at most ${n} user-visible fix${n === 1 ? "" : "es"}`,
   patchesPerDay: (n) => (n === 1 ? "one patch a day" : `${n} patches a day`),
   linuxMinutes: (n) => `${n} Linux minutes`,
   crossPlatformMinutes: (n) => `${n} macOS and Windows minutes`,

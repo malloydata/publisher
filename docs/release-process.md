@@ -181,12 +181,31 @@ We considered two alternatives. Merging breaking PRs straight to `main` and cutt
 maintenance branch would make every patch fix a backport, and the release tooling assumes `main`.
 GitHub's merge queue cannot keep breaking changes off `main` until the minor ships.
 
+### Runner load
+
+Runners are shared by every PR, `main` and the gates, so CI spends them only on the newest work
+([.github/workflows/CONTEXT.md](../.github/workflows/CONTEXT.md#runner-load) has the mechanics):
+
+- **A superseded run on `main` is cancelled.** When `main` moves, the older commit's Linux suites,
+  connection tests and scans stop and the newer commit is tested. A started release-gate run is
+  never cancelled: it finishes and marks its commit, while a waiting one is replaced by the newer
+  push (a debounce, so not every commit is marked). The commit a patch's `gates-on-main` step names
+  is recorded only after its gates passed, so it keeps its three marks.
+- **A documentation-only change skips the suites.** Every required check still reports, so the PR
+  can merge; a doc a spec reads (`CHECKED_DOCS` in `scripts/ci/docs-only.mjs`) and Markdown under
+  `skills/`, `packages/` or `examples/` are not documentation-only and run everything.
+- **A draft runs the quick tier only.** Marking it ready starts the full run on the same head.
+
 ### For PR authors
 
 - Reserve your store migration number in the plan before you write the migration.
 - Add upgrade rows under the existing sections of the release's upgrade guide. Never create the
   file.
 - Keep a PR as a draft until its full review is done. Drafts run the quick tier only.
+- Run `bun run test:drift` before every push, beside the specs for what you changed. It runs the
+  specs that cross-check the whole codebase (code maps, ratchets, generated references, goldens, the
+  API and MCP surfaces, doc links), which fail when a file they do not name changes without updating
+  them, so a targeted run misses them. It takes under a minute locally, and the quick tier runs it too.
 - Stack a PR on another only when it needs that code.
 - After your PR boards, tell the coordinator before you push, and batch fixes into one push.
 - Add the `cross-platform` label for changes to processes, signals, file paths, links or locks.
@@ -330,7 +349,11 @@ once, labels the issue `needs-info`, and closes it after 14 days without a reply
   maintainer's approval: it is additive and opt-in (such as an optional request field and one new
   error code, off unless the host sends it), named in the plan, and carries a consumer row showing
   the consumer tolerates it.
-- At most one patch a day, and at most five fixes in one.
+- At most one patch a day, and at most five user-visible fixes in one. Only a change a user can
+  see counts. Behaviour-preserving work (a refactor, dead-code removal, tests, docs) that passes the
+  patch gates above rides without a slot: its ledger `fix-` step (the id prefix is what the count reads) carries `"userVisible": false`, and once
+  done it records the patch-gate pass in its evidence, or `ledger.mjs validate` fails. A change that
+  fails a patch gate is not behaviour-preserving, whatever its author calls it.
 - A fix that fails its rollout check is reverted in the next patch. A second failed fix for the same
   issue goes to a person.
 - A patch never carries a breaking changeset; the release check refuses one.

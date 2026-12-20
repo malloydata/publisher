@@ -41,7 +41,7 @@ to the supplied value:
 ```malloy
 ##! experimental.givens
 
-#(description="Tenant to scope all rows to")
+#(doc) Tenant to scope all rows to
 given: TENANT :: string
 
 source: orders is duckdb.table('orders.parquet') extend {

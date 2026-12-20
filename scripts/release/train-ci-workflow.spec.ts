@@ -52,8 +52,9 @@ describe("the train tier", () => {
     const group = build.concurrency!.group;
     expect(group).toContain("startsWith(github.ref, 'refs/heads/train/')");
     expect(group).toContain("!inputs.checkpoint");
+    // cancels only a pull request's and main's superseded runs, never a train's
     expect(build.concurrency!["cancel-in-progress"]).toBe(
-      "${{ github.event_name == 'pull_request' }}",
+      "${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}",
     );
   });
 

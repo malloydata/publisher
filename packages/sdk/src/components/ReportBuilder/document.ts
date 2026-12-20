@@ -63,7 +63,10 @@ export interface LocalGiven {
    /** The default, spelled as in the file: `f'Jeans'`, `@2023-01-01`, … */
    default: string;
    label?: string;
-   /** `# description="…"`: helper text under the control. */
+   /**
+    * `# description="…"`: helper text under the control, an older spelling of
+    * a `#(doc)` note (see {@link annotations}), which wins when both are written.
+    */
    description?: string;
    /** `control="select"` / `"multiselect"`. */
    control?: string;
@@ -77,6 +80,12 @@ export interface LocalGiven {
    /** `range_min=` / `range_max=` on a `filter<number>`: a slider's bounds. */
    rangeMin?: number;
    rangeMax?: number;
+   /**
+    * The declaration's other notes, as written: `#(doc) …` (its helper text),
+    * `#(secure)`, the older `#(description="…")`. Read only: the builder never
+    * writes or removes one while the given stays declared.
+    */
+   annotations?: string[];
 }
 
 /** A `# drill` dimension the dashboard declares in its own source extension. */
