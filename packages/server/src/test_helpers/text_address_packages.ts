@@ -134,7 +134,7 @@ export function textAddressesIn(
  * `finishBuildPlan`: the package at `packagePath` read by the real port,
  * each connection's identity a fixed one.
  */
-export async function storedAddressOfParts(
+async function storedAddressOfParts(
    parts: BuildPlanParts,
    packagePath: string,
 ): Promise<StoredAddressInputs> {
