@@ -1,0 +1,380 @@
+#!/usr/bin/env node
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+// Give the store migrations one number each, in order, after a merge.
+//
+//   node scripts/release/renumber-migrations.mjs [--base <ref>]   # renumber
+//   node scripts/release/renumber-migrations.mjs --check          # report only
+//
+// Authors write the next number they see, so two PRs can both add 0034. A
+// migration's number is settled when its PR merges into the release branch:
+// the merging agent runs this after each merge into `release/<minor>` and
+// after `main` is merged in (docs/release-process.md).
+//
+// `--check` reports a number two migrations share, a number skipped, and a
+// file whose `id` disagrees with its name, and exits 1 if there is one. It
+// reads only the working tree, so it runs in `bun run test:drift`.
+//
+// Without `--check` it renumbers the migrations that are not on the base to
+// follow the highest number the base has, in their current order, and updates
+// each file's `id`, its name, `index.ts` and its checksum in `checksums.ts`
+// (computed as packages/server/src/storage/migrations/file_checksums.ts does).
+// The base is `--base`, else the commit before the merge: `HEAD` while a merge
+// is in progress, otherwise `HEAD^1`. After merging `main` in, pass
+// `--base origin/main`, so the release branch's migrations follow main's. It
+// never moves a migration that any `v*` tag holds: it refuses instead (exit 2).
+// It does not stage or commit.
+
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+export const MIGRATIONS_PATH = "packages/server/src/storage/migrations";
+const MIGRATION_FILE = /^((\d{4})_([a-z0-9_]+))\.ts$/;
+const ID_FIELD = /(\bid:\s*)(\d+)/;
+
+function git(args, cwd) {
+  return execFileSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+}
+
+function pad(n) {
+  return String(n).padStart(4, "0");
+}
+
+/** The migration files in `dir`: `{ file, label, number, name, id }`, in name order. */
+export function scanMigrations(dir) {
+  const out = [];
+  for (const file of fs.readdirSync(dir).sort()) {
+    const match = MIGRATION_FILE.exec(file);
+    if (!match) continue;
+    const idMatch = ID_FIELD.exec(
+      fs.readFileSync(path.join(dir, file), "utf8"),
+    );
+    out.push({
+      file,
+      label: match[1],
+      number: Number(match[2]),
+      name: match[3],
+      id: idMatch ? Number(idMatch[2]) : undefined,
+    });
+  }
+  return out;
+}
+
+/** Shared numbers, skipped numbers and `id`s that disagree with the name. */
+export function findProblems(entries) {
+  const problems = [];
+  const byNumber = new Map();
+  for (const e of entries) {
+    byNumber.set(e.number, [...(byNumber.get(e.number) ?? []), e.label]);
+    if (e.id !== e.number) {
+      problems.push(
+        `${e.file}: its id is ${e.id ?? "missing"}, its name says ${e.number}`,
+      );
+    }
+  }
+  for (const [number, labels] of [...byNumber].sort((a, b) => a[0] - b[0])) {
+    if (labels.length > 1) {
+      problems.push(`${pad(number)} is shared by ${labels.join(", ")}`);
+    }
+  }
+  const max = Math.max(0, ...byNumber.keys());
+  for (let n = 1; n <= max; n++) {
+    if (!byNumber.has(n)) problems.push(`${pad(n)} is skipped`);
+  }
+  return problems;
+}
+
+/**
+ * The renames that give every migration not in `baseFiles` the numbers after
+ * the base's highest, in (number, name) order: `[{ from, to, toNumber }]`,
+ * omitting the ones already right. Throws when a base migration itself is
+ * out of order, since those are never moved.
+ */
+export function planRenumber(entries, baseFiles) {
+  const fixed = entries.filter((e) => baseFiles.has(e.file));
+  const baseProblems = findProblems(fixed);
+  if (baseProblems.length > 0) {
+    throw new Error(
+      `the base's own migrations are out of order, and they are never moved:\n  ${baseProblems.join("\n  ")}`,
+    );
+  }
+  const movable = entries
+    .filter((e) => !baseFiles.has(e.file))
+    .sort((a, b) => a.number - b.number || a.name.localeCompare(b.name));
+  let next = Math.max(0, ...fixed.map((e) => e.number)) + 1;
+  const moves = [];
+  for (const e of movable) {
+    const toNumber = next++;
+    if (toNumber !== e.number || e.id !== toNumber) {
+      moves.push({
+        from: e.label,
+        to: `${pad(toNumber)}_${e.name}`,
+        toNumber,
+      });
+    }
+  }
+  return moves;
+}
+
+/** The migration files `ref` holds, or none when `ref` has no such directory. */
+function filesAt(root, ref) {
+  try {
+    return git(["ls-tree", "--name-only", `${ref}:${MIGRATIONS_PATH}`], root)
+      .split("\n")
+      .filter((f) => MIGRATION_FILE.test(f));
+  } catch {
+    return [];
+  }
+}
+
+/** Every migration file any `v*` tag holds, mapped to one tag that holds it. */
+export function releasedMigrations(root) {
+  const tags = git(["tag", "-l", "v*"], root).split("\n").filter(Boolean);
+  const out = new Map();
+  if (tags.length === 0) return out;
+  const lines = execFileSync("git", ["cat-file", "--batch-check"], {
+    cwd: root,
+    encoding: "utf8",
+    input: tags.map((t) => `${t}:${MIGRATIONS_PATH}`).join("\n") + "\n",
+    maxBuffer: 64 * 1024 * 1024,
+  }).split("\n");
+  const trees = new Map();
+  tags.forEach((tag, i) => {
+    const [sha, type] = (lines[i] ?? "").split(" ");
+    if (type === "tree" && !trees.has(sha)) trees.set(sha, tag);
+  });
+  for (const [sha, tag] of trees) {
+    for (const file of git(["ls-tree", "--name-only", sha], root).split("\n")) {
+      if (MIGRATION_FILE.test(file) && !out.has(file)) out.set(file, tag);
+    }
+  }
+  return out;
+}
+
+function text(dir, file) {
+  return fs.readFileSync(path.join(dir, file), "utf8").replace(/\r\n/g, "\n");
+}
+
+/** The checksum file_checksums.ts gives `file`: its text, then each sibling module it imports. */
+export function fileChecksum(dir, file) {
+  const own = text(dir, file);
+  const hash = createHash("sha256").update(own);
+  const siblings = [...own.matchAll(/from "\.\/([a-z0-9_]+)"/g)]
+    .map((m) => m[1])
+    .filter((name) => name !== "migration")
+    .sort();
+  for (const sibling of new Set(siblings)) {
+    hash.update(`\0${sibling}.ts\0`);
+    hash.update(text(dir, `${sibling}.ts`));
+  }
+  return hash.digest("hex");
+}
+
+const IMPORT_LINE = /^import \{ (\w+) \} from "\.\/(\d{4}_[a-z0-9_]+)";$/;
+
+/** index.ts with each move applied, its imports in name order and MIGRATIONS in id order. */
+export function rewriteIndex(source, moves) {
+  const rename = new Map(moves.map((m) => [m.from, m.to]));
+  const lines = source.split("\n");
+  const labelOf = new Map();
+  const importAt = [];
+  lines.forEach((line, i) => {
+    const m = IMPORT_LINE.exec(line);
+    if (!m) return;
+    const label = rename.get(m[2]) ?? m[2];
+    labelOf.set(m[1], label);
+    importAt.push(i);
+    lines[i] = `import { ${m[1]} } from "./${label}";`;
+  });
+  const sortedImports = importAt
+    .map((i) => lines[i])
+    .sort((a, b) =>
+      IMPORT_LINE.exec(a)[2].localeCompare(IMPORT_LINE.exec(b)[2]),
+    );
+  importAt.forEach((i, k) => {
+    lines[i] = sortedImports[k];
+  });
+  const start = lines.findIndex((l) =>
+    /^export const MIGRATIONS\b.*= \[$/.test(l),
+  );
+  const end = start === -1 ? -1 : lines.indexOf("];", start);
+  if (start === -1 || end === -1) {
+    throw new Error("index.ts: no `export const MIGRATIONS … = [ … ];` list");
+  }
+  const entries = lines.slice(start + 1, end).map((l) => {
+    const ident = l.trim().replace(/,$/, "");
+    if (!labelOf.has(ident)) {
+      throw new Error(
+        `index.ts: MIGRATIONS lists ${ident}, which no migration import names`,
+      );
+    }
+    return ident;
+  });
+  entries.sort((a, b) => labelOf.get(a).localeCompare(labelOf.get(b)));
+  lines.splice(start + 1, end - start - 1, ...entries.map((e) => `   ${e},`));
+  return lines.join("\n");
+}
+
+const CHECKSUMS_OPEN =
+  "export const MIGRATION_CHECKSUMS: Readonly<Record<string, string>> = {\n";
+
+/** checksums.ts with each moved migration's entry under its new label and new checksum. */
+export function rewriteChecksums(source, moves, checksumOf) {
+  const start = source.indexOf(CHECKSUMS_OPEN);
+  const end = start === -1 ? -1 : source.indexOf("\n};", start);
+  if (start === -1 || end === -1) {
+    throw new Error("checksums.ts: no MIGRATION_CHECKSUMS object");
+  }
+  const body = source.slice(start + CHECKSUMS_OPEN.length, end);
+  const entries = new Map(
+    [...body.matchAll(/"(\d{4}_[a-z0-9_]+)":\s*"([0-9a-f]{64})",/g)].map(
+      (m) => [m[1], m[2]],
+    ),
+  );
+  for (const move of moves) entries.delete(move.from);
+  for (const move of moves) entries.set(move.to, checksumOf(move.to));
+  const lines = [...entries]
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([label, hash]) => `   "${label}":\n      "${hash}",`);
+  return (
+    source.slice(0, start + CHECKSUMS_OPEN.length) +
+    lines.join("\n") +
+    source.slice(end)
+  );
+}
+
+function defaultBase(root) {
+  const mergeHead = git(["rev-parse", "--git-path", "MERGE_HEAD"], root).trim();
+  return fs.existsSync(path.resolve(root, mergeHead)) ? "HEAD" : "HEAD^1";
+}
+
+/** Run the command; returns `{ code, out, err }` rather than exiting. */
+export function run(argv, cwd = process.cwd()) {
+  const out = [];
+  const err = [];
+  const check = argv.includes("--check");
+  const baseIndex = argv.indexOf("--base");
+  const known = new Set(["--check", "--base"]);
+  const unknown = argv.filter(
+    (a, i) => !known.has(a) && (baseIndex === -1 || i !== baseIndex + 1),
+  );
+  if (unknown.length > 0 || (baseIndex !== -1 && !argv[baseIndex + 1])) {
+    err.push("Usage: renumber-migrations.mjs [--check] [--base <ref>]");
+    return { code: 2, out, err };
+  }
+  const root = git(["rev-parse", "--show-toplevel"], cwd).trim();
+  const dir = path.join(root, MIGRATIONS_PATH);
+  const entries = scanMigrations(dir);
+  const problems = findProblems(entries);
+
+  if (check) {
+    if (problems.length === 0) {
+      out.push(
+        `migrations are numbered 0001 to ${pad(entries.length)}, one each`,
+      );
+      return { code: 0, out, err };
+    }
+    err.push(
+      "store migrations are misnumbered:",
+      ...problems.map((p) => `  ${p}`),
+      "The agent merging into the release branch runs `node scripts/release/renumber-migrations.mjs` to fix it (docs/release-process.md).",
+    );
+    return { code: 1, out, err };
+  }
+
+  if (problems.length === 0) {
+    out.push("nothing to renumber");
+    return { code: 0, out, err };
+  }
+  const base = baseIndex === -1 ? defaultBase(root) : argv[baseIndex + 1];
+  let moves;
+  try {
+    moves = planRenumber(entries, new Set(filesAt(root, base)));
+  } catch (e) {
+    err.push(`refused: ${e.message}`);
+    return { code: 2, out, err };
+  }
+  const released = releasedMigrations(root);
+  const shipped = moves.filter((m) => released.has(`${m.from}.ts`));
+  if (shipped.length > 0) {
+    err.push(
+      "refused: renumbering would move a migration a release already holds:",
+      ...shipped.map(
+        (m) => `  ${m.from} (in ${released.get(`${m.from}.ts`)}) -> ${m.to}`,
+      ),
+      `Base was ${base}. After merging main in, pass --base origin/main so the release branch's own migrations move instead.`,
+    );
+    return { code: 2, out, err };
+  }
+  const leaving = new Set(moves.map((m) => m.from));
+  const clash = moves.filter(
+    (m) => entries.some((e) => e.label === m.to) && !leaving.has(m.to),
+  );
+  if (clash.length > 0) {
+    err.push(`refused: ${clash.map((m) => m.to).join(", ")} already exists`);
+    return { code: 2, out, err };
+  }
+
+  // Two passes, so one move never lands on a name another is leaving.
+  const staged = moves.map((m) => {
+    const tmp = path.join(dir, `.renumber-${m.from}.tmp`);
+    const source = fs.readFileSync(path.join(dir, `${m.from}.ts`), "utf8");
+    fs.writeFileSync(tmp, source.replace(ID_FIELD, `$1${m.toNumber}`));
+    fs.rmSync(path.join(dir, `${m.from}.ts`));
+    return { ...m, tmp };
+  });
+  for (const m of staged) fs.renameSync(m.tmp, path.join(dir, `${m.to}.ts`));
+
+  const indexPath = path.join(dir, "index.ts");
+  fs.writeFileSync(
+    indexPath,
+    rewriteIndex(fs.readFileSync(indexPath, "utf8"), moves),
+  );
+  const checksumsPath = path.join(dir, "checksums.ts");
+  fs.writeFileSync(
+    checksumsPath,
+    rewriteChecksums(fs.readFileSync(checksumsPath, "utf8"), moves, (label) =>
+      fileChecksum(dir, `${label}.ts`),
+    ),
+  );
+
+  for (const m of moves) out.push(`renumbered ${m.from} -> ${m.to}`);
+  for (const m of moves) {
+    let mentions = [];
+    try {
+      mentions = git(["grep", "-l", "--untracked", m.from], root)
+        .split("\n")
+        .filter((f) => f && !f.startsWith(`${MIGRATIONS_PATH}/`));
+    } catch {
+      // git grep exits 1 when nothing matches.
+    }
+    if (mentions.length > 0) {
+      out.push(`  ${m.from} is still named in: ${mentions.join(", ")}`);
+    }
+  }
+  const left = findProblems(scanMigrations(dir));
+  if (left.length > 0) {
+    err.push(
+      "still misnumbered after renumbering:",
+      ...left.map((p) => `  ${p}`),
+    );
+    return { code: 1, out, err };
+  }
+  return { code: 0, out, err };
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const { code, out, err } = run(process.argv.slice(2));
+  if (out.length) console.log(out.join("\n"));
+  if (err.length) console.error(err.join("\n"));
+  process.exit(code);
+}
