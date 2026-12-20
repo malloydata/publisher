@@ -115,7 +115,7 @@ describe("projectRefusals", () => {
    it("moves each refusal finding into refusedSources once, and keeps the rest", () => {
       const kept = finding({
          outcome: "malformed",
-         code: "rollup-invalid",
+         code: "rollup-bad-value",
          refused: undefined,
       });
       const refusal = finding({ rewrite: "expose it" });
@@ -271,6 +271,6 @@ describe("persistNameProblems", () => {
       // In the order the file writes them.
       expect(lines[0]).toContain("plain identifier path");
       expect(lines[1]).toContain("must be quoted");
-      for (const line of lines) expect(line).toEndWith(". [persist-invalid]");
+      for (const line of lines) expect(line).toEndWith(". [persist-bad-value]");
    });
 });

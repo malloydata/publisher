@@ -78,7 +78,7 @@ describe("persistNameProblems identifier-injection hardening (F-3)", () => {
          `#@ persist name="a\\"b"`,
          "m.malloy",
       );
-      expect(problem.line).toEndWith("[persist-invalid]");
+      expect(problem.line).toEndWith("[persist-bad-value]");
       // Actionable: the message must name the offending value and the allowed shape.
       expect(problem.line).toContain("m.malloy");
       expect(problem.line).toMatch(/letters|identifier|hyphen/);

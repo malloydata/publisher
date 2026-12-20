@@ -4,7 +4,7 @@
 /**
  * A retired `storage=` declaration bound, in process, over a DuckDB origin
  * and a DuckLake destination on local files: it fails the package's load as
- * `storage-retired`. Hand-written `#(extract)` sources not written as a
+ * the route's `-retired-key`. Hand-written `#(extract)` sources not written as a
  * query, bound the same way, are copied as queries.
  */
 
@@ -282,20 +282,20 @@ afterAll(async () => {
 });
 
 describe("a retired storage= declaration, bound", () => {
-   it("fails the load as storage-retired, naming the #(extract) to write, and plans nothing for it", async () => {
+   it("fails the load as materialize-retired-key, naming the #(extract) to write, and plans nothing for it", async () => {
       const message = await loadError(binderFor({ "m.malloy": ORDERS }).scan());
       expect(message).toContain(
-         `m.malloy:2: [storage-retired] #(materialize) storage="lake" on orders is retired: write \`#(extract) into="credible.${generatedTableName("m.malloy", { name: "orders" })}" freshness.window="1h"\` in its place.`,
+         `m.malloy:2: [materialize-retired-key] #(materialize) storage="lake" on orders is retired: write \`#(extract) into="credible.${generatedTableName("m.malloy", { name: "orders" })}" freshness.window="1h"\` in its place.`,
       );
    });
 
-   it("fails the load as storage-retired with no managed DuckLake connection over its destination's catalog, naming the connection to add", async () => {
+   it("fails the load as materialize-retired-key with no managed DuckLake connection over its destination's catalog, naming the connection to add", async () => {
       expect(
          await loadError(
             binderFor({ "m.malloy": ORDER_ROWS }, { connections: [] }).scan(),
          ),
       ).toContain(
-         `m.malloy:2: [storage-retired] #(materialize) storage="lake" on order_rows is retired: write \`#(extract) into="<the managed DuckLake connection over lake>.`,
+         `m.malloy:2: [materialize-retired-key] #(materialize) storage="lake" on order_rows is retired: write \`#(extract) into="<the managed DuckLake connection over lake>.`,
       );
    });
 });
@@ -541,8 +541,8 @@ query: m13b is pg.table('main.src_orders_r') -> {
       );
       const lines = message.split("\n").filter((l) => l.includes("column-"));
       expect(lines).toEqual([
-         'm.malloy:5: [column-invalid] #(extract) on m13: `#(column) compare="bogus"`: compare="bogus" is not read; write compare="exact" (origin, nocase, noaccent, pad and icu.<locale> are reserved), or remove the #(column) note',
-         'm.malloy:11: [column-invalid] #(extract) on m13b: `#(column) compare="nocase"`: compare="nocase" is not read; write compare="exact" (origin, nocase, noaccent, pad and icu.<locale> are reserved), or remove the #(column) note',
+         'm.malloy:5: [column-bad-value] #(extract) on m13: `#(column) compare="bogus"`: compare="bogus" is not read; write compare="exact" (origin, nocase, noaccent, pad and icu.<locale> are reserved), or remove the #(column) note',
+         'm.malloy:11: [column-bad-value] #(extract) on m13b: `#(column) compare="nocase"`: compare="nocase" is not read; write compare="exact" (origin, nocase, noaccent, pad and icu.<locale> are reserved), or remove the #(column) note',
       ]);
    });
 
@@ -573,8 +573,8 @@ query: m13d is pg.table('main.src_orders_r') -> {
             .filter((l) => l.includes("column-"))
             .map((l) => l.split(" #(extract)")[0]),
       ).toEqual([
-         "m.malloy:3: [column-invalid]",
-         "m.malloy:11: [column-invalid]",
+         "m.malloy:3: [column-bad-value]",
+         "m.malloy:11: [column-bad-value]",
       ]);
    });
 });

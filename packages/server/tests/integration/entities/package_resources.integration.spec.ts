@@ -391,7 +391,7 @@ source: shown is ${ROWS} extend {
       expect(text).toContain(
          "bad.malloy line 2: `#(index)` is misplaced: it is on a measure",
       );
-      expect(text).toContain("[index-invalid]");
+      expect(text).toContain("[index-misplaced]");
    }, 120_000);
 
    it("a package with two required filters on one dimension (a range) loads with no warning", async () => {

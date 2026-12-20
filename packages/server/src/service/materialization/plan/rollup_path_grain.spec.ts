@@ -160,14 +160,14 @@ describe("#(rollup) path grains (#2048)", () => {
          "the grain names `hidden_account.region`, which is not public (the join `hidden_account` is not), so a rollup's build cannot read it",
       ],
    ] as const) {
-      it(`refuses ${label}, rollup-unknown-grain, with its own message`, async () => {
+      it(`refuses ${label}, rollup-bad-value, with its own message`, async () => {
          const { plans, refused } = await plan(`  #(rollup) grain=["${grain}"]
   measure: mrr is amount.sum()`);
          expect(plans).toEqual([]);
          expect(refused.map((r) => [r.outcome, r.code, r.message])).toEqual([
             [
                "malformed",
-               "rollup-unknown-grain",
+               "rollup-bad-value",
                `#(rollup) on measure "mrr" of source "subs": ${message}`,
             ],
          ]);
@@ -180,7 +180,7 @@ describe("#(rollup) path grains (#2048)", () => {
   measure: mrr is amount.sum()`);
       expect(refused.map((r) => [r.code, r.message])).toEqual([
          [
-            "rollup-unknown-grain",
+            "rollup-bad-value",
             '#(rollup) on measure "mrr" of source "subs": the grain names `account.region`, stored as `account__region`, which is already the name of a field of the source',
          ],
       ]);

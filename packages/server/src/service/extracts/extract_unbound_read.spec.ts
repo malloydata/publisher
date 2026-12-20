@@ -30,7 +30,7 @@ import { NO_EXTRACTS, type ExtractScan } from "./extract_scan";
 
 const DECLARING = `#(extract) into="duckdb.x"\nquery: q is duckdb.sql("SELECT 1 AS a") -> { select: * }\n`;
 const REFUSED =
-   "i.txt: [extract-invalid] declares an extract the package's load did not bind, so it is never compiled";
+   "i.txt: [extract-misplaced] declares an extract the package's load did not bind, so it is never compiled";
 
 describe("a file holding an extract note the load did not bind", () => {
    let realDir: string;
@@ -133,7 +133,7 @@ describe("a file holding an extract note the load did not bind", () => {
          const answer = await refusalMissed({ "v.malloy": DECLARING }, via);
          expect(answer.status).toBe(424);
          expect(answer.json.message).toContain(
-            "v.malloy: [extract-invalid] declares an extract the package's load did not bind",
+            "v.malloy: [extract-misplaced] declares an extract the package's load did not bind",
          );
       });
 
@@ -151,7 +151,7 @@ describe("a file holding an extract note the load did not bind", () => {
             expect(answer.json.message).toContain(
                "Unsupported keyword 'as'. Use 'is' to name something",
             );
-            expect(answer.json.message).not.toContain("[extract-invalid]");
+            expect(answer.json.message).not.toContain("[extract-misplaced]");
          }
       });
    }
@@ -223,7 +223,7 @@ describe("a file holding an extract note the load did not bind", () => {
          config,
       );
       await expect(runtime.loadModel(modelURL).getModel()).rejects.toThrow(
-         "i.txt: [extract-invalid] declares an extract the package's load did not bind",
+         "i.txt: [extract-misplaced] declares an extract the package's load did not bind",
       );
    });
 

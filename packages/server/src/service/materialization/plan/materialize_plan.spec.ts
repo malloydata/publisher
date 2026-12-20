@@ -195,7 +195,7 @@ source: own_private_in_duckdb is shouting include { public: *; private: region }
          // Nothing fails the load.
          expect(
             derivePackagePlan(c as never, null).annotationFindings.filter(
-               (f) => f.code === "materialize-invalid",
+               (f) => f.code === "materialize-bad-value",
             ),
          ).toEqual([]);
          // Either side being the other under another case is harmless: both
@@ -472,7 +472,7 @@ ${declaration}
             // A watermark list off a pair table is invalid (it fails the
             // load); every other case is a valid layout Publisher refuses.
             const code = /watermark list/.test(name)
-               ? "materialize-invalid"
+               ? "materialize-bad-value"
                : "materialize-not-built";
             const findings = (c.annotationFindings ?? []).filter(
                (f) => f.code === code,
@@ -579,7 +579,7 @@ source: orders is orders_raw extend {
             // Reported as a finding, not only logged: naming no join, or not
             // a list, is invalid (it fails the load); the rest are refused.
             const code = /not a join|something else/.test(name)
-               ? "materialize-invalid"
+               ? "materialize-bad-value"
                : "materialize-not-built";
             const findings = (c.annotationFindings ?? []).filter(
                (f) => f.code === code,
@@ -841,8 +841,9 @@ source: orders is orders_raw -> { select: * }
             [],
          );
          expect(
-            c.annotationFindings?.find((f) => f.code === "materialize-invalid")
-               ?.message,
+            c.annotationFindings?.find(
+               (f) => f.code === "materialize-bad-value",
+            )?.message,
          ).toContain("its own #@ persist");
       },
       { timeout: 30000 },
@@ -1017,9 +1018,9 @@ source: orders is orders_raw -> { select: * }
       );
       expect(reason('#(materialize) storage="a\n')).toContain("does not parse");
       // Both are malformed, which fails the load: a value of the wrong shape
-      // (materialize-invalid) and a line that does not parse.
+      // (materialize-bad-value) and a line that does not parse.
       expect(refusal('#(materialize) storage=["a", "b"]\n')?.outcome).toEqual({
-         malformed: "materialize-invalid",
+         malformed: "materialize-bad-value",
       });
       const unparseable = refusal('#(materialize) storage="a\n');
       expect(unparseable?.outcome).toEqual({
@@ -1137,7 +1138,7 @@ source: orders_one is orders_raw extend { primary_key: id }
          expect(plans.orders.persist).not.toHaveProperty("merge_key");
          expect(
             (c.annotationFindings ?? []).filter(
-               (f) => f.code === "materialize-invalid",
+               (f) => f.code === "materialize-bad-value",
             ),
          ).toEqual([]);
       },

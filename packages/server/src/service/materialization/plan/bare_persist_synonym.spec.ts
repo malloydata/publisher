@@ -165,11 +165,11 @@ describe("#@ persist on a source fails the load", () => {
       expect(p.gate).not.toContain("persist-not-materializable");
    });
 
-   it("beside a #(materialize) line on the same source, as materialize-invalid", async () => {
+   it("beside a #(materialize) line on the same source, as materialize-bad-value", async () => {
       const p = await plan(
          `${FLAGS}${T}#@ persist\n#(materialize)\nsource: s is t -> { group_by: a }\n`,
       );
-      expect(p.findings).toEqual(["materialize-invalid [malformed] s"]);
+      expect(p.findings).toEqual(["materialize-bad-value [malformed] s"]);
       expect(p.gate).toContain("also carries its own #@ persist");
       expect(p.sources).toEqual([]);
    });

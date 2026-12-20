@@ -130,7 +130,7 @@ source: q is a -> { group_by: k }
 });
 
 describe("an unexported stored source with an invalid incremental declaration", () => {
-   it("is malformed, materialize-invalid, not merely refused", async () => {
+   it("is malformed, materialize-bad-value, not merely refused", async () => {
       const { c } = await packages.plan({
          "a.malloy": `##! experimental { persistence }
 #(materialize) name="ex_inc" refresh="incremental"
@@ -144,7 +144,7 @@ export { a }
          c.annotationFindings
             .filter((f) => f.subject === "inc")
             .map((f) => [f.code, f.outcome]),
-      ).toEqual([["materialize-invalid", "malformed"]]);
+      ).toEqual([["materialize-bad-value", "malformed"]]);
    });
 });
 

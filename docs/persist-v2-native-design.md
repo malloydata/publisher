@@ -1008,7 +1008,7 @@ through a small normalizer for the spellings v1 accepts and `#(rollup)` does not
 - `namespace=` is `name=`'s deprecated spelling on both routes already.
 
 Everything else is `#(rollup)`'s. That covers the key set, the grain rules, and the refusal and
-malformed codes (`rollup-unknown-key`, `rollup-unknown-grain`, `rollup-not-mergeable`,
+malformed codes (`rollup-unknown-key`, `rollup-bad-value`, `rollup-not-mergeable`,
 `rollup-invalid`, `rollup-not-built` and the rest). `preaggregateViolationCode` already maps v1's
 violations onto those codes (`plan/load_gate_text.ts:387-402`). `PREAGG_WARN_ONLY`'s two refusals
 are `#(rollup)`'s own reasons, `hidden_field` and `join_not_in_grain` (`:372-382`). A v1 line that

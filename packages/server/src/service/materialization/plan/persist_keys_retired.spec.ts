@@ -153,7 +153,7 @@ query: q is raw -> { group_by: c }
             (c.annotationFindings ?? [])
                .filter((f) => f.subject === subject)
                .map((f) => [f.code, f.outcome]);
-         // `persist-view-invalid` and `persist-query-invalid` are one
+         // `persist-bad-value` and `persist-bad-value` are one
          // finding, named for where it is.
          const kind = (rows: string[][]) =>
             rows.map(([code, outcome]) => [
@@ -444,7 +444,7 @@ query: q2 is raw -> { group_by: id }
          (c.annotationFindings ?? []).map((f) => [f.subject, f.code]).sort(),
       ).toEqual([
          ["q", "persist-retired-key"],
-         ["q2", "materialize-query-invalid"],
+         ["q2", "materialize-bad-value"],
       ]);
    });
 });

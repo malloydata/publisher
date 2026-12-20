@@ -200,7 +200,7 @@ controls the tile answers to (its `+ { where: … }` **binding**, see
 is what lets one modelled view sit at different widths, under different labels, on different reports.
 
 - **Quote every query entry.** `"seasonal -> revenue_trend"` is a string; unquoted, the tag does not
-  parse and no tile is read (`report-artifact-unparsed`).
+  parse and no tile is read (`artifact-unparseable`).
 - **A bare name** (`tiles=["overview"]`) names a model-level `query:` in the file.
 - **A tile is one query expression.** A linear report whose tile holds anything more (an `import`, a
   second statement, a definition) is not shown, and the package carries a `report-cells-unreadable`
@@ -502,7 +502,7 @@ artifact tag with no `tiles`, either `## artifact { layout="linear" }` or one na
 Publisher no longer reads it. Such a file is not a
 report: it is not listed, its route opens nothing, and the builder refuses it. The package page names it
 with `report-cells-removed` and the fix, and the compile check answers the same finding. A tag whose
-`layout=` is misspelled (`layout="Grid"`) and that lists no tiles is named `report-layout-unknown` instead.
+`layout=` is misspelled (`layout="Grid"`) and that lists no tiles is named `artifact-bad-value` instead.
 The file still compiles as a model, and `PUT …/models/{path}` with the `expectedHash` of its current text
 replaces it in place, so it can be rewritten as tiles where it is.
 
@@ -928,11 +928,11 @@ that are otherwise silent: a control that never appears, a click that goes nowhe
   the artifact tag that Publisher does not read.
 - **Text tiles.** An entry with no block, a block written twice, a non-integer `colspan` or `rowspan`, an
   unknown property on the entry, and a named block no entry lists.
-- **The tag and the prose.** An artifact tag that does not parse (`report-artifact-unparsed`, error);
+- **The tag and the prose.** An artifact tag that does not parse (`artifact-unparseable`, error);
   a `#(markdown)` note with no statement to take it (`report-markdown-attached-nowhere`, error); a
   floating or unnamed `(markdown)` note that no text tile shows (`report-markdown-block-unnamed`); each
   naming the line and the fix.
-- **The layout.** A `layout=` other than `grid` or `linear` (`report-layout-unknown`, error); a tag that
+- **The layout.** A `layout=` other than `grid` or `linear` (`artifact-bad-value`, error); a tag that
   sets `kind=`, which is no longer read and makes no report (`report-kind-removed`, error, with the
   `layout=` to write); a linear tag with no `tiles`, the retired cell format, which makes no report
   (`report-cells-removed`, error, with the fix).
@@ -968,20 +968,20 @@ Every report finding names its own code, so a client branches on the code, never
 |---|---|---|
 | `report-unreadable` | error | A file carries an artifact tag but could not be read, so no report is served at its path. |
 | `report-lint-incomplete` | warn | The lint stopped early, or did not run at a compile, so the list is incomplete: treat a missing finding as unknown, not clean. |
-| `report-artifact-unparsed` | error | The `## artifact` tag does not parse, so the file is not a report. |
+| `artifact-unparseable` | error | The `## artifact` tag does not parse, so the file is not a report. |
 | `report-tiles-missing` | error | A grid tag declares no `tiles=`, or an empty one, so the file produces no report. |
 | `report-artifact-on-view` | error | `# artifact` sits on a view, where it is not read; the tag is read at model level only. |
 | `report-kind-removed` | error | The tag sets `kind=`, which is no longer read; write `layout=`. |
 | `report-cells-removed` | error | A linear tag lists no `tiles`, the retired cell format, so the file is not a report. |
-| `report-layout-unknown` | error | `layout=` is neither `grid` nor `linear`. |
+| `artifact-bad-value` | error | `layout=` is neither `grid` nor `linear`. |
 | `report-annotation-unparsed` | warn | A model-level annotation line on the report does not parse, or was refused, so it has no effect. |
-| `report-artifact-property-unknown` | warn | A property in the artifact tag that Publisher does not read. |
+| `artifact-unknown-key` | warn | A property in the artifact tag that Publisher does not read. |
 | `report-tile-property-unread` | warn | A tile entry carries a property other than its layout (`row`, `col`, `colspan`, `rowspan`, `break`). |
 | `report-tile-position-invalid` | warn | An entry's `row`, `col`, `colspan` or `rowspan` is not a positive integer, so it is ignored. |
 | `report-view-colspan-invalid` | warn | A view's `# colspan` is not a positive integer, so the tile spans one column. |
 | `report-dashboard-columns-undeclared` | warn | A `colspan` on a report that declares no `## dashboard { columns=N }`, so it is clamped to the viewer's default width. |
 | `report-tile-colspan-clamped` | warn | A `colspan` wider than the report's columns, clamped to them. |
-| `report-dashboard-columns-invalid` | warn | `## dashboard { columns=… }` is not a positive integer; the grid falls back to the default. |
+| `dashboard-bad-value` | warn | `## dashboard { columns=… }` is not a positive integer; the grid falls back to the default. |
 | `report-dashboard-columns-wide` | warn | `## dashboard { columns=… }` is wider than the builder offers; the reader still renders it. |
 | `report-tile-past-edge` | warn | A placed tile runs past the grid's right edge. |
 | `report-tiles-overlap` | warn | Two placed tiles cover each other. |
@@ -993,7 +993,7 @@ Every report finding names its own code, so a client branches on the code, never
 | `report-text-block-duplicate` | warn | A `##|(markdown)` block is written twice; only the first is shown. |
 | `report-givens-not-imported` | warn | A tile filters by a given the file does not import, so no control is shown and it stays at its default. |
 | `report-givens-start-not-imported` | warn | `artifact { givens { … } }` sets a starting value for a given the file does not import. |
-| `report-givens-tag-unparsed` | error | A given's annotation does not parse, so it loses its label, control, range and suggest. |
+| `givens-unparseable` | error | A given's annotation does not parse, so it loses its label, control, range and suggest. |
 | `report-givens-suggest-incomplete` | error | A given's `suggest` names no `query=` or `source=` it can fetch options from. |
 | `report-givens-suggest-query-missing` | error | A given's `suggest` names a query the file does not define. |
 | `report-givens-suggest-source-not-imported` | error | A given's `suggest` query reads a source the file does not import, so the control offers no options. |

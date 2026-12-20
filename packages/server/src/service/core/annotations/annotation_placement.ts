@@ -7,12 +7,12 @@
  *
  *  - **Placement.** A note on a route outside the placements the route
  *    attaches to (`attachesTo`) is read by nothing, so it fails the load as
- *    `<route>-invalid`: `#(secure)` on a source, `#(materialize)` on a view.
+ *    `<route>-misplaced`: `#(secure)` on a source, `#(materialize)` on a measure.
  *  - **Parse.** A `tag` payload the tag parser cannot read fails the load as
  *    `<route>-unparseable`, where a reader would otherwise drop it.
  *  - **Statement.** A note written before a statement that declares two or
  *    more fields (`#(index)` over `dimension: c is d, e is f`) applies to
- *    each of them, so it fails the load as `<route>-invalid`: written before
+ *    each of them, so it fails the load as `<route>-multi-declaration`: written before
  *    each field, it says which.
  *
  * A route with a check of its own keeps it, and this one skips what that
@@ -107,12 +107,12 @@ export const OWN_PLACEMENT_CHECKS: Readonly<
    },
    rollup: {
       covers: ["source", "dimension", "view", "join"],
-      reports: "`rollup-not-a-measure`",
+      reports: "`rollup-misplaced`",
       topLevel: true,
    },
    extract: {
       covers: ["model", "given", "dimension", "measure", "join"],
-      reports: "`extract-invalid`",
+      reports: "`extract-misplaced`",
    },
    filter: {
       covers: [
@@ -125,7 +125,7 @@ export const OWN_PLACEMENT_CHECKS: Readonly<
          "join",
       ],
       reports:
-         "`filter-invalid`, naming the JSON form on a field as the notebook filter-bar setting it is",
+         "`filter-misplaced`, naming the JSON form on a field as the notebook filter-bar setting it is",
    },
 };
 
@@ -143,19 +143,24 @@ export const OWN_PARSE_CHECKS: Readonly<Record<string, OwnCheck<true>>> = {
    column: { covers: true, reports: "`column-unparseable`" },
    index: {
       covers: true,
-      reports: "`index-unparseable`, or `index-invalid` for a value list",
+      reports: "`index-unparseable`, or `index-bad-value` for a value list",
    },
    index_values: { covers: true, reports: "`index-values-retired`" },
    filter: {
       covers: true,
       reports:
-         "`filter-unparseable` for a note read as written that is not tag properties; a key it does not read is `filter-unknown-key`, and a missing or bad value `filter-invalid`",
+         "`filter-unparseable` for a note read as written that is not tag properties; a key it does not read is `filter-unknown-key`, and a missing or bad value `filter-bad-value`",
    },
 };
 
-/** A misplaced note's code: `secure-invalid`. */
-export function invalidCode(route: string): string {
-   return `${routeCodeWord(route)}-invalid`;
+/** A misplaced note's code: `secure-misplaced`. */
+export function misplacedCode(route: string): string {
+   return `${routeCodeWord(route)}-misplaced`;
+}
+
+/** The code of a note before a statement that declares two or more fields: `doc-multi-declaration`. */
+export function multiDeclarationCode(route: string): string {
+   return `${routeCodeWord(route)}-multi-declaration`;
 }
 
 /** An unparseable note's code: `dbmeta-unparseable`. */
@@ -208,7 +213,7 @@ export function deprecatedRouteOf(text: string): string | undefined {
 }
 
 /**
- * The `agent-hidden-invalid` finding for an agent-hidden mark written where
+ * The `agent-hidden-misplaced` finding for an agent-hidden mark written where
  * it does not attach (a field, a query's output), in a spelling the
  * placement check does not see: a legacy one (`# agent-hidden`), or any
  * spelling on an output field. A `#(agent-hidden)` on a declared field is the
@@ -228,7 +233,7 @@ export function agentHiddenPlacementFinding(
    return {
       route: AGENT_HIDDEN_ROUTE,
       outcome: "malformed",
-      code: invalidCode(AGENT_HIDDEN_ROUTE),
+      code: misplacedCode(AGENT_HIDDEN_ROUTE),
       message:
          `\`${shownLine}\` is misplaced: it is on ` +
          `${PLACEMENT_WORDS[placement]}, and it has no effect anywhere`,
@@ -349,7 +354,7 @@ function ownCheckCovers(route: string, note: PlacedNote): boolean {
 }
 
 /**
- * A `<route>-invalid` finding for each note on an owned route written where
+ * A `<route>-misplaced` finding for each note on an owned route written where
  * the route, or the directive the note names, does not attach.
  */
 export function misplacedRouteFindings(
@@ -369,7 +374,7 @@ export function misplacedRouteFindings(
       findings.push({
          route,
          outcome: "malformed",
-         code: invalidCode(route),
+         code: misplacedCode(route),
          message:
             `\`${spelled}\` is misplaced: it is on ` +
             `${PLACEMENT_WORDS[note.placement]}, where nothing reads it, and ` +
@@ -389,7 +394,7 @@ const ACCESS_LISTS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * A `<route>-invalid` finding for each note on an owned route written before
+ * A `<route>-multi-declaration` finding for each note on an owned route written before
  * a statement that declares two or more fields (`#(classification) "pii"`
  * over `dimension: x is …, y is …`), which applies it to each of them. A
  * note before a statement that declares one field is that field's. A note whose route does not attach there at all is
@@ -422,7 +427,7 @@ export function statementRouteFindings(
       findings.push({
          route: owned.route,
          outcome: "malformed",
-         code: invalidCode(owned.route),
+         code: multiDeclarationCode(owned.route),
          message:
             `\`${shown}\` before \`${statement.keyword}\` applies to all ` +
             `${names.length} fields it ${ACCESS_LISTS.has(statement.keyword) ? "names" : "declares"} (${listedNames})`,
@@ -468,7 +473,7 @@ export function unparseableRouteFindings(
    return findings;
 }
 
-/** Every `<route>-invalid` code {@link misplacedRouteFindings} can write. */
+/** Every `<route>-misplaced` code {@link misplacedRouteFindings} can write. */
 export function placementCodes(): string[] {
    const codes = Object.entries(PUBLISHER_ROUTES).flatMap(([route, spec]) => {
       if (
@@ -483,7 +488,7 @@ export function placementCodes(): string[] {
       const reported = EVERY_PLACEMENT.filter(
          (p) => !spec.attachesTo.includes(p) && !ownCheck.includes(p),
       );
-      return reported.length > 0 ? [invalidCode(route)] : [];
+      return reported.length > 0 ? [misplacedCode(route)] : [];
    });
    return [...new Set(codes)].sort();
 }
@@ -501,13 +506,14 @@ export function checksStatementNotes(route: string): boolean {
 }
 
 /**
- * Every `<route>-invalid` code: {@link placementCodes}, and those
+ * Every `<route>-misplaced` code ({@link placementCodes}), and every
+ * `<route>-multi-declaration` code
  * {@link statementRouteFindings} can write.
  */
 export function invalidCodes(): string[] {
    const statement = Object.keys(PUBLISHER_ROUTES)
       .filter(checksStatementNotes)
-      .map(invalidCode);
+      .map(multiDeclarationCode);
    return [...new Set([...placementCodes(), ...statement])].sort();
 }
 

@@ -47,7 +47,7 @@ describe("the generated annotation reference", () => {
       expect(fresh).not.toContain("\nold\n");
       expect(fresh).toContain("### `#(secure)`");
       expect(fresh).toContain(
-         "Anywhere else: `secure-invalid`, which fails the load.",
+         "Anywhere else: `secure-misplaced`, which fails the load.",
       );
       expect(withAnnotationReference(fresh)).toBe(fresh);
    });

@@ -40,9 +40,9 @@
  *
  * Read here, from the declaration alone, in both settings of the switch: a
  * line that is invalid fails the publish and the load (an `@env.` reference,
- * an empty `storage=` or bad `name=`, `persist-view-invalid`; a line that
- * does not parse, `persist-view-unparseable`; an incremental key, since a
- * view's result is rebuilt whole, `persist-view-invalid`; an unknown or
+ * an empty `storage=` or bad `name=`, `persist-bad-value`; a line that
+ * does not parse, `persist-unparseable`; an incremental key, since a
+ * view's result is rebuilt whole, `persist-bad-value`; an unknown or
  * retired key such as `partition=` or `realization=`, `persist-unknown-key`
  * or `persist-retired-key`). Refused alone (`persist-view-not-built`, and the
  * view serves live): a line spanning several lines, and two views whose
@@ -71,8 +71,8 @@
  * built under the earlier `…__<query>_query__p<8 hex>` is renamed and rebuilt
  * once (`keepsReadableName`).
  *
- * Invalid, failing the publish and the load (`persist-query-invalid`, or
- * `persist-query-unparseable` for a line that does not parse): an `@env.`
+ * Invalid, failing the publish and the load (`persist-bad-value`, or
+ * `persist-unparseable` for a line that does not parse): an `@env.`
  * reference on the line, an incremental key (a result is rebuilt whole) and
  * an empty `storage=`. Refused here, from the declaration alone (each a
  * `persist-query-not-built` warning; the query is answered live): a line
@@ -92,8 +92,8 @@ import {
 } from "../../core/annotations/annotations";
 import {
    byCodepoint,
-   PERSIST_VIEW_INVALID_CODE,
-   PERSIST_VIEW_UNPARSEABLE_CODE,
+   PERSIST_BAD_VALUE_CODE,
+   PERSIST_UNPARSEABLE_CODE,
    persistKeysRetiredFindings,
    RECOGNIZED_PERSIST_KEYS,
    readRouteTag,
@@ -241,7 +241,7 @@ function planSourcePersistedViews(
          : undefined;
       if (unparseable !== undefined) {
          refuse(`its \`#@\` line does not parse (${unparseable})`, {
-            malformed: PERSIST_VIEW_UNPARSEABLE_CODE,
+            malformed: PERSIST_UNPARSEABLE_CODE,
          });
          continue;
       }
@@ -272,7 +272,7 @@ function planSourcePersistedViews(
       const problems =
          retired.length > 0 ? [] : persistDeclarationProblems(annotations);
       if (problems.length > 0) {
-         refuse(problems.join("; "), { malformed: PERSIST_VIEW_INVALID_CODE });
+         refuse(problems.join("; "), { malformed: PERSIST_BAD_VALUE_CODE });
       }
       if (keyFindings.length > 0 || problems.length > 0) continue;
       if (!tag?.has("persist")) continue;
@@ -280,7 +280,7 @@ function planSourcePersistedViews(
       if (incremental.length > 0) {
          refuse(
             `a view's result is rebuilt whole, so it takes no incremental key (${incremental.join(", ")})`,
-            { malformed: PERSIST_VIEW_INVALID_CODE },
+            { malformed: PERSIST_BAD_VALUE_CODE },
          );
          continue;
       }

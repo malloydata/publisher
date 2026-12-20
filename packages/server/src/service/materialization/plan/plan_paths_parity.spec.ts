@@ -340,9 +340,9 @@ source: d is raw extend {
             .map((f) => [f.code, f.subject])
             .sort(),
       ).toEqual([
-         ["materialize-invalid", "a"],
-         ["materialize-invalid", "b"],
-         ["materialize-view-invalid", "d -> by_c"],
+         ["materialize-bad-value", "a"],
+         ["materialize-bad-value", "b"],
+         ["materialize-bad-value", "d -> by_c"],
       ]);
       const [a] = main.annotationFindings.filter(
          (f) => f.subject === "a" && f.outcome === "malformed",
@@ -387,8 +387,8 @@ source: q is raw -> { group_by: c }
       // `#(materialize)` on q is `#(materialize)`'s synonym: its unusable name=
       // is that route's finding, once.
       expect(malformed.sort()).toEqual([
-         ["materialize-invalid", "orders"],
-         ["materialize-invalid", "q"],
+         ["materialize-bad-value", "orders"],
+         ["materialize-bad-value", "q"],
       ]);
       // Neither is planned; the load fails on their findings.
       expect(Object.values(main.plan?.sources ?? {})).toEqual([]);

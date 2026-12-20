@@ -8,14 +8,14 @@
  * naming the text it read and the fix:
  *
  *  - `#(index_values)`, the retired spelling (`index-values-retired`);
- *  - `#(index)` spelled any other way (`index-invalid`);
+ *  - `#(index)` spelled any other way (`index-near-miss`);
  *  - another note on the same line, `#(index) #(doc) "…"`, which the tag
- *    parser reads as a comment (`index-invalid`);
- *  - a bare word or a value list, `#(index) primary_key` (`index-invalid`);
+ *    parser reads as a comment (`index-bad-value`);
+ *  - a bare word or a value list, `#(index) primary_key` (`index-bad-value`);
  *  - a payload that does not parse (`index-unparseable`);
  *  - a key outside the set (`index-unknown-key`), or one the route retired
  *    (`index-retired-key`);
- *  - a value the key does not take (`index-invalid`): a `refresh=` other
+ *  - a value the key does not take (`index-bad-value`): a `refresh=` other
  *    than `full` or `incremental`, or a `freshness.window=` or
  *    `freshness.fallback=` the freshness grammar refuses, the retired
  *    `fallback="fail"` named as such (materialization/domain/freshness.ts).
@@ -46,7 +46,10 @@ import {
 import { REFRESH_MODES } from "../../materialization/domain/incremental";
 import { parseBounded, parseRouteTag } from "./motly";
 
-const INDEX_INVALID_CODE = "index-invalid";
+/** A key with no value, a bad value, a value list or text sharing the line. */
+const INDEX_BAD_VALUE_CODE = "index-bad-value";
+/** A spelling that reaches for `#(index)` but is not it. */
+const INDEX_NEAR_MISS_CODE = "index-near-miss";
 const INDEX_VALUES_RETIRED_CODE = "index-values-retired";
 const INDEX_UNPARSEABLE_CODE = "index-unparseable";
 const INDEX_UNKNOWN_KEY_CODE = "index-unknown-key";
@@ -154,14 +157,14 @@ function spellingProblem(text: string): {
    }
    if (word !== "index") {
       return {
-         code: INDEX_INVALID_CODE,
+         code: INDEX_NEAR_MISS_CODE,
          why: `\`${word}\` is not read as \`#(index)\``,
          fix: "write `#(index)`",
       };
    }
    if (/^#\(index\)\S/.test(text)) {
       return {
-         code: INDEX_INVALID_CODE,
+         code: INDEX_NEAR_MISS_CODE,
          why: "nothing glued to `#(index)` is read",
          fix: "put a space after `#(index)`",
       };
@@ -171,20 +174,20 @@ function spellingProblem(text: string): {
       !/^#\(\s*index\s*\)/.test(text)
    ) {
       return {
-         code: INDEX_INVALID_CODE,
+         code: INDEX_NEAR_MISS_CODE,
          why: "its keys are inside the parentheses, where they are not read",
          fix: "write `#(index)` with its keys after it",
       };
    }
    if (/^#\s+\(|^#\(\s/.test(text) || /^#\(index\s+\)/.test(text)) {
       return {
-         code: INDEX_INVALID_CODE,
+         code: INDEX_NEAR_MISS_CODE,
          why: "a space inside or before the parentheses hides it from the index",
          fix: "write `#(index)`, with no spaces",
       };
    }
    return {
-      code: INDEX_INVALID_CODE,
+      code: INDEX_NEAR_MISS_CODE,
       why: "the index reads only `#(index)`, with parentheses, as a line note",
       fix: "write `#(index)`",
    };
@@ -227,7 +230,7 @@ export function indexNoteFindings(
       const doc = /^#\s*\(\s*doc\b/.test(rest) || rest.startsWith('#"');
       findings.push(
          malformed(
-            INDEX_INVALID_CODE,
+            INDEX_BAD_VALUE_CODE,
             `\`${rest}\` shares the line, where it is not read`,
             doc
                ? "move `#(doc)` to its own line"
@@ -242,7 +245,7 @@ export function indexNoteFindings(
       findings.push(
          valueList
             ? malformed(
-                 INDEX_INVALID_CODE,
+                 INDEX_BAD_VALUE_CODE,
                  "#(index) takes keys, not a value list",
                  REMOVE_IT,
               )
@@ -296,18 +299,18 @@ function keyFindings(
          findings.push(
             PRIMARY_KEY_WORDS.has(path.toLowerCase())
                ? malformed(
-                    INDEX_INVALID_CODE,
+                    INDEX_BAD_VALUE_CODE,
                     `\`${path}\` is a bare word #(index) does not read`,
                     PRIMARY_KEY_FIX,
                  )
                : INDEX_KEY_PATHS.includes(path)
                  ? malformed(
-                      INDEX_INVALID_CODE,
+                      INDEX_BAD_VALUE_CODE,
                       `\`${path}\` has no value`,
                       `give it one, as ${path}="…"`,
                    )
                  : malformed(
-                      INDEX_INVALID_CODE,
+                      INDEX_BAD_VALUE_CODE,
                       `\`${path}\` is a bare word #(index) does not read`,
                       REMOVE_IT,
                    ),
@@ -318,7 +321,7 @@ function keyFindings(
          const problem = valueProblem(path, tag.text(key));
          if (problem) {
             findings.push(
-               malformed(INDEX_INVALID_CODE, problem.why, problem.fix),
+               malformed(INDEX_BAD_VALUE_CODE, problem.why, problem.fix),
             );
          }
          // A key's value takes no properties of its own.
@@ -341,7 +344,7 @@ function keyFindings(
          if (value.getEq() !== undefined) {
             findings.push(
                malformed(
-                  INDEX_INVALID_CODE,
+                  INDEX_BAD_VALUE_CODE,
                   `\`${path}=\` has a value of its own, which #(index) does not read`,
                   `write ${grouped.map((known) => `\`${known}=…\``).join(" or ")}`,
                ),
@@ -412,7 +415,7 @@ export function indexPolicyOf(
       notes: notes.map((text) => ({ text, at: FIELD_NOTE })),
    } as unknown as ConstructorParameters<typeof Annotations>[0]);
    const { tag } = parseRouteTag(annotations, "index");
-   // The load's checks refuse any other value (`index-invalid`).
+   // The load's checks refuse any other value (`index-bad-value`).
    const refresh = tag.text("refresh") as IndexPolicy["refresh"];
    const window = tag.text("freshness", "window");
    const fallback = tag.text("freshness", "fallback") as NonNullable<

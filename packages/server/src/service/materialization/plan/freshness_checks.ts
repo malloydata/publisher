@@ -20,7 +20,7 @@
  *  5. `freshness.max` shorter than the table's resolved window
  *     (`freshness-max-below-window`);
  *  6. `freshness.fallback` on an index (`freshness-fallback-not-allowed`);
- *  8. `refresh=` on an index, which v1 removes (`freshness-key-unknown`);
+ *  8. `refresh=` on an index, which v1 removes (`annotation-retired-key`);
  *  9. under a schedule, `freshness.max` shorter than the longest gap between
  *     firings (`freshness-max-below-schedule-gap`).
  *
@@ -57,7 +57,7 @@ export const FRESHNESS_SHARED_TABLE_MISMATCH_CODE =
 export const FRESHNESS_MAX_BELOW_WINDOW_CODE = "freshness-max-below-window";
 export const FRESHNESS_FALLBACK_NOT_ALLOWED_CODE =
    "freshness-fallback-not-allowed";
-export const FRESHNESS_KEY_UNKNOWN_CODE = "freshness-key-unknown";
+export const FRESHNESS_KEY_UNKNOWN_CODE = "annotation-retired-key";
 export const FRESHNESS_MAX_BELOW_SCHEDULE_GAP_CODE =
    "freshness-max-below-schedule-gap";
 

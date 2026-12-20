@@ -96,10 +96,10 @@ const MISTAKES: Mistake[] = [
       name: "a key that names nothing",
       lines: {
          persist: ['#@ persist name="t" storage=""', "persist-retired"],
-         materialize: ['#(materialize) storage=""', "materialize-invalid"],
+         materialize: ['#(materialize) storage=""', "materialize-bad-value"],
          // A rollup drops its storage= with a warning: its empty name= is the
          // same mistake.
-         rollup: ['#(rollup) grain=["category"] name=""', "rollup-invalid"],
+         rollup: ['#(rollup) grain=["category"] name=""', "rollup-bad-value"],
          // Retired on a result, named or empty: never read.
          view: ['#@ persist storage=""', "persist-retired-key"],
          query: ['#@ persist storage=""', "persist-retired-key"],
@@ -140,8 +140,8 @@ const MISTAKES: Mistake[] = [
          persist: ['#@ persist name="t', "persist-unparseable"],
          materialize: ['#(materialize) name="t', "materialize-unparseable"],
          rollup: ['#(rollup) grain=["category"', "rollup-unparseable"],
-         view: ['#(materialize) name="t', "materialize-view-unparseable"],
-         query: ['#(materialize) name="t', "materialize-query-unparseable"],
+         view: ['#(materialize) name="t', "materialize-unparseable"],
+         query: ['#(materialize) name="t', "materialize-unparseable"],
       },
    },
    {
@@ -149,13 +149,16 @@ const MISTAKES: Mistake[] = [
       lines: {
          // An unquoted name=@env. is the same mistake, not a quoting one.
          persist: ["#@ persist name=@env.TABLE", "persist-retired"],
-         materialize: ["#(materialize) name=@env.TABLE", "materialize-invalid"],
+         materialize: [
+            "#(materialize) name=@env.TABLE",
+            "materialize-bad-value",
+         ],
          rollup: [
             '#(rollup) grain=["category"] name=@env.TABLE',
-            "rollup-invalid",
+            "rollup-bad-value",
          ],
-         view: ["#(materialize) name=@env.TABLE", "materialize-view-invalid"],
-         query: ["#(materialize) name=@env.TABLE", "materialize-query-invalid"],
+         view: ["#(materialize) name=@env.TABLE", "materialize-bad-value"],
+         query: ["#(materialize) name=@env.TABLE", "materialize-bad-value"],
       },
    },
    {
@@ -164,22 +167,16 @@ const MISTAKES: Mistake[] = [
          persist: ['#@ persist name="t__p0123abcd"', "persist-retired"],
          materialize: [
             '#(materialize) name="t__p0123abcd"',
-            "materialize-invalid",
+            "materialize-bad-value",
          ],
          // A rollup's name= leaf starts its table's name, which Publisher
          // ends with its own hash: a leaf already ending so is invalid.
          rollup: [
             '#(rollup) grain=["category"] name="t__p0123abcd"',
-            "rollup-invalid",
+            "rollup-bad-value",
          ],
-         view: [
-            '#(materialize) name="t__p0123abcd"',
-            "materialize-view-invalid",
-         ],
-         query: [
-            '#(materialize) name="t__p0123abcd"',
-            "materialize-query-invalid",
-         ],
+         view: ['#(materialize) name="t__p0123abcd"', "materialize-bad-value"],
+         query: ['#(materialize) name="t__p0123abcd"', "materialize-bad-value"],
       },
    },
 ];
@@ -230,37 +227,37 @@ const ROUTE_MISTAKES: [
       "query",
       'a lone refresh="incremental"',
       '#(materialize) refresh="incremental"',
-      "materialize-query-invalid",
+      "materialize-bad-value",
    ],
    [
       "queryShaped",
       "a lookback= without merge_key=",
       '#(materialize) name="t" refresh="incremental" watermark="category" lookback="2d"',
-      "materialize-invalid",
+      "materialize-bad-value",
    ],
    [
       "queryShaped",
       "a lookback= that is not a duration",
       '#(materialize) name="t" refresh="incremental" watermark="category" merge_key="category" lookback="2 months"',
-      "materialize-invalid",
+      "materialize-bad-value",
    ],
    [
       "materialize",
       "a lookback= without merge_key=",
       '#(materialize) refresh="incremental" watermark="id" lookback="2d"',
-      "materialize-invalid",
+      "materialize-bad-value",
    ],
    [
       "view",
       "a lookback= on a result rebuilt whole",
       '#(materialize) lookback="2d"',
-      "materialize-view-invalid",
+      "materialize-bad-value",
    ],
    [
       "query",
       "a lookback= on a result rebuilt whole",
       '#(materialize) lookback="2d"',
-      "materialize-query-invalid",
+      "materialize-bad-value",
    ],
 ];
 

@@ -162,7 +162,7 @@ const SHARED_MISMATCH = "freshness-shared-table-mismatch";
 const MAX_BELOW_WINDOW = "freshness-max-below-window";
 const FALLBACK_NOT_ALLOWED = "freshness-fallback-not-allowed";
 const MATERIALIZATION_KEY_UNKNOWN = "materialization-key-unknown";
-const FRESHNESS_KEY_UNKNOWN = "freshness-key-unknown";
+const FRESHNESS_KEY_UNKNOWN = "annotation-retired-key";
 const MAX_BELOW_GAP = "freshness-max-below-schedule-gap";
 
 describe("resolution: own declaration, else the package default", () => {

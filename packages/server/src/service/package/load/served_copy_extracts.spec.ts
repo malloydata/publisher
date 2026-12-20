@@ -24,7 +24,7 @@ import { PackageLoadPool } from "./package_load_pool";
 import { compileServedCopyOnWorker } from "./served_copy_compile";
 
 const REFUSED =
-   "i.txt: [extract-invalid] declares an extract the package's load did not bind";
+   "i.txt: [extract-misplaced] declares an extract the package's load did not bind";
 
 describe("a served copy's pass over a file holding an unbound extract note", () => {
    let pool: PackageLoadPool;
@@ -115,7 +115,7 @@ describe("a served copy's pass over a file holding an unbound extract note", () 
          );
       expect(failure).toBeInstanceOf(Error);
       expect((failure as Error).message).toContain(
-         "i.txt: [extract-invalid] declares an extract the package's load did not bind",
+         "i.txt: [extract-misplaced] declares an extract the package's load did not bind",
       );
    });
 });

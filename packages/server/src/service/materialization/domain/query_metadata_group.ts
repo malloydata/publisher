@@ -17,7 +17,7 @@ import type { Tag } from "@malloydata/malloy-tag";
  * in publisher.json: a name that is not plain, or a value that is not a
  * string.
  */
-export const QUERY_METADATA_INVALID_CODE = "query-metadata-invalid";
+export const QUERY_METADATA_INVALID_CODE = "annotation-bad-value";
 
 /** The problem with `query_metadata.<property>`, on every route. */
 export function queryMetadataValueProblem(property: string): string {

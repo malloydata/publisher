@@ -443,13 +443,13 @@ describe("service/core/package_manifest", () => {
          });
       });
 
-      it("refuses a property whose name is not plain, as query-metadata-invalid", () => {
+      it("refuses a property whose name is not plain, as annotation-bad-value", () => {
          for (const name of ["team.name", "cost-center", "1abc"]) {
             expect(() =>
                parsePackageMaterialization({
                   queryMetadata: { [name]: "finance" },
                }),
-            ).toThrow("[query-metadata-invalid]");
+            ).toThrow("[annotation-bad-value]");
          }
       });
 
@@ -458,7 +458,7 @@ describe("service/core/package_manifest", () => {
             parsePackageMaterialization({
                queryMetadata: { team: "finance", retries: 3 },
             }),
-         ).toThrow("[query-metadata-invalid]");
+         ).toThrow("[annotation-bad-value]");
          expect(
             parsePackageMaterialization({ queryMetadata: "team=finance" }),
          ).toEqual({ schedule: null, freshness: null, queryMetadata: null });

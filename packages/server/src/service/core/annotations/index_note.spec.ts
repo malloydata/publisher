@@ -101,7 +101,7 @@ describe("an `#(index)` note", () => {
                {
                   route: "index",
                   outcome: "malformed",
-                  code: "index-invalid",
+                  code: "index-near-miss",
                   message: `\`${text}\`: ${why}`,
                   rewrite: fix,
                },
@@ -128,7 +128,7 @@ describe("an `#(index)` note", () => {
          expect([text, isIndexFamilyNote(text), codes(text)]).toEqual([
             text,
             true,
-            ["index-invalid"],
+            ["index-near-miss"],
          ]);
          expect(indexNoteFindings(text)[0]?.rewrite).toBe("write `#(index)`");
       }
@@ -157,7 +157,7 @@ describe("an `#(index)` note", () => {
    it("fails on text after `#(index)`, which is never read", () => {
       const [doc] = indexNoteFindings('#(index) #(doc) "The carrier"');
       expect(doc).toMatchObject({
-         code: "index-invalid",
+         code: "index-bad-value",
          message:
             '`#(index) #(doc) "The carrier"`: `#(doc) "The carrier"` shares the line, where it is not read',
          rewrite: "move `#(doc)` to its own line",
@@ -177,7 +177,7 @@ describe("an `#(index)` note", () => {
             text,
             [
                expect.objectContaining({
-                  code: "index-invalid",
+                  code: "index-bad-value",
                   rewrite: comment,
                }),
             ],
@@ -196,7 +196,7 @@ describe("an `#(index)` note", () => {
       );
       // What precedes the trailing text is still checked.
       expect(codes("#(index) n=1 #(doc) x")).toEqual([
-         "index-invalid",
+         "index-bad-value",
          "index-unknown-key",
       ]);
    });
@@ -206,30 +206,30 @@ describe("an `#(index)` note", () => {
          const [finding, ...rest] = indexNoteFindings(`#(index) ${word}`);
          expect(rest).toEqual([]);
          expect(finding).toMatchObject({
-            code: "index-invalid",
+            code: "index-bad-value",
             message: `\`#(index) ${word}\`: \`${word}\` is a bare word #(index) does not read`,
             rewrite:
                "remove it; a primary key is declared with `primary_key:` on the source",
          });
       }
       expect(indexNoteFindings("#(index) searchable")[0]).toMatchObject({
-         code: "index-invalid",
+         code: "index-bad-value",
          rewrite:
             "remove it: #(index) reads only refresh=, freshness.window= and freshness.fallback=",
       });
       expect(codes("#(index) a, b")).toEqual([
-         "index-invalid",
-         "index-invalid",
+         "index-bad-value",
+         "index-bad-value",
       ]);
       expect(indexNoteFindings("#(index) refresh")[0]?.message).toContain(
          "`refresh` has no value",
       );
-      expect(codes("#(index) freshness")).toEqual(["index-invalid"]);
+      expect(codes("#(index) freshness")).toEqual(["index-bad-value"]);
    });
 
    it("fails on a value list", () => {
       for (const text of ['#(index) ["a", "b"]', '#(index) "a"']) {
-         expect([text, codes(text)]).toEqual([text, ["index-invalid"]]);
+         expect([text, codes(text)]).toEqual([text, ["index-bad-value"]]);
          expect(indexNoteFindings(text)[0]?.message).toContain(
             "takes keys, not a value list",
          );
@@ -267,7 +267,7 @@ describe("an `#(index)` note", () => {
       expect(
          indexNoteFindings('#(index) freshness.fallback="fail"')[0],
       ).toMatchObject({
-         code: "index-invalid",
+         code: "index-bad-value",
          outcome: "malformed",
          message:
             '`#(index) freshness.fallback="fail"`: `freshness.fallback="fail"` is no longer supported',
@@ -276,7 +276,7 @@ describe("an `#(index)` note", () => {
       expect(
          indexNoteFindings('#(index) freshness.fallback="bogus"')[0],
       ).toMatchObject({
-         code: "index-invalid",
+         code: "index-bad-value",
          message:
             '`#(index) freshness.fallback="bogus"`: #(index) has a freshness.fallback= that is not one of live, refuse',
          rewrite: 'use "live" or "refuse"',
@@ -284,14 +284,14 @@ describe("an `#(index)` note", () => {
       expect(
          indexNoteFindings('#(index) freshness.window="24H"')[0],
       ).toMatchObject({
-         code: "index-invalid",
+         code: "index-bad-value",
          message:
             '`#(index) freshness.window="24H"`: #(index) has a freshness.window= that is not a positive duration',
          rewrite:
             'write a whole number greater than zero and one unit (s, m, h, d or w), such as freshness.window="24h"',
       });
       expect(indexNoteFindings('#(index) refresh="nightly"')[0]).toMatchObject({
-         code: "index-invalid",
+         code: "index-bad-value",
          message:
             '`#(index) refresh="nightly"`: #(index) has a refresh= that is not one of full, incremental',
          rewrite: 'use "full" or "incremental"',
@@ -305,13 +305,13 @@ describe("an `#(index)` note", () => {
          '#(index) refresh="Full"',
          "#(index) refresh=1",
       ]) {
-         expect([text, codes(text)]).toEqual([text, ["index-invalid"]]);
+         expect([text, codes(text)]).toEqual([text, ["index-bad-value"]]);
       }
       expect(
          codes(
             '#(index) refresh="never" freshness.window="x" freshness.fallback="fail"',
          ),
-      ).toEqual(["index-invalid", "index-invalid", "index-invalid"]);
+      ).toEqual(["index-bad-value", "index-bad-value", "index-bad-value"]);
    });
 
    it("fails on a property nested under a key, which takes none", () => {
@@ -332,7 +332,7 @@ describe("an `#(index)` note", () => {
          expect([text, codes(text)]).toEqual([text, ["index-unknown-key"]]);
       }
       expect(codes('#(index) refresh="nightly" { a=1 b=2 }')).toEqual([
-         "index-invalid",
+         "index-bad-value",
          "index-unknown-key",
          "index-unknown-key",
       ]);
@@ -341,24 +341,24 @@ describe("an `#(index)` note", () => {
    it("fails on a value written on the `freshness` group, which holds only keys", () => {
       expect(indexNoteFindings('#(index) freshness="24h"')).toEqual([
          expect.objectContaining({
-            code: "index-invalid",
+            code: "index-bad-value",
             message:
                '`#(index) freshness="24h"`: `freshness=` has a value of its own, which #(index) does not read',
             rewrite: "write `freshness.window=…` or `freshness.fallback=…`",
          }),
       ]);
       expect(codes('#(index) freshness="24h" { window="6h" }')).toEqual([
-         "index-invalid",
+         "index-bad-value",
       ]);
       expect(
          codes('#(index) freshness="24h" { window="bad" fallback="live" }'),
-      ).toEqual(["index-invalid", "index-invalid"]);
+      ).toEqual(["index-bad-value", "index-bad-value"]);
    });
 
    it("reads the last of a repeated key", () => {
       expect(
          codes('#(index) freshness.window="24h" freshness.window="bad"'),
-      ).toEqual(["index-invalid"]);
+      ).toEqual(["index-bad-value"]);
       expect(
          codes('#(index) freshness.window="bad" freshness.window="24h"'),
       ).toEqual([]);
@@ -391,7 +391,7 @@ describe("the index rule in the annotation scan", () => {
          { text: "#(index) n=5", subject: "q.c", output: true },
       ]);
       expect(findings.map((f) => [f.code, f.subject])).toEqual([
-         ["index-invalid", "s.a"],
+         ["index-bad-value", "s.a"],
          ["index-values-retired", "s.b"],
       ]);
    });
@@ -403,9 +403,9 @@ describe("the index rule in the annotation scan", () => {
          { text: "#(index)", placement: "join", subject: "s.j" },
       ]);
       expect(findings.map((f) => [f.code, f.subject])).toEqual([
-         ["index-invalid", "s.m"],
-         ["index-invalid", "s.v"],
-         ["index-invalid", "s.j"],
+         ["index-misplaced", "s.m"],
+         ["index-misplaced", "s.v"],
+         ["index-misplaced", "s.j"],
       ]);
       expect(findings[0]?.message).toContain(
          "is misplaced: it is on a measure",
@@ -476,9 +476,9 @@ describe("the index rule on a loaded package", () => {
 }
 `);
          const message = (error as Error).message;
-         expect(message).toContain("[freshness-key-unknown]");
+         expect(message).toContain("[annotation-retired-key]");
          expect(message).toContain("[freshness-fallback-not-allowed]");
-         expect(message).not.toContain("[index-invalid]");
+         expect(message).not.toContain("[index-bad-value]");
       },
       { timeout: 30000 },
    );
@@ -517,10 +517,10 @@ describe("the index rule on a loaded package", () => {
             "model.malloy line 9: `#(index)` is misplaced: it is on a measure",
          );
          expect(message).toContain(
-            'model.malloy line 11: `#(index) freshness.fallback="fail"`: `freshness.fallback="fail"` is no longer supported; remove it, or use "live" or "refuse". [index-invalid]',
+            'model.malloy line 11: `#(index) freshness.fallback="fail"`: `freshness.fallback="fail"` is no longer supported; remove it, or use "live" or "refuse". [index-bad-value]',
          );
          expect(message).toContain(
-            'model.malloy line 13: `#(index) refresh="nightly" freshness.window="24H"`: #(index) has a refresh= that is not one of full, incremental; use "full" or "incremental". [index-invalid]',
+            'model.malloy line 13: `#(index) refresh="nightly" freshness.window="24H"`: #(index) has a refresh= that is not one of full, incremental; use "full" or "incremental". [index-bad-value]',
          );
          expect(message).toContain(
             'model.malloy line 13: `#(index) refresh="nightly" freshness.window="24H"`: #(index) has a freshness.window= that is not a positive duration; write a whole number',
@@ -577,7 +577,7 @@ describe("the index rule at compile_model's append scope", () => {
             .map((p) => [p.code, p.severity]),
       ).toEqual([
          ["index-values-retired", "error"],
-         ["index-invalid", "error"],
+         ["index-misplaced", "error"],
       ]);
       expect(problems.map((p) => p.message).join("\n")).toContain(
          "`#(index_values)` is no longer read",

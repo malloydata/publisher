@@ -112,7 +112,8 @@ describe("loadOutcome: the extract outcome rule, decided at load", () => {
    it("fails the load for every code about the author's text or the configuration, whatever is bound", () => {
       for (const code of [
          "extract-not-query",
-         "extract-invalid",
+         "extract-bad-value",
+         "extract-misplaced",
          "extract-destination-unconfigured",
          "extract-origin-unconfigured",
       ]) {

@@ -9,9 +9,8 @@ import {
 } from "@malloydata/malloy";
 import { afterAll, describe, expect, it } from "bun:test";
 import {
-   ANNOTATION_MALFORMED_ROUTE_CODE,
+   ANNOTATION_UNPARSEABLE_CODE,
    ANNOTATION_WALK_INCOMPLETE_CODE,
-   ANNOTATION_NEAR_MISS_CODE,
    annotationNearMisses,
    authoredNotes,
 } from "../../model/annotation_near_miss";
@@ -19,7 +18,7 @@ import {
    misplacedRouteFindings,
    unparseableRouteFindings,
 } from "./annotation_placement";
-import { PUBLISHER_ROUTES } from "./annotation_reader";
+import { nearMissCode, PUBLISHER_ROUTES } from "./annotation_reader";
 import { nearMissLogMessages } from "../../compile/compile_source";
 import { testFileURL } from "../../../test_helpers/test_file_url";
 
@@ -83,12 +82,12 @@ given: OTHER :: string
          // A retired route's own finding comes from the scan of each note,
          // before the placement check's.
          ["text-retired", "s2"],
-         ["secure-invalid", undefined],
-         ["index-invalid", "ORG"],
-         ["authorize-invalid", "OTHER"],
-         ["rollup-invalid", "q"],
-         ["secure-invalid", "s"],
-         ["materialize-invalid", "s.m"],
+         ["secure-misplaced", undefined],
+         ["index-misplaced", "ORG"],
+         ["authorize-misplaced", "OTHER"],
+         ["rollup-misplaced", "q"],
+         ["secure-misplaced", "s"],
+         ["materialize-misplaced", "s.m"],
       ]);
    });
 
@@ -157,7 +156,7 @@ source: other is raw extend {
          await failures(`#(classification) "phi.x"
 source: base is raw
 `),
-      ).toEqual([["classification-invalid", "base"]]);
+      ).toEqual([["classification-misplaced", "base"]]);
       expect(
          await failures(`#(classification) "phi.x"
 source: base is raw
@@ -165,7 +164,7 @@ source: other is raw extend {
   join_one: base on a = base.a
 }
 `),
-      ).toEqual([["classification-invalid", "base"]]);
+      ).toEqual([["classification-misplaced", "base"]]);
    });
 
    it("places `#@ persist` by its directive, and `#(rollup)` on a measure", async () => {
@@ -180,8 +179,8 @@ source: other is raw extend {
 query: q is raw -> { group_by: a }
 `),
       ).toEqual([
-         ["rollup-invalid", "q"],
-         ["persist-invalid", "s.total"],
+         ["rollup-misplaced", "q"],
+         ["persist-misplaced", "s.total"],
       ]);
       const [finding] = misplacedRouteFindings([
          { text: '#@ persist name="m"', placement: "measure" },
@@ -212,10 +211,10 @@ source: qs is raw extend {
 } -> { group_by: sd }
 `),
       ).toEqual([
-         ["access-filter-invalid", "s.j.jd"],
-         ["authorize-invalid", "s.j.je"],
-         ["secure-invalid", "q.qd"],
-         ["materialize-invalid", "qs.sd"],
+         ["access-filter-misplaced", "s.j.jd"],
+         ["authorize-misplaced", "s.j.je"],
+         ["secure-misplaced", "q.qd"],
+         ["materialize-misplaced", "qs.sd"],
       ]);
       // A misspelling there is a near miss too.
       const modelDef = await compile({
@@ -232,7 +231,7 @@ source: qs is raw extend {
             f.code,
             f.subject,
          ]),
-      ).toEqual([[ANNOTATION_NEAR_MISS_CODE, "s.j.jd"]]);
+      ).toEqual([[nearMissCode("classification"), "s.j.jd"]]);
    });
 
    it("reads joins at any depth, each struct once", async () => {
@@ -254,8 +253,8 @@ source: s is raw extend {
 }
 `),
       ).toEqual([
-         ["authorize-invalid", "s.j1.j2.j3.j4.deep"],
-         ["secure-invalid", "s.j1.j2.j3.j4.deeper"],
+         ["authorize-misplaced", "s.j1.j2.j3.j4.deep"],
+         ["secure-misplaced", "s.j1.j2.j3.j4.deeper"],
       ]);
    });
 
@@ -296,10 +295,10 @@ source: s is raw extend {
             .filter((f) => f.outcome === "malformed")
             .map((f) => [f.code, f.subject]),
       ).toEqual([
-         ["column-invalid", "u.b"],
-         ["secure-invalid", "t.a"],
-         ["secure-invalid", "s.j.a"],
-         ["secure-invalid", "s.q1.a"],
+         ["column-bad-value", "u.b"],
+         ["secure-misplaced", "t.a"],
+         ["secure-misplaced", "s.j.a"],
+         ["secure-misplaced", "s.q1.a"],
       ]);
    });
 
@@ -314,7 +313,7 @@ source: s is raw extend {
   } on a = j.a
 }
 `),
-      ).toEqual([["column-invalid", "s.j.v.a"]]);
+      ).toEqual([["column-bad-value", "s.j.v.a"]]);
    });
 
    it("fails the load when the walk runs out of budget, and still reads every output", async () => {
@@ -340,14 +339,14 @@ query: q is raw -> {
             .map((f) => [f.code, f.subject]),
       ).toEqual([
          [ANNOTATION_WALK_INCOMPLETE_CODE, "s.j"],
-         ["column-invalid", "q.a"],
+         ["column-bad-value", "q.a"],
       ]);
       // With room to read it, there is no walk finding, and the note is read.
       expect(
          annotationNearMisses(authoredNotes(modelDef))
             .filter((f) => f.outcome === "malformed")
             .map((f) => f.code),
-      ).toEqual(["column-invalid", "secure-invalid"]);
+      ).toEqual(["column-bad-value", "secure-misplaced"]);
    });
 
    it("fails the load when the budget runs out exactly at the end of a level with a list still to read", async () => {
@@ -368,7 +367,7 @@ query: q is raw -> {
       ).toEqual([[ANNOTATION_WALK_INCOMPLETE_CODE, "s.j"]]);
    });
 
-   it("places #(column) on a field, and fails it on a source or the model as column-invalid", async () => {
+   it("places #(column) on a field, and fails it on a source or the model as column-misplaced", async () => {
       expect(
          await failures(`##(column) compare="exact"
 #(column) compare="exact"
@@ -378,8 +377,8 @@ source: s is raw extend {
 }
 `),
       ).toEqual([
-         ["column-invalid", undefined],
-         ["column-invalid", "s"],
+         ["column-misplaced", undefined],
+         ["column-misplaced", "s"],
       ]);
       const [finding] = misplacedRouteFindings([
          { text: '#(column) compare="exact"', placement: "source" },
@@ -404,7 +403,7 @@ source: s is raw extend {
    });
 
    it("leaves a placement a route's own reader refuses to that reader", async () => {
-      // The rollup planner refuses a rollup on a dimension (rollup-not-a-measure),
+      // The rollup planner refuses a rollup on a dimension (rollup-misplaced),
       // and the gate check a gate on a field; neither gets a second finding here.
       const notes = [
          { text: "#(rollup) grain=[a]", placement: "dimension" },
@@ -413,7 +412,7 @@ source: s is raw extend {
       ] as const;
       expect(misplacedRouteFindings(notes)).toEqual([]);
       // `#(index)` has no reader of its own for placement: off a dimension,
-      // public or not, it is index-invalid here.
+      // public or not, it is index-misplaced here.
       expect(
          misplacedRouteFindings(
             (["measure", "view", "join"] as const).map((placement) => ({
@@ -421,13 +420,13 @@ source: s is raw extend {
                placement,
             })),
          ).map((f) => f.code),
-      ).toEqual(["index-invalid", "index-invalid", "index-invalid"]);
+      ).toEqual(["index-misplaced", "index-misplaced", "index-misplaced"]);
       // A `#@ persist` on a dimension is no rollup: nothing else reads it.
       expect(
          misplacedRouteFindings([
             { text: '#@ persist name="t"', placement: "dimension" },
          ]).map((f) => f.code),
-      ).toEqual(["persist-invalid"]);
+      ).toEqual(["persist-misplaced"]);
    });
 
    it("is an error in the editor, as the load's outcome", async () => {
@@ -438,7 +437,7 @@ source: s is raw
       });
       expect(
          nearMissLogMessages(modelDef).map((m) => [m.code, m.severity]),
-      ).toEqual([["secure-invalid", "error"]]);
+      ).toEqual([["secure-misplaced", "error"]]);
    });
 });
 
@@ -510,7 +509,7 @@ source: s is raw extend {
       ]) {
          const [finding] = scan(text);
          expect(finding).toMatchObject({
-            code: ANNOTATION_NEAR_MISS_CODE,
+            code: nearMissCode(meant.slice(2, -1)),
             outcome: "unservable",
          });
          expect(finding?.message).toContain(`did you mean \`${meant}\`?`);
@@ -520,7 +519,7 @@ source: s is raw extend {
    it("glued, stay the malformed prefix they were, a warning", () => {
       for (const route of ["test", "pipeline", "contract"]) {
          expect(scan(`#(${route})x`).map((f) => [f.code, f.outcome])).toEqual([
-            [ANNOTATION_MALFORMED_ROUTE_CODE, "unservable"],
+            [ANNOTATION_UNPARSEABLE_CODE, "unservable"],
          ]);
       }
    });

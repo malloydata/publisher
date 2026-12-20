@@ -7,7 +7,9 @@
  * sources copied as a query.
  *
  * `#(materialize) storage=` and `#@ persist storage=` on a source, and
- * `storage=` on a `#(rollup)`, each fail the load as `storage-retired`. The
+ * `storage=` on a `#(rollup)`, each fail the load as the route's
+ * `-retired-key` (`materialize-retired-key`, `persist-retired-key`,
+ * `rollup-retired-key`). The
  * message is the rewrite: the `#(extract)` note to write in the
  * declaration's place, its `into=` the managed DuckLake connection over the
  * destination's catalog and the table `<file>__<target>__<4 hex of the
@@ -399,7 +401,7 @@ export function queryRootedExtracts(
          }
          if (!compiled || "error" in compiled) {
             fail(
-               "extract-invalid",
+               "extract-bad-value",
                `#(extract) on source ${def.name}: ${file.modelPath} does not compile as written${compiled ? ` (${compiled.error})` : ""}, so whether ${def.name} is a query cannot be decided: fix the file`,
             );
             continue;
@@ -745,11 +747,15 @@ function rollupDeclarations(
    return runs.flatMap((run) => routeDeclarations(run, "rollup"));
 }
 
-/** The code every retired `storage=` declaration fails the load with. */
-export const STORAGE_RETIRED_CODE = "storage-retired";
+/** The code a retired `storage=` declaration fails the load with, by its route. */
+export const STORAGE_RETIRED_CODES = {
+   materialize: "materialize-retired-key",
+   persist: "persist-retired-key",
+   rollup: "rollup-retired-key",
+} as const;
 
 /**
- * A `storage-retired` finding for every `storage=` declaration in `files`
+ * A `<route>-retired-key` finding for every `storage=` declaration in `files`
  * (see the module comment): each names the `#(extract)` to write in its
  * place.
  */
@@ -763,7 +769,10 @@ export function retiredStorageFindings(
          const decl = storageDeclaration(def);
          if (decl) {
             findings.push({
-               code: STORAGE_RETIRED_CODE,
+               code:
+                  decl.annotation === "persist"
+                     ? STORAGE_RETIRED_CODES.persist
+                     : STORAGE_RETIRED_CODES.materialize,
                modelPath: file.modelPath,
                line: def.line,
                message: retiredMessage(file, def, decl, ctx),
@@ -775,10 +784,10 @@ export function retiredStorageFindings(
                "storage",
             );
             // None, or an empty value that names nothing: left for the
-            // rollup planner (an empty one is `rollup-invalid`).
+            // rollup planner (an empty one is `rollup-bad-value`).
             if (!destination) continue;
             findings.push({
-               code: STORAGE_RETIRED_CODE,
+               code: STORAGE_RETIRED_CODES.rollup,
                modelPath: file.modelPath,
                line: declaration[0].line,
                message: `a rollup on ${def.name}: storage="${destination}" on a rollup is retired: remove it, and the rollup is built in its base's own warehouse`,

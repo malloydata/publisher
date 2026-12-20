@@ -56,7 +56,7 @@ error with its reason, never a silent split: an unquoted class (`#(classificatio
 a space-delimited list, or a list missing a comma warns `classification-unread` and names the
 form to write. Write the value after the route, not inside it: Malloy ends an annotation's route at
 the first whitespace, so `#(classification "phi.clinical")` declares nothing: the compile warns
-`malformed-route` and the package load warns `annotation-malformed-route`.
+`malformed-route` and the package load warns `annotation-unparseable`.
 
 ## Lineage: a derived field takes the class of what it reads
 

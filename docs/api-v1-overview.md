@@ -159,7 +159,7 @@ These are the rules the spec's `info` states, in the same words where they can b
   one; every response carries it as `X-Request-Id`, and every error body repeats it as `requestId`.
 - **Enum values.** Lowercase snake_case, except a `reason`, which is always a code from a closed list in UPPER_SNAKE (an
   error's, an index's, a refused source's; free text is a `message`), a warning's or problem's `code`, a stable
-  kebab-case name of the check that made the finding (`render-tag`, `report-layout-unknown`; the set is open), a value
+  kebab-case name of the check that made the finding (`render-tag`, `artifact-bad-value`; the set is open), a value
   that echoes a setting's own value (`versionPromotion: on-publish`), values that name a response field
   (`include: ["malloyResult"]`), and values that echo another vocabulary (a setting's value, Postgres's `sslmode`).
 - **Lists.** Every list is `{items, nextCursor}`, paged with `limit` (default 100, at most 1000) and `after`, in a stable

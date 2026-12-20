@@ -285,7 +285,7 @@ describe("publisher_deprecated_usage_total", () => {
       it("counts the deprecated forms a loaded package's warnings name", async () => {
          recordDeprecatedFindings([
             { code: "persist-retired" },
-            { code: "storage-retired" },
+            { code: "materialize-retired-key" },
             {},
          ]);
          recordDeprecatedFindings(undefined);

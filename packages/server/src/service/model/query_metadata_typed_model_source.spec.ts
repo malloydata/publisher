@@ -13,7 +13,7 @@ import {
 /**
  * Query metadata holds strings on every layer: a `## query_metadata` or
  * `#@ query_metadata` value written as a number, a boolean or a date fails
- * the load as `query-metadata-invalid`, the code `#(materialize)`,
+ * the load as `annotation-bad-value`, the code `#(materialize)`,
  * `#(extract)` and publisher.json use, with a rewrite that quotes the value
  * exactly as written.
  */
@@ -106,7 +106,7 @@ describe("a model's or a source's query_metadata that is not a string", () => {
 });
 
 describe("publisher.json queryMetadata that is not a string", () => {
-   it("fails the load as query-metadata-invalid, naming the home written", () => {
+   it("fails the load as annotation-bad-value, naming the home written", () => {
       for (const [raw, home, label] of [
          [{ cost_center: 42 }, "root", "queryMetadata"],
          [{ billable: true }, "envelope", "materialization.queryMetadata"],
@@ -120,11 +120,11 @@ describe("publisher.json queryMetadata that is not a string", () => {
          expect(thrown).toBeInstanceOf(PackageManifestError);
          const property = Object.keys(raw)[0];
          expect((thrown as Error).message).toBe(
-            `${label} in publisher.json: \`query_metadata.${property}\` must be a plain name with a string value. [query-metadata-invalid]`,
+            `${label} in publisher.json: \`query_metadata.${property}\` must be a plain name with a string value. [annotation-bad-value]`,
          );
       }
       expect(() => materializationWithQueryMetadata(null, { team: 3 })).toThrow(
-         "[query-metadata-invalid]",
+         "[annotation-bad-value]",
       );
    });
 

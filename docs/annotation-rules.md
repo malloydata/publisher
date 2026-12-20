@@ -24,54 +24,61 @@ carries the code.
 
 ## The rules, one per decision
 
-Each row is one rule, with the code it reports and its outcome. `<route>` is the route's code word:
-its name with `_` written `-` (`access-filter`), `persist` for `#@`, and the route an alias spells
-for an alias (`markdown` for `#(text)`, `rollup` for the retired `#(preaggregate)`).
+Each row is one rule, with the code it reports and its outcome. Every code is
+`<route>-<problem>` (0.29.0). `<route>` is the route's code word: its name with `_` written `-`
+(`access-filter`), `persist` for `#@`, and `annotation` for a check that runs across routes. An
+alias reports under the route it aliases (`markdown` for `#(text)`), except a retired alias, whose
+`-retired` code keeps its own word (`text-retired`, `preaggregate-retired`), because that code is
+about the spelling. `<problem>` is one of `misplaced`, `multi-declaration`, `unparseable`,
+`unknown-key`, `bad-value`, `retired`, `retired-key`, `deprecated` and `near-miss`. The view or
+query a note is on is in the message and the finding's `subject`, never in the code.
+`annotation_code_grammar.spec.ts` holds every registered annotation finding code to this grammar,
+with the named exceptions in [section 4](#4-suffix-to-outcome).
 
 Each route's findings fail the load unless the route's `enforcement` is `warn` (`PUBLISHER_ROUTES`
 in `annotation_reader.ts`), which reports the same codes as warnings while deployed packages still
 write the route: `#(filter)`, `#(agent-hidden)` and `##(filters)` today. A route deprecated as a
-whole (`replacedBy`) has its own switch, `deprecation`: `warn` reports `deprecated-<route>`, still
+whole (`replacedBy`) has its own switch, `deprecation`: `warn` reports `<route>-deprecated`, still
 read; `fail` fails the load as `<route>-retired`, with the rewrite. Moving a route to failing is
 one line in its registry entry.
 
 | Rule | Code | Outcome |
 |---|---|---|
-| A note on an owned route where the route does not attach (a `#(classification)` on a source, an `#(index)` on a measure, view or join) | `<route>-invalid` | fails the load |
+| A note on an owned route where the route does not attach (a `#(classification)` on a source, an `#(index)` on a measure, view or join) | `<route>-misplaced` | fails the load |
 | A note on an owned route whose tag payload does not parse | `<route>-unparseable` | fails the load |
 | A key a closed route does not take | `<route>-unknown-key` | fails the load |
 | A deletion (`-key`) of a key the route neither takes nor has retired (`#(index) -bogus`, `# drill { -bogus }`); deleting a key it takes or has retired (`#(materialize) -storage`, `-sharing`) declares nothing | as that key: `<route>-unknown-key` | as that key: fails the load, or warns on a route or owned tag that warns |
 | A plain `key=` (or a bare `key`) written after a `-key` deleted it on the same route of the same object, on a route Publisher reads (on the `#` route, a tag it owns; never a render tag). Malloy keeps the deletion, so the key stays deleted; only `key:=` sets it again, and a key written into a deleted group (`-freshness`, then `freshness.window=`) is set | `annotation-deleted-key-reset`, naming both lines | warns |
-| A note on a route deprecated as a whole, where it attaches | `deprecated-<route>` while its `deprecation` is `warn` (`deprecated-agent-hidden`, `deprecated-filter`, `deprecated-filters`); `<route>-retired` once it is `fail` (`text-retired`, `preaggregate-retired`, `dbt-retired`, `ingest-retired`) | warns, or fails the load |
+| A note on a route deprecated as a whole, where it attaches | `<route>-deprecated` while its `deprecation` is `warn` (`agent-hidden-deprecated`, `filter-deprecated`, `filters-deprecated`); `<route>-retired` once it is `fail` (`text-retired`, `preaggregate-retired`, `dbt-retired`, `ingest-retired`) | warns, or fails the load |
 | A key a tag Publisher owns on the `#` route does not read: on a given, any key that is not a control's; on `# drill`, any but `to` and `given`; on the model's `## dashboard`, any but `columns` | `given-control-unknown-key`, `drill-unknown-key`, `dashboard-unknown-key` | warns |
 | A key a route has retired (`partition=`, `sharing=`, `schedule=`, `realization=`) | `<route>-retired-key` | fails the load |
 | `namespace=` on `#(rollup)`, in any case | `rollup-retired-key`, with the `name=` to write | fails the load |
-| A bare `#` or `##` tag whose first word is an owned route, reserved routes (`test`, `pipeline`, `contract`) and the `text` alias included: `# doc Revenue`, `# index`, `# authorize …` | `<route>-invalid`, with the bracketed rewrite | fails the load |
+| A bare `#` or `##` tag whose first word is an owned route, reserved routes (`test`, `pipeline`, `contract`) and the `text` alias included: `# doc Revenue`, `# index`, `# authorize …` | `<route>-near-miss`, with the bracketed rewrite | fails the load |
 | A bare `#` or `##` tag whose first word is `dbt` or `ingest`, routes retired for `#(pipeline)` | `dbt-retired`, `ingest-retired`, with the `#(pipeline) dbt=…` or `#(pipeline) dlt=…` rewrite | fails the load |
-| `# persist` and `# preaggregate` (a bare tag for a `#@` directive) | `materialization-near-miss` | fails the load |
-| A route note before a statement (`dimension:`, `measure:`, `join_one:`, `view:`, `rename:`, `select:`, `group_by:`, `aggregate:`, `calculate:`, `nest:`, …) or an include list (`public:`, `private:`, `internal:`) that covers two or more fields | `<route>-invalid` | fails the load |
+| `# persist` and `# preaggregate` (a bare tag for a `#@` directive) | `persist-near-miss` | fails the load |
+| A route note before a statement (`dimension:`, `measure:`, `join_one:`, `view:`, `rename:`, `select:`, `group_by:`, `aggregate:`, `calculate:`, `nest:`, …) or an include list (`public:`, `private:`, `internal:`) that covers two or more fields | `<route>-multi-declaration` | fails the load |
 | The same note before a statement or list that covers one field (`#(column) compare="exact"` before a one-field `select:` included) | none: it is that field's note | read |
-| A near miss of a materialization route or directive (`#(materialise)`, `#(extrct)`, `#@persist`, `#@ persits`) | `materialization-near-miss` | fails the load |
-| A near miss of another owned route (`#(clasification)`, `# (doc)`) | `annotation-near-miss` | warns |
-| A prefix Malloy cannot route (`#percent`) | `annotation-malformed-route` | warns |
+| A near miss of a materialization route or directive (`#(materialise)`, `#(extrct)`, `#@persist`, `#@ persits`) | the meant route's `-near-miss` (`materialize-near-miss`, `extract-near-miss`, `persist-near-miss`, `rollup-near-miss`, `column-near-miss`) | fails the load |
+| A near miss of another owned route (`#(clasification)`, `# (doc)`) | the meant route's `-near-miss` (`classification-near-miss`, `doc-near-miss`) | warns |
+| A prefix Malloy cannot route (`#percent`) | `annotation-unparseable` | warns |
 | An old key form: a comma-string `merge_key=`, `queryMetadata.*` (and `## materialization.queryMetadata.*`), keys inside `#@ persist { }`, a quoted number, a word-unit duration | `annotation-old-key-form`, with the rewrite | fails the load |
-| A `query_metadata` property that is not a plain name with a string value (a number, a boolean or a date), on `#(materialize)`, `#(extract)`, `##`, `#@` or in publisher.json | `query-metadata-invalid`, with the value quoted exactly as written on a `##` or `#@` line | fails the load |
+| A `query_metadata` property that is not a plain name with a string value (a number, a boolean or a date), on `#(materialize)`, `#(extract)`, `##`, `#@` or in publisher.json | `annotation-bad-value`, with the value quoted exactly as written on a `##` or `#@` line | fails the load |
 | `#(index_values)`, the retired spelling of `#(index)` | `index-values-retired`, with the rewrite to `#(index)` | fails the load |
 | A note on `#(dbt)` or `#(ingest)`, wherever it is written and in any case (`#(DBT)`): reserved routes retired for `#(pipeline)`, which dbt and dlt share, each by its own key | `dbt-retired`, `ingest-retired`, with the rewrite to `#(pipeline) dbt=…` or `#(pipeline) dlt=…` | fails the load |
-| A near miss of `#(dbt)` or `#(ingest)` (`#(dbtt)`) | `annotation-near-miss`, pointing at `#(pipeline)` | warns |
-| The index rule: only `#(index)`, exactly, on a line of its own, on a dimension, with `refresh=`, `freshness.window=` and `freshness.fallback=`; a spaced or glued spelling, a bare word, text after it on the line, or a value its key does not take | `index-invalid` (`index-unparseable`, `index-unknown-key`, `index-retired-key` as above) | fails the load |
-| `#(column)` on any field, outputs included: only `compare="exact"` | `column-unparseable`, `column-unknown-key`, `column-invalid` | fails the load |
+| A near miss of `#(dbt)` or `#(ingest)` (`#(dbtt)`) | `pipeline-near-miss`, pointing at `#(pipeline)` | warns |
+| The index rule: only `#(index)`, exactly, on a line of its own, on a dimension, with `refresh=`, `freshness.window=` and `freshness.fallback=`; a spaced or glued spelling, a bare word, text after it on the line, or a value its key does not take | `index-near-miss` for another spelling, `index-bad-value` for a bare word, trailing text or a bad value (`index-unparseable`, `index-unknown-key`, `index-retired-key` as above) | fails the load |
+| `#(column)` on any field, outputs included: only `compare="exact"` | `column-unparseable`, `column-unknown-key`, `column-bad-value` | fails the load |
 | `#(dbmeta)` with a key other than `description=`, or a path under it (`description.lang=`) | `dbmeta-unknown-key` | fails the load |
-| `freshness.fallback` other than `live` or `refuse` (the retired `"fail"` and `"stale_ok"` included, each named with its fix), or a `freshness.window` or `freshness.max` that is not a whole number above zero and one unit, on any route that takes them | the route's `-invalid` (`persist-invalid`, `materialize-invalid`, `rollup-invalid`, `index-invalid`); `materialize-invalid` on a model file's `##` | fails the load |
+| `freshness.fallback` other than `live` or `refuse` (the retired `"fail"` and `"stale_ok"` included, each named with its fix), or a `freshness.window` or `freshness.max` that is not a whole number above zero and one unit, on any route that takes them | the route's `-bad-value` (`persist-bad-value`, `materialize-bad-value`, `rollup-bad-value`, `index-bad-value`); `materialize-bad-value` on a model file's `##` | fails the load |
 | `#@ persist` with a Publisher key (`name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`) on a view or named query | `persist-retired-key`, with the `#(materialize)` rewrite | fails the load |
 | Any other positive `#@ persist`, bare or keyed, on a source, a view or a named query | `persist-retired`, with the `#(materialize)` rewrite carrying the same keys | fails the load |
 | `#@ -persist` | none | read, everywhere |
-| `#(materialize)` on a view or named query: `inline=`, an incremental key, or beside `#@ persist` on the same object | `materialize-view-invalid`, `materialize-query-invalid` | fails the load |
+| `#(materialize)` on a view or named query: `inline=`, an incremental key, or beside `#@ persist` on the same object | `materialize-bad-value` | fails the load |
 | `#(materialize) storage=` on a view or named query | `materialize-retired-key`, with the `#(extract) into=` rewrite | fails the load |
 | `#@ persist storage=` on a view or named query | `persist-retired-key`, with the `#(extract) into=` rewrite | fails the load |
-| `storage=` on a source (`#(materialize)` or `#@ persist`) | `storage-retired`, with the `#(extract) into=` rewrite | fails the load |
-| `storage="<dest>"` on a rollup | `storage-retired`: remove it, the rollup is built in its base's warehouse | fails the load |
-| `storage=""` on a rollup | `rollup-invalid` | fails the load |
+| `storage=` on a source (`#(materialize)` or `#@ persist`) | `materialize-retired-key` or `persist-retired-key`, with the `#(extract) into=` rewrite | fails the load |
+| `storage="<dest>"` on a rollup | `rollup-retired-key`: remove it, the rollup is built in its base's warehouse | fails the load |
+| `storage=""` on a rollup | `rollup-bad-value` | fails the load |
 | `#(extract)` beside `#(materialize)` or `#@ persist` on the same object | `extract-and-stored` | fails the load |
 | An annotation walk that ran out of budget, so some notes were not checked | `annotation-walk-incomplete` | fails the load |
 | `#@ preaggregate`, `#@ -preaggregate` or `#(preaggregate)`, the retired spellings of `#(rollup)` | `preaggregate-retired`, saying to write `#(rollup)` with the same keys | fails the load |
@@ -101,15 +108,17 @@ Where it is enforced (`packages/server/src/service/model/annotation_near_miss.ts
 
 - **A bare tag named for an owned route fails the load.** A bare `#` or `##` tag whose first word is
   a route Publisher owns or reserves is a render tag nothing reads, so it fails with the route's
-  `-invalid` code and the bracketed rewrite: `# doc Revenue` becomes `#(doc) Revenue`, and
+  `-near-miss` code and the bracketed rewrite: `# doc Revenue` becomes `#(doc) Revenue`, and
   `# materialize { name="t" }` becomes `#(materialize) name="t"`. A reserved word (`# test`) says the
   route is reserved and not read yet. The one exemption is `column`, because the renderer reads
   `# column { … }` as its own tag. A longer word (`# documentation`), a capitalized one (`# Doc`)
   and the renderer's tags (`# bar_chart`) are untouched.
 - **A note that reaches for an owned route but misses it is reported.** A near miss of a
-  materialization route fails the load (`materialization-near-miss`); any other is an
-  `annotation-near-miss` warning, because a route that merely looks like one of Publisher's may be
-  another app's. A misspelled gate (`#(authorise)`) is refused by the gate check itself.
+  materialization route fails the load (`materialize-near-miss` and the rest, under the route it
+  meant); any other is a warning under the route it meant (`classification-near-miss`), because a
+  route that merely looks like one of Publisher's may be another app's. A misspelled gate
+  (`#(authorise)`) is refused by the gate check itself (`authorize-near-miss`,
+  `access-filter-near-miss`).
 
 **Given helper text follows the rule.** A given's description is presentation, so it is the bare
 tag `# description="…"`, which the server returns as `Given.description` and the report builder
@@ -123,7 +132,7 @@ which spelling the Console's given control renders today.
 - Model-file tags that change behaviour are bare: `## query_metadata.*`, read by `model.ts`
   ([query-metadata.md](query-metadata.md)); `## queryMetadata.*` is an old key form. A model
   file's `## freshness.*` (and `## materialization.freshness.*`) is no longer read since 0.26.0,
-  and warns `freshness-key-unknown` ([freshness.md](freshness.md#22-where-a-window-comes-from)).
+  and warns `annotation-retired-key` ([freshness.md](freshness.md#22-where-a-window-comes-from)).
 - Route names mix casing: `access_filter` is snake_case and `agent-hidden` is kebab-case.
 - `#(agent-hidden)` is deprecated, warns, and has no effect: nothing reads it, so a marked source
   appears in agent retrieval and the agent catalog like any other (`ignored` in its registry entry).
@@ -182,7 +191,7 @@ group (`FRESHNESS_KEYS`); `#(dbmeta)`'s are checked by `dbmeta_note.ts`.
 The old forms are found by `old_key_forms.ts`, which reads each note with MOTLY's own statement
 parser, because the parsed tag cannot tell `"100"` from `100`; each fails the load as
 `annotation-old-key-form` and prints its rewrite. On `#(extract)` an old form can fail first as
-`extract-invalid` or `extract-unknown-key`.
+`extract-bad-value` or `extract-unknown-key`.
 
 **Not yet.**
 
@@ -195,32 +204,48 @@ parser, because the parsed tag cannot tell `"100"` from `100`; each fails the lo
 
 ## 4. Suffix to outcome
 
-A code's suffix (or prefix) tells its outcome:
+A code's problem tells its outcome today, except where noted. D1 (0.29.0, in flight) makes every
+problem fail the load on every route; until it lands, the outcomes below are the real ones:
 
-| Code | Outcome | Severity |
+| Problem | Outcome | Severity |
 |---|---|---|
-| ends `-invalid`, `-unknown-key`, `-unparseable` or `-retired-key` | fails the load; never a warning on a serving package | appears in the load error, not as a warning |
-| ends `-not-built` | refused alone: that item is not built, its queries answer live, the package loads, and a `refusedSources` record carries its reason | `warn`, never `error` |
-| starts `deprecated-` | warns: the old spelling is still read as before, and the message names the rewrite | `warn` |
+| `-misplaced`, `-multi-declaration`, `-unparseable`, `-unknown-key`, `-bad-value`, `-retired`, `-retired-key` | fails the load, on a route whose `enforcement` is `fail`; warns on one whose enforcement is `warn` (`#(filter)`, `#(agent-hidden)`, `##(filters)`). A Publisher-owned tag on the `#` route (`given-control-unknown-key`, `drill-unknown-key`, `dashboard-unknown-key`) and a report tag's finding (`artifact-unknown-key`, `givens-unparseable`) warn, or fail `/compile`, as [reports.md](reports.md) says | the load error; `warn` where it warns |
+| `-deprecated` | warns: the old spelling is still read as before, and the message names the rewrite | `warn` |
+| `-near-miss` | fails the load for a materialization route (`materialize`, `persist`, `rollup`, `extract`, `column`) and for a bare tag named for any owned route (`# doc Revenue`); warns for any other route, a governance route's near miss included; a gate's near miss (`authorize-near-miss`, `access-filter-near-miss`) is refused by the gate check | both |
 
 Where it is enforced: the taxonomy is written down beside the codes in `annotation_reader.ts`
-(above `MATERIALIZE_INVALID_CODE`), and every finding `readRouteTag` makes for an unknown or
-retired key is `outcome: "malformed"`, which fails the publish and the load. The codes the load
-counts, grouped by outcome, are `ANNOTATION_FINDING_CODES` in `materialization_metrics.ts`. The table
-in [materialization.md](materialization.md#fails-the-load-or-refused-alone) lists the codes.
+(above `ANNOTATION_PROBLEMS`), and every finding `readRouteTag` makes for an unknown or retired key
+is `outcome: "malformed"`, which fails the publish and the load. The codes the load counts are
+`ANNOTATION_FINDING_CODES` in `materialization_metrics.ts`. The table in
+[materialization.md](materialization.md#fails-the-load-or-refused-alone) lists the codes.
 
-The rule runs one way. A code with one of these suffixes always has its outcome, but a code without
-one is not therefore a warning: `annotation-old-key-form`, `annotation-walk-incomplete`,
-`materialization-near-miss`, `materialization-table-collision`,
-`rollup-not-a-measure`, `rollup-unknown-grain`, `rollup-not-mergeable` and `extract-and-stored` fail
-the load too. A `-near-miss` code has both outcomes: `materialization-near-miss` fails the load and
-`annotation-near-miss` warns.
+**Named exceptions.** These codes are not `<route>-<problem>` and stay as they are, because they
+are not about an annotation as written:
+
+- `-not-built` (`persist-not-built`, `materialize-not-built`, `materialize-view-not-built`,
+  `rollup-not-built` and the rest): a valid declaration refused alone, its queries answered live, a
+  `refusedSources` record carrying its reason (`warn`, never `error`).
+- The extract origin-state and build-time codes (below).
+- The build advisories (`materialize-pair-full-refresh`, `materialize-inline-column-live`,
+  `materialize-extension-full-refresh`, `incremental-no-merge-key`, `persist-reads-current-time` and
+  the rest): a valid declaration that builds, with a cost to say.
+- Report structure lint (`report-markdown-opener-text`, `report-cells-removed` and the rest): about a
+  report's layout, not an annotation's syntax.
+- `annotation-walk-incomplete` (the check ran out of budget), `annotation-old-key-form` and
+  `annotation-deleted-key-reset` (about a key's spelling across lines, not one problem of the nine),
+  `materialization-table-collision` (two valid sources on one table), `rollup-not-mergeable` (a
+  valid rollup over a measure no rollup can merge) and `extract-and-stored` (two valid routes on one
+  object). Each fails the load except `annotation-deleted-key-reset`, which warns.
+
+A `loadErrors` entry's `codes` carries, until 0.30.0, each renamed code followed by the 0.28 codes it
+replaces (the deprecation register's `annotation-codes-renamed`); a package warning carries the new
+code alone. [upgrading-to-0.29.md](upgrading-to-0.29.md) maps every old code to its new one.
 
 **The extract family is the exception.** An `extract-*` code's outcome is set by what the finding is
 about, and for some findings by whether a generation is already bound, not by its suffix
 ([extracts.md, the outcome rule](extracts.md#findings)):
 
-- A declaration finding fails the load: `extract-invalid`, `extract-unparseable`,
+- A declaration finding fails the load: `extract-misplaced`, `extract-bad-value`, `extract-unparseable`,
   `extract-unknown-key`, `extract-not-query`, `extract-into-invalid` and the rest of the
   declaration table.
 - An author's or configuration's finding fails the load whether or not a generation is bound.
@@ -242,13 +267,14 @@ column compares is `#(column)`'s, with its own codes.
 
 **Not yet.**
 
-- `filter-unparseable`, `filter-unknown-key` and `filter-invalid`, on the deprecated `#(filter)`
-  route, warn while the route's enforcement is `warn`. A malformed `required` or `implicit` note
-  also makes its source refuse queries, and a second `filter-invalid`, an `error` that does not fail
+- `filter-unparseable`, `filter-unknown-key`, `filter-misplaced`, `filter-bad-value` and
+  `filter-near-miss`, on the deprecated `#(filter)` route, warn while the route's enforcement is
+  `warn`. A malformed `required` or `implicit` note also makes its source refuse queries, and a
+  second `filter-bad-value`, an `error` that does not fail
   the load, says so (`filter_note_warnings.ts`).
 - "Retired" has two outcomes in this release. `partition=`, `sharing=`, `schedule=`,
   `realization=`, and `storage=` on a `#(materialize)` view or named query, are retired keys and fail
-  the load, and `storage=` everywhere else fails it as `storage-retired`
+  the load, and `storage=` everywhere else fails it as the route's `-retired-key`
   ([extracts.md](extracts.md#retired-storage-declarations)). A positive `#@ persist` is a retired
   directive and fails the load (`persist-retired`).
 
@@ -260,7 +286,7 @@ column compares is `#(column)`'s, with its own codes.
   line field.
 - **Anything a tool prints counts lines from 1**: an annotation finding's load line and package
   warning, which lead with the place, `model.malloy line 3: <the note>: <what is wrong>; <the fix>.
-  [index-invalid]`; `publisher --check`'s `file:line:col` text and its GitHub annotation (`check.ts`
+  [index-bad-value]`; `publisher --check`'s `file:line:col` text and its GitHub annotation (`check.ts`
   adds one to the compiler's 0-based position); and the [check format](check-format.md)'s JSON
   document.
 - **A finding's severity is `error` or `warn`**, and nothing else: `PackageWarning.severity` is

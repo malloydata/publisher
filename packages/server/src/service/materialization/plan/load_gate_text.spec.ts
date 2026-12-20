@@ -101,17 +101,17 @@ describe("loadGateText over files a run compiles", () => {
       [
          "#(rollup) storage=@env.X",
          `${HEADER}source: o is ${ROWS} extend {\n  #(rollup) grain=["category"] storage=@env.X\n  measure: total is amount.sum()\n}\n`,
-         "rollup-invalid",
+         "rollup-bad-value",
       ],
       [
          "#@ persits",
          `${HEADER}source: raw is ${ROWS}\n#@ persits name="t"\nsource: d is raw -> { group_by: category }\n`,
-         "materialization-near-miss",
+         "persist-near-miss",
       ],
       [
          "#(materialise)",
          `${HEADER}source: raw is ${ROWS}\n#(materialise) name="t"\nsource: o is raw extend { where: id > 0 }\n`,
-         "materialization-near-miss",
+         "materialize-near-miss",
       ],
    ] as const) {
       it(`refuses ${label}`, async () => {

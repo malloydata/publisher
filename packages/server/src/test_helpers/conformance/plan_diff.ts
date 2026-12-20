@@ -1287,7 +1287,8 @@ function judgedOnRefused(
    const rejection = (f: SnapshotFinding) => {
       const named = INCREMENTAL_REJECTION.exec(f.message)?.[1];
       return (
-         (f.code === "persist-invalid" || f.code === "materialize-invalid") &&
+         (f.code === "persist-bad-value" ||
+            f.code === "materialize-bad-value") &&
          named !== undefined &&
          freeParameter.has(named)
       );

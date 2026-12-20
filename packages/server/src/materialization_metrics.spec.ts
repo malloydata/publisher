@@ -97,10 +97,15 @@ import {
 import {
    deprecatedRouteCodes,
    invalidCodes,
+   placementCodes,
    ownedTagCodes,
    parseCodes,
 } from "./service/core/annotations/annotation_placement";
-import { GIVEN_CONTROL_UNKNOWN_KEY_CODE } from "./service/core/annotations/annotation_reader";
+import {
+   GIVEN_CONTROL_UNKNOWN_KEY_CODE,
+   nearMissCode,
+   nearMissRoutes,
+} from "./service/core/annotations/annotation_reader";
 import { withoutMetrics } from "./telemetry";
 
 describe("materialization_metrics", () => {
@@ -1098,12 +1103,16 @@ const TEMPLATED: Readonly<Record<string, readonly string[]>> = {
       ["persist-retired-key", "materialize-retired-key"],
    "service/core/annotations/annotation_reader.ts: `${routeCodeWord(route)}-unknown-key`":
       ["persist-unknown-key", "column-unknown-key", "materialize-unknown-key"],
-   "service/core/annotations/annotation_placement.ts: `${routeCodeWord(route)}-invalid`":
-      invalidCodes(),
+   "service/core/annotations/annotation_placement.ts: `${routeCodeWord(route)}-misplaced`":
+      placementCodes(),
+   "service/core/annotations/annotation_placement.ts: `${routeCodeWord(route)}-multi-declaration`":
+      invalidCodes().filter((c) => c.endsWith("-multi-declaration")),
    "service/core/annotations/annotation_placement.ts: `${routeCodeWord(route)}-unparseable`":
       parseCodes(),
-   "service/core/annotations/annotation_reader.ts: `deprecated-${word}`":
-      deprecatedRouteCodes().filter((c) => c.startsWith("deprecated-")),
+   "service/core/annotations/annotation_reader.ts: `${routeCodeWord(route)}-near-miss`":
+      nearMissRoutes().map(nearMissCode),
+   "service/core/annotations/annotation_reader.ts: `${word}-deprecated`":
+      deprecatedRouteCodes().filter((c) => c.endsWith("-deprecated")),
    "service/core/annotations/annotation_reader.ts: `${word}-retired`":
       deprecatedRouteCodes().filter((c) => c.endsWith("-retired")),
    'service/core/annotations/annotation_reader.ts: `${tag.replaceAll("_", "-")}-unknown-key`':
@@ -1140,7 +1149,10 @@ function sourceFiles(): Map<string, string> {
          file.endsWith(".d.ts") ||
          file.startsWith("test_helpers/") ||
          file === "api.ts" ||
-         file === "materialization_metrics.ts"
+         file === "materialization_metrics.ts" ||
+         // The 0.28 codes the renamed ones replace, carried in a load
+         // failure's `codes` for one minor: never a finding's own code.
+         file === "service/core/annotations/former_codes.ts"
       ) {
          continue;
       }

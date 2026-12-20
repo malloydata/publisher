@@ -799,7 +799,7 @@ export interface RouteSpec {
    replacedBy?: string;
    /**
     * With {@link replacedBy}: whether a note on the route warns
-    * `deprecated-<route>` (`"warn"`), still read, or fails the load as
+    * `<route>-deprecated` (`"warn"`), still read, or fails the load as
     * `<route>-retired` (`"fail"`).
     */
    deprecation?: "warn" | "fail";
@@ -957,13 +957,13 @@ export const GIVEN_CONTROL_UNKNOWN_KEY_CODE = "given-control-unknown-key";
 
 /**
  * A deprecated route's code, spelled with the route itself (an alias's own
- * name): `deprecated-<route>` while its `deprecation` is `"warn"`,
+ * name): `<route>-deprecated` while its `deprecation` is `"warn"`,
  * `<route>-retired` once it is `"fail"`.
  */
 export function deprecatedRouteCode(route: string): string {
    const word = route.replaceAll("_", "-");
    return PUBLISHER_ROUTES[route]?.deprecation === "warn"
-      ? `deprecated-${word}`
+      ? `${word}-deprecated`
       : `${word}-retired`;
 }
 
@@ -1197,7 +1197,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       payload: "tag",
       attachesTo: ["dimension"],
       grammar:
-         'MOTLY tag properties, written `#(index)` exactly, on a line of its own. `refresh` is `"full"` or `"incremental"`; `freshness.window` and `freshness.fallback` as on `#(materialize)`. A bare word (`#(index) primary_key`), another note on the same line, or a value its key does not take fails the load as `index-invalid`.',
+         'MOTLY tag properties, written `#(index)` exactly, on a line of its own. `refresh` is `"full"` or `"incremental"`; `freshness.window` and `freshness.fallback` as on `#(materialize)`. A bare word (`#(index) primary_key`), another note on the same line, or a value its key does not take fails the load as `index-bad-value`; any other spelling of `#(index)` as `index-near-miss`.',
       keys: INDEX_KEYS,
       groups: INDEX_GROUPS,
       // Package-level knobs a dimension may not set.
@@ -1269,7 +1269,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       payload: "tag",
       attachesTo: ["source", "query", "view"],
       grammar:
-         'MOTLY tag properties. `name` a quoted table name; `refresh` `"incremental"`; `watermark` a column; `merge_key` a column or a list of columns; `lookback` how late a row may arrive (`"2d"`, `"48h"`); `freshness.window` a whole number and a unit (`s`, `m`, `h`, `d`, `w`); `freshness.max` the bound, a duration as the window is written (default twice the window), read from this declaration only; `freshness.fallback` `live` or `refuse`, what the source answers past the bound (the retired `stale_ok` and `fail` fail the load); `inline` a list of the source\'s joins; `storage` retired: on a source it fails the load as `storage-retired`, naming the `#(extract)` to write. On a view or a named query it stores the result, as `#@ persist` there does: `name`, `freshness` and `query_metadata` are read; `inline=` and the incremental keys are `materialize-view-invalid` or `materialize-query-invalid`, and `storage=` is `materialize-retired-key`.',
+         'MOTLY tag properties. `name` a quoted table name; `refresh` `"incremental"`; `watermark` a column; `merge_key` a column or a list of columns; `lookback` how late a row may arrive (`"2d"`, `"48h"`); `freshness.window` a whole number and a unit (`s`, `m`, `h`, `d`, `w`); `freshness.max` the bound, a duration as the window is written (default twice the window), read from this declaration only; `freshness.fallback` `live` or `refuse`, what the source answers past the bound (the retired `stale_ok` and `fail` fail the load); `inline` a list of the source\'s joins; `storage` retired: on a source it fails the load as `materialize-retired-key`, naming the `#(extract)` to write. On a view or a named query it stores the result, as `#@ persist` there does: `name`, `freshness` and `query_metadata` are read; `inline=` and the incremental keys are `materialize-bad-value`, and `storage=` is `materialize-retired-key`.',
       keys: MATERIALIZE_KEYS,
       groups: FRESHNESS_GROUP,
       retiredKeys: {
@@ -1279,7 +1279,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       },
    },
    // A rollup on the source or on a field that is not a measure is refused
-   // by the rollup planner itself (`rollup-not-a-measure`).
+   // by the rollup planner itself (`rollup-misplaced`).
    rollup: {
       payload: "tag",
       attachesTo: ["measure"],
@@ -1309,7 +1309,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       deprecation: "fail",
    },
    // An extract anywhere else is refused by the extract scan itself
-   // (`extract-invalid`).
+   // (`extract-misplaced`).
    extract: {
       payload: "tag",
       attachesTo: ["source", "query", "view"],
@@ -1351,7 +1351,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       enforcement: "warn",
    },
    // Deprecated, still read (service/governance/filter.ts): every source declaring one
-   // warns `deprecated-filter` (deprecated/lints.ts) with the rewrite to
+   // warns `filter-deprecated` (deprecated/lints.ts) with the rewrite to
    // `given:`.
    filter: {
       payload: "tag",
@@ -1406,7 +1406,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
  */
 export function routeCodeWord(route: string): string {
    if (route === "@") return "persist";
-   // A code is kebab-case: `access-filter-invalid`.
+   // A code is kebab-case: `access-filter-misplaced`.
    return (PUBLISHER_ROUTES[route]?.aliasOf ?? route).replaceAll("_", "-");
 }
 
@@ -1448,9 +1448,16 @@ export const RECOGNIZED_PERSIST_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * The materialization warning-code taxonomy. The suffix tells the outcome:
+ * The annotation code grammar: every code that says a note as written is
+ * wrong is `<route>-<problem>`, the route its code word
+ * ({@link routeCodeWord}), or `annotation` for a check across routes, and the
+ * problem one of {@link ANNOTATION_PROBLEMS}. The subject (a view, a named
+ * query) is in the message and `at`, never in the code.
  *
- *  - `*-invalid`, `*-unknown-key`, `*-retired-key`, `*-unparseable` and
+ * The materialization outcome taxonomy:
+ *
+ *  - `*-misplaced`, `*-multi-declaration`, `*-bad-value`, `*-unknown-key`,
+ *    `*-retired-key`, `*-unparseable` and
  *    {@link MATERIALIZATION_TABLE_COLLISION_CODE} name an invalid annotation.
  *    They appear only on a load failure (the publish 4xx and `loadErrors`),
  *    never as a warning on a serving package.
@@ -1459,20 +1466,34 @@ export const RECOGNIZED_PERSIST_KEYS: ReadonlySet<string> = new Set([
  *    refused, answers live, and the package loads. Severity `warn`, never
  *    `error`.
  */
-export const MATERIALIZE_INVALID_CODE = "materialize-invalid";
-export const PERSIST_INVALID_CODE = "persist-invalid";
-export const ROLLUP_INVALID_CODE = "rollup-invalid";
+export const ANNOTATION_PROBLEMS = [
+   "misplaced",
+   "multi-declaration",
+   "unparseable",
+   "unknown-key",
+   "bad-value",
+   "retired",
+   "retired-key",
+   "deprecated",
+   "near-miss",
+] as const;
+export type AnnotationProblem = (typeof ANNOTATION_PROBLEMS)[number];
+
+/** A route's code for `problem`: `secure-misplaced`, `persist-bad-value`. */
+export function routeProblemCode(
+   route: string,
+   problem: AnnotationProblem,
+): string {
+   return `${route === "annotation" ? route : routeCodeWord(route)}-${problem}`;
+}
+
+export const MATERIALIZE_BAD_VALUE_CODE = "materialize-bad-value";
+export const PERSIST_BAD_VALUE_CODE = "persist-bad-value";
+export const ROLLUP_BAD_VALUE_CODE = "rollup-bad-value";
+export const MATERIALIZE_UNPARSEABLE_CODE = "materialize-unparseable";
+export const PERSIST_UNPARSEABLE_CODE = "persist-unparseable";
 /** The retired `namespace=` on `#(rollup)`, in any case. */
 export const ROLLUP_RETIRED_KEY_CODE = "rollup-retired-key";
-export const PERSIST_VIEW_INVALID_CODE = "persist-view-invalid";
-export const PERSIST_QUERY_INVALID_CODE = "persist-query-invalid";
-export const PERSIST_VIEW_UNPARSEABLE_CODE = "persist-view-unparseable";
-export const PERSIST_QUERY_UNPARSEABLE_CODE = "persist-query-unparseable";
-export const MATERIALIZE_VIEW_INVALID_CODE = "materialize-view-invalid";
-export const MATERIALIZE_QUERY_INVALID_CODE = "materialize-query-invalid";
-export const MATERIALIZE_VIEW_UNPARSEABLE_CODE = "materialize-view-unparseable";
-export const MATERIALIZE_QUERY_UNPARSEABLE_CODE =
-   "materialize-query-unparseable";
 /** A valid `#(materialize)` view Publisher refuses alone. */
 export const MATERIALIZE_VIEW_NOT_BUILT_CODE = "materialize-view-not-built";
 /** A valid `#(materialize)` named query Publisher refuses alone. */
@@ -1481,8 +1502,31 @@ export const MATERIALIZE_QUERY_NOT_BUILT_CODE = "materialize-query-not-built";
 /** Two sources an author's `name=` puts on one table. */
 export const MATERIALIZATION_TABLE_COLLISION_CODE =
    "materialization-table-collision";
-/** A misspelled materialization route or directive (`#(materialise)`). */
-export const MATERIALIZATION_NEAR_MISS_CODE = "materialization-near-miss";
+/**
+ * A near miss of `route` (`#(materialise)` is `materialize-near-miss`, `#@
+ * persits` `persist-near-miss`): its code, under the route it reached for.
+ */
+export function nearMissCode(route: string): string {
+   return `${routeCodeWord(route)}-near-miss`;
+}
+
+/**
+ * Every route a near miss can be reported under: each route Publisher owns
+ * or reserves, but an alias (never suggested) or a retired route (a near
+ * miss of one points at the route it was retired for).
+ */
+export function nearMissRoutes(): string[] {
+   return Object.entries(PUBLISHER_ROUTES)
+      .filter(
+         ([route, spec]) =>
+            route !== "" &&
+            route !== "!" &&
+            spec.aliasOf === undefined &&
+            spec.retiredFor === undefined &&
+            spec.deprecation !== "fail",
+      )
+      .map(([route]) => route);
+}
 /** A valid `#@ persist` source Publisher refuses alone. */
 export const PERSIST_NOT_BUILT_CODE = "persist-not-built";
 /** A valid `#(materialize)` source Publisher refuses alone. */
@@ -1621,7 +1665,7 @@ export function readRouteTag(
          findings.push({
             route,
             outcome: "malformed",
-            code: PERSIST_INVALID_CODE,
+            code: PERSIST_BAD_VALUE_CODE,
             message: `\`#@ persist\` ${problem}`,
          });
       }
@@ -1854,7 +1898,8 @@ export function persistRetired(
  * {@link persistRetired}; a line Publisher generates is never
  * read: only an author's notes are read here. `storage=` on a
  * view or a named query is `persist-retired-key` too, its rewrite an
- * `#(extract)` line; on a source it is `storage-retired`
+ * `#(extract)` line; on a source it is `materialize-retired-key` or
+ * `persist-retired-key`
  * (extracts/storage_rewrite.ts).
  *
  * A key inside `persist { … }` is never read as a declaration. On a source it
@@ -2101,7 +2146,7 @@ export function persistUnparseableFinding(
    return {
       route: "@",
       outcome: "malformed",
-      code: "persist-unparseable",
+      code: PERSIST_UNPARSEABLE_CODE,
       message,
       model,
       ...(planned ? { subject: planned.subject } : {}),

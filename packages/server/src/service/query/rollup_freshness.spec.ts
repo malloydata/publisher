@@ -148,17 +148,17 @@ describe("a malformed rollup freshness fails the load", () => {
       [
          "a window that is not a duration on #(rollup)",
          `#(rollup) grain=["category"] freshness.window="a day"`,
-         "rollup-invalid",
+         "rollup-bad-value",
       ],
       [
          "a fallback outside live, refuse on #(rollup)",
          `#(rollup) grain=["category"] freshness.fallback="serve_stale"`,
-         "rollup-invalid",
+         "rollup-bad-value",
       ],
       [
          "a group written as a value",
          `#(rollup) grain=["category"] freshness="1h"`,
-         "rollup-invalid",
+         "rollup-bad-value",
       ],
    ];
    for (const [what, line, code] of cases) {
@@ -223,7 +223,7 @@ source: plain is ${ROWS} extend {
   measure: n is count()
 }
 `),
-      ).rejects.toThrow("[rollup-invalid]");
+      ).rejects.toThrow("[rollup-bad-value]");
    });
 
    for (const spelling of [
@@ -240,7 +240,7 @@ source: plain is ${ROWS} extend {
   measure: n is count()
 }
 `),
-         ).rejects.toThrow("[rollup-invalid]");
+         ).rejects.toThrow("[rollup-bad-value]");
       });
    }
 });
@@ -254,7 +254,7 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum
       [
          "a window that is not a duration on #(materialize) on a query-shaped source",
          persisted('#(materialize) freshness.window="a day"'),
-         "materialize-invalid",
+         "materialize-bad-value",
       ],
       [
          // `#@ persist` is retired, its old `persist { … }` form included.
@@ -268,7 +268,7 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum
 #(materialize) freshness.window="1.5h"
 source: m is ${ROWS} extend { dimension: big is amount > 0 }
 `,
-         "materialize-invalid",
+         "materialize-bad-value",
       ],
       [
          "a fallback outside the two on #(materialize)",
@@ -276,7 +276,7 @@ source: m is ${ROWS} extend { dimension: big is amount > 0 }
 #(materialize) freshness.fallback="serve_stale"
 source: m is ${ROWS} extend { dimension: big is amount > 0 }
 `,
-         "materialize-invalid",
+         "materialize-bad-value",
       ],
       [
          "a window that is not a duration on #(materialize) on a view",
@@ -286,7 +286,7 @@ source: v is ${ROWS} extend {
   view: by_category is { group_by: category; aggregate: total is amount.sum() }
 }
 `,
-         "materialize-view-invalid",
+         "materialize-bad-value",
       ],
       [
          "a fallback outside the two on #(materialize) on a named query",
@@ -295,7 +295,7 @@ source: q is ${ROWS}
 #(materialize) freshness.fallback="later"
 query: by_category is q -> { group_by: category; aggregate: total is amount.sum() }
 `,
-         "materialize-query-invalid",
+         "materialize-bad-value",
       ],
    ];
    for (const [what, model, code] of cases) {
@@ -335,7 +335,7 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum
          [
             "#(materialize) on a query-shaped source",
             persisted(`#(materialize) freshness.fallback="${retired}"`),
-            "materialize-invalid",
+            "materialize-bad-value",
          ],
          [
             "#(materialize)",
@@ -343,7 +343,7 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum
 #(materialize) freshness.window="1h" freshness.fallback="${retired}"
 source: m is ${ROWS} extend { dimension: big is amount > 0 }
 `,
-            "materialize-invalid",
+            "materialize-bad-value",
          ],
          [
             "#(rollup)",
@@ -353,7 +353,7 @@ source: plain is ${ROWS} extend {
   measure: total is amount.sum()
 }
 `,
-            "rollup-invalid",
+            "rollup-bad-value",
          ],
          [
             "#(materialize) on a view",
@@ -363,7 +363,7 @@ source: v is ${ROWS} extend {
   view: by_category is { group_by: category; aggregate: total is amount.sum() }
 }
 `,
-            "materialize-view-invalid",
+            "materialize-bad-value",
          ],
          [
             "#(materialize) on a named query",
@@ -372,7 +372,7 @@ source: q is ${ROWS}
 #(materialize) freshness.fallback="${retired}"
 query: by_category is q -> { group_by: category; aggregate: total is amount.sum() }
 `,
-            "materialize-query-invalid",
+            "materialize-bad-value",
          ],
          [
             "a source served through its persisted base, as #@ freshness",
@@ -382,7 +382,7 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum
 #@ freshness.fallback="${retired}"
 source: ext is daily extend { dimension: z is 1 }
 `,
-            "persist-invalid",
+            "persist-bad-value",
          ],
       ];
       for (const [where, model, code] of cases) {
@@ -444,7 +444,7 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum
 #@ freshness.fallback="bogus"
 source: ext is daily extend { dimension: z is 1 }
 `,
-         "persist-invalid",
+         "persist-bad-value",
       ],
    ];
    for (const [where, model, code] of cases) {
@@ -490,7 +490,7 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum
 #@ freshness.window="soon"
 source: ext is daily extend { dimension: z is 1 }
 `,
-         "persist-invalid",
+         "persist-bad-value",
       ],
    ];
    for (const [where, model, code] of cases) {
@@ -546,7 +546,7 @@ source: m is ${ROWS} extend { dimension: big is amount > 0 }
 `);
       expect(
          (pkg.getPackageMetadata().warnings ?? []).some(
-            (w) => w.code === "freshness-key-unknown",
+            (w) => w.code === "annotation-retired-key",
          ),
       ).toBe(true);
    });

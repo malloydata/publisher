@@ -515,7 +515,7 @@ export function collectDimIndexCandidates(
             // The tag is inert on a non-public field, and an inherited tag
             // internalized via `internal: *` can't be stripped in Malloy, so
             // such a field is skipped. A tag off a dimension fails the load
-            // before this runs (`index-invalid`, annotation_placement.ts), so
+            // before this runs (`index-misplaced`, annotation_placement.ts), so
             // a field that is not one is only skipped here.
             if (getAccessModifier(field) !== AccessModifierEnum.Public)
                continue;

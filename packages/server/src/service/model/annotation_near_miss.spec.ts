@@ -9,8 +9,7 @@ import {
 } from "@malloydata/malloy";
 import { afterAll, describe, expect, it } from "bun:test";
 import {
-   ANNOTATION_MALFORMED_ROUTE_CODE,
-   ANNOTATION_NEAR_MISS_CODE,
+   ANNOTATION_UNPARSEABLE_CODE,
    annotationNearMisses,
    authoredNotes,
 } from "./annotation_near_miss";
@@ -18,7 +17,7 @@ import {
    collectAuthorizeNearMisses,
    misspelledGateRoute,
 } from "../governance/authorize";
-import { MATERIALIZATION_NEAR_MISS_CODE } from "../core/annotations/annotation_reader";
+import { nearMissCode } from "../core/annotations/annotation_reader";
 import { nearMissLogMessages } from "../compile/compile_source";
 import { withSettings } from "../../test_helpers/settings_env";
 
@@ -54,8 +53,11 @@ describe("annotationNearMisses", () => {
          // only warns.
          expect(finding).toMatchObject(
             meant.startsWith("#@ ")
-               ? { code: MATERIALIZATION_NEAR_MISS_CODE, outcome: "malformed" }
-               : { code: ANNOTATION_NEAR_MISS_CODE, outcome: "unservable" },
+               ? { code: nearMissCode("@"), outcome: "malformed" }
+               : {
+                    code: nearMissCode(/^#\((\w+)\)/.exec(meant)?.[1] ?? ""),
+                    outcome: "unservable",
+                 },
          );
          expect(finding?.message).toContain(`did you mean \`${meant}\`?`);
          expect(finding?.rewrite).toBe(`write \`${meant}\``);
@@ -66,42 +68,42 @@ describe("annotationNearMisses", () => {
       const cases: [string, string, string | null][] = [
          [
             "# doc Revenue, net of refunds",
-            "doc-invalid",
+            "doc-near-miss",
             "#(doc) Revenue, net of refunds",
          ],
          [
             '# materialize name="t"',
-            "materialize-invalid",
+            "materialize-near-miss",
             '#(materialize) name="t"',
          ],
          [
             '## materialize name="t"',
-            "materialize-invalid",
+            "materialize-near-miss",
             '##(materialize) name="t"',
          ],
          [
             '# extract into="credible.t"',
-            "extract-invalid",
+            "extract-near-miss",
             '#(extract) into="credible.t"',
          ],
-         ["# rollup grain=[a]", "rollup-invalid", "#(rollup) grain=[a]"],
+         ["# rollup grain=[a]", "rollup-near-miss", "#(rollup) grain=[a]"],
          [
             '# classification "phi.x"',
-            "classification-invalid",
+            "classification-near-miss",
             '#(classification) "phi.x"',
          ],
-         ["# index", "index-invalid", "#(index)"],
-         ["# secure", "secure-invalid", "#(secure)"],
-         ["## markdown prose", "markdown-invalid", "##(markdown) prose"],
-         ["## text prose", "markdown-invalid", "##(markdown) prose"],
-         ["# index=false", "index-invalid", null],
-         ['# doc="Revenue, net"', "doc-invalid", '#(doc) "Revenue, net"'],
+         ["# index", "index-near-miss", "#(index)"],
+         ["# secure", "secure-near-miss", "#(secure)"],
+         ["## markdown prose", "markdown-near-miss", "##(markdown) prose"],
+         ["## text prose", "markdown-near-miss", "##(markdown) prose"],
+         ["# index=false", "index-near-miss", null],
+         ['# doc="Revenue, net"', "doc-near-miss", '#(doc) "Revenue, net"'],
          [
             '# materialize { name="t" }',
-            "materialize-invalid",
+            "materialize-near-miss",
             '#(materialize) name="t"',
          ],
-         ["# index.n=1", "index-invalid", "#(index) n=1"],
+         ["# index.n=1", "index-near-miss", "#(index) n=1"],
       ];
       for (const [text, code, rewrite] of cases) {
          const findings = scan(text);
@@ -109,7 +111,7 @@ describe("annotationNearMisses", () => {
          expect(findings[0]).toMatchObject({ code, outcome: "malformed" });
          expect(findings[0]?.rewrite).toBe(
             rewrite === null
-               ? `write the route as \`${text.startsWith("##") ? "##" : "#"}(${code.replace(/-invalid$/, "")})\` on its own line`
+               ? `write the route as \`${text.startsWith("##") ? "##" : "#"}(${code.replace(/-near-miss$/, "")})\` on its own line`
                : `write \`${rewrite}\``,
          );
       }
@@ -120,7 +122,7 @@ describe("annotationNearMisses", () => {
          const [finding, ...rest] = scan(`# ${word} unique`);
          expect(rest).toEqual([]);
          expect(finding).toMatchObject({
-            code: `${word}-invalid`,
+            code: `${word}-near-miss`,
             outcome: "malformed",
             message: `\`# ${word} unique\` uses the reserved route word \`${word}\``,
             rewrite: `write \`#(${word})\` (reserved: Publisher does not read it yet) or rename your tag`,
@@ -185,7 +187,7 @@ describe("annotationNearMisses", () => {
       ]) {
          const [finding] = scan(text);
          expect(finding).toMatchObject({
-            code: MATERIALIZATION_NEAR_MISS_CODE,
+            code: nearMissCode("@"),
             outcome: "malformed",
          });
          expect(finding?.message).toContain("`#@ persist`");
@@ -242,7 +244,7 @@ describe("annotationNearMisses", () => {
          ]) {
             const [finding] = scan(text);
             expect(finding).toMatchObject({
-               code: MATERIALIZATION_NEAR_MISS_CODE,
+               code: nearMissCode(meant.slice(2, -1)),
                outcome: "malformed",
             });
             expect(finding?.message).toContain(`did you mean \`${meant}\`?`);
@@ -272,7 +274,7 @@ describe("annotationNearMisses", () => {
       // A render tag named for the retired word reaches for #(rollup).
       expect(scan('# preaggregate grain=["a"]')).toMatchObject([
          {
-            code: "rollup-invalid",
+            code: "rollup-near-miss",
             outcome: "malformed",
             rewrite: 'write `#(rollup) grain=["a"]`',
          },
@@ -290,7 +292,7 @@ describe("annotationNearMisses", () => {
             {
                route: route.slice(2, -1),
                outcome: "malformed",
-               code: MATERIALIZATION_NEAR_MISS_CODE,
+               code: nearMissCode(route.slice(2, -1)),
                message: `\`${text}\` is not read: nothing glued to \`${route}\` is, so it does nothing`,
                rewrite: `put a space after \`${route}\``,
             },
@@ -309,7 +311,7 @@ describe("annotationNearMisses", () => {
       ]) {
          const [finding] = scan(text);
          expect(finding).toMatchObject({
-            code: MATERIALIZATION_NEAR_MISS_CODE,
+            code: nearMissCode("extract"),
             outcome: "malformed",
          });
          expect(finding?.message).toContain("did you mean `#(extract)`?");
@@ -331,7 +333,7 @@ describe("annotationNearMisses", () => {
       ]) {
          const [finding] = scan(text);
          expect(finding).toMatchObject({
-            code: MATERIALIZATION_NEAR_MISS_CODE,
+            code: nearMissCode("column"),
             outcome: "malformed",
          });
          expect(finding?.message).toContain("did you mean `#(column)`?");
@@ -346,7 +348,7 @@ describe("annotationNearMisses", () => {
       expect(scan("# column { width=lg }")).toEqual([]);
       expect(scan("#column { width=lg }")).toEqual([
          expect.objectContaining({
-            code: ANNOTATION_MALFORMED_ROUTE_CODE,
+            code: ANNOTATION_UNPARSEABLE_CODE,
             outcome: "unservable",
          }),
       ]);
@@ -377,7 +379,7 @@ describe("annotationNearMisses", () => {
          'write compare="exact" (origin, nocase, noaccent, pad and icu.<locale> are reserved), or remove the #(column) note';
       expect(shown('#(column) compare="nocase"')).toEqual([
          [
-            "column-invalid",
+            "column-bad-value",
             "malformed",
             '`#(column) compare="nocase"`: compare="nocase" is not read',
             fix,
@@ -385,7 +387,7 @@ describe("annotationNearMisses", () => {
       ]);
       expect(shown("#(column) compare")).toEqual([
          [
-            "column-invalid",
+            "column-bad-value",
             "malformed",
             "`#(column) compare`: compare= has no quoted value",
             fix,
@@ -406,7 +408,7 @@ describe("annotationNearMisses", () => {
       const output = (text: string) =>
          annotationNearMisses([{ text, output: true }]).map((f) => f.code);
       expect(output('#(colum) compare="exact"')).toEqual([
-         MATERIALIZATION_NEAR_MISS_CODE,
+         nearMissCode("column"),
       ]);
       expect(output('#(column) type="x"')).toEqual(["column-unknown-key"]);
       for (const text of [
@@ -423,7 +425,7 @@ describe("annotationNearMisses", () => {
    it("reports a prefix Malloy cannot route", () => {
       const [finding] = scan("#percent");
       expect(finding).toMatchObject({
-         code: ANNOTATION_MALFORMED_ROUTE_CODE,
+         code: ANNOTATION_UNPARSEABLE_CODE,
          outcome: "unservable",
       });
       expect(finding?.rewrite).toContain("`# …`");
@@ -456,7 +458,7 @@ describe("annotationNearMisses", () => {
          expect(findings).toHaveLength(1);
          expect(findings[0]).toMatchObject({
             route: "secure",
-            code: ANNOTATION_NEAR_MISS_CODE,
+            code: nearMissCode("secure"),
             outcome: "unservable",
             rewrite: "put a space after `#(secure)`",
          });
@@ -479,7 +481,7 @@ describe("annotationNearMisses", () => {
          });
          expect(findings[0]).toMatchObject({
             route,
-            code: ANNOTATION_NEAR_MISS_CODE,
+            code: nearMissCode(route),
             outcome: "unservable",
             rewrite: `write \`#(${route})\``,
          });
@@ -577,9 +579,13 @@ query: q is orders -> by_b
          ["orders.by_b", "#(Doc) a view"],
       ]);
       const findings = annotationNearMisses(notes);
-      expect(findings.map((f) => f.code)).toEqual(
-         Array(5).fill(ANNOTATION_NEAR_MISS_CODE),
-      );
+      expect(findings.map((f) => f.code)).toEqual([
+         nearMissCode("doc"),
+         nearMissCode("doc"),
+         nearMissCode("classification"),
+         nearMissCode("doc"),
+         nearMissCode("doc"),
+      ]);
       // The editor's warnings carry each finding's location.
       const messages = nearMissLogMessages(modelDef);
       expect(messages).toHaveLength(5);
@@ -647,10 +653,10 @@ source: joiner is other extend {
       expect(
          annotationNearMisses(notes).map((f) => [f.code, f.subject]),
       ).toEqual([
-         [ANNOTATION_NEAR_MISS_CODE, "inc.a"],
-         [ANNOTATION_NEAR_MISS_CODE, "joiner.ext.f"],
-         [ANNOTATION_NEAR_MISS_CODE, "joiner.hidden.c"],
-         [MATERIALIZATION_NEAR_MISS_CODE, "joiner.ext.w.b"],
+         [nearMissCode("secure"), "inc.a"],
+         [nearMissCode("secure"), "joiner.ext.f"],
+         [nearMissCode("secure"), "joiner.hidden.c"],
+         [nearMissCode("column"), "joiner.ext.w.b"],
       ]);
    });
 
@@ -690,7 +696,7 @@ source: daily is base -> { group_by: a }
       );
       expect(
          nearMissLogMessages(modelDef).map((m) => [m.code, m.severity]),
-      ).toEqual([[MATERIALIZATION_NEAR_MISS_CODE, "error"]]);
+      ).toEqual([[nearMissCode("@"), "error"]]);
    });
 
    it("reads #(column) notes on every field, query and view outputs included, and fails the load on each that cannot be read", async () => {
@@ -743,10 +749,10 @@ source: s is t -> {
       ).toEqual([
          // Declared fields first, then the outputs of queries and views.
          ["column-unknown-key", "t.n", 4],
-         [MATERIALIZATION_NEAR_MISS_CODE, "s.a", 27],
+         [nearMissCode("column"), "s.a", 27],
          ["column-unparseable", "q.b", 20],
-         ["column-invalid", "t.v.a", 8],
-         [MATERIALIZATION_NEAR_MISS_CODE, "t.v.deeper.m", 12],
+         ["column-bad-value", "t.v.a", 8],
+         [nearMissCode("column"), "t.v.deeper.m", 12],
       ]);
       // The editor sees each as the error the load makes it.
       expect(

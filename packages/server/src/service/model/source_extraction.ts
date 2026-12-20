@@ -201,7 +201,7 @@ export function collectSourceInfos(modelDef: ModelDef): Malloy.SourceInfo[] {
  * makes the source refuse its queries. The filter walk reads `blockNotes`
  * only, so a `#(filter)` Malloy files under `notes` is not applied; reading
  * both note keys would start rejecting requests live models serve, so that
- * is a known limitation, and the package carries a `filter-invalid`
+ * is a known limitation, and the package carries a `filter-bad-value`
  * warning for each such note.
  *
  * Authorize: per route, the source's own gate, else the nearest ancestor's

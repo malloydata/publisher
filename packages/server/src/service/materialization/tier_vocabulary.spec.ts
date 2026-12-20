@@ -12,7 +12,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { BUILD_TIERS } from "../../materialization_metrics";
 import {
-   ROLLUP_INVALID_CODE,
+   ROLLUP_BAD_VALUE_CODE,
    ROLLUP_NOT_BUILT_CODE,
 } from "../core/annotations/annotation_reader";
 import { GATE_TIERS } from "./domain/gate_policy";
@@ -76,7 +76,7 @@ describe("the rollup vocabulary", () => {
 
    it("names its codes for #(rollup)", () => {
       expect(ROLLUP_NOT_BUILT_CODE).toBe("rollup-not-built");
-      expect(ROLLUP_INVALID_CODE).toBe("rollup-invalid");
+      expect(ROLLUP_BAD_VALUE_CODE).toBe("rollup-bad-value");
    });
 
    it("lists preaggregate on no origin, a manifest entry's included", () => {
@@ -121,8 +121,8 @@ describe("the rollup vocabulary", () => {
          expect(API_DOC).not.toContain(`\`${code}\``);
       }
       for (const code of [
-         "rollup-not-a-measure",
-         "rollup-unknown-grain",
+         "rollup-misplaced",
+         "rollup-bad-value",
          "rollup-not-mergeable",
          "rollup-join-one-key-repeated",
       ]) {

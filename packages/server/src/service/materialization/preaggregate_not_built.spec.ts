@@ -191,7 +191,7 @@ describe("rollup-not-built", () => {
    });
 });
 
-describe("rollup-invalid", () => {
+describe("rollup-bad-value", () => {
    // After the file's settings: a load worker keeps the settings it started with.
    usePackageLoadPool();
 
@@ -218,7 +218,7 @@ describe("rollup-invalid", () => {
          expect(message).toContain(
             '#(rollup) on measure "total" of source "orders"',
          );
-         expect(message).toContain("[rollup-invalid]");
+         expect(message).toContain("[rollup-bad-value]");
       },
       { timeout: 60000 },
    );

@@ -7,7 +7,7 @@
 // silently wrong numbers, and the safe-looking alternative breaks queries as soon
 // as the rollup goes stale. Both are pinned below as canaries. The conclusion —
 // **a grain may name only dimensions that already exist on the base source** — is
-// enforced by the rollup leg's grain rules (`rollup-unknown-grain`), and this
+// enforced by the rollup leg's grain rules (`rollup-bad-value`), and this
 // is the evidence for it.
 //
 // The distinction is easy to get wrong from reading alone: it is tempting to

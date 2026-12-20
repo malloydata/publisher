@@ -227,8 +227,8 @@ source: ops is ${TABLE} extend {
       expect(viewFindings(c)).toEqual([]);
       const findings = invalidFindings(c);
       expect(findings.map(([code]) => code)).toEqual([
-         "materialize-view-invalid",
-         "materialize-view-invalid",
+         "materialize-bad-value",
+         "materialize-bad-value",
       ]);
       expect(findings.some(([, m]) => m.includes("incremental"))).toBe(true);
       expect(findings.some(([, m]) => m.includes("@env."))).toBe(true);
@@ -257,7 +257,7 @@ source: ops is ${TABLE} extend {
       [
          "a line that does not parse",
          '#@ persist name="x',
-         "persist-view-unparseable",
+         "persist-unparseable",
       ],
    ])("finds %s invalid", async (_case, line, code) => {
       const c = await compiled(`##! experimental.persistence

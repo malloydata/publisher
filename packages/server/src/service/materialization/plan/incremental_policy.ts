@@ -37,6 +37,7 @@ import {
    dialectsWith,
 } from "../domain/dialect";
 import { DURATION_UNIT_TEXT } from "../domain/freshness";
+import { MATERIALIZE_BAD_VALUE_CODE } from "../../core/annotations/annotation_reader";
 import {
    MAX_LOOKBACK_SECONDS,
    STORED_LOOKBACK_TYPES,
@@ -77,7 +78,7 @@ const MODE = `refresh="incremental"`;
 /** How a message names the declaration: the author's source, or view. */
 function declaredOn(source: IncrementalPolicySource): string {
    const route =
-      source.invalidCode === "materialize-invalid"
+      source.invalidCode === MATERIALIZE_BAD_VALUE_CODE
          ? "#(materialize)"
          : "#@ persist";
    // malloy-text: names quoted in a rejection message, not generated Malloy

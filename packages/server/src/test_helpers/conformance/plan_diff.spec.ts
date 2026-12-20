@@ -1060,7 +1060,9 @@ describe("diffPlans", () => {
          snapshot({
             loadFailed: true,
             sources: {},
-            findings: [{ code: "persist-invalid", message, tier: "malformed" }],
+            findings: [
+               { code: "persist-bad-value", message, tier: "malformed" },
+            ],
          });
 
       it('the load now failing on refresh="incremental" with no watermark=, on a source refused free_parameter', () => {
@@ -1170,7 +1172,7 @@ describe("diffPlans", () => {
                "r@<pkg>/m.malloy": { name: "r", reason: "reads_given" },
             },
             findings: [
-               { code: "persist-invalid", message: "x", tier: "malformed" },
+               { code: "persist-bad-value", message: "x", tier: "malformed" },
             ],
          }),
       );

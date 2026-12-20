@@ -14,17 +14,13 @@
  */
 
 import {
-   MATERIALIZE_INVALID_CODE,
+   MATERIALIZE_BAD_VALUE_CODE,
    MATERIALIZE_NOT_BUILT_CODE,
-   MATERIALIZE_QUERY_INVALID_CODE,
    MATERIALIZE_QUERY_NOT_BUILT_CODE,
-   MATERIALIZE_VIEW_INVALID_CODE,
    MATERIALIZE_VIEW_NOT_BUILT_CODE,
-   PERSIST_INVALID_CODE,
+   PERSIST_BAD_VALUE_CODE,
    PERSIST_NOT_BUILT_CODE,
-   PERSIST_QUERY_INVALID_CODE,
-   PERSIST_VIEW_INVALID_CODE,
-   ROLLUP_INVALID_CODE,
+   ROLLUP_BAD_VALUE_CODE,
    ROLLUP_NOT_BUILT_CODE,
    type PackageAnnotationFinding,
    type RefusalKey,
@@ -72,37 +68,37 @@ const CODES: Readonly<
    persist: {
       route: "@",
       notBuilt: PERSIST_NOT_BUILT_CODE,
-      invalid: PERSIST_INVALID_CODE,
+      invalid: PERSIST_BAD_VALUE_CODE,
    },
    materialize: {
       route: "materialize",
       notBuilt: MATERIALIZE_NOT_BUILT_CODE,
-      invalid: MATERIALIZE_INVALID_CODE,
+      invalid: MATERIALIZE_BAD_VALUE_CODE,
    },
    rollup: {
       route: "rollup",
       notBuilt: ROLLUP_NOT_BUILT_CODE,
-      invalid: ROLLUP_INVALID_CODE,
+      invalid: ROLLUP_BAD_VALUE_CODE,
    },
    view: {
       route: "@",
       notBuilt: PERSIST_VIEW_NOT_BUILT,
-      invalid: PERSIST_VIEW_INVALID_CODE,
+      invalid: PERSIST_BAD_VALUE_CODE,
    },
    query: {
       route: "@",
       notBuilt: PERSIST_QUERY_NOT_BUILT,
-      invalid: PERSIST_QUERY_INVALID_CODE,
+      invalid: PERSIST_BAD_VALUE_CODE,
    },
    "materialize view": {
       route: "materialize",
       notBuilt: MATERIALIZE_VIEW_NOT_BUILT_CODE,
-      invalid: MATERIALIZE_VIEW_INVALID_CODE,
+      invalid: MATERIALIZE_BAD_VALUE_CODE,
    },
    "materialize query": {
       route: "materialize",
       notBuilt: MATERIALIZE_QUERY_NOT_BUILT_CODE,
-      invalid: MATERIALIZE_QUERY_INVALID_CODE,
+      invalid: MATERIALIZE_BAD_VALUE_CODE,
    },
 };
 

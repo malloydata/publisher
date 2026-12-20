@@ -360,7 +360,7 @@ describe("two packages on one warehouse connection", () => {
       // (the build's own ownership check stays, behind it).
       await expect(
          env.getPackage(parsePackageName("pa"), true),
-      ).rejects.toThrow("[materialize-invalid]");
+      ).rejects.toThrow("[materialize-bad-value]");
       await build("pb");
       expect(await who("pb", "summary")).toBe("pb");
    });

@@ -26,7 +26,7 @@ compared to live.
 | v1 spelling | v2 spelling | On `main` today |
 | --- | --- | --- |
 | `#@ persist name="t"` on a source | [`#(materialize) name="t"`](#database-build-into-the-sources-own-warehouse) | Required: the v1 line fails the load (`persist-retired`) |
-| `storage="lake"` on a source, view or named query | [`#(materialize)` in the warehouse, or `#(extract)` for a copy in a lake](#storage-a-copy-in-a-lake) | Fails the load: on a source as `storage-retired` (0.28.0; 0.19.0 to 0.27.x rewrote it into an extract), naming the `#(extract)` to write; on a view or named query (`materialize-retired-key`, `persist-retired-key`) with the `#(extract)` line to write |
+| `storage="lake"` on a source, view or named query | [`#(materialize)` in the warehouse, or `#(extract)` for a copy in a lake](#storage-a-copy-in-a-lake) | Fails the load: on a source as `materialize-retired-key` (`storage-retired` before 0.29.0; 0.28.0; 0.19.0 to 0.27.x rewrote it into an extract), naming the `#(extract)` to write; on a view or named query (`materialize-retired-key`, `persist-retired-key`) with the `#(extract)` line to write |
 | `#@ persist … refresh="incremental" watermark="col"` | [the same keys on `#(materialize)`](#incremental-refresh) | Required: the v1 line fails the load (`persist-retired`) |
 | `#@ preaggregate grain=["a", "b"]` or `#(preaggregate)` on a measure | [`#(rollup) grain=["a", "b"]`](#preaggregate), one line per grain | Required: either spelling fails the load (`preaggregate-retired`) |
 | `#@ persist name="t"` on a view or a named query | [`#(materialize) name="t"`](#persist-on-a-view) | Required: the v1 line fails the load (`persist-retired-key`) |
@@ -40,11 +40,11 @@ compared to live.
 From 0.25.0, a `#@ persist` on a source, bare or keyed, is read as the `#(materialize)` line it
 means: its own `#@` lines read together (a later `-key` clears an earlier key), without the
 `persist` directive. Every `#(materialize)` rule applies to it: the plan entry (`origin`, `kind`
-`materialize`), the refusals and warnings (`materialize-not-built`, `materialize-invalid` and the
+`materialize`), the refusals and warnings (`materialize-not-built`, `materialize-bad-value` and the
 rest), the readable table name, freshness, `query_metadata`, the served copy and the schedule. A
 keyed line warned `deprecated-persist-keys`. A source that carries
-both `#@ persist` and `#(materialize)` still fails the load (`materialize-invalid`). A `#@ persist`
-with `storage=` is not read this way: it fails the load (`storage-retired`). `#@ persist` on a view or a named query is unchanged in 0.25.0. 0.27.0
+both `#@ persist` and `#(materialize)` still fails the load (`materialize-bad-value`). A `#@ persist`
+with `storage=` is not read this way: it fails the load (`persist-retired-key`; `storage-retired` before 0.29.0). `#@ persist` on a view or a named query is unchanged in 0.25.0. 0.27.0
 warned every positive `#@ persist`, and since 0.28.0 each fails the load (`persist-retired`;
 [what is deprecated, and when](#what-is-deprecated-and-when)).
 
@@ -228,9 +228,9 @@ under `#(materialize)` too ([below](#persist-opt-out)). Two other v1 forms have 
 | `rollup-not-built` | Publisher cannot build this valid rollup (a read-only dialect, a table name another rollup holds, a base scoped by a given); the message names the base, the grain and why. Its measures serve live. Every rollup refused alone carries this code; the reason (`access_filter`, `time_zone`, `hidden_field` and the like) is on its record in the build plan's `refusedSources`. | Fix what it names. |
 | `materialize-unknown-key`, `materialize-unparseable` | The line cannot be read as written. The publish and the load fail. | Fix the key or the quoting. |
 | `materialize-retired-key` | The line carries a key that is no longer read, `partition=`. The publish and the load fail. | Remove the key. |
-| `materialize-invalid` | A value is wrong as written: both `#(materialize)` and the source's own `#@ persist`, an `inline=` that is not a list of joins of the source, a carried key of the wrong shape, a list `watermark=` off an incremental pair table, an unsafe or reserved `name=`, an invalid incremental declaration. The publish and the load fail. | Fix the value it names. |
+| `materialize-bad-value` | A value is wrong as written: both `#(materialize)` and the source's own `#@ persist`, an `inline=` that is not a list of joins of the source, a carried key of the wrong shape, a list `watermark=` off an incremental pair table, an unsafe or reserved `name=`, an invalid incremental declaration. The publish and the load fail. | Fix the value it names. |
 | `materialization-table-collision` | Two different sources' `name=` puts them on one table (a source with no `name=` takes a readable name of its own, so it never collides). The publish and the load fail. | Give each source its own `name=`. |
-| `materialization-near-miss` | A misspelled route, such as `#(materialise)`. The publish and the load fail. | Fix the spelling. |
+| `materialize-near-miss` (and `persist-`, `rollup-`, `extract-`, `column-near-miss`) | A misspelled route, such as `#(materialise)`. The publish and the load fail. | Fix the spelling. |
 | `served-copy-not-served` | The table is built, but the served copy cannot answer from it; the message and the `reason` field name why. | See [a base with measures, views or joins](#a-base-with-measures-views-or-joins) and [known limitations](#known-limitations-you-may-hit). |
 | `database-native-type-missing` | A database table is bound with no recorded warehouse type for a big-integer column (a table built before Publisher recorded them). On BigQuery the column is read as `INT64` and serves; elsewhere a query that reads it is answered live. | Run a full rebuild of the source; it records the types. |
 | `table-kept` | A source's table was renamed or moved, and its old table is kept rather than dropped: it is at an author's exact `name=`, which Publisher never drops; in a storage destination that is no longer configured; or left in another place under the name the source is served under now, which may be the very table served. The newest run lists it in `metadata.keptTables`. | For an author's `name=`: once nothing reads it, check that no remaining run, of any version, names a table with that name in any place, then drop it yourself through its connection. For a destination no longer configured: if it was renamed rather than removed, the table may still be served under the new name, so check before dropping it. For a table left under the served name (`may_be_served`): it may be the table served now; check whether its place and the served one are one before doing anything with it. Publisher never drops it. To clear the warning, delete the runs that built it (a delete is record-only); the next auto-run stops listing it. On Snowflake and MySQL, where a run never takes a kept table as gone, that is also how to clear the warning for a table dropped by hand. See [the rename rule](materialization.md#the-rename-rule). |
@@ -262,7 +262,7 @@ unchanged ([the served copy](materialization.md#the-served-copy-materialization-
   own, put `#(materialize)` on it too
   ([extension tables](materialization.md#the-served-copy-materialization-v2)).
 - **One annotation per source.** A source that carries both `#(materialize)` and its own
-  `#@ persist` fails the publish and the load, as `materialize-invalid`.
+  `#@ persist` fails the publish and the load, as `materialize-bad-value`.
 - **A valid declaration Publisher cannot build serves live, with a warning.** The package loads.
   The warning is `materialize-not-built`, severity `warn`, and it names the reason. A declaration
   that is wrong as written (below) is different: it fails the publish and the load.
@@ -278,7 +278,7 @@ unchanged ([the served copy](materialization.md#the-served-copy-materialization-
   `#@ persist`, `persist-retired-key`), and the load fails until it is removed. `realization=` is
   retired on `#@ persist` too (`persist-retired-key`; every table is built by CREATE TABLE AS
   SELECT), and has no v2 form. A misspelled route, such as `#(materialise)`, fails the load as
-  `materialization-near-miss`.
+  `persist-near-miss`.
 
 ## What stays the same
 
@@ -645,7 +645,7 @@ source: east_fresh is east_orders extend { dimension: region_upper is upper(regi
 ### `storage=`: a copy in a lake
 
 Publisher builds no table in a storage destination except an extract's. A `storage=` on a source,
-on `#@ persist` or `#(materialize)`, or on a `#(rollup)`, fails the load (`storage-retired`, since
+on `#@ persist` or `#(materialize)`, or on a `#(rollup)`, fails the load (the route's `-retired-key`, `storage-retired` before 0.29.0, since
 0.28.0; 0.19.0 to 0.27.x rewrote it into a generated extract), naming the `#(extract) into=` note
 to write in its place, into the managed DuckLake connection over the destination's catalog.
 [Retired `storage=` declarations](extracts.md#retired-storage-declarations) has the rules. A `storage=` on a view or a named query fails the load instead
@@ -701,7 +701,7 @@ The rewrite is exact:
 
 A rollup the rewrite declares plans the same rollup and builds under the same readable table name
 the retired spelling built under. A rollup builds in its base's warehouse: a `storage=` on it fails the load
-(`storage-retired`).
+(the route's `-retired-key`).
 `namespace="x"` is retired too, on `#(rollup)` and in a retired spelling's rewrite: write
 `name="x.by_<grain>"`, whose container places the table where `namespace=` did and whose leaf
 starts its name (`x.by_<grain>__p<hash>`). No leaf keeps the readable name `namespace=` gave the
@@ -782,8 +782,8 @@ it. The build plan, the manifest and reuse all key on it.
 - **Read warning codes as open strings.** This page names `materialize-not-built`, `materialize-pair-full-refresh`,
   `served-copy-not-served`, `persist-view-not-built` and `rollup-not-built`,
   beside `materialization-connection-cannot-hold-table`. The
-  load-failure codes (`materialize-invalid`, `materialize-unknown-key`, `materialize-unparseable`,
-  `materialize-retired-key`, `materialization-table-collision`, `materialization-near-miss`) never
+  load-failure codes (`materialize-bad-value`, `materialize-unknown-key`, `materialize-unparseable`,
+  `materialize-retired-key`, `materialization-table-collision`, the `-near-miss` codes) never
   appear as warnings: they are lines of a load error, in the publish response and `/status`
   `loadErrors` ([the code table](materialization.md#fails-the-load-or-refused-alone)).
 - **A rolling window deletes as well as appends.** An incremental refresh of a source with a

@@ -92,7 +92,7 @@ describe("a package whose extract declarations cannot be bound", () => {
          );
       expect(refused).toBeInstanceOf(ExtractDeclarationError);
       expect((refused as Error).message).toContain(
-         'm.malloy:2: [query-metadata-invalid] #(extract) on q: `query_metadata.cost_center` must be a plain name with a string value; write `query_metadata.cost_center="42"`',
+         'm.malloy:2: [annotation-bad-value] #(extract) on q: `query_metadata.cost_center` must be a plain name with a string value; write `query_metadata.cost_center="42"`',
       );
    });
 

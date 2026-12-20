@@ -499,7 +499,7 @@ export function boundExtractFiles(
 
 /** Why a compile refuses `modelPath`, whose extract note the load did not bind. */
 export function unboundExtractMessage(modelPath: string): string {
-   return `${modelPath}: [extract-invalid] declares an extract the package's load did not bind, so it is never compiled: import the file by its relative path in a plain quoted string, from a model or a notebook cell of the package`;
+   return `${modelPath}: [extract-misplaced] declares an extract the package's load did not bind, so it is never compiled: import the file by its relative path in a plain quoted string, from a model or a notebook cell of the package`;
 }
 
 /**
@@ -1461,7 +1461,7 @@ function sqlEndOf(
 }
 
 /**
- * An `extract-invalid` finding for each extract note in `statements`'s file
+ * An `extract-misplaced` finding for each extract note in `statements`'s file
  * that no definition carries (one on a `run:`, on a field, on the model):
  * nothing can bind it, and its target's readers would otherwise read the
  * managed connection's own table.
@@ -1523,7 +1523,7 @@ function strayNoteFindings(statements: FileStatements): ExtractFinding[] {
       const previous = file.tokens.slice(0, i).reverse().find(code)?.text ?? "";
       const where = strayNotePlace(text, blocks.at(-1), previous, next);
       findings.push({
-         code: "extract-invalid",
+         code: "extract-misplaced",
          modelPath: file.modelPath,
          line,
          message: `#(extract) ${where} is not read: an extract annotates a named query, a view, or a source written as a query (source: s is … -> { … }), so move it onto one`,
@@ -2480,7 +2480,7 @@ function declarationsOf(
       for (const def of file.definitions) {
          if (!isGeneratedExtractName(def.name)) continue;
          findings.push({
-            code: "extract-invalid",
+            code: "extract-bad-value",
             modelPath: file.file.modelPath,
             line: (def.node.start?.line ?? 1) - 1,
             message: `${def.name} begins with ${GENERATED_PREFIX}, a prefix the extracts compile reserves for its own names: rename it`,
@@ -2650,7 +2650,7 @@ function declarationsOf(
             continue;
          } else if (maxBelowWindow) {
             declarationFinding(
-               "extract-invalid",
+               "extract-bad-value",
                q,
                `freshness.max= is shorter than its freshness window (${window}): an extract would fail before it is ever stale`,
                { connection: declared.connection, table: declared.target },
@@ -3508,25 +3508,25 @@ function readDeclaration(
       tag.has("freshness", "window") &&
       (window === undefined || freshnessWindowSeconds(window) === undefined)
    ) {
-      fail("extract-invalid", `freshness.window ${FRESHNESS_WINDOW_PROBLEM}`);
+      fail("extract-bad-value", `freshness.window ${FRESHNESS_WINDOW_PROBLEM}`);
    }
    const max = tag.text("freshness", "max");
    if (tag.has("freshness", "max")) {
       if (max === undefined || freshnessWindowSeconds(max) === undefined) {
          fail(
-            "extract-invalid",
+            "extract-bad-value",
             `freshness.max ${FRESHNESS_WINDOW_PROBLEM.replaceAll("freshness.window", "freshness.max")}`,
          );
       }
    }
    const incrementalBuild = readIncremental(tag, (m, code) =>
-      fail(code ?? "extract-invalid", m),
+      fail(code ?? "extract-bad-value", m),
    );
    const metadata = writesPath(tag, "query_metadata")
       ? readQueryMetadataGroup(routeGroup(tag, "query_metadata"))
       : undefined;
    if (metadata && "problem" in metadata) {
-      fail(metadata.code ?? "extract-invalid", metadata.problem);
+      fail(metadata.code ?? "extract-bad-value", metadata.problem);
    }
    if (!ok || into === undefined) return undefined;
    return {

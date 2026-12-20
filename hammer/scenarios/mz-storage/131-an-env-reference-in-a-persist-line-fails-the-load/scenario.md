@@ -14,9 +14,9 @@ SPDX-License-Identifier: MIT
 A `#@` route with an `@env.` reference is dropped whole when its values are
 read, so a table it names would land where its author did not say. Since
 0.25.0 `#(materialize)` on a source is a synonym of `#(materialize)` (#2395), so the
-line is an invalid materialization: `materialize-invalid` (formerly
-`persist-invalid`, renamed by #2395; docs/upgrading-to-0.25.md), which fails the
-load.
+line is an invalid materialization: `materialize-bad-value` (`materialize-invalid`
+before 0.29.0, `persist-invalid` before 0.25.0; docs/upgrading-to-0.29.md), which
+fails the load.
 
 ## Publisher
 
@@ -43,4 +43,4 @@ source: by_region is orders -> { group_by: region }
 
 ## Build refused per
 
-cites: [materialize-invalid]
+cites: [materialize-bad-value]

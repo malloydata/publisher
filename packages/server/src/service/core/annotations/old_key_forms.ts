@@ -49,7 +49,7 @@ interface OldKeyForm {
    line: number;
    /**
     * The code and message it fails the load with, when not an old form's
-    * own: a value the key's grammar refuses (`query-metadata-invalid`).
+    * own: a value the key's grammar refuses (`annotation-bad-value`).
     */
    code?: string;
    message?: string;

@@ -79,7 +79,7 @@ import {
    materializeRefusal,
 } from "./materialize_plan";
 import type { MaterializeRefusal } from "./refusal";
-import { MATERIALIZE_INVALID_CODE } from "../../core/annotations/annotation_reader";
+import { MATERIALIZE_BAD_VALUE_CODE } from "../../core/annotations/annotation_reader";
 import { tableOwnerOf } from "./declaration";
 import { type MaterializePlan } from "../domain/table_plans";
 import {
@@ -413,7 +413,7 @@ async function exportedOnly(
       if (incoherent !== undefined) {
          refused.push(
             materializeRefusal(plan, incoherent, {
-               malformed: MATERIALIZE_INVALID_CODE,
+               malformed: MATERIALIZE_BAD_VALUE_CODE,
             }),
          );
          continue;

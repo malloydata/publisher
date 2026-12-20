@@ -161,10 +161,10 @@ source: ops is orders include {
       });
       expect(plans).toEqual([]);
       expect(refused.map((r) => [r.measure, r.outcome, why(r)])).toEqual([
-         ["big", "malformed", "rollup-not-a-measure"],
-         ["a", "malformed", "rollup-invalid"],
+         ["big", "malformed", "rollup-misplaced"],
+         ["a", "malformed", "rollup-bad-value"],
          ["b", "malformed", "rollup-unknown-key"],
-         ["c", "malformed", "rollup-unknown-grain"],
+         ["c", "malformed", "rollup-bad-value"],
          ["d", "malformed", "rollup-not-mergeable"],
       ]);
    });
@@ -198,7 +198,7 @@ source: ops is orders include {
          ],
          [
             "b",
-            "rollup-invalid",
+            "rollup-bad-value",
             '#(rollup) on measure "b" of source "orders" has a storage= that names nothing; remove it, since a rollup is built in its base\'s own warehouse',
          ],
       ]);

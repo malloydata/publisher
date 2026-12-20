@@ -10,7 +10,7 @@
  * with the `#(materialize)` rewrite, a retired key `persist-retired-key`
  * and any other `persist-unknown-key`. A `storage=` inside it on a source is
  * the retired `storage=` declaration, which fails the load as
- * `storage-retired` (extracts/storage_rewrite.ts).
+ * `persist-retired-key` (extracts/storage_rewrite.ts).
  *
  * Each row is a whole package load, and its distinct codes.
  */
@@ -76,7 +76,7 @@ async function load(text: string): Promise<string[]> {
 const CASES: [string, string, string[]][] = [
    ["source", 'name="x"', ["annotation-old-key-form", "persist-retired"]],
    ["source", 'refresh="full"', ["annotation-old-key-form", "persist-retired"]],
-   ["source", 'storage="lake"', ["storage-retired"]],
+   ["source", 'storage="lake"', ["persist-retired-key"]],
    [
       "source",
       'freshness.window="1d"',

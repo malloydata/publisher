@@ -268,7 +268,7 @@ source: filtered is duckdb.table('t_env') extend { where: a > 0 }
             .filter((f) => f.outcome === "malformed")
             .map((f) => [f.subject, f.code]),
       ).toEqual([
-         ["filtered", "materialize-invalid"],
+         ["filtered", "materialize-bad-value"],
          ["filtered", "persist-retired"],
       ]);
    });
@@ -843,7 +843,7 @@ source: leaky is base -> { aggregate: c is count() }
             annotationFindings
                .filter((f) => f.outcome === "malformed")
                .map((f) => [f.subject, f.code]),
-         ).toContainEqual(["leaky", "materialize-invalid"]);
+         ).toContainEqual(["leaky", "materialize-bad-value"]);
       },
       { timeout: 20000 },
    );

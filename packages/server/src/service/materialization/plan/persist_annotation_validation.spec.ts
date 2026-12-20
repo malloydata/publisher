@@ -12,12 +12,12 @@ function problemText(modelSource: string): string {
 }
 
 describe("persistNameProblems", () => {
-   it("reports a persist-invalid line for a bare (unquoted) persist name", () => {
+   it("reports a persist-bad-value line for a bare (unquoted) persist name", () => {
       expect(
          problemText(
             `#@ persist name=engaged_events\nsource: engaged_events is x -> { select: * }`,
          ),
-      ).toEndWith("[persist-invalid]");
+      ).toEndWith("[persist-bad-value]");
    });
 
    it("tolerates whitespace around = but still flags an unquoted value", () => {

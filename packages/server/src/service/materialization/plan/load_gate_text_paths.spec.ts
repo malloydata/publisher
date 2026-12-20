@@ -108,9 +108,9 @@ describe("the load gate's text on the load and on a derived plan", () => {
    usePackageLoadPool();
    afterAll(() => settings.restore());
 
-   it("names a persisted view's invalid incremental line by the author's view, under materialize-view-invalid, on both", async () => {
+   it("names a persisted view's invalid incremental line by the author's view, under materialize-bad-value, on both", async () => {
       const load = await loadText(VIEW_INCREMENTAL);
-      expect(load).toContain("[materialize-view-invalid]");
+      expect(load).toContain("[materialize-bad-value]");
       expect(load).toContain('view "by_category" of source "orders"');
       expect(load).not.toContain("orders__by_category__view");
       expect(await planText(VIEW_INCREMENTAL)).toBe(load);
@@ -120,14 +120,14 @@ describe("the load gate's text on the load and on a derived plan", () => {
       const load = await loadText(UNSAFE_NAME);
       expect(load.split("\n")).toHaveLength(1);
       expect(load).toContain('its name= "t; drop" is not a plain identifier');
-      expect(load).toContain("[materialize-invalid]");
+      expect(load).toContain("[materialize-bad-value]");
       expect(await planText(UNSAFE_NAME)).toBe(load);
    }, 60000);
 
    it("reads an unsafe name= holding an escaped quote as one line on both, and still fails", async () => {
       const load = await loadText(ESCAPED_QUOTE_NAME);
       expect(load.split("\n")).toHaveLength(1);
-      expect(load).toContain("[materialize-invalid]");
+      expect(load).toContain("[materialize-bad-value]");
       expect(load).toContain("DROP TABLE x");
       expect(await planText(ESCAPED_QUOTE_NAME)).toBe(load);
    }, 60000);

@@ -7,7 +7,7 @@
 // declares fields, joins or outputs (`dimension:`, `measure:`, `join_one:`, `view:`, `rename:`,
 // `group_by:`, `select:`, `aggregate:`, `calculate:`, `nest:`), or before an include's access list
 // (`public: a, b`). Malloy applies such a note to every field the statement declares or names.
-// A note before one that covers TWO OR MORE fails the load as `<route>-invalid`;
+// A note before one that covers TWO OR MORE fails the load as `<route>-multi-declaration`;
 // one before a statement that covers exactly one still loads, and is listed for information only.
 //
 // It reads text only: no connection, no schema, no compile. The statement and how many fields it
@@ -261,7 +261,7 @@ for (const file of malloyFiles(path.resolve(root))) {
       file: path.relative(root, file),
       line: note.line,
       route,
-      code: placement.invalidCode(route),
+      code: placement.multiDeclarationCode(route),
       keyword: `${note.keyword}:`,
       fields: note.names.length,
       names: note.names,

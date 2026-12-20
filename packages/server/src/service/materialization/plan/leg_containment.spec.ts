@@ -240,7 +240,7 @@ describe("runContainedLeg", () => {
       const malformed = {
          route: "@",
          outcome: "malformed",
-         code: "materialize-invalid",
+         code: "materialize-bad-value",
          message: "bad",
       };
       await runContainedLeg(p, { kind: "materialize", file: M }, async () => {

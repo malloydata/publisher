@@ -77,7 +77,7 @@ describe("#(agent-hidden), deprecated", () => {
       const out = await findings(`#(agent-hidden)\n${RAW}\n`);
       expect(out).toEqual([
          expect.objectContaining({
-            code: "deprecated-agent-hidden",
+            code: "agent-hidden-deprecated",
             severity: "warn",
             subject: "raw",
          }),
@@ -99,7 +99,7 @@ describe("#(agent-hidden), deprecated", () => {
             f.code,
             f.severity,
          ]),
-      ).toEqual([["deprecated-agent-hidden", "warn"]]);
+      ).toEqual([["agent-hidden-deprecated", "warn"]]);
    });
 
    it.each(["#[agent-hidden]", "# agent-hidden", "#( agent-hidden )"])(
@@ -110,29 +110,29 @@ describe("#(agent-hidden), deprecated", () => {
                f.code,
                f.severity,
             ]),
-         ).toEqual([["deprecated-agent-hidden", "warn"]]);
+         ).toEqual([["agent-hidden-deprecated", "warn"]]);
       },
    );
 
-   it("warns agent-hidden-invalid on a field, never failing the load", async () => {
+   it("warns agent-hidden-misplaced on a field, never failing the load", async () => {
       const out = await findings(
          `${RAW} extend {\n  #(agent-hidden)\n  dimension: c is a\n}\n`,
       );
       expect(out.map((f) => [f.code, f.severity])).toEqual([
-         ["agent-hidden-invalid", "warn"],
+         ["agent-hidden-misplaced", "warn"],
       ]);
    });
 });
 
 describe("##(filters), deprecated", () => {
-   it("is spelled by its enforcement: deprecated- while it warns", () => {
+   it("is spelled by its enforcement: -deprecated while it warns", () => {
       expect(PUBLISHER_ROUTES.filters?.enforcement).toBe("warn");
-      expect(deprecatedRouteCode("filters")).toBe("deprecated-filters");
+      expect(deprecatedRouteCode("filters")).toBe("filters-deprecated");
       expect(deprecatedRouteCodes()).toEqual([
+         "agent-hidden-deprecated",
          "dbt-retired",
-         "deprecated-agent-hidden",
-         "deprecated-filter",
-         "deprecated-filters",
+         "filter-deprecated",
+         "filters-deprecated",
          "ingest-retired",
          "preaggregate-retired",
          "text-retired",
@@ -143,7 +143,7 @@ describe("##(filters), deprecated", () => {
       const out = await findings(`##(filters) ["raw.a"]\n${RAW}\n`);
       expect(out).toEqual([
          expect.objectContaining({
-            code: "deprecated-filters",
+            code: "filters-deprecated",
             severity: "warn",
          }),
       ]);
@@ -153,13 +153,13 @@ describe("##(filters), deprecated", () => {
    it("warns on a glued payload too", async () => {
       const out = await findings(`##(filters)["raw.a"]\n${RAW}\n`);
       expect(out.map((f) => [f.code, f.severity])).toEqual([
-         ["deprecated-filters", "warn"],
+         ["filters-deprecated", "warn"],
       ]);
    });
 
    it("is never suggested for a near miss", async () => {
       const out = await findings(`#(filtres) x\n${RAW}\n`);
-      expect(out.map((f) => f.code)).not.toContain("deprecated-filters");
+      expect(out.map((f) => f.code)).not.toContain("filters-deprecated");
    });
 });
 
@@ -302,7 +302,7 @@ describe("#(filter), on the registry, warning", () => {
          "filter-unknown-key",
       ],
 
-      ["a bad value", "#(filter) dimension=a type=between", "filter-invalid"],
+      ["a bad value", "#(filter) dimension=a type=between", "filter-bad-value"],
       [
          "a flag given a value",
          "#(filter) dimension=a type=equal required=true",
@@ -322,12 +322,12 @@ describe("#(filter), on the registry, warning", () => {
       expect(out.every((f) => f.severity === "warn")).toBe(true);
    });
 
-   it("warns filter-invalid on a note anywhere but a source", async () => {
+   it("warns filter-misplaced on a note anywhere but a source", async () => {
       const out = await findings(
          `${RAW} extend {\n  #(filter) dimension=a type=equal\n  measure: n is count()\n}\n`,
       );
       expect(out.map((f) => [f.code, f.severity])).toEqual([
-         ["filter-invalid", "warn"],
+         ["filter-misplaced", "warn"],
       ]);
    });
 });
@@ -336,10 +336,10 @@ describe("notes on a query's output fields", () => {
    const query = (note: string) =>
       `${RAW}\nquery: q is raw -> {\n  ${note}\n  group_by: a\n}\n`;
 
-   it("warns filter-invalid on the JSON filter-bar form", async () => {
+   it("warns filter-misplaced on the JSON filter-bar form", async () => {
       const out = await findings(query('#(filter) {"type": "Star"}'));
       expect(out.map((f) => [f.code, f.severity])).toEqual([
-         ["filter-invalid", "warn"],
+         ["filter-misplaced", "warn"],
       ]);
    });
 
@@ -352,34 +352,34 @@ describe("notes on a query's output fields", () => {
    });
 
    it.each(["#(agent-hidden)", "# agent-hidden"])(
-      "warns agent-hidden-invalid on %s",
+      "warns agent-hidden-misplaced on %s",
       async (mark) => {
          const out = await findings(query(mark));
          expect(out.map((f) => [f.code, f.severity])).toEqual([
-            ["agent-hidden-invalid", "warn"],
+            ["agent-hidden-misplaced", "warn"],
          ]);
       },
    );
 });
 
 describe("a legacy agent-hidden spelling on a field", () => {
-   it("warns agent-hidden-invalid, as the canonical spelling does", async () => {
+   it("warns agent-hidden-misplaced, as the canonical spelling does", async () => {
       const out = await findings(
          `${RAW} extend {\n  # agent-hidden\n  dimension: c is a\n}\n`,
       );
       expect(out.map((f) => [f.code, f.severity])).toEqual([
-         ["agent-hidden-invalid", "warn"],
+         ["agent-hidden-misplaced", "warn"],
       ]);
    });
 });
 
 describe("a #(filter) the query path does not read", () => {
-   it("warns filter-invalid on a block-form note, which never applied", async () => {
+   it("warns filter-near-miss on a block-form note, which never applied", async () => {
       const out = await findings(
          `#|(filter) dimension=a type=equal required\n|#\n${RAW}\n`,
       );
       expect(out.map((f) => [f.code, f.severity])).toEqual([
-         ["filter-invalid", "warn"],
+         ["filter-near-miss", "warn"],
       ]);
       expect(out[0]?.rewrite).toContain("given:");
    });
@@ -439,10 +439,10 @@ ${RAW} extend {
 describe("a bare tag named for a route, in a view's or query's stage", () => {
    it.each([
       ["dbt", "dbt-retired"],
-      ["test", "test-invalid"],
-      ["doc", "doc-invalid"],
-      ["preaggregate", "rollup-invalid"],
-      ["materialize", "materialize-invalid"],
+      ["test", "test-near-miss"],
+      ["doc", "doc-near-miss"],
+      ["preaggregate", "rollup-near-miss"],
+      ["materialize", "materialize-near-miss"],
    ])(
       "fails # %s in a view's stage and a query's stage, as on a source",
       async (word, code) => {
@@ -502,7 +502,7 @@ describe("#(dbt) and #(ingest) in another case", () => {
          const out = await findings(`${note}\n${RAW}\n`);
          expect(out).toEqual([
             expect.objectContaining({
-               code: "annotation-near-miss",
+               code: "pipeline-near-miss",
                severity: "warn",
                rewrite: "write `#(pipeline)`",
             }),

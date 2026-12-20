@@ -58,7 +58,7 @@ import {
    readRouteTag,
    routeGroup,
    writesPath,
-   MATERIALIZE_INVALID_CODE,
+   MATERIALIZE_BAD_VALUE_CODE,
    type AnnotationFinding,
    type PackageAnnotationFinding,
 } from "../../core/annotations/annotation_reader";
@@ -2138,13 +2138,13 @@ function materializeDeclarationOf(
    // building it would put a table where its author did not say.
    if (declaration.readsEnv) {
       return new Declined(ENV_REFERENCE_REASON, {
-         malformed: MATERIALIZE_INVALID_CODE,
+         malformed: MATERIALIZE_BAD_VALUE_CODE,
       });
    }
    if (tableOwnerOf(def, contents) === "both") {
       return new Declined(
          "the source also carries its own #@ persist, which is retired; remove the #@ persist line",
-         { malformed: MATERIALIZE_INVALID_CODE },
+         { malformed: MATERIALIZE_BAD_VALUE_CODE },
       );
    }
    // A source whose `#@ persist` cannot be attributed to its own statement
@@ -2167,25 +2167,27 @@ function invalidValuesOf(declaration: ReadDeclaration): Declined | undefined {
       if (!items || items.some((i) => typeof i !== "string" || i === "")) {
          return new Declined(
             'inline= must be a list of join names, such as inline=["carriers"]',
-            { malformed: MATERIALIZE_INVALID_CODE },
+            { malformed: MATERIALIZE_BAD_VALUE_CODE },
          );
       }
    }
    const carried = carriedPersistKeys(declaration);
    if ("reason" in carried) {
       return new Declined(carried.reason, {
-         malformed: carried.code ?? MATERIALIZE_INVALID_CODE,
+         malformed: carried.code ?? MATERIALIZE_BAD_VALUE_CODE,
       });
    }
    if ("refused" in placementOf(declaration.tag)) {
       return new Declined(EMPTY_STORAGE_REASON, {
-         malformed: MATERIALIZE_INVALID_CODE,
+         malformed: MATERIALIZE_BAD_VALUE_CODE,
       });
    }
    const namedTable = carried.persist.name?.trim();
    const nameProblem = namedTable ? tableNameProblem(namedTable) : undefined;
    if (nameProblem)
-      return new Declined(nameProblem, { malformed: MATERIALIZE_INVALID_CODE });
+      return new Declined(nameProblem, {
+         malformed: MATERIALIZE_BAD_VALUE_CODE,
+      });
    // A list of watermarks is a pair table's: it needs an incremental refresh
    // and an inlined join (the pair, checked once laid out).
    const inlines =
@@ -2196,7 +2198,7 @@ function invalidValuesOf(declaration: ReadDeclaration): Declined | undefined {
       !(carried.persist.refresh === "incremental" && inlines)
    ) {
       return new Declined(WATERMARK_LIST_REASON, {
-         malformed: MATERIALIZE_INVALID_CODE,
+         malformed: MATERIALIZE_BAD_VALUE_CODE,
       });
    }
    return undefined;
@@ -2218,7 +2220,7 @@ function incoherentIncrementalOf(
    );
    if (rejections.length === 0) return undefined;
    return new Declined(rejections.join(" ").replace(/\.$/, ""), {
-      malformed: MATERIALIZE_INVALID_CODE,
+      malformed: MATERIALIZE_BAD_VALUE_CODE,
    });
 }
 
@@ -2334,7 +2336,7 @@ function inlinedJoinsOf(
       if (!items || items.some((i) => typeof i !== "string" || i === "")) {
          return new Declined(
             'inline= must be a list of join names, such as inline=["carriers"]',
-            { malformed: MATERIALIZE_INVALID_CODE },
+            { malformed: MATERIALIZE_BAD_VALUE_CODE },
          );
       }
       inline = [...new Set(items as string[])];
@@ -2352,7 +2354,7 @@ function inlinedJoinsOf(
       return new Declined(
          inlineProblem.reason,
          inlineProblem.invalid
-            ? { malformed: MATERIALIZE_INVALID_CODE }
+            ? { malformed: MATERIALIZE_BAD_VALUE_CODE }
             : { refused: "inline_unsupported" },
       );
    }
@@ -2579,14 +2581,14 @@ function placedPersistOf(
    const carried = carriedPersistKeys(declaration);
    if ("reason" in carried) {
       return new Declined(carried.reason, {
-         malformed: carried.code ?? MATERIALIZE_INVALID_CODE,
+         malformed: carried.code ?? MATERIALIZE_BAD_VALUE_CODE,
       });
    }
    const { persist } = carried;
    const placed = placementOf(declaration.tag);
    if ("refused" in placed) {
       return new Declined(EMPTY_STORAGE_REASON, {
-         malformed: MATERIALIZE_INVALID_CODE,
+         malformed: MATERIALIZE_BAD_VALUE_CODE,
       });
    }
    // Without `name=`, the source's own name (made plain when it is not, see
@@ -2680,7 +2682,7 @@ function pairLayoutOf(
    }
    if (args.watermarks && !(pair && persist.refresh === "incremental")) {
       return new Declined(WATERMARK_LIST_REASON, {
-         malformed: MATERIALIZE_INVALID_CODE,
+         malformed: MATERIALIZE_BAD_VALUE_CODE,
       });
    }
    // A pair table has no delta: a refresh would replace whole parents by

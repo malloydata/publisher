@@ -2,18 +2,16 @@
 // SPDX-License-Identifier: MIT
 
 import type { components } from "../../api";
-import { refusesSource } from "../governance/filter";
 import type { Model } from "./model";
+import {
+   FILTER_BAD_VALUE_CODE,
+   FILTER_MISPLACED_CODE,
+   refusesSource,
+} from "../governance/filter";
 
 type ApiPackageWarning = NonNullable<
    components["schemas"]["Package"]["warnings"]
 >[number];
-
-/**
- * A `#(filter)` note the query path cannot apply: the registry's code for a
- * filter that is written where nothing reads it or cannot be read.
- */
-const FILTER_INVALID = "filter-invalid";
 
 /**
  * The `#(filter)` warnings the annotation scan cannot make, on the source and
@@ -39,7 +37,7 @@ export function filterNoteWarnings(
                   {
                      model: modelPath,
                      subject: finding.source,
-                     code: FILTER_INVALID,
+                     code: FILTER_BAD_VALUE_CODE,
                      severity: "error" as const,
                      message: `Source ${finding.source} has ${flag} #(filter) annotation that cannot be read (${note.message}), so the source answers no query until it is fixed: ${note.annotation}`,
                   },
@@ -49,7 +47,7 @@ export function filterNoteWarnings(
                {
                   model: modelPath,
                   subject: finding.source,
-                  code: FILTER_INVALID,
+                  code: FILTER_MISPLACED_CODE,
                   severity: "warn" as const,
                   message: `Source ${finding.source} has a #(filter) annotation written on the source's name rather than above its statement, where filters are not read, so it does not apply. Move it above the source: statement, or declare a given: instead: ${finding.annotation}`,
                },

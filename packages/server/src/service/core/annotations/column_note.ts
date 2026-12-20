@@ -16,7 +16,7 @@ import { readRouteTag, type AnnotationFinding } from "./annotation_reader";
 
 export const COLUMN_UNPARSEABLE_CODE = "column-unparseable";
 export const COLUMN_UNKNOWN_KEY_CODE = "column-unknown-key";
-export const COLUMN_INVALID_CODE = "column-invalid";
+export const COLUMN_BAD_VALUE_CODE = "column-bad-value";
 
 /** The one value `compare=` takes. */
 export const COLUMN_COMPARE_VALUE = "exact";
@@ -82,7 +82,7 @@ export function readColumnNote(
    if (tag.has("compare") && compare !== COLUMN_COMPARE_VALUE) {
       problems.push(
          malformed(
-            COLUMN_INVALID_CODE,
+            COLUMN_BAD_VALUE_CODE,
             compare === undefined
                ? "compare= has no quoted value"
                : `compare="${compare}" is not read`,

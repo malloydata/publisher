@@ -203,7 +203,7 @@ info:
     - Enum values are lowercase snake_case, except a `reason`, which is always a code from a closed list in UPPER_SNAKE
     (an error's, an
     index's, a refused source's; free text is a `message`), a warning's or problem's `code`, a stable kebab-case name of
-    the check that made the finding (`render-tag`, `report-layout-unknown`; the set is open), a value that echoes a
+    the check that made the finding (`render-tag`, `artifact-bad-value`; the set is open), a value that echoes a
     setting's own value (`versionPromotion: on-publish`), values that name a response field (`include:
     ["malloyResult"]`), and values that echo another vocabulary (a setting's value, Postgres's `sslmode`).
 
@@ -6556,7 +6556,7 @@ components:
         nothing is copied by accident. Running the target answers from its
         stored copy, never live. A `storage=` declaration (`#(materialize)
         storage=`, `#@ persist storage=`) is retired: it fails the load
-        (`storage-retired`), naming the `#(extract)` to write in its place. The query is built for no caller, which is stricter than a stored table's build: one whose copied query part reads a given, or passes through a gated source, through its own sources and their extend/derive chains at any depth, a joined source's gate included, is refused (`extract-caller-dependent`). A gate or a given on the target source itself, or in its extension (outside the copied `-> { … }` part), refuses nothing: it is enforced per caller over the copy, which holds the same rows, so it is as strict as it is live.
+        (`materialize-retired-key` or `persist-retired-key`), naming the `#(extract)` to write in its place. The query is built for no caller, which is stricter than a stored table's build: one whose copied query part reads a given, or passes through a gated source, through its own sources and their extend/derive chains at any depth, a joined source's gate included, is refused (`extract-caller-dependent`). A gate or a given on the target source itself, or in its extension (outside the copied `-> { … }` part), refuses nothing: it is enforced per caller over the copy, which holds the same rows, so it is as strict as it is live.
         The freshness window is the plan entry's own `freshness` window, a
         signal that a refresh is due and never a refusal: optional, resolved
         as a stored table's is (the tag's `freshness.window=`, else the
@@ -9158,7 +9158,7 @@ components:
           x-audience: [host, public]
           type: string
           description: "A stable kebab-case name of the check that made the problem (for example `field-not-found`,
-            `report-layout-unknown`, `materialize-reads-current-time` or `persist-reads-current-time` on a stored relation served as of its
+            `artifact-bad-value`, `materialize-reads-current-time` or `persist-reads-current-time` on a stored relation served as of its
             build, by the spelling that declared it (see `BuildPlanEntry.asOfBuild`), or `render-tag` on every render-tag finding; every report finding has a
             `report-…` code of its own). Absent when the check names none. The set is open: treat a code you do
             not know as a problem like any other."

@@ -249,10 +249,10 @@ A `storage=` source fails the load, naming the `#(extract)` to write
 `#(extract)` annotates a query-shaped target, and nothing else (`extract-not-query`): an extract
 copies an explicit column list, so nothing is copied by accident. A note nothing can bind (on a
 `run:`, an import, a join, a field, a query stage, a view inside a query, or on the model as
-`##(extract)`) fails the load too (`extract-invalid`), rather than leaving its target's readers on
+`##(extract)`) fails the load too (`extract-misplaced`), rather than leaving its target's readers on
 the managed connection's own table. A misspelled route that reaches for it, within one edit
 (`#(extrct)`, `#(Extract)`, `# (extract)`, `#(extracts)`, or a malformed `#(extract into=…)`),
-fails the load as every materialization route's near miss does (`materialization-near-miss`, naming
+fails the load as every materialization route's near miss does (`extract-near-miss`, naming
 `#(extract)`). A word two edits away (`#(exact)`, `#(extra)`) is left to whatever app reads it.
 
 | Target | Extract query | Running it |
@@ -447,13 +447,13 @@ origin comparison already matches the copy's needs no tag.
 
 The check is the same on every field a package writes, an extract's output or not: a dimension, a
 measure, or a query's or view's output field, in every model file and notebook. Any other value, a
-reserved one included, fails the load (`column-invalid`). `compare=` is the only key `#(column)`
+reserved one included, fails the load (`column-bad-value`). `compare=` is the only key `#(column)`
 reads: any other key fails the load (`column-unknown-key`), `type=` included, which is reserved for
 stored tables and shapes and read nowhere yet. A `#(column)` note that does not parse fails the load
 (`column-unparseable`); it is never read as no declaration. A misspelled route, such as `#(colum)`,
-`#(Column)` or `# (column)`, fails the load too (`materialization-near-miss`), within one edit and
+`#(Column)` or `# (column)`, fails the load too (`column-near-miss`), within one edit and
 only when bracketed: the renderer's `# column { … }` tag is a different route and is untouched, and
-`#column { … }` (that tag with its space dropped) stays an `annotation-malformed-route` warning. Each
+`#column { … }` (that tag with its space dropped) stays an `annotation-unparseable` warning. Each
 is a line in the package's load error, `<file>: <message> (line <n>); <fix>. [<code>]`, quoting the
 note. On an extract query's output field it is reported with the extract's declaration findings, with
 the same code and wording, as `<file>:<line>: [<code>] #(extract) on <q>: <message>; <fix>`, and in
@@ -492,8 +492,8 @@ These properties are the most specific declared layer: over the source's own `#@
 the file's `## query_metadata` and the package's `queryMetadata`, property by property, with the
 connection's enforced layer and the run's context still winning
 ([query-metadata.md](query-metadata.md)). They label the declaring package's own build only. A
-`query_metadata` with no properties or a value on `query_metadata` itself fails the load as `extract-invalid`; a nested property, a list,
-a value that is not a string or a name that is not plain fails it as `query-metadata-invalid`, with the problem `#(materialize)`
+`query_metadata` with no properties or a value on `query_metadata` itself fails the load as `extract-bad-value`; a nested property, a list,
+a value that is not a string or a name that is not plain fails it as `annotation-bad-value`, with the problem `#(materialize)`
 reports for it.
 
 ## Origins
@@ -762,7 +762,7 @@ warning). On a view or a named query it already failed the load, as
 `materialize-retired-key` or `persist-retired-key`. The load line is the rewrite, one per
 declaration, at the source's line:
 
-`` <file>:<line>: [storage-retired] <the declaration as written> on <q> is retired: write `<the #(extract) note>` in its place[, and write <q> as a query …][. On line <n>, <key> …]. ``
+`` <file>:<line>: [materialize-retired-key] <the declaration as written> on <q> is retired: write `<the #(extract) note>` in its place[, and write <q> as a query …][. On line <n>, <key> …]. ``
 
 - **The note.** `into=` names the managed DuckLake connection over the `storage=` destination's
   catalog (`<the managed DuckLake connection over <dest>>` when there is none, or more than one),
@@ -777,7 +777,7 @@ declaration, at the source's line:
   source: <q> is <head> -> { select: * } …, naming the columns it needs` when it starts from a name,
   else `and write <q> as a query that selects the columns it needs`. An extract annotates only a
   query-shaped target ([Targets, and running them](#targets-and-running-them)).
-- **A rollup's `storage=`**: `` <file>:<line>: [storage-retired] a rollup on <source>:
+- **A rollup's `storage=`**: `` <file>:<line>: [rollup-retired-key] a rollup on <source>:
   storage="<dest>" on a rollup is retired: remove it, and the rollup is built in its base's own
   warehouse ``. A later `#(rollup) -storage` deletes it, and the rollup loads.
 
@@ -1304,7 +1304,8 @@ and `s` for a query-shaped source; `<target>` is the `into=` value.
 |---|---|---|
 | `extract-not-query` | declaration | `#(extract) on source <name>: an extract annotates a query-shaped target (a named query, a view, or a source written as a query, as source: <name> is … -> { select: … }), never a table-shaped source` |
 | `extract-unparseable` | declaration | `#(extract) on <q>: the payload does not parse (<the parser's message>), so none of its keys can be read: fix its syntax, as #(extract) into="credible.orders"`, on the note's own line; its other keys are not checked |
-| `extract-invalid` | declaration | `#(extract) on <q>: freshness.window has a freshness.window= that is not a positive duration: write a whole number greater than zero and one unit (s, m, h, d or w), such as freshness.window="24h"`; the same for `freshness.max`, with every `freshness.window` read as `freshness.max`; `#(extract) on <q>: freshness.max= is shorter than its freshness window (<window>): an extract would fail before it is ever stale`, checked against its own tag's window (against the package default window it fails the load from 0.28.0, as `freshness-max-below-window`, below; it warned on 0.26.x and 0.27.x); ``#(extract) on <q>: `query_metadata` takes properties, as `query_metadata.<name>="…"` ``, the problem `#(materialize)` reports (a property that is not a plain name with a string value is `query-metadata-invalid`); `#(extract) <where> is not read: an extract annotates a named query, a view, or a source written as a query (source: s is … -> { … }), so move it onto one`, for a note no definition carries, `<where>` being `on a run: statement`, `on an import`, `on a join`, `on a field` (a source's dimension or measure), `on a query stage`, `on a view inside a query`, `on a view inside a join` (a view of a join's own source, which no extract targets), `on the model` or `where no definition carries it`; a file that does not parse gets none, its compile reporting why |
+| `extract-bad-value` | declaration | `#(extract) on <q>: freshness.window has a freshness.window= that is not a positive duration: write a whole number greater than zero and one unit (s, m, h, d or w), such as freshness.window="24h"`; the same for `freshness.max`, with every `freshness.window` read as `freshness.max`; `#(extract) on <q>: freshness.max= is shorter than its freshness window (<window>): an extract would fail before it is ever stale`, checked against its own tag's window (against the package default window it fails the load from 0.28.0, as `freshness-max-below-window`, below; it warned on 0.26.x and 0.27.x); ``#(extract) on <q>: `query_metadata` takes properties, as `query_metadata.<name>="…"` ``, the problem `#(materialize)` reports (a property that is not a plain name with a string value is `annotation-bad-value`); `#(extract) <where> is not read: an extract annotates a named query, a view, or a source written as a query (source: s is … -> { … }), so move it onto one`, for a note no definition carries, `<where>` being `on a run: statement`, `on an import`, `on a join`, `on a field` (a source's dimension or measure), `on a query stage`, `on a view inside a query`, `on a view inside a join` (a view of a join's own source, which no extract targets), `on the model` or `where no definition carries it`; a file that does not parse gets none, its compile reporting why |
+| `extract-misplaced` | declaration | `<file>: declares an extract the package's load did not bind, so it is never compiled: import the file by its relative path in a plain quoted string, from a model or a notebook cell of the package`, and a note nothing can bind (on a `run:`, an import, a join, a field, a query stage, a view inside a query, or `##(extract)`), saying where it sits |
 | `freshness-max-below-window` | declaration | `#(extract) on <q>: freshness.max="<max>" is shorter than the package default window (freshness.window="<window>") in publisher.json it takes: the extract would fail before it is ever stale. Raise its freshness.max to at least <window>`, for a `freshness.max` with no window of its own under a longer package default; from 0.28.0 (a warning on 0.26.x and 0.27.x) |
 | `extract-unknown-key` | declaration | `#(extract) on <q>: <k>= is not read on #(extract), which takes into=, freshness.window=, freshness.max=, refresh=, watermark=, merge_key=, lookback= and query_metadata.<name>=`; `#(extract) on <q>: freshness.<k>= is not read on #(extract): an extract is never answered live, so it takes only freshness.window= and freshness.max=`; `#(extract) on <q>: <key>.<k>= is not read on #(extract): <key>= takes one value, not keys of its own`, for a key written under `into=`, `refresh=`, `watermark=`, `merge_key=`, `lookback=`, `freshness.window=` or `freshness.max=` |
 | `extract-merge-key-invalid` | declaration | `merge_key= names one output column: compound keys are not supported on extracts yet, so write one, as merge_key=["order_id"]`, for a `merge_key=` list of more than one column |
@@ -1313,7 +1314,7 @@ and `s` for a query-shaped source; `<target>` is the `into=` value.
 | `extract-refined` | declaration | `<name> refines <target>, an extract's target, and does not compile against its stored copy: <what it needs>`; for a view on the target's source, `<name> refines or nests <view>, an extract's target, so it would run <view> live: query it as run: <source> -> <view>, or read the extract through its target's .table()` |
 | `extract-and-stored` | declaration | `<q> declares both #(extract) and <#(materialize) or #@ persist>: an extract is a copy that replaces its origin, and <the annotation> stores a table in the source's own database, so keep one`, for a definition whose own notes carry `#(extract)` and `#(materialize)`, or `#(extract)` and a `#@` note writing `persist`; and, `<the annotation>` being `#(rollup)`, for one that carries `#(extract)` and a field inside it carries `#(rollup)` |
 | `extract-in-notebook` | declaration | `#(extract) is declared in a notebook, where it is never bound: declare it in a .malloy file` |
-| `storage-retired` | declaration | `` <the declaration as written> on <q> is retired: write `<the #(extract) note>` in its place… ``, and `a rollup on <source>: storage="<dest>" on a rollup is retired: remove it, …` ([Retired `storage=` declarations](#retired-storage-declarations)) |
+| `materialize-retired-key`, `persist-retired-key`, `rollup-retired-key` | declaration | `` <the declaration as written> on <q> is retired: write `<the #(extract) note>` in its place… ``, and `a rollup on <source>: storage="<dest>" on a rollup is retired: remove it, …` ([Retired `storage=` declarations](#retired-storage-declarations)) |
 | `extract-destination-unconfigured` | declaration | `<declared>: <name> is not a connection this environment configures (it may still be being created): configure the managed database <name>, or name one this environment has in into=`, when the environment has no connection `<name>`; `<declared>: no storage destination builds extracts for <name>: configure one over its catalog whose destinationSchema is not main or a schema <name> reads` (`<declared>` is the `into=` target as declared, `<name>` its connection) |
 | `extract-origin-unconfigured` | declaration | `<q> reads <c>, which is not a connection this environment configures: configure <c>, or read the extract's origin through one that is`, on the declaration's line. An origin the environment configures but cannot reach is `extract-origin-unreachable`, which never fails the load |
 
@@ -1322,7 +1323,7 @@ bound generations are its own run store's) and a host (whose are its manifest's)
 
 | Finding | No generation bound | A generation bound at its address |
 |---|---|---|
-| the author's text or the configuration: `extract-caller-dependent`, `extract-key-not-output`, `extract-table-unqualified`, `extract-file-outside-package`, `extract-connection-identity-incomplete`, `extract-origin-unsupported`, and every declaration finding (`extract-not-query`, `extract-invalid`, `extract-destination-unconfigured`, `extract-origin-unconfigured`, `extract-into-invalid`, `extract-unknown-key`, `extract-refined`, `extract-refinement-filters-output`, `extract-target-duplicate`, `extract-in-notebook`, `extract-and-stored`, `extract-unparseable`) | the package's load fails | the package's load fails |
+| the author's text or the configuration: `extract-caller-dependent`, `extract-key-not-output`, `extract-table-unqualified`, `extract-file-outside-package`, `extract-connection-identity-incomplete`, `extract-origin-unsupported`, and every declaration finding (`extract-not-query`, `extract-misplaced`, `extract-bad-value`, `extract-destination-unconfigured`, `extract-origin-unconfigured`, `extract-into-invalid`, `extract-unknown-key`, `extract-refined`, `extract-refinement-filters-output`, `extract-target-duplicate`, `extract-in-notebook`, `extract-and-stored`, `extract-unparseable`) | the package's load fails | the package's load fails |
 | the origin's state: `extract-origin-unreachable`, `extract-origin-incompatible`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged`, `extract-collation-unsupported`, `extract-watermark-unsupported` | that extract alone is refused: its readers fail `SOURCE_REFUSED` (its own `extract-*` finding), `/status` reports it `refused` with its `finding`, and the rest of the package serves | it holds: it stays `bound` and keeps serving that generation, with `finding` set and a package warning naming the finding. What its next build does depends on the finding. One its load's column prediction makes (from Malloy's own result types, or its incremental settings: `extract-type-unmapped`, `extract-watermark-unsupported`) marks it refused in the build plan, so no build is attempted: a standalone run skips it, and a host's run whose instructions name it is refused when created (400 `build_instructions_invalid`). Any other leaves its build to run, and one whose origin still cannot be reached or described fails. Under a host's run, whose manifest keeps naming that generation, neither changes what serves. A standalone run of every source that does not build it (it skips it, or its build fails) writes a manifest with no entry for the extract, so once that manifest binds it has no generation bound (a run that wrote no entry at all and failed a build fails instead, and the manifest bound before stays): it is refused (409 `SOURCE_REFUSED` (its own `extract-*` finding)) while a load still finds the finding, and awaits its build (409 `SOURCE_REFUSED` (`load-table-unbuilt`)) once a reload no longer does. A standalone run of named sources carries forward the entry of each extract it does not build, so the extract keeps serving that generation (until its `freshness.max=`, if any, passes) unless the run attempts to build it and that build fails |
 | `extract-upstream-refused` | that extract alone is refused, as above | that extract alone is refused: it reads a stored table the build plan refused, and is never built from the origin's raw rows |
 

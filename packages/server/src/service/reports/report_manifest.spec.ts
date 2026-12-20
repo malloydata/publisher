@@ -1604,7 +1604,7 @@ describe("service/report_manifest lint", () => {
          );
          expect(findings).toEqual([
             {
-               code: "report-artifact-unparsed",
+               code: "artifact-unparseable",
                subject: "broken",
                severity: "error",
                message: expect.stringContaining("treated as a shared include"),

@@ -11,7 +11,7 @@ import { afterAll, describe, expect, it } from "bun:test";
 import { annotationNearMisses, authoredNotes } from "./annotation_near_miss";
 import {
    checksStatementNotes,
-   invalidCode,
+   multiDeclarationCode,
 } from "../core/annotations/annotation_placement";
 import {
    attachesToOf,
@@ -158,7 +158,7 @@ describe("a route note before a field statement", () => {
                   attaches
                      ? [
                           [
-                             invalidCode(route),
+                             multiDeclarationCode(route),
                              `\`${note}\` before \`${keyword}\` applies to all 2 fields it declares (${names})`,
                           ],
                        ]
@@ -176,7 +176,7 @@ describe("a route note before a field statement", () => {
          ),
       ).toEqual([
          [
-            "column-invalid",
+            "column-multi-declaration",
             '`#(column) compare="exact"` before `select:` applies to all 2 fields it declares (a, b)',
          ],
       ]);
@@ -186,7 +186,7 @@ describe("a route note before a field statement", () => {
          ),
       ).toEqual([
          [
-            "classification-invalid",
+            "classification-multi-declaration",
             '`#(classification) "pii"` before `group_by:` applies to all 2 fields it declares (a, b)',
          ],
       ]);
@@ -204,7 +204,7 @@ describe("a route note before a field statement", () => {
 }`),
       ).toEqual([
          [
-            "doc-invalid",
+            "doc-multi-declaration",
             "`#(doc) totals` before `aggregate:` applies to all 2 fields it declares (n, t)",
          ],
       ]);
@@ -255,7 +255,7 @@ source: s is raw extend {
 }`),
       ).toEqual([
          [
-            "classification-invalid",
+            "classification-multi-declaration",
             '`#(classification) "none"` before `public:` applies to all 2 fields it names (a, b)',
          ],
       ]);
@@ -273,11 +273,11 @@ source: qs is raw extend {
 } -> { aggregate: n }`),
       ).toEqual([
          [
-            "doc-invalid",
+            "doc-multi-declaration",
             "`#(doc) both` before `dimension:` applies to all 2 fields it declares (x, y)",
          ],
          [
-            "doc-invalid",
+            "doc-multi-declaration",
             "`#(doc) pair` before `measure:` applies to all 2 fields it declares (n, t)",
          ],
       ]);
@@ -289,7 +289,7 @@ source: qs is raw extend {
 } -> { group_by: x }`),
          ),
       );
-      expect(misplaced.map((f) => f.code)).toEqual(["secure-invalid"]);
+      expect(misplaced.map((f) => f.code)).toEqual(["secure-misplaced"]);
    });
 
    it("reads nothing before `select: *`, which Malloy drops", async () => {
@@ -312,7 +312,7 @@ source: qs is raw extend {
 }`),
       ).toEqual([
          [
-            "doc-invalid",
+            "doc-multi-declaration",
             "`#(doc) both` before `rename:` applies to all 2 fields it declares (aa, bb)",
          ],
       ]);
@@ -332,7 +332,7 @@ source: u is raw include {
 }`),
       ).toEqual([
          [
-            "classification-invalid",
+            "classification-multi-declaration",
             '`#(classification) "none"` before `public:` applies to all 2 fields it names (a, b)',
          ],
       ]);
@@ -348,7 +348,7 @@ source: u is raw include {
 }`),
       ).toEqual([
          [
-            "doc-invalid",
+            "doc-multi-declaration",
             "`#(doc) both` before `internal:` applies to all 2 fields it names (a, b)",
          ],
       ]);
@@ -364,7 +364,7 @@ source: u is raw include {
          ),
       );
       expect(nearMissGateLines("m.malloy", findings)).toEqual([
-         'm.malloy line 4: `#(classification) "pii"` before `dimension:` applies to all 2 fields it declares (x, y); write it before each field. [classification-invalid]',
+         'm.malloy line 4: `#(classification) "pii"` before `dimension:` applies to all 2 fields it declares (x, y); write it before each field. [classification-multi-declaration]',
       ]);
    });
 
@@ -384,7 +384,7 @@ source: u is raw include {
          ]),
       ).toEqual([
          [
-            "classification-invalid",
+            "classification-multi-declaration",
             "error",
             '`#(classification) "pii"` before `dimension:` applies to all 2 fields it declares (x, y); write it before each field',
             3,
@@ -401,7 +401,7 @@ source: u is raw include {
 source: t is s extend { dimension: z is a }`),
       ).toEqual([
          [
-            "doc-invalid",
+            "doc-multi-declaration",
             "`#(doc) both` before `dimension:` applies to all 2 fields it declares (x, y)",
          ],
       ]);

@@ -18,7 +18,8 @@
  * (`indexRuleFindings` in annotation_near_miss.ts: index_note.ts and the
  * placement check): only `#(index)`, on a line of its own, on a dimension,
  * with `refresh=`, `freshness.window=` and `freshness.fallback=`, each with a
- * value its key takes. Its codes are `index-invalid`, `index-unparseable`,
+ * value its key takes. Its codes are `index-misplaced`, `index-bad-value`,
+ * `index-near-miss`, `index-unparseable`,
  * `index-unknown-key` and `index-retired-key`. Notes are placed from Malloy's
  * parse-step tokens (notes.ts). A Publisher load is the authority; this is
  * for finding the packages to look at.

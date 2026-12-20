@@ -185,19 +185,23 @@ export function isFilterNote(text: string): boolean {
 export const FILTER_UNPARSEABLE_CODE = "filter-unparseable";
 /** A key `#(filter)` does not read. */
 export const FILTER_UNKNOWN_KEY_CODE = "filter-unknown-key";
-/** A `#(filter)` note with a missing or bad value, or where nothing reads it. */
-export const FILTER_INVALID_CODE = "filter-invalid";
+/** A `#(filter)` note with a missing or bad value. */
+export const FILTER_BAD_VALUE_CODE = "filter-bad-value";
+/** A `#(filter)` note where no filter is read (a field, a query). */
+export const FILTER_MISPLACED_CODE = "filter-misplaced";
+/** A `#(filter)` in a spelling the query path does not read (a block). */
+export const FILTER_NEAR_MISS_CODE = "filter-near-miss";
 
 /** Why a `#(filter)` note cannot be read, coded by the registry's codes. */
 export interface FilterNoteProblem {
-   code: typeof FILTER_UNKNOWN_KEY_CODE | typeof FILTER_INVALID_CODE;
+   code: typeof FILTER_UNKNOWN_KEY_CODE | typeof FILTER_BAD_VALUE_CODE;
    message: string;
 }
 
 /**
  * The problem {@link parseFilterAnnotation} finds in a note, coded: an
  * unknown parameter or flag is `filter-unknown-key`, anything else
- * `filter-invalid`. `undefined` for a note it reads, or one on another
+ * `filter-bad-value`. `undefined` for a note it reads, or one on another
  * route.
  */
 export function filterNoteProblem(
@@ -211,7 +215,7 @@ export function filterNoteProblem(
       return {
          code: /^Unknown filter (parameter|flag)/.test(message)
             ? FILTER_UNKNOWN_KEY_CODE
-            : FILTER_INVALID_CODE,
+            : FILTER_BAD_VALUE_CODE,
          message,
       };
    }
@@ -231,9 +235,9 @@ const PLACED_ON: Readonly<Record<Placement, string>> = {
 
 /**
  * The registry's findings on one `#(filter)` note: written anywhere but a
- * source, `filter-invalid` (the JSON form on a field named as the notebook
+ * source, `filter-misplaced` (the JSON form on a field named as the notebook
  * filter-bar setting it is); on a source, the problem
- * {@link filterNoteProblem} finds, `filter-unknown-key` or `filter-invalid`,
+ * {@link filterNoteProblem} finds, `filter-unknown-key` or `filter-bad-value`,
  * or, for a note read as written that the tag parser cannot read,
  * `filter-unparseable`. Each is malformed, and the route's `enforcement` decides
  * whether it fails the load or warns.
@@ -253,7 +257,7 @@ export function filterNoteFindings(
          {
             route: FILTER_ROUTE,
             outcome: "malformed",
-            code: FILTER_INVALID_CODE,
+            code: FILTER_MISPLACED_CODE,
             message: filterBar
                ? `\`${written}\` on ${PLACED_ON[placement]} is a notebook filter-bar setting, which Publisher does not read`
                : `\`${written}\` is on ${PLACED_ON[placement]}, where nothing reads it: a filter is declared above a \`source:\` statement`,
@@ -271,7 +275,7 @@ export function filterNoteFindings(
          {
             route: FILTER_ROUTE,
             outcome: "malformed",
-            code: FILTER_INVALID_CODE,
+            code: FILTER_NEAR_MISS_CODE,
             message: `\`${written}\` is not read: only a \`#(filter)\` line is, so this filter does not apply`,
             rewrite:
                "declare a `given:` instead (docs/givens.md), or write the filter as a `#(filter) dimension=… type=…` line",

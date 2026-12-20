@@ -9,7 +9,7 @@
  * A `#(filter)` note the query path cannot apply as written is reported in
  * `getPackageMetadata().warnings`, coded by the route registry, on the source
  * and in the file that declares it: `filter-unparseable`,
- * `filter-unknown-key` and `filter-invalid` (a bad value, a note where
+ * `filter-unknown-key` and `filter-bad-value` (a bad value, a note where
  * nothing reads it, a malformed `required` or `implicit` note that makes the
  * source refuse its queries). The route's enforcement is `warn`, so the
  * package still loads. Drives `Package.create` on the worker path.
@@ -78,8 +78,9 @@ describe("warnings for #(filter) notes the query path cannot apply", () => {
          () => new FixedConnectionMap(new Map([["duckdb", duckdb]]), "duckdb"),
       );
       const pkg = await Package.create("env", "pkg", tempDir, config);
-      return (pkg.getPackageMetadata().warnings ?? []).filter((w) =>
-         w.code?.startsWith("filter-"),
+      // The route's deprecation warning is not a note finding.
+      return (pkg.getPackageMetadata().warnings ?? []).filter(
+         (w) => w.code?.startsWith("filter-") && w.code !== "filter-deprecated",
       );
    }
 
@@ -105,10 +106,10 @@ source: orders is ${ROWS} extend { measure: n is count() }
          found
             .filter((w) => w.message?.includes(`name=${name}`))
             .map((w) => [w.code, w.severity]);
-      expect(of("bad")).toEqual([["filter-invalid", "warn"]]);
+      expect(of("bad")).toEqual([["filter-bad-value", "warn"]]);
       expect(of("tenant").sort()).toEqual([
-         ["filter-invalid", "error"],
-         ["filter-invalid", "warn"],
+         ["filter-bad-value", "error"],
+         ["filter-bad-value", "warn"],
       ]);
       expect(found.every((w) => w.model === "models/orders.malloy")).toBe(true);
       expect(found.every((w) => w.subject === "orders")).toBe(true);
@@ -132,7 +133,7 @@ source: orders is ${ROWS} extend { measure: n is count() }
       expect(error).toHaveLength(1);
       expect(error[0]).toMatchObject({
          subject: "orders",
-         code: "filter-invalid",
+         code: "filter-bad-value",
       });
       expect(error[0]!.message).toContain(
          "has an implicit #(filter) annotation",
@@ -142,7 +143,7 @@ source: orders is ${ROWS} extend { measure: n is count() }
       );
    });
 
-   it("reports a note written on the source's name, which filters are not read from, as filter-invalid", async () => {
+   it("reports a note written on the source's name, which filters are not read from, as filter-misplaced", async () => {
       write(
          "models/orders.malloy",
          `source:
@@ -157,7 +158,7 @@ source: orders is ${ROWS} extend { measure: n is count() }
       expect(found[0]).toMatchObject({
          model: "models/orders.malloy",
          subject: "orders",
-         code: "filter-invalid",
+         code: "filter-misplaced",
          severity: "warn",
       });
    });
@@ -197,7 +198,7 @@ source: orders is ${ROWS} extend { measure: n is count() }
       const found = await noteWarnings();
       expect(found).toEqual([
          expect.objectContaining({
-            code: "filter-invalid",
+            code: "filter-misplaced",
             severity: "warn",
             subject: "orders.r",
          }),
@@ -220,7 +221,7 @@ source: orders is ${ROWS} extend { measure: n is count() }
          found
             .filter((w) => w.severity === "error")
             .map((w) => [w.model, w.subject, w.code]),
-      ).toEqual([["book.malloynb", "orders", "filter-invalid"]]);
+      ).toEqual([["book.malloynb", "orders", "filter-bad-value"]]);
    });
 
    it("reads keys and flags in any case, with no finding", async () => {

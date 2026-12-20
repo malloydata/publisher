@@ -50,7 +50,7 @@ describe("an invalid storage=", () => {
    }[] = [
       {
          route: "#(materialize)",
-         code: "materialize-invalid",
+         code: "materialize-bad-value",
          declaration: (st) => `#(materialize) storage=${st}
 source: bad is orders_raw extend { measure: n is count() }`,
       },
@@ -91,7 +91,7 @@ source: good is orders_raw extend { measure: n is count() }`;
    ] as const) {
       // `#@ persist` on a source is `#(materialize)`'s synonym, and fails as
       // that line does.
-      it(`#@ persist, storage ${label}: the load fails, materialize-invalid`, async () => {
+      it(`#@ persist, storage ${label}: the load fails, materialize-bad-value`, async () => {
          const error = await loadError(
             `persist-${label}`,
             `${persist}
@@ -101,7 +101,7 @@ ${SOUND}`,
             GOOD_QUERY,
          );
          expect(error).toContain('#(materialize) on source "bad"');
-         expect(error).toContain("[materialize-invalid]");
+         expect(error).toContain("[materialize-bad-value]");
       }, 120_000);
    }
 

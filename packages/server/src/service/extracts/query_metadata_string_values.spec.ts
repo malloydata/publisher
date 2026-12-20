@@ -4,7 +4,7 @@
 /**
  * `query_metadata` holds string properties only (docs/query-metadata.md): a
  * number, a boolean or a date fails the load on `#(materialize)` and on
- * `#(extract)` alike, as `query-metadata-invalid`, and a retired `storage=`
+ * `#(extract)` alike, as `annotation-bad-value`, and a retired `storage=`
  * declaration's refusal names the same problem.
  */
 
@@ -87,7 +87,7 @@ describe("a query_metadata value that is not a string", () => {
             keys,
             {
                reason: `#(materialize) ${problem}`,
-               code: "query-metadata-invalid",
+               code: "annotation-bad-value",
             },
          ]);
          const s = await scan(`#(extract) into="credible.orders" ${keys}`);
@@ -101,7 +101,7 @@ describe("a query_metadata value that is not a string", () => {
             keys,
             [
                [
-                  "query-metadata-invalid",
+                  "annotation-bad-value",
                   0,
                   `#(extract) on orders: ${problem}; write \`query_metadata.${property}=${quoted}\``,
                ],
@@ -120,7 +120,7 @@ describe("a query_metadata value that is not a string", () => {
                   written: "query_metadata.cost_center=42",
                   rewrite: 'write `query_metadata.cost_center="42"`',
                   line: 1,
-                  code: "query-metadata-invalid",
+                  code: "annotation-bad-value",
                   message:
                      "`query_metadata.cost_center` must be a plain name with a string value",
                },
@@ -150,7 +150,7 @@ describe("a query_metadata value that is not a string", () => {
                '#(materialize) name="ds.x" query_metadata.team=42 query_metadata.tier="gold"',
             ),
          ).toEqual([
-            'm.malloy line 2: `query_metadata.team` must be a plain name with a string value; write `query_metadata.team="42"`. [query-metadata-invalid]',
+            'm.malloy line 2: `query_metadata.team` must be a plain name with a string value; write `query_metadata.team="42"`. [annotation-bad-value]',
          ]);
          for (const notes of [
             '#(materialize) name="ds.x" query_metadata.team=42 query_metadata.tier="gold"\n#(materialize) -query_metadata.team',
@@ -183,11 +183,11 @@ describe("a query_metadata value that is not a string", () => {
                '#(materialize) name="ds.x" query_metadata.team=42\n#(materialize) query_metadata.team=@true',
             ),
          ).toEqual([
-            'm.malloy line 3: `query_metadata.team` must be a plain name with a string value; write `query_metadata.team="true"`. [query-metadata-invalid]',
+            'm.malloy line 3: `query_metadata.team` must be a plain name with a string value; write `query_metadata.team="true"`. [annotation-bad-value]',
          ]);
          // Read as MOTLY reads it, never as text.
          const TEAM = (line: number, value = '"42"') =>
-            `m.malloy line ${line}: \`query_metadata.team\` must be a plain name with a string value; write \`query_metadata.team=${value}\`. [query-metadata-invalid]`;
+            `m.malloy line ${line}: \`query_metadata.team\` must be a plain name with a string value; write \`query_metadata.team=${value}\`. [annotation-bad-value]`;
          for (const [notes, lines] of [
             // The same typed value twice: still in effect.
             [
@@ -301,7 +301,7 @@ describe("a query_metadata value that is not a string", () => {
             notes,
             [
                [
-                  "query-metadata-invalid",
+                  "annotation-bad-value",
                   line,
                   '#(extract) on orders: `query_metadata.dept` must be a plain name with a string value; write `query_metadata.dept="true"`',
                ],
@@ -312,7 +312,7 @@ describe("a query_metadata value that is not a string", () => {
 
    it("places a typed #(extract) value at the note that writes the value in effect, read as MOTLY reads it", async () => {
       const team = (line: number, value: string) => [
-         "query-metadata-invalid",
+         "annotation-bad-value",
          line,
          `#(extract) on orders: \`query_metadata.team\` must be a plain name with a string value; write \`query_metadata.team=${value}\``,
       ];
@@ -378,7 +378,9 @@ describe("a query_metadata value that is not a string", () => {
          const s = await scan(note);
          expect(s.declarations).toEqual([]);
          const property = /query_metadata\.(\w+)/.exec(note)![1];
-         expect(s.findings.map((f) => f.code)).toEqual(["storage-retired"]);
+         expect(s.findings.map((f) => f.code)).toEqual([
+            "materialize-retired-key",
+         ]);
          expect(s.findings[0].message).toContain(
             `\`query_metadata.${property}\` must be a plain name with a string value`,
          );

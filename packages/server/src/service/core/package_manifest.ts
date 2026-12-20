@@ -334,7 +334,7 @@ function parseFreshness(raw: unknown): PackageFreshnessConfig | null {
 /**
  * String-valued `queryMetadata` properties verbatim; null when there are none.
  * A name that is not plain or a value that is not a string fails the load
- * (`query-metadata-invalid`), as one in a model's `query_metadata` does: it
+ * (`annotation-bad-value`), as one in a model's `query_metadata` does: it
  * is refused, never dropped.
  */
 function parseQueryMetadata(
@@ -394,7 +394,7 @@ export function parsePackageMaterialization(
 /** Any key under `materialization` the package does not read (check 7). */
 export const MATERIALIZATION_KEY_UNKNOWN_CODE = "materialization-key-unknown";
 /** Any key in `materialization.freshness` the package does not read (check 8). */
-export const MANIFEST_FRESHNESS_KEY_UNKNOWN_CODE = "freshness-key-unknown";
+export const MANIFEST_FRESHNESS_KEY_UNKNOWN_CODE = "annotation-retired-key";
 
 /** The keys `materialization` takes; `queryMetadata` is deprecated, and warns there. */
 const MATERIALIZATION_KEYS: ReadonlySet<string> = new Set([
@@ -414,7 +414,7 @@ const PACKAGE_FRESHNESS_KEYS: ReadonlySet<string> = new Set([
  * coded finding each (docs/freshness.md, §3.6, checks 7 and 8): any key
  * other than `scope`, `schedule`, `freshness` and the deprecated
  * `queryMetadata` (`materialization-key-unknown`), and any key in
- * `freshness` other than `window` and `fallback` (`freshness-key-unknown`).
+ * `freshness` other than `window` and `fallback` (`annotation-retired-key`).
  * `freshness.max` gets its own message, pointing to the table's own
  * annotation, where a bound is declared. Each fails the publish and the load
  * ({@link refuseUnknownMaterializationKeys}).

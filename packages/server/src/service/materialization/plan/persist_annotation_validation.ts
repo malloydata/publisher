@@ -16,7 +16,7 @@ import type { PersistNameProblem } from "../domain/package_plan";
 import {
    codedLine,
    sigilLineOpens,
-   PERSIST_INVALID_CODE,
+   PERSIST_BAD_VALUE_CODE,
 } from "../../core/annotations/annotation_reader";
 import type { Annotations } from "@malloydata/malloy";
 import { hasEnvReference, routeReadsEnv } from "../../core/annotations/motly";
@@ -53,7 +53,7 @@ const QUOTED_NAME_VALUE_PATTERN =
 
 /**
  * The `#@ persist name=<value>` annotations of one model whose name is
- * unusable or unsafe, one coded `persist-invalid` line each; the package
+ * unusable or unsafe, one coded `persist-bad-value` line each; the package
  * fails the publish and the load with every one, beside its other invalid
  * annotations:
  *  - Unquoted: the build plan silently drops a bare value, so the source would
@@ -73,7 +73,7 @@ export function persistNameProblems(
    for (const rawLine of modelSource.split("\n")) {
       if (!sigilLineOpens(rawLine, "@", "persist")) continue;
       // A line that reads the environment is invalid whatever its name says
-      // (persist-invalid, a 400 with its code, persistDeclarationProblems).
+      // (persist-bad-value, a 400 with its code, persistDeclarationProblems).
       if (hasEnvReference(rawLine)) continue;
       const line = rawLine.trim();
       if (UNQUOTED_NAME_PATTERN.test(rawLine)) {
@@ -84,7 +84,7 @@ export function persistNameProblems(
                   `name="my_dataset.engaged_events"), not a bare value: an unquoted ` +
                   `persist name is dropped from the build plan, so the source would ` +
                   `publish but never materialize. Offending annotation: ${line}`,
-               PERSIST_INVALID_CODE,
+               PERSIST_BAD_VALUE_CODE,
             ),
          });
          continue;
@@ -102,7 +102,7 @@ export function persistNameProblems(
                   `The name is inlined into the materialization table DDL, so a value ` +
                   `containing a quote, backtick, semicolon, or space is rejected. ` +
                   `Offending annotation: ${line}`,
-               PERSIST_INVALID_CODE,
+               PERSIST_BAD_VALUE_CODE,
             ),
             unsafeValue: unsafe[2],
          });

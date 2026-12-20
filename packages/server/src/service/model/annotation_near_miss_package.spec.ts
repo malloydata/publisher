@@ -18,15 +18,12 @@ import {
    type MetricsHarness,
 } from "../../test_helpers/metrics_harness";
 import { writePackageFiles } from "../../test_helpers/temp_package";
-import {
-   ANNOTATION_MALFORMED_ROUTE_CODE,
-   ANNOTATION_NEAR_MISS_CODE,
-} from "./annotation_near_miss";
+import { ANNOTATION_UNPARSEABLE_CODE } from "./annotation_near_miss";
 import { Environment } from "../environment/environment";
 import { parsePackageName } from "../core/identity";
 import type { Package } from "../package/package";
 import { formatPublishRejections } from "../package/publish_checks";
-import { MATERIALIZATION_NEAR_MISS_CODE } from "../core/annotations/annotation_reader";
+import { nearMissCode } from "../core/annotations/annotation_reader";
 import { BadRequestError } from "../../errors";
 import { ANNOTATION_OLD_KEY_FORM_CODE } from "../core/annotations/old_key_forms";
 
@@ -81,7 +78,7 @@ source: orders is raw extend {
 }
 `,
          });
-         const warnings = coded(pkg, ANNOTATION_NEAR_MISS_CODE);
+         const warnings = coded(pkg, nearMissCode("classification"));
          expect(warnings.map((w) => [w.subject, w.severity])).toEqual([
             ["orders.cat", "warn"],
          ]);
@@ -96,7 +93,7 @@ source: orders is raw extend {
             await harness.collectCounter(
                "publisher_annotation_findings_total",
                {
-                  code: ANNOTATION_NEAR_MISS_CODE,
+                  code: nearMissCode("classification"),
                },
             ),
          ).toBe(1);
@@ -124,7 +121,7 @@ source: orders is raw extend {
          const message = (error as Error).message;
          expect(message).toContain("write `#(doc) The category`");
          expect(message).toContain("model.malloy line 5: ");
-         expect(message).toContain("[doc-invalid]");
+         expect(message).toContain("[doc-near-miss]");
       },
       { timeout: 30000 },
    );
@@ -147,7 +144,7 @@ source: daily is raw -> { group_by: category; aggregate: total is amount.sum() }
          const message = (error as Error).message;
          expect(message).toContain("model.malloy line 4: ");
          expect(message).toContain("did you mean `#@ persist`?");
-         expect(message).toContain(`[${MATERIALIZATION_NEAR_MISS_CODE}]`);
+         expect(message).toContain(`[${nearMissCode("@")}]`);
       },
       { timeout: 30000 },
    );
@@ -174,7 +171,7 @@ source: orders is raw extend {
          expect(message).toContain(
             "model.malloy line 4: `#(secure)` is misplaced: it is on a source",
          );
-         expect(message).toContain("[secure-invalid]");
+         expect(message).toContain("[secure-misplaced]");
          expect(message).toContain("[dbmeta-unparseable]");
       },
       { timeout: 30000 },
@@ -295,7 +292,7 @@ source: orders is raw extend {
 }
 `,
          });
-         const [warning] = coded(pkg, ANNOTATION_MALFORMED_ROUTE_CODE);
+         const [warning] = coded(pkg, ANNOTATION_UNPARSEABLE_CODE);
          expect(warning).toMatchObject({
             severity: "warn",
             subject: "orders.share",
@@ -327,7 +324,7 @@ query: by_tenant is r -> { aggregate: n is count() }
             true,
          );
          expect(
-            coded(pkg, ANNOTATION_NEAR_MISS_CODE).map((w) => [
+            coded(pkg, nearMissCode("secure")).map((w) => [
                w.model,
                w.severity,
                w.subject,
@@ -353,10 +350,7 @@ source: base is raw
             "b.malloy": `import "base.malloy"\nsource: b is base\n`,
          });
          expect(
-            coded(pkg, ANNOTATION_NEAR_MISS_CODE).map((w) => [
-               w.model,
-               w.subject,
-            ]),
+            coded(pkg, nearMissCode("doc")).map((w) => [w.model, w.subject]),
          ).toEqual([["base.malloy", "base"]]);
       },
       { timeout: 30000 },

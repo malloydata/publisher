@@ -98,7 +98,7 @@ describe("incrementalPolicyRejections", () => {
       const [persist] = rejections({ declaration: invalid });
       const [materialize] = rejections({
          declaration: invalid,
-         invalidCode: "materialize-invalid",
+         invalidCode: "materialize-bad-value",
       });
       expect(persist).toContain('#@ persist source "daily_revenue"');
       expect(materialize).toContain('#(materialize) source "daily_revenue"');
@@ -1103,7 +1103,7 @@ source: child is daily extend { }`,
             const lines = messages.filter((m) => m.includes(name));
             expect(lines).toHaveLength(1);
             expect(lines[0]).toContain("no watermark=");
-            expect(lines[0]).toContain("[materialize-invalid]");
+            expect(lines[0]).toContain("[materialize-bad-value]");
          }
       },
       { timeout: 30000 },

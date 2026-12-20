@@ -209,7 +209,7 @@ describe("a load its invalid annotations refuse", () => {
          if (name.includes("freshness") || name.includes("#(index)")) {
             // The freshness line comes after the plan's, as on the main thread.
             expect((after as { message: string }).message).toMatch(
-               /\[freshness-[a-z-]+\]/,
+               /\[(freshness-[a-z-]+|annotation-retired-key)\]/,
             );
          }
       }, 60000);
@@ -238,7 +238,7 @@ source: by_category is orders -> { group_by: category }
          "scheduled",
       )) as { message: string };
       expect(worker).toEqual([false]);
-      expect(message).toContain("[materialization-near-miss]");
+      expect(message).toContain("[persist-near-miss]");
       expect(message).toContain("[freshness-max-below-schedule-gap]");
    }, 60000);
 
@@ -309,7 +309,7 @@ source: by_category is orders -> { group_by: category }
       )) as { message: string };
       // One line for the one mistake, at its line, with its rewrite.
       expect(materialize.message).toBe(
-         'm.malloy line 3: `query_metadata.cost_center` must be a plain name with a string value; write `query_metadata.cost_center="42"`. [query-metadata-invalid]',
+         'm.malloy line 3: `query_metadata.cost_center` must be a plain name with a string value; write `query_metadata.cost_center="42"`. [annotation-bad-value]',
       );
    }, 60000);
 
@@ -343,7 +343,7 @@ query: by_category is orders -> { group_by: category }
          )) as { message: string };
          expect([label, refused.message]).toEqual([
             label,
-            `m.malloy line ${line}: \`query_metadata.cost_center\` must be a plain name with a string value; write \`query_metadata.cost_center="42"\`. [query-metadata-invalid]`,
+            `m.malloy line ${line}: \`query_metadata.cost_center\` must be a plain name with a string value; write \`query_metadata.cost_center="42"\`. [annotation-bad-value]`,
          ]);
       }
    }, 60000);

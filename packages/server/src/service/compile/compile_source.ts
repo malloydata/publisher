@@ -71,14 +71,14 @@ import {
    readPackageURL,
 } from "../../utils";
 import {
-   ANNOTATION_GATE_NEAR_MISS_CODE,
-   ANNOTATION_MALFORMED_ROUTE_CODE,
+   ANNOTATION_UNPARSEABLE_CODE,
    annotationNearMisses,
    indexRuleFindings,
    authoredNotes,
    gateBeforeRunFindings,
 } from "../model/annotation_near_miss";
 import {
+   nearMissCode,
    findingSeverity,
    routeOfNote,
 } from "../core/annotations/annotation_reader";
@@ -87,7 +87,7 @@ import { assertAnnotationsWithinLimits } from "./annotation_size";
 import {
    assertNoCallerAuthorizeAnnotation,
    gateGrammarRefusalsInText,
-   gateNearMissOf,
+   gateNearMiss,
 } from "../governance/authorize";
 import type { CallerRegion } from "../governance/caller_joins";
 import { compileDocument, type CompiledDocument } from "./compile_document";
@@ -2250,14 +2250,14 @@ function appendedIndexProblems(
 export function nearMissLogMessages(modelDef: ModelDef): LogMessage[] {
    const notes = authoredNotes(modelDef);
    const gates: LogMessage[] = notes.flatMap((note) => {
-      const message = note.output ? undefined : gateNearMissOf(note.text);
-      return message === undefined
+      const gate = note.output ? undefined : gateNearMiss(note.text);
+      return gate === undefined
          ? []
          : [
               {
-                 message,
+                 message: gate.message,
                  severity: "error" as const,
-                 code: ANNOTATION_GATE_NEAR_MISS_CODE,
+                 code: nearMissCode(gate.route),
                  ...(note.at ? { at: note.at } : {}),
               } as LogMessage,
            ];
@@ -2270,7 +2270,7 @@ export function nearMissLogMessages(modelDef: ModelDef): LogMessage[] {
       ...annotationNearMisses(notes),
       ...gateBeforeRunFindings(modelDef),
    ]
-      .filter((finding) => finding.code !== ANNOTATION_MALFORMED_ROUTE_CODE)
+      .filter((finding) => finding.code !== ANNOTATION_UNPARSEABLE_CODE)
       .map((finding) => ({
          message: `${finding.message}; ${finding.rewrite}`,
          severity: findingSeverity(finding),

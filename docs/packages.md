@@ -406,29 +406,29 @@ nothing: `#(clasification) "phi"`, `# (doc) …` with a space before the bracket
 space, `# persist` or `#(persist)` for `#@ persist`, or `#@ persits`. Each loaded model reports these
 with the line and the spelling it meant:
 
-- `annotation-near-miss` (a `warn` in the package's `warnings`): an annotation that reads as an
+- `<route>-near-miss` (a `warn` in the package's `warnings`), under the route it meant (`classification-near-miss`, `doc-near-miss`): an annotation that reads as an
   attempt at a route Publisher reads (`#(doc)`, `#(markdown)`, `#(classification)`, `#(carries)`,
   `#(secure)`, `#(dbmeta)`) but does not reach it.
-- `materialization-near-miss` (a load failure): a near miss of a materialization route or directive,
+- `materialize-near-miss`, `persist-near-miss`, `rollup-near-miss`, `extract-near-miss` and `column-near-miss` (load failures): a near miss of a materialization route or directive,
   `#@ persist`, `#(materialize)`, `#(rollup)`, `#(extract)` and `#(column)`, so `#(materialise)`, `#(Materialize)`, `#(rollups)` and `#(colum)` are caught, and so is one of these routes with its payload glued on (`#(extract)into="…"`), which Malloy routes nowhere: put a space after the route. A
   declaration that silently builds nothing is a mistake in the model, so it fails the publish and
   the load ([materialization.md](materialization.md#fails-the-load-or-refused-alone)).
-- `<route>-invalid` (a load failure): a bare `#` or `##` tag whose first word is a route Publisher
+- `<route>-near-miss` (a load failure): a bare `#` or `##` tag whose first word is a route Publisher
   owns, such as `# doc Revenue`, `# materialize name="t"`, `## markdown …` or `# test unique`. It is a
   render tag nothing reads; write `#(doc) Revenue`, `#(materialize) name="t"`. The code is the
-  route's own, as `doc-invalid` or `materialize-invalid`. The reserved route words (`test`, `pipeline`,
+  route's own, as `doc-near-miss` or `materialize-near-miss`. The reserved route words (`test`, `pipeline`,
   `contract`) are included: nothing reads those routes yet, so the message offers `#(test)` or a
   rename. `# dbt` and `# ingest` fail as `dbt-retired` and `ingest-retired`: those routes are
   retired for `#(pipeline)`, so the rewrite is `#(pipeline) dbt=…` or `#(pipeline) dlt=…`.
-  `# column`, a tag the renderer reads, is exempt; `# persist` and `# preaggregate` stay `materialization-near-miss`, pointing at `#@`.
-- `column-unparseable`, `column-unknown-key` and `column-invalid` (load failures): a `#(column)`
+  `# column`, a tag the renderer reads, is exempt; `# persist` and `# preaggregate` stay `persist-near-miss`, pointing at `#@`.
+- `column-unparseable`, `column-unknown-key` and `column-bad-value` (load failures): a `#(column)`
   note on any field, a query's or view's output included, that does not parse, sets a key other than
   `compare=`, or sets a `compare=` other than `"exact"` ([extracts.md](extracts.md#declaring-how-a-column-compares)).
   On a query's or view's output, `#(column)` is the only route this check reads.
 - `dbmeta-unknown-key` (a load failure): a `#(dbmeta)` note with a key other than `description=`,
   such as `owner=` or `descripton=` (the message suggests `description=` when it is close), or a
   path under it, such as `description.lang=`. Nothing reads any other key.
-- `index-invalid`, `index-unparseable`, `index-unknown-key` and `index-retired-key` (load
+- `index-misplaced`, `index-bad-value`, `index-near-miss`, `index-unparseable`, `index-unknown-key` and `index-retired-key` (load
   failures): the index rule. The only spelling the dimension index reads is `#(index)`, on a line of
   its own, and its keys are `refresh=`, `freshness.window=` and `freshness.fallback=`. Each of these
   fails the load, with the file, the line, the text and the fix: `#(index_values)` in any form
@@ -438,8 +438,9 @@ with the line and the spelling it meant:
   remove the text after `#(index)` and write a comment as `// …` on the line above), a bare word or a value list (`#(index) primary_key`: remove it; a
   primary key is declared with `primary_key:` on the source), a payload that does not parse, an
   unknown key (`n=`), and `sharing=` or `schedule=`. `#(index)` on a measure, a view or a join,
-  public or not, is `index-invalid` too: it attaches to dimensions only.
-- `annotation-malformed-route`: a prefix Malloy cannot route at all, such as `#percent` (write
+  public or not, is `index-misplaced`: it attaches to dimensions only. Another spelling or a near
+  miss is `index-near-miss`; a bare word, trailing text or a bad value is `index-bad-value`.
+- `annotation-unparseable`: a prefix Malloy cannot route at all, such as `#percent` (write
   `# percent` for a tag, or `#(name)` for an app route). Malloy warns about these when it compiles,
   and the package now carries the warning.
 - `entities-…` (warnings): an `#(index)` or a required `#(filter)` an index cannot honor. The
@@ -464,7 +465,7 @@ a gate's name, such as `#(authorized)` or `#(reauthorize)`, reads as another app
 only warns. Each model reports only the annotations in its own file, so a file several models import
 is reported once. `compile_model` at `file` scope returns the near misses as `warn` diagnostics at
 their line, and a misspelled gate or materialization route as an `error` (code
-`annotation-gate-near-miss` or `materialization-near-miss`), so an editor sees the refusal before a
+`authorize-near-miss`, `access-filter-near-miss`, `materialize-near-miss`, …), so an editor sees the refusal before a
 save. A capitalized directive (`#@ Persist`, `# Persist`) is a materialization
 near miss too: Malloy reads only the lower-case `persist`. They are
 counted in `publisher_annotation_findings_total` with the other annotation findings.

@@ -24,10 +24,8 @@
 
 import { Annotations } from "@malloydata/malloy";
 import {
-   MATERIALIZE_QUERY_INVALID_CODE,
-   MATERIALIZE_QUERY_UNPARSEABLE_CODE,
-   MATERIALIZE_VIEW_INVALID_CODE,
-   MATERIALIZE_VIEW_UNPARSEABLE_CODE,
+   MATERIALIZE_BAD_VALUE_CODE,
+   MATERIALIZE_UNPARSEABLE_CODE,
    readRouteTag,
    writesPath,
    routeOfNote,
@@ -78,10 +76,7 @@ export function readMaterializeResult(
    const invalid = (problem: string): { problems: ResultProblem[] } => ({
       problems: [
          {
-            code:
-               position === "view"
-                  ? MATERIALIZE_VIEW_INVALID_CODE
-                  : MATERIALIZE_QUERY_INVALID_CODE,
+            code: MATERIALIZE_BAD_VALUE_CODE,
             problem,
          },
       ],
@@ -89,10 +84,7 @@ export function readMaterializeResult(
    const unparseable = (why: string): { problems: ResultProblem[] } => ({
       problems: [
          {
-            code:
-               position === "view"
-                  ? MATERIALIZE_VIEW_UNPARSEABLE_CODE
-                  : MATERIALIZE_QUERY_UNPARSEABLE_CODE,
+            code: MATERIALIZE_UNPARSEABLE_CODE,
             problem: `it does not parse (${why})`,
          },
       ],
@@ -155,11 +147,7 @@ export function readMaterializeResult(
       return {
          problems: [
             {
-               code:
-                  carried.code ??
-                  (position === "view"
-                     ? MATERIALIZE_VIEW_INVALID_CODE
-                     : MATERIALIZE_QUERY_INVALID_CODE),
+               code: carried.code ?? MATERIALIZE_BAD_VALUE_CODE,
                problem: carried.reason,
             },
          ],
@@ -174,10 +162,7 @@ export function readMaterializeResult(
 /** Why a declaration writes both spellings, which is invalid. */
 export function bothSpellingsProblem(position: ResultPosition): ResultProblem {
    return {
-      code:
-         position === "view"
-            ? MATERIALIZE_VIEW_INVALID_CODE
-            : MATERIALIZE_QUERY_INVALID_CODE,
+      code: MATERIALIZE_BAD_VALUE_CODE,
       problem: `the ${position === "view" ? "view" : "query"} also carries #@ persist, which is retired; remove the #@ persist line`,
    };
 }

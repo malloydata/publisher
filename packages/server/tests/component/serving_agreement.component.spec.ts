@@ -208,7 +208,7 @@ source: misplaced is orders extend {
       expect(refusal).toContain(
          'model.malloy: #(rollup) is on "big" of source "misplaced", which is not a measure',
       );
-      expect(refusal).toContain("[rollup-not-a-measure]");
+      expect(refusal).toContain("[rollup-misplaced]");
       expect(refusal).not.toContain("index.malloy:");
       expect(refusal?.match(/which is not a measure/g)).toHaveLength(1);
    });

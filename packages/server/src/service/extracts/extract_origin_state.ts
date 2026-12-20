@@ -65,7 +65,10 @@ type ExtractDeclarationCode =
    | "extract-destination-unconfigured"
    | "extract-in-notebook"
    | "extract-into-invalid"
-   | "extract-invalid"
+   | "extract-bad-value"
+   | "extract-misplaced"
+   | "extract-multi-declaration"
+   | "extract-near-miss"
    | "extract-merge-key-invalid"
    | "extract-not-query"
    | "extract-origin-unconfigured"
@@ -74,7 +77,9 @@ type ExtractDeclarationCode =
    | "extract-target-duplicate"
    | "extract-unknown-key"
    | "extract-unparseable"
-   | "storage-retired";
+   | "materialize-retired-key"
+   | "persist-retired-key"
+   | "rollup-retired-key";
 
 /** Every code an extract's load may report. */
 export type ExtractLoadCode =
@@ -99,7 +104,10 @@ export const LOAD_CODE_SUBJECTS: Readonly<
    "extract-file-outside-package": "text",
    "extract-in-notebook": "text",
    "extract-into-invalid": "text",
-   "extract-invalid": "text",
+   "extract-bad-value": "text",
+   "extract-misplaced": "text",
+   "extract-multi-declaration": "text",
+   "extract-near-miss": "text",
    "extract-merge-key-invalid": "text",
    "extract-key-not-output": "text",
    "extract-not-query": "text",
@@ -109,7 +117,9 @@ export const LOAD_CODE_SUBJECTS: Readonly<
    "extract-refinement-filters-output": "text",
    "extract-table-unqualified": "text",
    "extract-target-duplicate": "text",
-   "storage-retired": "text",
+   "materialize-retired-key": "text",
+   "persist-retired-key": "text",
+   "rollup-retired-key": "text",
    "extract-unknown-key": "text",
    "extract-unparseable": "text",
 };

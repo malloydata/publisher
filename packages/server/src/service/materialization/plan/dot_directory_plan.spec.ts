@@ -267,7 +267,7 @@ source: q is a -> { aggregate: n is count() }
 // as a model's own are, so a malformed one fails the load.
 describe("the lines of a reached dot-directory source, validated though not planned", () => {
    for (const mode of MODES) {
-      it(`refuses one carrying both #(materialize) and #@ persist, materialize-invalid (${mode})`, async () => {
+      it(`refuses one carrying both #(materialize) and #@ persist, materialize-bad-value (${mode})`, async () => {
          const parts = await planPackage(
             {
                ".shared/base.malloy": `##! experimental { persistence }
@@ -283,7 +283,7 @@ source: both is raw -> { select: a }
          );
          expect(
             parts.annotationFindings.map((f) => [f.code, f.subject, f.outcome]),
-         ).toEqual([["materialize-invalid", "both", "malformed"]]);
+         ).toEqual([["materialize-bad-value", "both", "malformed"]]);
       });
 
       it(`refuses a keyed #@ persist line, persist-retired (${mode})`, async () => {
@@ -352,7 +352,7 @@ source: a is raw -> { select: a }
 
 describe("a dot-directory source with an incremental declaration missing its watermark", () => {
    for (const mode of MODES) {
-      it(`is malformed, materialize-invalid, though not planned (${mode})`, async () => {
+      it(`is malformed, materialize-bad-value, though not planned (${mode})`, async () => {
          const parts = await planPackage(
             {
                ".shared/base.malloy": `##! experimental { persistence }
@@ -367,7 +367,7 @@ source: a is raw -> { select: a }
          );
          expect(
             parts.annotationFindings.map((f) => [f.code, f.subject, f.outcome]),
-         ).toEqual([["materialize-invalid", "a", "malformed"]]);
+         ).toEqual([["materialize-bad-value", "a", "malformed"]]);
       });
    }
 });

@@ -111,7 +111,7 @@ import {
 } from "../../governance/authorize_routes";
 import { stripMalloyCommentsAndLiterals } from "../../core/malloy_lexer_core";
 import {
-   ROLLUP_INVALID_CODE,
+   ROLLUP_BAD_VALUE_CODE,
    ROLLUP_RETIRED_KEY_CODE,
    noteOnlyDeletes,
    routeDeclarations,
@@ -459,7 +459,7 @@ function readDeclaration(
    });
    if (notes.some((note) => /@env\./.test(note.text))) {
       return refuse(
-         ROLLUP_INVALID_CODE,
+         ROLLUP_BAD_VALUE_CODE,
          "reads the environment (`@env.`); write the value itself",
       );
    }
@@ -497,11 +497,11 @@ function readDeclaration(
          `has ${fresh.unknownKeys.map((k) => `\`freshness.${k}=\``).join(", ")}, which it does not read; use freshness.window= or freshness.fallback=`,
       );
    }
-   if ("invalid" in fresh) return refuse(ROLLUP_INVALID_CODE, fresh.invalid);
+   if ("invalid" in fresh) return refuse(ROLLUP_BAD_VALUE_CODE, fresh.invalid);
    const items = tag.array("grain");
    if (!items) {
       return refuse(
-         ROLLUP_INVALID_CODE,
+         ROLLUP_BAD_VALUE_CODE,
          'needs grain=[…], a list of the dimensions to store it at, such as grain=["category"]',
       );
    }
@@ -511,13 +511,13 @@ function readDeclaration(
       grain.some((g) => typeof g !== "string" || g.trim() === "")
    ) {
       return refuse(
-         ROLLUP_INVALID_CODE,
+         ROLLUP_BAD_VALUE_CODE,
          "has a grain=[…] that names nothing, or holds something other than quoted dimension names",
       );
    }
    if (emptyStorageOf(tag)) {
       return refuse(
-         ROLLUP_INVALID_CODE,
+         ROLLUP_BAD_VALUE_CODE,
          "has a storage= that names nothing; remove it, since a rollup is built in its base's own warehouse",
       );
    }
@@ -535,7 +535,7 @@ function readDeclaration(
       return refuse(ROLLUP_RETIRED_KEY_CODE, placedIn.retiredKey);
    }
    if ("invalid" in placedIn) {
-      return refuse(ROLLUP_INVALID_CODE, placedIn.invalid);
+      return refuse(ROLLUP_BAD_VALUE_CODE, placedIn.invalid);
    }
    const namespace = placedIn.container;
    return {
@@ -676,7 +676,7 @@ export function planSourceRollups(
       if ("conflict" in merged) {
          refused.push({
             kind: "rollup",
-            outcome: { malformed: ROLLUP_INVALID_CODE },
+            outcome: { malformed: ROLLUP_BAD_VALUE_CODE },
             reason: `rollups of source "${sourceName}" declare a different freshness.${merged.conflict}= on measures at the grain [${group.decl.grain.join(", ")}]; one grain is one rollup table, so give every measure at it the same one`,
             sourceName,
          });
@@ -688,7 +688,7 @@ export function planSourceRollups(
       if (prefixes.size > 1) {
          refused.push({
             kind: "rollup",
-            outcome: { malformed: ROLLUP_INVALID_CODE },
+            outcome: { malformed: ROLLUP_BAD_VALUE_CODE },
             reason: `rollups of source "${sourceName}" name different tables (name=) on measures at the grain [${group.decl.grain.join(", ")}]; one grain is one rollup table, so give every measure at it the same name=`,
             sourceName,
          });
@@ -704,7 +704,7 @@ export function planSourceRollups(
       if (shorter !== undefined) {
          refused.push({
             kind: "rollup",
-            outcome: { malformed: ROLLUP_INVALID_CODE },
+            outcome: { malformed: ROLLUP_BAD_VALUE_CODE },
             reason: `rollups of source "${sourceName}" at the grain [${group.decl.grain.join(", ")}] ${shorter}; the window may come from another measure`,
             sourceName,
          });
@@ -775,13 +775,13 @@ function notAMeasure(
    return field === undefined
       ? {
            kind: "rollup",
-           outcome: { malformed: "rollup-not-a-measure" },
+           outcome: { malformed: "rollup-misplaced" },
            reason: `${spelling} is on source "${sourceName}"; it goes on a measure, with the dimensions to store it at in its grain=[…]`,
            sourceName,
         }
       : {
            kind: "rollup",
-           outcome: { malformed: "rollup-not-a-measure" },
+           outcome: { malformed: "rollup-misplaced" },
            reason: `${spelling} is on "${field}" of source "${sourceName}", which is not a measure; it goes on the measure to store, and the dimensions to store it at go in its grain=[…]`,
            sourceName,
            measure: field,
@@ -1026,7 +1026,7 @@ function declarationRefusal(
    if (grainProblem) {
       return {
          kind: "rollup",
-         outcome: { malformed: "rollup-unknown-grain" },
+         outcome: { malformed: "rollup-bad-value" },
          reason: `#(rollup) on measure "${decl.measure}" of source "${sourceName}": ${grainProblem}`,
          sourceName,
          measure: decl.measure,

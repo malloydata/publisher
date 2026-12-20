@@ -66,8 +66,8 @@ source: more is raw extend {
 }
 `),
       ).toEqual([
-         "column-invalid error",
-         "column-invalid error",
+         "column-bad-value error",
+         "column-bad-value error",
          "column-unknown-key error",
       ]);
    });

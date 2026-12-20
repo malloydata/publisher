@@ -1180,14 +1180,14 @@ describe("the extracts contract", () => {
       for (const schemas of [v0, v1]) {
          expect(schemas.ExtractPlan.properties?.generatedFrom).toBeUndefined();
          expect(flat(schemas.ExtractPlan.description)).toContain(
-            "is retired: it fails the load (`storage-retired`), naming the `#(extract)` to write in its place.",
+            "is retired: it fails the load (`materialize-retired-key` or `persist-retired-key`), naming the `#(extract)` to write in its place.",
          );
       }
       const d = flat(docs);
       for (const phrase of [
          "## Retired `storage=` declarations",
          "`<file>__<target>__<4 hex of the model path>`, or `name=`'s leaf",
-         "`` <file>:<line>: [storage-retired] <the declaration as written> on <q> is retired: write `<the #(extract) note>` in its place",
+         "`` <file>:<line>: [materialize-retired-key] <the declaration as written> on <q> is retired: write `<the #(extract) note>` in its place",
       ]) {
          expect(d).toContain(phrase);
       }
@@ -2787,7 +2787,8 @@ source: orders is pg.table('public.orders') -> {
          ...(v1.ExtractFindingCode.enum ?? []),
          "extract-collation-order",
          "extract-not-query",
-         "extract-invalid",
+         "extract-bad-value",
+         "extract-misplaced",
          "extract-unparseable",
          "extract-unknown-key",
          "extract-into-invalid",
@@ -2817,11 +2818,12 @@ source: orders is pg.table('public.orders') -> {
 
    it("keeps the declaration codes out of the API's ExtractFindingCode", () => {
       for (const code of [
-         "column-invalid",
+         "column-bad-value",
          "column-unknown-key",
          "column-unparseable",
          "extract-unparseable",
-         "extract-invalid",
+         "extract-bad-value",
+         "extract-misplaced",
       ]) {
          expect(v0.ExtractFindingCode.enum).not.toContain(code);
          expect(v1.ExtractFindingCode.enum).not.toContain(code);

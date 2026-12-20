@@ -19,7 +19,7 @@
  * beside the route's key (`#@ persist name="t"`). A key inside
  * `#@ persist { … }` is never read here: it fails the load. A `storage=`
  * refuses that source alone, never placing it: one that names a destination
- * fails the load first (`storage-retired`, docs/extracts.md, "Retired
+ * fails the load first (the route's `-retired-key`, docs/extracts.md, "Retired
  * `storage=` declarations"), and one that names nothing (empty, only
  * whitespace, or not text) places nothing. A rollup reads only an empty one
  * ({@link emptyStorageOf}): its named `storage=` fails the load first.

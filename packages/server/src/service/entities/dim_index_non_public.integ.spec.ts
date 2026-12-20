@@ -14,7 +14,7 @@
  *    gets no fingerprint on the child while the load still succeeds;
  *  - an ``#(index)`` tag on an *internal measure* is skipped by the entity
  *    extraction too. A package load refuses it before then, as
- *    ``index-invalid`` (annotation_placement.ts).
+ *    ``index-misplaced`` (annotation_placement.ts).
  *
  * No external services — DuckDB runs in-process over a CSV written to a tmpdir.
  */
@@ -61,7 +61,7 @@ source: orders_discovery is orders include {
 `;
 
 // An #(index) tag on an INTERNAL measure: the extraction skips it. A package
-// load fails on it first (index-invalid).
+// load fails on it first (index-misplaced).
 const INTERNAL_INDEXED_MEASURE_MODEL = `source: orders is duckdb.table('orders.csv') extend {
   internal measure:
     #(index)
@@ -110,7 +110,7 @@ describe("dim-index non-public #(index) skip (integration)", () => {
    }, 30_000);
 
    test("skips an internal #(index) measure in the extraction, with no finding of its own", async () => {
-      // A package load refuses it first (index-invalid, annotation_placement.ts).
+      // A package load refuses it first (index-misplaced, annotation_placement.ts).
       const result = await compile(INTERNAL_INDEXED_MEASURE_MODEL);
       assert.deepEqual(fingerprinted(result), []);
       const { findings } = await extractFixture({

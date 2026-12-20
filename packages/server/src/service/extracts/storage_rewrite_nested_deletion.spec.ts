@@ -66,7 +66,11 @@ describe("a later note's nested deletion on a storage= declaration", () => {
          const { s, message, into } = await retired(notes);
          expect([notes, s.findings.map((f) => f.code)]).toEqual([
             notes,
-            ["storage-retired"],
+            [
+               notes.startsWith("#@")
+                  ? "persist-retired-key"
+                  : "materialize-retired-key",
+            ],
          ]);
          expect([notes, message]).toEqual([
             notes,
@@ -96,7 +100,7 @@ describe("a rollup's storage=", () => {
 
    it("fails the load, unless a later line deletes it", async () => {
       expect(await rollup('  #(rollup) grain=["id"] storage="lake"')).toEqual([
-         "storage-retired",
+         "rollup-retired-key",
       ]);
       expect(
          await rollup(
@@ -107,7 +111,7 @@ describe("a rollup's storage=", () => {
 
    it("fails the load when written storage:=", async () => {
       expect(await rollup('  #(rollup) grain=["id"] storage:="lake"')).toEqual([
-         "storage-retired",
+         "rollup-retired-key",
       ]);
    });
 

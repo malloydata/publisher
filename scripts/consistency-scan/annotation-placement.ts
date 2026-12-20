@@ -6,15 +6,18 @@
 // Each note is placed (model, source, query, given, dimension, measure, view, join, or a query's
 // output) and handed to the server's own per-note scan (annotation_near_miss.ts
 // `annotationNearMisses`), which fails the load on:
-//   - <route>-invalid            a note where its route does not attach, a bare `# doc` tag named
-//                                for an owned route, an #(index) or #(column) problem
+//   - <route>-misplaced          a note where its route does not attach
+//   - <route>-multi-declaration  a route note before a statement that declares two or more fields
+//   - <route>-bad-value          an #(index) or #(column) value it does not take
 //   - <route>-unparseable        a note whose tag does not parse
-//   - materialization-near-miss  a misspelled materialization route or directive (`#(materialise)`,
-//                                `#@ persits`, `# persist`)
+//   - <route>-near-miss          a misspelled materialization route or directive (`#(materialise)`,
+//                                `#@ persits`, `# persist`), or a bare `# doc` tag named for an
+//                                owned route, under the route it meant
 //   - annotation-old-key-form    an old key or value spelling
-// Its warnings (`annotation-near-miss`, `annotation-malformed-route`) leave the package loading
+// Its warnings (another route's `-near-miss`, `annotation-unparseable`) leave the package loading
 // and are left out. It also reports
-//   - annotation-gate-near-miss  a misspelled #(authorize) or #(access_filter), which fails the load
+//   - authorize-near-miss, access-filter-near-miss  a misspelled #(authorize) or #(access_filter),
+//                                which fails the load
 //   - extract-unparseable        an #(extract) whose tag does not parse
 //   - reserved                   a note on a reserved route (#(test), #(pipeline),
 //                                #(contract)): a warning; it loads and nothing reads it yet.
@@ -90,7 +93,7 @@ function extractUnparseable(text: string): string | undefined {
 /** What this scan checks; any other check the load makes is not run here. */
 const COVERED = [
   "the server's per-note scan (annotationNearMisses): placement, parse, near misses, bare route tags, #(index), #(column), old key forms, and a notebook's #(rollup) keys",
-  "annotation-gate-near-miss",
+  "authorize-near-miss and access-filter-near-miss",
   "extract-unparseable",
 ];
 
@@ -148,8 +151,15 @@ for (const file of malloyFiles(path.resolve(root))) {
       );
     }
     // A misspelled gate, which the load refuses (authorize.ts).
-    const gate = authorize.gateNearMissOf(note.text.trimStart());
-    if (gate) add("annotation-gate-near-miss", "authorize", gate, "fail");
+    const gate = authorize.gateNearMiss(note.text.trimStart());
+    if (gate) {
+      add(
+        `${gate.route.replace(/_/g, "-")}-near-miss`,
+        gate.route,
+        gate.message,
+        "fail",
+      );
+    }
     // An `#(extract)` whose tag does not parse.
     const extract =
       route === "extract" && !note.output

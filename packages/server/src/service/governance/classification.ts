@@ -51,7 +51,7 @@
  * imposes is that the tokens follow the closing parenthesis, since Malloy
  * ends a route at the first whitespace: `#(classification phi)` is
  * Malloy's `malformed-route` at compile and the package's
- * `annotation-malformed-route` warning at load, and declares nothing;
+ * `annotation-unparseable` warning at load, and declares nothing;
  * `#(classification) "phi"` is the form.
  */
 

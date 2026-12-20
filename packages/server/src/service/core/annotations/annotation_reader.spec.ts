@@ -618,13 +618,13 @@ describe("tagPayloadKeys", () => {
 describe("codesOfLines", () => {
    it("reads each coded line's code, in order, each once", () => {
       const message = [
-         codedLine("orders: storage= names nothing", "persist-invalid"),
+         codedLine("orders: storage= names nothing", "persist-bad-value"),
          "a line with no code",
          codedLine("daily: unknown key merge_keys=", "persist-unknown-key"),
-         codedLine("again", "persist-invalid"),
+         codedLine("again", "persist-bad-value"),
       ].join("\n");
       expect(codesOfLines(message)).toEqual([
-         "persist-invalid",
+         "persist-bad-value",
          "persist-unknown-key",
       ]);
    });

@@ -1116,7 +1116,7 @@ export function buildReportManifest(
  */
 export const REPORT_LINT_CODES = [
    "report-annotation-unparsed",
-   "report-artifact-property-unknown",
+   "artifact-unknown-key",
    "report-tile-property-unread",
    "report-tile-position-invalid",
    "report-dashboard-columns-undeclared",
@@ -1126,7 +1126,7 @@ export const REPORT_LINT_CODES = [
    "report-tiles-overlap",
    "report-text-block-duplicate",
    "report-view-colspan-invalid",
-   "report-dashboard-columns-invalid",
+   "dashboard-bad-value",
    "report-dashboard-columns-wide",
    "report-tile-kind-missing",
    "report-tile-unresolved",
@@ -1137,8 +1137,8 @@ export const REPORT_LINT_CODES = [
    "report-givens-suggest-source-not-imported",
    "report-givens-suggest-source-missing",
    "report-givens-suggest-dimension-missing",
-   "report-givens-tag-unparsed",
-   "report-artifact-unparsed",
+   "givens-unparseable",
+   "artifact-unparseable",
    "report-tiles-missing",
    "report-artifact-on-view",
    "report-drill-target-missing",
@@ -1219,7 +1219,7 @@ export function lintReport(
    for (const property of Object.keys(artifactTag?.dict ?? {})) {
       if (ARTIFACT_PROPERTIES.has(property)) continue;
       add(
-         "report-artifact-property-unknown",
+         "artifact-unknown-key",
          `\`${property}\` in the artifact tag does nothing in Publisher` +
             (ARTIFACT_PROPERTY_REPLACEMENTS[property]
                ? `. ${ARTIFACT_PROPERTY_REPLACEMENTS[property]}`
@@ -1409,7 +1409,7 @@ export function lintReport(
          // `tagText` is undefined for a bad literal; never print "undefined".
          const raw = tagText(columnsTag, "columns");
          add(
-            "report-dashboard-columns-invalid",
+            "dashboard-bad-value",
             `# dashboard { columns=… } must be a positive integer, got ` +
                `${raw === undefined ? "a value that could not be read" : JSON.stringify(raw)}. ` +
                `The grid falls back to the default.`,
@@ -1616,7 +1616,7 @@ export function lintUndiscoveredReport(
    const findings: ReportLintFinding[] = Array.from(
       new Set(messages),
       (message) => ({
-         code: "report-artifact-unparsed" as const,
+         code: "artifact-unparseable" as const,
          subject,
          message,
          severity: "error" as const,
@@ -1699,7 +1699,7 @@ export function lintGivenTags(
       for (const [name, declaration] of file.givens) {
          for (const message of motlyParseErrors(declaration.annotations)) {
             findings.set(`${name}|${message}`, {
-               code: "report-givens-tag-unparsed",
+               code: "givens-unparseable",
                subject: name,
                message:
                   `given "${name}" has an annotation that ` +

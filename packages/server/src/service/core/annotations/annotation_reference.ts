@@ -21,8 +21,9 @@ import {
 import {
    checksStatementNotes,
    deprecatedRouteCode,
-   invalidCode,
    listed,
+   misplacedCode,
+   multiDeclarationCode,
    OWN_PARSE_CHECKS,
    OWN_PLACEMENT_CHECKS,
    parseCodes,
@@ -68,7 +69,7 @@ function attachesLine(route: string, spec: RouteSpec): string {
          ? `${capitalize(directives.join("; "))}.`
          : `${capitalize(listed(spec.attachesTo))}.`;
    const own = OWN_PLACEMENT_CHECKS[route];
-   const generic = placementCodes().includes(invalidCode(route));
+   const generic = placementCodes().includes(misplacedCode(route));
    const ownWhere = own
       ? `${capitalize(listed(own.covers))}${own.topLevel ? ", among a source's own fields" : ""}`
       : "";
@@ -79,7 +80,7 @@ function attachesLine(route: string, spec: RouteSpec): string {
            ]
          : []),
       ...(generic
-         ? [`Anywhere else: ${code(invalidCode(route))}, ${outcome(spec)}`]
+         ? [`Anywhere else: ${code(misplacedCode(route))}, ${outcome(spec)}`]
          : []),
    ];
    return elsewhere.length > 0 ? `${where} ${elsewhere.join(". ")}.` : where;
@@ -199,7 +200,7 @@ function routeSection(route: string, spec: RouteSpec): string {
    lines.push(...ownedTagLines(spec));
    if (checksStatementNotes(route)) {
       lines.push(
-         `- **Before a statement that declares two or more fields:** ${code(invalidCode(route))}, ${outcome(spec)}.`,
+         `- **Before a statement that declares two or more fields:** ${code(multiDeclarationCode(route))}, ${outcome(spec)}.`,
       );
    }
    return lines.join("\n");

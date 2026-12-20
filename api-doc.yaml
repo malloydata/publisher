@@ -6459,8 +6459,14 @@ components:
                 description: >-
                   The codes of the load failure's coded lines (each line of
                   `message` that ends `[code]`, such as `persist-unknown-key` or
-                  `rollup-invalid`), in order, each once, so a client never
-                  parses the message for them. A load cancelled at its
+                  `rollup-bad-value`), in order, each once, so a client never
+                  parses the message for them. Until 0.30.0, each annotation
+                  code 0.29.0 renamed is followed by every 0.28 code it
+                  replaces (`materialize-bad-value`, then
+                  `materialize-invalid`, `materialize-view-invalid` and
+                  `materialize-query-invalid`), so a client matching an old
+                  code still matches; a package warning carries the new code
+                  alone. A load cancelled at its
                   deadline (PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS, or twice
                   PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS for its compile)
                   carries `package-load-timeout`. Absent when the message
@@ -8761,7 +8767,7 @@ components:
             `report-markdown-opener-text` (more than a
             name after `(markdown)` on a block's opener),
             `report-markdown-attached-nowhere` (a `#(markdown)` annotation
-            with no statement to take it), `report-artifact-unparsed` (an
+            with no statement to take it), `artifact-unparseable` (an
             `## artifact` tag does not parse), and `report-cells-unreadable`
             (the reader could not read a linear report's cells), plus
             `report-kind-removed` (a tag that sets `kind=`, which is no longer
@@ -8769,7 +8775,7 @@ components:
             to write), `report-cells-removed` (a linear tag that lists no
             `tiles`, the retired `run:` cell format, so the file is not a
             report; the fix is to list its tiles in `tiles=[…]`) and
-            `report-layout-unknown` (a `layout=` other than `grid` or
+            `artifact-bad-value` (a `layout=` other than `grid` or
             `linear`). The rest are `warn` (a mistyped `(markdown)` opener, a
             block that never closes, and similar).
             Skill set and workflow findings, all `warn`, each with a `code`
@@ -9253,13 +9259,14 @@ components:
             `malloynb-cell-check-failed`: a notebook whose cell check
             could not run, so a refused cell of it may have no warning;
             the cause is in the server log (one per notebook, `warn`).
-            `deprecated-filter`: a source declaring
+            `filter-deprecated`: a source declaring
             deprecated `#(filter)` annotations (one per declaring source,
             `model` naming its file and `subject` the source).
             `filter-unparseable`: a `#(filter)` annotation that is read
             and applied as written, but is not tag properties (spelling
             advice: quote the value, as `dimension="a.b"`; `warn`).
-            `filter-unknown-key` and `filter-invalid`: a `#(filter)`
+            `filter-unknown-key`, `filter-bad-value`, `filter-misplaced`
+            and `filter-near-miss`: a `#(filter)`
             annotation that sets a parameter or flag the reader does not
             know, has a missing or bad value, is written where nothing
             reads it (anywhere but above a `source:` statement, the JSON
@@ -9270,14 +9277,14 @@ components:
             route's enforcement is `warn`). A malformed `required` or
             `implicit` annotation also makes the source answer no query
             that does not set `bypassFilters` until it is fixed, and says
-            so in a second `filter-invalid` (`error`, the package still
+            so in a second `filter-bad-value` (`error`, the package still
             loads); one per annotation, `model` naming its file and
             `subject` the source or field.
-            `deprecated-agent-hidden`: a `#(agent-hidden)` mark, which has
+            `agent-hidden-deprecated`: a `#(agent-hidden)` mark, which has
             no effect and is ignored (one per mark; `warn`); `index.malloy`
             curation keeps a source from agents, and also makes it
             unqueryable by name.
-            `deprecated-filters`: a model file's `##(filters)`, which
+            `filters-deprecated`: a model file's `##(filters)`, which
             nothing reads (one per note; `warn`).
             `given-control-unknown-key`, `drill-unknown-key` and
             `dashboard-unknown-key`: a key on a tag Publisher owns on the
@@ -9286,7 +9293,7 @@ components:
             `range_min`, `range_max`, `suggest` and its keys); on
             `# drill`, any key but `to` and `given`; on the model's
             `## dashboard`, any key but `columns` (`warn`).
-            `agent-hidden-invalid`: a `#(agent-hidden)` where it does not
+            `agent-hidden-misplaced`: a `#(agent-hidden)` where it does not
             attach, on a field (`warn`).
             `workflow-not-served`: a workflow the manifest declares and
             Publisher refuses, or lists an undeclared or refused set
@@ -9340,56 +9347,65 @@ components:
             cannot tell from a real de-identification, so a review has
             to (one per field, `subject` the source; `warn`; a plain
             copy under `#(carries)` refuses the load instead).
-            Materialization codes follow one rule: the suffix tells the
-            outcome. An INVALID annotation (or invalid code it covers)
-            fails the publish and the load, on every path, so its code
-            appears only in the load failure's message (the publish 4xx
-            and `loadErrors`), never as a warning here:
-            `persist-invalid`, `materialize-invalid`,
-            `rollup-invalid`, `persist-view-invalid` and
-            `persist-query-invalid` (a bad value or contradictory
+            Annotation codes are `<route>-<problem>` (0.29.0): the
+            route's code word (`persist` for `#@`, or `annotation` for a
+            check across routes) and one problem of `misplaced`,
+            `multi-declaration`, `unparseable`, `unknown-key`,
+            `bad-value`, `retired`, `retired-key`, `deprecated` and
+            `near-miss`; the view or query a note is on is in the message
+            and `subject`, never the code. docs/upgrading-to-0.29.md maps
+            each 0.28 code to its new one. An INVALID annotation fails
+            the publish and the load, on every path, so its code appears
+            only in the load failure's message (the publish 4xx and
+            `loadErrors`), never as a warning here:
+            `persist-bad-value`, `materialize-bad-value` and
+            `rollup-bad-value` (a bad value or contradictory
             combination: a `storage=` that names nothing, an `@env.`
             reference, an unusable, unsafe, unquoted or reserved
             `name=`, an `inline=` that names no join, an incremental
-            key or `refresh="incremental"` on a view or query);
+            key or `refresh="incremental"` on a view or query, a grain
+            naming no dimension);
             `persist-unknown-key`, `materialize-unknown-key` and
             `rollup-unknown-key` (every route's key set is
             closed, a `freshness.` group's included);
-            `persist-retired-key` and `materialize-retired-key`
-            (`sharing=`, `schedule=`, `partition=`, and on `#@ persist`
-            `realization=`, and on a persisted view or named query every
-            key Publisher reads, `name=`, `refresh=`, `freshness.*`,
-            `watermark=`, `merge_key=`, `lookback=` and `queryMetadata`,
-            whose rewrite is the `#(materialize)` line carrying them);
+            `persist-retired-key`, `materialize-retired-key` and
+            `rollup-retired-key` (`storage=`, `sharing=`, `schedule=`,
+            `partition=`, and on `#@ persist` `realization=`, and on a
+            persisted view or named query every key Publisher reads,
+            `name=`, `refresh=`, `freshness.*`, `watermark=`,
+            `merge_key=`, `lookback=` and `queryMetadata`, whose rewrite
+            is the `#(materialize)` line carrying them);
             `persist-retired` (any other positive `#@ persist`, bare or
             keyed, on a source, a view or a named query, whose rewrite is
             the `#(materialize)` line carrying its keys; `#@ -persist`
             stays valid); `persist-unparseable`,
-            `materialize-unparseable`, `rollup-unparseable`,
-            `persist-view-unparseable` and `persist-query-unparseable`;
-            `rollup-not-a-measure`, `rollup-unknown-grain` and
-            `rollup-not-mergeable` (a rollup line on a field that is not
-            a measure, a grain naming no dimension, a measure no rollup
-            can merge);
-            `materialization-table-collision` (two sources whose
-            `name=` puts them on one table); and
-            `materialization-near-miss` (a misspelled materialization
-            route or directive, such as `#(materialise)` or
-            `#@ persits`). Every route Publisher reads fails the same way
-            on a note where the route does not attach, with the route's
-            `-invalid` code (`secure-invalid`, `index-invalid`,
-            `classification-invalid`, `carries-invalid`,
-            `markdown-invalid`, `dbmeta-invalid`, `authorize-invalid`,
-            `access-filter-invalid`, and `persist-invalid`,
-            `materialize-invalid` and `rollup-invalid` there too), and on
-            a tag that does not parse, with its `-unparseable` code
-            (`dbmeta-unparseable`, `index-unparseable`); a `#(dbmeta)`
-            key other than `description=` is `dbmeta-unknown-key`; a
-            retired route fails with `<route>-retired` and its rewrite
-            (`text-retired`: a `##(text)` note, written `##(markdown)`
-            now); a route whose enforcement is `warn` (`#(filter)`,
-            `#(agent-hidden)`, `##(filters)`) reports these codes as
-            warnings instead;
+            `materialize-unparseable` and `rollup-unparseable`;
+            `rollup-misplaced` and `rollup-not-mergeable` (a rollup line
+            on a field that is not a measure, a measure no rollup can
+            merge); `materialization-table-collision` (two sources whose
+            `name=` puts them on one table); and the `-near-miss` code of
+            the route meant (`materialize-near-miss`,
+            `persist-near-miss`, `rollup-near-miss`,
+            `extract-near-miss`, `column-near-miss`: a misspelled
+            materialization route or directive, such as
+            `#(materialise)` or `#@ persits`, or a bare tag named for an
+            owned route, such as `# doc Revenue`, `doc-near-miss`).
+            Every route Publisher reads fails the same way on a note
+            where the route does not attach, with the route's
+            `-misplaced` code (`secure-misplaced`, `index-misplaced`,
+            `classification-misplaced`, `carries-misplaced`,
+            `markdown-misplaced`, `dbmeta-misplaced`,
+            `authorize-misplaced`, `access-filter-misplaced`,
+            `materialize-misplaced`), on a note before a statement that
+            declares two or more fields, with its `-multi-declaration`
+            code, and on a tag that does not parse, with its
+            `-unparseable` code (`dbmeta-unparseable`,
+            `index-unparseable`); a `#(dbmeta)` key other than
+            `description=` is `dbmeta-unknown-key`; a retired route fails
+            with `<route>-retired` and its rewrite (`text-retired`: a
+            `##(text)` note, written `##(markdown)` now); a route whose
+            enforcement is `warn` (`#(filter)`, `#(agent-hidden)`,
+            `##(filters)`) reports these codes as warnings instead;
             docs/annotation-reference.md lists where each route attaches.
             A note written in a retired spelling of `#(rollup)`,
             `#@ preaggregate` or `#(preaggregate)`, is `preaggregate-retired`,
@@ -9485,11 +9501,13 @@ components:
             (`model` the
             entry point's file, `subject` the entry point; `warn`; the
             model still loads).
-            `annotation-near-miss` and `annotation-malformed-route`: an
+            `<route>-near-miss` (such as `classification-near-miss` or
+            `doc-near-miss`) and `annotation-unparseable`: an
             annotation whose route or directive looks like a misspelled
-            one Publisher reads (`warn`); `annotation-gate-near-miss`: a
-            misspelled gate annotation (`#(authorise)`), which
-            `compile_model` refuses.
+            one Publisher reads, or whose prefix Malloy cannot route
+            (`warn`); `authorize-near-miss` and
+            `access-filter-near-miss`: a misspelled gate annotation
+            (`#(authorise)`), which `compile_model` refuses.
             `incremental-no-merge-key`: an incremental source
             with no `merge_key=`, so each refresh replaces its watermark
             range (`subject` the source; `warn`).
@@ -18381,7 +18399,7 @@ components:
         nothing is copied by accident. Running the target answers from its
         stored copy, never live. A `storage=` declaration (`#(materialize)
         storage=`, `#@ persist storage=`) is retired: it fails the load
-        (`storage-retired`), naming the `#(extract)` to write in its place. The query is built for no caller, which is stricter than a stored table's build: one whose copied query part reads a given, or passes through a gated source, through its own sources and their extend/derive chains at any depth, a joined source's gate included, is refused (`extract-caller-dependent`). A gate or a given on the target source itself, or in its extension (outside the copied `-> { … }` part), refuses nothing: it is enforced per caller over the copy, which holds the same rows, so it is as strict as it is live.
+        (`materialize-retired-key` or `persist-retired-key`), naming the `#(extract)` to write in its place. The query is built for no caller, which is stricter than a stored table's build: one whose copied query part reads a given, or passes through a gated source, through its own sources and their extend/derive chains at any depth, a joined source's gate included, is refused (`extract-caller-dependent`). A gate or a given on the target source itself, or in its extension (outside the copied `-> { … }` part), refuses nothing: it is enforced per caller over the copy, which holds the same rows, so it is as strict as it is live.
         The freshness window is the plan entry's own `freshness` window, a
         signal that a refresh is due and never a refusal: optional, resolved
         as a stored table's is (the tag's `freshness.window=`, else the

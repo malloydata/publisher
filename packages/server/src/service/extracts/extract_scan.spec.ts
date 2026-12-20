@@ -262,8 +262,8 @@ query: g_extract is pg.table('t') -> { select: * }
          "extract-unknown-key",
          "extract-unknown-key",
          "extract-into-invalid",
-         "extract-invalid",
-         "extract-invalid",
+         "extract-bad-value",
+         "extract-bad-value",
       ]);
       expect(scan.findings.at(-1)?.message).toBe(
          "#(extract) on g_extract: freshness.max= is shorter than its freshness window (1d): an extract would fail before it is ever stale",
@@ -325,23 +325,23 @@ query: h_extract is pg.table('public.t') -> { select: id }
       ]);
       expect(scan.findings.map((f) => [f.code, f.message])).toEqual([
          [
-            "extract-invalid",
+            "extract-bad-value",
             '#(extract) on d_extract: refresh="incremental" needs watermark=, the output column each delta is bounded on, as watermark="updated_at"',
          ],
          [
-            "extract-invalid",
+            "extract-bad-value",
             '#(extract) on e_extract: watermark= is read only with refresh="incremental"',
          ],
          [
-            "extract-invalid",
+            "extract-bad-value",
             '#(extract) on f_extract: refresh= is incremental or full, as refresh="incremental" watermark="updated_at"',
          ],
          [
-            "extract-invalid",
+            "extract-bad-value",
             '#(extract) on g_extract: watermark= names one output column, as watermark="updated_at"',
          ],
          [
-            "extract-invalid",
+            "extract-bad-value",
             '#(extract) on h_extract: lookback= is a positive duration for a date or timestamp watermark (a whole number and one unit, s, m, h, d or w, such as lookback="2d"), or a number in the column\'s own units for a numeric one, such as lookback=100',
          ],
       ]);
@@ -426,7 +426,7 @@ query: c_extract is pg.table('public.t') -> { select: * }
             `#(extract) on b_extract: into= must name a managed database's connection and a table on it, each a letter or underscore followed by letters, digits and underscores, as into="credible.orders"`,
          ],
          [
-            "extract-invalid",
+            "extract-bad-value",
             `#(extract) on c_extract: freshness.max has a freshness.max= that is not a positive duration: write a whole number greater than zero and one unit (s, m, h, d or w), such as freshness.max="24h"`,
          ],
       ]);
@@ -650,7 +650,7 @@ query: a_extract is pg.table('public.t') -> { select: * }
 `,
          }),
       });
-      expect(scan.findings.map((f) => f.code)).toEqual(["extract-invalid"]);
+      expect(scan.findings.map((f) => f.code)).toEqual(["extract-bad-value"]);
    });
 
    it("scopes a file to its own definitions and its imports' own, never what they import", async () => {
@@ -705,7 +705,7 @@ query: a_extract is pg.table('public.t') -> {
       // wording; the note on `elsewhere` and the misspelled route are the
       // package checks' own. Only a note that reads cleanly counts.
       expect(scan.findings.map((f) => [f.code, f.line])).toEqual([
-         ["column-invalid", 7],
+         ["column-bad-value", 7],
          ["column-unknown-key", 9],
          ["column-unparseable", 11],
       ]);
@@ -752,7 +752,7 @@ query: b_extract is pg.table('public.t') -> { select: * }
       expect(formatExtractFindings(scan.findings).split("\n")).toEqual([
          'm.malloy:1: [extract-unparseable] #(extract) on a_extract: the payload does not parse (Unterminated string), so none of its keys can be read: fix its syntax, as #(extract) into="credible.orders"',
          expect.stringMatching(
-            /^m\.malloy:5: \[extract-invalid\] #\(extract\) on b_extract: freshness\.window /,
+            /^m\.malloy:5: \[extract-bad-value\] #\(extract\) on b_extract: freshness\.window /,
          ),
       ]);
    });
@@ -787,7 +787,7 @@ query: d_extract is pg.table('public.t') -> { select: * }
             ["b_extract", "6h"],
          ]);
          // A max under its own tag's window fails the load as
-         // `extract-invalid`; under the package default, as the freshness
+         // `extract-bad-value`; under the package default, as the freshness
          // check `freshness-max-below-window`.
          expect(
             scan.findings.map((f) => [f.code, f.message]),
@@ -798,7 +798,7 @@ query: d_extract is pg.table('public.t') -> { select: * }
                '#(extract) on c_extract: freshness.max="3h" is shorter than the package default window (freshness.window="6h") in publisher.json it takes: the extract would fail before it is ever stale. Raise its freshness.max to at least 6h',
             ],
             [
-               "extract-invalid",
+               "extract-bad-value",
                "#(extract) on d_extract: freshness.max= is shorter than its freshness window (6h): an extract would fail before it is ever stale",
             ],
          ]);
@@ -1586,7 +1586,7 @@ query: a_extract is open -> { select: id }
             where,
             [
                {
-                  code: "extract-invalid",
+                  code: "extract-misplaced",
                   modelPath: "m.malloy",
                   line,
                   message: `#(extract) ${where} ${MOVE}`,
@@ -1612,7 +1612,7 @@ query: a_extract is open -> { select: id }
             what,
             [
                [
-                  "extract-invalid",
+                  "extract-misplaced",
                   "#(extract) on a view inside a join is not read: an extract annotates a named query, a view, or a source written as a query (source: s is … -> { … }), so move it onto one",
                ],
             ],

@@ -133,12 +133,12 @@ query: q is ops -> { group_by: carrier; aggregate: n }
          expect.arrayContaining([
             [
                "malformed",
-               "materialize-view-invalid",
+               "materialize-bad-value",
                '#(materialize) on view "va" of source "ops" is invalid',
             ],
             [
                "malformed",
-               "materialize-view-invalid",
+               "materialize-bad-value",
                '#(materialize) on view "vb" of source "ops" is invalid',
             ],
             [
@@ -148,12 +148,12 @@ query: q is ops -> { group_by: carrier; aggregate: n }
             ],
             [
                "malformed",
-               "materialize-view-invalid",
+               "materialize-bad-value",
                '#(materialize) on view "vd" of source "ops" is invalid',
             ],
             [
                "malformed",
-               "materialize-query-invalid",
+               "materialize-bad-value",
                '#(materialize) on query "q" is invalid',
             ],
          ]),
@@ -167,10 +167,7 @@ query: q is ops -> { group_by: carrier; aggregate: n }
          findings(c)
             .map(([, code]) => code)
             .sort(),
-      ).toEqual([
-         "materialize-query-unparseable",
-         "materialize-view-unparseable",
-      ]);
+      ).toEqual(["materialize-unparseable", "materialize-unparseable"]);
    });
 
    it("refuses a result that reads a given alone, as materialize-view-not-built and materialize-query-not-built", async () => {
@@ -201,6 +198,6 @@ query: q is ops -> { where: carrier = $CARRIER; group_by: carrier; aggregate: n 
          findings(c)
             .map(([, code]) => code)
             .sort(),
-      ).toEqual(["persist-query-unparseable", "persist-view-unparseable"]);
+      ).toEqual(["persist-unparseable", "persist-unparseable"]);
    });
 });

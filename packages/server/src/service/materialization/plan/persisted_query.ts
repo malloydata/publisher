@@ -26,8 +26,8 @@ import { Annotations } from "@malloydata/malloy";
 import {
    byCodepoint,
    sigilLineOpens,
-   PERSIST_QUERY_INVALID_CODE,
-   PERSIST_QUERY_UNPARSEABLE_CODE,
+   PERSIST_BAD_VALUE_CODE,
+   PERSIST_UNPARSEABLE_CODE,
    persistAnnotationFindings,
    persistRetired,
    persistKeysRetiredFindings,
@@ -246,13 +246,13 @@ export function persistQueryProblems(
       return [
          {
             problem: `its \`#@\` line does not parse (${query.unparseable})`,
-            code: PERSIST_QUERY_UNPARSEABLE_CODE,
+            code: PERSIST_UNPARSEABLE_CODE,
          },
       ];
    }
    const invalid = (problem: string) => ({
       problem,
-      code: PERSIST_QUERY_INVALID_CODE,
+      code: PERSIST_BAD_VALUE_CODE,
    });
    const problems = persistDeclarationProblems(
       new Annotations({ blockNotes: query.notes }),

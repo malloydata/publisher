@@ -7,11 +7,13 @@
  * reads, so they silently do nothing. `#(clasification) "phi"`, `# (doc) …`,
  * `#@persist`, `# persist`, `#(persist)`, `#@ persits`.
  *
- * Every finding is a coded publish warning (`annotation-near-miss`), never a
+ * Every finding is a coded publish warning (`<route>-near-miss`, under the
+ * route it reached for), never a
  * refusal: a route that merely looks like one of ours may be another app's,
  * and the outcome rule warns on what it cannot be sure of. The one exception
  * is a near miss of a materialization route or directive (`#(materialise)`,
- * `#(extrct)`, `#@ persits`), which fails the load (`materialization-near-miss`), as a
+ * `#(extrct)`, `#@ persits`), which fails the load (`materialize-near-miss`,
+ * `extract-near-miss`, `persist-near-miss`), as a
  * misspelled gate does. The gate spellings
  * the load refuses (`collectAuthorizeNearMisses`), including a misspelled
  * gate such as `#(authorise)` (`misspelledGateRoute`), are left to that
@@ -31,7 +33,7 @@
  * (service/core/annotations/dbmeta_note.ts): any other key fails the load.
  *
  * A note whose prefix Malloy cannot route at all (`#percent`) is reported too
- * (`annotation-malformed-route`): Malloy warns at compile, but nothing carried
+ * (`annotation-unparseable`): Malloy warns at compile, but nothing carried
  * that warning to the package until now.
  *
  * Glued prefixes Publisher reads (`#(carries)["x"]`, `#"Orders`) are on their
@@ -63,7 +65,7 @@ import {
    governanceRouteOf,
    isIndexFamilyNote,
    marksAgentHidden,
-   MATERIALIZATION_NEAR_MISS_CODE,
+   nearMissCode,
    MATERIALIZE_V2_ROUTES,
    payloadOfNote,
    PUBLISHER_ROUTES,
@@ -79,7 +81,7 @@ import {
    agentHiddenPlacementFinding,
    deprecatedRouteFinding,
    enforced,
-   invalidCode,
+   misplacedCode,
    misplacedRouteFindings,
    ownedTagFindings,
    statementRouteFindings,
@@ -124,23 +126,17 @@ import {
 } from "../core/annotations/retired_preaggregate";
 import { filterNoteFindings } from "../governance/filter";
 
-/** The code of a finding for an annotation that was reaching for one of Publisher's routes. */
-export const ANNOTATION_NEAR_MISS_CODE = "annotation-near-miss";
-
 /**
  * The code of the load failure for a model whose annotation walk ran out of
  * budget, so some of its notes were never checked.
  */
 export const ANNOTATION_WALK_INCOMPLETE_CODE = "annotation-walk-incomplete";
 
-/** The code of a finding for an annotation whose prefix Malloy cannot route. */
-export const ANNOTATION_MALFORMED_ROUTE_CODE = "annotation-malformed-route";
-
 /**
- * The `code` of a `compile_model` error for a misspelled gate, which the load
- * refuses ("never enforced"): the editor sees the refusal before the save.
+ * The code of a finding for an annotation whose prefix Malloy cannot route:
+ * a check across routes, so `annotation-`.
  */
-export const ANNOTATION_GATE_NEAR_MISS_CODE = "annotation-gate-near-miss";
+export const ANNOTATION_UNPARSEABLE_CODE = "annotation-unparseable";
 
 /**
  * The bracketed app routes Publisher owns, as `#(name)`, v2's and the
@@ -553,7 +549,7 @@ export function annotationNearMisses(
          findings.push({
             route: governance,
             outcome: "unservable",
-            code: ANNOTATION_NEAR_MISS_CODE,
+            code: nearMissCode(governance),
             message:
                `\`${shown(note.text)}\` is read as \`#(${governance})\`, which ` +
                `fails closed, but ${glued ? "nothing may be glued to the route" : "it is not spelled that way"}`,
@@ -600,7 +596,7 @@ export function annotationNearMisses(
             findings.push({
                route: intended.route,
                outcome: "malformed",
-               code: invalidCode(intended.route),
+               code: nearMissCode(intended.route),
                message: `\`${written}\` uses the reserved route word \`${intended.route}\``,
                rewrite: `write \`${spelled}\` (reserved: Publisher does not read it yet) or rename your tag`,
                ...where,
@@ -610,7 +606,7 @@ export function annotationNearMisses(
          findings.push({
             route: intended.route,
             outcome: "malformed",
-            code: invalidCode(intended.route),
+            code: nearMissCode(intended.route),
             message:
                `\`${written}\` is a render tag named for \`${spelled}\`, ` +
                `which nothing reads, so it does nothing`,
@@ -629,7 +625,7 @@ export function annotationNearMisses(
          findings.push({
             route: "",
             outcome: "unservable",
-            code: ANNOTATION_MALFORMED_ROUTE_CODE,
+            code: ANNOTATION_UNPARSEABLE_CODE,
             message:
                `\`${written}\` does nothing: Malloy cannot route its prefix, ` +
                `so no reader sees it`,
@@ -661,9 +657,7 @@ export function annotationNearMisses(
       findings.push({
          route: intended.route,
          outcome: materialization ? "malformed" : "unservable",
-         code: materialization
-            ? MATERIALIZATION_NEAR_MISS_CODE
-            : ANNOTATION_NEAR_MISS_CODE,
+         code: nearMissCode(intended.route),
          message: intended.glued
             ? `\`${written}\` is not read: nothing glued to ` +
               `\`${intended.spelling}\` is, so it does nothing`
@@ -706,7 +700,7 @@ export function annotationNearMisses(
 }
 
 /**
- * A `<route>-invalid` finding for each gate (`#(authorize)`,
+ * A `<route>-misplaced` finding for each gate (`#(authorize)`,
  * `#(access_filter)`) written in a view's or query's stages, before
  * `group_by:`, `nest:` or another statement there. A gate is read only on a
  * source (and refused by the gate check on a field, a view, a join or a
@@ -727,7 +721,7 @@ function gateInStageFindings(
          {
             route,
             outcome: "malformed" as const,
-            code: invalidCode(route),
+            code: misplacedCode(route),
             message:
                `\`#(${route})\` is written in a query stage${before}, ` +
                `where a gate is never read`,
@@ -740,7 +734,7 @@ function gateInStageFindings(
 }
 
 /**
- * A `<route>-invalid` finding for each gate written before a `run:`
+ * A `<route>-misplaced` finding for each gate written before a `run:`
  * statement, or in the stages of the query a `run:` writes (its own
  * `-> { … }` and the views nested in it), which nothing reads: a gate is
  * read only on a source. Notes a file wrote itself only, once each; a
@@ -784,7 +778,7 @@ export function gateBeforeRunFindings(modelDef: ModelDef): AnnotationFinding[] {
       findings.push({
          route,
          outcome: "malformed",
-         code: invalidCode(route),
+         code: misplacedCode(route),
          message: `\`#(${route})\` is written ${where}, where a gate is never read`,
          rewrite: `write it on the \`source:\` statement it is for, or remove it`,
          ...(note.at ? { at: note.at } : {}),

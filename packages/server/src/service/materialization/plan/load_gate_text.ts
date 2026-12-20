@@ -17,10 +17,8 @@ import type { AnnotationFields } from "../domain/types";
 import {
    codedLine,
    MATERIALIZATION_TABLE_COLLISION_CODE,
-   MATERIALIZE_INVALID_CODE,
-   MATERIALIZE_VIEW_INVALID_CODE,
-   PERSIST_INVALID_CODE,
-   PERSIST_VIEW_INVALID_CODE,
+   MATERIALIZE_BAD_VALUE_CODE,
+   PERSIST_BAD_VALUE_CODE,
    type AnnotationFinding,
    type PackageAnnotationFinding,
 } from "../../core/annotations/annotation_reader";
@@ -298,13 +296,13 @@ function policySourcesOf(
       .filter(([sourceID]) => declarations[sourceID])
       .map(([sourceID, source]) => ({
          ...(persistedViews[sourceID] ?? { sourceName: source.name }),
-         invalidCode: persistedViews[sourceID]
-            ? persistedViews[sourceID].spelling === "materialize"
-               ? MATERIALIZE_VIEW_INVALID_CODE
-               : PERSIST_VIEW_INVALID_CODE
-            : materializePlans?.[sourceID]
-              ? MATERIALIZE_INVALID_CODE
-              : PERSIST_INVALID_CODE,
+         invalidCode: (
+            persistedViews[sourceID]
+               ? persistedViews[sourceID].spelling === "materialize"
+               : materializePlans?.[sourceID]
+         )
+            ? MATERIALIZE_BAD_VALUE_CODE
+            : PERSIST_BAD_VALUE_CODE,
          ...(source.modelPath ? { modelPath: source.modelPath } : {}),
          ...(source.dialect ? { dialect: source.dialect } : {}),
          // So the gate can spot two sources resolving to one table.
@@ -325,7 +323,7 @@ function incrementalGateLines(
    refused: readonly IncrementalPolicySource[] = [],
 ): string[] {
    const coded = (source: IncrementalPolicySource) => (m: string) =>
-      codedLine(m, source.invalidCode ?? PERSIST_INVALID_CODE);
+      codedLine(m, source.invalidCode ?? PERSIST_BAD_VALUE_CODE);
    return [
       ...sources.flatMap((source) =>
          incrementalPolicyRejections([source]).map(coded(source)),

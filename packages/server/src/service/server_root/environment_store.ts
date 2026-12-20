@@ -193,11 +193,12 @@ import {
    packageKeyOf,
 } from "../core/registry_keys";
 import { sha256Hex, short } from "../address/digest";
+import { withFormerCodes } from "../core/annotations/former_codes";
 type ApiEnvironment = components["schemas"]["Environment"];
 type ApiConnection = components["schemas"]["Connection"];
 /** A load failure's `codes`, when its message carries any (`[code]` lines). */
 function codesField(message: string): { codes?: string[] } {
-   const codes = codesOfLines(message);
+   const codes = withFormerCodes(codesOfLines(message));
    return codes.length > 0 ? { codes } : {};
 }
 

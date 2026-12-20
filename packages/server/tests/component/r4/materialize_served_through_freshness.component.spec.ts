@@ -104,7 +104,7 @@ source: ext is daily extend { dimension: z is 1 }
       fixture = await loader.bind();
       expect(
          (fixture.pkg.getPackageMetadata().warnings ?? []).some(
-            (w) => w.code === "freshness-key-unknown",
+            (w) => w.code === "annotation-retired-key",
          ),
       ).toBe(true);
    }, 120_000);
@@ -118,6 +118,6 @@ source: ext is daily extend { dimension: z is 1 }
 source: ext is daily extend { dimension: z is 1 }
 `,
          }),
-      ).rejects.toThrow(/Source "ext" is invalid[\s\S]*persist-invalid/);
+      ).rejects.toThrow(/Source "ext" is invalid[\s\S]*persist-bad-value/);
    }, 120_000);
 });

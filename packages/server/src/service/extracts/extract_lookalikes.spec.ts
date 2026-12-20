@@ -119,9 +119,7 @@ describe("a package with no extract, and text that looks like one", () => {
    it("fails the load on a malformed #(extract), a near miss of the route", async () => {
       await expect(
          install({ "m.malloy": `#(extract into="duckdb.x")\n${MODEL}` }),
-      ).rejects.toThrow(
-         /did you mean `#\(extract\)`\?.*\[materialization-near-miss\]/,
-      );
+      ).rejects.toThrow(/did you mean `#\(extract\)`\?.*\[extract-near-miss\]/);
    });
 
    it("fails the load on a misspelled #(column), naming its file and line", async () => {
@@ -130,7 +128,7 @@ describe("a package with no extract, and text that looks like one", () => {
             "m.malloy": `${MODEL}source: q is t -> {\n  select:\n    #(colum) compare="exact"\n    a\n}\n`,
          }),
       ).rejects.toThrow(
-         /^m\.malloy line 4: `#\(colum\) compare="exact"` is not read as `#\(column\)`, so it does nothing \(did you mean `#\(column\)`\?\); write `#\(column\)`\. \[materialization-near-miss\]$/,
+         /^m\.malloy line 4: `#\(colum\) compare="exact"` is not read as `#\(column\)`, so it does nothing \(did you mean `#\(column\)`\?\); write `#\(column\)`\. \[column-near-miss\]$/,
       );
    });
 
@@ -147,8 +145,8 @@ describe("a package with no extract, and text that looks like one", () => {
       });
       expect(message.split("\n")).toEqual([
          'm.malloy line 3: `#(column) type="int"`: `type=` is not a key `#(column)` reads, so it does nothing; remove it: #(column) reads only compare=. [column-unknown-key]',
-         'm.malloy line 13: `#(colum) compare="exact"` is not read as `#(column)`, so it does nothing (did you mean `#(column)`?); write `#(column)`. [materialization-near-miss]',
-         'm.malloy line 7: `#(column) compare="nocase"`: compare="nocase" is not read; write compare="exact" (origin, nocase, noaccent, pad and icu.<locale> are reserved), or remove the #(column) note. [column-invalid]',
+         'm.malloy line 13: `#(colum) compare="exact"` is not read as `#(column)`, so it does nothing (did you mean `#(column)`?); write `#(column)`. [column-near-miss]',
+         'm.malloy line 7: `#(column) compare="nocase"`: compare="nocase" is not read; write compare="exact" (origin, nocase, noaccent, pad and icu.<locale> are reserved), or remove the #(column) note. [column-bad-value]',
       ]);
    });
 
@@ -194,9 +192,7 @@ describe("a package with no extract, and text that looks like one", () => {
       // Four on the dimensions, one on each of the four outputs.
       expect(lines).toHaveLength(8);
       for (const line of lines) {
-         expect(line).toMatch(
-            /^m\.malloy line \d+: .*\[materialization-near-miss\]$/,
-         );
+         expect(line).toMatch(/^m\.malloy line \d+: .*\[column-near-miss\]$/);
       }
       for (const spelling of spellings) {
          expect(
@@ -219,7 +215,7 @@ describe("a package with no extract, and text that looks like one", () => {
                "m.malloy": `${MODEL}#(${route})${payload}\n${definition}\n`,
             });
             expect(message).toBe(
-               `m.malloy line 2: \`#(${route})${payload}\` is not read: nothing glued to \`#(${route})\` is, so it does nothing; put a space after \`#(${route})\`. [materialization-near-miss]`,
+               `m.malloy line 2: \`#(${route})${payload}\` is not read: nothing glued to \`#(${route})\` is, so it does nothing; put a space after \`#(${route})\`. [${route}-near-miss]`,
             );
          });
       }

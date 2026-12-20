@@ -228,7 +228,7 @@ describe("one refusal projector, for each mechanism", () => {
                { sourceName: "s", sourceID: `s@${URL}` },
                "bad key",
                {
-                  malformed: "materialize-invalid",
+                  malformed: "materialize-bad-value",
                },
             ),
             "m.malloy",
@@ -236,7 +236,7 @@ describe("one refusal projector, for each mechanism", () => {
       ).toEqual({
          route: "materialize",
          outcome: "malformed",
-         code: "materialize-invalid",
+         code: "materialize-bad-value",
          message: '#(materialize) on source "s" is invalid: bad key.',
          subject: "s",
          model: "m.malloy",
@@ -299,13 +299,13 @@ describe("one refusal projector, for each mechanism", () => {
       const view = { sourceID: `s@${URL}`, sourceName: "s", viewName: "v" };
       expect(
          refusalFinding(
-            viewRefusal(view, "unreadable", { malformed: "persist-invalid" }),
+            viewRefusal(view, "unreadable", { malformed: "persist-bad-value" }),
             "m.malloy",
          ),
       ).toEqual({
          route: "@",
          outcome: "malformed",
-         code: "persist-invalid",
+         code: "persist-bad-value",
          message:
             '#@ persist on view "v" of source "s" is invalid: unreadable.',
          subject: "s -> v",
@@ -365,7 +365,7 @@ describe("one refusal projector, for each mechanism", () => {
          refusalFinding(
             {
                kind: "rollup",
-               outcome: { malformed: "rollup-invalid" },
+               outcome: { malformed: "rollup-bad-value" },
                reason: "m1",
                sourceName: "s",
                measure: "t",
@@ -375,7 +375,7 @@ describe("one refusal projector, for each mechanism", () => {
       ).toEqual({
          route: "rollup",
          outcome: "malformed",
-         code: "rollup-invalid",
+         code: "rollup-bad-value",
          message: "m1",
          subject: "s.t",
          model: "m.malloy",

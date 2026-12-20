@@ -67,9 +67,9 @@ import { nearMissGateLines } from "./load_gate_text";
 import { modelAnnotationFindings } from "../../model/model_annotation_findings";
 import { QUERY_METADATA_INVALID_CODE } from "../domain/query_metadata_group";
 import {
-   MATERIALIZE_INVALID_CODE,
+   MATERIALIZE_BAD_VALUE_CODE,
    MATERIALIZE_NOT_BUILT_CODE,
-   PERSIST_INVALID_CODE,
+   PERSIST_BAD_VALUE_CODE,
    type PackageAnnotationFinding,
    persistRetired,
    routeDeletesKey,
@@ -1566,7 +1566,7 @@ type CollectArgs = Parameters<typeof collectModelBuildPlan>[1];
  * The model file's own `## freshness` group (or
  * `## materialization.freshness`), which is no longer read: a table's
  * freshness is its own declaration, else the package default
- * (docs/freshness.md, §3.1). Reported as `freshness-key-unknown`, a
+ * (docs/freshness.md, §3.1). Reported as `annotation-retired-key`, a
  * warning, so a file that still writes one is told rather than silently
  * ignored.
  */
@@ -1862,7 +1862,7 @@ function recordServedThroughFreshness(
 /**
  * A source served through its base's table writes its own `#@ freshness`
  * group, which no route reads as a declaration of its own: a value in it the
- * grammar refuses (`freshnessValueProblem`) is a `persist-invalid` finding,
+ * grammar refuses (`freshnessValueProblem`) is a `persist-bad-value` finding,
  * so it fails the publish and the load as on the base. Its own notes only:
  * the base's line is checked where the base is planned.
  */
@@ -1882,7 +1882,7 @@ function addOwnFreshnessFindings(
       addAnnotationFinding(parts, {
          route: "@",
          outcome: "malformed",
-         code: PERSIST_INVALID_CODE,
+         code: PERSIST_BAD_VALUE_CODE,
          message: `${what} is invalid: \`#@\` ${problem}`,
          subject: name,
          model: modelPath,
@@ -2171,7 +2171,7 @@ async function dotDirectoryFindings(
                   materializeRefusal(
                      { sourceName: at.name, sourceID: id },
                      incoherent,
-                     { malformed: MATERIALIZE_INVALID_CODE },
+                     { malformed: MATERIALIZE_BAD_VALUE_CODE },
                   ),
                   file.modelPath,
                ),

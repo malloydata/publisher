@@ -13,7 +13,7 @@
 import { Annotations } from "@malloydata/malloy";
 import { describe, expect, it } from "bun:test";
 import {
-   PERSIST_INVALID_CODE,
+   PERSIST_BAD_VALUE_CODE,
    readRouteTag,
 } from "../../core/annotations/annotation_reader";
 import { parseRouteTag } from "../../core/annotations/motly";
@@ -75,7 +75,7 @@ describe("a freshness.window= that is not a positive duration", () => {
          expect(findings).toContainEqual(
             expect.objectContaining({
                outcome: "malformed",
-               code: PERSIST_INVALID_CODE,
+               code: PERSIST_BAD_VALUE_CODE,
                message: `\`#@ persist\` ${POSITIVE}`,
             }),
          );

@@ -165,7 +165,7 @@ describe("compile_model, package scope: dashboard and render-tag findings", () =
             (p) =>
                p.severity === "error" &&
                p.model === "dashboards/broken.malloy" &&
-               (p as { code?: string }).code !== "report-artifact-unparsed",
+               (p as { code?: string }).code !== "artifact-unparseable",
          ),
       ).toBe(true);
       expect(problems.map((p) => p.message).join("\n")).toContain(

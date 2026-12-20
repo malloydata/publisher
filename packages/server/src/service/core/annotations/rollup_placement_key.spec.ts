@@ -106,7 +106,7 @@ describe("a rollup's name= places its table", () => {
          ['NAMESPACE="analytics" freshness.window="1h"', "rollup-retired-key"],
          ['namespace="analytics" name="analytics.t"', "rollup-retired-key"],
          // A note that reads the environment fails as that first.
-         ["namespace=@env.NS", "rollup-invalid"],
+         ["namespace=@env.NS", "rollup-bad-value"],
       ]) {
          const { compiled } = await compile(
             `source: orders is ${ROWS} extend {
@@ -189,7 +189,7 @@ describe("a rollup's name= places its table", () => {
 `,
          );
          const invalid = (compiled.annotationFindings ?? []).filter(
-            (f) => f.code === "rollup-invalid",
+            (f) => f.code === "rollup-bad-value",
          );
          expect(invalid.map((f) => f.outcome)).toEqual(["malformed"]);
       });

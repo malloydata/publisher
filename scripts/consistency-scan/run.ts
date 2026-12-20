@@ -25,13 +25,13 @@ const WARNING_CODES = new Set(["annotation-deleted-key-reset", "reserved"]);
 
 /** The code the server fails a bad freshness declaration with, by where it is written. */
 const FRESHNESS_CODES: Record<string, string> = {
-  "#@ persist": "persist-invalid",
+  "#@ persist": "persist-bad-value",
   "#@ preaggregate": "preaggregate-retired",
-  "#(materialize)": "materialize-invalid",
-  "#(rollup)": "rollup-invalid",
+  "#(materialize)": "materialize-bad-value",
+  "#(rollup)": "rollup-bad-value",
   "#(preaggregate)": "preaggregate-retired",
-  "#(index)": "index-invalid",
-  "model file ##": "materialize-invalid",
+  "#(index)": "index-bad-value",
+  "model file ##": "materialize-bad-value",
 };
 /** A freshness declaration the server refuses without a code (publisher.json, a build manifest). */
 const FRESHNESS_UNCODED = "freshness-invalid";

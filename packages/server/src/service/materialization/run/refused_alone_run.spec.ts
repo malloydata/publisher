@@ -179,7 +179,7 @@ describe("a run beside a source refused alone", () => {
       const run = await build();
       expect(run.status).toBe("FAILED");
       expect(run.error).toContain("no watermark=");
-      expect(run.error).toContain("[materialize-invalid]");
+      expect(run.error).toContain("[materialize-bad-value]");
       expect(await tables()).toEqual([]);
    });
 });

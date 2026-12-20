@@ -3,7 +3,7 @@
 
 /**
  * The retired `storage=` declarations, each failing the load as
- * `storage-retired` with the `#(extract)` to write in its place
+ * the route's `-retired-key` with the `#(extract)` to write in its place
  * (docs/extracts.md, "Retired `storage=` declarations"), and the
  * hand-written `#(extract)` sources copied as a query.
  */
@@ -13,7 +13,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { scanExtracts } from "./extract_scan";
-import { generatedTableName, STORAGE_RETIRED_CODE } from "./storage_rewrite";
+import { generatedTableName, STORAGE_RETIRED_CODES } from "./storage_rewrite";
 import type { SourceRoot } from "../model/ir/source_root";
 
 const dirs: string[] = [];
@@ -60,7 +60,7 @@ const scan = (
 const hex = (modelPath: string) =>
    generatedTableName(modelPath, { name: "x" }).slice(-4);
 
-/** Each `storage-retired` finding of a scan of `files`, as `[line, message]`. */
+/** Each retired `storage=` finding of a scan of `files`, as `[line, message]`. */
 async function retired(files: Record<string, string>) {
    const s = await scan(files);
    expect(s.declarations).toEqual([]);
@@ -69,7 +69,9 @@ async function retired(files: Record<string, string>) {
       expect(s.texts?.get(rel) ?? text).toBe(text);
    }
    return s.findings
-      .filter((f) => f.code === STORAGE_RETIRED_CODE)
+      .filter((f) =>
+         (Object.values(STORAGE_RETIRED_CODES) as string[]).includes(f.code),
+      )
       .map((f) => [f.line, f.message] as const);
 }
 

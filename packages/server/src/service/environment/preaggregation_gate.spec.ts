@@ -141,7 +141,7 @@ describe("an unusable declaration FAILS the load as a 400", () => {
          }
          expect(error).toBeInstanceOf(BadRequestError);
          expect((error as Error).message).toContain('"cat"');
-         expect((error as Error).message).toContain("[rollup-not-a-measure]");
+         expect((error as Error).message).toContain("[rollup-misplaced]");
       },
       { timeout: 30000 },
    );
@@ -160,7 +160,7 @@ describe("an unusable declaration FAILS the load as a 400", () => {
          }
          expect(error).toBeInstanceOf(BadRequestError);
          expect((error as Error).message).toContain("`order_time.day`");
-         expect((error as Error).message).toContain("[rollup-unknown-grain]");
+         expect((error as Error).message).toContain("[rollup-bad-value]");
       },
       { timeout: 30000 },
    );

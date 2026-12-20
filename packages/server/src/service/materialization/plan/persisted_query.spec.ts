@@ -248,19 +248,19 @@ describe("#@ persist on a named query", () => {
          "an @env. reference on the line",
          "#@ persist name=@env.TBL",
          "@env.",
-         "persist-query-invalid",
+         "persist-bad-value",
       ],
       [
          "an incremental key",
          "#(materialize) watermark=id",
          "incremental key",
-         "materialize-query-invalid",
+         "materialize-bad-value",
       ],
       [
          'a lone refresh="incremental"',
          '#(materialize) refresh="incremental"',
          "incremental key",
-         "materialize-query-invalid",
+         "materialize-bad-value",
       ],
       [
          // Retired on a named query, named or empty: never rewritten.
@@ -279,7 +279,7 @@ describe("#@ persist on a named query", () => {
          "a line that does not parse",
          '#@ persist name="tbl',
          "does not parse",
-         "persist-query-unparseable",
+         "persist-unparseable",
       ],
    ])(
       "finds %s invalid, which fails the load, and plans nothing",

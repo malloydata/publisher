@@ -157,7 +157,7 @@ describe("notebook lint through the real server (E2E)", () => {
             [CELLS, "report-cells-removed"],
             ["notebooks/linty.malloy", "render-tag"],
             // Once, from the dashboard lint, as a reload reports it.
-            ["dashboards/artifact_unparsed.malloy", "report-artifact-unparsed"],
+            ["dashboards/artifact_unparsed.malloy", "artifact-unparseable"],
          ]);
          expect(lintOf(problems, LINTY).map((p) => p.code)).toEqual([
             "report-markdown-opener",

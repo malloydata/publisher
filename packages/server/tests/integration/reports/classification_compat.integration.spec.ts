@@ -68,7 +68,7 @@ const NEW_CODES = new Set([
    "malloynb-cell-refused",
    // A model file's `##(filters)`, a notebook filter-bar setting nothing
    // reads, which `notebooks/structure.malloy` still writes.
-   "deprecated-filters",
+   "filters-deprecated",
 ]);
 
 /** The fixture notebooks written as `run:` cells, the retired format. */

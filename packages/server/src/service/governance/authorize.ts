@@ -771,11 +771,25 @@ function guessedNearMissRoute(text: string): string {
  * surface that reports the refusal per note (`compile_model` at `file` scope).
  */
 export function gateNearMissOf(text: string): string | undefined {
+   return gateNearMiss(text)?.message;
+}
+
+/**
+ * The gate a near-miss spelling meant, and the message naming it, or
+ * `undefined` when `text` is not a gate near miss.
+ */
+export function gateNearMiss(
+   text: string,
+): { route: string; message: string } | undefined {
    const [first] = collectAuthorizeNearMissesAllRoutes([text]);
-   return first === undefined
-      ? undefined
-      : `\`${first}\` is never enforced (meant \`#(${guessedNearMissRoute(first)})\`?): ` +
-           `the model will not load until it is spelled as the gate it means`;
+   if (first === undefined) return undefined;
+   const route = guessedNearMissRoute(first);
+   return {
+      route,
+      message:
+         `\`${first}\` is never enforced (meant \`#(${route})\`?): ` +
+         `the model will not load until it is spelled as the gate it means`,
+   };
 }
 
 export function assertNoAuthorizeNearMisses(found: readonly string[]): void {

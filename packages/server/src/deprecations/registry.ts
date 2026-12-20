@@ -113,6 +113,24 @@ export const DEPRECATIONS = [
       docs: "docs/upgrading-to-0.28.md",
    },
 
+   // ── Removed in 0.30.0: the 0.28 annotation codes ──────────────────────────
+   {
+      id: "annotation-codes-renamed",
+      kind: "deprecation",
+      surface: "log-code",
+      oldForm:
+         "the 0.28 annotation finding codes (`materialize-invalid`, `<route>-view-invalid`, `materialization-near-miss`, `annotation-near-miss`, `annotation-gate-near-miss`, `storage-retired`, `deprecated-<route>` and the rest), carried in a load failure's `loadErrors[].codes` after the code that replaces each",
+      replacement:
+         "the `<route>-<problem>` code alone (docs/upgrading-to-0.29.md maps each old code to its new one)",
+      stage: "accepted",
+      deprecatedIn: "0.29.0",
+      removeIn: "0.30.0",
+      uses: [],
+      uncountedBecause:
+         "written by the server beside the new code for a client that matches an old one; nothing sends it, so there is no use to count",
+      docs: "docs/upgrading-to-0.29.md",
+   },
+
    // ── Gated, kept until 1.0.0 unless pulled forward ─────────────────────────
    {
       id: "projects-routes",

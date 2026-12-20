@@ -220,16 +220,17 @@ describe("the worker's annotation findings", () => {
          // The fixture exercises every family it was written for.
          expect([...new Set(codes)].sort()).toEqual(
             [
-               "book.malloynb:annotation-near-miss",
-               "book.malloynb:secure-invalid",
-               "lib.malloy:annotation-near-miss",
-               "model.malloy:annotation-near-miss",
+               "book.malloynb:classification-near-miss",
+               "book.malloynb:secure-misplaced",
+               "lib.malloy:classification-near-miss",
+               "model.malloy:carries-near-miss",
+               "model.malloy:classification-near-miss",
                "model.malloy:dbmeta-unparseable",
-               "model.malloy:doc-invalid",
-               "model.malloy:index-invalid",
-               "model.malloy:markdown-invalid",
-               "model.malloy:materialization-near-miss",
-               "model.malloy:secure-invalid",
+               "model.malloy:doc-near-miss",
+               "model.malloy:index-misplaced",
+               "model.malloy:markdown-misplaced",
+               "model.malloy:persist-near-miss",
+               "model.malloy:secure-misplaced",
             ].sort(),
          );
          // The notebook's finding is at its line in the file, not its cell's.
@@ -239,7 +240,7 @@ describe("the worker's annotation findings", () => {
          )!;
          const secure = hydrate(dir, book)
             .annotationNearMisses()
-            .find((f) => f.code === "secure-invalid");
+            .find((f) => f.code === "secure-misplaced");
          expect(secure?.at?.range.start.line).toBe(5);
       },
       { timeout: 60000 },
@@ -355,7 +356,7 @@ source: rolled is base extend {
       });
       expect(counts).toEqual({ hits: 0, misses: 1 });
       expect(findings).toEqual(mainThreadScan(changed));
-      expect(findings.map((f) => f.code)).not.toContain("secure-invalid");
+      expect(findings.map((f) => f.code)).not.toContain("secure-misplaced");
    });
 
    it("scans again when an import changes what the file's notes are on", async () => {

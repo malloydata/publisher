@@ -373,7 +373,7 @@ describe("notebook lint", () => {
       expect(found).toHaveLength(1);
       expect(found[0]).toMatchObject({
          line: 1,
-         code: "report-artifact-unparsed",
+         code: "artifact-unparseable",
          severity: "error",
       });
       expect(found[0].message).toStartWith(
@@ -539,7 +539,7 @@ describe("notebook lint", () => {
          expect(all(`## artifact { layout="dashboard" }\n${SOURCE}`)).toEqual([
             {
                line: 1,
-               code: "report-layout-unknown",
+               code: "artifact-bad-value",
                message:
                   'Line 1: `layout=dashboard` is not a layout Publisher knows (grid, linear), and the tag lists no tiles, so this file is not a report. Fix: write `layout="grid"` or `layout="linear"`, and list the tiles in `tiles=[…]`.',
                severity: "error",
@@ -551,7 +551,7 @@ describe("notebook lint", () => {
          const [finding] = all(
             `## artifact { layout="linear" tiles=foo }\n${SOURCE}`,
          );
-         expect(finding?.code).toBe("report-artifact-unparsed");
+         expect(finding?.code).toBe("artifact-unparseable");
          expect(finding?.severity).toBe("error");
       });
 
@@ -597,7 +597,7 @@ describe("notebook lint", () => {
             all(
                `## artifact { layout="wide" tiles=["a -> v"] }\n${SOURCE}`,
             ).map((f) => [f.code, f.severity]),
-         ).toEqual([["report-layout-unknown", "error"]]);
+         ).toEqual([["artifact-bad-value", "error"]]);
       });
    });
 
@@ -652,7 +652,7 @@ describe("notebook lint", () => {
          const found = lint(
             `## artifact { layout="linear" tiles=["intro" { kind="text" }, orders_tiles -> headline] }\n${SOURCE}${BLOCK}`,
          );
-         expect(found.map((f) => f.code)).toEqual(["report-artifact-unparsed"]);
+         expect(found.map((f) => f.code)).toEqual(["artifact-unparseable"]);
          expect(found[0].message).toContain(
             'every `source -> view` entry in `tiles` is a quoted string (`"orders_tiles -> headline"`)',
          );
@@ -879,7 +879,7 @@ describe("notebook lint", () => {
       };
       for (const root of roots) walk(root, root);
       expect(found).toEqual([
-         "dashboards-lint/dashboards/malformed.malloy report-artifact-unparsed",
+         "dashboards-lint/dashboards/malformed.malloy artifact-unparseable",
       ]);
    });
 
@@ -917,7 +917,7 @@ describe("notebook lint", () => {
          `## artifact { tiles: [a] }\n${SOURCE}`,
       );
       expect(found.map((f) => [f.code, f.severity, f.line])).toEqual([
-         ["report-artifact-unparsed", "error", 1],
+         ["artifact-unparseable", "error", 1],
       ]);
    });
 

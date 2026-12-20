@@ -155,7 +155,7 @@ describe("compile scopes (compileSource)", () => {
       );
       const { problems } = await compile("tracks.malloy", edited, "file");
       const nearMiss = problems.filter(
-         (p) => p.code === "annotation-near-miss",
+         (p) => p.code === "classification-near-miss",
       );
       expect(nearMiss).toHaveLength(1);
       expect(nearMiss[0]).toMatchObject({ severity: "warn" });
@@ -168,7 +168,7 @@ describe("compile scopes (compileSource)", () => {
          "append",
       );
       expect(
-         appended.problems.filter((p) => p.code === "annotation-near-miss"),
+         appended.problems.filter((p) => p.code === "classification-near-miss"),
       ).toEqual([]);
    });
 
@@ -178,17 +178,17 @@ describe("compile scopes (compileSource)", () => {
          "#(authorise) 'finance' = 'finance'\nsource: tracks is",
       );
       const { problems } = await compile("tracks.malloy", edited, "file");
-      const gate = problems.filter(
-         (p) => p.code === "annotation-gate-near-miss",
-      );
+      const gate = problems.filter((p) => p.code === "authorize-near-miss");
       expect(gate).toHaveLength(1);
       expect(gate[0]).toMatchObject({ severity: "error" });
       expect(gate[0]?.message).toContain("never enforced");
       expect(gate[0]?.message).toContain("(meant `#(authorize)`?)");
       // Not also reported as an ordinary near-miss warning.
-      expect(problems.filter((p) => p.code === "annotation-near-miss")).toEqual(
-         [],
-      );
+      expect(
+         problems.filter(
+            (p) => p.code?.endsWith("-near-miss") && p.severity === "warn",
+         ),
+      ).toEqual([]);
    });
 
    // The oracle is a real reload of the same text: each refusal below is the
@@ -492,7 +492,7 @@ source: events is ev -> { select: id, loaded_at }
             p.message.includes("lookback= without merge_key="),
       );
       expect(lookback).toHaveLength(1);
-      expect(lookback[0]).toMatchObject({ code: "materialize-invalid" });
+      expect(lookback[0]).toMatchObject({ code: "materialize-bad-value" });
       // With the merge key it names, the declaration is valid (the dialect
       // cannot refresh it incrementally, which refuses it alone: a warning).
       const valid = await compile(
@@ -704,7 +704,9 @@ query: x is sales -> by_n
    };
    const reloadFindings = <T extends { code?: string }>(problems: T[]) =>
       problems.filter(
-         (p) => p.code === "render-tag" || p.code?.startsWith("report-"),
+         (p) =>
+            p.code === "render-tag" ||
+            /^(report|artifact|givens|dashboard)-/.test(p.code ?? ""),
       );
    const compilePackage = async () => {
       const { CompileController } = await import(
@@ -765,7 +767,7 @@ query: x is sales -> by_n
                "the given loses any label, control, range or suggest it " +
                "declared. It still accepts values; only its presentation is " +
                "lost.",
-            code: "report-givens-tag-unparsed",
+            code: "givens-unparseable",
          },
       ]);
 
@@ -782,7 +784,7 @@ query: x is sales -> by_n
          result.problems
             .filter((p) => p.model === "dashboards/x.malloy")
             .map((p) => p.code),
-      ).toEqual(["report-artifact-unparsed"]);
+      ).toEqual(["artifact-unparseable"]);
       await expectSameAsReload(result.problems);
    });
 
@@ -791,7 +793,7 @@ query: x is sales -> by_n
          problems.filter(
             (p) =>
                p.model === "dashboards/x.malloy" &&
-               p.code === "report-artifact-unparsed",
+               p.code === "artifact-unparseable",
          );
       // The file also fails to compile, so the dashboard lint has no facts.
       await writeDashboard(

@@ -3585,7 +3585,7 @@ describe("a declaring file's text a compile on this thread reads", () => {
          ),
       ).rejects.toThrow(new ExtractUnboundError("new.malloy").message);
       expect(new ExtractUnboundError("new.malloy").message).toBe(
-         "new.malloy: [extract-invalid] declares an extract the package's load did not bind, so it is never compiled: import the file by its relative path in a plain quoted string, from a model or a notebook cell of the package",
+         "new.malloy: [extract-misplaced] declares an extract the package's load did not bind, so it is never compiled: import the file by its relative path in a plain quoted string, from a model or a notebook cell of the package",
       );
       expect(
          internalErrorToHttpError(new ExtractUnboundError("new.malloy"), {

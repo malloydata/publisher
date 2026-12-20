@@ -101,8 +101,8 @@ const SHAPES: [
 
 describe("a gate where no gate is read", () => {
    for (const [route, code] of [
-      ["authorize", "authorize-invalid"],
-      ["access_filter", "access-filter-invalid"],
+      ["authorize", "authorize-misplaced"],
+      ["access_filter", "access-filter-misplaced"],
    ] as const) {
       for (const [name, model, line, where] of SHAPES) {
          it(`#(${route}) ${name} fails the load as ${code}, with its line`, async () => {

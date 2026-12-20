@@ -469,7 +469,7 @@ describe("annotation findings on a loaded package", () => {
             const message = await loadError(
                `${RAW}source: sales is raw extend {\n  #(rollup) grain=["category"] name="analytics."\n  measure: total is amount.sum()\n}\n`,
             );
-            expect(message).toContain("[rollup-invalid]");
+            expect(message).toContain("[rollup-bad-value]");
          }, {});
       },
       { timeout: 60000 },

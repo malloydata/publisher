@@ -36,7 +36,7 @@ import {
 
 /** Every code the text lint reports (docs/reports.md, "Report findings"). */
 export const REPORT_TEXT_LINT_CODES = [
-   "report-artifact-unparsed",
+   "artifact-unparseable",
    "report-block-closed-early",
    "report-block-opener-spacing",
    "report-block-swallows-run",
@@ -47,7 +47,7 @@ export const REPORT_TEXT_LINT_CODES = [
    "report-heading-line",
    "report-kind-removed",
    "report-layout-run",
-   "report-layout-unknown",
+   "artifact-bad-value",
    "report-markdown-attached-nowhere",
    "report-markdown-block-named",
    "report-markdown-block-unnamed",
@@ -82,7 +82,7 @@ export interface NotebookLintFinding {
 export const CELLS_REMOVED = "report-cells-removed" as const;
 
 /** The code of the finding for a `layout=` value Publisher does not know. */
-export const LAYOUT_UNKNOWN = "report-layout-unknown" as const;
+export const LAYOUT_UNKNOWN = "artifact-bad-value" as const;
 
 /**
  * Why a linear tag with no `tiles` makes no report, after its `Line N:`: the
@@ -653,7 +653,7 @@ export function lintNotebookText(
             : [CELLS_REMOVED, CELLS_REMOVED_MESSAGE];
       const [parseError] = motlyParseErrors([tagText]);
       return [
-         "report-artifact-unparsed",
+         "artifact-unparseable",
          `the \`## artifact\` tag does not parse${parseError !== undefined ? ` (${parseError})` : ""}, so its properties are not read and this file is not a report. ${/\btiles\s*=/.test(tagText) ? TILE_ENTRY_FIX : "Fix: correct the tag so it parses."}`,
       ];
    }
@@ -687,7 +687,7 @@ export function lintNotebookText(
       if (parseError !== undefined) {
          add(
             tagNote.line,
-            "report-artifact-unparsed",
+            "artifact-unparseable",
             `the \`## artifact\` tag does not parse (${parseError}), so its properties are not read. ${/\btiles\s*=/.test(tagNote.text) ? TILE_ENTRY_FIX : "Fix: correct the tag so it parses."}`,
             "error",
          );
@@ -742,9 +742,9 @@ export function reportedByDashboardLint(
    dashboardFindings: readonly { model?: string; code?: string }[],
 ): boolean {
    return (
-      finding.code === "report-artifact-unparsed" &&
+      finding.code === "artifact-unparseable" &&
       dashboardFindings.some(
-         (f) => f.model === modelPath && f.code === "report-artifact-unparsed",
+         (f) => f.model === modelPath && f.code === "artifact-unparseable",
       )
    );
 }

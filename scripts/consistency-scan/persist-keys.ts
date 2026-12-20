@@ -18,16 +18,17 @@
 //   A positive `#@ persist` fails the load: with a Publisher key, the
 //   server's persistKeysRetiredFindings (annotation_reader.ts); bare,
 //   persist-retired. `storage=` on `#@ persist` or `#(materialize)`: on a
-//   source, storage-retired when it names a destination, and
-//   materialize-invalid when it names none; on a view or named query the load fails, persist-retired-key
+//   source, the route's -retired-key (persist-retired-key or
+//   materialize-retired-key) when it names a destination, and
+//   materialize-bad-value when it names none; on a view or named query the load fails, persist-retired-key
 //   or materialize-retired-key. `#(materialize)` on a source: a key outside
 //   its closed set, deleted or written (`-bogus`, `bogus=`), is
 //   materialize-unknown-key, and a retired one written is
 //   materialize-retired-key (readRouteTag); deleting a key it reads or has
 //   retired declares nothing. On each `#(rollup)` declaration (a line, with
 //   any line that only deletes keys beside it: routeDeclarations): a
-//   non-empty value is storage-retired, a load failure;
-//   `storage=""` is rollup-invalid. On every route, a `key=` after a `-key`
+//   non-empty value is rollup-retired-key, a load failure;
+//   `storage=""` is rollup-bad-value. On every route, a `key=` after a `-key`
 //   deleted it is annotation-deleted-key-reset, a warning
 //   (deletedKeyResets). The retired `#(preaggregate)` and
 //   `#@ preaggregate` fail the load whatever they hold, which
@@ -101,6 +102,7 @@ function scanFile(file: string, out: Finding[]): void {
       route: string,
       notesOnRoute: readonly PlacedNote[],
       invalidCode: string,
+      retiredCode: string,
     ) => {
       const tag = routeTag(notesOnRoute, route);
       if (!tag?.has("storage")) return;
@@ -108,17 +110,13 @@ function scanFile(file: string, out: Finding[]): void {
       if (declaration.emptyStorageOf(tag)) {
         push(note, invalidCode, EMPTY_STORAGE_REWRITE);
       } else {
-        push(
-          note,
-          "storage-retired",
-          EXTRACT_REWRITE(declaration.storageOf(tag)),
-        );
+        push(note, retiredCode, EXTRACT_REWRITE(declaration.storageOf(tag)));
       }
     };
 
     const sigil = onRoute("@");
     if (placement === "source" && routeTag(sigil, "@")?.has("persist")) {
-      sourceStorage("@", sigil, "materialize-invalid");
+      sourceStorage("@", sigil, "materialize-bad-value", "persist-retired-key");
     }
     const keyed = persistKeyFindings(group);
     for (const f of keyed) {
@@ -153,7 +151,12 @@ function scanFile(file: string, out: Finding[]): void {
       ).findings) {
         push(materialize[0], f.code, f.rewrite ?? f.message);
       }
-      sourceStorage("materialize", materialize, "materialize-invalid");
+      sourceStorage(
+        "materialize",
+        materialize,
+        "materialize-bad-value",
+        "materialize-retired-key",
+      );
     }
 
     // Each `#(rollup)` line is its own rollup, a line that only deletes
@@ -166,11 +169,11 @@ function scanFile(file: string, out: Finding[]): void {
       if (!tag?.has("storage")) continue;
       const note = noteSetting(rollup, "rollup", ["storage"]);
       if (declaration.emptyStorageOf(tag)) {
-        push(note, "rollup-invalid", 'remove storage="": it names nothing');
+        push(note, "rollup-bad-value", 'remove storage="": it names nothing');
       } else {
         push(
           note,
-          "storage-retired",
+          "rollup-retired-key",
           "remove storage=: the rollup is built in its base's own warehouse",
         );
       }
