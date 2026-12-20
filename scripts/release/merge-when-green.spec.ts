@@ -8,10 +8,12 @@ import { describe, expect, it } from "bun:test";
 import {
   approvedAtHead,
   checksVerdict,
+  isTransient,
   mergeWhenGreen,
   ownersOf,
   parseArgs,
   parseCodeowners,
+  requiredContexts,
 } from "./merge-when-green.mjs";
 
 const HEAD = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
@@ -111,49 +113,94 @@ describe("checksVerdict", () => {
 type Fixture = {
   state?: string;
   head?: string;
+  base?: string;
   checks?: unknown[];
   files?: string[];
   reviews?: unknown[];
   comments?: unknown[];
   mergeStatus?: number;
   filesStatus?: number;
+  /** The ruleset's required contexts; default ["ci"]. */
+  required?: string[];
+  /** Workflow runs for the head; `sleep` finishes them. */
+  runs?: { name: string; status: string }[];
+  /** This many gh calls fail with a DNS error before any answers. */
+  outage?: number;
+  /** The merge call answers 502, and the merge lands anyway. */
+  mergeLost?: boolean;
 };
 
-/** A fake gh answering from recorded JSON; records the merge calls. */
+/** A fake gh answering from recorded JSON; records every call and the merge calls. */
 function fakeGh(fx: Fixture, headSequence?: string[]) {
   const merges: string[][] = [];
+  const calls: string[][] = [];
   let views = 0;
   const gh = (args: string[]) => {
+    calls.push(args);
     const [, sub] = args;
     const fields = args[args.indexOf("--json") + 1];
     const out = (v: unknown) => ({ status: 0, stdout: JSON.stringify(v), stderr: "" });
+    if (fx.outage) {
+      fx.outage--;
+      return { status: 1, stdout: "", stderr: "error connecting to api.github.com: dial tcp: lookup api.github.com: ENOTFOUND" };
+    }
     if (args[0] === "pr" && args[1] === "merge") {
       merges.push(args);
+      if (fx.mergeLost) {
+        fx.state = "MERGED";
+        return { status: 1, stdout: "", stderr: "HTTP 502: Bad Gateway (https://api.github.com/graphql)" };
+      }
       return { status: fx.mergeStatus ?? 0, stdout: "", stderr: "" };
+    }
+    if (args[0] === "api" && args[1].includes("/rulesets/")) {
+      return out({
+        name: "main-2",
+        rules: [
+          { type: "pull_request" },
+          { type: "required_status_checks", parameters: { required_status_checks: (fx.required ?? ["ci"]).map((context) => ({ context })) } },
+        ],
+      });
     }
     if (args[0] === "api") {
       return fx.filesStatus
         ? { status: fx.filesStatus, stdout: "", stderr: "406" }
         : { status: 0, stdout: (fx.files ?? []).map((f) => (f.includes("<-") ? f.split("<-").join("\t") : `${f}\t`)).join("\n"), stderr: "" };
     }
+    if (args[0] === "run" && sub === "list") return out(fx.runs ?? []);
     if (sub === "checks") return { status: 8, stdout: JSON.stringify(fx.checks ?? []), stderr: "" };
     if (fields === "headRefOid") return out({ headRefOid: headSequence?.[views++] ?? fx.head ?? HEAD });
-    if (fields === "state,headRefOid") return out({ state: fx.state ?? "OPEN", headRefOid: headSequence?.[Math.min(views, headSequence.length - 1)] ?? fx.head ?? HEAD });
+    if (fields === "state,headRefOid,baseRefName") {
+      return out({
+        state: fx.state ?? "OPEN",
+        headRefOid: headSequence?.[Math.min(views, headSequence.length - 1)] ?? fx.head ?? HEAD,
+        baseRefName: fx.base ?? "main",
+      });
+    }
     if (fields === "reviews,comments") return out({ reviews: fx.reviews ?? [], comments: fx.comments ?? [] });
     throw new Error(`unexpected gh ${args.join(" ")}`);
   };
-  return { gh, merges };
+  return { gh, merges, calls };
 }
 
 const pass = [{ name: "ci", bucket: "pass", startedAt: "2026-12-20T10:00:00Z" }];
-async function run(fx: Fixture, opts: { dryRun?: boolean; heads?: string[] } = {}) {
-  const { gh, merges } = fakeGh(fx, opts.heads);
+async function run(
+  fx: Fixture,
+  opts: { dryRun?: boolean; heads?: string[]; base?: string; afterSleep?: (fx: Fixture) => void } = {},
+) {
+  const { gh, merges, calls } = fakeGh(fx, opts.heads);
   const lines: string[] = [];
+  const sleeps: number[] = [];
   const result = await mergeWhenGreen({
-    prs: [7], gh, rules, dryRun: opts.dryRun, log: (l: string) => lines.push(l),
-    sleep: async () => { fx.checks = pass; }, interval: 0,
+    prs: [7], gh, rules, dryRun: opts.dryRun, base: opts.base, log: (l: string) => lines.push(l),
+    sleep: async (ms: number) => {
+      sleeps.push(ms);
+      if (sleeps.length > 50) throw new Error("never settled");
+      if (opts.afterSleep) opts.afterSleep(fx);
+      else fx.checks = pass;
+    },
+    interval: 1,
   });
-  return { result, merges, lines: lines.join("\n") };
+  return { result, merges, calls, sleeps, lines: lines.join("\n") };
 }
 
 describe("mergeWhenGreen", () => {
@@ -224,11 +271,160 @@ describe("mergeWhenGreen", () => {
   });
 });
 
+describe("1. the pinned head", () => {
+  it("merges with --match-head-commit at the head it pinned", async () => {
+    const r = await run({ checks: pass, files: ["README.md"] });
+    expect(r.merges[0].slice(-2)).toEqual(["--match-head-commit", HEAD]);
+  });
+  it("never merges a head pushed after pinning", async () => {
+    const r = await run({ checks: [{ name: "ci", bucket: "pending" }], files: ["README.md"] }, { heads: [HEAD, OLD, OLD] });
+    expect(r.merges).toEqual([]);
+    expect(r.lines).toContain(`head moved from ${HEAD.slice(0, 10)} to ${OLD.slice(0, 10)}`);
+  });
+});
+
+describe("2. every context the ruleset requires, by name", () => {
+  it("reads the required contexts from the ruleset", () => {
+    const { gh } = fakeGh({ required: ["DCO", "npx test"] });
+    expect(requiredContexts(gh, 28422547)).toEqual(["DCO", "npx test"]);
+  });
+  it("refuses a ruleset that requires nothing", () => {
+    const { gh } = fakeGh({ required: [] });
+    expect(() => requiredContexts(gh, 1)).toThrow("requires no status checks");
+  });
+  it("a missing required context is pending, not a pass", () => {
+    const v = checksVerdict(pass, ["ci", "DCO"]);
+    expect(v).toMatchObject({ state: "pending", names: ["DCO"] });
+  });
+  it("a skipped required context counts as passed", () => {
+    const checks = [...pass, { name: "DCO", bucket: "skipping", state: "SKIPPED", startedAt: "2026-12-20T10:00:00Z" }];
+    expect(checksVerdict(checks, ["ci", "DCO"]).state).toBe("pass");
+    expect(checksVerdict([{ name: "DCO", state: "skipped", startedAt: "x" }], ["DCO"]).state).toBe("pass");
+  });
+  it("waits for a required context that has not reported, then merges", async () => {
+    const r = await run(
+      { checks: pass, files: ["README.md"], required: ["ci", "Typecheck"] },
+      { afterSleep: (fx) => { fx.checks = [...pass, { name: "Typecheck", bucket: "pass", startedAt: "2026-12-20T11:00:00Z" }]; } },
+    );
+    expect(r.lines).toContain("required checks not yet passed or skipped: Typecheck");
+    expect(r.result.merged).toEqual([7]);
+  });
+});
+
+describe("3. queued and running workflow runs", () => {
+  it("reads no failure while a run for the head is queued, in progress or waiting", async () => {
+    for (const status of ["queued", "in_progress", "waiting"]) {
+      const stale = [{ name: "ci", bucket: "fail", startedAt: "2026-12-20T09:00:00Z" }];
+      const r = await run(
+        { checks: stale, files: ["README.md"], runs: [{ name: "Build", status }] },
+        { afterSleep: (fx) => { fx.runs = [{ name: "Build", status: "completed" }]; fx.checks = pass; } },
+      );
+      expect(r.lines).toContain("workflow runs not finished: Build");
+      expect(r.lines).not.toContain("required check failed");
+      expect(r.result.merged).toEqual([7]);
+    }
+  });
+  it("asks for the runs of the pinned head", async () => {
+    const r = await run({ checks: pass, files: ["README.md"], runs: [{ name: "Build", status: "completed" }] });
+    expect(r.calls).toContainEqual(["run", "list", "--commit", HEAD, "--limit", "100", "--json", "name,status"]);
+  });
+});
+
+describe("4. network outages", () => {
+  it("recognises DNS failures and 5xx, not ordinary errors", () => {
+    expect(isTransient({ status: 1, stdout: "", stderr: "lookup api.github.com: ENOTFOUND" })).toBe(true);
+    expect(isTransient({ status: 1, stdout: "", stderr: "HTTP 503: Service Unavailable" })).toBe(true);
+    expect(isTransient({ status: 1, stdout: "", stderr: "HTTP 404: Not Found" })).toBe(false);
+    expect(isTransient({ status: 0, stdout: "502", stderr: "" })).toBe(false);
+  });
+  it("retries through an outage with backoff, then merges", async () => {
+    const r = await run({ checks: pass, files: ["README.md"], outage: 4 });
+    expect(r.result.merged).toEqual([7]);
+    expect(r.lines).toContain("GitHub unreachable");
+    // Each consecutive outage doubles the wait.
+    expect(r.sleeps.slice(0, 3)).toEqual([2000, 4000, 8000]);
+  });
+  it("waits out an outage mid-decision instead of holding the PR", async () => {
+    const fx: Fixture = { checks: [{ name: "ci", bucket: "pending" }], files: ["README.md"] };
+    let round = 0;
+    const r = await run(fx, {
+      afterSleep: (f) => {
+        round++;
+        if (round === 1) f.outage = 1;
+        f.checks = pass;
+      },
+    });
+    expect(r.lines).toContain("7 waiting: GitHub unreachable");
+    expect(r.result).toEqual({ merged: [7], held: [] });
+  });
+  it("reports a merge whose answer was lost but which landed", async () => {
+    const r = await run({ checks: pass, files: ["README.md"], mergeLost: true });
+    expect(r.merges.length).toBe(1);
+    expect(r.result).toEqual({ merged: [7], held: [] });
+  });
+});
+
+describe("5. annotation and API surface PRs", () => {
+  const files = ["packages/server/src/mcp/tools/a.ts"];
+  it("merges with the dated Maintainer review comment from the owner at the pinned head", async () => {
+    const comments = [{ author: { login: "kylenesbit" }, body: `Maintainer review (2026-12-20): approved at head ${HEAD.slice(0, 10)}` }];
+    const r = await run({ checks: pass, files, comments });
+    expect(r.result.merged).toEqual([7]);
+  });
+  it("holds without it, or with it from another account or at another head", async () => {
+    for (const comments of [
+      [],
+      [{ author: { login: "someone" }, body: `Maintainer review (2026-12-20): approved at head ${HEAD.slice(0, 10)}` }],
+      [{ author: { login: "kylenesbit" }, body: `Maintainer review (2026-12-20): approved at head ${OLD.slice(0, 10)}` }],
+    ]) {
+      const r = await run({ checks: pass, files, comments });
+      expect(r.merges).toEqual([]);
+      expect(r.lines).toContain(`approved at head ${HEAD.slice(0, 10)}`);
+    }
+  });
+});
+
+describe("6. a failed check is reported, not retried", () => {
+  it("holds the PR, names the failed checks and points at ci:flake", async () => {
+    const checks = [
+      { name: "ci", bucket: "fail", startedAt: "2026-12-20T10:00:00Z" },
+      { name: "npx test", bucket: "cancel", startedAt: "2026-12-20T10:00:00Z" },
+    ];
+    const r = await run({ checks, files: ["README.md"], required: ["ci", "npx test"] });
+    expect(r.merges).toEqual([]);
+    expect(r.result.held).toEqual([7]);
+    expect(r.lines).toContain("required check failed: ci; npx test");
+    expect(r.lines).toContain("ci:flake");
+    expect(r.sleeps).toEqual([]);
+    expect(r.calls.some((c) => c[0] === "run" && c[1] === "rerun")).toBe(false);
+  });
+});
+
+describe("--base", () => {
+  it("refuses a PR into another branch", async () => {
+    const r = await run({ checks: pass, files: ["README.md"], base: "release/0.29" });
+    expect(r.merges).toEqual([]);
+    expect(r.lines).toContain("targets release/0.29, not main");
+  });
+  it("into release/*, refuses until #2912's marker format lands", async () => {
+    const r = await run({ checks: pass, files: ["README.md"], base: "release/0.29" }, { base: "release/0.29" });
+    expect(r.merges).toEqual([]);
+    expect(r.lines).toContain("#2912");
+    expect(r.calls.some((c) => c[0] === "api" && c[1].includes("/rulesets/"))).toBe(false);
+  });
+});
+
 describe("parseArgs", () => {
   it("reads PR numbers and flags", () => {
     expect(parseArgs(["--dry-run", "1", "2"])).toMatchObject({ dryRun: true, prs: [1, 2] });
     expect(() => parseArgs([])).toThrow();
     expect(() => parseArgs(["x"])).toThrow();
+  });
+  it("reads --base main or release/<minor> only", () => {
+    expect(parseArgs(["1"]).base).toBe("main");
+    expect(parseArgs(["--base", "release/0.29", "1"]).base).toBe("release/0.29");
+    for (const b of ["develop", "toString", "release/a/b"]) expect(() => parseArgs(["--base", b, "1"])).toThrow("--base");
+    expect(() => parseArgs(["--base"])).toThrow();
   });
 });
 

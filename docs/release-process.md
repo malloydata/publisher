@@ -35,7 +35,12 @@ Changes to the annotation surface and the API surface need the maintainer's revi
 [`.github/CODEOWNERS`](../.github/CODEOWNERS), which lists exactly those files.
 
 An agent merges with `node scripts/release/merge-when-green.mjs <pr>...`. It pins each PR's head,
-waits for the required checks, and merges with `--squash --admin --match-head-commit`. If a changed
+waits while any workflow run for that head is queued, running or waiting, then waits until every
+check the `main-2` ruleset requires has reported by name and passed or was skipped, and merges with
+`--squash --admin --match-head-commit`. A failed required check holds the PR and exits 1 naming it,
+with no rerun: a flake gets its `ci:flake` issue first. A GitHub outage is retried with backoff.
+`--base` names the target branch (default `main`); `--base release/<minor>` refuses until #2912's
+reviewer marker is on main. If a changed
 file matches a CODEOWNERS pattern it holds the PR until the code owner approved that same head, by a
 review on the commit or by a PR comment that starts with `Maintainer review` and contains
 `approved at head <first 10 characters of the sha>`. A new push makes an old approval void.
