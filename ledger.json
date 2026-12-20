@@ -254,11 +254,17 @@
         "issue": 2227
       },
       "doneCheck": "hold-release set; comment on #2227 that 0.28.3 releases in two hours unless held",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "comment": "https://github.com/malloydata/publisher/issues/2227#issuecomment-7896633046",
+        "releaseAfter": "2026-12-21T01:23Z"
+      },
+      "evidence": [
+        "hold-release set",
+        "announced with macOS waiver and maintainer-read line"
+      ]
     },
     {
       "id": "release",
