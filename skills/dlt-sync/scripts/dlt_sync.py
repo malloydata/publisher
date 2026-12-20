@@ -10,7 +10,7 @@
     dlt_sync.py run   <file.py>:<source> [same] [--sync S] [--admin URL] [--api URL] [--environment E] [--connection C] [--catalog C] [--network N]
     dlt_sync.py reset <sync> [--admin URL] [--catalog C]
     dlt_sync.py sync                       (Publisher's child: one RunInput line on stdin, NDJSON events on stdout)
-    dlt_sync.py manifest                   (the built-in sources' manifest as JSON on stdout; the planned -dlt image keeps it in builtins.json)
+    dlt_sync.py manifest                   (the built-in sources' manifest as JSON on stdout)
 
 `check` runs the same code `sync` does, over a temporary staging directory; it needs no Publisher.
 `run` pulls the source in this process the same way and commits each range through Publisher's admin API; its progress is

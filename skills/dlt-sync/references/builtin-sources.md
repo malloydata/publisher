@@ -27,7 +27,7 @@ Every format is also held to 512 MiB of decoded bytes and read on one thread, an
 
 ## The built-ins' manifest
 
-`dlt_sync.py manifest` prints, as JSON, what each built-in's own code declares (a `MANIFEST` constant in its file, which tests hold to its source function and its streams), so a sync's form can be derived from it. The planned `-dlt` image will write it to `/opt/dlt/skill/builtins.json` at build, and its smoke test will hold the file equal to what the command prints in the image and in this checkout.
+`dlt_sync.py manifest` prints, as JSON, what each built-in's own code declares (a `MANIFEST` constant in its file, which tests hold to its source function and its streams), so a sync's form can be derived from it.
 
 ```json
 {"schema": 1, "builtins": [{
