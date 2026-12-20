@@ -111,12 +111,13 @@ Where it is enforced (`packages/server/src/service/model/annotation_near_miss.ts
   `annotation-near-miss` warning, because a route that merely looks like one of Publisher's may be
   another app's. A misspelled gate (`#(authorise)`) is refused by the gate check itself.
 
-**Given helper text follows the rule.** A given's description is presentation, so it is the bare
-tag `# description="…"`, which the server returns as `Given.description` and the report builder
-writes. `#(description="…")` is an app route that does not exist: for a value of more than one word
-Malloy reports `malformed-route`, and it is listed as deprecated in
-[publisher-v1.md](publisher-v1.md#model-annotations). See [givens](givens.md#annotations) for
-which spelling the Console's given control renders today.
+**Given helper text is a description.** A given is described the way every other object is, with
+`#(doc)`, the one author-written description; its control tags (`label`, `control`, `range_min`,
+`range_max`, `suggest`) stay bare `#` tags. The older bare tag `# description="…"`, which the server
+returns as `Given.description`, is still read when there is no `#(doc)`. `#(description="…")` is an
+app route that does not exist: for a value of more than one word Malloy reports `malformed-route`,
+and it is listed as deprecated in [publisher-v1.md](publisher-v1.md#model-annotations). See
+[givens](givens.md#annotations).
 
 **Not yet.**
 

@@ -11,6 +11,8 @@ import { readReportTagOfText } from "./reportTag";
 import { parseMalloy, parseRefused } from "./malloyTree";
 import { queryTile } from "./testing/fixtures";
 import { tileKey } from "./document";
+import { localGivenSpec } from "./localGiven";
+import { givenHelperText } from "../given/utils";
 import { newNotebookSource } from "../DocumentCreate/newNotebook";
 
 const REPO = path.resolve(import.meta.dir, "../../../../..");
@@ -738,6 +740,32 @@ source: a is one extend {
             rangeMax: 250,
          },
       ]);
+   });
+
+   it("keeps a given's other notes, such as its #(doc) helper text, as written", async () => {
+      const doc = await read(`##! experimental.givens
+## artifact { title="T" tiles=["a -> x"] }
+import { one } from "../m.malloy"
+
+#(doc) Narrow to one category
+# label="Category"
+given: CATEGORY :: filter<string> is f''
+
+source: a is one extend {
+  view: x is vx + { where: category ~ $CATEGORY }
+}`);
+      expect(doc.localGivens).toEqual([
+         {
+            name: "CATEGORY",
+            type: "filter<string>",
+            default: "f''",
+            label: "Category",
+            annotations: ["#(doc) Narrow to one category"],
+         },
+      ]);
+      expect(givenHelperText(localGivenSpec(doc.localGivens![0]))).toBe(
+         "Narrow to one category",
+      );
    });
 
    it("reads both spellings from one file, in file order", async () => {
