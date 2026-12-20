@@ -19,9 +19,7 @@ const TRANSLATOR_FRAME = /[\\/]@malloydata[\\/]malloy[\\/]dist[\\/]lang[\\/]/;
  * as the caller's mistake calls this first. The package-load worker must call
  * it BEFORE serializing, because the check reads the stack.
  */
-export function translatorInvariantProblem(
-   error: unknown,
-): LogMessage | undefined {
+function translatorInvariantProblem(error: unknown): LogMessage | undefined {
    if (!(error instanceof Error) || error instanceof MalloyError) {
       return undefined;
    }
