@@ -348,8 +348,7 @@ export function planModelPersistedViews(
 /**
  * The views whose own statement writes a positive `#@ persist` (never
  * `#@ -persist`, nor `#(materialize)`), of the sources `declaredHere`
- * accepts: each is deprecated (`persistDirectiveDeprecated`), whether it is
- * planned or refused.
+ * accepts: each fails the load (`persistRetired`).
  */
 export function persistDirectiveViews(
    modelDef: unknown,

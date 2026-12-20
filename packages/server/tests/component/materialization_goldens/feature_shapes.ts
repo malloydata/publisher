@@ -137,13 +137,13 @@ source: orders is orders_raw extend {
   measure:
     n is count()
     total is amount.sum()
-  #@ persist
+  #(materialize)
   view: by_region is { group_by: region; aggregate: n, total }
   #(materialize) name="orders_by_status"
   view: by_status is { group_by: status; aggregate: n }
-  #@ persist
+  #(materialize)
   view: two_stage is { group_by: region; aggregate: n } -> { select: region, n; where: n > 1 }
-  #@ persist
+  #(materialize)
   view: recent is { where: created_at > now - 30 days; group_by: region; aggregate: n }
   view: plain is { group_by: status; aggregate: total }
 }
@@ -923,7 +923,7 @@ source: wide is orders_raw extend {
          "m.malloy": `##! experimental { persistence }
 import "raw.malloy"
 
-#@ persist
+#(materialize)
 source: café is orders_raw -> { group_by: region; aggregate: größe is count() } extend {
   measure: summe is größe.sum()
 }
@@ -934,7 +934,7 @@ source: 注文 is orders_raw extend {
   measure: 件数 is count()
 }
 
-#@ persist
+#(materialize)
 source: via_sql is duckdb.sql("""select * from %{ orders_raw -> { select: region, amount } }""") -> { group_by: region; aggregate: total is amount.sum() }
 `,
          ...raw,

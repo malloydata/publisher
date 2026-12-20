@@ -14,7 +14,7 @@ import {
    planPackages,
 } from "../../../test_helpers/materialization_fixture";
 import { derivePackagePlan } from "./build_plan";
-import { addressSQL, computeSourceEntityId } from "./addressing";
+import { addressSQL, plannedAddressOf } from "./addressing";
 import { compilePackageBuildPlan } from "./build_plan_compile";
 import { materializeTableName, planModelMaterialize } from "./materialize_plan";
 import { refusalFinding } from "./refusal";
@@ -87,13 +87,9 @@ source: orders is orders_raw extend {
          )!;
          expect(modelPathsIn(c)?.[sourceID]).toBe("m.malloy");
          // Addressed like any persist source.
-         expect(
-            computeSourceEntityId(
-               source,
-               c.connectionDigests,
-               targetsIn(c)?.[sourceID],
-            ),
-         ).toEqual(expect.any(String));
+         expect(plannedAddressOf(c, source.sourceID, source)).toEqual(
+            expect.any(String),
+         );
          // Built from a copy with the source's own `private` lifted, so the
          // build selects it (P3).
          expect(addressSQL(source, targetsIn(c)?.[sourceID])).toContain(
@@ -1244,10 +1240,10 @@ source: orders is orders_raw
       c: Awaited<ReturnType<typeof outcome>>["c"],
       sourceID: string,
    ) =>
-      computeSourceEntityId(
+      plannedAddressOf(
+         c,
+         sourcesIn(c)[sourceID].sourceID,
          sourcesIn(c)[sourceID],
-         c.connectionDigests,
-         targetsIn(c)?.[sourceID],
       );
 
    it(

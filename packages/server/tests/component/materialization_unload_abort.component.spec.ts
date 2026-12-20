@@ -56,16 +56,16 @@ const PKG = "pkg";
 const modelOn = (connection: string) => {
    const slow = `${connection}.sql("""SELECT a.range % 10 AS k, count(*) AS n FROM range(300000000) a GROUP BY 1""")`;
    return `##! experimental.persistence
-#@ persist
+#(materialize)
 source: afast is ${connection}.sql("""SELECT 1 AS k UNION ALL SELECT 2""")
 
-#@ persist
+#(materialize)
 source: slow1 is ${slow}
 
-#@ persist
+#(materialize)
 source: slow2 is ${slow}
 
-#@ persist
+#(materialize)
 source: slow3 is ${slow}
 
 #@ -persist

@@ -186,10 +186,7 @@ describe("an environment's package nodes", () => {
       await server.settle();
       const node = dev.packageNode("a")!;
       expect(node.life).toBe("live");
-      fs.appendFileSync(
-         path.join(dev.getEnvironmentPath(), "a", "model.malloy"),
-         "\n",
-      );
+      fs.appendFileSync(path.join(dev.packageRoot("a"), "model.malloy"), "\n");
       await server.packages.reloadPackage("dev", "a");
       await server.settle();
       expect(dev.packageNode("a")).toBe(node);

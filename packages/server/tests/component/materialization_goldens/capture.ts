@@ -32,6 +32,7 @@ import {
 export {
    addressesOf,
    fixedDigest,
+   fixedTextAddresses,
    type SourceAddressing,
 } from "../../../src/test_helpers/corpus_plan";
 

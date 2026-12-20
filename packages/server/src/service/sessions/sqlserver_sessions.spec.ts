@@ -21,7 +21,6 @@ import {
 } from "../connection";
 import { EnvironmentSQLServerConnection } from "../sqlserver_connection";
 import { type BrokerLimits, SessionBroker } from "./broker";
-import { sessionBroker } from "./instance";
 import { METADATA_LOCK_TIMEOUT_MS } from "./postgres_sessions";
 import { type Lane, withSessionScope } from "./scope";
 import {
@@ -38,6 +37,7 @@ import {
    type SqlServerSession,
    type TdsConnection,
 } from "./sqlserver_sessions";
+import { sessionTotals } from "../../test_helpers/session_totals";
 
 /** A tedious connection that answers every batch at once, unless told to hang. */
 class FakeTds extends EventEmitter implements TdsConnection {
@@ -334,7 +334,7 @@ describe("a refused SQL Server login", () => {
       expect((err as { pool?: { cause?: string } }).pool?.cause).toBe(
          "breaker",
       );
-      const [status] = broker.status();
+      const [status] = sessionTotals(broker);
       expect(status.breaker).toBe("open");
       expect(status.capEffective).toBe(1);
       held.release();
@@ -414,7 +414,7 @@ describe("a brokered SQL Server session", () => {
       expect(first.closed).toBe(true);
       const second = await statement(member, "query");
       expect(second).not.toBe(first);
-      expect(broker.status()[0].open).toBe(1);
+      expect(sessionTotals(broker)[0].open).toBe(1);
       await member.close();
    });
 
@@ -795,11 +795,9 @@ describe("Malloy's SQL Server connection over the broker", () => {
          );
          expect(fake.resets).toBe(1);
          expect(FakeTds.made[1].resets).toBe(1);
-         const status = sessionBroker()
-            .status()
-            .find((d) =>
-               d.connections.some((c) => c.connection === "mssql_spec"),
-            );
+         const status = sessionTotals().find((d) =>
+            d.connections.some((c) => c.connection === "mssql_spec"),
+         );
          expect(status).toMatchObject({ open: 2, inUse: 0 });
          // Malloy's own cancel (a stream it stops reading) destroys it.
          fake.hangBatches = true;
@@ -826,21 +824,17 @@ describe("Malloy's SQL Server connection over the broker", () => {
          original._poolCreate = saved;
       }
       expect(
-         sessionBroker()
-            .status()
-            .some((d) =>
-               d.connections.some((c) => c.connection === "mssql_spec"),
-            ),
+         sessionTotals().some((d) =>
+            d.connections.some((c) => c.connection === "mssql_spec"),
+         ),
       ).toBe(false);
       // Closed for good: a statement after it is refused, and joins nothing.
       const err = await connection.runRawSQL("SELECT 3").catch((e: Error) => e);
       expect((err as Error).message).toContain("is closed");
       expect(
-         sessionBroker()
-            .status()
-            .some((d) =>
-               d.connections.some((c) => c.connection === "mssql_spec"),
-            ),
+         sessionTotals().some((d) =>
+            d.connections.some((c) => c.connection === "mssql_spec"),
+         ),
       ).toBe(false);
    });
 
@@ -870,11 +864,9 @@ describe("Malloy's SQL Server connection over the broker", () => {
          { environmentName: "env_declared" },
       );
       try {
-         const entry = sessionBroker()
-            .status()
-            .find((d) =>
-               d.connections.some((c) => c.connection === "mssql_declared"),
-            );
+         const entry = sessionTotals().find((d) =>
+            d.connections.some((c) => c.connection === "mssql_declared"),
+         );
          expect(entry).toMatchObject({
             connections: [
                { environment: "env_declared", connection: "mssql_declared" },
@@ -898,11 +890,9 @@ describe("Malloy's SQL Server connection over the broker", () => {
          original._poolCreate = saved;
       }
       expect(
-         sessionBroker()
-            .status()
-            .some((d) =>
-               d.connections.some((c) => c.connection === "mssql_declared"),
-            ),
+         sessionTotals().some((d) =>
+            d.connections.some((c) => c.connection === "mssql_declared"),
+         ),
       ).toBe(false);
    });
 
@@ -993,11 +983,9 @@ describe("Malloy's SQL Server connection over the broker", () => {
          await tick();
          // Two groups, so the second is not lent the first's idle session.
          expect(FakeTds.made.length).toBe(made + 2);
-         const status = sessionBroker()
-            .status()
-            .find((d) =>
-               d.connections.some((c) => c.connection === "mssql_t_set"),
-            );
+         const status = sessionTotals().find((d) =>
+            d.connections.some((c) => c.connection === "mssql_t_set"),
+         );
          // Each connection its own pools.
          expect(status?.connections.map((c) => c.connection)).toEqual([
             "mssql_t_set",
@@ -1383,15 +1371,12 @@ describe.skipIf(!sqlserverUrl)(
                      // attention the deadline sent, which a loaded host takes
                      // its time over: wait for that, not a fixed time.
                      const inUse = () =>
-                        sessionBroker()
-                           .status()
-                           .find((d) =>
-                              d.connections.some(
-                                 (c) =>
-                                    c.connection ===
-                                    "mssql_real_deadline_paused",
-                              ),
-                           )?.inUse ?? 0;
+                        sessionTotals().find((d) =>
+                           d.connections.some(
+                              (c) =>
+                                 c.connection === "mssql_real_deadline_paused",
+                           ),
+                        )?.inUse ?? 0;
                      const giveUpAt = Date.now() + 15_000;
                      while (inUse() !== 0 && Date.now() < giveUpAt) {
                         await tick(50);
@@ -1503,13 +1488,11 @@ describe.skipIf(!sqlserverUrl)(
                )
             ).rows as { id: string }[];
             const logins = () =>
-               sessionBroker()
-                  .status()
-                  .find((d) =>
-                     d.connections.some(
-                        (c) => c.connection === "mssql_real_live_probe",
-                     ),
-                  )?.open;
+               sessionTotals().find((d) =>
+                  d.connections.some(
+                     (c) => c.connection === "mssql_real_live_probe",
+                  ),
+               )?.open;
             expect(logins()).toBe(1);
             const result = await testConnectionConfig({
                name: "mssql_real_probe_fresh",

@@ -671,6 +671,16 @@ export const runUnrecorded = <T>(
    run: (audit: QueryAudit) => Promise<T>,
 ): Promise<T> => run(mintAudit());
 
+/**
+ * Prepare, and never run, the SQL a query would run, for a preview
+ * (`/compile`'s `includeSql`, through `Model.routedSql`): it reads no data,
+ * so no caller is owed a record for it. Nothing else may call it
+ * (`access_record_audit.spec`).
+ */
+export const previewUnrecorded = <T>(
+   prepare: (audit: QueryAudit) => Promise<T>,
+): Promise<T> => prepare(mintAudit());
+
 /** The kinds whose recorded text is what the HTTP path answered (ConnectionError and its subclasses, and rejected credentials). */
 const ANSWERED_TEXT_KINDS: ReadonlySet<ErrorKind> = new Set<ErrorKind>([
    "connection",

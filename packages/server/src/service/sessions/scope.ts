@@ -70,6 +70,21 @@ export interface SessionScope {
     * as each statement asks: a load's deadline is set only once it starts.
     */
    waitUntil?: number | (() => number | undefined);
+   /**
+    * A build's: told, and awaited, as each Postgres session is lent to one
+    * of its statements, before the statement is sent, which backend will run
+    * it, so a boot after a crash can cancel a statement a dead process left
+    * running ({@link BuildBackend}). A throw fails the statement unsent.
+    */
+   onBuildSession?: (backend: BuildBackend) => Promise<void>;
+}
+
+/** A Postgres backend a build's statement runs on, as `pg_stat_activity` names it. */
+export interface BuildBackend {
+   pid: number;
+   /** `backend_start` as text: with `pid`, what names this backend and no later one. */
+   backendStart: string;
+   applicationName: string;
 }
 
 const scopes = new AsyncLocalStorage<SessionScope>();

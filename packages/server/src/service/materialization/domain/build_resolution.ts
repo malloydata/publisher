@@ -8,8 +8,11 @@
  *
  * A build reads its upstreams through the run's manifest. Each upstream
  * handle the run holds an entry for (`stored:<address>`, or an extract's
- * own handle, as the serving store keys them) resolves once
- * ({@link resolveUpstream}): bound, or refused with a code. That is the
+ * own handle, as the serving store keys them) resolves once, by the
+ * resolver serving uses under a build's policy (`resolver.ts`): the
+ * entries the run was seeded with are its facts, those it built so far its
+ * overlay ({@link buildFacts}), and the pin admits each by its connection
+ * and destination. It is bound, or refused with a code. That is the
  * build's upstream map ({@link BuildPin.upstreams}). The manifest the compiler
  * renders the build over is made from those resolutions
  * ({@link BuildPin.compilerManifest}): a bound handle's table, under its
@@ -30,7 +33,18 @@ import {
    underCompilerKeys,
    type Handle,
 } from "./binding";
+import { freshnessOf } from "./freshness";
 import { entryDestination } from "./physical_table";
+import {
+   BUILD_POLICY,
+   NO_OVERLAY,
+   resolve,
+   type HandleFacts,
+   type MovedCode,
+   type Overlay,
+   type Resolution,
+   type ResolverFacts,
+} from "./resolver";
 import type { BuildManifest, ManifestEntry } from "./types";
 
 /** What the plan says of the stored tables a build may read upstream. */
@@ -64,7 +78,13 @@ export type UpstreamRefusedCode =
    /** Its entry is a table in a storage destination. */
    | "upstream-in-destination"
    /** Its table moved since its build (the build's drift check). */
-   | "upstream-moved";
+   | MovedCode;
+
+/** Why the pin does not admit an upstream entry: every refusal but a move. */
+type AdmissionRefusal = {
+   readonly code: Exclude<UpstreamRefusedCode, MovedCode>;
+   readonly destination?: string;
+};
 
 /**
  * How Malloy files the plan's stored tables: each source's content address
@@ -86,17 +106,26 @@ export interface CompilerFiling {
  * ledger stays keyed by address. A withheld key is never handed to the
  * compiler: it would substitute one connection's table for the other's.
  *
- * Sources folded apart share one compiler key. `reached`, the persisted
- * sources the rendered source can read (by sourceID, through every
- * upstream the render may inline), decides which of them may fill it: a
- * key a reached source maps to holds only a reached source's own entry, or
- * none, never a same-SQL sibling's, whose table may be of another age.
- * Absent, the first source with an entry fills it.
+ * Sources of one SQL on one connection share one compiler key (two texts,
+ * or a `name=` placing them apart). `reached`, the persisted sources the
+ * rendered source can read (by sourceID, through every upstream the render
+ * may inline), decides which of them may fill it: a key a reached source
+ * maps to holds only a reached source's own entry, or none, never an
+ * unreached sibling's. Two reached sources of one key compute the same rows,
+ * though each table was built at its own time, so the one read may be of the
+ * other's age (D37);
+ * the first by sourceID with an entry fills it, whatever order the walk
+ * reached them in, so the build reads one table for both,
+ * deterministically, and its `builtFrom` names that one. `prefer` (the
+ * addresses the build's own manifest holds) puts those first, so a render
+ * over a fuller manifest picks the table the build reads, never an
+ * excluded sibling's. Absent, the first source with an entry fills it.
  */
 export function fileForCompiler<M extends BuildManifest>(
    given: M,
    filing: CompilerFiling,
    reached?: ReadonlySet<string>,
+   prefer?: ReadonlySet<string>,
 ): M {
    const withheld = filing.withheldKeys ?? new Set<string>();
    const kept =
@@ -116,12 +145,19 @@ export function fileForCompiler<M extends BuildManifest>(
    const claimed = new Set<string>();
    if (reached !== undefined) {
       const filled = new Set<string>();
-      for (const sourceID of reached) {
+      const preferred = (id: string) => {
+         const address = filing.addressBySourceId[id];
+         return prefer && address !== undefined && prefer.has(address) ? 0 : 1;
+      };
+      const ordered = [...reached].sort(
+         (a, b) => preferred(a) - preferred(b) || (a < b ? -1 : a > b ? 1 : 0),
+      );
+      for (const sourceID of ordered) {
          const key = filing.compilerKeyBySourceId[sourceID];
          const address = filing.addressBySourceId[sourceID];
          if (key === undefined || address === undefined) continue;
          claimed.add(key);
-         if (!(address in full.entries)) continue;
+         if (!(address in full.entries) || filled.has(key)) continue;
          filled.add(key);
          if (key !== address) {
             entries[key] = full.entries[address];
@@ -176,24 +212,30 @@ export function refusedForConnection(r: UpstreamResolution): boolean {
 }
 
 /**
- * The upstream entry at `address`, resolved: refused when sources on two
- * connections share the address, when it was built on a connection none of
- * them is on, when it names no connection while another configured one may
- * share its connection's digest, or when it is a table in a storage
- * destination; else bound. An address the plan does not know, or a run
- * with no plan, binds any warehouse entry the connection checks pass.
+ * A run's upstream entry, as the pin reads it: its table, and its age. The
+ * window is the one a bind stamped on the entry (the host's own
+ * `freshnessWindowSeconds` on a manifest entry is no longer read).
  */
-export function resolveUpstream(
+type UpstreamEntry = Pick<
+   ManifestEntry,
+   "destination" | "storageDestinationName" | "connectionName" | "dataAsOf"
+> & { freshnessWindowSeconds?: number };
+
+/**
+ * Why the pin does not admit the upstream entry at `address`: sources on
+ * two connections share the address, it was built on a connection none of
+ * them is on, it names no connection while another configured one may
+ * share its connection's digest, or it is a table in a storage
+ * destination. An address the plan does not know, or a run with no plan,
+ * admits any warehouse entry the connection checks pass.
+ */
+function admitUpstream(
    address: string,
-   entry: Pick<
-      ManifestEntry,
-      "destination" | "storageDestinationName" | "connectionName"
-   >,
+   entry: UpstreamEntry,
    facts: UpstreamFacts,
-): UpstreamResolution {
+): AdmissionRefusal | undefined {
    const destination = entryDestination(entry);
-   const refused = (code: UpstreamRefusedCode): UpstreamResolution => ({
-      state: "refused",
+   const refused = (code: AdmissionRefusal["code"]): AdmissionRefusal => ({
       code,
       ...(destination ? { destination } : {}),
    });
@@ -220,7 +262,84 @@ export function resolveUpstream(
    // A destination's table is never a warehouse build's, whether or not
    // the plan knows its address.
    if (destination) return refused("upstream-in-destination");
-   return { state: "bind" };
+   return undefined;
+}
+
+/**
+ * One upstream entry as the resolver's facts: one table, admitted by
+ * {@link admitUpstream}, aged at `ageAt` by its own bound (a build's
+ * policy never ages it: its reader's window was applied when the run was
+ * planned), and `moved` when its table moved since its build.
+ */
+function entryFacts(
+   address: string,
+   entry: UpstreamEntry,
+   facts: UpstreamFacts,
+   moved: boolean,
+   ageAt: Date | undefined,
+): HandleFacts<AdmissionRefusal> {
+   return {
+      tables: [
+         {
+            age: () => {
+               if (ageAt === undefined) {
+                  throw new Error(
+                     "a build's pin ages no upstream: its reader's window was applied when the run was planned",
+                  );
+               }
+               const window = entry.freshnessWindowSeconds;
+               return freshnessOf(
+                  {
+                     dataAsOf: entry.dataAsOf,
+                     ...(typeof window === "number"
+                        ? { freshnessWindowSeconds: window }
+                        : {}),
+                  },
+                  ageAt,
+               );
+            },
+            admit: () => admitUpstream(address, entry, facts),
+         },
+      ],
+      ...(moved ? { moved: true } : {}),
+   };
+}
+
+/**
+ * The resolver's resolution as a build's pin reads it: a table read is
+ * bound, whatever its age; a refusal keeps its code and destination; a
+ * handle answered live (no entry to read) is undefined.
+ */
+function asUpstream(
+   r: Resolution<AdmissionRefusal>,
+): UpstreamResolution | undefined {
+   if (r.state === "bind") return { state: "bind" };
+   if (r.state === "live") return undefined;
+   return r as UpstreamResolution;
+}
+
+/**
+ * The upstream entry at `address`, resolved alone by a build's policy
+ * ({@link resolve}): refused when the pin does not admit it
+ * ({@link admitUpstream}); else bound.
+ */
+export function resolveUpstream(
+   address: string,
+   entry: UpstreamEntry,
+   facts: UpstreamFacts,
+): UpstreamResolution {
+   const handle = storedHandle(address);
+   const one = entryFacts(address, entry, facts, false, undefined);
+   return (
+      asUpstream(
+         resolve(
+            handle,
+            { at: (h) => (h === handle ? one : undefined) },
+            NO_OVERLAY,
+            BUILD_POLICY,
+         ),
+      ) ?? { state: "bind" }
+   );
 }
 
 /**
@@ -368,7 +487,8 @@ export interface BuildPin {
     * The manifest the compiler renders the build over: {@link manifestOf},
     * filed under the compiler's keys ({@link fileForCompiler}) by the
     * filing the pin was given, with `reached` claiming the keys its
-    * sources map to.
+    * sources map to. A render with `as` files a key siblings share from
+    * the entry the pin itself binds, so it reads the table the build reads.
     */
    compilerManifest<M extends Quoted>(
       quoted: M,
@@ -382,41 +502,73 @@ function isExtract(entry: object): boolean {
    return (entry as { extract?: unknown }).extract != null;
 }
 
+/** The run's upstream entries split as the resolver reads them. */
+export interface BuildFacts {
+   /** The handle of each entry, by address, in the run's order. */
+   readonly handles: ReadonlyMap<string, Handle>;
+   /** The entries the run was seeded with. */
+   readonly facts: ResolverFacts<AdmissionRefusal>;
+   /** The entries this run built, read over {@link facts}. */
+   readonly overlay: Overlay<AdmissionRefusal>;
+}
+
 /**
- * Pin the run's upstream entries `entries` for one build: each resolved
- * once ({@link resolveUpstream}), and those in `moved` (their table moved
- * since its build) refused as `upstream-moved` where nothing else refuses
- * them first. `facts` may carry the plan's {@link CompilerFiling}, which
- * {@link BuildPin.compilerManifest} files by; without it nothing is filed
- * under another key.
+ * The run's upstream entries `entries` as the resolver's facts: those at
+ * an address in `builtThisRun` as the overlay, the rest as the facts,
+ * each keyed as the binding store keys handles, with those in `moved`
+ * marked moved. `ageAt` is the instant a policy that ages a build's
+ * upstreams ages them at; a build's own policy never does.
  */
-export function pinBuild(
-   entries: Readonly<
-      Record<
-         string,
-         Pick<
-            ManifestEntry,
-            "destination" | "storageDestinationName" | "connectionName"
-         >
-      >
-   >,
-   facts: UpstreamFacts & Partial<CompilerFiling>,
+export function buildFacts(
+   entries: Readonly<Record<string, UpstreamEntry>>,
+   facts: UpstreamFacts,
    moved: ReadonlyMap<string, unknown> = new Map(),
-): BuildPin {
-   // One resolution per upstream handle the run holds an entry for, keyed
-   // as the binding store keys them. Every other reader of the pin reads
-   // this map.
-   const upstreams = new Map<Handle, UpstreamResolution>();
+   builtThisRun: ReadonlySet<string> = new Set(),
+   ageAt?: Date,
+): BuildFacts {
    const handles = new Map<string, Handle>();
+   const seeded = new Map<Handle, HandleFacts<AdmissionRefusal>>();
+   const overlay = new Map<Handle, HandleFacts<AdmissionRefusal>>();
    for (const [address, entry] of Object.entries(entries)) {
       const handle = isExtract(entry)
          ? extractHandle(address)
          : storedHandle(address);
       handles.set(address, handle);
-      let r = resolveUpstream(address, entry, facts);
-      if (r.state === "bind" && moved.has(address)) {
-         r = { state: "refused", code: "upstream-moved" };
-      }
+      (builtThisRun.has(address) ? overlay : seeded).set(
+         handle,
+         entryFacts(address, entry, facts, moved.has(address), ageAt),
+      );
+   }
+   return { handles, facts: { at: (h) => seeded.get(h) }, overlay };
+}
+
+/**
+ * Pin the run's upstream entries `entries` for one build: each resolved
+ * once by a build's policy ({@link resolve}) over the entries the run was
+ * seeded with and those it built so far (`builtThisRun`), and those in
+ * `moved` (their table moved since its build) refused as `upstream-moved`
+ * where the pin does not refuse them first. `facts` may carry the plan's
+ * {@link CompilerFiling}, which {@link BuildPin.compilerManifest} files by;
+ * without it nothing is filed under another key.
+ */
+export function pinBuild(
+   entries: Readonly<Record<string, UpstreamEntry>>,
+   facts: UpstreamFacts & Partial<CompilerFiling>,
+   moved: ReadonlyMap<string, unknown> = new Map(),
+   builtThisRun: ReadonlySet<string> = new Set(),
+): BuildPin {
+   // One resolution per upstream handle the run holds an entry for, keyed
+   // as the binding store keys them. Every other reader of the pin reads
+   // this map.
+   const split = buildFacts(entries, facts, moved, builtThisRun);
+   const upstreams = new Map<Handle, UpstreamResolution>();
+   const handles = new Map<string, Handle>();
+   for (const [address, handle] of split.handles) {
+      const r = asUpstream(
+         resolve(handle, split.facts, split.overlay, BUILD_POLICY),
+      );
+      if (r === undefined) continue;
+      handles.set(address, handle);
       upstreams.set(handle, r);
    }
    /** The resolution of the run's entry at `address`, from the map. */
@@ -462,7 +614,16 @@ export function pinBuild(
       bound,
       upstreams,
       manifestOf,
+      // A counterfactual render (`as`) prefers, for a key siblings share,
+      // the table the build itself reads: the pin's own bound entries.
       compilerManifest: (quoted, reached, as) =>
-         fileForCompiler(manifestOf(quoted, as), filing, reached),
+         fileForCompiler(
+            manifestOf(quoted, as),
+            filing,
+            reached,
+            as === undefined
+               ? undefined
+               : new Set(Object.keys(manifestOf(quoted).entries)),
+         ),
    };
 }

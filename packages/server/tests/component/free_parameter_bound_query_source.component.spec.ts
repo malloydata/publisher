@@ -4,7 +4,7 @@
 /**
  * The form the `free_parameter` refusal advises: a parameterized source is
  * not stored, but a query source over a bound invocation of it is, under
- * `#(materialize)` or `#@ persist`. Each is built, and serves the rows live
+ * `#(materialize)` or `#(materialize)`. Each is built, and serves the rows live
  * gives.
  */
 

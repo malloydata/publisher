@@ -516,10 +516,10 @@ describe.skipIf(!url)("extracts, bound at load", () => {
          physicalTableName: `${address}__g${generation}`,
          destination: "credible",
          ...(dataAsOf !== null ? { dataAsOf } : {}),
+         generation,
          extract: {
             target,
             address,
-            generation,
             snapshot:
                snapshots.get(generationTable(pkg, target, generation)) ?? 0,
          },
@@ -762,7 +762,7 @@ import "a.malloy"
 #(materialize)
 source: st_over is st_reader extend { primary_key: id }
 
-#@ persist
+#(materialize)
 query: pq is st_reader -> { group_by: name }
 
 source: st_rolled is st_reader extend {
@@ -801,7 +801,7 @@ source: md_rolled_x is md_rolled extend {
 
 source: md_viewed is pg.table('public.md_src') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: by_acct is { group_by: account_id; aggregate: total; order_by: account_id }
 }
 
@@ -809,7 +809,7 @@ source: md_queried is pg.table('public.md_src') extend {
   measure: q_total is amount.sum()
 }
 
-#@ persist
+#(materialize)
 query: md_pq is md_queried -> { group_by: account_id; aggregate: q_total; order_by: account_id }
 `,
          },
@@ -1960,9 +1960,9 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
                   `b.malloy:5: [materialize-not-built] ${message}`,
                ],
                [
-                  "persist-query-not-built",
+                  "materialize-query-not-built",
                   "warn",
-                  `b.malloy:8: [persist-query-not-built] ${queryMessage}`,
+                  `b.malloy:8: [materialize-query-not-built] ${queryMessage}`,
                ],
                [
                   "rollup-not-built",

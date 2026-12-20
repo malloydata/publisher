@@ -1855,6 +1855,24 @@
          }
       ]
    },
+   "hammer/49-persist-without-flag-served-live/pwf/pwf.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.pwf_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.pwf_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ]
+   },
    "hammer/50-database-restart-survival/cs/cs.malloy": {
       "daily": [
          {
@@ -2201,6 +2219,40 @@
             "connectionName": "orders_pg",
             "kind": "table",
             "handle": "public.iob_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ]
+   },
+   "hammer/76-imported-persist-from-flagless-model/ipr/base.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ipr_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "daily_route": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ipr_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ipr_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ],
+      "report": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ipr_orders",
             "columns": ["amount", "order_date"]
          }
       ]

@@ -8,9 +8,8 @@
  *
  * - Only service/address/ builds an extract address or a text address, and
  *   hashes through address/digest.ts.
- * - `makeDigest`, the compiler's key, is called only where today's
- *   connection digests and today's stored address (until the flip) are
- *   made: an exact list, which only shrinks.
+ * - `makeDigest`, the compiler's key, is called only where connection
+ *   digests are made: an exact list, which only shrinks.
  * - No build plan reaches a caller's givens: every `getBuildTargets` call
  *   goes through `buildTargetsOf`, and no caller of it passes options, so a
  *   build reads only the `given:` defaults its text holds, which the text
@@ -151,12 +150,11 @@ describe("only the address module produces an address", () => {
       expect(hashing).toEqual(["service/address/digest.ts"]);
    });
 
-   it("calls the compiler's makeDigest only where a connection digest or today's address is made", () => {
-      // Each entry only leaves: the flip deletes today's address, and with
+   it("calls the compiler's makeDigest only where a connection digest is made", () => {
+      // Each entry only leaves: the flip deleted the SQL address, and with
       // it addressing.ts's entry.
       expect([...callsOf("makeDigest").keys()].sort()).toEqual([
          "service/connection.ts",
-         "service/materialization/plan/addressing.ts",
          "service/secret_free_digest.ts",
       ]);
    });

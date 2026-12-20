@@ -239,6 +239,7 @@
     },
     "sources": {
       "orders_day@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "orders_day"
         },
@@ -305,7 +306,7 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "cf6c2281690c971942ff332467ce619bec171da2343df93aa5ed71cc4a4bef20",
+        "sourceEntityId": "e15bc27fe191036c10c0dbab6fe3419bea6e7ea509dd3a1107308f09527d864b",
         "sourceID": "orders_day@<pkg>/m.malloy",
         "sql": "sha256:ac2da36f9ff00e31"
       }

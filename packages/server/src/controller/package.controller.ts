@@ -78,6 +78,8 @@ import {
 } from "../service/identity";
 
 type ApiPackage = components["schemas"]["Package"];
+type ApiPackageMaterializationSchedule =
+   components["schemas"]["PackageMaterializationSchedule"];
 type ApiModelEntities = components["schemas"]["ModelEntities"];
 type ApiBuildPlan = components["schemas"]["BuildPlan"];
 type ApiPackageServingState = components["schemas"]["PackageServingState"];
@@ -279,6 +281,7 @@ export class PackageController {
       inputs: { strict?: boolean; contractLocation?: string } = {},
    ): Promise<ApiPackage> {
       let metadata: ApiPackage;
+      let loaded: Package | undefined;
       let captured: ReturnType<Package["inputsAnswer"]> = {};
       if (!reload && (inputs.strict || inputs.contractLocation)) {
          throw new BadRequestError(
@@ -328,6 +331,7 @@ export class PackageController {
                versionId,
             },
          );
+         loaded = _package;
          metadata = _package.getPackageMetadata();
          // A published version also carries the package's current `latest`.
          if (metadata.versionId) {
@@ -335,7 +339,74 @@ export class PackageController {
          }
       }
 
-      return { ...metadata, ...captured };
+      return {
+         ...metadata,
+         ...captured,
+         ...(await this.scheduleOf(
+            environmentName,
+            packageName,
+            metadata,
+            loaded,
+         )),
+      };
+   }
+
+   /**
+    * The package's `materializationSchedule`: where this server's scheduler
+    * holds the schedule it declares; nothing when it declares none. Why the
+    * package disarms it is read from the package itself, which a sweep may
+    * not have reached yet; the rest from the scheduler.
+    */
+   private async scheduleOf(
+      environmentName: string,
+      packageName: string,
+      metadata: ApiPackage,
+      loaded: Package | undefined,
+   ): Promise<Pick<ApiPackage, "materializationSchedule">> {
+      const cron = metadata.materialization?.schedule;
+      if (!cron) return {};
+      const disarmed = (
+         reason: NonNullable<ApiPackageMaterializationSchedule["reason"]>,
+      ) => ({
+         materializationSchedule: {
+            cron,
+            state: "disarmed" as const,
+            reason,
+            failureStreak: 0,
+         },
+      });
+      const scheduler = this.environmentStore.materializationScheduler?.();
+      if (!scheduler) return disarmed("scheduler_off");
+      const versionId = metadata.versionId ?? undefined;
+      let reason;
+      try {
+         const pkg =
+            loaded ??
+            (await this.loadedPackage(
+               environmentName,
+               packageName,
+               versionId ? VersionRef.of(versionId) : VersionRef.LATEST,
+            ));
+         reason = pkg.materialization().scheduleDisarmedReason();
+      } catch {
+         // Unread: the scheduler's own view answers.
+         reason = undefined;
+      }
+      const target = {
+         environmentName,
+         packageName,
+         ...(versionId ? { versionId } : {}),
+      };
+      // A host's binding or an invalid policy is read fresh from the
+      // package. Which version is `latest` is the sweep's: what it recorded
+      // answers before the status snapshot's read, which may lag a move.
+      if (reason && reason !== "not_latest") return disarmed(reason);
+      const recorded = scheduler.recordedSchedule(target, cron);
+      if (recorded) return { materializationSchedule: recorded };
+      if (reason) return disarmed(reason);
+      return {
+         materializationSchedule: scheduler.scheduleStatus(target, cron),
+      };
    }
 
    /**

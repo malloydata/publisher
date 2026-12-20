@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A retired `storage="<destination>"` is rewritten to extract into the one
- * managed DuckLake connection over that destination's catalog. An unset
+ * A retired `storage="<destination>"`'s refusal names, as the connection to
+ * extract into, the one managed DuckLake connection over that destination's
+ * catalog. An unset
  * metadata schema and `public` are one catalog, so a managed connection can
  * match one destination implicitly and another exactly: the plan then builds
- * in the exact one (destinationFor). The rewrite accepts a connection only
+ * in the exact one (destinationFor). The refusal names a connection only
  * when the destination it would build in is the one `storage=` names.
  */
 import { describe, expect, it } from "bun:test";

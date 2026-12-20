@@ -5,8 +5,8 @@
 -- ==== source pv_base
 -- sourceID: pv_base@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: cca1df00b9373e067e5ea94d46dc1396e1ca1d6841cf3b625670efbda19b4da2
--- compiler key: cca1df00b9373e067e5ea94d46dc1396e1ca1d6841cf3b625670efbda19b4da2 (the sourceEntityId)
+-- sourceEntityId: 0c3490a62a64f445d3a71f73c498af9558d13c753a936c41ee26bcef8a6b1ff2
+-- compiler key: cca1df00b9373e067e5ea94d46dc1396e1ca1d6841cf3b625670efbda19b4da2
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -35,8 +35,8 @@ FROM __stage0 as base
 -- sourceID: pv_base__by_region__view@<pkg>/m.malloy.persist-view.malloy
 -- connection: duckdb
 -- reads: pv_base@<pkg>/m.malloy
--- sourceEntityId: a634b528cb34b67c79aaa476de57cdfa5f64b1c47abd877843a927606a776a4b
--- compiler key: a634b528cb34b67c79aaa476de57cdfa5f64b1c47abd877843a927606a776a4b (the sourceEntityId)
+-- sourceEntityId: 0239e8d305b59ffa9d3c0540ed2a52b15420312b51dc5311e8cf1945092cd848
+-- compiler key: a634b528cb34b67c79aaa476de57cdfa5f64b1c47abd877843a927606a776a4b
 -- build SQL:
 WITH __stage0 AS (
   SELECT 

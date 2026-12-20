@@ -22,7 +22,6 @@
 
 import { mkSourceID, parseSourceID } from "../../service/source_identity";
 import { isSourceDef, type ModelDef } from "@malloydata/malloy";
-import { createHash } from "crypto";
 import { isIndexNote, marksSecure } from "../../service/annotation_reader";
 import { indexPolicyOf } from "../../service/index_note";
 import type { Relationship } from "@malloydata/malloy-interfaces";
@@ -51,6 +50,7 @@ import {
    accessFilterTerms,
    isUnconditionalDenyAuthorize,
 } from "../../service/entities/access_gates";
+import { sha256Hex } from "../../service/address/digest";
 
 type NodeKind = Entity["kind"];
 
@@ -1420,7 +1420,8 @@ export function readDefinitionOf(
             : kept;
       },
    );
-   return createHash("sha256").update(text, "utf8").digest("hex");
+   // Its own JSON, kept: a stored value read's key, its replacer scrubbing what moves on every compile.
+   return sha256Hex(text);
 }
 
 const SCALAR_GIVEN_TYPES = new Set([
