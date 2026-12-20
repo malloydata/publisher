@@ -18,8 +18,8 @@ Patch gates: API spec unchanged; no error code, reason value, message text or de
 | merge-2844 | fix-2844 | pending | squash-merged at the reviewed head; main moved |
 | fix-h1-h5 | 0.28.2/release | pending | test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset + maintainer approval at head (annotation surface) |
 | merge-h1-h5 | fix-h1-h5 | pending | squash-merged at the reviewed head; main moved |
-| fix-h2 | 0.28.2/release | pending | test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset + named exception: gate in a stage refused + maintainer approval at head |
-| merge-h2 | fix-h2 | pending | squash-merged at the reviewed head; main moved |
+| fix-h2 | 0.28.2/release | done | test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset + named exception: gate in a stage refused + maintainer approval at head |
+| merge-h2 | fix-h2 | done | squash-merged at the reviewed head; main moved |
 | gates-on-main | merge-2830, merge-2844, merge-h1-h5, merge-h2 | pending | release gate marks on main's head (upgrade, main-thread; cross-platform where a fix is platform-sensitive) |
 | announce | gates-on-main | pending | hold-release set; comment on #2227 that 0.28.3 releases in two hours unless held |
 | release | announce | pending | window passed with no objection; hold lifted; 0.28.3 on npm and Docker; hold set again if another patch is queued |

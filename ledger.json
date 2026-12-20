@@ -132,11 +132,15 @@
         "title": "A gate written in a query stage or before run: fails the load"
       },
       "doneCheck": "test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset + named exception: gate in a stage refused + maintainer approval at head",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": [],
+      "outputs": {
+        "pr": 2866
+      },
+      "evidence": [
+        "gate_in_stage_load.spec covers every stage placement; fresh opus review + sonnet delta review; patch gate PASS; required checks green at 4eabe00b0f; consumer row: tolerated (GCP scan clean, refusal body confirmed); maintainer approval comment at head; CodeRabbit rate-limited, not waited on (maintainer rule 2026-12-20)"
+      ],
       "regressionTest": "gate_in_stage_load.spec: every stage placement refused with file and line; a source gate still loads",
       "rolloutCheck": "no hosted version parks in ERROR_STATE after deploy (consumer row: GCP scan clean)"
     },
@@ -149,11 +153,15 @@
         "pr": 2866
       },
       "doneCheck": "squash-merged at the reviewed head; main moved",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "mergeCommit": "d5642aad73"
+      },
+      "evidence": [
+        "squash-merged at approved head 4eabe00b0f; 2026-12-20"
+      ]
     },
     {
       "id": "gates-on-main",
