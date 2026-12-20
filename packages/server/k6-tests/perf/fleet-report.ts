@@ -125,7 +125,7 @@ function growth(
    // Nothing at either end (a request that reads no catalog row at all):
    // within the floor, whatever the ratio would have been.
    if (r === undefined) {
-      return [claim, measured, after - before < floor ? "holds" : "no data"];
+      return [claim, measured, after - before < floor ? "holds" : "FAILS"];
    }
    return [
       claim,
@@ -482,9 +482,9 @@ function catalogSection(steps: FleetEntry[], verdicts: Verdict[]): string[] {
    const ops = Object.keys(probed[0]!.catalog!.ops!);
    const cell = (e: FleetEntry, op: string): string => {
       const c = e.catalog?.ops?.[op];
-      return c
-         ? `${num(c.statements, 1)} / ${num(c.rows, 1)} / ${num(c.blocks, 0)}`
-         : "–";
+      if (!c) return "–";
+      const cell = `${num(c.statements, 1)} / ${num(c.rows, 1)} / ${num(c.blocks, 0)}`;
+      return c.failed ? `${cell} (${c.failed} failed)` : cell;
    };
    const first = probed[0]!;
    const last = probed.at(-1)!;
@@ -493,6 +493,15 @@ function catalogSection(steps: FleetEntry[], verdicts: Verdict[]): string[] {
       const a = first.catalog!.ops![op];
       const b = last.catalog!.ops![op];
       if (!a || !b) continue;
+      if (a.failed || b.failed) {
+         // A failed request reads nothing, so its figures prove nothing.
+         verdicts.push([
+            `S7 ${op}`,
+            `${a.failed} and ${b.failed} of ${a.requests} requests failed or were not counted`,
+            "no data",
+         ]);
+         continue;
+      }
       if (PROBE_PER_PACKAGE.includes(op)) {
          verdicts.push(
             growth(

@@ -27,6 +27,8 @@
 import { SQL } from "bun";
 
 export interface CatalogSnapshot {
+   /** pg_stat_statements entries evicted so far: a change voids a delta. */
+   dealloc: number;
    statements: number;
    rows: number;
    blocks: number;
@@ -35,6 +37,8 @@ export interface CatalogSnapshot {
 
 export interface CatalogCost {
    requests: number;
+   /** Requests that answered non-2xx: counted in `requests`, and they void the figures. */
+   failed: number;
    /** Per request, after subtracting what the idle server did in as long. */
    statements: number;
    rows: number;
@@ -91,7 +95,10 @@ export class CatalogStore {
       const [b] = await this.admin`
          SELECT numbackends::float8 AS backends
            FROM pg_stat_database WHERE datname = ${db}`;
+      const [d] = await this.admin`
+         SELECT dealloc::float8 AS dealloc FROM pg_stat_statements_info`;
       return {
+         dealloc: Number(d?.dealloc ?? 0),
          statements: Number(s?.statements ?? 0),
          rows: Number(s?.rows ?? 0),
          blocks: Number(s?.blocks ?? 0),
@@ -122,6 +129,7 @@ export function costPerRequest(
    requests: number,
    elapsedMs: number,
    idlePerMs: CatalogSnapshot,
+   failed = 0,
 ): CatalogCost {
    const per = (k: "statements" | "rows" | "blocks"): number =>
       requests > 0
@@ -130,6 +138,7 @@ export function costPerRequest(
          : 0;
    return {
       requests,
+      failed,
       statements: per("statements"),
       rows: per("rows"),
       blocks: per("blocks"),
@@ -137,6 +146,7 @@ export function costPerRequest(
 }
 
 export const ZERO: CatalogSnapshot = {
+   dealloc: 0,
    statements: 0,
    rows: 0,
    blocks: 0,
@@ -153,6 +163,7 @@ export async function idleRate(
    await new Promise((r) => setTimeout(r, ms));
    const b = await store.snapshot(db);
    return {
+      dealloc: b.dealloc - a.dealloc,
       statements: Math.max(0, b.statements - a.statements) / ms,
       rows: Math.max(0, b.rows - a.rows) / ms,
       blocks: Math.max(0, b.blocks - a.blocks) / ms,

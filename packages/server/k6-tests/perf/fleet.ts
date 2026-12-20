@@ -672,6 +672,15 @@ class Runner {
                ? idleBefore
                : idleAfter
             : undefined;
+      if (
+         catalogBefore &&
+         catalogAfter &&
+         catalogAfter.dealloc !== catalogBefore.dealloc
+      ) {
+         console.log(
+            "[fleet]     pg_stat_statements evicted entries during the run, so its catalog count is dropped; raise pg_stat_statements.max",
+         );
+      }
       const samples = await sampler.stop();
       const after = await metricsText(server);
       writeFileSync(logPath, `$ ${args.join(" ")}\n\n${stdout}\n${stderr}`);
@@ -696,9 +705,13 @@ class Runner {
          counters: counterDeltas(before, after),
          loadErrorsAfter: await loadErrors(server).catch(() => -1),
          catalog:
-            catalogBefore && catalogAfter && idle
+            catalogBefore &&
+            catalogAfter &&
+            idle &&
+            catalogAfter.dealloc === catalogBefore.dealloc
                ? {
                     raw: {
+                       dealloc: catalogAfter.dealloc - catalogBefore.dealloc,
                        statements:
                           catalogAfter.statements - catalogBefore.statements,
                        rows: catalogAfter.rows - catalogBefore.rows,
@@ -706,6 +719,7 @@ class Runner {
                        backends: catalogAfter.backends,
                     },
                     idlePerS: {
+                       dealloc: idle.dealloc,
                        statements: idle.statements * 1000,
                        rows: idle.rows * 1000,
                        blocks: idle.blocks * 1000,
@@ -800,42 +814,79 @@ class Runner {
       // DuckDB start-up) lands on neither variant.
       await publish("warm_0", dirs.plain);
       const family = "publisher_package_load_phase_duration_ms";
-      const partial: Array<
-         Omit<FingerprintResult, "fingerprintedDimensions" | "workerPlanMs"> & {
+      // Interleaved (plain_1, indexed_1, plain_2 …), so warm-up past the
+      // first load favours neither variant; each publish's own histogram
+      // delta and wall time go to its variant, and only successful loads count.
+      const acc = Object.fromEntries(
+         FINGERPRINT_VARIANTS.map((v) => [
+            v,
+            {
+               names: new Set<string>(),
+               failures: [] as string[],
+               ok: 0,
+               publishMs: 0,
+               phase: Object.fromEntries(
+                  LOAD_PHASES.map((ph) => [ph, { sum: 0, count: 0 }]),
+               ) as Record<
+                  (typeof LOAD_PHASES)[number],
+                  { sum: number; count: number }
+               >,
+            },
+         ]),
+      ) as Record<
+         FingerprintVariant,
+         {
             names: Set<string>;
+            failures: string[];
+            ok: number;
+            publishMs: number;
+            phase: Record<
+               (typeof LOAD_PHASES)[number],
+               { sum: number; count: number }
+            >;
          }
-      > = [];
-      for (const variant of FINGERPRINT_VARIANTS) {
-         const before = await metricsText(server);
-         const names = new Set<string>();
-         const failures: string[] = [];
-         const t0 = Date.now();
-         for (let i = 1; i <= k; i++) {
+      >;
+      for (let i = 1; i <= k; i++) {
+         for (const variant of FINGERPRINT_VARIANTS) {
+            const a = acc[variant];
             const name = `${variant}_${i}`;
-            names.add(name);
+            const before = await metricsText(server);
+            const t0 = Date.now();
             const err = await publish(name, dirs[variant]);
-            if (err) failures.push(err);
-         }
-         const publishMeanMs = (Date.now() - t0) / k;
-         const after = await metricsText(server);
-         const phaseMeanMs: FingerprintResult["phaseMeanMs"] = {};
-         for (const phase of LOAD_PHASES) {
-            const a = phaseHistogram(before, family, phase);
-            const b = phaseHistogram(after, family, phase);
-            if (b.count > a.count) {
-               phaseMeanMs[phase] = (b.sum - a.sum) / (b.count - a.count);
+            const ms = Date.now() - t0;
+            const after = await metricsText(server);
+            if (err) {
+               a.failures.push(err);
+               continue;
+            }
+            a.names.add(name);
+            a.ok++;
+            a.publishMs += ms;
+            for (const phase of LOAD_PHASES) {
+               const x = phaseHistogram(before, family, phase);
+               const y = phaseHistogram(after, family, phase);
+               a.phase[phase].sum += y.sum - x.sum;
+               a.phase[phase].count += y.count - x.count;
             }
          }
-         partial.push({
+      }
+      const partial = FINGERPRINT_VARIANTS.map((variant) => {
+         const a = acc[variant];
+         const phaseMeanMs: FingerprintResult["phaseMeanMs"] = {};
+         for (const phase of LOAD_PHASES) {
+            const h = a.phase[phase];
+            if (h.count > 0) phaseMeanMs[phase] = h.sum / h.count;
+         }
+         return {
             preset,
             variant,
-            loads: k,
-            failures,
-            publishMeanMs,
+            loads: a.ok,
+            failures: a.failures,
+            publishMeanMs: a.ok > 0 ? a.publishMs / a.ok : NaN,
             phaseMeanMs,
-            names,
-         });
-      }
+            names: a.names,
+         };
+      });
       await this.stop();
       const logFile = path.join(o.out, logName);
       return partial.map(({ names, ...r }) => {
@@ -916,7 +967,13 @@ class Runner {
          let failed = 0;
          for (let i = 1; i <= k; i++) if (!(await make(i)())) failed++;
          const b = await catalog.snapshot(db);
-         out[op] = costPerRequest(a, b, k, Date.now() - t0, idle);
+         if (b.dealloc !== a.dealloc) {
+            console.log(
+               `[fleet]   probe ${op}: pg_stat_statements evicted entries; raise pg_stat_statements.max`,
+            );
+            failed = k;
+         }
+         out[op] = costPerRequest(a, b, k, Date.now() - t0, idle, failed);
          if (failed)
             console.log(`[fleet]   probe ${op}: ${failed}/${k} failed`);
       }
@@ -1285,7 +1342,9 @@ async function m0Probe(
       );
    }
    await r.stop();
-   const xs = points.map((p) => p.loaded);
+   // The warm start is a point too: it holds what it loaded at boot.
+   const all = [idle, ...points];
+   const xs = all.map((p) => p.loaded);
    return {
       preset: o.preset.m0Preset,
       shape,
@@ -1294,15 +1353,15 @@ async function m0Probe(
       perVersion: {
          rss: slope(
             xs,
-            points.map((p) => p.rssBytes),
+            all.map((p) => p.rssBytes),
          ),
          heap: slope(
             xs,
-            points.map((p) => p.heapBytes),
+            all.map((p) => p.heapBytes),
          ),
          external: slope(
             xs,
-            points.map((p) => p.externalBytes),
+            all.map((p) => p.externalBytes),
          ),
       },
       publishMs,

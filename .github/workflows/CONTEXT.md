@@ -207,7 +207,7 @@ catalog statements per request. It runs by hand (`workflow_dispatch`) or from `n
 `nightly.yml` is the one nightly suite (#1897). On its schedule only `mixed-version` runs today. Its
 other jobs are hooks, each off on the schedule until its repository variable is `'true'`:
 `load-test` (`NIGHTLY_LOAD_TEST`, the load test's regression profile, #2903), `soak`
-(`NIGHTLY_SOAK`, an hour of churn), `hammer` (`NIGHTLY_HAMMER`, which calls `hammer-nightly.yml`; set
+(`NIGHTLY_SOAK`, an hour of churn after an hour's baseline), `hammer` (`NIGHTLY_HAMMER`, which calls `hammer-nightly.yml`; set
 it only with that file's own cron removed), `upgrade` (`NIGHTLY_UPGRADE`, which calls
 `upgrade-test.yml`) and `released-smoke` (`NIGHTLY_RELEASED_SMOKE`, a placeholder until it is
 written). A dispatch can run any of them. Turning one on is setting its variable, with no change to

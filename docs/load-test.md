@@ -163,7 +163,8 @@ measure S7, put the catalog on a Postgres that preloads `pg_stat_statements`:
 ```bash
 docker run -d --rm --name publisher-loadtest-pg -p 127.0.0.1:55432:5432 \
   -e POSTGRES_USER=pf -e POSTGRES_PASSWORD=pf postgres:16 \
-  -c shared_preload_libraries=pg_stat_statements -c max_connections=300
+  -c shared_preload_libraries=pg_stat_statements -c pg_stat_statements.max=20000 \
+  -c max_connections=300
 bun run perf:scale --size smoke --store-postgres postgres://pf:pf@127.0.0.1:55432/postgres
 ```
 
@@ -180,7 +181,7 @@ comparison read the same kind of store. The search index and other derived table
 with the Postgres catalog (except in a comparison), by hand or from
 [`nightly.yml`](../.github/workflows/nightly.yml), the one nightly suite
 ([#1897](https://github.com/malloydata/publisher/issues/1897)). There its `load-test` job (the
-regression profile: all three scenarios at `default`) and its `soak` job (an hour of `churn`) are
+regression profile: all three scenarios at `default`) and its `soak` job (an hour of `churn` after an hour's baseline) are
 off on the schedule until the repository variables `NIGHTLY_LOAD_TEST` and `NIGHTLY_SOAK` are
 `'true'`. That waits on a decision about the runner they need; turning them on changes no file.
 

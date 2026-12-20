@@ -24,8 +24,9 @@
 #   load-test       NIGHTLY_LOAD_TEST       the fleet load test's regression
 #                                           profile (load-test.yml, docs/load-test.md;
 #                                           #2903 step 3)
-#   soak            NIGHTLY_SOAK            an hour of churn under query load
-#                                           (load-test.yml churn, #1897 item 5)
+#   soak            NIGHTLY_SOAK            an hour of churn under query load, after
+#                                           an hour's baseline window (load-test.yml
+#                                           churn, #1897 item 5)
 #   hammer          NIGHTLY_HAMMER          hammer-nightly.yml; set this only
 #                                           with that file's own cron removed
 #   upgrade         NIGHTLY_UPGRADE         upgrade-test.yml, which release-gates.yml
@@ -63,7 +64,7 @@ on:
         required: false
         default: "default"
       soak:
-        description: "Run the soak (an hour of churn)"
+        description: "Run the soak (an hour of baseline, then an hour of churn)"
         type: boolean
         default: false
       hammer:
@@ -86,10 +87,12 @@ env:
 permissions:
   contents: read
 
-# One run at a time per ref, never cancelled, so a dispatch during the nightly
-# waits for it rather than cutting its logs short.
+# One run at a time per ref and event, never cancelled, so a second dispatch
+# waits for the first rather than cutting its logs short. The event is in the
+# group so an hours-long dispatched load test or soak never holds back (or,
+# queued twice, drops) the scheduled run.
 concurrency:
-  group: nightly-${{ github.ref }}
+  group: nightly-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: false
 
 jobs:
@@ -159,7 +162,7 @@ jobs:
       store_postgres: true
 
   soak:
-    name: soak (an hour of churn)
+    name: soak (an hour of baseline, then an hour of churn)
     if: ${{ (github.event_name == 'workflow_dispatch' && inputs.soak) || (github.event_name == 'schedule' && vars.NIGHTLY_SOAK == 'true') }}
     permissions:
       contents: read
