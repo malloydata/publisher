@@ -73,9 +73,9 @@
       "regressionTest": "signal spec: SIGINT (and SIGBREAK on Windows) drains as SIGTERM does",
       "rolloutCheck": "cross-platform: clean shutdown on Ctrl+C",
       "doneCheck": "test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset",
-      "status": "claimed",
-      "claimedBy": "coordinator",
-      "leaseUntil": "2026-12-20T07:19:17Z",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
       "outputs": {
         "pr": 2805,
         "head": "4fdfbdd953"
@@ -98,9 +98,9 @@
       "regressionTest": "scheduler spec: a stop during a queued session wait ends the wait",
       "rolloutCheck": "no builds stuck past their deadline",
       "doneCheck": "test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass; patch changeset",
-      "status": "claimed",
-      "claimedBy": "coordinator",
-      "leaseUntil": "2026-12-20T07:19:17Z",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
       "outputs": {
         "pr": 2806,
         "head": "91f4cf41554059039894bf2a9cca5407b010c591"
@@ -182,11 +182,15 @@
         "pr": 2805
       },
       "doneCheck": "squash-merged at the reviewed head; main moved; issue In release",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "mergeCommit": "c39f0a43dc"
+      },
+      "evidence": [
+        "squash-merged at the reviewed head (#2805/#2806); required checks green; 2026-12-20"
+      ]
     },
     {
       "id": "merge-2786",
@@ -197,11 +201,15 @@
         "pr": 2806
       },
       "doneCheck": "squash-merged at the reviewed head; main moved; issue In release",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "mergeCommit": "f1b70135d7"
+      },
+      "evidence": [
+        "squash-merged at the reviewed head (#2805/#2806); required checks green; 2026-12-20"
+      ]
     },
     {
       "id": "merge-2808",
