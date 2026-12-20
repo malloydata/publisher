@@ -244,10 +244,12 @@ interface Entry {
    physicalTableName: string;
    upstreamReuse?: string;
    builtAt?: string;
+   generation?: number;
    builtFrom?: {
       sourceEntityId: string;
       physicalTableName: string;
       builtAt?: string;
+      generation?: number;
    }[];
    contract?: {
       keys?: Record<
@@ -550,11 +552,14 @@ for (const [tier, mechanism] of tiers.flatMap((t) =>
          );
          expect(downstream).toHaveLength(1);
          expect(downstream[0].upstreamReuse).toBe("reused");
+         // A build writes its generation: never absent on either side.
+         expect(upEntry.generation).toBeGreaterThanOrEqual(1);
          expect(downstream[0].builtFrom).toEqual([
             {
                sourceEntityId: address,
                physicalTableName: upEntry.physicalTableName,
                builtAt: upEntry.builtAt,
+               generation: upEntry.generation,
             },
          ]);
       });

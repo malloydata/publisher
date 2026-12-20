@@ -71,13 +71,13 @@ source: raw is warehouse.sql("""
 
 source: viewed is raw extend {
 ${KINDS.map(
-   (k) => `  #@ persist
+   (k) => `  #(materialize)
   view: v_${k} is { group_by: ${GROUPING[k]}; aggregate: total; order_by: 1 }`,
 ).join("\n")}
 }
 
 ${KINDS.map(
-   (k) => `#@ persist
+   (k) => `#(materialize)
 query: q_${k} is raw -> { group_by: ${GROUPING[k]}; aggregate: total; order_by: 1 }`,
 ).join("\n")}
 
@@ -404,10 +404,10 @@ for (const tier of tiers) {
       });
 
       it("built and served every mechanism from its table, equal to live, before the alter", () => {
-         // A view and the query of its text share one table, so five
-         // tables for both; and the rollup's (both measures share it), one
-         // column per drift (the partial of `rtotal` for a number's).
-         expect(altered.length).toBe(5 + 5);
+         // A view and the query of one SQL are two texts, so a table each:
+         // ten tables for both; and the rollup's (both measures share it),
+         // one column per drift (the partial of `rtotal` for a number's).
+         expect(altered.length).toBe(5 + 5 + 5);
          for (const [name, answer] of Object.entries(before)) {
             expect({ name, rows: answer.rows }).toEqual({
                name,

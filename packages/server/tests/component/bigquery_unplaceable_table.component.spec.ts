@@ -5,7 +5,7 @@
  * A database table on BigQuery needs a dataset, which only a dotted `name=`
  * gives it: a rollup's own or its base's container, or a source's
  * dataset-qualified name. A valid declaration with none is refused at plan,
- * alone, on every mechanism (`#@ persist`, a persisted view, `#(materialize)`,
+ * alone, on every mechanism (`#(materialize)` on a source or on a view,
  * `#(rollup)`), with the one refusal record:
  * its mechanism's `*-not-built` warning and a `refusedSources` entry with the
  * reason `needs_qualified_name`. The package loads, the rest is planned, and
@@ -59,16 +59,16 @@ const rows = (conn: string, extra = "") =>
 
 const MODEL = (conn: string) => `##! experimental { persistence }
 
-// Database #(materialize) name= (and a bare #@ persist, its synonym): a bare name places
+// Database #(materialize) name= on a query-shaped source: a bare name places
 // nothing, a dotted one a dataset.
 #(materialize) name="bare_t"
 source: bare is ${rows(conn)} -> { group_by: k; aggregate: total is n.sum() }
 #(materialize) name="scratch.placed_t"
 source: placed is ${rows(conn)} -> { group_by: k; aggregate: placed_total is n.sum() }
-#@ persist
+#(materialize)
 source: unnamed is ${rows(conn)} -> { group_by: k; aggregate: unnamed_total is n.sum() }
 
-// #(materialize): refused by its own planner, for the same reason.
+// #(materialize) on a table-rooted source: refused for the same reason.
 #(materialize)
 source: mz_bare is ${rows(conn)}
 #(materialize) name="scratch.mz_t"
@@ -89,9 +89,9 @@ source: based is ${rows(conn, ", 3 AS three")} -> { select: * } extend {
   measure: inherits is n.sum()
 }
 
-// A persisted view, database, with no name.
+// A #(materialize) view, database, with no name.
 source: viewed is ${rows(conn, ", 4 AS four")} extend {
-  #@ persist
+  #(materialize)
   view: by_k is { group_by: k; aggregate: vt is n.sum() }
 }
 `;
@@ -170,12 +170,11 @@ describe("a database BigQuery table with no dataset is refused at plan", () => {
          expect.stringMatching(/^based__rollup__k__/),
          expect.stringMatching(/^facts__rollup__k__/),
       ]);
-      // Its mechanism's not-built warning, never an error. `#@ persist` on
-      // a source is `#(materialize)`'s synonym, so `unnamed`'s is that route's.
+      // Its mechanism's not-built warning, never an error.
       expect(new Set(warnings.map((w) => w[0]))).toEqual(
          new Set([
             "materialize-not-built",
-            "persist-view-not-built",
+            "materialize-view-not-built",
             "rollup-not-built",
          ]),
       );

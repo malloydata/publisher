@@ -7,7 +7,8 @@
 # upgrade: the last released server (`@malloy-publisher/server@latest`)
 # builds materializations, then this pull request's build starts on the same
 # server root and data and must keep serving them (hammer/upgrade/run.ts,
-# also nightly). Needs Docker for a throwaway Postgres.
+# also a release gate on main, upgrade-test.yml). Needs Docker for a throwaway
+# Postgres.
 #
 # downgrade: this pull request's build writes a store, then the last released
 # server starts on it without re-initializing and must list and serve the

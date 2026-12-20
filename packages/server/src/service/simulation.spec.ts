@@ -348,6 +348,7 @@ describe("the standalone scheduler at shutdown", () => {
             {
                addLatestMovedListener: (hook: typeof latestMoved) =>
                   (latestMoved = hook),
+               attachMaterializationScheduler: () => {},
             } as never,
             {} as never,
             (hook) => hooks.push(hook),

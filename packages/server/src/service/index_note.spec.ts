@@ -28,7 +28,7 @@ describe("an `#(index)` note", () => {
          '#(index) refresh="full"',
          '#(index) refresh="incremental"',
          '#(index) freshness.window="6h" freshness.fallback="live"',
-         '#(index) freshness { window="6h" fallback="stale_ok" }',
+         '#(index) freshness { window="6h" fallback="refuse" }',
          '#(index) freshness.window="90s"',
          '#(index) freshness.window="2w"',
       ]) {
@@ -450,15 +450,35 @@ describe("the index rule on a loaded package", () => {
       async () => {
          expect(
             await loadError(`${RAW}source: orders is raw extend {
-  #(index) refresh="full"
+  #(index)
   dimension: cat is category
-  #(index) refresh="incremental" freshness.window="24h" freshness.fallback="stale_ok"
+  #(index) freshness.window="24h"
   dimension: cat2 is category
-  #(index) freshness { window="7d" fallback="live" }
+  #(index) freshness { window="7d" }
   dimension: cat3 is category
 }
 `),
          ).toBeUndefined();
+      },
+      { timeout: 30000 },
+   );
+
+   it(
+      "reads `refresh` and `freshness.fallback` cleanly, and fails the load on them as the freshness checks",
+      async () => {
+         const error = await loadError(`${RAW}source: orders is raw extend {
+  #(index) refresh="full"
+  dimension: cat is category
+  #(index) refresh="incremental" freshness.window="24h" freshness.fallback="refuse"
+  dimension: cat2 is category
+  #(index) freshness { window="7d" fallback="live" }
+  dimension: cat3 is category
+}
+`);
+         const message = (error as Error).message;
+         expect(message).toContain("[freshness-key-unknown]");
+         expect(message).toContain("[freshness-fallback-not-allowed]");
+         expect(message).not.toContain("[index-invalid]");
       },
       { timeout: 30000 },
    );

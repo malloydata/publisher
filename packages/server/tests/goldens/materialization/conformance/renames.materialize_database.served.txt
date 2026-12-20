@@ -12,7 +12,7 @@ type: daily_r__served is {
 import "raw.malloy"
 
 #(materialize)
-source: daily_r is duckdb.virtual('795f45fa66eea903bdfe67664522fbeb875ef94ed68b499f85d7e46fc9c8557f')::daily_r__served extend { rename: order_date is order_day } extend {
+source: daily_r is duckdb.virtual('04387742fe7ebd38280cbdd8414e290ecd5100512e986cb0089f9242f308e86c')::daily_r__served extend { rename: order_date is order_day } extend {
   rename: order_day is order_date
   measure: grand is total.sum()
 }

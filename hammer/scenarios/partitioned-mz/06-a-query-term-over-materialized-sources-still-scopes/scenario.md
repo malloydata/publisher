@@ -12,7 +12,7 @@ SPDX-License-Identifier: MIT
 
 `visible_orders` extends `orders_all`, joins `vis_all`, and adds
 `where: vis.user_id = $USER_ID` of its own. Both sources it reads are
-materialized, each once for every tenant. The extension inherits `#@ persist`
+materialized, each once for every tenant. The extension inherits `#(materialize)`
 and its build is `orders_all`'s relation — the join and the `where:` are not in
 it — so it writes no second table and is served from `orders_all`'s, with its
 own join and term re-applied per caller.
@@ -65,12 +65,12 @@ given:
 source: raw_orders is orders_pg.sql('SELECT order_id, org_id, list_id, amount FROM public.qts_orders')
 source: raw_vis is orders_pg.sql('SELECT org_id, user_id, list_id FROM public.qts_visibility')
 
-#@ persist name="qts_orders_all"
+#(materialize) name="qts_orders_all"
 source: orders_all is raw_orders -> { select: * } extend {
   where: org_id = $ORG_ID
 }
 
-#@ persist name="qts_vis_all"
+#(materialize) name="qts_vis_all"
 source: vis_all is raw_vis -> { select: * } extend {
   where: org_id = $ORG_ID
 }

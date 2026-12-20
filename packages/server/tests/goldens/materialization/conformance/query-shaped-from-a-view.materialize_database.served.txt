@@ -20,7 +20,7 @@ source: orders_v is orders_raw extend {
 }
 
 #(materialize)
-source: from_view is duckdb.virtual('9ed55dbb1432fac7ffd6246709050d36f20372cdc3def07717591f4f42623980')::from_view__served
+source: from_view is duckdb.virtual('40929d95cdf41c202514229eb3aab49117bc0864a393753e94f0178948c95877')::from_view__served
 
 source: from_view_rollup is from_view -> {
   group_by: status

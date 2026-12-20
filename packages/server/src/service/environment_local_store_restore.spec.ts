@@ -42,6 +42,15 @@ beforeEach(() => {
    );
    source = path.join(root, "source");
    fs.cpSync(FIXTURE, source, { recursive: true });
+   // The fixture's sources are written as `#(materialize)` here, the line
+   // Publisher reads.
+   const model = path.join(source, "multi_level.malloy");
+   fs.writeFileSync(
+      model,
+      fs
+         .readFileSync(model, "utf8")
+         .replace(/^#@ persist /gm, "#(materialize) "),
+   );
    fs.mkdirSync(path.join(root, "server"));
 });
 

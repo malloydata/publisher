@@ -53,7 +53,7 @@ function model(who: string): string {
       "##! experimental.persistence",
       `source: base1 is warehouse.sql("SELECT '${who}' AS who, 1 AS k")`,
       `source: base2 is warehouse.sql("SELECT '${who}' AS who, 2 AS k")`,
-      "#@ persist",
+      "#(materialize)",
       "source: summary is base1 -> { group_by: who }",
       '#(materialize) name="named_t"',
       "source: named is base2 -> { group_by: who }",
@@ -151,12 +151,21 @@ describe("two packages on one warehouse connection", () => {
       );
    }
 
+   /**
+    * The ownership mark on `table`, less its build stamp (`build=`, which
+    * names the build that wrote it, build_stamp.spec.ts): who holds a name
+    * is what these cases read.
+    */
    async function comment(table: string): Promise<unknown> {
-      return (
+      const found = (
          await sql(
             `SELECT comment FROM duckdb_tables() WHERE table_name = '${table}'`,
          )
       )[0]?.comment;
+      expect(typeof found !== "string" || /build=\S+$/.test(found)).toBe(true);
+      return typeof found === "string"
+         ? found.replace(/ build=\S+$/, "")
+         : found;
    }
 
    /** What `source` answers in `packageName`. */

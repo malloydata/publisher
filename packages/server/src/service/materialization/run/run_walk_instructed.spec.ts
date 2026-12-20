@@ -41,6 +41,7 @@ describe("one walk of a run's tables, whatever their mechanism", () => {
    const instruction = (id: string, table: string): BuildInstruction => ({
       sourceEntityId: id,
       materializedTableId: `mt-${table}`,
+      generation: 1,
       physicalTableName: table,
       realization: "COPY",
    });

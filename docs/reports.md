@@ -1066,7 +1066,7 @@ unchanged, so an edited report ships as a new version. [AGENTS.md](../AGENTS.md)
 ### The write path
 
 `PUT …/models/{path}`, body `{"source": "…", "expectedHash": "<sha256 of the text you read>"}`, writes a
-report into a package mounted in place (a watched environment) and reloads it. One rule for both layouts:
+report into a package served from its source directory (a watched environment) and reloads it. One rule for both layouts:
 
 - **Create** (omit `expectedHash`) at any `.malloy` path in the package that does not exist yet, outside
   `public/` and never at the root `index.malloy`. Missing directories are created inside the package. The

@@ -14,7 +14,7 @@
  * pushed onto it). Each counts as Malloy when its fixed
  * text carries a Malloy construct (MALLOY_CONTEXT: a statement keyword, a
  * clause such as `where:` or `join_one:`, `-> {`, `extend {`, `+ {`,
- * `.table(`, `.sql(`, `.virtual(`, `compose(`, `#@ persist`, `##!`, `import {`
+ * `.table(`, `.sql(`, `.virtual(`, `compose(`, `#(materialize)`, `##!`, `import {`
  * or `given:`). Every value spliced into one must be SAFE:
  *
  * - a call to one of the module's emitters (`escapeString` only between
@@ -985,7 +985,7 @@ describe("the scanner itself", () => {
          "dim",
       ]);
       expect(
-         scan("const t = `#@ persist storage=${dest}\\nsource: a is b`;"),
+         scan("const t = `#(materialize) storage=${dest}\\nsource: a is b`;"),
       ).toEqual(["dest"]);
    });
 

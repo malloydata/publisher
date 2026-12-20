@@ -687,9 +687,11 @@ ${join}  measure: flight_count is count()
 
       it("#9: rebuilds the rollup, never verifying the carried table over rows it did not group, and records its key check", () => {
          // Rebuilt, not carried: the check reads the rows the rebuild groups.
+         // `flights` rebuilds too: the join is in its text, which its
+         // address hashes.
          expect(
             (second.metadata as { sourcesBuilt?: number }).sourcesBuilt,
-         ).toBe(1);
+         ).toBe(2);
          const crew = Object.values(
             (
                second.manifest as {
@@ -1043,10 +1045,11 @@ source: flights is warehouse.table('public.flights') extend {
             { carrier: "AA", flight_count: 1, seg_miles: 300 },
             { carrier: "UA", flight_count: 2, seg_miles: 500 },
          ]);
-         // The reload keeps the tables the run bound (a watched package's
-         // reload rebinds what it served), but never the rollup checked
-         // under the key the model declared then.
-         expect(answer.servedFrom).toBe("database");
+         // The key is in `flights`' text, so the edit moves its address:
+         // the table the run built under the old key no longer serves it,
+         // and never the rollup checked under the key the model declared
+         // then. Answered live until a run builds it again.
+         expect(answer.servedFrom).not.toBe("database");
          expect(answer.servedBy).not.toBe("rollup");
       });
    },

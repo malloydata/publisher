@@ -23,8 +23,8 @@ The short version:
   where its entry goes in the notes.
 - **A changeset is optional.** It is a small file in `.changeset/` that gives a change a narrative
   release note. Without one, the change is listed by its PR title.
-- **The release gates run on `main` as it moves** (the whole suite on macOS and Windows, and the
-  main-thread check), one run at a time on the newest commit, and mark each commit they test with
+- **The release gates run on `main` as it moves** (the whole suite on macOS and Windows, the
+  main-thread check and the upgrade test), one run at a time on the newest commit, and mark each commit they test with
   the result. On its schedule, today once a day, the release takes the newest commit since the last
   release whose marks pass, tags it, and publishes `latest`, the Docker image and the GitHub Release from it. A commit
   that fails a gate is passed over; nothing on the merge path waits for a gate.
@@ -238,7 +238,8 @@ changes nothing about what ships.
                                  │       one version; mark publisher/canary; comment on its PRs
                                  │
                                  └──▶ gates, one run at a time ──▶ mark publisher/cross-platform,
-                                      on the newest commit         publisher/main-thread
+                                      on the newest commit         publisher/main-thread,
+                                                                   publisher/upgrade
                                          │
                                          ▼
                      on the schedule: newest commit since the last release whose marks pass
@@ -262,15 +263,17 @@ PRs reach `main` through a merge queue, which may land several PRs in one push. 
    under the same version, then marks the commit `publisher/canary`. Each shipping PR since the last
    canary gets the version it published, or the failure and its run link.
 2. **As `main` moves**, the gates run on it: the whole test suite on macOS and Windows (pull
-   requests run it on Linux only) and the main-thread regression check against the anchor release.
-   Each marks the commit it tested with a commit status, `publisher/cross-platform` and
-   `publisher/main-thread`, success or failure. A gate passes only when its own jobs ran and passed:
+   requests run it on Linux only), the main-thread regression check against the anchor release, and
+   the upgrade test, in which the last release (npm's `latest`) builds stored tables and the
+   commit's build must keep serving them from the same server root (`hammer/upgrade/run.ts`).
+   Each marks the commit it tested with a commit status, `publisher/cross-platform`,
+   `publisher/main-thread` and `publisher/upgrade`, success or failure. A gate passes only when its own jobs ran and passed:
    macOS and Windows both, not just a green run. A run takes about 20 minutes, so only one runs at a
    time: a push that arrives meanwhile waits, a newer push takes its place, and when the run ends
    the next one tests the newest commit, which holds every change since. A push that ships nothing
    starts no run, and `main` never waits for one.
-3. **On its schedule, the release takes the newest commit since the last release that carries both
-   marks as successes.** The schedule is the cron in `release.yml`, today once a day at 07:21 UTC:
+3. **On its schedule, the release takes the newest commit since the last release that carries all
+   three marks as successes.** The schedule is the cron in `release.yml`, today once a day at 07:21 UTC:
    off the hour, since GitHub delays scheduled runs most at the top of the hour.
    Nothing else depends on it, so releasing more often is a change to that one line. It lists every
    PR between the last published release and that commit. A PR with a changeset is described by it; a
@@ -337,6 +340,67 @@ release publishes its version without moving them back.
 Signing is verified when the image is staged, and again before a tag names it. A registry can take
 a moment to serve a new signature, so verifying retries for about two and a half minutes before it
 fails.
+
+## Minor releases: the merge train
+
+A minor release lands many PRs that were built and reviewed apart. Merging them one by one through
+the queue runs every PR's CI again on each rebase and the gates again on every push. The merge train
+tests the whole set once, as one tree, and then lands it PR by PR so that `main` ends on exactly the
+tree that was tested. `scripts/release/train.mjs` does the git and GitHub work, the same way for a
+person or an agent.
+
+1. **Build the train.** From a clean worktree:
+   `node scripts/release/train.mjs build --base origin/main --prs 2701,2702,2710 --branch train/0.28.0`.
+   It merges each PR's head onto the base in the order given, one merge commit per PR whose message
+   ends with `[skip ci]`, then one empty commit without it. A conflict stops it with the step and
+   its files: resolve them, `git add`, `git commit --no-edit`, and run `build --resume`. The manifest
+   (`MANIFEST.json` and `MANIFEST.md`, under `.git/train/<branch>/` unless `--dir` says otherwise)
+   records each step: PR, PR head, train commit, tree, and whether it was resolved by hand.
+2. **Review each resolution.** `train.mjs interdiff --step <k>` prints where step k's diff differs
+   from the PR's own diff. A step merged cleanly usually prints nothing; a resolved step prints
+   exactly what the resolution changed, which is what the review reads.
+3. **Test it once.** Push the branch (`git push origin HEAD:refs/heads/train/0.28.0`), open a draft
+   PR from it for Linux CI (`build.yml`), and dispatch the gates on it once:
+   `gh workflow run release-gates.yml --ref train/0.28.0`. That run is every release gate for
+   the release (`GATES` in `scripts/release/statuses.mjs`); off `main` it posts no marks, it
+   records them. Run the hammer on it once too (`gh workflow run hammer-nightly.yml --ref
+   train/0.28.0`).
+4. **Fix and rebuild.** A failure is fixed on the PR it belongs to, then the train is rebuilt
+   (`build` again). A rebuild runs Linux CI only; dispatch the gates again only on the final train.
+5. **Merge.** `train.mjs verify` reports any PR whose head moved since the build (rebuild if one
+   did). `train.mjs merge --dry-run` prints every command; `merge --execute` runs them.
+
+The safety rules, which `merge --execute` enforces:
+
+- **Nothing merges until the full train is green**: a successful `build.yml` and
+  `release-gates.yml` run on the train's head, and every PR head as built.
+- **Each step's tree must match.** Before step k, `main`'s tree must be step k-1's (the base's for
+  the first). The PR's branch is pushed (an explicit refspec, never forced) to a commit with step
+  k's tree whose parents are `main`'s head and the train commit, so the squash merges exactly that
+  step; it is merged with `gh pr merge --squash --admin --match-head-commit`; then `main`'s tree
+  must be step k's. The first mismatch stops the train: someone else merged, or a head moved.
+- **`main` ends on the tested tree**: after the last step, `main`'s tree must be the train's head's.
+  Nothing pushes to `main` directly, and nothing force-pushes.
+- **A stop is fixed forward.** Someone merging to `main` mid-train shows up as a mismatch after
+  that step has landed (the squash cannot be undone); stop, and land the rest as a new train on the
+  new `main`. Never revert to make the trees match.
+- At the end it dispatches `release-gates.yml` on `main`, so `main` is gated (by reuse) even when the
+  last PR changes only paths the gates ignore.
+
+The cost rules:
+
+- Step commits, the commits pushed to PR branches and every squash merge but the last carry
+  `[skip ci]`, so landing N PRs starts CI once, not N times.
+- Rebuilds run Linux CI only. The gates (macOS, Windows, the main-thread check, the upgrade test)
+  run once, on the full train, through the `release-gates.yml` dispatch, and the hammer once
+  beside it.
+- When the last PR lands, `main`'s head has the train's tree, so its gate run reuses the train's run
+  (`gate-reuse.mjs`) and marks `main` without running the suites again. The upgrade gate is reused
+  only while npm's `latest` is the version the train run upgraded from; a release in between makes
+  it run again.
+- `train.mjs costs --runs <id,id,...> --branch train/0.28.0` sums job-minutes by OS for those runs
+  (from the Actions jobs API, each job rounded up to a minute) and records them in the manifest's
+  Costs section.
 
 ## Breaking changes
 
@@ -515,13 +579,15 @@ before the gates pass releases the newest earlier commit that passed, without th
 cannot pass for reasons that are not the code, an admin can skip them ("A gate keeps failing", below). If the workflow itself is what is broken, fix it with a PR the same way: there is no path around it, since
 a version published by hand carries no tag or record, and the next release would choose it again.
 
-**What about the nightly stress and upgrade tests?**
+**What about the nightly stress and mixed-version tests?**
 They run on `main` every night and report a failure as any scheduled run does, but they gate no
-release: a release takes the newest commit that passed the release gates (macOS and Windows, and the
-main-thread check). Making the upgrade test a gate is planned
-([#2223](https://github.com/malloydata/publisher/issues/2223)); the stress test stays
-informational, since one flaky night should not hold a release. The main-thread check has no skip
-switch, on purpose: while it fails, the release takes the newest commit that passed it.
+release: a release takes the newest commit that passed the release gates (macOS and Windows, the
+main-thread check and the upgrade test). The stress test stays informational, since one flaky night
+should not hold a release. The upgrade test used to run nightly too; it is a gate since
+[#2223](https://github.com/malloydata/publisher/issues/2223), and a commit marked before then lacks
+`publisher/upgrade`, so it cannot release. Neither the main-thread check nor the upgrade test has a skip switch of its own, on purpose: while
+one fails, the release takes the newest commit that passed it (an admin's `skip_gates` skips every
+gate at once; see "A gate keeps failing", below).
 
 **A release is bad.**
 Move `latest` back, then fix forward. Run the `Release` workflow with the task `set-latest` and the
@@ -537,8 +603,9 @@ Docker Hub under its own number, and the image's tag for a bad minor line (`0.20
 of what shipped.
 
 **A gate keeps failing for reasons that are not the code.**
-Re-run the gate run; the newest mark on a commit wins. A run takes seven hosted runners, two of them
-macOS, whose capacity is the scarcer: a macOS job that waits too long for one is cancelled ("The job
+Re-run the gate run; the newest mark on a commit wins. A run takes twelve hosted runners (nine test jobs:
+seven macOS and Windows jobs, the main-thread check and the upgrade test; and three small Linux
+jobs), two of them macOS, whose capacity is the scarcer: a macOS job that waits too long for one is cancelled ("The job
 was not acquired by Runner of type hosted"), which fails the run. A runner outage on macOS or Windows
 holds releases until it ends. If a fix cannot wait, a repository admin can release past the gates: run the
 `Release` workflow with the task `release` and `skip_gates` checked. It releases `main`'s newest

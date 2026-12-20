@@ -10,9 +10,9 @@
  * the run read the built one. Every manifest handed to Malloy is now filed
  * under the compiler key too (`underCompilerKeys`).
  *
- * - A `#@ persist` database source (read as `#(materialize)`) whose
- *   address is not its compiler key: its built table is substituted at
- *   compile, and `includeSql` names it, as the run reads it.
+ * - A `#(materialize)` database source whose address is not its compiler
+ *   key: its built table is read at compile, and `includeSql` names it, as
+ *   the run reads it.
  * - A twin pair, two sources of one build placed in two tables
  *   (`name=`), folded apart: one compiler key between them. Each answer
  *   reads its own table; a compile names a table of that build, never the
@@ -20,7 +20,7 @@
  *
  * `/compile` receives the same compiler-keyed manifest as the run
  * (compile_source.ts), so `includeSql` shows the stored table for a built
- * persisted source.
+ * `#(materialize)` source.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -49,11 +49,11 @@ const ENV = "e1";
 const PKG = "pkg";
 
 const MODEL = `##! experimental { persistence }
-#@ persist name="v1_t"
-source: v1 is warehouse.table('t') -> { group_by: cat; aggregate: total is amt.sum() }
-#@ persist name="twin_a"
+#(materialize) name="stored_t"
+source: stored is warehouse.table('t') -> { group_by: cat; aggregate: total is amt.sum() }
+#(materialize) name="twin_a"
 source: twin_a is warehouse.table('t') -> { group_by: cat; aggregate: n is count() }
-#@ persist name="twin_b"
+#(materialize) name="twin_b"
 source: twin_b is warehouse.table('t') -> { group_by: cat; aggregate: n is count() }
 `;
 
@@ -182,14 +182,14 @@ describe("a manifest handed to Malloy is filed under each table's compiler key",
       expect(keys[twins[0].sourceEntityId]).toBe(keys[twins[1].sourceEntityId]);
    });
 
-   it("substitutes the v1 table at compile, as the run reads it", async () => {
-      const query = "run: v1 -> { group_by: cat, total }";
-      const preview = await compiled(query);
-      expect(preview).toContain("v1_t");
-      expect(preview).not.toMatch(/\bt\b".*amt|SUM\(/);
+   it("names the stored table at compile, as the run reads it", async () => {
+      const query = "run: stored -> { group_by: cat, total }";
       const ran = await executed(query);
       expect(ran.kind).toBe("materialized");
-      expect(ran.sql).toContain("v1_t");
+      expect(ran.sql).toContain("stored_t");
+      const preview = await compiled(query);
+      expect(preview).toContain("stored_t");
+      expect(preview).not.toMatch(/\bt\b".*amt|SUM\(/);
    });
 
    it("answers each twin from its own table, and compiles each to a table of their build", async () => {

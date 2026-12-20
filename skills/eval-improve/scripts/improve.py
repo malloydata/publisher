@@ -43,8 +43,8 @@ Publisher serves a package outside a watched environment as a published
 version under `publisher_data/<env>/<pkg>/<version>/`, which is immutable:
 editing the repo and reloading changes nothing, and the verification probe
 quietly tests the old model. `--watch-mode` says Publisher was started with
-`--watch-env` (`eval.py serve model --set <set> --watch-env <env>`), which symlinks
-local-dir packages in place and makes edits live; then the helper is just a
+`--watch-env` (`eval.py serve model --set <set> --watch-env <env>`), which serves
+local-dir packages from their source directories and makes edits live; then the helper is just a
 reload. Without it the helper syncs the edit onto the served copy first, which
 works only on an older server with versioning off (current releases always
 serve published versions, so use watch mode). Either way a package the server
