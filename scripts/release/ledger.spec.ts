@@ -8,12 +8,14 @@ import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
+  BACKLOG,
   claim,
   commitCommand,
   cost,
   DEFAULT_PRICES,
   except,
   findCycle,
+  GATES_STEP,
   isPatch,
   LEASE_MS,
   LedgerError,
@@ -271,6 +273,94 @@ describe("validate", () => {
     const p = validate(bad, { now }).problems.join("\n");
     expect(p).toContain("must name a train/ branch");
     expect(p).toContain("spent.linuxMinutes");
+  });
+});
+
+describe("routed out to the backlog, the gates commit, waivers", () => {
+  const patch = live[0].ledger;
+  const gates = (l: any) => l.steps.find((s: any) => s.id === GATES_STEP);
+  // The patch run as far as its gates: gates-on-main and every step it
+  // depends on done, the gates on the commit they passed on.
+  const released = () => {
+    const l = copy(patch);
+    const byId = new Map(l.steps.map((s: any) => [s.id, s]));
+    const finish = (id: string) => {
+      const s: any = byId.get(id);
+      if (!s || s.status === "done") return;
+      Object.assign(s, { status: "done", claimedBy: null, leaseUntil: null });
+      s.dependsOn.forEach(finish);
+    };
+    finish(GATES_STEP);
+    gates(l).outputs = { commit: "8a4801c30f" };
+    return l;
+  };
+
+  it("a fix may be routed out to the backlog, and only a version or the backlog", () => {
+    const l = routeOut(patch, "2999", { to: BACKLOG, why: "no owner yet" });
+    expect(validate(l, { now }).problems).toEqual([]);
+    expect(summary(l)).toContain("- #2999 to backlog: no owner yet.");
+    const bad = copy(l);
+    bad.routedOut.at(-1).to = "later";
+    expect(validate(bad, { now }).problems.join("\n")).toContain(
+      `routedOut[${bad.routedOut.length - 1}].to must be a version or "backlog"`,
+    );
+  });
+
+  it("a done gates-on-main step records the commit the gates passed on", () => {
+    expect(validate(released(), { now }).problems).toEqual([]);
+    const msg = (commit: unknown) => {
+      const l = released();
+      if (commit === undefined) delete gates(l).outputs.commit;
+      else gates(l).outputs.commit = commit;
+      return validate(l, { now }).problems.join("\n");
+    };
+    expect(msg(undefined)).toContain(
+      "step gates-on-main is done but records no outputs.commit",
+    );
+    expect(msg("8a4801c")).toContain("records no outputs.commit");
+    expect(msg("not-a-sha!")).toContain("records no outputs.commit");
+    expect(msg("8a4801c30f".padEnd(40, "0"))).toBe("");
+    // Not yet done: nothing to record.
+    const pending = released();
+    Object.assign(gates(pending), { status: "pending", outputs: {} });
+    expect(validate(pending, { now }).problems).toEqual([]);
+    // `done` without --commit would leave it invalid, so the CLI refuses it.
+    expect(
+      validate(markDone(pending, GATES_STEP), { now }).problems.join("\n"),
+    ).toContain("records no outputs.commit");
+    expect(
+      validate(markDone(pending, GATES_STEP, { commit: "8a4801c30f" }), {
+        now,
+      }).problems,
+    ).toEqual([]);
+  });
+
+  it("waivers are checked and listed in the summary", () => {
+    const l = copy(patch);
+    l.waivers = [
+      {
+        rule: "The two-business-hour announcement window",
+        why: "the release train is still being tested",
+        approvedBy: "the maintainer",
+        date: "2026-12-20",
+      },
+    ];
+    expect(validate(l, { now }).problems).toEqual([]);
+    expect(summary(l)).toContain(
+      "## Waivers\n\n- The two-business-hour announcement window: waived, the release train is still being tested. Approved by the maintainer on 2026-12-20.",
+    );
+    expect(summary(patch)).not.toContain("## Waivers");
+    l.waivers.push({ rule: "x", why: "y", date: "20 Dec", by: "z" });
+    const p = validate(l, { now }).problems.join("\n");
+    expect(p).toContain('waivers[1]: unknown key "by"');
+    expect(p).toContain("waivers[1].approvedBy must be text");
+    expect(p).toContain("waivers[1].date must be a date");
+    l.waivers = [{ ...l.waivers[0], date: "2026-02-31" }];
+    expect(validate(l, { now }).problems.join("\n")).toContain(
+      "waivers[0].date must be a date",
+    );
+    l.waivers = {};
+    expect(validate(l, { now }).problems).toContain("waivers must be a list");
   });
 });
 

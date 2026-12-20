@@ -797,7 +797,10 @@ The phases run hours or days apart, in separate agent runs. None can rely on ano
 - **Its files.** The ledger is `ledger.json`, with a readable `SUMMARY.md` generated from it, at
   the root of that branch. Its schema is the `release-run` skill's: the steps, plus a
   regression test and a rollout check per fix step, and per release the patch gates, the named
-  exceptions (each with its adds list and consumer row) and the fixes routed out to another release.
+  exceptions (each with its adds list and consumer row), the fixes routed out to another release or
+  to the backlog, and the waivers: each process rule the maintainer set aside for this release,
+  with why, who approved it and when. A done `gates-on-main` step records the commit the gates
+  passed on, so the release is of a named commit.
   `scripts/release/ledger.mjs validate` runs before every ledger push, and a failure stops the
   push; `ledger.mjs summary` regenerates `SUMMARY.md`; `claim`, `done`, `route-out`, `except`
   (a named exception, recorded when it is approved) and `run` (an agent run, tagged with its PR,
