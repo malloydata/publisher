@@ -59,6 +59,19 @@ runs and the example tests are `scripts/ci-sdk-tests-in-zone.sh` and `scripts/ci
 shared by the Linux job and the macOS/Windows legs; each script's header says why it is shaped the
 way it is.
 
+**A failed test job names its failed specs.** Each bun-test step in `cross-platform-tests.yml` also
+writes JUnit (`--reporter=junit --reporter-outfile="$RUNNER_TEMP/junit/<layer>.xml"`), and the
+local action `.github/actions/test-report` closes the job: it uploads those files as a
+`junit-<job>` artifact and runs `scripts/ci/junit-failures.mjs`, which lists the failed and timed-out
+specs in the job summary and as `::error` annotations on the check run, so a log GitHub cut off still
+says which spec failed. `scripts/release/watch-ci.mjs` prints those annotations under each failed
+check. A layer whose bun died before finishing (a spec that failed to load, a crash, a hang until
+the job timeout) writes no file; the summary says so by name. A hang inside one test is named by
+bun's own per-test timeout (the `--timeout` in each package's `test` script, or bun's 5 s default);
+leave those alone, some are long on purpose. Not covered: the SDK (its script chains several
+`bun test` runs), the example `node --test` runs, and the `bun test` steps of
+`connection-integration-tests.yml`.
+
 **The server shards are balanced by time.** `bun test --shard=N/M --timings=…` places files by the
 per-file durations in `packages/server/tests/shard-timings.json`; a file it does not list (a new
 spec) still runs, placed without a weight. Each shard uploads what it measured as a
