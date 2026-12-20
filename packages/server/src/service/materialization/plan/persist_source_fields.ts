@@ -10,7 +10,7 @@
  */
 
 import type { SourceMap } from "../text/source_map";
-import { exploreOf } from "../../governance/ir/compiled_model";
+import { exploreOf } from "../../model/ir/compiled_model";
 import { errorCodeOf } from "../../../error_code";
 import type { AtomicField, PersistSource } from "@malloydata/malloy";
 import {

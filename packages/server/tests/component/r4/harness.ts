@@ -54,7 +54,7 @@ import {
    runGrainJoinKeyCheck,
    runKeyCheck,
 } from "../../../src/service/materialization/run/inline_uniqueness";
-import { createModelRuntime } from "../../../src/service/model_runtime";
+import { createModelRuntime } from "../../../src/service/model/model_runtime";
 import { tryCompilePersistedViewCompanion } from "../../../src/service/materialization/plan/persisted_view_compile";
 import { type MaterializePlan } from "../../../src/service/materialization/domain/table_plans";
 import type { ServedCopyServe } from "../../../src/service/materialization/serve/served_copy_serve";
@@ -81,7 +81,7 @@ import {
    type QueryRecord,
    Runtime,
 } from "@malloydata/malloy";
-import { unrecordedAudit } from "../../../src/service/access_record";
+import { unrecordedAudit } from "../../../src/service/governance/access_record";
 import type { PlannedTable } from "../../../src/service/materialization/serve/query_path";
 import {
    buildSQLOf,
@@ -89,7 +89,7 @@ import {
 } from "../../../src/service/materialization/plan/addressing";
 import { computePackageBuildPlan } from "../../../src/service/materialization/plan/build_plan_compile";
 import { UnknownConnectionKeys } from "../../../src/service/address/stored_identity";
-import { storedAddressPortOf } from "../../../src/service/stored_address_port";
+import { storedAddressPortOf } from "../../../src/service/package/stored_address_port";
 import {
    addressSQL,
    compilerBuildId,
@@ -103,17 +103,20 @@ import type {
    FreshnessAwareManifestEntry,
    KeyUniqueness,
 } from "../../../src/service/materialization/domain/types";
-import { Model } from "../../../src/service/model";
-import type { HydrationRuntime } from "../../../src/service/model_runtime";
-import { malloyGivenToApi, type MalloyGiven } from "../../../src/service/given";
-import { ModelPolicy } from "../../../src/service/model_policy";
+import { Model } from "../../../src/service/package/model";
+import type { HydrationRuntime } from "../../../src/service/model/model_runtime";
+import {
+   malloyGivenToApi,
+   type MalloyGiven,
+} from "../../../src/service/governance/given";
+import { ModelPolicy } from "../../../src/service/model/model_policy";
 import {
    orderingOfStruct,
    type ResultStructShape,
    type RowOrdering,
    withOrdering,
 } from "../../../src/test_helpers/conformance/answer_difference";
-import { QueryPrivileges } from "../../../src/service/model_query_request";
+import { QueryPrivileges } from "../../../src/service/query/model_query_request";
 import {
    declinesOf,
    recordStrictCase,

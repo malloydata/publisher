@@ -5,7 +5,7 @@ import { components } from "../api";
 import { sanitizeTheme, Theme } from "../config";
 import { BadRequestError, FrozenConfigError } from "../errors";
 import { isPublisherConfigFrozen } from "../config";
-import { ThemeStore } from "../service/theme_store";
+import { ThemeStore } from "../service/server_root/theme_store";
 
 type ApiTheme = components["schemas"]["Theme"];
 

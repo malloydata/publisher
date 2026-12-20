@@ -137,13 +137,13 @@ generation in SQL), `extract_pin.ts`, `extract_stored_upstreams.ts`,
   types). `materialization/plan/declaration.ts` is the one non-domain
   materialization import (rule R10 admits `readRoute`, `declares` and
   `storageOf`), and `materialization/index.ts` is used by four describers.
-  `governance/ir/` provides every IR read (`extract_query_shape.ts`,
+  `model/ir/` provides every IR read (`extract_query_shape.ts`,
   `extract_view_reads.ts`, `source_root.ts`, `compiled_model.ts`,
   `prepared_query.ts`). Also `inputs/` (binding check, uncached schema read),
   `dialects/` (Trino and MySQL entries), `compile_facts.ts`,
   `build_statement.ts`, `query_metadata.ts`, `annotation_reader.ts`,
   `malloy_text.ts`, `view_call.ts` and `deprecated/malloynb.ts`.
-- **Depended on by:** `service/package.ts` (builds the binder, the status
+- **Depended on by:** `service/package/package.ts` (builds the binder, the status
   cache, the describes), `model.ts`, `model_serving.ts`, `compile_source.ts`,
   `compile_facts.ts`, `environment.ts`, `package_load_gates.ts`; the
   package-load pool and worker (`extract_scan.ts`, `extract_binding.ts`) and

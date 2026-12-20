@@ -12,13 +12,13 @@ import {
    findingSeverity,
    ROLLUP_NOT_BUILT_CODE,
    type PackageAnnotationFinding,
-} from "../annotation_reader";
+} from "../core/annotations/annotation_reader";
 import { rollupLabel } from "./domain/rollup_measures";
 import { SQL_EMBED_FIX } from "./domain/source_decline";
 import { components } from "../../api";
 import { PACKAGE_MANIFEST_NAME } from "../../constants";
-import { CLASSIFICATION_COVERAGE } from "../classification";
-import type { Model } from "../model";
+import { CLASSIFICATION_COVERAGE } from "../governance/classification";
+import type { Model } from "../package/model";
 import type {
    PackagePlan,
    RefusalNotices,
@@ -34,7 +34,7 @@ import type {
    CheckedMaterialization,
    FreshnessCheckFinding,
 } from "./plan/freshness_checks";
-import { DUCKLAKE_DATA_INLINING_ON } from "../dialects/ducklake_inlining";
+import { DUCKLAKE_DATA_INLINING_ON } from "../connections/types/ducklake_inlining";
 import { CronEvaluator } from "./run/cron_evaluator";
 import type { Binding } from "./domain/binding";
 import type { PlannedExtract } from "./domain/extract_generation";

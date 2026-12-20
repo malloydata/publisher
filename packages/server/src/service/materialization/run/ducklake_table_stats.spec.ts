@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { withRolledBackTransaction } from "../../../test_helpers/rolled_back_transaction";
-import { recordConnectionType } from "../../connection_type";
+import { recordConnectionType } from "../../connections/connection_type";
 import { postgresLiteral } from "./ducklake_metadata";
 import { inlinedSnapshotColumns } from "./ducklake_table_stats";
 import { readTableStats, statsCountRows } from "./table_metadata_read";

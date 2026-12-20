@@ -14,14 +14,14 @@ import { describe, expect, it } from "bun:test";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
-import { Environment } from "../../environment";
+import { Environment } from "../../environment/environment";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
 import { planPackages } from "../../../test_helpers/materialization_fixture";
 import { derivePackagePlan } from "./build_plan";
 import { Annotations } from "@malloydata/malloy";
 import { parseAnnotation } from "@malloydata/malloy-tag";
-import { annotationNearMisses } from "../../annotation_near_miss";
-import { persistKeysRetiredFindings } from "../../annotation_reader";
+import { annotationNearMisses } from "../../model/annotation_near_miss";
+import { persistKeysRetiredFindings } from "../../core/annotations/annotation_reader";
 
 import { loadVerdictOfPlan } from "../package_warnings";
 import { testFileURL } from "../../../test_helpers/test_file_url";

@@ -18,7 +18,7 @@ import {
 } from "../../../errors";
 import { fakeSource } from "../../../test_helpers/materialization_test_fixtures";
 import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
-import { modelTextOutOfScope } from "../../managed_catalog_scope";
+import { modelTextOutOfScope } from "../../connections/managed_catalog_scope";
 import { entryDestination, type BuildInstruction } from "../domain/types";
 import { onWritableConnection } from "./managed_build";
 import { buildSource } from "./source_build";

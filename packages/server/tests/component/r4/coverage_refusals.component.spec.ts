@@ -32,7 +32,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { strictRowDifference } from "../../../src/test_helpers/conformance/answer_difference";
 import { installSettings } from "../../../src/test_helpers/settings_env";
-import { formatPublishRejections } from "../../../src/service/publish_checks";
+import { formatPublishRejections } from "../../../src/service/package/publish_checks";
 import { DATA_FILES, RAW_MODEL } from "./conformance/data";
 import {
    freshLoadPool,

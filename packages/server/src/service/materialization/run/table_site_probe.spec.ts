@@ -9,7 +9,7 @@
  */
 
 import { describe, expect, it, spyOn } from "bun:test";
-import type { ApiConnection } from "../../model";
+import type { ApiConnection } from "../../package/model";
 import { logger } from "../../../logger";
 import * as buildSession from "./materialization_build_session";
 import { destinationTableExists } from "./table_site";

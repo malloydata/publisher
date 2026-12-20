@@ -1,13 +1,9 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { recordLlmCall, recordLlmRetry } from "../../llm_metrics";
-import { EMBEDDING_BATCH_TIMEOUT_MS } from "../defaults";
-import {
-   malformedReply,
-   type RetryPolicy,
-   withRetry,
-} from "../../service/http_retry";
+import { recordLlmCall, recordLlmRetry } from "./llm_metrics";
+import { EMBEDDING_BATCH_TIMEOUT_MS } from "../../settings/registry/retrieval_defaults";
+import { malformedReply, type RetryPolicy, withRetry } from "../../http_retry";
 import { httpFailureReason } from "./http";
 import type {
    EmbeddingModel,

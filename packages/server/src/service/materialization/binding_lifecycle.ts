@@ -25,7 +25,7 @@ import { outsideQueryPin } from "../extracts/extract_pin";
 import {
    digestSharedConnections,
    digestSharedConnectionsOf,
-} from "../connection_digest_peers";
+} from "../connections/connection_digest_peers";
 import {
    type ColumnContract,
    compatible,
@@ -51,7 +51,7 @@ import {
    storeFailureFallbackOf,
 } from "./domain/freshness";
 import { heldRefused } from "./domain/never_live";
-import { noteDeprecated } from "../../deprecation_notes";
+import { noteDeprecated } from "../../deprecations/deprecation_notes";
 import { type BuildCarrier, buildIdentity } from "./domain/generation";
 import { recordScopeFacts } from "./serve/scope_facts";
 import type { Connection, MalloyConfig } from "@malloydata/malloy";
@@ -69,7 +69,7 @@ import {
 } from "../../materialization_metrics";
 import { errorCodeOf } from "../../error_code";
 import type { MaterializationSummary } from "./materialization_summary";
-import type { Model } from "../model";
+import type { Model } from "../package/model";
 import {
    type Binding,
    type RefusingTable,
@@ -83,7 +83,7 @@ import {
    type BoundCatalogScope,
    catalogConnection,
    extractScopeOf,
-} from "../connection_type";
+} from "../connections/connection_type";
 import { destinationTableParts } from "./domain/destination_table_path";
 import { observedDatabaseColumns } from "./run/database_column_read";
 import {
@@ -99,7 +99,7 @@ import {
    persistStoredColumnsOf,
 } from "./serve/bind";
 import type { ContractVerdict } from "./serve/serve_verdict";
-import { TablePath, UnquotableIdentifierError } from "../quoting";
+import { TablePath, UnquotableIdentifierError } from "../core/quoting";
 import * as warnings from "./package_warnings";
 import type { PlanLifecycle } from "./plan_lifecycle";
 import type { BoundTables } from "./host";

@@ -31,8 +31,8 @@ import {
    readRouteTag,
    writesPath,
    routeOfNote,
-} from "../../annotation_reader";
-import type { AnnotationNote } from "../../annotations";
+} from "../../core/annotations/annotation_reader";
+import type { AnnotationNote } from "../../core/annotations/annotations";
 import type { ResultLeg } from "../domain/vocabulary";
 import { readNotes } from "./declaration";
 import { carriedPersistKeys } from "./materialize_plan";

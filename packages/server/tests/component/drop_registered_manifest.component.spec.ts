@@ -32,7 +32,7 @@ import {
    internalErrorToHttpError,
    MaterializedTableDropRefusedError,
 } from "../../src/errors";
-import { Environment } from "../../src/service/environment";
+import { Environment } from "../../src/service/environment/environment";
 import type { MaterializationService } from "../../src/service/materialization/run/materialization_service";
 import { runStoreBindingResolverFor } from "../../src/service/materialization/run/run_history";
 import { VersionService } from "../../src/service/versions/version_service";

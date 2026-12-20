@@ -19,7 +19,7 @@
  */
 
 import type { BaseChainHop } from "./freshness_facts";
-import { parseSourceID } from "../../source_identity";
+import { parseSourceID } from "../../core/source_identity";
 import { contractKeyName } from "./column_contract";
 import type { KeyTypeProbeSides } from "./key_type_probe";
 import type { UpstreamColumn } from "./upstream_schemas";
@@ -198,7 +198,7 @@ export interface MaterializePair {
     * level is keyed on its parent level's primary key, which the build checks
     * unique and never null, so a row meets at most one parent row. A middle
     * level's aggregate beside a deeper level is served only at these levels
-    * (see `governance/ir/pair_flat_query.ts`). Absent: none.
+    * (see `model/ir/pair_flat_query.ts`). Absent: none.
     */
    oneParentLevels?: number[];
 }

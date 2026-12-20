@@ -122,7 +122,7 @@ four legs (a persisted view called exactly, a persisted named query called exact
 served copy, the author's source re-rooted on its stored table) and answers live whenever none of
 them can prove the same answer.
 
-**The query path.** `ModelServing` (`service/model_serving.ts`) answers one query in six stages:
+**The query path.** `ModelServing` (`service/query/model_serving.ts`) answers one query in six stages:
 **pin** the model's snapshot once, so every leg, the run and the path report read the tables bound
 at one instant; **prepare** the caller's own compile (the boundary, the caller-text guards, filter
 injection); **route** over the legs `makeLegs` made for that pin, each `{ kind, applies, attempt }`;

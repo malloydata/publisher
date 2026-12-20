@@ -10,11 +10,11 @@
 // set, not a set per cell.
 
 // Harness pattern from tests/component/authorize/import_hop.spec.ts.
-import { unrecordedAudit } from "../../src/service/access_record";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
 import { type GivenValue, MalloyError } from "@malloydata/malloy";
 import { describe, expect, it } from "bun:test";
 import { AccessDeniedError } from "../../src/errors";
-import type { Model, ModelQueryResults } from "../../src/service/model";
+import type { Model, ModelQueryResults } from "../../src/service/package/model";
 import {
    createTempModel,
    seededDuckdb,

@@ -30,7 +30,7 @@ import {
    ownedTableProbeSql,
    tableCommentSql,
 } from "../../src/service/materialization/run/warehouse_sql";
-import { sqlOf } from "../../src/service/dialects/sql";
+import { sqlOf } from "../../src/service/materialization/run/sql";
 
 const relationProbeSql = (segments: string[], dialect: string) =>
    sqlOf(dialect).relationProbe(segments, dialect);

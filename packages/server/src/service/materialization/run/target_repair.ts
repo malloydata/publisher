@@ -37,7 +37,7 @@ import type {
    Materialization,
    MaterializationTarget,
 } from "../../../storage/DatabaseInterface";
-import { TablePath } from "../../quoting";
+import { TablePath } from "../../core/quoting";
 import type { RunStore } from "../host";
 import {
    backupNameOf,

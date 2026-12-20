@@ -42,7 +42,7 @@ import {
    type Materialization,
    type MaterializationTarget,
 } from "../../../storage/DatabaseInterface";
-import { VersionRef } from "../../identity";
+import { VersionRef } from "../../core/identity";
 import type { RunStore } from "../host";
 import type { BuildInstruction, ManifestEntry } from "../domain/types";
 import { readRunHistory } from "./run_history";

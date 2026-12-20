@@ -154,8 +154,8 @@ describe("only the address module produces an address", () => {
       // Each entry only leaves: the flip deleted the SQL address, and with
       // it addressing.ts's entry.
       expect([...callsOf("makeDigest").keys()].sort()).toEqual([
-         "service/connection.ts",
-         "service/secret_free_digest.ts",
+         "service/connections/connection.ts",
+         "service/connections/secret_free_digest.ts",
       ]);
    });
 });
@@ -163,7 +163,7 @@ describe("only the address module produces an address", () => {
 describe("no build reads a caller's givens", () => {
    it("calls getBuildTargets only through buildTargetsOf", () => {
       expect([...callsOf("getBuildTargets").keys()]).toEqual([
-         "service/build_statement.ts",
+         "service/governance/build_statement.ts",
       ]);
    });
 

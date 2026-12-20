@@ -14,11 +14,11 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { Environment } from "../../src/service/environment/environment";
+import { parsePackageName } from "../../src/service/core/identity";
 import { readUpstreamSchemas } from "../../src/service/materialization";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
-import type { Package } from "../../src/service/package";
+import type { Package } from "../../src/service/package/package";
 import type {
    Materialization,
    ResourceRepository,

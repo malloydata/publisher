@@ -10,7 +10,7 @@
  */
 
 import { outsideQueryPin } from "./extract_pin";
-import { within } from "../deadline";
+import { within } from "../core/deadline";
 import type { components } from "../../api";
 import type { ManifestEntry } from "../materialization/domain/types";
 import { entryGeneration } from "../materialization/domain/generation";

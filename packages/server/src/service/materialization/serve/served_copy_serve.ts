@@ -14,19 +14,15 @@
  * reported as a coded package warning.
  */
 
-import { compileFacts } from "../../compile_facts";
+import { compileFacts } from "../../model/compile_facts";
 import {
    surfaceOf,
    callerModelDef,
    currentSurfaceRule,
-} from "../../surface_view";
-import {
-   activeName,
-   fieldNameOf,
-   fieldNames,
-} from "../../governance/ir/fields";
+} from "../../governance/surface_view";
+import { activeName, fieldNameOf, fieldNames } from "../../model/ir/fields";
 import type { AuthorReroot } from "./served_copy_columns";
-import { isDuckLakeCatalogUnavailable } from "../../ducklake_catalog_unavailable";
+import { isDuckLakeCatalogUnavailable } from "../../duckdb/ducklake_catalog_unavailable";
 import { CompiledCopyLanes } from "./served_copy_lanes";
 import { requireUnique, verdictOf } from "../domain/key_check";
 import {
@@ -34,7 +30,7 @@ import {
    primaryKeyOf,
    queryStageZone,
    queryTimezoneOf,
-} from "../../governance/ir/compiled_model";
+} from "../../model/ir/compiled_model";
 import {
    MalloyError,
    MalloyConfig,
@@ -46,22 +42,26 @@ import {
    collectEntryPointGates,
    type GraftRuntime,
    type GraftScope,
-} from "../../gate_classification";
+} from "../../governance/gate_classification";
 import {
    classificationNotKept,
    gateDeclaringSourceResolves,
-} from "../../filter_binding_guard";
+} from "../../governance/filter_binding_guard";
 import { realpath } from "fs/promises";
 import * as path from "path";
 import { extractRerooterOf } from "../../extracts/extract_rerooter";
-import { keyedOverlay, overlayKey, overlayKeyOfPath } from "../../overlay_key";
+import {
+   keyedOverlay,
+   overlayKey,
+   overlayKeyOfPath,
+} from "../../core/overlay_key";
 import {
    conflictingSqlEmbeds,
    ownSqlEmbedReach,
    sqlEmbedReads,
 } from "./sql_embed_reads";
-import { createEventLoopYielder } from "../../event_loop_yield";
-import { type ModelConnectionInput } from "../../model_runtime";
+import { createEventLoopYielder } from "../../core/event_loop_yield";
+import { type ModelConnectionInput } from "../../model/model_runtime";
 import { servedCopyConfig } from "./served_copy_config";
 import { packageFiles } from "../text/package_files";
 import { detachedNode, SourceMap } from "../text/source_map";
@@ -72,8 +72,8 @@ import {
    preparedQueryView,
    readPreparedQuery,
    resolveStructRefSource,
-} from "../../governance/ir/prepared_query";
-import { joinedDefinitionOf } from "../../governance/ir/source_graph";
+} from "../../model/ir/prepared_query";
+import { joinedDefinitionOf } from "../../model/ir/source_graph";
 import { buildVirtualMap, optsOutOfPersist } from "./bindings";
 import {
    type Binding,
@@ -107,8 +107,11 @@ import {
    declaredStageBase,
    keptAncestorChainOrDeclared,
 } from "../text/kept_ancestors";
-import { classificationFindingsBySource } from "../../classification_findings";
-import { readSourceClassifications, type IrField } from "../../classification";
+import { classificationFindingsBySource } from "../../governance/classification_findings";
+import {
+   readSourceClassifications,
+   type IrField,
+} from "../../governance/classification";
 import { LegDecline, type ServedCopyDeclineCode } from "../domain/leg_decline";
 import { compiledTextReader } from "../../../utils";
 import type {
@@ -139,7 +142,7 @@ import {
    ZONED_TRUNCATION_REASON,
 } from "./served_copy_checks";
 import { reportQueryWalk } from "./query_walks";
-import { carryJoinedAnnotationsByName } from "../../governance/ir/joined_field_output";
+import { carryJoinedAnnotationsByName } from "../../model/ir/joined_field_output";
 import type { ScopeLane } from "./scope_facts";
 import { compileStarted } from "./compile_timing";
 import {

@@ -48,15 +48,15 @@ import { pathToFileURL } from "url";
 import { parse as parseYaml } from "yaml";
 import { logger } from "../../logger";
 import { classifyToolError } from "../../mcp/handler_utils";
-import { classificationFindingsBySource } from "../classification_findings";
+import { classificationFindingsBySource } from "../governance/classification_findings";
 import { isTransientDatabaseError } from "../../transient_database_errors";
-import { createModelRuntime } from "../model_runtime";
+import { createModelRuntime } from "../model/model_runtime";
 import { describeExtractColumns } from "./describe_extract";
 import {
    LOAD_DESCRIBE_CONCURRENCY,
    WHAT_IF_DESCRIBE_TIMEOUT_MS,
 } from "./describe_timeout";
-import { VIEW_AUTHOR_COPY_SUFFIX } from "../variant_copy";
+import { VIEW_AUTHOR_COPY_SUFFIX } from "../core/variant_copy";
 import {
    BadRequestError,
    ConnectionPoolExhaustedError,
@@ -77,13 +77,13 @@ import {
    managedSchemasOf,
    recordConnectionType,
    remoteConnectionTypeOf,
-} from "../connection_type";
+} from "../connections/connection_type";
 import {
    managedScopeOf,
    recordManagedScope,
-} from "../dialects/ducklake_catalog";
-import { boundCatalogReadsInParse } from "../managed_catalog_scope";
-import { serializeSQL } from "../single_select";
+} from "../connections/types/ducklake_catalog";
+import { boundCatalogReadsInParse } from "../connections/managed_catalog_scope";
+import { serializeSQL } from "../duckdb/single_select";
 import { testFileURL } from "../../test_helpers/test_file_url";
 import {
    ExtractBinder,

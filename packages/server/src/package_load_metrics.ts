@@ -6,7 +6,7 @@
  *
  * Splits a load into Malloy compile vs. connection schema fetches, which are
  * tuned very differently (worker sizing vs. warehouse round-trips). The worker
- * measures them (see `package_load/rpc_wait_accountant.ts`).
+ * measures them (see `service/package/load/rpc_wait_accountant.ts`).
  *
  * Labels: `status` only, never the package name, to bound cardinality;
  * per-package latency belongs to traces.

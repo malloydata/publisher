@@ -90,17 +90,17 @@ it).
 
 ## Seams
 
-- **Depends on:** `service/compile_facts.ts`, `governance/ir/prepared_query.ts`
+- **Depends on:** `service/model/compile_facts.ts`, `model/ir/prepared_query.ts`
   and `materialization/domain/index_upstreams.ts` (plan and index reach);
   `service/authorize*.ts` and `governance/gate_plan.ts` (gates);
-  `service/given.ts`, `filter.ts`, `annotation_reader.ts`, `index_note.ts`,
+  `service/governance/given.ts`, `filter.ts`, `annotation_reader.ts`, `index_note.ts`,
   `motly.ts`, `malloy_lexer_core.ts`, `malloy_text.ts` (reading notes and text);
   `package_load_metrics.ts`. It imports `Package` only as the route interface
   it defines, never the class.
-- **Depended on by:** `service/package.ts` (computes and holds the report);
-  `package_load/package_load_worker.ts` and `protocol.ts` (the plan);
-  `service/compile_facts.ts` (the fingerprint). `access_gates.ts` is also read
-  by `service/model.ts`, `controller/model.controller.ts`,
+- **Depended on by:** `service/package/package.ts` (computes and holds the report);
+  `service/package/load/package_load_worker.ts` and `protocol.ts` (the plan);
+  `service/model/compile_facts.ts` (the fingerprint). `access_gates.ts` is also read
+  by `service/package/model.ts`, `controller/model.controller.ts`,
   `retrieval/model/catalog.ts` and `package_entities.ts`.
 - **Placement:** `access_gates.ts` is a gate reader the query side and
   retrieval use, apart from this report. Its only tie here is that

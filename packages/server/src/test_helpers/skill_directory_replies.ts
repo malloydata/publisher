@@ -10,8 +10,8 @@ import { SkillController } from "../controller/skill.controller";
 import {
    __setPackageLoadPoolForTests,
    PackageLoadPool,
-} from "../package_load/package_load_pool";
-import { Package } from "../service/package";
+} from "../service/package/load/package_load_pool";
+import { Package } from "../service/package/package";
 import {
    SET,
    writeWorkflow,

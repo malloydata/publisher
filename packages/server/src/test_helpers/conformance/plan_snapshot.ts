@@ -20,9 +20,9 @@ import * as fs from "fs";
 import * as path from "path";
 import { pathToFileURL } from "url";
 import { BadRequestError } from "../../errors";
-import { recordConnectionsAsForConformanceHarness } from "../../service/connection_type";
-import { Environment } from "../../service/environment";
-import { parsePackageName } from "../../service/identity";
+import { recordConnectionsAsForConformanceHarness } from "../../service/connections/connection_type";
+import { Environment } from "../../service/environment/environment";
+import { parsePackageName } from "../../service/core/identity";
 import { compilerBuildId } from "../../service/materialization/plan/addressing";
 import { compilePackageBuildPlan } from "../../service/materialization/plan/build_plan_compile";
 import {

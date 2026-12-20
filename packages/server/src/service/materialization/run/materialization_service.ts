@@ -27,7 +27,7 @@ import {
    type ResumedTargets,
 } from "./run_resume";
 import { isGeneration } from "../domain/generation";
-import { trackBackgroundWork } from "../../background_work";
+import { trackBackgroundWork } from "../../core/background_work";
 import { errorCodeOf } from "../../../error_code";
 import { BuildCancelledError } from "../domain/build_cancelled";
 import { leafKey } from "../domain/physical_table";
@@ -46,7 +46,7 @@ import {
    PackageVersionError,
    UnconfiguredConnectionError,
 } from "../../../errors";
-import { TablePath, UnquotableIdentifierError } from "../../quoting";
+import { TablePath, UnquotableIdentifierError } from "../../core/quoting";
 import { isUsableTableName } from "./manifest_loader";
 import { logger } from "../../../logger";
 import { redactLocation } from "../../../redaction";
@@ -62,9 +62,9 @@ import {
    parseEnvironmentName,
    parsePackageName,
    VersionRef,
-} from "../../identity";
-import { resolveEnvironmentId } from "../../resolve_environment";
-import { refuseUnderSimulation, simulationActive } from "../../simulation";
+} from "../../core/identity";
+import { resolveEnvironmentId } from "./resolve_environment";
+import { refuseUnderSimulation, simulationActive } from "../../core/simulation";
 import {
    isVersionOwnedRun,
    ownedVersionOf,
@@ -118,7 +118,7 @@ import type {
    PlannedExtract,
 } from "../domain/extract_generation";
 import { checkExtractInstructions } from "../domain/extract_instructions";
-import { MAIN_ONLY, managedSchemasOf } from "../../connection_type";
+import { MAIN_ONLY, managedSchemasOf } from "../../connections/connection_type";
 import {
    indexBoundLedger,
    incrementalRunContext,
@@ -144,7 +144,7 @@ import {
 import { interruptedByShutdown, isActiveRun, outcomeFor } from "./run_status";
 import { packageRelativeRun, withPackageScope } from "./build_upstreams";
 import { recordSweptRuns, tallySources } from "./run_telemetry";
-import type { QueryContext } from "../../query_metadata";
+import type { QueryContext } from "../../connections/query_metadata";
 import { packageOwner } from "./table_mark_sql";
 import { Reclaimer, RENAMED_TABLES_KEY } from "./reclaimer";
 import { RunLifecycle } from "./run_lifecycle";

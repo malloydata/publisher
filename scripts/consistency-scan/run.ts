@@ -311,10 +311,12 @@ async function main(argv: string[]): Promise<number> {
     console.error(`${root} is not a directory\n${USAGE}`);
     return 2;
   }
+  // The reader's path after the server's reorganisation (0.28.2), and before.
   if (
-    !existsSync(
-      join(checkout, "packages/server/src/service/annotation_reader.ts"),
-    )
+    ![
+      "packages/server/src/service/core/annotations/annotation_reader.ts",
+      "packages/server/src/service/annotation_reader.ts",
+    ].some((p) => existsSync(join(checkout, p)))
   ) {
     console.error(`${checkout} is not a Publisher checkout\n${USAGE}`);
     return 2;

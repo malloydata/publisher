@@ -16,7 +16,7 @@ import {
    type ModelDef,
    type ModelMaterializer,
 } from "@malloydata/malloy";
-import { createModelRuntime } from "../service/model_runtime";
+import { createModelRuntime } from "../service/model/model_runtime";
 import { computePackageBuildPlan } from "../service/materialization/plan/build_plan_compile";
 import {
    planModelPersistedQueries,

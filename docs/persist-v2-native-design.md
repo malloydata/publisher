@@ -157,7 +157,7 @@ The release notes record the result (`RELEASE_NOTES.md`, the three `[0.13.0]` v1
 3. **The flag, and blast radius.** The build copy fixes the flag. If the copy fails to compile, the
    file's sources are omitted (`v1_build_companion_failed`, `OmittedSource.reason` in `api-doc.yaml`). Any throw
    in `collectModelBuildPlan` still discards the whole package plan:
-   - On the load worker, one model's error becomes `planError` (`src/package_load/package_load_worker.ts`,
+   - On the load worker, one model's error becomes `planError` (`src/service/package/load/package_load_worker.ts`,
      where the model's plan is collected), and that error then fails the whole plan when the parts
      are merged.
    - On the main thread, `collectPackageParts` (`plan/build_plan_compile.ts`) has no

@@ -2,6 +2,9 @@
 id: retrieval
 paths:
   - "packages/server/src/retrieval/**"
+  - "packages/server/src/mcp/package_catalog.ts"
+  - "packages/server/src/settings/registry/provider_names.ts"
+  - "packages/server/src/settings/registry/retrieval_defaults.ts"
 ---
 <!--
 Copyright (c) Credible Data Inc.

@@ -3,7 +3,7 @@ id: package-files
 paths:
   - "packages/server/src/service/package_sources/**"
   - "packages/server/src/service/versions/**"
-  - "packages/server/src/service/environment.ts"
+  - "packages/server/src/service/environment/environment.ts"
   - "packages/server/src/service/skills/**"
   - "packages/server/src/storage/**"
 ---

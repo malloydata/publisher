@@ -7,12 +7,12 @@ import {
    VersionSlot,
    type NotLoadedCause,
    type VersionSlotEvent,
-} from "../version_slot";
+} from "../environment/version_slot";
 import {
    outsideAnyLoad,
    waitUnlessAborted,
    withPackageLoadDeadline,
-} from "../package_load_deadline";
+} from "../core/package_load_deadline";
 
 /**
  * A load that finished after its version was evicted. Its result was
@@ -28,7 +28,7 @@ export class VersionEvictedDuringLoadError extends Error {
    }
 }
 
-export type { NotLoadedCause } from "../version_slot";
+export type { NotLoadedCause } from "../environment/version_slot";
 
 /** An unload's cause, for {@link VersionCache.evict} and {@link VersionCache.detach}. */
 export type UnloadCause = Exclude<NotLoadedCause, { kind: "load_failed" }>;

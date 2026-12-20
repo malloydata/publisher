@@ -15,7 +15,7 @@ every checker prints its findings in is the [check format](check-format.md).
 
 **Terms.** A *route* is the word in an annotation's prefix: `#(materialize)` is on route
 `materialize`, `#@ persist` on Malloy's `@` route, and a bare `# x` on the empty route. The
-*registry* is `PUBLISHER_ROUTES` in `packages/server/src/service/annotation_reader.ts`, which lists
+*registry* is `PUBLISHER_ROUTES` in `packages/server/src/service/core/annotations/annotation_reader.ts`, which lists
 each route Publisher reads, where it attaches, how its payload reads, and, for a closed route, its
 accepted and retired keys. *Fails the load* means the publish answers 4xx and the package does not
 serve (it is listed in `loadErrors`). *Refused alone* means one item is not built or not served,
@@ -97,7 +97,7 @@ Malloy's own sigil routes are not bare tags and keep their spelling: `#@` (persi
 `#@ persist`, `#@ -persist`), `##!` (compiler flags) and `#"`
 (a doc string).
 
-Where it is enforced (`packages/server/src/service/annotation_near_miss.ts`):
+Where it is enforced (`packages/server/src/service/model/annotation_near_miss.ts`):
 
 - **A bare tag named for an owned route fails the load.** A bare `#` or `##` tag whose first word is
   a route Publisher owns or reserves is a render tag nothing reads, so it fails with the route's

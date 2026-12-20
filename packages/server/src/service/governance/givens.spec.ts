@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "bun:test";
 import { BadRequestError } from "../../errors";
-import { assertFilterGivensParse } from "../given";
+import { assertFilterGivensParse } from "./given";
 import {
    GivenBinder,
    isGivenBindingFailure,

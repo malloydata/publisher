@@ -16,7 +16,7 @@ import {
 import { logger } from "../../../logger";
 import { resetMaterializationTelemetryForTesting } from "../../../materialization_metrics";
 import { startMetricsHarness } from "../../../test_helpers/metrics_harness";
-import type { EnvironmentStore } from "../../environment_store";
+import type { EnvironmentStore } from "../../server_root/environment_store";
 import { CronEvaluator } from "./cron_evaluator";
 import type { MaterializationService } from "./materialization_service";
 import { MaterializationScheduler } from "./materialization_scheduler";

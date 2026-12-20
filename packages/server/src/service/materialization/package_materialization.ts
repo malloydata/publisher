@@ -28,9 +28,9 @@
  * Effects: none of its own beyond its collaborators'.
  */
 
-import { connectionConfigNamed } from "../connection_type";
+import { connectionConfigNamed } from "../connections/connection_type";
 import { UPSTREAM_CHECK_INCOMPLETE } from "./domain/omitted_sources";
-import { mkSourceID, parseSourceID } from "../source_identity";
+import { mkSourceID, parseSourceID } from "../core/source_identity";
 import type { SimulatedBuild } from "./simulated_build";
 import { packageRelativeSourceID } from "./text/read_text";
 import * as path from "path";
@@ -54,8 +54,8 @@ import {
    type MaterializationSummary,
    type MaterializationSummaryInput,
 } from "./materialization_summary";
-import type { Model } from "../model";
-import type { PackageModelPolicy } from "../model_policy";
+import type { Model } from "../package/model";
+import type { PackageModelPolicy } from "../model/model_policy";
 import type { BuildPlanPackage } from "./domain/plan_input";
 import {
    collisionGateLines,
@@ -66,7 +66,7 @@ import {
    nearMissGateLines,
    planCollisions,
 } from "./plan/load_gate_text";
-import { indexFreshnessFactsOf } from "../annotation_facts";
+import { indexFreshnessFactsOf } from "../core/annotations/annotation_facts";
 import type { FreshnessCheckFinding } from "./plan/freshness_checks";
 import { incrementalPolicyAdvisories } from "./plan/incremental_policy";
 import type { PersistNameProblem } from "./domain/package_plan";

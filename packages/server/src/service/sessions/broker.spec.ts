@@ -25,7 +25,7 @@ import {
    CatalogReadOnUserPoolError,
 } from "./broker";
 import { type Lane, withSessionScope, withSessionWaitDeadline } from "./scope";
-import { withCancelRecord } from "../statement_cancel";
+import { withCancelRecord } from "../connections/statement_cancel";
 import { sessionTotals } from "../../test_helpers/session_totals";
 
 interface FakeSession {

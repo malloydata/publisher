@@ -14,14 +14,14 @@
  * {@link MALLOY_SQL_MEMBERS}) outside the modules where a compiled query may
  * become SQL, one per kind:
  *
- * - `service/query_execution.ts`: a `CallerRunnable` into a caller's rows or
+ * - `service/query/query_execution.ts`: a `CallerRunnable` into a caller's rows or
  *   that run's SQL;
- * - `service/build_statement.ts`: a `BuildRunnable` (an author's
+ * - `service/governance/build_statement.ts`: a `BuildRunnable` (an author's
  *   declaration, or a query routed over stored tables that
  *   `QueryGovernor.governBuild()` let through) into a build's SQL;
- * - `service/compile_facts.ts`: an inspection into facts, never SQL text,
+ * - `service/model/compile_facts.ts`: an inspection into facts, never SQL text,
  *   and never a run;
- * - `service/raw_table_facts.ts`: a package data file's row count.
+ * - `service/package/raw_table_facts.ts`: a package data file's row count.
  *
  * There is no allowlist of sites. Two ratchets pin what hides a SQL member
  * from the scan (casts, and hand-offs to erasing parameters), by file and
@@ -52,11 +52,11 @@ import {
    srcRel as rel,
 } from "../../test_helpers/server_program";
 
-const CALLER_MODULE = "service/query_execution.ts";
-const BUILD_MODULE = "service/build_statement.ts";
-const FACTS_MODULE = "service/compile_facts.ts";
+const CALLER_MODULE = "service/query/query_execution.ts";
+const BUILD_MODULE = "service/governance/build_statement.ts";
+const FACTS_MODULE = "service/model/compile_facts.ts";
 /** A package data file's row count: a raw read with no model, pinned to the listing. */
-const RAW_MODULE = "service/raw_table_facts.ts";
+const RAW_MODULE = "service/package/raw_table_facts.ts";
 const SQL_MODULES = [CALLER_MODULE, BUILD_MODULE, FACTS_MODULE, RAW_MODULE];
 
 /**
@@ -105,7 +105,7 @@ const BUILD_IMPORTERS = [
    /^service\/materialization\/run\//,
    /^service\/extracts\//,
    // `compileStoredRoute` alone, governed by `governBuild` (asserted below).
-   /^service\/model_serving\.ts$/,
+   /^service\/query\/model_serving\.ts$/,
 ];
 
 /** The only modules that may read a warehouse's metadata about a compile. */
@@ -626,12 +626,12 @@ describe("K-1: a compiled query becomes SQL in three modules, by type", () => {
 
    it("model_serving.ts builds only what governBuild() returned", () => {
       const text = fs.readFileSync(
-         path.join(SRC, "service", "model_serving.ts"),
+         path.join(SRC, "service", "query", "model_serving.ts"),
          "utf8",
       );
-      expect(importersOf(BUILD_MODULE).get("service/model_serving.ts")).toEqual(
-         ["buildPrepared"],
-      );
+      expect(
+         importersOf(BUILD_MODULE).get("service/query/model_serving.ts"),
+      ).toEqual(["buildPrepared"]);
       expect(text).not.toContain("declaredBuild");
    });
 
@@ -647,8 +647,8 @@ describe("K-1: a compiled query becomes SQL in three modules, by type", () => {
       // The query pipeline and /compile: both hold a CallerRunnable only
       // from govern().
       expect(callers).toEqual([
-         "service/compile_source.ts",
-         "service/model_serving.ts",
+         "service/compile/compile_source.ts",
+         "service/query/model_serving.ts",
       ]);
    });
 
@@ -661,7 +661,7 @@ describe("K-1: a compiled query becomes SQL in three modules, by type", () => {
       // Each hands SQL to its reader; the reader returns facts only.
       expect(users("readMetadata")).toEqual([...METADATA_READERS].sort());
       expect([...importersOf(RAW_MODULE).keys()]).toEqual([
-         "service/package.ts",
+         "service/package/package.ts",
       ]);
    });
 });
@@ -670,7 +670,7 @@ describe("K-1: a compiled query becomes SQL in three modules, by type", () => {
  * Every bypass form the scan must catch, in a probe module compiled beside
  * the real ones (so its imports resolve), scanned by the same code.
  */
-const PROBE = path.join(SRC, "service", "zz_k1_probe.ts");
+const PROBE = path.join(SRC, "service", "governance", "zz_k1_probe.ts");
 const PROBE_TEXT = `
 import type {
    BuildTarget, Model, ModelMaterializer, PersistSource, PreparedQuery,
@@ -730,7 +730,7 @@ describe("K-1: the scan catches every bypass form", () => {
             "17:PreparedQuery.preparedResult",
             "19:ModelMaterializer.search",
          ]);
-         const at = "service/zz_k1_probe.ts";
+         const at = "service/governance/zz_k1_probe.ts";
          expect(castSites()).toEqual({
             [`${at}#anyCast`]: 1,
             [`${at}#hide`]: 1,
@@ -751,8 +751,8 @@ describe("K-1: the scan catches every bypass form", () => {
          // declaration is: returning an erasing parameter is a pass-through.
          expect(passThroughsIn(files[0]).sort()).toEqual(
             [
-               "service/zz_k1_probe.ts id(x)",
-               "service/zz_k1_probe.ts idBlock(x)",
+               "service/governance/zz_k1_probe.ts id(x)",
+               "service/governance/zz_k1_probe.ts idBlock(x)",
             ].sort(),
          );
       } finally {
@@ -767,7 +767,7 @@ describe("K-1: the scan catches every bypass form", () => {
  * a new one, or one more in a symbol, fails; one gone is removed here.
  */
 const CAST_PINS: Record<string, number> = {
-   "service/compile_source.ts#assertExtractReads": 1,
+   "service/compile/compile_source.ts#assertExtractReads": 1,
    "service/extracts/extract_result_metadata.ts#restoreTargetOutputMetadata": 1,
    "service/governance/query_governor.ts#QueryGovernor.assertAuthorizedForAllSources": 2,
    "service/governance/query_governor.ts#QueryGovernor.assertAuthorizedFromCompiledRunnable": 1,
@@ -785,14 +785,14 @@ const CAST_PINS: Record<string, number> = {
    "service/materialization/serve/read_admission.ts#ReadAdmission.scopeFacts": 1,
    "service/materialization/serve/rollup_variants.ts#RollupVariantServe.compile": 2,
    "service/materialization/serve/served_copy_serve.ts#ServedCopyServe.passLoader": 2,
-   "service/model.ts#Model.create": 1,
-   "service/model.ts#Model.preparedCellQueries": 1,
-   "service/model.ts#Model.recordScopeFactsOver": 1,
-   "service/model.ts#Model.stringCapabilityRuntime": 1,
-   "service/model_runtime.ts#hydrateNotebookCells": 1,
-   "service/model_runtime.ts#makeHydrationRuntime": 1,
-   "service/model_serving.ts#roundStoredAnswerAsLive": 2,
-   "service/probe_compiler.ts#compileProbe": 1,
+   "service/package/model.ts#Model.create": 1,
+   "service/package/model.ts#Model.preparedCellQueries": 1,
+   "service/package/model.ts#Model.recordScopeFactsOver": 1,
+   "service/package/model.ts#Model.stringCapabilityRuntime": 1,
+   "service/model/model_runtime.ts#hydrateNotebookCells": 1,
+   "service/model/model_runtime.ts#makeHydrationRuntime": 1,
+   "service/model/probe_compiler.ts#compileProbe": 1,
+   "service/query/model_serving.ts#roundStoredAnswerAsLive": 2,
 };
 
 /**
@@ -801,14 +801,14 @@ const CAST_PINS: Record<string, number> = {
  * that take `unknown`. A ratchet, as {@link CAST_PINS}.
  */
 const ERASED_ARGUMENT_PINS: Record<string, number> = {
-   "service/compile_document.ts#compileDocument": 2,
+   "service/compile/compile_document.ts#compileDocument": 2,
    "service/entities/plan.ts#readDigests": 1,
    "service/extracts/extract_binding.ts#ExtractBinder.describeAtOrigin": 1,
    "service/extracts/extract_binding.ts#ExtractBinder.readShapes": 2,
    "service/extracts/extract_binding.ts#ExtractBinder.storageRewriteContext.sourceRoots": 1,
    "service/extracts/extract_binding.ts#ExtractBinder.viewReadsOf": 1,
-   "service/gate_classification.ts#liftGateCondition": 1,
-   "service/given.ts#givensInReadOrder": 1,
+   "service/governance/gate_classification.ts#liftGateCondition": 1,
+   "service/governance/given.ts#givensInReadOrder": 1,
    "service/governance/query_governor.ts#QueryGovernor.assertGateLanded": 1,
    "service/governance/query_governor.ts#QueryGovernor.decideBuild": 1,
    "service/materialization/plan/build_plan.ts#addAccessReads": 1,
@@ -847,7 +847,7 @@ const ERASED_ARGUMENT_PINS: Record<string, number> = {
    "service/materialization/serve/read_admission.ts#queryReadsAccess": 2,
    "service/materialization/serve/served_copy_pairs.ts#pairGatesRead.reads": 1,
    "service/materialization/simulated_build.ts#declaredFields": 1,
-   "service/probe_compiler.ts#compileProbe": 1,
+   "service/model/probe_compiler.ts#compileProbe": 1,
 };
 
 /** `actual` against its pinned counts, both ways. */

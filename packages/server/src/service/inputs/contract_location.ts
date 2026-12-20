@@ -21,7 +21,7 @@ import {
    isAzureBlobObject,
    isAzureBlobURL,
    parseAzureBlobLocation,
-} from "../azure_blob";
+} from "../package_sources/azure_blob";
 import {
    LocationNotAFileError,
    LocationTooLargeError,

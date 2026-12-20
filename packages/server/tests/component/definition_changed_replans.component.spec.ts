@@ -20,16 +20,16 @@ import * as os from "os";
 import * as path from "path";
 import type { Connection } from "@malloydata/malloy";
 import { logger } from "../../src/logger";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName, VersionRef } from "../../src/service/identity";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { Environment } from "../../src/service/environment/environment";
+import { parsePackageName, VersionRef } from "../../src/service/core/identity";
 import { readUpstreamSchemas } from "../../src/service/materialization";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
-import { QueryPrivileges } from "../../src/service/model_query_request";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
 import {
    DEFINITION_REPLAN_BACKOFF_MS,
    type Package,
-} from "../../src/service/package";
+} from "../../src/service/package/package";
 import { runStoreBindingResolverFor } from "../../src/service/materialization/run/run_history";
 import type {
    Materialization,

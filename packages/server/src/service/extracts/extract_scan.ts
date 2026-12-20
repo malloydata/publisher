@@ -32,7 +32,7 @@
  * window optional, resolved from the tag, the model file, then
  * `publisher.json`), two extracts into one target, and a view that refines
  * or nests a view target. A `#(column)` note that cannot be read fails the
- * load in the package's `#(column)` check (service/column_note.ts). A query
+ * load in the package's `#(column)` check (service/core/annotations/column_note.ts). A query
  * that reads a given or a gated source is marked caller-dependent, which
  * refuses that extract alone (extract_binding.ts).
  */
@@ -59,26 +59,29 @@ import {
    unreadRouteKeys,
    writesPath,
    type AnnotationFinding,
-} from "../annotation_reader";
-import { COLUMN_COMPARE_VALUE, readColumnNote } from "../column_note";
-import { lastQueryMetadataWrite } from "../old_key_forms";
+} from "../core/annotations/annotation_reader";
+import {
+   COLUMN_COMPARE_VALUE,
+   readColumnNote,
+} from "../core/annotations/column_note";
+import { lastQueryMetadataWrite } from "../core/annotations/old_key_forms";
 import { QUERY_METADATA_INVALID_CODE } from "../materialization/domain/query_metadata_group";
 import { parseMalloynb } from "../deprecated/malloynb";
-import { CANONICAL_AUTHORIZE_ROUTES } from "../authorize_routes";
+import { CANONICAL_AUTHORIZE_ROUTES } from "../governance/authorize_routes";
 import {
    extractMaxBelowPackageWindowMessage,
    FRESHNESS_WINDOW_PROBLEM,
    freshnessWindowSeconds,
 } from "../materialization/domain/freshness";
 import type { ExtractPackageWindowMax } from "../materialization/domain/extract_generation";
-import { identifier, stringLiteral } from "../malloy_text";
-import type { QueryMetadata } from "../query_metadata";
+import { identifier, stringLiteral } from "../core/malloy_text";
+import type { QueryMetadata } from "../connections/query_metadata";
 import { readQueryMetadataGroup } from "../materialization/domain/query_metadata_group";
 import {
    type PackageManifestRead,
    readPackageManifest,
-} from "../package_manifest";
-import { nameTokenPattern, viewCallPattern } from "../view_call";
+} from "../core/package_manifest";
+import { nameTokenPattern, viewCallPattern } from "../core/view_call";
 import { declares, readRoute } from "../materialization/plan/declaration";
 import {
    MAY_DECLARE_STORAGE,
@@ -1948,7 +1951,7 @@ function gateRoutesOf(
  * them. Only a field whose every `#(column)` note reads cleanly declares
  * one. A note that does not (it does not parse, sets another key or another
  * value) is returned as a finding, at its own 0-based line, with the
- * `#(column)` check's code and wording (service/column_note.ts): the
+ * `#(column)` check's code and wording (service/core/annotations/column_note.ts): the
  * package's annotation walk reads the rewritten model, which no longer holds
  * an extract query's body, so it never sees these notes.
  */

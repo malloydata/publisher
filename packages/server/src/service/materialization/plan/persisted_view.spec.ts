@@ -19,7 +19,7 @@ import {
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { generatePersistedViewFile, viewNoteTexts } from "../text/read_text";
 import { PERSIST_VIEW_NOT_BUILT } from "./refusal";
-import { MATERIALIZE_VIEW_NOT_BUILT_CODE } from "../../annotation_reader";
+import { MATERIALIZE_VIEW_NOT_BUILT_CODE } from "../../core/annotations/annotation_reader";
 
 /** A persisted view's not-built codes, under either spelling. */
 const VIEW_NOT_BUILT = new Set([
@@ -320,7 +320,7 @@ source: ops is ${TABLE} extend {
 describe("which source declares a persisted view", () => {
    // Malloy copies a view, with its notes, onto every extension, rename and
    // import of its source. Only the statement that annotates the view
-   // declares it (governance/ir/declared_notes.ts, declaredFieldNotes).
+   // declares it (model/ir/declared_notes.ts, declaredFieldNotes).
    const persisted = `#@ persist
   view: v is { group_by: carrier; aggregate: n }`;
    const base = (name: string) =>

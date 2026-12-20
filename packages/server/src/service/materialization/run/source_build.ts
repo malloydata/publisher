@@ -12,9 +12,9 @@
  * strict miss by the author's source.
  */
 
-import { parseSourceID } from "../../source_identity";
+import { parseSourceID } from "../../core/source_identity";
 import { errorCodeOf } from "../../../error_code";
-import { plannedModelDefOf } from "../../governance/ir/compiled_model";
+import { plannedModelDefOf } from "../../model/ir/compiled_model";
 import type {
    Connection as MalloyConnection,
    Manifest,
@@ -26,7 +26,10 @@ import {
 } from "../../../errors";
 import { logger } from "../../../logger";
 import { recordUpstreamReadUnchecked } from "./run_telemetry";
-import { mergeQueryMetadata, type QueryMetadata } from "../../query_metadata";
+import {
+   mergeQueryMetadata,
+   type QueryMetadata,
+} from "../../connections/query_metadata";
 import { buildSQLOf, resolveQueryMetadata } from "./run_plan";
 import { authorModelLiftContext } from "../text/author_model";
 import { reachPersisted } from "../text/source_map";
@@ -40,7 +43,7 @@ import type { ExtensionParent } from "./incremental_apply";
 import type { DatabaseBuildRequest } from "./tier";
 import type { TargetCheckpoint } from "./target_checkpoints";
 import { DatabaseTier } from "./database_build_strategy";
-import { extractScopeOf } from "../../connection_type";
+import { extractScopeOf } from "../../connections/connection_type";
 import { isManagedCatalog, withManagedBuildSession } from "./managed_build";
 import {
    sourceIncrementalRefresh,

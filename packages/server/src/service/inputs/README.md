@@ -96,7 +96,7 @@ hash (SD-I12). This directory holds no state of its own beyond
 
 ## Seams
 
-- **Imports:** `governance/ir/column_reads` (the one IR reader, for which
+- **Imports:** `model/ir/column_reads` (the one IR reader, for which
   columns a source reads), `materialization/domain` (column contract, column
   diff, lossless widening, native synonyms), `materialization` (its entry, from
   `check_file.ts` and `contract_location.ts`), `malloy_text.ts`, `azure_blob`

@@ -9,7 +9,7 @@ import { reportAppOrigin } from "../mcp/tools/report_app_tools";
 import {
    BYPASS_AUTHORIZE_HEADER,
    readBypassAuthorize,
-} from "../authorize_bypass_header";
+} from "../routes/authorize_bypass_header";
 import {
    assertDuckDBResourceConfig,
    getDefaultQueryRowLimit,
@@ -51,24 +51,24 @@ import {
    isPublisherConfigFrozen,
    schemaEmbeddingEnabled,
 } from "../config";
-import { parseFrameAncestors } from "../frame_ancestors";
-import { mcpConfigEnabled } from "../mcp_config";
+import { parseFrameAncestors } from "../routes/frame_ancestors";
+import { mcpConfigEnabled } from "../boot/mcp_config";
 import {
    getPackageLoadSchemaCacheBytes,
    getPackageLoadWorkerCount,
-} from "../package_load/package_load_pool";
+} from "../service/package/load/package_load_pool";
 import {
    getDimensionValueSettings,
    loadedRetrievalConfig,
    setRetrievalConfig,
    type RetrievalLlmConfig,
 } from "../retrieval/config";
-import { EMBEDDING_BATCH_TIMEOUT_MS } from "../retrieval/defaults";
-import { callerHeaderName } from "../service/access_record";
-import { catalogAdminConfig } from "../service/catalog_admin";
-import { sessionsPerDestination } from "../service/destination_sessions";
-import { formatReadinessLine } from "../service/environment_store";
-import { allowUnverifiedHostKey } from "../service/proxy";
+import { EMBEDDING_BATCH_TIMEOUT_MS } from "../settings/registry/retrieval_defaults";
+import { callerHeaderName } from "../service/governance/access_record";
+import { catalogAdminConfig } from "../service/admin/catalog_admin";
+import { sessionsPerDestination } from "../service/duckdb/destination_sessions";
+import { formatReadinessLine } from "../service/server_root/environment_store";
+import { allowUnverifiedHostKey } from "../service/connections/proxy";
 import { brokerLimitsFromSettings } from "../service/sessions/instance";
 import { laneSettingsSQL } from "../service/sessions/postgres_sessions";
 import { settings } from "../settings";

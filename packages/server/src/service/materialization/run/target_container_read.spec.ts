@@ -15,7 +15,7 @@ import {
 } from "../domain/target_containers";
 import { ConnectionPoolExhaustedError } from "../../../errors";
 import { SessionBroker } from "../../sessions/broker";
-import { backgroundWorkInFlight } from "../../background_work";
+import { backgroundWorkInFlight } from "../../core/background_work";
 import {
    readTargetContainer,
    readTargetContainerOrUnread,

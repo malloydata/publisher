@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import type { FieldClassification } from "../../classification";
+import type { FieldClassification } from "../../governance/classification";
 import type { Binding } from "../domain/binding";
 import { materializedReadPlan, storedColumnNotes } from "./served_copy_columns";
 import { ServedCopyServe, staleOnChain } from "./served_copy_serve";

@@ -104,11 +104,11 @@ as a load does; only a run's plan compiles the key checks its builds run
 ## Dependency rule
 
 Of materialization's layers, it may import `domain/`, `text/` and
-`governance/ir`, plus two modules beside them: `reads/read_walk.ts`
+`model/ir`, plus two modules beside them: `reads/read_walk.ts`
 (`bareFieldPath`, imported by `materialize_plan.ts`) and
 `stored_column_types.ts` (imported by `materialize_compile.ts`). It also reads server modules outside materialization (the
 configuration, the annotation reader, the gate classification and the like).
-It must not import `run/`, `serve/` or `service/model.ts` (rule R7), and
+It must not import `run/`, `serve/` or `service/package/model.ts` (rule R7), and
 plan, run and serve never import one another (R8). No planner logs or
 counts (H5); where an error is logged, it is by its code, never its text
 (`never_log_rule.spec.ts`). The edges that remain are listed, each with the step

@@ -28,8 +28,8 @@
  */
 
 import { SourceMap } from "../text/source_map";
-import { plannedModelDefOf } from "../../governance/ir/compiled_model";
-import { sourceBaseEdge } from "../../governance/ir/source_graph";
+import { plannedModelDefOf } from "../../model/ir/compiled_model";
+import { sourceBaseEdge } from "../../model/ir/source_graph";
 import type { SourceBuild } from "../domain/compiled_build_plan";
 import type { ServedThroughFreshness } from "../domain/compiled_build_plan";
 import type { TablePlan } from "../domain/table_plans";

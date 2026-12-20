@@ -14,7 +14,7 @@ import { BUILD_TIERS } from "../../materialization_metrics";
 import {
    ROLLUP_INVALID_CODE,
    ROLLUP_NOT_BUILT_CODE,
-} from "../annotation_reader";
+} from "../core/annotations/annotation_reader";
 import { GATE_TIERS } from "./domain/gate_policy";
 import { isRollupOrigin, originOf, originOfTable } from "./domain/table_plans";
 import { STORED_TIERS, TIERS } from "./domain/vocabulary";

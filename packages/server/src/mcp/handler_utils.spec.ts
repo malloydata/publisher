@@ -41,7 +41,7 @@ import {
    UnconfiguredConnectionError,
 } from "../errors";
 import { fakeOf } from "../test_helpers/store_fakes";
-import type { PackageLookup } from "../service/environment_ports";
+import type { PackageLookup } from "../service/server_root/environment_ports";
 
 /**
  * classifyToolError decides what an agent is told to do about a failure, so

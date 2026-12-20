@@ -7,7 +7,7 @@
  * `connection.table('…')` name, and the rows it matches back.
  */
 import { describe, expect, it } from "bun:test";
-import { TablePath } from "../../quoting";
+import { TablePath } from "../../core/quoting";
 import {
    nativeTypeCatalogBatches,
    nativeTypeCatalogRead,

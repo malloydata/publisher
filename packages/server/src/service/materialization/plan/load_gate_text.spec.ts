@@ -3,7 +3,7 @@
 
 import { afterAll, describe, expect, it } from "bun:test";
 import type { components } from "../../../api";
-import type { PackageAnnotationFinding } from "../../annotation_reader";
+import type { PackageAnnotationFinding } from "../../core/annotations/annotation_reader";
 import { loadGateText } from "./load_gate_text";
 import { tempBuildPlanPackages } from "../../../test_helpers/incremental_test_harness";
 import { computePackageBuildPlan } from "./build_plan_compile";

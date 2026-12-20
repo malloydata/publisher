@@ -153,7 +153,7 @@ attach sessions, while snowflake-sdk sessions keep their name.
 - `application_names.txt` — the application names both checks are tested
   against: each line accepted (`+`) or refused (`-`). `selftest.c` checks every
   line against the shim's `is_application_name`, and
-  `src/service/snowflake_connection.spec.ts` checks every line against
+  `src/service/connections/snowflake_connection.spec.ts` checks every line against
   snowflake-sdk's own `createConnection` and the server's setting, so a change to
   snowflake-sdk's rule fails the TypeScript suite and the two copies of the rule
   cannot drift apart unnoticed. Never installed.

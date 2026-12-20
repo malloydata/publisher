@@ -19,8 +19,8 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import { sourceColumnReads } from "../../../src/service/address/source_column_reads";
-import { ColumnReads } from "../../../src/service/governance/ir/column_reads";
-import { modelDefOf } from "../../../src/service/governance/ir/compiled_model";
+import { ColumnReads } from "../../../src/service/model/ir/column_reads";
+import { modelDefOf } from "../../../src/service/model/ir/compiled_model";
 import {
    closeCorpus,
    hammerModels,

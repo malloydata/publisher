@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { noteDeprecated } from "./deprecation_notes";
+import { noteDeprecated } from "./deprecations/deprecation_notes";
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -1143,7 +1143,7 @@ export const getSnowflakeApplicationName = (): string | undefined =>
 
 /**
  * DuckDB extension-fetch policy. Governs whether Publisher's explicit extension
- * INSTALL step (see `installAndLoadExtension` in service/connection.ts) may
+ * INSTALL step (see `installAndLoadExtension` in service/connections/connection.ts) may
  * reach the DuckDB extension network.
  */
 export type ExtensionFetchPolicy = "on-demand" | "local-only";
@@ -1238,7 +1238,7 @@ export const getMcpCorsOrigins = (): string[] | boolean | string => {
  * Off by default because it touches EVERY statement: without a native tag
  * facility the bag rides as a leading SQL comment, visible in query logs. And
  * Malloy THROWS on a bag it cannot render, so if the contract mirrored in
- * `service/query_metadata.ts` drifts from upstream, queries fail; a
+ * `service/connections/query_metadata.ts` drifts from upstream, queries fail; a
  * deployment should opt in deliberately. Case-insensitive; throws on an
  * unrecognized value.
  */

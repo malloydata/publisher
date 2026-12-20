@@ -19,7 +19,7 @@ import {
    storeServing,
 } from "../../test_helpers/get_context_join_fixture";
 import { fakeOf } from "../../test_helpers/store_fakes";
-import type { EnvironmentCatalog } from "../../service/environment_ports";
+import type { EnvironmentCatalog } from "../../service/server_root/environment_ports";
 import { testRetrieval } from "../../test_helpers/test_retrieval";
 
 const MODEL = `
