@@ -181,16 +181,45 @@ In **Settings → Rules → Rulesets** of each repository:
   - target: **include all branches**; exclude `main`, `release/*` (each has its own rulesets) and
     `gh-readonly-queue/**` (the merge queue's own branches);
   - rules: **Restrict creations**, **Restrict updates**, **Restrict deletions**;
-  - bypass list: the **Repository admin** role and the **author App**, mode **Always**. A ruleset
-    cannot name one person, so the maintainer is in it through the admin role.
+  - bypass list, mode **Always**: the **Repository admin**, **Maintain** and **Write** roles (the
+    maintainer and every collaborator who pushes branches today; a ruleset cannot name one person),
+    the **author App**, and **Dependabot** (security updates are on, and it pushes `dependabot/*`
+    branches). No other App pushes branches here today: the repository's recent push events are
+    all people's, plus `github-merge-queue[bot]` on the excluded queue branches. In the service
+    repository, check its own recent pushers the same way before applying it there.
 
-  This is the maintainer's to apply, after the Apps exist and before the switch is turned on. Check
-  it then: a push with a reviewer token
-  (`GH_TOKEN=$(node scripts/release/app-token.mjs reviewer)` and the push command in section 3) must
-  be refused, and one with an author token must succeed. It also refuses a branch push by every
-  collaborator outside the bypass list: in `malloydata/publisher` that is everyone with the **Write**
-  role. Either add the **Write** role to the bypass list too, then repeat the reviewer check, or have
-  those collaborators push from forks.
+  The **reviewer App is the one actor left refused.** This is the maintainer's to apply, after the
+  Apps exist and before the switch is turned on. Then test it, in this order:
+  1. **The reviewer App is refused.** Push a scratch branch with a reviewer token; it must fail
+     with a ruleset violation:
+
+     ```bash
+     export GH_TOKEN=$(node scripts/release/app-token.mjs reviewer)
+     git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+       push https://github.com/malloydata/publisher.git HEAD:refs/heads/scratch/reviewer-push-test
+     unset GH_TOKEN
+     ```
+
+  2. **A Write-role colleague can still push.** Ask one to push a scratch branch, then delete it.
+  3. **The author App can push.** Repeat step 1 with an `author` token; it must succeed. Delete
+     the branch.
+
+  **If step 1 succeeds,** the role bypass covered the App, and this ruleset cannot confine it. Do
+  not turn the switch on. Remove the reviewer App's bypass from `release-branches` and use the
+  merge-queue design instead: the reviewer App drops to `Contents: read`, so it cannot push or merge
+  at all, and its only power is the review marker. `release/*` gets a merge queue and a required
+  `Review marker` check. Like `merge-queue-dco.yml`, a workflow on `merge_group` passes that check
+  only when the queued pull request's head carries a pass marker from the reviewer App or a
+  maintainer naming that head. The author App or the maintainer adds pull requests to the queue,
+  and GitHub merges them. That needs the new workflow and a `merge-when-green.mjs` that enqueues
+  instead of merging; neither is built yet.
+
+- **New: `other-tags`, so no App can create tags outside `release-tags`.** Create a tag ruleset,
+  enforcement **Active**: target **include all tags**, excluding `release-tags`' own patterns
+  (`v*` and `@malloy-publisher/*`); rules **Restrict creations**, **Restrict updates**, **Restrict
+  deletions**; bypass list, mode **Always**: the **Repository admin** role and the release App that
+  `release-tags` already lets through (the release workflow's). Extending `release-tags` to all tags
+  would be simpler, but it would also stop admins from creating any tag.
 
 Optional, stricter: set `release-branches` to require one approving review. The reviewer App
 bypasses it; the author App cannot approve the pull requests it opened, so it could not merge into a
@@ -245,11 +274,9 @@ agents run with. Turn it off by unsetting it.
   not a push dressed as someone else. What keeps the reviewer App from pushing is `agent-branches`.
   Until that ruleset is applied, the reviewer App can push unreviewed code to a pull request's
   branch and merge it into `release/*`.
-- **Bypass is by role.** Every repository admin bypasses `agent-branches` and the release
-  rulesets, as today; if the Write role is added, every writer does too.
-- **Tags.** The reviewer App can push a tag outside `release-tags`' patterns (`v*`,
-  `@malloy-publisher/*`). A tag ruleset over all tags with the same bypass list as `agent-branches`
-  would close that.
+- **Bypass is by role.** Every admin, maintainer and writer bypasses `agent-branches`, and every
+  admin bypasses the release rulesets, as today. The confinement of the reviewer App rests on
+  GitHub not counting an App as holding a role, which step 1 of the test checks.
 - **A head pushed after review.** The author App may push to a pull request after its review; the
   marker names the head it reviewed, so the merge script refuses the new head until it is reviewed.
 
