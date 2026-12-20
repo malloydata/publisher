@@ -1007,6 +1007,14 @@ interface SelfInstructionOptions {
     * is never minted again.
     */
    writtenGenerations?: readonly { address: string; generation: number }[];
+   /**
+    * On a resume (run_resume.ts): the generation of each table the run it
+    * resumes swapped into place, at its address. The resume names that
+    * generation again, so it keeps the table (keptByResume) rather than
+    * minting one past the write record that table left. Ignored for an
+    * address a later generation has been written at since.
+    */
+   resumedGenerations?: readonly { address: string; generation: number }[];
 }
 
 /**
@@ -1056,7 +1064,7 @@ function runStoreMinter(
    priorEntries: Record<string, ManifestEntry>,
    options: SelfInstructionOptions,
 ): (address: string) => number {
-   return generationMinter([
+   const mint = generationMinter([
       ...Object.values(priorEntries),
       ...Object.values(options.incrementalPriors ?? {}),
       ...(options.writtenGenerations ?? []).map(({ address, generation }) => ({
@@ -1064,6 +1072,16 @@ function runStoreMinter(
          generation,
       })),
    ]);
+   const resumed = new Map(
+      (options.resumedGenerations ?? []).map((r) => [r.address, r.generation]),
+   );
+   // Only while it is still the newest generation known there: a run since
+   // that wrote a later one means the table moved on, so mint past it.
+   return (address) => {
+      const next = mint(address);
+      const kept = resumed.get(address);
+      return kept !== undefined && kept === next - 1 ? kept : next;
+   };
 }
 
 /**
