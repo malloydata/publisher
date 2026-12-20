@@ -20,7 +20,7 @@
  */
 
 import type { RecordedBuildIds } from "../materialization/domain/index_upstreams";
-import { quotedIdentifier, quotedPath } from "../malloy_text";
+import { quotedIdentifier, quotedPath } from "../core/malloy_text";
 import { sha256Hex } from "../address/digest";
 
 /**

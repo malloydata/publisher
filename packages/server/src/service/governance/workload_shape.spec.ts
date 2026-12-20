@@ -9,7 +9,7 @@ import {
    type ModelMaterializer,
 } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { readPreparedQuery } from "./ir/prepared_query";
+import { readPreparedQuery } from "../model/ir/prepared_query";
 import { canonicalExpression, workloadShapeOf } from "./workload_shape";
 
 const MODEL = `##! experimental { sql_functions }

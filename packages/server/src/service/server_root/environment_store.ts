@@ -17,8 +17,11 @@ import {
    enterLoadPhase,
    packageLoadSignal,
    throwIfLoadAborted,
-} from "../package_load_deadline";
-import { codesOfLines, joinLoadMessages } from "../annotation_reader";
+} from "../core/package_load_deadline";
+import {
+   codesOfLines,
+   joinLoadMessages,
+} from "../core/annotations/annotation_reader";
 import { initFailedLine, redactLocation, redactSecrets } from "../../redaction";
 import { localPackageFingerprint } from "../package/configured_publish_retry";
 import crypto from "crypto";
@@ -129,19 +132,19 @@ import { formatPublishRejections } from "../package/publish_checks";
 import type { TransientFailure } from "../package/transient_retry";
 import type { Package } from "../package/package";
 import { EnvironmentRegistry, environmentLockKeyOf } from "./environment_node";
-import { environmentResource } from "../../api_resource";
-import { type EnvironmentName, parseEnvironmentName } from "../identity";
-import { refuseUnderSimulation } from "../simulation";
+import { environmentResource } from "../core/api_resource";
+import { type EnvironmentName, parseEnvironmentName } from "../core/identity";
+import { refuseUnderSimulation } from "../core/simulation";
 import {
    PENDING_PLACEMENTS_DIR,
    VersionStore,
 } from "../versions/version_store";
-import { syncDirectory, writeFileDurably } from "../durable_file";
+import { syncDirectory, writeFileDurably } from "../core/durable_file";
 import {
    keptTablesResolverFor,
    runStoreBindingResolverFor,
 } from "../materialization";
-import { trackBackgroundWork } from "../background_work";
+import { trackBackgroundWork } from "../core/background_work";
 import type { PackageMemoryGovernor } from "../package/package_memory_governor";
 import { SERVER_VERSION } from "../../version";
 import { PROCESS_BOOT_ID } from "../../boot_id";
@@ -185,7 +188,7 @@ import {
    environmentKeyOf,
    type EnvironmentKey,
    packageKeyOf,
-} from "../registry_keys";
+} from "../core/registry_keys";
 import { sha256Hex, short } from "../address/digest";
 type ApiEnvironment = components["schemas"]["Environment"];
 type ApiConnection = components["schemas"]["Connection"];

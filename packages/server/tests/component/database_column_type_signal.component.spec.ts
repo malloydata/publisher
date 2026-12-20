@@ -16,7 +16,7 @@ import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
 import { Environment } from "../../src/service/environment/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { parsePackageName } from "../../src/service/core/identity";
 import type { ObservedColumns } from "../../src/service/materialization/domain/types";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";

@@ -26,7 +26,7 @@ import {
 } from "../../test_helpers/temp_storage";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { Environment } from "../environment/environment";
-import { parsePackageName, VersionRef } from "../identity";
+import { parsePackageName, VersionRef } from "../core/identity";
 import { Package } from "../package/package";
 import {
    BUILT_TABLE_HANDLE_PREFIX,

@@ -9,7 +9,7 @@
  */
 
 import { databaseBusyMarker } from "../../../errors";
-import { within } from "../../deadline";
+import { within } from "../../core/deadline";
 import {
    affirmativeUnreadCode,
    checkIncomplete,

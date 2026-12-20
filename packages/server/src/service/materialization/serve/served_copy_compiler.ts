@@ -13,7 +13,7 @@
 
 import { proveReroot } from "../../governance/filter_binding_guard";
 import type { GraftRuntime } from "../../governance/gate_classification";
-import { joinedDefinitionOf } from "../../governance/ir/source_graph";
+import { joinedDefinitionOf } from "../../model/ir/source_graph";
 import type { Binding } from "../domain/binding";
 import { givenReadingFilterTerms } from "../plan/persist_dynamic_terms";
 import { SourceMap } from "../text/source_map";

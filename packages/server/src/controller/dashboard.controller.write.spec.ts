@@ -20,7 +20,7 @@ import {
    startMetricsHarness,
    type MetricsHarness,
 } from "../test_helpers/metrics_harness";
-import { readReportTag } from "../service/report";
+import { readReportTag } from "../service/reports/report";
 import { contentHashOf, ReportController } from "./report.controller";
 import { fakeOf } from "../test_helpers/store_fakes";
 import type {

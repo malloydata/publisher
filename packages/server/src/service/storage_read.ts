@@ -72,7 +72,7 @@ import {
    type StatementTiming,
    wallClockMs,
 } from "./statement_timing";
-import { sqlString } from "./quoting";
+import { sqlString } from "./core/quoting";
 import { assertTestSeam } from "../test_seam";
 
 /** The `storageRead` block of an access record. */

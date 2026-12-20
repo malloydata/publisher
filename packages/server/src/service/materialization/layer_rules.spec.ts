@@ -795,7 +795,7 @@ const CONNECTION_MODULES = [
    "service/connection_service.ts",
    "service/db_utils.ts",
    "service/destination_overlap.ts",
-   "service/quoting.ts",
+   "service/core/quoting.ts",
    "controller/connection.controller.ts",
 ];
 

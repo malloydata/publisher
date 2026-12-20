@@ -24,7 +24,7 @@ import {
    bootDomainServer,
    type DomainServer,
 } from "../../test_helpers/domain_harness";
-import { parsePackageName } from "../identity";
+import { parsePackageName } from "../core/identity";
 import type { ManifestPreread } from "../materialization";
 
 let server: DomainServer | undefined;

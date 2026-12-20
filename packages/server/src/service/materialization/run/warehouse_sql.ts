@@ -45,7 +45,7 @@ import {
    quoteIdentifier,
    TablePath,
    UnquotableIdentifierError,
-} from "../../quoting";
+} from "../../core/quoting";
 import { PG_COLLATION_IDENTITY } from "../domain/collation";
 import { capabilitiesOf } from "../domain/dialect";
 

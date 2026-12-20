@@ -16,7 +16,7 @@ import { hasCallerAuthorizeAnnotation } from "../../../src/service/governance/au
 import { Environment } from "../../../src/service/environment/environment";
 import { writePackageFiles } from "../../../src/test_helpers/temp_package";
 import { governorOf } from "../../../src/test_helpers/governor";
-import { parsePackageName } from "../../../src/service/identity";
+import { parsePackageName } from "../../../src/service/core/identity";
 
 /** The rows of a query result, whatever wrapper the result carries them in. */
 function rowsOf(result: unknown): unknown[] {

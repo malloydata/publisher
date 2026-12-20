@@ -24,7 +24,7 @@ import type { GraftScope } from "./gate_classification";
 import {
    buildDerivationBaseMap,
    extractRunTargetSourceName,
-} from "../query_text";
+} from "../core/query_text";
 
 /** The checks an {@link OracleGuard} sequences; `QueryGovernor` supplies them. */
 export interface OracleChecks {

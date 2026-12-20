@@ -3,8 +3,8 @@
 
 import { MalloyError, type LogMessage } from "@malloydata/malloy";
 import { InvalidArgumentError, QueryCompileError } from "../../errors";
-import { formatProblem, locateProblemsInCallerText } from "../query_text";
-import { translatorMalloyError } from "../translator_error";
+import { formatProblem, locateProblemsInCallerText } from "../core/query_text";
+import { translatorMalloyError } from "../model/translator_error";
 
 /**
  * What ad-hoc query text is compiled behind. Compile problems are located in

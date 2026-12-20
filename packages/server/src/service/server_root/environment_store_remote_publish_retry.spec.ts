@@ -28,7 +28,7 @@ import { installSettings } from "../../test_helpers/settings_env";
 import { startedStore } from "../../test_helpers/started_store";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { EnvironmentStore } from "./environment_store";
-import { parseEnvironmentName, parsePackageName } from "../identity";
+import { parseEnvironmentName, parsePackageName } from "../core/identity";
 import { setTransientRetryPolicyForTesting } from "../package/transient_retry";
 import { VersionService } from "../versions/version_service";
 

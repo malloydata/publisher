@@ -18,7 +18,7 @@ import * as os from "os";
 import * as path from "path";
 import { internalErrorToHttpError } from "../../../errors";
 import { Environment } from "../../environment/environment";
-import { parsePackageName } from "../../identity";
+import { parsePackageName } from "../../core/identity";
 import { packageLoadProblems } from "../../server_root/environment_store";
 import { Package } from "../package";
 import { writePackageFiles } from "../../../test_helpers/temp_package";

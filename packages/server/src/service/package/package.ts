@@ -6,7 +6,7 @@ import type { FetchedManifest } from "../materialization";
 import { rawTableFacts } from "./raw_table_facts";
 import { readableManifestLocation } from "../package_sources/https_fetch";
 import { recordInputCheckIncomplete } from "../inputs/inputs_metrics";
-import { inputKey } from "../governance/ir/column_reads";
+import { inputKey } from "../model/ir/column_reads";
 import { coverVerdict } from "../inputs/verdict";
 import { settings } from "../../settings";
 import {
@@ -41,7 +41,7 @@ import {
    type InputRowWire,
    type VersionContract,
 } from "../inputs/contract";
-import { trackBackgroundWork } from "../background_work";
+import { trackBackgroundWork } from "../core/background_work";
 import {
    commitLoad,
    enterLoadPhase,
@@ -51,7 +51,7 @@ import {
    throwIfLoadAborted,
    waitUnlessAborted,
    withPackageLoadDeadline,
-} from "../package_load_deadline";
+} from "../core/package_load_deadline";
 import type { ExtractReaderStoredSource } from "../materialization/domain/plan_input";
 import {
    ALL_PEERS,
@@ -80,7 +80,11 @@ import type {
    BoundTableContract,
    StoredAddressPort,
 } from "../materialization/domain/plan_input";
-import { quotedIdentifier, quotedPath, stringLiteral } from "../malloy_text";
+import {
+   quotedIdentifier,
+   quotedPath,
+   stringLiteral,
+} from "../core/malloy_text";
 import { INCREMENTAL_NO_MERGE_KEY_CODE } from "../materialization/plan/incremental_policy";
 import { PACKAGE_SANDBOX_CONNECTION } from "../connection_config";
 import {
@@ -126,7 +130,7 @@ import { fileURLToPath, pathToFileURL } from "url";
 
 import "@malloydata/db-duckdb/native";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import { findingSeverity } from "../annotation_reader";
+import { findingSeverity } from "../core/annotations/annotation_reader";
 import {
    Connection,
    ConnectionRuntime,
@@ -165,7 +169,7 @@ import {
 import type { LoadPackageRequest } from "./load/protocol";
 import { modelReadKeys } from "./load/job_files";
 import type { StaleCompileError } from "./package_lifecycle";
-import { queryBoundaryActive } from "../package_manifest";
+import { queryBoundaryActive } from "../core/package_manifest";
 import {
    DEFAULT_PACKAGE_RETRIEVAL,
    type PackageRetrievalSettings,
@@ -202,7 +206,7 @@ import {
    notePackageSandboxBuilt,
    withPackageSandboxUse,
 } from "../package_sandbox_use";
-import type { AuthorSqlInventory } from "../author_sql_inventory";
+import type { AuthorSqlInventory } from "../model/author_sql_inventory";
 import {
    authorSqlRefusals,
    duckDBInstanceId,
@@ -268,7 +272,7 @@ import {
    WORKFLOW_NOT_SERVED,
    type ServedWorkflows,
 } from "../skills/package_workflows";
-import { mintServedRevision } from "../package_revision";
+import { mintServedRevision } from "../core/package_revision";
 import {
    BuildManifest,
    BuildPlan,
@@ -289,7 +293,7 @@ import {
    readPackageURL,
    recordCompiledTexts,
 } from "../../utils";
-import { packageResource } from "../../api_resource";
+import { packageResource } from "../core/api_resource";
 import type {
    DatabaseSourceEligibility,
    PersistNameProblem,
@@ -304,8 +308,8 @@ import {
    type QueryMetadataDeclaration,
 } from "../materialization/plan/materialization_config_validation";
 import type { QueryMetadata } from "../query_metadata";
-import { createEventLoopYielder } from "../event_loop_yield";
-import { CELLS_UNREADABLE } from "../notebook";
+import { createEventLoopYielder } from "../core/event_loop_yield";
+import { CELLS_UNREADABLE } from "../reports/notebook";
 import {
    deprecatedFormatWarnings,
    recordDeprecatedFormatUsage,
@@ -314,14 +318,14 @@ import {
    isPublisherTableName,
    PHYSICAL_TABLE_READ_BY_NAME,
    physicalTableReadMessage,
-} from "../physical_table_reads";
+} from "../model/physical_table_reads";
 import { filterNoteWarnings } from "./filter_note_warnings";
 import {
    arrayQueryJoinRefusal,
    arrayQueryJoins,
    governsAccess,
    noteGovernsAccess,
-} from "../governance/ir/array_query";
+} from "../model/ir/array_query";
 import {
    carriesCeilingLeaks,
    classificationLeaks,
@@ -356,7 +360,10 @@ import {
    exploresSurfaceFix,
    reportListedInExploresMessage,
 } from "../deprecated/explores";
-import { lintNotebookText, reportedByDashboardLint } from "../notebook_lint";
+import {
+   lintNotebookText,
+   reportedByDashboardLint,
+} from "../reports/notebook_lint";
 import {
    buildReportManifest,
    dropGridTileLayoutFindings,
@@ -370,7 +377,7 @@ import {
    tileTarget,
    type ServedReportManifest,
    type ReportModelFacts,
-} from "../report_manifest";
+} from "../reports/report_manifest";
 import {
    isReportEligiblePath,
    isRootIndexPath,
@@ -378,12 +385,12 @@ import {
    reportName,
    type ReportLayout,
    type ReportTag,
-} from "../report";
+} from "../reports/report";
 import {
    duckdbTablePathLiteral,
    TablePath,
    UnquotableIdentifierError,
-} from "../quoting";
+} from "../core/quoting";
 import { refuseTransientlyUnread } from "../../transient_database_errors";
 import { redactSecrets } from "../../redaction";
 import { Model, RENDER_TAG_CHECK_FAILED_CODE, RENDER_TAG_CODE } from "./model";
@@ -396,7 +403,7 @@ import {
    PackageModelPolicy,
    type OffSurfaceContext,
    type QueryBoundaryPolicy,
-} from "../model_policy";
+} from "../model/model_policy";
 import { persistNameProblems } from "../materialization/plan/persist_annotation_validation";
 import {
    applyLoadGates,
@@ -408,7 +415,7 @@ import {
    warnInvalidExplores,
    type LoadGatedPackage,
 } from "./package_load_gates";
-import { plansProxiesAsHost } from "../simulation";
+import { plansProxiesAsHost } from "../core/simulation";
 import {
    inheritSessionCapConnections,
    sessionCapFindingsOf,

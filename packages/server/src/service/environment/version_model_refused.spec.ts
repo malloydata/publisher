@@ -14,7 +14,7 @@ import * as path from "path";
 import { ModelRefusedError } from "../../errors";
 import { unrecordedAudit } from "../governance/access_record";
 import { Environment } from "./environment";
-import { parsePackageName } from "../identity";
+import { parsePackageName } from "../core/identity";
 import {
    usePackageLoadPool,
    writePackageFiles,

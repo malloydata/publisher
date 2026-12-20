@@ -30,7 +30,7 @@ import {
 } from "../../errors";
 import { queryVersionRefOf } from "../../routes/route_params";
 import { accessIdentityOf } from "../../service/governance/access_record";
-import { VersionRef } from "../../service/identity";
+import { VersionRef } from "../../service/core/identity";
 import { settings } from "../../settings";
 import { SERVER_VERSION } from "../../version";
 import { buildMalloyUri, classifyToolError } from "../handler_utils";

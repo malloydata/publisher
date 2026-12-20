@@ -26,7 +26,7 @@ import {
 } from "../../test_helpers/temp_storage";
 import { Environment } from "./environment";
 import type { Package } from "../package/package";
-import { parsePackageName, VersionRef } from "../identity";
+import { parsePackageName, VersionRef } from "../core/identity";
 
 const spied = restoredSpies();
 

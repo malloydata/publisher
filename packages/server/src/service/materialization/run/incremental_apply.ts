@@ -38,7 +38,7 @@ import {
    quoteIdentifier,
    TablePath,
    UnquotableIdentifierError,
-} from "../../quoting";
+} from "../../core/quoting";
 import {
    deltaColumnTypesSql,
    inOneTransaction,
@@ -66,7 +66,7 @@ import {
    windowDeleteBefore,
    type RollingWindow,
 } from "../domain/read_time_terms";
-import { runSQLBounded } from "../../bounded_sql";
+import { runSQLBounded } from "../../core/bounded_sql";
 
 /**
  * A watermark boundary, held as CANONICAL SCALAR TEXT plus the watermark's Malloy

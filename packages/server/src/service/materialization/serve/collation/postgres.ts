@@ -20,7 +20,7 @@ import {
 } from "../../domain/collation";
 import { causeChain } from "../../../../driver_errors";
 import type { CollationReader, CatalogIO } from "./catalog_io";
-import { postgresLiteral } from "../../../quoting";
+import { postgresLiteral } from "../../../core/quoting";
 
 /** Postgres rows, which Malloy's Postgres connection reads from a `row` column. */
 function pgRows(

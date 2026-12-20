@@ -21,7 +21,7 @@ import { PackageController } from "../../controller/package.controller";
 import { registerReloadPackageTool } from "../../mcp/tools/reload_package_tool";
 import type { EnvironmentStore } from "./environment_store";
 import { Environment } from "../environment/environment";
-import { parsePackageName } from "../identity";
+import { parsePackageName } from "../core/identity";
 import type { Package } from "../package/package";
 import {
    usePackageLoadPool,

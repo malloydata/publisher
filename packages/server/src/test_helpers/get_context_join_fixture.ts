@@ -40,7 +40,7 @@ import { gateExprsForRoute } from "../service/governance/gate_registry_walk";
 import {
    extractQueriesFromModelDef,
    type ExtractedQuery,
-} from "../service/source_extraction";
+} from "../service/model/source_extraction";
 
 export const JOIN_FIXTURE_MODEL_PATH = "m.malloy";
 

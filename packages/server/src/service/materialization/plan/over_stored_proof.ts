@@ -29,7 +29,7 @@
 
 import type { PersistSource } from "@malloydata/malloy";
 import { Manifest } from "@malloydata/malloy";
-import { outputColumnsOf } from "../../governance/ir/compiled_model";
+import { outputColumnsOf } from "../../model/ir/compiled_model";
 import { readsTable } from "../domain/table_name";
 import type { OverStoredBase } from "../domain/table_plans";
 import {

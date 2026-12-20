@@ -24,7 +24,7 @@ import { MANIFEST_HTTPS_FOR_TESTS } from "../materialization/run/manifest_loader
 import { GIT_CLONE_OPTIONS } from "../package_sources";
 import type { simpleGit } from "simple-git";
 import { startedStore } from "../../test_helpers/started_store";
-import { parseEnvironmentName, parsePackageName } from "../identity";
+import { parseEnvironmentName, parsePackageName } from "../core/identity";
 import { LOCATION_REF_NOT_FOUND } from "../package/package";
 import { restoredSpies } from "../../test_helpers/restored_spies";
 

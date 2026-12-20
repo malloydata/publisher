@@ -17,7 +17,7 @@ import { Environment } from "../environment/environment";
 import { Model } from "./model";
 import * as loadGates from "./package_load_gates";
 import { writePackageFiles } from "../../test_helpers/temp_package";
-import { parsePackageName } from "../identity";
+import { parsePackageName } from "../core/identity";
 import { QueryPrivileges } from "../query/model_query_request";
 
 const ROWS = `duckdb.sql("select * from (values (1,'org-a'),(2,'org-b')) as t(id, org)")`;

@@ -15,8 +15,8 @@ import {
    onMotlyRoute,
    parseMotly,
    tagText,
-} from "../motly";
-import { translatorMalloyError } from "../translator_error";
+} from "../core/annotations/motly";
+import { translatorMalloyError } from "../model/translator_error";
 
 /**
  * Construct containment for caller-submitted `/compile` text.

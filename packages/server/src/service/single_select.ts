@@ -32,7 +32,7 @@ let parser: Promise<DuckDBInstance> | undefined;
 const PARSER_MEMORY_LIMIT = "64MB";
 
 // Defined beside the string-literal helpers that must write around it.
-import { DUCKDB_STATEMENT_SEPARATOR } from "./quoting";
+import { DUCKDB_STATEMENT_SEPARATOR } from "./core/quoting";
 export { DUCKDB_STATEMENT_SEPARATOR };
 
 /** Whether the connector would split `sql` into more than one statement. */

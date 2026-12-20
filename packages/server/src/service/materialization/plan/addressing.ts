@@ -29,7 +29,7 @@ import { tableNamesMeet } from "../domain/table_name";
 import { deriveAnnotationFields } from "./persist_source_fields";
 import type { SourceBuild } from "../domain/compiled_build_plan";
 import { targetUpstreams } from "./table_reads";
-import { sourceReads } from "../../governance/ir/source_reads";
+import { sourceReads } from "../../model/ir/source_reads";
 import {
    type UpstreamSchemaReadings,
    type UpstreamTableSchema,

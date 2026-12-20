@@ -6,7 +6,7 @@ import { MaterializationConflictError } from "../../../errors";
 import { logger } from "../../../logger";
 import type { CronEvaluator } from "./cron_evaluator";
 import type { EnvironmentStore } from "../../server_root/environment_store";
-import type { VersionRef } from "../../identity";
+import type { VersionRef } from "../../core/identity";
 import type { MaterializationService } from "./materialization_service";
 import type { MaterializationSchedulerConfig } from "../../../config";
 import { MaterializationScheduler } from "./materialization_scheduler";

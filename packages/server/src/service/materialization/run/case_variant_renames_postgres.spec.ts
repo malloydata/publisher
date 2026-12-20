@@ -17,7 +17,7 @@ import {
 } from "../../../test_helpers/temp_storage";
 import { serviceOverEnvironment } from "../../../test_helpers/materialization_service_harness";
 import { Environment } from "../../environment/environment";
-import { parsePackageName } from "../../identity";
+import { parsePackageName } from "../../core/identity";
 import { MaterializationService } from "./materialization_service";
 import { KEPT_TABLES_KEY } from "./reclaimer";
 

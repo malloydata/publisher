@@ -20,9 +20,9 @@
 
 import type { ModelDef } from "@malloydata/malloy";
 import { MODEL_FILE_SUFFIX } from "../../../constants";
-import type { AnnotationFinding } from "../../annotation_reader";
-import type { AuthorSqlInventory } from "../../author_sql_inventory";
-import { authorSqlInventory } from "../../author_sql_inventory";
+import type { AnnotationFinding } from "../../core/annotations/annotation_reader";
+import type { AuthorSqlInventory } from "../../model/author_sql_inventory";
+import { authorSqlInventory } from "../../model/author_sql_inventory";
 import type { PersistNameProblem } from "../../materialization/domain/package_plan";
 import {
    freshnessGateFindings,
@@ -34,7 +34,7 @@ import { persistNameProblems } from "../../materialization/plan/persist_annotati
 import {
    atFileLine,
    modelAnnotationFindings,
-} from "../../model_annotation_findings";
+} from "../../model/model_annotation_findings";
 import type {
    LoadPackageRequest,
    LoadRefusal,

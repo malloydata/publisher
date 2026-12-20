@@ -33,7 +33,7 @@
  */
 
 import type { Connection } from "@malloydata/malloy";
-import type { ExtractDescribeColumn } from "../governance/ir/extract_query_shape";
+import type { ExtractDescribeColumn } from "../model/ir/extract_query_shape";
 import {
    BINARY_COLLATION,
    collationOf,
@@ -41,7 +41,7 @@ import {
    duckdbDefaultCollation,
    duckdbTableCollations,
 } from "../materialization/domain/collation";
-import { doubledQuoteString, TablePath } from "../quoting";
+import { doubledQuoteString, TablePath } from "../core/quoting";
 import { hasUrlScheme } from "../duckdb_lockdown";
 import { catalogIO } from "../materialization";
 import { assertSingleSelect, serializeSQL } from "../single_select";

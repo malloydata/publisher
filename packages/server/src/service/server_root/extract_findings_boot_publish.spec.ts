@@ -8,7 +8,7 @@ import * as path from "path";
 import { EnvironmentStore } from "./environment_store";
 import { installSettings } from "../../test_helpers/settings_env";
 import { writePackageFiles } from "../../test_helpers/temp_package";
-import { parseEnvironmentName } from "../identity";
+import { parseEnvironmentName } from "../core/identity";
 import { packageLoadProblems } from "./environment_store";
 import { startedStore } from "../../test_helpers/started_store";
 

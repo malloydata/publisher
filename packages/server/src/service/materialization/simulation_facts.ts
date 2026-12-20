@@ -36,7 +36,7 @@ import { connectionConfigOf, remoteConnectionTypeOf } from "../connection_type";
 import { forwardedTableCollations, forwardedTableStats } from "../db_utils";
 import { DUCKLAKE } from "../dialects/ducklake";
 import { PUBLISHER } from "../dialects/publisher";
-import { TablePath } from "../quoting";
+import { TablePath } from "../core/quoting";
 import {
    contractKeyName,
    type ContractKeyCheck,
@@ -62,7 +62,7 @@ import { probeSelect } from "./run/warehouse_sql";
 import { fromSubselect } from "./subselect";
 import { packageRelativeSourceID } from "./text/read_text";
 import type { HostCollationReader } from "./serve/source_capability";
-import { runSQLBounded } from "../bounded_sql";
+import { runSQLBounded } from "../core/bounded_sql";
 
 type ApiConnection = components["schemas"]["Connection"];
 

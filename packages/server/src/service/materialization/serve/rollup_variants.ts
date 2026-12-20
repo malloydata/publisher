@@ -87,9 +87,9 @@
  * the first that answers is used.
  */
 
-import { compileFacts } from "../../compile_facts";
+import { compileFacts } from "../../model/compile_facts";
 import { surfaceOf } from "../../governance/surface_view";
-import { activeName, fieldNameOf } from "../../governance/ir/fields";
+import { activeName, fieldNameOf } from "../../model/ir/fields";
 import { mkSourceID, parseSourceID } from "../../core/source_identity";
 import type { RollupQuery } from "./rollup_gates";
 import type {
@@ -99,7 +99,7 @@ import type {
    VariantTarget,
    VariantUse,
 } from "./rollup_variant_text";
-import { ROLLUP_AUTHOR_COPY_SUFFIX } from "../../variant_copy";
+import { ROLLUP_AUTHOR_COPY_SUFFIX } from "../../core/variant_copy";
 import { VariantCompileCache } from "./variant_compile_cache";
 import { requireUnique, verdictOf, type KeyVerdict } from "../domain/key_check";
 import {
@@ -108,7 +108,7 @@ import {
    queryTimezoneOf,
    recordedTimezoneOf,
    timezoneOf,
-} from "../../governance/ir/compiled_model";
+} from "../../model/ir/compiled_model";
 import type {
    ModelDef,
    ModelMaterializer,
@@ -118,22 +118,22 @@ import * as path from "path";
 import { logger } from "../../../logger";
 import { fileURLToPath, pathToFileURL } from "url";
 import { EMPTY_BUILD_MANIFEST } from "@malloydata/malloy";
-import type { ModelConnectionInput } from "../../model_runtime";
-import { overlayKey } from "../../overlay_key";
-import { doubleQuotedString, identifier } from "../../malloy_text";
+import type { ModelConnectionInput } from "../../model/model_runtime";
+import { overlayKey } from "../../core/overlay_key";
+import { doubleQuotedString, identifier } from "../../core/malloy_text";
 import {
    argumentsOtherThanDefaults,
    fieldNameReads,
    sourceDelta,
    type SourceDelta,
-} from "../../governance/ir/source_graph";
+} from "../../model/ir/source_graph";
 import {
    definitionTextAt,
    extractRunQueryCall,
    extractRunViewCall,
    malloyIdentifiers,
    type TextRange,
-} from "../../query_text";
+} from "../../core/query_text";
 import {
    aggregateOutsideJoin,
    namedViewsRead,
@@ -147,7 +147,7 @@ import {
    setsTimezone,
    sourceFieldJoinReads,
    type QueryLevelFacts,
-} from "../../governance/ir/prepared_query";
+} from "../../model/ir/prepared_query";
 import { servedPackageFiles } from "../text/package_files";
 import { compiledTextsOf } from "../../../utils";
 import {
@@ -164,7 +164,7 @@ import { grainPathOf } from "../domain/rollup_grain";
 import {
    annotatedJoinedOutput,
    carryJoinedFieldAnnotations,
-} from "../../governance/ir/joined_field_output";
+} from "../../model/ir/joined_field_output";
 import { SourceMap, type SourceNode } from "../text/source_map";
 import { relativeImport } from "./author_imports";
 import {

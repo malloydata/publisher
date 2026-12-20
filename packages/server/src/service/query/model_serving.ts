@@ -137,7 +137,7 @@ import {
    readPreparedQuery,
    resolveStructRef,
    resolveStructRefSource,
-} from "../governance/ir/prepared_query";
+} from "../model/ir/prepared_query";
 import { refusesPastBound } from "../materialization/domain/freshness";
 import {
    tableExpiredFinding,
@@ -196,8 +196,8 @@ import {
    queryCompileError,
    runStatementCount,
 } from "./model_query_compile";
-import { quotedIdentifier } from "../malloy_text";
-import { simulationActive } from "../simulation";
+import { quotedIdentifier } from "../core/malloy_text";
+import { simulationActive } from "../core/simulation";
 import { unbuiltIndexSource } from "./index_query_guard";
 import type { QueryPrivileges, QueryRequest } from "./model_query_request";
 import {

@@ -49,7 +49,7 @@ import {
 } from "../../../errors";
 import { isContainerGone } from "../../../relation_errors";
 import { logger } from "../../../logger";
-import { UnquotableIdentifierError } from "../../quoting";
+import { UnquotableIdentifierError } from "../../core/quoting";
 import {
    recordDropTables,
    reportReclaimKept,
@@ -62,11 +62,11 @@ import {
    OWES_DROPS_KEY,
 } from "../../../storage/DatabaseInterface";
 import { errMessage } from "../../../utils";
-import { parseEnvironmentName, parsePackageName } from "../../identity";
+import { parseEnvironmentName, parsePackageName } from "../../core/identity";
 import type { ApiConnection } from "../../package/model";
 import type { QueryMetadata } from "../../query_metadata";
 import { resolveEnvironmentId } from "./resolve_environment";
-import { refuseUnderSimulation, simulationActive } from "../../simulation";
+import { refuseUnderSimulation, simulationActive } from "../../core/simulation";
 import {
    isVersionOwnedRun,
    newestServingEntries,

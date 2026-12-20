@@ -62,9 +62,12 @@ import {
    governancePayloads,
    readRouteList,
    tokenSet,
-} from "../annotation_reader";
+} from "../core/annotations/annotation_reader";
 import type { components } from "../../api";
-import { annotationTexts, type AnnotationsDef } from "../annotations";
+import {
+   annotationTexts,
+   type AnnotationsDef,
+} from "../core/annotations/annotations";
 import {
    MAX_JOIN_PATHS,
    MAX_JOIN_RECURSION_DEPTH,
@@ -73,8 +76,8 @@ import {
 import {
    resolveCompositeResolvedBase,
    resolveQuerySourceBase,
-} from "./ir/source_graph";
-import { forEachFieldPath } from "./ir/array_query";
+} from "../model/ir/source_graph";
+import { forEachFieldPath } from "../model/ir/array_query";
 
 export type ApiPackageWarning = NonNullable<
    components["schemas"]["Package"]["warnings"]

@@ -8,7 +8,7 @@ import * as path from "path";
 import { PackageController } from "../../controller/package.controller";
 import { EnvironmentStore } from "./environment_store";
 import { installSettings } from "../../test_helpers/settings_env";
-import { parseEnvironmentName, parsePackageName } from "../identity";
+import { parseEnvironmentName, parsePackageName } from "../core/identity";
 import { startedStore } from "../../test_helpers/started_store";
 import { testRetrieval } from "../../test_helpers/test_retrieval";
 

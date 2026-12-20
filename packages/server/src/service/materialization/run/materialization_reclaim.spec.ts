@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { locks } from "../../locks";
-import { trackBackgroundWork } from "../../background_work";
+import { trackBackgroundWork } from "../../core/background_work";
 import {
    internalErrorToHttpError,
    UnconfiguredConnectionError,
@@ -40,7 +40,7 @@ import {
    parseEnvironmentName,
    parsePackageName,
    VersionRef,
-} from "../../identity";
+} from "../../core/identity";
 import { startedStore } from "../../../test_helpers/started_store";
 import { failNthWrite } from "../../../test_helpers/write_failure";
 import { RetrievalService } from "../../../retrieval/service";

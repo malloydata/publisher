@@ -23,7 +23,7 @@ import { Environment } from "./environment";
 // true coordinates; scope "package" is a dry-run with reload's reach (imports
 // across files) and none of its effects on the served model.
 import { writePackageFiles } from "../../test_helpers/temp_package";
-import { parsePackageName } from "../identity";
+import { parsePackageName } from "../core/identity";
 import type { Package } from "../package/package";
 
 /** The names of the grid reports a package lists. */

@@ -28,7 +28,7 @@ import {
    ROLLUP_NOT_BUILT_CODE,
    type PackageAnnotationFinding,
    type RefusalKey,
-} from "../../annotation_reader";
+} from "../../core/annotations/annotation_reader";
 import { type TableOrigin, viewSubject } from "../domain/table_plans";
 import type { RefusedReason } from "../domain/types";
 import type { DocumentLocation } from "@malloydata/malloy";

@@ -8,7 +8,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { RestE2EEnv, startRestE2E } from "../../harness/rest_e2e";
 import { Package } from "../../../src/service/package/package";
-import { parseEnvironmentName } from "../../../src/service/identity";
+import { parseEnvironmentName } from "../../../src/service/core/identity";
 import { bootMainServer } from "../../harness/main_server";
 import { pollFor, TERMINAL_STATUSES, waitUntilOk } from "./polling";
 

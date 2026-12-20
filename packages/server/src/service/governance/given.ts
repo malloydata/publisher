@@ -23,14 +23,14 @@ import {
    TemporalFilterExpression,
 } from "@malloydata/malloy-filter";
 import { BadRequestError } from "../../errors";
-import { marksSecure, routeGroup } from "../annotation_reader";
-import { isReservedRoute } from "../annotations";
+import { marksSecure, routeGroup } from "../core/annotations/annotation_reader";
+import { isReservedRoute } from "../core/annotations/annotations";
 import { gateGivens } from "./gate";
 import { renderGivenType } from "./given_type";
-import { queryGivenUsageIds } from "./ir/prepared_query";
-import { MARKDOWN_ROUTE } from "../notebook";
+import { queryGivenUsageIds } from "../model/ir/prepared_query";
+import { MARKDOWN_ROUTE } from "../reports/notebook";
 import type { Tag } from "@malloydata/malloy-tag";
-import { motlyTag, tagNumeric, tagText } from "../motly";
+import { motlyTag, tagNumeric, tagText } from "../core/annotations/motly";
 
 /**
  * Duck-typed shape of a Malloy SDK `Given` (the value type of

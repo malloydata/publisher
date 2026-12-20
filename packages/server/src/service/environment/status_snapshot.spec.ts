@@ -11,7 +11,7 @@ import { EnvironmentStore } from "../server_root/environment_store";
 import { Package } from "../package/package";
 import { installSettings } from "../../test_helpers/settings_env";
 import { writePackageFiles } from "../../test_helpers/temp_package";
-import { parseEnvironmentName, parsePackageName } from "../identity";
+import { parseEnvironmentName, parsePackageName } from "../core/identity";
 import { startedStore } from "../../test_helpers/started_store";
 import {
    type VersionService,

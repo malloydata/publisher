@@ -27,7 +27,7 @@ import {
 } from "../../test_helpers/metrics_harness";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { Environment } from "../environment/environment";
-import { parsePackageName } from "../identity";
+import { parsePackageName } from "../core/identity";
 import { Model } from "../package/model";
 import type { Package } from "../package/package";
 import type { FreshnessManifest } from "./domain/types";

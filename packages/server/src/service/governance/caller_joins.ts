@@ -20,12 +20,15 @@
 
 import { parseSourceID } from "../core/source_identity";
 import { isSourceDef, type ModelDef } from "@malloydata/malloy";
-import { preparedQueryView, resolveStructRefSource } from "./ir/prepared_query";
+import {
+   preparedQueryView,
+   resolveStructRefSource,
+} from "../model/ir/prepared_query";
 import {
    buildDerivationBaseMap,
    buildIsEdgeMap,
    buildJoinBaseMap,
-} from "../query_text";
+} from "../core/query_text";
 
 /**
  * Where caller-written text sits in a compiled query.

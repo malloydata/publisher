@@ -38,13 +38,13 @@
  * a refusal.
  */
 
-import { sourceDefOf } from "../../governance/ir/compiled_model";
+import { sourceDefOf } from "../../model/ir/compiled_model";
 import { Annotations, type PersistSource } from "@malloydata/malloy";
 import { TemporalFilterExpression } from "@malloydata/malloy-filter";
 import { collectGivenRefs } from "../../governance/given";
-import { sigilLineOpens } from "../../annotation_reader";
-import { readsAGiven } from "../../probe_compiler";
-import { forEachFieldPath } from "../../governance/ir/array_query";
+import { sigilLineOpens } from "../../core/annotations/annotation_reader";
+import { readsAGiven } from "../../model/probe_compiler";
+import { forEachFieldPath } from "../../model/ir/array_query";
 import {
    NOW_OFFSET_UNITS,
    type MalloyRange,

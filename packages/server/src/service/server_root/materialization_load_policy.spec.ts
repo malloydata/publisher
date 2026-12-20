@@ -39,7 +39,7 @@ import {
 import { unrecordedAudit } from "../governance/access_record";
 import { Environment } from "../environment/environment";
 import { EnvironmentStore } from "./environment_store";
-import { parseEnvironmentName, parsePackageName } from "../identity";
+import { parseEnvironmentName, parsePackageName } from "../core/identity";
 import type { Package } from "../package/package";
 import { tempBuildPlanPackages } from "../../test_helpers/incremental_test_harness";
 import { computePackageBuildPlan } from "../materialization/plan/build_plan_compile";

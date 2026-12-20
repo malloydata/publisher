@@ -25,15 +25,19 @@
  * Pure.
  */
 
-import { fieldNameOf, fieldNames, fieldsOf } from "../../governance/ir/fields";
+import { fieldNameOf, fieldNames, fieldsOf } from "../../model/ir/fields";
 import { mkSourceID, parseSourceID } from "../../core/source_identity";
 import {
    declarationSpans,
    declaredBaseName,
    declaredStageBaseName,
 } from "./declaration_text";
-import { lexAll, statementStarts, type Token } from "../../malloy_lexer_core";
-import { doubleQuotedString, identifier } from "../../malloy_text";
+import {
+   lexAll,
+   statementStarts,
+   type Token,
+} from "../../core/malloy_lexer_core";
+import { doubleQuotedString, identifier } from "../../core/malloy_text";
 import { offsetOf } from "./malloy_lexer";
 import { detachedNode, type SourceMap, type SourceNode } from "./source_map";
 import {

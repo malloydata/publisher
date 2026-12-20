@@ -10,7 +10,7 @@ import { Environment } from "./environment";
 import type { Package } from "../package/package";
 import { BadRequestError } from "../../errors";
 import { writePackageFiles } from "../../test_helpers/temp_package";
-import { parsePackageName } from "../identity";
+import { parsePackageName } from "../core/identity";
 
 /**
  * The publish gate for the package's Malloy Persistence policy (persistence.md

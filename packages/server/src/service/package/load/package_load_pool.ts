@@ -29,7 +29,7 @@ import {
    hasUncachedSchemaRead,
    uncachedReader,
 } from "../../inputs/uncached_schema_read";
-import { trackBackgroundWork } from "../../background_work";
+import { trackBackgroundWork } from "../../core/background_work";
 import { errorCodeOf } from "../../../error_code";
 import {
    upstreamTableKey,
@@ -76,11 +76,11 @@ import type { PlanDiagnostic } from "../../materialization/domain/plan_diagnosti
 import { reportUnreturnedPlanFindings } from "../../materialization/domain/unreturned_plan_findings";
 import { ImportOutsidePackageError, errMessage } from "../../../utils";
 import { Settings, settings } from "../../../settings";
-import { plansProxiesAsHost } from "../../simulation";
+import { plansProxiesAsHost } from "../../core/simulation";
 import type {
    PackageMaterializationConfig,
    PackageScope,
-} from "../../package_manifest";
+} from "../../core/package_manifest";
 import type { PackageRetrievalSettings } from "../package_retrieval_settings";
 import type { ApiPackageWarning } from "../../governance/classification";
 import type { DeprecatedManifestKey } from "../../deprecated/manifest_keys";
@@ -149,7 +149,7 @@ import {
    scheduleAt,
    outsideAnyLoad,
    packageLoadSignal,
-} from "../../package_load_deadline";
+} from "../../core/package_load_deadline";
 import {
    outsidePackageSandboxUse,
    withPackageSandboxUse,

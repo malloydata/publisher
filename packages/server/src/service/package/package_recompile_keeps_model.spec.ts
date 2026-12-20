@@ -28,9 +28,9 @@ import { PackageLoadPool } from "./load/package_load_pool";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { unrecordedAudit } from "../governance/access_record";
 import { Environment } from "../environment/environment";
-import { parsePackageName } from "../identity";
+import { parsePackageName } from "../core/identity";
 import { MODEL_RECOMPILE_FAILED, type Package } from "./package";
-import { withPackageLoadDeadline } from "../package_load_deadline";
+import { withPackageLoadDeadline } from "../core/package_load_deadline";
 
 const MODEL = `##! experimental.persistence
 #(materialize) name="gone_summary"

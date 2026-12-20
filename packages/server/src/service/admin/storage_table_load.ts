@@ -42,11 +42,11 @@ import {
    withIsolatedSession,
 } from "../materialization/run/materialization_build_session";
 import { nullSafeKeyMatch } from "../materialization/run/incremental_apply";
-import { quoteIdentifier } from "../quoting";
+import { quoteIdentifier } from "../core/quoting";
 import { errMessage } from "../../utils";
 import { STORAGE_DIALECT } from "../materialization/domain/dialect";
 import { losslessWidening } from "../materialization/domain/lossless_widening";
-import { runSQLBounded } from "../bounded_sql";
+import { runSQLBounded } from "../core/bounded_sql";
 
 type ApiConnection = components["schemas"]["Connection"];
 

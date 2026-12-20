@@ -18,12 +18,12 @@ import path from "path";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { Environment } from "../environment/environment";
 import { ExtractBinder, extractBinderOf } from "../extracts/extract_binding";
-import { parsePackageName } from "../identity";
+import { parsePackageName } from "../core/identity";
 import { Package } from "./package";
 import {
    packageLoadSignal,
    withPackageLoadDeadline,
-} from "../package_load_deadline";
+} from "../core/package_load_deadline";
 
 const MODEL = `source: ones is duckdb.sql("SELECT 1 AS x")\n`;
 

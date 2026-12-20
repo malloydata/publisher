@@ -16,7 +16,7 @@ import {
    metadataCatalogRef,
 } from "../../dialects/ducklake_catalog";
 import { POSTGRES } from "../../dialects/postgres";
-import { duckdbLiteral, quoteIdentifier } from "../../quoting";
+import { duckdbLiteral, quoteIdentifier } from "../../core/quoting";
 
 /** Runs a statement on the session, its rows back. */
 export type CatalogRows = (sql: string) => Promise<Record<string, unknown>[]>;

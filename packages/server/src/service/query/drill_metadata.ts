@@ -3,7 +3,7 @@
 
 import { API, type ModelDef, type Result } from "@malloydata/malloy";
 import type * as Malloy from "@malloydata/malloy-interfaces";
-import { identifier, quotedIdentifier } from "../malloy_text";
+import { identifier, quotedIdentifier } from "../core/malloy_text";
 
 /**
  * Correct the drill metadata Malloy writes into a result, where as written

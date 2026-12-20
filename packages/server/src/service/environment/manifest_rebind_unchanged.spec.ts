@@ -26,7 +26,7 @@ import { initializeSchema } from "../../storage/duckdb/schema";
 import { withNativeSchema } from "../../test_helpers/host_manifest";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { Environment, manifestBindKey } from "./environment";
-import { parsePackageName, VersionRef } from "../identity";
+import { parsePackageName, VersionRef } from "../core/identity";
 import type { Package } from "../package/package";
 
 const ENV = "testEnv";

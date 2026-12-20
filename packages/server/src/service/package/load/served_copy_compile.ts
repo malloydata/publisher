@@ -23,7 +23,7 @@ import {
 } from "@malloydata/malloy";
 import { logger } from "../../../logger";
 import { extractRerooterOf } from "../../extracts/extract_rerooter";
-import { makeHydrationRuntime } from "../../model_runtime";
+import { makeHydrationRuntime } from "../../model/model_runtime";
 import type { GraftRuntime } from "../../governance/gate_classification";
 import type { PackageLoadPool } from "./package_load_pool";
 import type { SerializedError } from "./protocol";

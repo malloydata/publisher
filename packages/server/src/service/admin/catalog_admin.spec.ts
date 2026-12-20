@@ -30,7 +30,7 @@ import {
 import type { Environment } from "../environment/environment";
 import type { LoadedEnvironmentsReader } from "../server_root/environment_ports";
 import * as tableLoad from "./storage_table_load";
-import { canonicalSha } from "../package_revision";
+import { canonicalSha } from "../core/package_revision";
 import * as pgConninfo from "../postgres_conninfo";
 import {
    CommittedLoadError,

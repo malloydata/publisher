@@ -12,7 +12,7 @@ import {
    parseEnvironmentName,
    parsePackageName,
    VersionRef,
-} from "../identity";
+} from "../core/identity";
 import { startedStore } from "../../test_helpers/started_store";
 
 /**

@@ -20,7 +20,7 @@ import { Environment } from "./environment";
 import { EnvironmentStore } from "../server_root/environment_store";
 import { type Lock, locks } from "../locks";
 import { installSettings } from "../../test_helpers/settings_env";
-import { parseEnvironmentName } from "../identity";
+import { parseEnvironmentName } from "../core/identity";
 import { startedStore } from "../../test_helpers/started_store";
 import { failNthWrite } from "../../test_helpers/write_failure";
 

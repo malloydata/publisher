@@ -22,7 +22,7 @@ import { Client } from "pg";
 import type { components } from "../api";
 import { buildEnvironmentMalloyConfig } from "./connection";
 import { getSchemasForConnection, listTablesForSchema } from "./db_utils";
-import { authorSqlInventory } from "./author_sql_inventory";
+import { authorSqlInventory } from "./model/author_sql_inventory";
 import { Package } from "./package/package";
 
 type ApiConnection = components["schemas"]["Connection"];

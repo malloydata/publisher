@@ -16,7 +16,7 @@ import { withSettings } from "../../test_helpers/settings_env";
 import { Environment } from "./environment";
 import { Package } from "../package/package";
 import { writePackageFiles } from "../../test_helpers/temp_package";
-import { parsePackageName, VersionRef } from "../identity";
+import { parsePackageName, VersionRef } from "../core/identity";
 import {
    openTempStorage,
    disposeTempStorage,

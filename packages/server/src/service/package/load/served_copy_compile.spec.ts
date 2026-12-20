@@ -24,7 +24,7 @@ import {
 } from "./served_copy_compile";
 import { serializeError } from "./error_wire";
 import { packageFiles } from "../../materialization/text/package_files";
-import { overlayKeyOfPath } from "../../overlay_key";
+import { overlayKeyOfPath } from "../../core/overlay_key";
 import { writeTempPackage } from "../../../test_helpers/temp_package";
 
 const MODEL = `source: nums is duckdb.sql("select 1 as a")`;

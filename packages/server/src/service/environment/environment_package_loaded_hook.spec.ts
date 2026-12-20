@@ -7,7 +7,7 @@ import os from "os";
 import path from "path";
 import { Environment } from "./environment";
 import type { Package } from "../package/package";
-import { parsePackageName } from "../identity";
+import { parsePackageName } from "../core/identity";
 
 // The package-loaded hook fires at the three places a package enters the
 // environment's map: a lazy load from disk (what boot does for each package),

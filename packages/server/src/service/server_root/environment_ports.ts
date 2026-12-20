@@ -18,7 +18,7 @@ import type {
    Environment,
    PackageListingOptions,
 } from "../environment/environment";
-import type { EnvironmentName } from "../identity";
+import type { EnvironmentName } from "../core/identity";
 
 type ApiEnvironment = components["schemas"]["Environment"];
 type ApiServerStatus = components["schemas"]["ServerStatus"];

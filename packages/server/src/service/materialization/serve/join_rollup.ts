@@ -63,8 +63,8 @@
 import { parseSourceID } from "../../core/source_identity";
 import { requireUnique, type KeyVerdict } from "../domain/key_check";
 import type { SourceJoin } from "../text/source_map";
-import { argumentsOtherThanDefaults } from "../../governance/ir/source_graph";
-import { describeKeyType, keyTypeProblem } from "../../governance/ir/key_type";
+import { argumentsOtherThanDefaults } from "../../model/ir/source_graph";
+import { describeKeyType, keyTypeProblem } from "../../model/ir/key_type";
 import { capabilitiesOf } from "../domain/dialect";
 import { bigintKeySides, isWideInteger } from "../domain/key_type_probe";
 import { type RollupVariantPlan } from "../domain/table_plans";
@@ -72,7 +72,7 @@ import type { MeasureExpr } from "../domain/rollup_measures";
 import type {
    QueryLevelFacts,
    QueryLevelField,
-} from "../../governance/ir/prepared_query";
+} from "../../model/ir/prepared_query";
 import { assertTestSeam } from "../../../test_seam";
 
 /** One join of the query's source that a rollup of its joined source can answer through. */

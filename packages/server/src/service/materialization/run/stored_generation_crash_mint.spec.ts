@@ -26,7 +26,7 @@ import {
 } from "../../../test_helpers/temp_storage";
 import { serviceOverEnvironment } from "../../../test_helpers/materialization_service_harness";
 import { Environment } from "../../environment/environment";
-import { parsePackageName } from "../../identity";
+import { parsePackageName } from "../../core/identity";
 import type { ManifestEntry } from "../domain/types";
 import { writeRecordsIn, writtenGenerationsIn } from "../domain/serving_line";
 import { MaterializationService } from "./materialization_service";

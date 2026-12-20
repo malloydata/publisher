@@ -40,7 +40,7 @@ import { pathToFileURL } from "url";
 import { MATERIALIZE_KEY_CLASSES } from "../../../src/service/address/annotation_key_classes";
 import { storedTextKey } from "../../../src/service/address/stored_address";
 import { storedDeclarationTexts } from "../../../src/service/extracts/extract_scan";
-import { modelDefOf } from "../../../src/service/governance/ir/compiled_model";
+import { modelDefOf } from "../../../src/service/model/ir/compiled_model";
 import { compilePackageBuildPlan } from "../../../src/service/materialization/plan/build_plan_compile";
 import {
    closeCorpus,

@@ -22,13 +22,13 @@ import {
    attachDuckLakeReadWrite,
 } from "../../connection";
 import { escapeSQL } from "../../duckdb_session_setup";
-import { assertAttachableCatalogName } from "../../reserved_catalog_names";
+import { assertAttachableCatalogName } from "../../core/reserved_catalog_names";
 import {
    storageDestinationFile,
    storageDestinationRoot,
 } from "../../connection_config";
-import { quoteIdentifier, TablePath } from "../../quoting";
-import { refuseUnderSimulation } from "../../simulation";
+import { quoteIdentifier, TablePath } from "../../core/quoting";
+import { refuseUnderSimulation } from "../../core/simulation";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import {
    destinationSchemaOf,
@@ -46,7 +46,7 @@ import {
    withDestinationSession,
    withIsolatedSession,
 } from "./materialization_build_session";
-import { runSQLBounded } from "../../bounded_sql";
+import { runSQLBounded } from "../../core/bounded_sql";
 import { lostCreateRace } from "../../admin/storage_table_load";
 
 type ApiConnection = components["schemas"]["Connection"];

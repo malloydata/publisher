@@ -20,7 +20,7 @@ import { boundNativeSchemaOf, boundSchemaOf } from "../stored_column_types";
 import { logger } from "../../../logger";
 import { recordAutoLoadOutcome, recordRebind } from "./run_telemetry";
 import { errMessage } from "../../../utils";
-import { parseEnvironmentName } from "../../identity";
+import { parseEnvironmentName } from "../../core/identity";
 import { resolveEnvironmentId } from "./resolve_environment";
 import {
    newestIncrementalEntries,

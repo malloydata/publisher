@@ -12,7 +12,7 @@
 
 import { describe, expect, it } from "bun:test";
 import { malloyParserFactory } from "./authorize";
-import { collectIdentifierNames } from "../query_text";
+import { collectIdentifierNames } from "../core/query_text";
 
 interface LexedToken {
    type: number;

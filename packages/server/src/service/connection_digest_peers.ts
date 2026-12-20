@@ -28,7 +28,7 @@
  */
 
 import type { MalloyConfig } from "@malloydata/malloy";
-import { within } from "./deadline";
+import { within } from "./core/deadline";
 
 /** The connections that may share a digest with another. */
 export interface DigestPeers {

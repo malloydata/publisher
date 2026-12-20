@@ -15,7 +15,7 @@ import { API_PREFIX, buildRouteApp } from "../../test_helpers/route_app";
 import { installSettings } from "../../test_helpers/settings_env";
 import { startedStore } from "../../test_helpers/started_store";
 import { EnvironmentStore } from "./environment_store";
-import { parseEnvironmentName } from "../identity";
+import { parseEnvironmentName } from "../core/identity";
 
 describe("PATCH an environment, over the real store", () => {
    let root: string;

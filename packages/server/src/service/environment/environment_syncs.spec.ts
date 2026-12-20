@@ -16,7 +16,7 @@ import { buildRouteApp } from "../../test_helpers/route_app";
 import { startedStore } from "../../test_helpers/started_store";
 import { changedConnectionNames, Environment } from "./environment";
 import { EnvironmentStore } from "../server_root/environment_store";
-import { parseEnvironmentName } from "../identity";
+import { parseEnvironmentName } from "../core/identity";
 
 /**
  * An environment's syncs arrive in its push or the config file, are stored

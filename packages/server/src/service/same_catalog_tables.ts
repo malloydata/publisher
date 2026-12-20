@@ -26,7 +26,7 @@ import type { Connection, MalloyConfig } from "@malloydata/malloy";
 import { connectionConfigOf } from "./connection_type";
 import { managedScopeOf } from "./dialects/ducklake_catalog";
 import { runInternalSQL } from "./duckdb_lockdown";
-import { quoteIdentifier, sqlString } from "./quoting";
+import { quoteIdentifier, sqlString } from "./core/quoting";
 
 /** A `[catalog, schema, table]` read through a destination, plain names. */
 export type DestinationTable = readonly [string, string, string];

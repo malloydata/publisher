@@ -5,7 +5,7 @@
  * The two kinds of runnable a compiled query becomes before any SQL is made
  * from it (architecture rule K-1, "policy over data":
  * docs/materialization-architecture.md, "Policy over data"). The third kind
- * of compile, an inspection, is not a runnable at all (`../compile_facts.ts`).
+ * of compile, an inspection, is not a runnable at all (`../model/compile_facts.ts`).
  *
  * - {@link CallerRunnable}: a caller's query, governed. Made ONLY by
  *   `QueryGovernor.govern()` (inside `authorizeAndBindRunnable`, which also

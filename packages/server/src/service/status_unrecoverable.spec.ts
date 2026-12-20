@@ -29,7 +29,7 @@ import {
    EnvironmentStore,
    unrecoverableEntries,
 } from "./server_root/environment_store";
-import { parseEnvironmentName } from "./identity";
+import { parseEnvironmentName } from "./core/identity";
 
 /**
  * `/status` `unrecoverable` and strict liveness read one list, so the probe

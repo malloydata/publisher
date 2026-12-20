@@ -26,7 +26,7 @@ import { withNativeSchema } from "../../test_helpers/host_manifest";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { unrecordedAudit } from "../governance/access_record";
 import { Environment } from "../environment/environment";
-import { parsePackageName } from "../identity";
+import { parsePackageName } from "../core/identity";
 import type { FreshnessManifest } from "../materialization/domain/types";
 import { QueryPrivileges } from "../query/model_query_request";
 import type { Package } from "./package";

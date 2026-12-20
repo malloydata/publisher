@@ -233,13 +233,13 @@ import {
    singleKeyColumn,
 } from "../domain/table_plans";
 import type { GivenReadTerm } from "../domain/read_time_terms";
-import type { ownLevelNotes } from "../../annotations";
+import type { ownLevelNotes } from "../../core/annotations/annotations";
 import {
    annotationValue,
    identifier,
    nowComparison,
    stringLiteral,
-} from "../../malloy_text";
+} from "../../core/malloy_text";
 import { buildQueryWindows } from "./rolling_window";
 import { keyCheckPipeline, keyTypeProbePipeline } from "../text/key_check_text";
 

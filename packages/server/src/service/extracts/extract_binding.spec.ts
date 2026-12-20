@@ -50,13 +50,13 @@ import { logger } from "../../logger";
 import { classifyToolError } from "../../mcp/handler_utils";
 import { classificationFindingsBySource } from "../governance/classification_findings";
 import { isTransientDatabaseError } from "../../transient_database_errors";
-import { createModelRuntime } from "../model_runtime";
+import { createModelRuntime } from "../model/model_runtime";
 import { describeExtractColumns } from "./describe_extract";
 import {
    LOAD_DESCRIBE_CONCURRENCY,
    WHAT_IF_DESCRIBE_TIMEOUT_MS,
 } from "./describe_timeout";
-import { VIEW_AUTHOR_COPY_SUFFIX } from "../variant_copy";
+import { VIEW_AUTHOR_COPY_SUFFIX } from "../core/variant_copy";
 import {
    BadRequestError,
    ConnectionPoolExhaustedError,

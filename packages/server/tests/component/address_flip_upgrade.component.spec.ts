@@ -44,7 +44,7 @@ import { __setPackageLoadPoolForTests } from "../../src/service/package/load/pac
 import { unrecordedAudit } from "../../src/service/governance/access_record";
 import { STORED_ADDRESS_SCHEME } from "../../src/service/address/stored_address";
 import { Environment } from "../../src/service/environment/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { parsePackageName } from "../../src/service/core/identity";
 import type { ManifestEntry } from "../../src/service/materialization/domain/types";
 import {
    backupNameOf,

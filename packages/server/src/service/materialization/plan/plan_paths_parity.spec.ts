@@ -17,7 +17,7 @@ import { usePackageLoadPool } from "../../../test_helpers/temp_package";
 import { textAddressPackages } from "../../../test_helpers/text_address_packages";
 import { hashPackageTreeWithFiles } from "../../versions/package_content_hash";
 import { computePackageBuildPlan } from "./build_plan_compile";
-import type { PackageAnnotationFinding } from "../../annotation_reader";
+import type { PackageAnnotationFinding } from "../../core/annotations/annotation_reader";
 import type { PackagePlan } from "../domain/package_plan";
 
 type BuildPlanOutcome = PackagePlan<PackageAnnotationFinding>;

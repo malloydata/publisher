@@ -6,7 +6,7 @@
 // cannot resolve) and the negated-membership detector.
 import type { ModelDef, SourceDef } from "@malloydata/malloy";
 import { describe, expect, it } from "bun:test";
-import { GATE_LOAD_WARNING_CODES } from "../model_load_checks";
+import { GATE_LOAD_WARNING_CODES } from "../model/model_load_checks";
 import {
    containsNegatedMembership,
    expandRefSummaryGivenIds,

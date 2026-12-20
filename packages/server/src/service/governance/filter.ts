@@ -17,9 +17,9 @@ import {
    payloadsOnRoute,
    type AnnotationFinding,
    type Placement,
-} from "../annotation_reader";
-import { escapeString, quotedIdentifier } from "../malloy_text";
-import { parseBounded } from "../motly";
+} from "../core/annotations/annotation_reader";
+import { escapeString, quotedIdentifier } from "../core/malloy_text";
+import { parseBounded } from "../core/annotations/motly";
 
 // ---------------------------------------------------------------------------
 // Types

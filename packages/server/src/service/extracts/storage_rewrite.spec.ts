@@ -14,7 +14,7 @@ import * as os from "os";
 import * as path from "path";
 import { scanExtracts } from "./extract_scan";
 import { generatedTableName, STORAGE_RETIRED_CODE } from "./storage_rewrite";
-import type { SourceRoot } from "../governance/ir/source_root";
+import type { SourceRoot } from "../model/ir/source_root";
 
 const dirs: string[] = [];
 

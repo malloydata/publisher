@@ -15,7 +15,7 @@ import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
 import { Environment } from "../environment/environment";
-import { parsePackageName } from "../identity";
+import { parsePackageName } from "../core/identity";
 import type { Package } from "../package/package";
 import { installSettings } from "../../test_helpers/settings_env";
 import { unrecordedAudit } from "../governance/access_record";

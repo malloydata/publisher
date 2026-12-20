@@ -21,10 +21,10 @@
  * Pure: it reads the compiled IR it is handed and nothing else.
  */
 
-import { fieldNameOf } from "../../governance/ir/fields";
+import { fieldNameOf } from "../../model/ir/fields";
 import { parseSourceID } from "../../core/source_identity";
 import { isSourceDef, type ModelDef, type SourceDef } from "@malloydata/malloy";
-import { embeddedStructs } from "../../governance/ir/sql_embeds";
+import { embeddedStructs } from "../../model/ir/sql_embeds";
 import {
    columnComputedThroughJoin,
    fieldJoinUsage,
@@ -40,12 +40,9 @@ import {
    sourceJoins,
    type FieldJoinReads,
    type SourceJoin,
-} from "../../governance/ir/source_graph";
+} from "../../model/ir/source_graph";
 
-export type {
-   FieldJoinReads,
-   SourceJoin,
-} from "../../governance/ir/source_graph";
+export type { FieldJoinReads, SourceJoin } from "../../model/ir/source_graph";
 
 /** The compiled source shape the map reads: compiler-set IR fields only. */
 interface MappedSourceDef {

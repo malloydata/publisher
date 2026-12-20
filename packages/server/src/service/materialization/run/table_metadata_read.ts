@@ -53,7 +53,7 @@ import {
    refusedOnLockedInstance,
    runAsInternalStatement,
 } from "../../duckdb_lockdown";
-import { TablePath } from "../../quoting";
+import { TablePath } from "../../core/quoting";
 import {
    type BigQueryFieldPath,
    bigqueryColumnCollation,

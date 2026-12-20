@@ -31,9 +31,9 @@ import {
 import {
    readPreparedQuery,
    resolveStructRefSource,
-} from "../../governance/ir/prepared_query";
-import { stripMalloyCommentsAndLiterals } from "../../malloy_lexer_core";
-import { malloyIdentifiers } from "../../query_text";
+} from "../../model/ir/prepared_query";
+import { stripMalloyCommentsAndLiterals } from "../../core/malloy_lexer_core";
+import { malloyIdentifiers } from "../../core/query_text";
 
 import type { GateReads } from "./gate_reads_types";
 import { GATE_POLICY, ReadWalk } from "./read_walk";

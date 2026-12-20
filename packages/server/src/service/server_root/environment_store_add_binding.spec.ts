@@ -7,7 +7,7 @@ import * as os from "os";
 import * as path from "path";
 import { Environment } from "../environment/environment";
 import { EnvironmentStore } from "./environment_store";
-import { environmentKeyOf, type EnvironmentKey } from "../registry_keys";
+import { environmentKeyOf, type EnvironmentKey } from "../core/registry_keys";
 import { installSettings } from "../../test_helpers/settings_env";
 import { startedStore } from "../../test_helpers/started_store";
 

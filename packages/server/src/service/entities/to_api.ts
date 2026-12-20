@@ -3,7 +3,7 @@
 
 import type { components } from "../../api";
 import { compareText } from "../../compare_text";
-import { indexPolicyOf } from "../index_note";
+import { indexPolicyOf } from "../core/annotations/index_note";
 import type {
    Entity,
    Given,

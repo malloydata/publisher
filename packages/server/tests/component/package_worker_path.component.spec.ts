@@ -681,7 +681,7 @@ run: mid_ungated -> { aggregate: c }`,
    it("judges render tags once per prepared content: a hit on the same, a miss on changed text or schema", async () => {
       writeManifest();
       const { renderTagFindingsCache } = await import(
-         "../../src/service/render_tag_findings_cache"
+         "../../src/service/model/render_tag_findings_cache"
       );
       const validator = await import("@malloydata/render-validator");
       const validate = spyOn(validator, "validateRenderTags");
@@ -1698,7 +1698,9 @@ source: orders is duckdb.sql("""
 }
 `,
       );
-      const modelRuntime = await import("../../src/service/model_runtime");
+      const modelRuntime = await import(
+         "../../src/service/model/model_runtime"
+      );
       const runtimeSpy = spyOn(modelRuntime, "createModelRuntime");
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {

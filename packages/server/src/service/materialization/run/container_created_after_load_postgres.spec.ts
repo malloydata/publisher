@@ -18,7 +18,7 @@ import {
 import { serviceOverEnvironment } from "../../../test_helpers/materialization_service_harness";
 import { unrecordedAudit } from "../../governance/access_record";
 import { Environment } from "../../environment/environment";
-import { parsePackageName } from "../../identity";
+import { parsePackageName } from "../../core/identity";
 import { QueryPrivileges } from "../../query/model_query_request";
 import type { Package } from "../../package/package";
 import { MaterializationService } from "./materialization_service";

@@ -13,7 +13,7 @@ import {
    installAndLoadExtension,
    sanitizeSecretName,
 } from "../duckdb_session_setup";
-import { quoteIdentifier, TablePath } from "../quoting";
+import { quoteIdentifier, TablePath } from "../core/quoting";
 import type { Connection } from "@malloydata/malloy";
 import { standardizeRunSQLResult } from "../gcs_s3_utils";
 import { runIntrospectionSQL, sqlLiteralForType } from "../introspection_sql";
@@ -35,7 +35,7 @@ import {
    type FederationConfig,
    type NamedConnection,
 } from "./types";
-import { runSQLBounded } from "../bounded_sql";
+import { runSQLBounded } from "../core/bounded_sql";
 
 export const SNOWFLAKE: ConnectionDialect<"snowflake"> = Object.freeze({
    type: "snowflake",

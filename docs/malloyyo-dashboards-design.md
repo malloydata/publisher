@@ -45,8 +45,8 @@ a shortcut for those, not an inventory of the design:
 | ----------------------------------------- | ------------------------------------------------------------------------------------------------------- |
 | Given control contract, wire half         | the control fields on `Given` in `api-doc.yaml`                                                         |
 | Given control contract, derived from tags | `readGivenControlSpec` in `packages/server/src/service/governance/given.ts`                                        |
-| `dashboards/` discovery and the manifest  | `packages/server/src/service/report_manifest.ts`                                                        |
-| The artifact / MOTLY tag primitives       | `packages/server/src/service/motly.ts`                                                                  |
+| `dashboards/` discovery and the manifest  | `packages/server/src/service/reports/report_manifest.ts`                                                        |
+| The artifact / MOTLY tag primitives       | `packages/server/src/service/core/annotations/motly.ts`                                                                  |
 | The dashboard REST surface                | `packages/server/src/controller/dashboard.controller.ts`, plus its `dashboards` paths in `api-doc.yaml` |
 | The viewer                                | `packages/sdk/src/components/Dashboard/`                                                                |
 
@@ -370,7 +370,7 @@ opaque-origin iframe, is not ported (§Custom JSX components: cut).
 
 ### Discovery and manifest
 
-`packages/server/src/service/report_manifest.ts`, run at package load:
+`packages/server/src/service/reports/report_manifest.ts`, run at package load:
 
 1. Glob `dashboards/*.malloy`. Each file compiles **as its own entry** (Malloyyo "structure v2"
    — model annotations don't cross imports, so the artifact tag is only readable when the
@@ -393,7 +393,7 @@ and, from each declaration's tags, the control spec: name, type (`filter<…>`),
 kind, range bounds, and the `suggest` query. Composite dashboards get the **union** across
 tiles for their control row, and each tile also records the given names _it_ references, so a
 viewer can re-run only the tiles a changed control affects. This builds on the given extraction
-in `packages/server/src/service/source_extraction.ts`.
+in `packages/server/src/service/model/source_extraction.ts`.
 
 Per the guiding principle, the control spec is **not** a dashboard-shaped type. Deriving it lives
 in `service/given.ts` (`readGivenControlSpec`) and its fields ride on every `Given` the API

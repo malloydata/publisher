@@ -11,13 +11,13 @@
  * re-emitted verbatim where marked.
  */
 
-import { activeName } from "../../governance/ir/fields";
+import { activeName } from "../../model/ir/fields";
 import type { ColumnCast } from "./stored_typed_source";
 import type { JoinRollupBranch } from "./join_rollup";
-import { routeOfNote } from "../../annotation_reader";
-import { ownModelNoteObjects } from "../../annotations";
-import { doubleQuotedString, identifier } from "../../malloy_text";
-import { experimentalFlagKeys } from "../../motly";
+import { routeOfNote } from "../../core/annotations/annotation_reader";
+import { ownModelNoteObjects } from "../../core/annotations/annotations";
+import { doubleQuotedString, identifier } from "../../core/malloy_text";
+import { experimentalFlagKeys } from "../../core/annotations/motly";
 import type { Binding } from "../domain/binding";
 import { grainColumnOf } from "../domain/rollup_grain";
 import type {

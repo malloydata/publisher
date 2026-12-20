@@ -22,7 +22,7 @@ import type { Connection } from "@malloydata/malloy";
 import { logger } from "../../src/logger";
 import { unrecordedAudit } from "../../src/service/governance/access_record";
 import { Environment } from "../../src/service/environment/environment";
-import { parsePackageName, VersionRef } from "../../src/service/identity";
+import { parsePackageName, VersionRef } from "../../src/service/core/identity";
 import { readUpstreamSchemas } from "../../src/service/materialization";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
 import { QueryPrivileges } from "../../src/service/query/model_query_request";

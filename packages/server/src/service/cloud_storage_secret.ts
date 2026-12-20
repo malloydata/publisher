@@ -34,7 +34,7 @@ import {
    resolveCloudStorageCredentials,
    type StorageAttachment,
 } from "./gcs_s3_utils";
-import { quoteIdentifier } from "./quoting";
+import { quoteIdentifier } from "./core/quoting";
 
 /** A connection whose object-storage secret can be re-resolved without a reattach. */
 interface RenewableStorageSecret {

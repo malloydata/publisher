@@ -17,7 +17,7 @@ import {
 } from "../../errors";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { Environment } from "./environment";
-import { parsePackageName } from "../identity";
+import { parsePackageName } from "../core/identity";
 
 describe("a package with no publisher.json", () => {
    let rootDir: string;

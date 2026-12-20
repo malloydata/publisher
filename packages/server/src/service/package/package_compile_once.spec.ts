@@ -30,7 +30,7 @@ import { unrecordedAudit } from "../governance/access_record";
 import { Environment } from "../environment/environment";
 import type { FreshnessManifest } from "../materialization/domain/types";
 import { QueryPrivileges } from "../query/model_query_request";
-import { governsAccess } from "../governance/ir/array_query";
+import { governsAccess } from "../model/ir/array_query";
 import { Package } from "./package";
 
 const MODEL = `##! experimental.persistence

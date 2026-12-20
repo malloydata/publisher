@@ -16,7 +16,7 @@ import {
 } from "../service/skills/package_skills";
 import { SKILL_MD } from "../service/skills/skill_files";
 import type { PackageLookup } from "../service/server_root/environment_ports";
-import { VersionRef } from "../service/identity";
+import { VersionRef } from "../service/core/identity";
 import { loadedPackage } from "./loaded_package";
 
 type ApiWorkflow = components["schemas"]["Workflow"];

@@ -22,11 +22,14 @@
 
 import { mkSourceID, parseSourceID } from "../../service/core/source_identity";
 import { isSourceDef, type ModelDef } from "@malloydata/malloy";
-import { isIndexNote, marksSecure } from "../../service/annotation_reader";
-import { indexPolicyOf } from "../../service/index_note";
+import {
+   isIndexNote,
+   marksSecure,
+} from "../../service/core/annotations/annotation_reader";
+import { indexPolicyOf } from "../../service/core/annotations/index_note";
 import type { Relationship } from "@malloydata/malloy-interfaces";
 import { compareText as comparePaths } from "../../compare_text";
-import { forEachFieldPath } from "../../service/governance/ir/array_query";
+import { forEachFieldPath } from "../../service/model/ir/array_query";
 import {
    collectRecordMembers,
    entityDocs,

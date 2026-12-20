@@ -22,7 +22,7 @@ import * as fs from "fs";
 import { fileURLToPath } from "url";
 import { type CompiledBuildPlan } from "../../../src/service/materialization/plan/build_plan";
 import { materializePlansOf } from "../../../src/service/materialization/domain/compiled_build_plan";
-import * as modelRuntime from "../../../src/service/model_runtime";
+import * as modelRuntime from "../../../src/service/model/model_runtime";
 import type { Normalizer } from "./normalize";
 import {
    fixedDigest,

@@ -14,8 +14,11 @@
  * mismatch fails closed on every leg. A walk that cannot be read reads true.
  */
 
-import { annotationTexts, type AnnotationsDef } from "../annotations";
-import { routeOfNote } from "../annotation_reader";
+import {
+   annotationTexts,
+   type AnnotationsDef,
+} from "../core/annotations/annotations";
+import { routeOfNote } from "../core/annotations/annotation_reader";
 import {
    ACCESS_FILTER_ROUTE,
    canonicalAuthorizeRoute,

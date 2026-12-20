@@ -75,8 +75,8 @@ import {
    type HeldConnection,
 } from "../connection_type";
 import { managedCatalogMessage } from "../managed_catalog_scope";
-import { quoteIdentifier, sqlString } from "../quoting";
-import { assertAttachableCatalogName } from "../reserved_catalog_names";
+import { quoteIdentifier, sqlString } from "../core/quoting";
+import { assertAttachableCatalogName } from "../core/reserved_catalog_names";
 import {
    METADATA_CATALOG_PREFIX,
    recordedCatalogSettings,
@@ -104,7 +104,7 @@ import {
    type DestinationAttachMode,
    type NamedConnection,
 } from "./types";
-import { runSQLBounded } from "../bounded_sql";
+import { runSQLBounded } from "../core/bounded_sql";
 
 type AttachedDatabase = StorageAttachment;
 
