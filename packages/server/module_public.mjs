@@ -248,7 +248,8 @@ export const MODULE_PUBLIC_ALLOWLIST = {
       "reorg",
    "service/admin/catalog_admin.ts -> service/connections/types/ducklake_catalog":
       "reorg",
-   "service/admin/catalog_admin.ts -> service/duckdb/single_select": "reorg",
+   "service/admin/catalog_admin_request.ts -> service/duckdb/single_select":
+      "reorg",
    "service/admin/storage_table_load.ts -> service/connections/types/ducklake_catalog":
       "reorg",
    "service/compile/compile_source.ts -> service/duckdb/package_sandbox_use":
