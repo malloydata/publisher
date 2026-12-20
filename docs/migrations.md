@@ -328,6 +328,22 @@ release tags by `generate_schema_history.ts` there.
    `--initialize-storage` keeps those tables whose shape matches, drops the ledger with everything else, and runs
    every migration again over them.
 
+### Dropping a table
+
+A table an earlier migration creates stays declared by that migration forever, and every release's shape check
+refuses a store that lacks a table it declares. So a table cannot be dropped in the same release that stops
+using it, not even by a migration marked `compatibleWithPrior: true`: the release before would refuse the store
+with `PUBLISHER_STORE_SCHEMA_MISMATCH`. Dropping one takes two releases:
+
+1. Remove every reader and writer, empty the table with a migration if its rows should not linger (it then
+   needs no clean-up on delete), and add it to `RETIRED_TABLES` in `src/storage/duckdb/schema_shape.ts`. The
+   shape check still checks a retired table that is present, and accepts a store that lacks one.
+2. In a release whose rollback floor holds step 1, drop it with a new migration (`DROP TABLE IF EXISTS`),
+   `compatibleWithPrior: true`.
+
+`entity_embeddings`, `entity_keyphrases` and `incremental_ledger` are at step 1: 0033 (0.28.3) empties them,
+and 0.30.0 drops them ([#2844](https://github.com/malloydata/publisher/issues/2844)).
+
 ### What DuckDB will not do in place
 
 The embedded store's engine sets three limits worth knowing before writing the SQL:

@@ -1,0 +1,28 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+// 0.28.3 (#2844): three tables no release reads or writes any more are
+// emptied, the first half of dropping them. `entity_embeddings` and
+// `entity_keyphrases` were the retrieval index before 0.12.0 rebuilt it on
+// the catalog tables (0014) and source summaries (0012); `incremental_ledger`
+// was the per-process incremental boundary until 0.27.0 read it from the
+// committed manifest. Their rows were only ever cleared on a package or
+// environment delete, so emptying them here lets that clean-up go. They stay
+// in place because every earlier release's shape check refuses a store that
+// lacks them; this release's shape check accepts their absence
+// (RETIRED_TABLES, storage/duckdb/schema_shape.ts), so a later release can
+// drop them and still be rolled back to this one. 0.28.x only deletes from
+// them, so it opens the store as it is.
+
+import type { Migration } from "./migration";
+
+export const emptyRetiredTables: Migration = {
+   id: 33,
+   name: "empty_retired_tables",
+   compatibleWithPrior: true,
+   statements: [
+      "DELETE FROM entity_embeddings",
+      "DELETE FROM entity_keyphrases",
+      "DELETE FROM incremental_ledger",
+   ],
+};

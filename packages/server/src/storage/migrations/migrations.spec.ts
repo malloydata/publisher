@@ -13,6 +13,7 @@ import {
 import { logger } from "../../logger";
 import { DuckDBConnection } from "../duckdb/DuckDBConnection";
 import { initializeSchema, RETRIEVAL_CACHE_TABLES } from "../duckdb/schema";
+import { RETIRED_TABLES } from "../duckdb/schema_shape";
 import { MIGRATIONS } from "./index";
 import { MIGRATION_CHECKSUMS, MIGRATION_PREVIOUS_CHECKSUMS } from "./checksums";
 import {
@@ -207,6 +208,7 @@ function droppedOnPurpose(release: string, table: string): boolean {
    const before = (a: number, b: number, c: number) =>
       v[0] < a || (v[0] === a && (v[1] < b || (v[1] === b && v[2] < c)));
    if (before(0, 0, 196)) return true; // 0001: the projects schema
+   if (RETIRED_TABLES.has(table)) return true; // 0033 empties them
    if (table === "incremental_ledger") return before(0, 0, 250); // 0009, 0010
    if (table === "entity_embeddings") return before(0, 2, 4); // 0011
    if (table === "workload_log") return true; // 0018
@@ -478,6 +480,46 @@ describe("the shape check", () => {
       await migrate(db);
       await db.run("DROP TABLE themes");
       await expect(migrate(db)).rejects.toThrow("themes (table missing)");
+   });
+
+   it("serves a store a later release dropped the retired tables from", async () => {
+      const db = await store();
+      await migrate(db);
+      for (const table of RETIRED_TABLES) {
+         await db.run(`DROP TABLE ${table}`);
+      }
+      expect((await migrate(db)).applied).toEqual([]);
+   });
+});
+
+describe("0033: the retired tables", () => {
+   it("empties them, and keeps them, so the release before still opens the store", async () => {
+      const db = await store();
+      await migrate(db, MIGRATIONS.slice(0, 32));
+      for (const table of RETIRED_TABLES) {
+         const cols = await db.all<{ column_name: string; data_type: string }>(
+            `SELECT column_name, data_type FROM duckdb_columns()
+             WHERE table_name = ? AND database_name = current_database()
+             ORDER BY column_index`,
+            [table],
+         );
+         await db.run(
+            `INSERT INTO "${table}" (${cols.map((c) => `"${c.column_name}"`).join(", ")})
+             VALUES (${cols.map((c) => (c.data_type.endsWith("[]") ? `?::${c.data_type}` : "?")).join(", ")})`,
+            cols.map((c) => sample(c.data_type)),
+         );
+      }
+      expect((await migrate(db)).applied).toEqual([
+         "0033_empty_retired_tables",
+      ]);
+      for (const table of RETIRED_TABLES) {
+         const [row] = await db.all<{ n: number }>(
+            `SELECT CAST(count(*) AS INTEGER) AS n FROM ${table}`,
+         );
+         expect([table, row.n]).toEqual([table, 0]);
+      }
+      // The release before 0033 declares the tables, so they must stay.
+      expect((await migrate(db, MIGRATIONS.slice(0, 32))).applied).toEqual([]);
    });
 });
 
