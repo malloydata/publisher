@@ -4,7 +4,7 @@
 
 # Makes a fresh git worktree (or clone) ready to run specs: checks Bun against
 # package.json's `engines.bun`, installs dependencies, and generates the API
-# types the server and SDK specs import. A worktree without them fails on
+# types the server, SDK and CLI specs import. A worktree without them fails on
 # "Cannot find module", which reads as a broken change and is not one.
 #
 #   scripts/dev/worktree-bootstrap.sh            install + generated types
@@ -28,7 +28,7 @@ want_build=0
 for arg in "$@"; do
   case "$arg" in
     --build) want_build=1 ;;
-    -h | --help) sed -n '5,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h | --help) sed -n '/^# Makes/,/^set /{/^set /!p;}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "worktree-bootstrap: unknown argument $arg" >&2; exit 2 ;;
   esac
 done
@@ -54,12 +54,12 @@ fi
 hash_of() { if command -v shasum > /dev/null; then shasum -a 256; else sha256sum; fi | cut -d' ' -f1; }
 fingerprint() {
   # The inputs of install and type generation, and the Bun that ran them.
-  { echo "bun $have"; cat bun.lock package.json packages/*/package.json api-doc.yaml admin-api-doc.yaml 2> /dev/null; } | hash_of
+  { echo "bun $have"; cat bun.lock package.json packages/*/package.json api-doc.yaml scripts/generate-api-client.mjs scripts/add-license-headers.mjs packages/sdk/openapitools.json 2> /dev/null; } | hash_of
 }
 
 stamp=node_modules/.worktree-bootstrap
 now=$(fingerprint)
-generated=(packages/server/src/api.ts packages/sdk/src/client/api.ts)
+generated=(packages/server/src/api.ts packages/sdk/src/client/api.ts packages/cli/src/api/generated/index.ts)
 
 fresh=1
 [ -d node_modules ] && [ "$(cat "$stamp" 2> /dev/null)" = "$now" ] || fresh=0
@@ -71,8 +71,9 @@ else
   echo "worktree-bootstrap: bun install"
   bun install
   # The SDK client comes from openapi-generator-cli (Java); about a minute.
-  echo "worktree-bootstrap: bun run generate-api-types"
+  echo "worktree-bootstrap: bun run generate-api-types (sdk, server, cli)"
   bun run generate-api-types
+  bun run generate-api-types:cli
   echo "$now" > "$stamp"
 fi
 
