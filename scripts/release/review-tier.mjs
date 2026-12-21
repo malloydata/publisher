@@ -38,7 +38,7 @@
 // --run runs those checks in the current directory (a scratch worktree at the
 // head) and prints the result block, the marker the reviewer posts:
 //
-//   <!-- review: pass @<sha> tier: <tier> checks: drift=pass,typecheck=pass,lint=pass,spec:<path>=pass -->
+//   <!-- review: pass @<full head sha> tier: <tier> checks: drift=pass,typecheck=pass,lint=pass,spec:<path>=pass -->
 //
 // merge-when-green.mjs computes the tier and the check list again at the
 // pinned sha, and refuses a marker that claims a lower tier, lists other

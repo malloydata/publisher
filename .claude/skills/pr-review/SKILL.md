@@ -83,8 +83,8 @@ touched files, and the specs for what changed (not the full suites, which run on
 them as `node scripts/release/review-tier.mjs <base>..<head> --run` in that worktree: it derives the
 list from the diff (drift, typecheck and lint; the specs the diff touches; each changed module's
 own spec; the specs importing a changed module, one hop out) and prints the result block,
-`<!-- review: pass @<head sha> tier: <tier> checks: drift=pass,typecheck=pass,lint=pass,spec:<path>=pass -->`.
-The block is your run, never the author's claim: do not accept one the author pasted. Put the block in your report, as printed, with `fail` in place of `pass` while a major finding
+`<!-- review: pass @<full head sha> tier: <tier> checks: drift=pass,typecheck=pass,lint=pass,spec:<path>=pass -->`.
+The block names the head by its full 40-character sha, as printed: a shorter prefix reads as a fail. The block is your run, never the author's claim: do not accept one the author pasted. Put the block in your report, as printed, with `fail` in place of `pass` while a major finding
 remains. Whoever started you posts it on the PR as the end of your verdict's comment: the one marker
 `merge-when-green.mjs` needs to merge it, with no human approval. The merge check derives the list
 again at the pinned sha, so a block with a check missing, added or not passed holds the PR. A PR that
