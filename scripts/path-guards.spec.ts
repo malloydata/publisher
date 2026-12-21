@@ -116,10 +116,13 @@ const linted = tracked
 type Rule = { id: string; from: (f: string) => boolean };
 
 /**
- * The fewest production files each rule's `from` side covers. Lower one only
- * when files were deleted, and say so in the pull request; a file that moved
- * out of a rule's reach is the bug this catches. The rules whose `from` is
- * (nearly) every file have none: R10, R18, R19, R21.
+ * The fewest production files each rule's `from` side covers: floors, so a
+ * rule may grow. Lower one only when files it covered were deleted, in the
+ * same pull request, saying which; a file that moved out of a rule's reach is
+ * the bug this catches, fixed by widening the rule's `from`. R18, R21 (`from`
+ * is every file) and R19 (every file outside service/locks/) have none; R10's
+ * `from` is every file outside service/materialization/, 653 of 938 today, so
+ * it has one.
  */
 const FROM_FLOORS: Record<string, number> = {
   R1: 728,
@@ -131,6 +134,7 @@ const FROM_FLOORS: Record<string, number> = {
   R7: 45,
   R8: 138,
   R9: 45,
+  R10: 653,
   R11: 8,
   R12: 285,
   R13: 33,
@@ -143,7 +147,7 @@ const FROM_FLOORS: Record<string, number> = {
   H6: 166,
   H7: 94,
 };
-const EVERY_FILE = new Set(["R10", "R18", "R19", "R21"]);
+const EVERY_FILE = new Set(["R18", "R19", "R21"]);
 
 /** Path-keyed lists another spec already checks, and where. */
 export const CHECKED_ELSEWHERE: Record<string, string> = {
@@ -196,9 +200,12 @@ describe("path-keyed guards", () => {
     const short = Object.entries(counts)
       // A rule with no floor fails too: record one when adding a rule.
       .filter(([id, n]) => !(id in FROM_FLOORS) || n < FROM_FLOORS[id])
-      .map(
-        ([id, n]) =>
-          `${id}: covers ${n}, records ${FROM_FLOORS[id] ?? "nothing"}`,
+      .map(([id, n]) =>
+        id in FROM_FLOORS
+          ? `${id} covers ${n} files, below FROM_FLOORS.${id} = ${FROM_FLOORS[id]} (scripts/path-guards.spec.ts). ` +
+            `If files ${id} covered were deleted, lower FROM_FLOORS.${id} to ${n} in this pull request and name them. ` +
+            `If they moved out of its reach, ${id} lost coverage: widen its \`from\` in packages/server/eslint.config.mjs.`
+          : `${id} has no floor: add FROM_FLOORS.${id} = ${n} to scripts/path-guards.spec.ts.`,
       );
     expect(short).toEqual([]);
     expect(Object.keys(FROM_FLOORS).filter((id) => !(id in counts))).toEqual(

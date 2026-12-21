@@ -165,6 +165,7 @@
     "src/redaction_linear.spec.ts": 161,
     "src/relation_errors.spec.ts": 3,
     "src/service/reports/report_metrics.spec.ts": 5,
+    "src/settings/retrieval_config.spec.ts": 54,
     "src/retrieval/index/embedding_sync_queue.spec.ts": 2,
     "src/retrieval/index/index_build.spec.ts": 3045,
     "src/retrieval/index/package_embedding.spec.ts": 4,
