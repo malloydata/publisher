@@ -13,7 +13,7 @@
 //   formatMarker                           the same, written
 //   maintainerStatement, maintainerLine    Maintainer review (YYYY-MM-DD): approved at head <full sha>
 //                                          Maintainer read (YYYY-MM-DD): read at head <full sha>
-//   exceptionLogged                        a named exception in docs/process-decisions.md's Exceptions log
+//   exceptionLogged                        a named exception, docs/process-decisions/exceptions/<pr>.md
 //   SECURITY_REVIEW_LINE, approvesQuarantine   Security-review: approved (a backstop quarantine)
 //   markerAuthorTrusted                    whose comment counts
 //   PLATFORM_LABEL, PLATFORM_CHECK         cross-platform; Cross Platform Tests / Platform: (macOS, Windows)
@@ -218,21 +218,9 @@ export function maintainerSaid({ comment, kind, head, people, env = process.env 
 
 // ---- Named exceptions ------------------------------------------------------
 
-/**
- * Whether the "Exceptions log" section of docs/process-decisions.md has a
- * line naming pull request `pr` (`#<pr>`).
- */
-export function exceptionLogged(text, pr) {
-  const lines = String(text ?? "").split(/\r?\n/);
-  const start = lines.findIndex((l) => /^##\s+Exceptions log\b/i.test(l));
-  if (start < 0) return false;
-  const named = new RegExp(`#${pr}(?!\\d)`);
-  for (const line of lines.slice(start + 1)) {
-    if (/^##\s/.test(line)) break;
-    if (named.test(line)) return true;
-  }
-  return false;
-}
+// One file per exception, docs/process-decisions/exceptions/<pr>.md, so two
+// PRs logging one never conflict; process-decisions.mjs reads every log.
+export { exceptionLogged, exceptionPath } from "./process-decisions.mjs";
 
 // ---- Quarantine security review --------------------------------------------
 
