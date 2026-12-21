@@ -1,0 +1,767 @@
+{
+  "release": "0.29.0",
+  "plan": "docs/plans/0.29.0-plan.md",
+  "spent": {
+    "linuxMinutes": 0,
+    "crossPlatformMinutes": 0,
+    "toolCalls": 0
+  },
+  "namedExceptions": [],
+  "steps": [
+    {
+      "id": "s0-tracking-issue",
+      "dependsOn": [],
+      "inputs": {
+        "text": "Plan part 16 S0: open the 0.29.0 tracking issue in milestone 0.29.0, linking the plan and this ledger; it carries the daily question digest. The per-row issues (D9) come from plan-check --generate --apply once Part 4 parses"
+      },
+      "doneCheck": "tracking issue open in milestone 0.29.0 and its number recorded in this step's outputs",
+      "status": "claimed",
+      "claimedBy": "agent-0290-s0-tracking-issue",
+      "leaseUntil": "2026-12-21T19:35:45.798Z",
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "plan-part4-template",
+      "dependsOn": [],
+      "inputs": {
+        "text": "Plan edit PR into main: Part 4 rewritten with TEMPLATE-plan.md's columns, finished/moved rows marked so plan-check skips them, Part 16 step cells made step ids; reviewed by the maintainer (a plan edit is reviewed, release-process.md 'The ledger')"
+      },
+      "doneCheck": "plan edit merged to main; plan-check.mjs docs/plans/0.29.0-plan.md exits 0 or 1 (parses); --generate dry run reviewed; then --generate --apply run by the coordinator",
+      "status": "claimed",
+      "claimedBy": "agent-0290-plan-part4-template",
+      "leaseUntil": "2026-12-21T19:35:45.829Z",
+      "outputs": {},
+      "evidence": [
+        {
+          "note": "2026-12-21: ledger initialized by hand in plan-check --generate shape (pr-<order> ids, blocked rows) because plan-check.mjs exits 2 on this plan: Part 4 lacks the template columns. A later --generate --apply refreshes the unstarted rows and opens their issues."
+        }
+      ]
+    },
+    {
+      "id": "sync-main-543fbbf689",
+      "dependsOn": [],
+      "inputs": {
+        "minor": "0.29",
+        "mainSha": "543fbbf6897cc7c74f487ff3f447d1d7639cfbff",
+        "text": "merge main (27 commits ahead, incl. v0.28.4, v0.28.5 and the release tooling) into release/0.29 with sync-release-branch.mjs; git merge-tree reports a clean merge"
+      },
+      "doneCheck": "sync PR from sync/0.29-<main sha 10> merged into release/0.29 as a merge commit (merge-when-green.mjs --base release/0.29)",
+      "status": "claimed",
+      "claimedBy": "agent-0290-sync-main-543fbbf689",
+      "leaseUntil": "2026-12-21T19:35:45.860Z",
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-1",
+      "dependsOn": [],
+      "inputs": {
+        "row": "1",
+        "feature": "docs/upgrading-to-0.29.md skeleton",
+        "pr": null,
+        "issue": null,
+        "base": "release/0.29",
+        "note": "docs/upgrading-to-0.29.md is on main and release/0.29"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-3",
+      "dependsOn": [],
+      "inputs": {
+        "row": "3",
+        "feature": "refuse a generation-less stored entry; remove stored-entry-without-generation",
+        "pr": null,
+        "issue": null,
+        "base": "release/0.29",
+        "blockedBy": [
+          "plan-check cannot parse Part 4 (no Domains/Size/Design/Reservations/Consumers/Rollout/Monitoring columns), so no row is ready to start until step plan-part4-template merges",
+          "part 5: the refusal's error code name is 'unknown', to be reserved before the code is written (maintainer)",
+          "part 16 S6: usage counter zero not yet evidenced"
+        ]
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-4",
+      "dependsOn": [],
+      "inputs": {
+        "row": "4",
+        "feature": "make the fence's stored-generation check unconditional",
+        "pr": null,
+        "issue": null,
+        "base": "release/0.29",
+        "deferred": "moved to 0.30.0 (D2, decided 2026-12-20)"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
+      "status": "deferred",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-5",
+      "dependsOn": [],
+      "inputs": {
+        "row": "5",
+        "feature": "stop writing reseededTables; remove reseeded-tables-write",
+        "pr": null,
+        "issue": null,
+        "base": "release/0.29",
+        "blockedBy": [
+          "plan-check cannot parse Part 4 (no Domains/Size/Design/Reservations/Consumers/Rollout/Monitoring columns), so no row is ready to start until step plan-part4-template merges",
+          "D3: consumer confirmation that no deployment runs 0.27.x and 0.27.x is out of its rollback window; slips at the last checkpoint if not confirmed"
+        ]
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-6",
+      "dependsOn": [],
+      "inputs": {
+        "row": "6",
+        "feature": "install record holds a request-named manifestLocation",
+        "pr": null,
+        "issue": null,
+        "base": "release/0.29",
+        "deferred": "D4: slipped to the next minor"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
+      "status": "deferred",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-7",
+      "dependsOn": [],
+      "inputs": {
+        "row": "7",
+        "feature": "stop binding content manifestLocation",
+        "pr": null,
+        "issue": null,
+        "base": "release/0.29",
+        "deferred": "D4: slipped to the next minor"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
+      "status": "deferred",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-8",
+      "dependsOn": [],
+      "inputs": {
+        "row": "8",
+        "feature": "symlink target normalisation",
+        "pr": null,
+        "issue": null,
+        "base": "release/0.29",
+        "deferred": "D5: deferred"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
+      "status": "deferred",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-9",
+      "dependsOn": [],
+      "inputs": {
+        "row": "9",
+        "feature": "listener authentication (#2814), opt-in, additive",
+        "pr": 2817,
+        "issue": 2814,
+        "base": "release/0.29",
+        "blockedBy": [
+          "plan-check cannot parse Part 4 (no Domains/Size/Design/Reservations/Consumers/Rollout/Monitoring columns), so no row is ready to start until step plan-part4-template merges"
+        ],
+        "note": "draft PR opened against main before release/0.29 existed: retarget with gh pr edit --base release/0.29 and rebase onto release/0.29 after the main sync; security path"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 2817
+      },
+      "evidence": []
+    },
+    {
+      "id": "pr-9a",
+      "dependsOn": [],
+      "inputs": {
+        "row": "9a",
+        "feature": "the stored-generation fence (#2783, SD-D3), opt-in, additive",
+        "pr": 2807,
+        "issue": 2783,
+        "base": "release/0.29",
+        "blockedBy": [
+          "plan-check cannot parse Part 4 (no Domains/Size/Design/Reservations/Consumers/Rollout/Monitoring columns), so no row is ready to start until step plan-part4-template merges"
+        ],
+        "note": "draft PR opened against main before release/0.29 existed: retarget with gh pr edit --base release/0.29 and rebase onto release/0.29 after the main sync; migration 0033 renumbers; security path"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 2807
+      },
+      "evidence": []
+    },
+    {
+      "id": "pr-10",
+      "dependsOn": [],
+      "inputs": {
+        "row": "10",
+        "feature": "remove the legacy queryData route; its register entry",
+        "pr": 2816,
+        "issue": null,
+        "base": "release/0.29",
+        "blockedBy": [
+          "plan-check cannot parse Part 4 (no Domains/Size/Design/Reservations/Consumers/Rollout/Monitoring columns), so no row is ready to start until step plan-part4-template merges"
+        ],
+        "note": "draft PR opened against main before release/0.29 existed: retarget with gh pr edit --base release/0.29 and rebase onto release/0.29 after the main sync"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 2816
+      },
+      "evidence": []
+    },
+    {
+      "id": "pr-11",
+      "dependsOn": [],
+      "inputs": {
+        "row": "11",
+        "feature": "connection secrets at rest, read half",
+        "pr": 2824,
+        "issue": null,
+        "base": "release/0.29",
+        "blockedBy": [
+          "plan-check cannot parse Part 4 (no Domains/Size/Design/Reservations/Consumers/Rollout/Monitoring columns), so no row is ready to start until step plan-part4-template merges"
+        ],
+        "note": "draft PR opened against main before release/0.29 existed: retarget with gh pr edit --base release/0.29 and rebase onto release/0.29 after the main sync; security path"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 2824
+      },
+      "evidence": []
+    },
+    {
+      "id": "pr-11a",
+      "dependsOn": [
+        "pr-11"
+      ],
+      "inputs": {
+        "row": "11a",
+        "feature": "settings/secrets split, step 2",
+        "pr": 2913,
+        "issue": 2842,
+        "base": "release/0.29",
+        "blockedBy": [
+          "plan-check cannot parse Part 4 (no Domains/Size/Design/Reservations/Consumers/Rollout/Monitoring columns), so no row is ready to start until step plan-part4-template merges"
+        ],
+        "note": "draft PR opened against main before release/0.29 existed: retarget with gh pr edit --base release/0.29 and rebase onto release/0.29 after the main sync"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 2913
+      },
+      "evidence": []
+    },
+    {
+      "id": "pr-12",
+      "dependsOn": [],
+      "inputs": {
+        "row": "12",
+        "feature": "Snowflake NUMBER(38,0) cast",
+        "pr": null,
+        "issue": null,
+        "base": "release/0.29",
+        "deferred": "dropped; waits on malloydata/malloy#3371"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
+      "status": "deferred",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-13",
+      "dependsOn": [],
+      "inputs": {
+        "row": "13",
+        "feature": "a load refusal names its subject once (#2815)",
+        "pr": 2819,
+        "issue": 2815,
+        "base": "release/0.29",
+        "blockedBy": [
+          "plan-check cannot parse Part 4 (no Domains/Size/Design/Reservations/Consumers/Rollout/Monitoring columns), so no row is ready to start until step plan-part4-template merges"
+        ],
+        "note": "draft PR opened against main before release/0.29 existed: retarget with gh pr edit --base release/0.29 and rebase onto release/0.29 after the main sync"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 2819
+      },
+      "evidence": []
+    },
+    {
+      "id": "pr-14",
+      "dependsOn": [],
+      "inputs": {
+        "row": "14",
+        "feature": "stop writing catalog_nodes, catalog_edges, dimension_values (#2850)",
+        "pr": 2885,
+        "issue": 2850,
+        "base": "release/0.29",
+        "blockedBy": [
+          "plan-check cannot parse Part 4 (no Domains/Size/Design/Reservations/Consumers/Rollout/Monitoring columns), so no row is ready to start until step plan-part4-template merges"
+        ],
+        "note": "draft PR opened against main before release/0.29 existed: retarget with gh pr edit --base release/0.29 and rebase onto release/0.29 after the main sync"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 2885
+      },
+      "evidence": []
+    },
+    {
+      "id": "pr-15",
+      "dependsOn": [],
+      "inputs": {
+        "row": "15",
+        "feature": "remove git_commit_sha from the v1 spec (#2851)",
+        "pr": 2882,
+        "issue": 2851,
+        "base": "release/0.29",
+        "blockedBy": [
+          "plan-check cannot parse Part 4 (no Domains/Size/Design/Reservations/Consumers/Rollout/Monitoring columns), so no row is ready to start until step plan-part4-template merges"
+        ],
+        "note": "draft PR opened against main before release/0.29 existed: retarget with gh pr edit --base release/0.29 and rebase onto release/0.29 after the main sync; API change: maintainer review"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 2882
+      },
+      "evidence": []
+    },
+    {
+      "id": "pr-16",
+      "dependsOn": [],
+      "inputs": {
+        "row": "16",
+        "feature": "frozen annotation_reader marker path and AuthorizeGrammarError golden key (#2849 item 3); publisher_packages description (#2752 item 3)",
+        "pr": 2884,
+        "issue": null,
+        "base": "release/0.29",
+        "blockedBy": [
+          "plan-check cannot parse Part 4 (no Domains/Size/Design/Reservations/Consumers/Rollout/Monitoring columns), so no row is ready to start until step plan-part4-template merges"
+        ],
+        "note": "draft PR opened against main before release/0.29 existed: retarget with gh pr edit --base release/0.29 and rebase onto release/0.29 after the main sync; second PR #2886 carries the #2752 item"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 2884
+      },
+      "evidence": []
+    },
+    {
+      "id": "pr-17",
+      "dependsOn": [],
+      "inputs": {
+        "row": "17",
+        "feature": "GATE: hosted scan of the D1 shapes",
+        "pr": null,
+        "issue": null,
+        "base": "release/0.29",
+        "note": "done 2026-12-20 (no PR)"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-18",
+      "dependsOn": [
+        "pr-17"
+      ],
+      "inputs": {
+        "row": "18",
+        "feature": "annotation D1 refusals",
+        "pr": 2920,
+        "issue": null,
+        "base": "release/0.29",
+        "blockedBy": [
+          "plan-check cannot parse Part 4 (no Domains/Size/Design/Reservations/Consumers/Rollout/Monitoring columns), so no row is ready to start until step plan-part4-template merges"
+        ],
+        "note": "draft PR opened against main before release/0.29 existed: retarget with gh pr edit --base release/0.29 and rebase onto release/0.29 after the main sync; CODEOWNERS annotation surface: maintainer merges"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 2920
+      },
+      "evidence": []
+    },
+    {
+      "id": "pr-19",
+      "dependsOn": [
+        "pr-18"
+      ],
+      "inputs": {
+        "row": "19",
+        "feature": "annotation D2: #(doc) the one description",
+        "pr": 2894,
+        "issue": null,
+        "base": "release/0.29",
+        "blockedBy": [
+          "plan-check cannot parse Part 4 (no Domains/Size/Design/Reservations/Consumers/Rollout/Monitoring columns), so no row is ready to start until step plan-part4-template merges"
+        ],
+        "note": "draft PR opened against main before release/0.29 existed: retarget with gh pr edit --base release/0.29 and rebase onto release/0.29 after the main sync; annotation surface"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 2894
+      },
+      "evidence": []
+    },
+    {
+      "id": "pr-20",
+      "dependsOn": [],
+      "inputs": {
+        "row": "20",
+        "feature": "annotation D3: <route>-<problem> code renames",
+        "pr": 2899,
+        "issue": null,
+        "base": "release/0.29",
+        "blockedBy": [
+          "plan-check cannot parse Part 4 (no Domains/Size/Design/Reservations/Consumers/Rollout/Monitoring columns), so no row is ready to start until step plan-part4-template merges"
+        ],
+        "note": "draft PR opened against main before release/0.29 existed: retarget with gh pr edit --base release/0.29 and rebase onto release/0.29 after the main sync; annotation surface; 174 files, over CodeRabbit's 100-file limit: split"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 2899
+      },
+      "evidence": []
+    },
+    {
+      "id": "pr-21",
+      "dependsOn": [
+        "pr-18"
+      ],
+      "inputs": {
+        "row": "21",
+        "feature": "remaining annotation audit fixes (H3, H4, M1-M11, low items)",
+        "pr": null,
+        "issue": null,
+        "base": "release/0.29",
+        "blockedBy": [
+          "plan-check cannot parse Part 4 (no Domains/Size/Design/Reservations/Consumers/Rollout/Monitoring columns), so no row is ready to start until step plan-part4-template merges"
+        ],
+        "note": "annotation surface"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-22",
+      "dependsOn": [
+        "pr-18"
+      ],
+      "inputs": {
+        "row": "22",
+        "feature": "MOTLY 0.10 / Malloy 0.0.444 (#2502)",
+        "pr": null,
+        "issue": 2502,
+        "base": "release/0.29",
+        "blockedBy": [
+          "plan-check cannot parse Part 4 (no Domains/Size/Design/Reservations/Consumers/Rollout/Monitoring columns), so no row is ready to start until step plan-part4-template merges",
+          "Malloy core 0.0.444 not published (npm latest 0.0.443 on 2026-12-21)"
+        ]
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-23",
+      "dependsOn": [],
+      "inputs": {
+        "row": "23",
+        "feature": "Snowflake 42000 by Snowflake code (#2663)",
+        "pr": null,
+        "issue": 2663,
+        "base": "release/0.29",
+        "blockedBy": [
+          "plan-check cannot parse Part 4 (no Domains/Size/Design/Reservations/Consumers/Rollout/Monitoring columns), so no row is ready to start until step plan-part4-template merges"
+        ],
+        "note": "branch fix/028-snowflake-42000-by-code at e07ae8e639 (local, unpushed); codes verified on the CI Snowflake account first"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-24",
+      "dependsOn": [],
+      "inputs": {
+        "row": "24",
+        "feature": "driver spans carry no SQL text unless tracing.sqlStatementsEnabled (D13)",
+        "pr": 2889,
+        "issue": null,
+        "base": "release/0.29",
+        "blockedBy": [
+          "plan-check cannot parse Part 4 (no Domains/Size/Design/Reservations/Consumers/Rollout/Monitoring columns), so no row is ready to start until step plan-part4-template merges"
+        ],
+        "note": "draft PR opened against main before release/0.29 existed: retarget with gh pr edit --base release/0.29 and rebase onto release/0.29 after the main sync"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 2889
+      },
+      "evidence": []
+    },
+    {
+      "id": "pr-25",
+      "dependsOn": [],
+      "inputs": {
+        "row": "25",
+        "feature": "#2852 expand half: read owner and the four materializations columns",
+        "pr": 2914,
+        "issue": 2852,
+        "base": "release/0.29",
+        "blockedBy": [
+          "plan-check cannot parse Part 4 (no Domains/Size/Design/Reservations/Consumers/Rollout/Monitoring columns), so no row is ready to start until step plan-part4-template merges"
+        ],
+        "note": "draft PR opened against main before release/0.29 existed: retarget with gh pr edit --base release/0.29 and rebase onto release/0.29 after the main sync"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 2914
+      },
+      "evidence": []
+    },
+    {
+      "id": "pr-26",
+      "dependsOn": [
+        "pr-15"
+      ],
+      "inputs": {
+        "row": "26",
+        "feature": "retire the other dead #2851 columns",
+        "pr": 2901,
+        "issue": 2851,
+        "base": "release/0.29",
+        "blockedBy": [
+          "plan-check cannot parse Part 4 (no Domains/Size/Design/Reservations/Consumers/Rollout/Monitoring columns), so no row is ready to start until step plan-part4-template merges"
+        ],
+        "note": "draft PR opened against main before release/0.29 existed: retarget with gh pr edit --base release/0.29 and rebase onto release/0.29 after the main sync"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 2901
+      },
+      "evidence": []
+    },
+    {
+      "id": "pr-27",
+      "dependsOn": [],
+      "inputs": {
+        "row": "27",
+        "feature": "distillation follow-ups (extractExpired, deprecationWarning, isJoin, servedOrPersistPlan, reclaimer, inline_uniqueness, extractBound, .zip)",
+        "pr": null,
+        "issue": null,
+        "base": "release/0.29",
+        "blockedBy": [
+          "plan-check cannot parse Part 4 (no Domains/Size/Design/Reservations/Consumers/Rollout/Monitoring columns), so no row is ready to start until step plan-part4-template merges"
+        ],
+        "note": "the deprecationWarning deletion rides with PR 3; the rest has no dependency left (0.28.5 shipped)"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-28",
+      "dependsOn": [],
+      "inputs": {
+        "row": "28",
+        "feature": "one connection-failure classifier, readiness included",
+        "pr": null,
+        "issue": null,
+        "base": "release/0.29",
+        "blockedBy": [
+          "plan-check cannot parse Part 4 (no Domains/Size/Design/Reservations/Consumers/Rollout/Monitoring columns), so no row is ready to start until step plan-part4-template merges"
+        ]
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-29",
+      "dependsOn": [],
+      "inputs": {
+        "row": "29",
+        "feature": "telemetry field names, levels, fixed messages, merged load/reload metric with trigger; upgrade-guide table",
+        "pr": null,
+        "issue": null,
+        "base": "release/0.29",
+        "blockedBy": [
+          "plan-check cannot parse Part 4 (no Domains/Size/Design/Reservations/Consumers/Rollout/Monitoring columns), so no row is ready to start until step plan-part4-template merges"
+        ]
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-30",
+      "dependsOn": [],
+      "inputs": {
+        "row": "30",
+        "feature": "refuse case-variant environment names",
+        "pr": null,
+        "issue": null,
+        "base": "release/0.29",
+        "blockedBy": [
+          "plan-check cannot parse Part 4 (no Domains/Size/Design/Reservations/Consumers/Rollout/Monitoring columns), so no row is ready to start until step plan-part4-template merges",
+          "part 5: the refusal's error code name is 'unknown', to be reserved before the code is written (maintainer)"
+        ]
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-2979",
+      "dependsOn": [],
+      "inputs": {
+        "pr": 2979,
+        "feature": "report the worker memory and CPU use on /status (not a Part 4 row; boarded by the maintainer)",
+        "base": "release/0.29",
+        "note": "approved; queued for merge-when-green.mjs --base release/0.29 by the coordinator"
+      },
+      "doneCheck": "squash-merged into release/0.29 with its review marker at the head",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 2979
+      },
+      "evidence": []
+    },
+    {
+      "id": "pr-2915",
+      "dependsOn": [],
+      "inputs": {
+        "pr": 2915,
+        "issue": 2831,
+        "feature": "never mint a deleted run stored generation again (#2831), draft on main, in milestone 0.29.0 but no Part 4 row",
+        "base": "release/0.29",
+        "blockedBy": [
+          "no Part 4 row: maintainer to add a row or route it to 0.30.0"
+        ]
+      },
+      "doneCheck": "squash-merged into release/0.29 with its review marker at the head",
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 2915
+      },
+      "evidence": []
+    }
+  ]
+}
