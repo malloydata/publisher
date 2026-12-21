@@ -15,6 +15,8 @@ Below them is the log of exceptions the process allows only on the record.
 One line per decision, newest first. The tables below carry the reasons and what would reopen the
 larger ones.
 
+- 2026-12-21: agents optimize for throughput and latency: parallel by default, start work when its
+  inputs are ready (Kyle).
 - 2026-12-21, planning decision 8: design reviews run on Fable (`claude-fable-5-2`), and the whole
   model split is one table, [Models](release-process.md#models): Sonnet 5.5 for mechanical work
   (watchers, rebases, ledger updates, doc moves, triage data gathering, cutting branches, the

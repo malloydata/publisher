@@ -258,6 +258,10 @@ waits, reviewed, and its missing cells (Consumers, Rollout, Monitoring) go into 
 
 ## Release branch steps
 
+Keep work moving ([Throughput](../../../docs/release-process.md#throughput-keep-work-moving)):
+prepare the next PR (rebase, review tier, review) while the current one merges, and write the
+landing report and open the landing PR while the gates run on the final tip.
+
 - A ready PR into `release/<minor>` (it runs no CI): its independent review, with fixes until no
   major finding remains, posted with
   the result block of `review-tier.mjs <base>..<head> --run`,
