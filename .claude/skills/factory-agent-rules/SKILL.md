@@ -23,7 +23,9 @@ name the blocked step in your report.
   the pre-push checks (never the clone's shared hooks).
 - **Never `git stash`.** The stash is shared by every worktree of the clone, including the
   maintainer's; pop the wrong entry and their work is gone. Use a temporary commit or a patch file.
-- **Base on `main`.** Do not stack a draft on an unmerged release PR unless the code cannot compile
+- **Base on `main`**, or on `release/<minor>` for a PR into that branch. A sync of `main` into a
+  release branch is branched by `scripts/release/sync-release-branch.mjs` itself, from
+  `release/<minor>`. Do not stack a draft on an unmerged release PR unless the code cannot compile
   without it; then say so, with the PR number, in the body.
 
 ## Pushing
@@ -39,7 +41,10 @@ name the blocked step in your report.
 ## Reviews
 
 - **One fresh, independent review before you surface the PR**: a new agent given the diff and the
-  goal, not your conclusions. Fix its findings, or say in the PR why not.
+  goal, not your conclusions. Fix its findings, or say in the PR why not. The one exception is a
+  clean sync (`sync-release-branch.mjs` marks its body "clean merge, no review needed"), which
+  needs none; a sync with a resolution or a renumber is reviewed like any PR
+  ([the release process](../../../docs/release-process.md)).
 - **CodeRabbit never blocks.** Request it at most once; when it is rate-limited or silent, go on.
 
 ## Merging, where a merge is yours to make
@@ -60,8 +65,10 @@ The repository is public.
 
 ## Repo-specific (Publisher)
 
-- **Commit trailers**, in this order, on every commit (the DCO check needs the first, and its email
-  must match the commit author):
+- **Commit trailers**, in this order, on every commit (the DCO check needs the first, and its name
+  and email must be the commit author's: let `git commit -s` write it rather than copying one
+  from another commit or brief). In the maintainer's clone the
+  author is the maintainer, so the pair reads:
 
   ```
   Signed-off-by: Kyle Nesbit <kjnesbit@ms2.co>
