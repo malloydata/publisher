@@ -13,13 +13,13 @@ import { dirname, join } from "node:path";
 import {
   coveringPath,
   SECURITY_PATHS,
-  SECURITY_PATHS_TEXT,
   SECURITY_TEST_PATHS,
   backstopReason,
   HUB_MODULES,
   SECURITY_KEYWORDS,
   securityReason,
 } from "./flake-security.mjs";
+import { SECURITY_PATHS as CONFIRMED } from "../release/security-paths.mjs";
 import { approves, needingReview } from "./quarantine-review.mjs";
 import {
   ignoreArgs,
@@ -303,9 +303,9 @@ describe("security tests are never quarantined", () => {
     }
   });
 
-  it("carries the maintainer's 81 security paths, and every one names something in the tree", () => {
-    expect(SECURITY_PATHS).toHaveLength(81);
-    expect(SECURITY_PATHS_TEXT).toContain("packages/server/src/config.ts");
+  it("reads the one security-path list, and every path names something in the tree", () => {
+    expect(SECURITY_PATHS).toEqual(CONFIRMED.map((p) => p.replace(/^\//, "")));
+    expect(SECURITY_PATHS).toContain("packages/server/src/config.ts");
     for (const p of [...SECURITY_PATHS, ...SECURITY_TEST_PATHS]) {
       expect(existsSync(join(REPO_ROOT, p)), p).toBe(true);
     }

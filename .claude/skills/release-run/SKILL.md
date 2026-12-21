@@ -162,10 +162,8 @@ Its files and lease are set in the process doc's
   release, and why; it is present only when a fix was routed out.
 - A patch ledger's `gates-on-main` step records the commit the gates passed on, as
   `"outputs": { "commit": "<full sha>" }`, and its `release` step depends on it. The release is that
-  commit, not the newest marked one, so `main` may move during the two-hour window: dispatch the
-  `Release` workflow with `-f commit=<that sha>` (repository admins only; the plan refuses a commit
-  off `main`'s line since the last release or without the three gate marks). Later merges ride the
-  next patch or minor.
+  commit, not the newest marked one. A patch releases when its gates are green on the pinned commit, the maintainer read is recorded, and the release is announced on #2227. Then a repository admin dispatches `release.yml` with `task=release` and `commit=<that sha>`, with no waiting window. `hold-release` stays on between releases, so the daily scheduled run releases nothing unless the hold is lifted. The hold goes back on as soon as the release is confirmed. The plan refuses a commit off `main`'s line since the
+  last release or without the three gate marks. Later merges ride the next patch or minor.
 - A minor's ledger has the same step shape. At the top level it has `plan` naming
   `docs/plans/<minor>-plan.md` and CI-minute and concurrent-agent caps, in place of `previous` and
   `patchGates`. Its `train` field belongs to the retired merge train (0.28.0) and is left out from
@@ -189,7 +187,7 @@ Finish everything you can before you ask anything.
   review you did not receive from a fresh reviewer, anything published in a person's name. Never
   approve or dispatch a consumer's production deploy or rollback.
 - **The exceptions:** a patch fix PR may be merged to `main` by the agent, under the rule in the
-  `patch-triage` skill. A minor's PRs, and forward merges of `main`, are merged into the release
+  `patch-triage` skill. A minor's PRs, and sync merges of `main`, are merged into the release
   branch by the agent with `merge-when-green.mjs`. A minor reaches `main` only by its landing PR,
   approved as the process doc's section 3 says and merged with the maintainer's credentials.
 
@@ -224,7 +222,7 @@ job over those files and the open gaps list, then record it with `--record <area
   `node scripts/release/branch-watch.mjs release/<minor> --act --worktree <scratch dir>` running in
   the background. Branch CI is coalesced (every merge is covered by a run, not each by its own), so
   on red the watcher bisects the merges the red run covered until it names the culprit, and
-  `merge-when-green.mjs` holds every PR but a forward merge or a `branch-fix` one meanwhile. Start a
+  `merge-when-green.mjs` holds every PR but a sync merge or a `branch-fix` one meanwhile. Start a
   fix agent once the culprit is named: it has 30 minutes from then to land a fix-forward PR
   labelled `branch-fix`, with the usual review. After that (and after any push run still going on a
   later commit) the watcher opens the revert as a `branch-fix` PR; merge it after its local checks,
@@ -232,9 +230,12 @@ job over those files and the open gaps list, then record it with `--record <area
   turned it green first. It never reverts a red it cannot bound (a platform failure the earlier
   merges never ran): it opens a `branch-fix` issue and exits 1, as at the 3-hour backstop; then ask
   the maintainer (docs/release-process.md, "The branch watcher").
-- A patch lands on `main`: merge `main` forward into each open release branch, as a PR from `main`
-  (or a `forward/<minor>-<what>` branch when there are conflicts) merged with `merge-when-green.mjs --base release/<minor>`,
-  which makes it a merge commit. Its review covers the conflict resolutions only.
+- A patch lands on `main`: sync `main` into each open release branch, as a PR from a
+  `sync/<minor>-<first 10 of main's sha>` branch whose head merges that commit into the branch
+  (conflicts resolved there), merged with `merge-when-green.mjs --base release/<minor>`, which makes
+  it a merge commit when the head has that shape. Its review covers the difference from a clean merge
+  (`git merge-tree` of its parents): none carries no tier; any is tiered, security-reviewed on a
+  security path, and held on a red branch unless labelled `branch-fix`.
 - Heavy runs: `gh workflow run release-gates.yml --ref release/<minor>` and
   `gh workflow run hammer-nightly.yml --ref release/<minor>` daily if the branch changed,
   after a PR touching processes, file paths, storage or locks merges, and once at release. On a
@@ -249,7 +250,7 @@ start --first-parent <bad> <good>`) and revert the PR that broke it with a PR in
   the decision log, and each PR that departed from the plan or touched public API, a removal, a
   security property or a consumer contract), the scripted checks (every consumer confirmation
   recorded, or listed as a hold on Credible's bump) and the combined text for the final review.
-  Open the landing PR (`release/<minor>` into `main`) after a last forward merge, and attach
+  Open the landing PR (`release/<minor>` into `main`) after a last sync merge, and attach
   `node scripts/release/surface-report.mjs <prevTag> origin/release/<minor>`. Then stop: the landing
   needs the approval the process doc's section 3 describes, `hold-release` set first, and lifting
   the hold cuts the minor.
@@ -291,3 +292,7 @@ merge into `release/*` as the reviewer App, with tokens from
 Commits keep `Signed-off-by: Kyle Nesbit <kjnesbit@ms2.co>`. Only the reviewer App or a maintainer
 may post a review marker that counts, and no App merges into `main`. See
 [docs/agents/github-apps.md](../../../docs/agents/github-apps.md).
+
+Setting `PUBLISHER_AGENT_IDENTITY=apps` alone activates none of this. No release script calls the
+`identities.mjs` helpers yet: until the merge and landing scripts adopt them, the marker-author
+and reviewer-push checks are not running, so do not rely on them as a review gate.

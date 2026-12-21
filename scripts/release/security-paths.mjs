@@ -122,20 +122,24 @@ export const SECURITY_PATHS = [
   "/.claude/skills/pr-review/", // the independent reviewer's brief
   "/.claude/skills/release-run/", // the coordinator's brief
   "/docs/release-process.md", // the rules the gate enforces
+  "/scripts/release/markers.mjs", // every comment and branch name the gate reads
+  "/scripts/release/required-checks.mjs", // which checks a merge needs
+  "/scripts/release/identities.mjs", // which accounts may post markers
+  "/scripts/release/agent-identities.json", // the agent identities it reads
+  "/scripts/release/app-token.mjs", // mints the agents' App tokens
+  "/scripts/ci/flake.mjs", // records flakes and opens quarantines
+  "/scripts/ci/flake-security.mjs", // which flakes may not be quarantined unreviewed
+  "/scripts/ci/quarantine-review.mjs", // who may approve a quarantine
+  "/.claude/skills/security-review/", // the security reviewer's brief
 ];
 
 /**
- * Factory gate paths whose files land in PRs not yet merged (#2909, #2928,
- * #2933). They count as security paths now; the drift spec does not require
- * them to exist. Move each one to SECURITY_PATHS when its file lands.
+ * Factory gate paths whose files land in a PR not yet merged (#2909). They
+ * count as security paths now; the drift spec does not require them to exist. Move each one to SECURITY_PATHS when its file lands.
  */
 export const PENDING_SECURITY_PATHS = [
-  "/scripts/release/required-checks.mjs",
   "/scripts/release/landing-report.mjs",
   "/scripts/release/sync-release-branch.mjs",
-  "/scripts/release/identities.mjs",
-  "/scripts/release/app-token.mjs",
-  "/scripts/ci/flake.mjs",
 ];
 
 /** Every security path: the confirmed list and the pending gate files. */

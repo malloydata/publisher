@@ -16,6 +16,7 @@ import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { repo, request } from "../release/github.mjs";
+import { approvesQuarantine, quarantineReviewerTrusted } from "../release/markers.mjs";
 import { backstopReason } from "./flake-security.mjs";
 import {
   paginate,
@@ -64,13 +65,13 @@ function isBot(user) {
  */
 export function approves(items, author = null, reviewers = SECURITY_REVIEWERS) {
   const excluded = isBot(author) ? author.login : null;
+  // The line's grammar, and who may post it (identities.mjs with the agent
+  // Apps on), are markers.mjs's.
   return items.some(
     (c) =>
-      reviewers.includes(c.user?.login) &&
+      quarantineReviewerTrusted(c.user, reviewers) &&
       c.user?.login !== excluded &&
-      (c.body ?? "")
-        .split(/\r?\n/)
-        .some((line) => line.trim() === SECURITY_REVIEW_LINE),
+      approvesQuarantine(c.body),
   );
 }
 
