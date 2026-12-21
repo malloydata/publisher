@@ -1,0 +1,303 @@
+{
+  "release": "0.28.5",
+  "plan": "this ledger (patch plan). 0.28.5 = main at c417955a91: #2927, #2928, #2921, #2908, #2929, #2933, #2932, #2935, #2879, #2895, #2896. Internal refactors, release scripts and docs; no annotation or API surface. Split 0.28.3/0.28.4/0.28.5 (maintainer, 2026-12-20).",
+  "previous": "0.28.4",
+  "patchGates": "API spec unchanged; no error code, reason value, message text or default changes, except the named exceptions; consumer plan-diff clean",
+  "caps": {
+    "fixes": 5,
+    "patchesPerDay": 1
+  },
+  "spent": {
+    "linuxMinutes": 0,
+    "crossPlatformMinutes": 0,
+    "toolCalls": 0
+  },
+  "steps": [
+    {
+      "id": "merge-2927",
+      "dependsOn": [
+        "0.28.4/release"
+      ],
+      "inputs": {
+        "pr": 2927,
+        "title": "feat(release): ledger records named exceptions at approval and agent runs per PR"
+      },
+      "doneCheck": "squash-merged on main",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "mergeCommit": "deb496d676"
+      },
+      "evidence": [
+        "merged; merge commit deb496d676"
+      ]
+    },
+    {
+      "id": "merge-2928",
+      "dependsOn": [
+        "0.28.4/release"
+      ],
+      "inputs": {
+        "pr": 2928,
+        "title": "fix(release): merge-when-green pins heads, waits for queued runs, accepts skipped checks and survives outages"
+      },
+      "doneCheck": "squash-merged on main",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "mergeCommit": "9163f553a8"
+      },
+      "evidence": [
+        "merged; merge commit 9163f553a8"
+      ]
+    },
+    {
+      "id": "merge-2921",
+      "dependsOn": [
+        "0.28.4/release"
+      ],
+      "inputs": {
+        "pr": 2921,
+        "title": "ci(release): the upgrade gate also starts the previous release on the data the new one wrote"
+      },
+      "doneCheck": "squash-merged on main",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "mergeCommit": "ad3e586402"
+      },
+      "evidence": [
+        "merged; merge commit ad3e586402"
+      ]
+    },
+    {
+      "id": "merge-2908",
+      "dependsOn": [
+        "0.28.4/release"
+      ],
+      "inputs": {
+        "pr": 2908,
+        "title": "test(perf): load test Steps 0–1"
+      },
+      "doneCheck": "squash-merged on main",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "mergeCommit": "4b28b5e0fa"
+      },
+      "evidence": [
+        "merged; merge commit 4b28b5e0fa"
+      ]
+    },
+    {
+      "id": "merge-2929",
+      "dependsOn": [
+        "0.28.4/release"
+      ],
+      "inputs": {
+        "pr": 2929,
+        "title": "ci: quarantine a flaky test on its second sighting"
+      },
+      "doneCheck": "squash-merged on main",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "mergeCommit": "db4141e74f"
+      },
+      "evidence": [
+        "merged; merge commit db4141e74f"
+      ]
+    },
+    {
+      "id": "merge-2933",
+      "dependsOn": [
+        "0.28.4/release"
+      ],
+      "inputs": {
+        "pr": 2933,
+        "title": "chore(release): agent GitHub App identities behind a switch"
+      },
+      "doneCheck": "squash-merged on main",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "mergeCommit": "b6aebfa40f"
+      },
+      "evidence": [
+        "merged; merge commit b6aebfa40f"
+      ]
+    },
+    {
+      "id": "merge-2932",
+      "dependsOn": [
+        "0.28.4/release"
+      ],
+      "inputs": {
+        "pr": 2932,
+        "title": "docs(release): review cases replace the agent build-out"
+      },
+      "doneCheck": "squash-merged on main",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "mergeCommit": "12bb9b7ab6"
+      },
+      "evidence": [
+        "merged; merge commit 12bb9b7ab6"
+      ]
+    },
+    {
+      "id": "merge-2935",
+      "dependsOn": [
+        "0.28.4/release"
+      ],
+      "inputs": {
+        "pr": 2935,
+        "title": "ci(release): build the canary on demand, not hourly"
+      },
+      "doneCheck": "squash-merged on main",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "mergeCommit": "733ac1c74f"
+      },
+      "evidence": [
+        "merged; merge commit 733ac1c74f"
+      ]
+    },
+    {
+      "id": "merge-2879",
+      "dependsOn": [
+        "0.28.4/release"
+      ],
+      "inputs": {
+        "pr": 2879,
+        "title": "chore(server): restore the import guardrails after the reorganisation"
+      },
+      "doneCheck": "squash-merged on main",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "mergeCommit": "96b2901f21"
+      },
+      "evidence": [
+        "merged; merge commit 96b2901f21"
+      ]
+    },
+    {
+      "id": "merge-2895",
+      "dependsOn": [
+        "0.28.4/release"
+      ],
+      "inputs": {
+        "pr": 2895,
+        "title": "chore(server): simplify — dead code, folded duplicates, approved small fixes (distillation PR 2)"
+      },
+      "doneCheck": "squash-merged on main",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "mergeCommit": "6f6236bb39"
+      },
+      "evidence": [
+        "merged; merge commit 6f6236bb39"
+      ]
+    },
+    {
+      "id": "merge-2896",
+      "dependsOn": [
+        "0.28.4/release"
+      ],
+      "inputs": {
+        "pr": 2896,
+        "title": "chore(server): patch-safe telemetry fixes (distillation PR 3)"
+      },
+      "doneCheck": "squash-merged on main",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "mergeCommit": "c417955a91"
+      },
+      "evidence": [
+        "merged; merge commit c417955a91"
+      ]
+    },
+    {
+      "id": "gates-on-main",
+      "dependsOn": [
+        "merge-2927",
+        "merge-2928",
+        "merge-2921",
+        "merge-2908",
+        "merge-2929",
+        "merge-2933",
+        "merge-2932",
+        "merge-2935",
+        "merge-2879",
+        "merge-2895",
+        "merge-2896"
+      ],
+      "inputs": {},
+      "doneCheck": "release gate marks on main's head c417955a91, or a maintainer waiver recorded",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "announce",
+      "dependsOn": [
+        "gates-on-main"
+      ],
+      "inputs": {
+        "issue": 2227
+      },
+      "doneCheck": "hold-release set; comment on #2227 that 0.28.5 releases in two hours unless held",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "release",
+      "dependsOn": [
+        "announce"
+      ],
+      "inputs": {},
+      "doneCheck": "window passed with no objection; hold lifted; 0.28.5 on npm and Docker; hold set again if another patch is queued",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "confirm",
+      "dependsOn": [
+        "release"
+      ],
+      "inputs": {},
+      "doneCheck": "each fix's rollout check passed downstream; issues handed to the rollout agent",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    }
+  ],
+  "routedOut": [],
+  "namedExceptions": []
+}
