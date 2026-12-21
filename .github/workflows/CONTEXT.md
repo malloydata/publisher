@@ -558,21 +558,33 @@ it is the merge base and not the tag.
   `continue-on-error` and outside `release.yml`'s `release-preview` group, so neither its failure
   nor a cancellation reads as the gates'. The hourly catch-up (`release-gates-catchup.yml`), which
   dispatched the gates on a `main` head a skipped push had left untested, is retired with the push
-  trigger: no commit is gated unless someone names it.
+  trigger: no commit is gated unless someone names it. So `main` gets no macOS, Windows,
+  main-thread or upgrade run between candidates; a break that merges is found at the next
+  candidate, and a flagged patch PR runs macOS and Windows before merge (#2939, once merged).
+  Off `main`, `commit` must be the ref's head: the run's check runs land on that head, and a
+  landing reads them there. A gate `reuse` skipped still gets its roll-up check run
+  (`Gate (macOS, Windows) / Platform: (macOS, Windows)` and the like) posted on the commit by
+  `mark`, with the reused run's link, so a tip with an earlier run's tree does not leave a landing
+  waiting.
 
   **`reuse`** then looks for an earlier run to reuse (`scripts/release/gate-reuse.mjs find`): it
   lists the completed runs of this workflow from the last 14 days (one page of 100, at most 5
   records read) that tested a commit with this commit's git tree (the commit in the run's name, or
-  its head commit for a run from before the name carried one), reads each one's `gate-marks`
-  artifact, and for each context picks the newest success whose record names the same tree and the
-  same hash of `release-gates.yml` plus every local workflow it calls, as this run's checkout has
-  them. A gate job whose context it found is skipped (each gate job `needs: reuse` and tests its own
+  its head commit for a run from before the name carried one). It reads only runs of `main` or a
+  release branch (`release/<x.y>`): a run dispatched on any other branch ran gate code no release
+  reviewed. For each such run it hashes `release-gates.yml` plus every local workflow it calls at
+  the run's head commit, from git, never from the run's record, and skips the run unless that hash
+  and the record's both equal the hash of this run's own checkout (a head commit the clone cannot
+  read skips it too). Then it reads each one's `gate-marks` artifact and, for each context, picks
+  the newest success whose record names the same tree. A gate job whose context it found is skipped (each gate job `needs: reuse` and tests its own
   context in `if`; `gate-reuse.spec.ts` holds that to `GATES`), and `mark` marks the commit from the
   reused run: success, the reused run's link, and "(reused: same tree)" after its description.
   `publisher/upgrade` also depends on npm's `latest`, which a release moves, so it is reused only
   when its description names that baseline ("success from 0.27.3") and it equals
-  `@malloy-publisher/server`'s `latest` now; a description with no baseline is never reused. Any
-  lookup error reuses nothing and every gate runs. Equal trees and equal gate workflows mean the
+  `@malloy-publisher/server`'s `latest` now, and the downgrade ran and passed (`; downgrade passed`;
+  a release branch's run under a rollback floor skips it, and `main` always runs it); a description
+  with no baseline is never reused. Any
+  lookup error reuses nothing and every gate runs. Equal trees and gate workflows hashed here mean the
   earlier run tested these files with this code, so its record is as trustworthy as a run here
   would be. Every run's `mark` records what it decided (`gate-reuse.mjs record`, the `gate-marks`
   artifact, kept 14 days); only a run on `main` posts statuses. On another branch `mark` runs

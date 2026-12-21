@@ -144,6 +144,10 @@ export const LOCAL_CHECKS = ["drift", "typecheck", "lint"];
 /** The one CI check a PR into a release branch needs: the DCO App's. */
 export const DCO_CHECK = "DCO";
 
+/** The nightly macOS and Windows roll-up (cross-platform-nightly.yml). A
+ * landing no longer needs it (GATE_CHECKS); kept for the callers that name it. */
+export const PLATFORM_CHECK = "Cross Platform Tests / Platform: (macOS, Windows)";
+
 /**
  * The release gates' roll-ups a landing needs on the branch's tip: a dispatch
  * of release-gates.yml on the branch, whose run the gates on the landing merge

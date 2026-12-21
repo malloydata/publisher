@@ -293,8 +293,8 @@ waits, reviewed, and its missing cells (Consumers, Rollout, Monitoring) go into 
   (`git merge-tree` of its parents): none carries no tier; any is tiered, security-reviewed on a
   security path, and held on a red branch unless labelled `branch-fix`.
 - Heavy runs: `gh workflow run release-gates.yml --ref release/<minor>` and
-  `gh workflow run hammer-nightly.yml --ref release/<minor>` daily if the branch changed,
-  after a PR touching processes, file paths, storage or locks merges, and once at release. On a
+  `gh workflow run hammer-nightly.yml --ref release/<minor>` after a PR touching processes, file
+  paths, storage or locks merges, and once at release on the tip the landing will merge. On a
   failure, bisect the branch's first-parent squashes since the last green run (`git bisect
 start --first-parent <bad> <good>`) and revert the PR that broke it with a PR into the branch.
 - Consumer tier: before release, at the last heavy run, the downstream consumer runs its own checks

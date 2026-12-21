@@ -27,14 +27,21 @@
 // completed runs of this workflow that tested a commit of the same tree, reads
 // their records, and picks, per context, the newest success it may reuse:
 //
-// - the record's tree and workflow hash must equal this run's. The hash is of
-//   the gate workflows this run runs, so a record made by different gate code
-//   is never reused.
+// - the run must be of `main` or a release branch (`release/<x.y>`): a run
+//   dispatched on any other branch ran gate code nobody reviewed for a
+//   release, and says what it likes about itself.
+// - the gate workflows at the run's head commit (the code that ran) are hashed
+//   here, from git, never taken from the run's record: they must equal this
+//   run's, and so must the record's. A head commit this clone cannot read
+//   reuses nothing from that run.
+// - the record's tree must equal this commit's.
 // - a context in BASELINED depends on more than the tree: the upgrade test
 //   upgrades from npm's `latest`, which moves with each release. Its mark's
 //   description names the baseline ("success from 0.27.3"); it is reused only
-//   when that equals npm's `latest` now. A description with no baseline is
-//   never reused.
+//   when that equals npm's `latest` now, and only when the downgrade ran and
+//   passed ("; downgrade passed"): a release branch's run may skip it under a
+//   rollback floor (`--target`), and main always runs it. A description with
+//   no baseline is never reused.
 //
 // It fails closed: any error, in the lookup as a whole or for one candidate,
 // means that run (or every run) is not reused, and the gates run as before.
@@ -53,6 +60,14 @@ export const ARTIFACT = "gate-marks";
 /** Gates whose result depends on something beside the tree: the npm package
  * whose `latest` the mark's description must name. */
 export const BASELINED = { "publisher/upgrade": "@malloy-publisher/server" };
+
+/** The branches whose gate runs may be reused: main and a minor's release branch. */
+export const TRUSTED_BRANCH = /^(main|release\/\d+\.\d+)$/;
+
+/** Whether an upgrade mark's description says the downgrade ran and passed. */
+export function downgradePassed(description) {
+  return /; downgrade passed$/.test(description ?? "");
+}
 
 /** How far back to look: at most this many days, runs and records read. */
 export const LIMITS = { days: 14, runs: 100, candidates: 5 };
@@ -125,6 +140,7 @@ export function candidateRuns(
         run.status === "completed" &&
         String(run.id) !== String(runId ?? "") &&
         (run.event === "push" || run.event === "workflow_dispatch") &&
+        TRUSTED_BRANCH.test(run.head_branch ?? "") &&
         run.path === WORKFLOW &&
         run.head_repository?.full_name === repoName &&
         Date.parse(run.created_at) >= since &&
@@ -153,6 +169,7 @@ export function decide(records, { tree, hash, baselines = {} }) {
       if (mark.context in BASELINED) {
         const baseline = baselineOf(mark.description);
         if (!baseline || baseline !== baselines[mark.context]) continue;
+        if (!downgradePassed(mark.description)) continue;
       }
       reused[mark.context] = { url: mark.url, description: mark.description };
     }
@@ -175,6 +192,7 @@ export async function findReusable({
   readRecord,
   latestOf,
   treeOf,
+  hashAt,
   log = () => {},
 }) {
   try {
@@ -190,8 +208,22 @@ export async function findReusable({
     const records = [];
     for (const run of runs) {
       try {
+        // The gate code that ran, hashed here: a run's record is its own word.
+        const ran = await hashAt(run.head_sha);
+        if (ran !== hash) {
+          log(
+            `run ${run.id}: not reused (other gate workflows at ${run.head_sha})`,
+          );
+          continue;
+        }
         const record = await readRecord(run);
-        if (record) records.push(record);
+        if (record?.workflowsHash !== ran) {
+          log(
+            `run ${run.id}: not reused (its record's hash is not its code's)`,
+          );
+          continue;
+        }
+        records.push(record);
       } catch (error) {
         log(`run ${run.id}: not reused (${error.message})`);
       }
@@ -231,13 +263,32 @@ function option(name) {
 const git = (...args) =>
   execFileSync("git", args, { encoding: "utf8" }).trimEnd();
 
-/** The tested commit's tree, and the hash of the gate workflows this
- * checkout (the run's own ref) runs. */
-function local(sha) {
+/**
+ * The tested commit's tree, and the hash of the gate workflows this checkout
+ * (the head of the run's ref, the code that runs) holds, never the tested
+ * commit's: a run on main tests an older commit with main's gate code.
+ */
+export function local(sha, { cwd } = {}) {
+  const run = (...args) =>
+    execFileSync("git", args, { encoding: "utf8", cwd }).trimEnd();
   return {
-    tree: git("rev-parse", `${sha}^{tree}`),
-    hash: workflowsHash((file) => git("show", `HEAD:${file}`)),
+    tree: run("rev-parse", `${sha}^{tree}`),
+    hash: hashOfCommit("HEAD", { cwd }),
   };
+}
+
+/** The gate workflows' hash at a commit, from git; throws when the commit
+ * cannot be read, which reuses nothing from it. */
+export function hashOfCommit(sha, { cwd } = {}) {
+  if (!/^([0-9a-f]{40}|HEAD)$/.test(sha ?? ""))
+    throw new Error(`no commit "${sha}"`);
+  return workflowsHash((file) =>
+    execFileSync("git", ["show", `${sha}:${file}`], {
+      encoding: "utf8",
+      cwd,
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trimEnd(),
+  );
 }
 
 /** A commit's tree from the local clone (release-gates.yml fetches every
@@ -266,6 +317,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         limits: { ...LIMITS, days },
         log: (line) => console.error(line),
         treeOf: localTree,
+        hashAt: async (sha) => hashOfCommit(sha),
         listRuns: async ({ days, runs }) => {
           const since = new Date(Date.now() - days * 86400000)
             .toISOString()

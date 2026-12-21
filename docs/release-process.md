@@ -262,8 +262,8 @@ release (section 3).
    security path, and is held while the branch is red unless the PR is labelled `branch-fix`.
 6. **Watch the branch.** The agent building the minor keeps `branch-watch.mjs` running on it for as
    long as the branch is open ([the branch watcher](#the-branch-watcher)).
-7. **Run the heavy tier** on the release branch daily if it changed, after a PR touching processes,
-   file paths, storage or locks merges, and once at release:
+7. **Run the heavy tier** on the release branch after a PR touching processes, file paths, storage
+   or locks merges, and once at release, on the tip the landing will merge (no schedule starts it):
    `gh workflow run release-gates.yml --ref release/<minor>` and
    `gh workflow run hammer-nightly.yml --ref release/<minor>` (the hammer's scenario suite; the
    gates' upgrade check runs only its upgrade scenario).
@@ -378,7 +378,7 @@ describes, never on a release branch.
 | Local    | Drift, typecheck, lint, targeted specs, by the independent reviewer     | Each PR into a release branch, at the head it reviews                       | minutes on a dev box, no runner                      |
 | Branch   | Full Linux CI, Playwright and the security scans                        | Pushes to a release branch, coalesced: every merge covered, never cancelled | about 135 Linux minutes                              |
 | Nightly  | Windows and macOS                                                       | Nightly on each open release branch's tip, when it has no passing run       | about 150 Windows and macOS minutes                  |
-| Heavy    | Windows and macOS, the upgrade test, the hammer                         | Daily if changed, after a risky PR merges, at release                       | about 150 Windows and macOS minutes, plus the hammer |
+| Heavy    | Windows and macOS, the upgrade test, the hammer                         | After a risky PR merges, and at release (by hand)                           | about 150 Windows and macOS minutes, plus the hammer |
 | Consumer | The consumer's load test and plan-diff against the release branch       | At the last heavy run before release                                        | about 20 minutes on a dev box                        |
 | Release  | The release gates on the branch's tip, reused on `main` for the landing | At release                                                                  | the gates' own run                                   |
 
@@ -518,7 +518,11 @@ Runners are shared by every PR, `main` and the gates, so CI spends them only on 
   commit, and a minor's release-branch tip and landing commit, each dispatched with
   `gh workflow run release-gates.yml` ([section 3](#3-release), [the patch flow](#the-patch-flow)).
   A started gate run is never
-  cancelled. Every push to `main` used to start one, at about 15,000 weighted runner minutes a day
+  cancelled. So `main` gets no macOS, Windows, main-thread or upgrade run between candidates: a
+  platform break or an upgrade break that merges is found at the next candidate's gate run, not
+  at its merge. What covers the gap is the flagged patch PR's macOS and Windows run before it
+  merges ([#2939](https://github.com/malloydata/publisher/pull/2939), once merged), and on a
+  release branch its own CI and the heavy tier. Every push to `main` used to start one, at about 15,000 weighted runner minutes a day
   with most finished runs red ([process-decisions.md](process-decisions.md)); instead, a flagged
   patch PR runs macOS and Windows once before it merges
   ([#2939](https://github.com/malloydata/publisher/pull/2939)), and a release branch runs them in

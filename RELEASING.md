@@ -286,7 +286,9 @@ PRs reach `main` through a merge queue, which may land several PRs in one push. 
    patch's candidate, or a minor's landing merge commit), and `--ref release/<minor>` gates a
    release branch's tip, which posts no marks but records its result, so the landing commit, with
    the same tree, is marked from it without running the suites again (`gate-reuse.mjs`). `main`
-   never waits for a gate run.
+   never waits for a gate run, and gets none between candidates: a macOS, Windows or upgrade break
+   that merges is found at the next candidate. A flagged patch PR runs macOS and Windows before it
+   merges ([#2939](https://github.com/malloydata/publisher/pull/2939), once merged).
 3. **The release takes the pinned commit, which must carry all three marks as successes.** A patch releases when its gates are green on the pinned commit, the maintainer read is recorded, and the release is announced on #2227. Then a repository admin lifts `hold-release` and dispatches `release.yml` with `task=release` and `commit=<that sha>`, with no waiting window; the hold goes back on as soon as the release is confirmed. Nothing releases on a schedule: `release.yml` has no cron ([docs/process-decisions.md](docs/process-decisions.md), 2026-12-21), and a dispatch naming a commit fails while the hold is on.
    It lists every
    PR between the last published release and that commit. A PR with a changeset is described by it; a

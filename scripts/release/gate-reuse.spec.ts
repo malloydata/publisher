@@ -2,14 +2,18 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
   baselineOf,
   calledWorkflows,
   candidateRuns,
   decide,
+  downgradePassed,
+  hashOfCommit,
+  local,
   namedSha,
+  TRUSTED_BRANCH,
   findReusable,
   recordOf,
   WORKFLOW,
@@ -27,6 +31,8 @@ const run = (over: Record<string, unknown> = {}) => ({
   status: "completed",
   event: "workflow_dispatch",
   path: WORKFLOW,
+  head_branch: "main",
+  head_sha: "f".repeat(40),
   head_repository: { full_name: REPO },
   head_commit: { tree_id: TREE },
   created_at: "2026-12-19T10:00:00Z",
@@ -129,7 +135,11 @@ describe("a run dispatched on a commit", () => {
     const marks = [
       mark("publisher/cross-platform"),
       mark("publisher/main-thread"),
-      mark("publisher/upgrade", "success", "success from 0.28.6"),
+      mark(
+        "publisher/upgrade",
+        "success",
+        "success from 0.28.6; downgrade passed",
+      ),
     ];
     const reused = await findReusable({
       tree: TREE,
@@ -141,6 +151,7 @@ describe("a run dispatched on a commit", () => {
       readRecord: async () => ({ tree: TREE, workflowsHash: HASH, marks }),
       latestOf: async () => "0.28.6",
       treeOf: () => null,
+      hashAt: async () => HASH,
     });
     expect(Object.keys(reused).sort()).toEqual([...GATES].sort());
     // Not when the landing's tree differs from the tip's.
@@ -154,6 +165,7 @@ describe("a run dispatched on a commit", () => {
         listRuns: async () => [tipRun],
         readRecord: async () => ({ tree: TREE, workflowsHash: HASH, marks }),
         latestOf: async () => "0.28.6",
+        hashAt: async () => HASH,
       }),
     ).toEqual({});
   });
@@ -217,17 +229,35 @@ describe("decide", () => {
       hash: HASH,
       baselines: { "publisher/upgrade": "0.27.3" },
     };
-    expect(
-      decide([up("success from 0.27.3")], opts)["publisher/upgrade"],
-    ).toEqual({
+    const ok = "success from 0.27.3; downgrade passed";
+    expect(decide([up(ok)], opts)["publisher/upgrade"]).toEqual({
       url: "https://example.test/runs/publisher/upgrade",
-      description: "success from 0.27.3",
+      description: ok,
     });
-    expect(decide([up("success from 0.27.2")], opts)).toEqual({});
+    expect(decide([up("success from 0.27.2; downgrade passed")], opts)).toEqual(
+      {},
+    );
     expect(decide([up("success")], opts)).toEqual({});
-    expect(
-      decide([up("success from 0.27.3")], { tree: TREE, hash: HASH }),
-    ).toEqual({});
+    expect(decide([up(ok)], { tree: TREE, hash: HASH })).toEqual({});
+  });
+
+  it("never reuses an upgrade run whose downgrade did not run and pass", () => {
+    const up = (d: string) => record([mark("publisher/upgrade", "success", d)]);
+    const opts = {
+      tree: TREE,
+      hash: HASH,
+      baselines: { "publisher/upgrade": "0.27.3" },
+    };
+    // A release branch's run under a rollback floor (--target) skips it.
+    for (const d of [
+      "success from 0.27.3",
+      "success from 0.27.3; downgrade skipped: rollback floor v0.29.0 declared in docs/plans/0.30.0-plan.md",
+      "success from 0.27.3; downgrade not run: no report",
+      "success from 0.27.3; downgrade passed (edited)",
+    ]) {
+      expect(decide([up(d)], opts)).toEqual({});
+    }
+    expect(downgradePassed("success from 0.27.3; downgrade passed")).toBe(true);
   });
 });
 
@@ -254,10 +284,15 @@ describe("findReusable", () => {
       workflowsHash: HASH,
       marks: [
         mark("publisher/cross-platform"),
-        mark("publisher/upgrade", "success", "success from 0.27.3"),
+        mark(
+          "publisher/upgrade",
+          "success",
+          "success from 0.27.3; downgrade passed",
+        ),
       ],
     }),
     latestOf: async () => "0.27.3",
+    hashAt: async () => HASH,
   };
 
   it("finds the gates to reuse", async () => {
@@ -288,6 +323,50 @@ describe("findReusable", () => {
     expect(Object.keys(await findReusable({ ...base, latestOf }))).toEqual([
       "publisher/cross-platform",
     ]);
+  });
+
+  it("never reuses a run of a branch other than main or a release branch", async () => {
+    for (const head_branch of [
+      "ci/edited-gates",
+      "train/0.28.0",
+      "release/sdk-0.0.191",
+      "",
+      undefined,
+    ]) {
+      expect(
+        await findReusable({
+          ...base,
+          listRuns: async () => [run({ head_branch })],
+        }),
+      ).toEqual({});
+    }
+    expect(TRUSTED_BRANCH.test("release/0.30")).toBe(true);
+    expect(TRUSTED_BRANCH.test("main")).toBe(true);
+  });
+
+  it("hashes the gate code at the run's head itself, rejecting a record that says otherwise", async () => {
+    const seen: string[] = [];
+    // The code at the run's head is not this run's: not reused, whatever the record says.
+    const other = async (sha: string) => {
+      seen.push(sha);
+      return "o".repeat(64);
+    };
+    expect(await findReusable({ ...base, hashAt: other })).toEqual({});
+    expect(seen).toEqual(["f".repeat(40)]);
+    // The record's own hash disagrees with the code that ran.
+    const lying = async () => ({
+      tree: TREE,
+      workflowsHash: "o".repeat(64),
+      marks: [mark("publisher/cross-platform")],
+    });
+    expect(await findReusable({ ...base, readRecord: lying })).toEqual({});
+  });
+
+  it("fails closed when the run's head commit cannot be read", async () => {
+    const missing = async () => {
+      throw new Error("fatal: bad object");
+    };
+    expect(await findReusable({ ...base, hashAt: missing })).toEqual({});
   });
 
   it("reads at most `candidates` records", async () => {
@@ -379,5 +458,50 @@ describe("release-gates.yml", () => {
       expect([jobs[0].needs].flat()).toContain("reuse");
     }
     expect(gates.length).toBe(GATES.length);
+  });
+});
+
+// The CLI's own reads, against a scratch repository: the tested commit is older
+// than the checkout's head, whose gate workflows are the ones that run.
+describe("local and hashOfCommit", () => {
+  const dir = Bun.spawnSync(["mktemp", "-d"]).stdout.toString().trim();
+  const git = (...args: string[]) =>
+    Bun.spawnSync(["git", "-C", dir, ...args], {
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: "t",
+        GIT_AUTHOR_EMAIL: "t@t",
+        GIT_COMMITTER_NAME: "t",
+        GIT_COMMITTER_EMAIL: "t@t",
+      },
+    })
+      .stdout.toString()
+      .trim();
+  const write = (text: string) => {
+    Bun.spawnSync(["mkdir", "-p", `${dir}/.github/workflows`]);
+    writeFileSync(`${dir}/${WORKFLOW}`, text);
+    git("add", "-A");
+    git("commit", "-q", "-m", text);
+    return git("rev-parse", "HEAD");
+  };
+  git("init", "-q");
+  const old = write("old gate code\n");
+  const head = write("new gate code\n");
+
+  it("takes the tree of the tested commit and the hash of the checkout's head", () => {
+    const key = local(old, { cwd: dir });
+    expect(key.tree).toBe(git("rev-parse", `${old}^{tree}`));
+    expect(key.hash).toBe(workflowsHash(() => "new gate code"));
+    expect(key.hash).not.toBe(workflowsHash(() => "old gate code"));
+    expect(hashOfCommit(old, { cwd: dir })).toBe(
+      workflowsHash(() => "old gate code"),
+    );
+    expect(hashOfCommit(head, { cwd: dir })).toBe(key.hash);
+  });
+
+  it("throws for a commit the clone cannot read, or no sha at all", () => {
+    expect(() => hashOfCommit("e".repeat(40), { cwd: dir })).toThrow();
+    expect(() => hashOfCommit("main", { cwd: dir })).toThrow();
+    expect(() => hashOfCommit(undefined as unknown as string)).toThrow();
   });
 });

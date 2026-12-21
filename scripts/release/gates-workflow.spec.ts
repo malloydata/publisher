@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { GATE_CHECKS } from "./merge-when-green.mjs";
 import { GATES } from "./statuses.mjs";
 
 // The release requires every context in GATES, and only release-gates.yml's
@@ -261,7 +262,7 @@ describe("release-gates.yml runs on release candidates", () => {
     git("checkout", "-q", "-b", "side", a);
     git("commit", "-q", "--allow-empty", "-m", "c");
     const c = git("rev-parse", "HEAD");
-    const resolve = (commit: string) => {
+    const resolve = (commit: string, ref = "main") => {
       const out = `${dir}/out-${Math.random()}`;
       const r = Bun.spawnSync(["bash", "-c", run], {
         cwd: dir,
@@ -269,7 +270,8 @@ describe("release-gates.yml runs on release candidates", () => {
           ...process.env,
           COMMIT: commit,
           GITHUB_SHA: b,
-          GITHUB_REF_NAME: "main",
+          GITHUB_REF: `refs/heads/${ref}`,
+          GITHUB_REF_NAME: ref,
           GITHUB_OUTPUT: out,
         },
       });
@@ -282,6 +284,10 @@ describe("release-gates.yml runs on release candidates", () => {
     expect(resolve(c)).toBe("exit 1");
     expect(resolve(a.slice(0, 10))).toBe("exit 1");
     expect(resolve("main")).toBe("exit 1");
+    // Off main only the ref's head: its check runs are what a landing reads.
+    expect(resolve("", "release/0.29")).toBe(`sha=${b}`);
+    expect(resolve(b, "release/0.29")).toBe(`sha=${b}`);
+    expect(resolve(a, "release/0.29")).toBe("exit 1");
   });
 
   it("has every gate check out that commit", () => {
@@ -308,6 +314,62 @@ describe("release-gates.yml runs on release candidates", () => {
     }
   });
 
+  it("marks nothing when reuse refused the commit", () => {
+    expect(gates.jobs.mark.if).toBe(
+      "${{ !cancelled() && needs.reuse.result == 'success' }}",
+    );
+  });
+
+  it("posts a reused gate's roll-up on the commit, under the names a landing reads", () => {
+    const step = (gates.jobs.mark.steps ?? []).find(
+      (s) => s.name === "Post the reused gates' roll-ups",
+    );
+    const run = step?.run ?? "";
+    const names = [
+      ...run.matchAll(/^rollup publisher\/[\w-]+ "\$\w+" "([^"]+)"$/gm),
+    ].map((m) => m[1]);
+    expect(names.sort()).toEqual([...GATE_CHECKS].sort());
+    // Each is the roll-up the mark step requires for that gate.
+    for (const m of marks) expect(names).toContain(m.required[0]);
+    // Run it with a gh that records its calls.
+    const bin = Bun.spawnSync(["mktemp", "-d"]).stdout.toString().trim();
+    const log = `${bin}/calls`;
+    writeFileSync(`${bin}/gh`, `#!/bin/sh\necho "$@" >> "${log}"\n`, {
+      mode: 0o755,
+    });
+    const url = "https://example.test/runs/1";
+    const go = (env: Record<string, string>) => {
+      writeFileSync(log, "");
+      const r = Bun.spawnSync(["bash", "-c", run], {
+        env: {
+          ...process.env,
+          PATH: `${bin}:${process.env.PATH}`,
+          GITHUB_REPOSITORY: "o/r",
+          SHA: "s".repeat(40),
+          CROSS_PLATFORM: "success",
+          MAIN_THREAD: "success",
+          UPGRADE: "success",
+          REUSED: "{}",
+          ...env,
+        },
+      });
+      expect(r.exitCode).toBe(0);
+      return readFileSync(log, "utf8");
+    };
+    const reused = JSON.stringify({
+      "publisher/upgrade": { url, description: "d" },
+    });
+    const posted = go({ UPGRADE: "skipped", REUSED: reused });
+    expect(posted).toContain("name=Gate (upgrade) / upgrade test");
+    expect(posted).toContain(`head_sha=${"s".repeat(40)}`);
+    expect(posted).toContain("conclusion=success");
+    expect(posted).toContain(`details_url=${url}`);
+    expect(posted.trim().split("\n")).toHaveLength(1);
+    // A gate that ran posts nothing; nor does one skipped without a reuse.
+    expect(go({ REUSED: reused })).toBe("");
+    expect(go({ MAIN_THREAD: "skipped", REUSED: reused })).toBe("");
+  });
+
   it("marks and records that commit, never github.sha", () => {
     const steps = gates.jobs.mark.steps ?? [];
     const markStep = steps.find((s) => s.run?.includes("statuses.mjs set"));
@@ -325,5 +387,52 @@ describe("release-gates.yml runs on release candidates", () => {
         path.join(ROOT, ".github/workflows/release-gates-catchup.yml"),
       ),
     ).toBe(false);
+  });
+});
+
+// rerun-preempted.yml holds a gate rerun back only for another run of the same
+// commit: the run's name names it, and the group is that commit's.
+describe("rerun-preempted.yml and the gates", () => {
+  const doc = Bun.YAML.parse(
+    readFileSync(
+      path.join(ROOT, ".github/workflows/rerun-preempted.yml"),
+      "utf8",
+    ),
+  ) as {
+    jobs: {
+      rerun: { steps: { run?: string; env?: Record<string, string> }[] };
+    };
+  };
+  const step = doc.jobs.rerun.steps.find((s) => s.run?.includes("IS_GATE"))!;
+  const filter =
+    /--jq "(\[\.workflow_runs\[\] \| select\(.*?\)\] \| length)"/.exec(
+      step.run!.slice(step.run!.indexOf('if [ "$IS_GATE" = "true" ]; then')),
+    )?.[1];
+
+  it("reads the run's name", () => {
+    expect(step.env?.TITLE).toBe(
+      "${{ github.event.workflow_run.display_title }}",
+    );
+    expect(filter).toBeDefined();
+  });
+
+  it("counts only another unfinished run of the same commit", () => {
+    const jq = filter!.replaceAll('\\"', '"').replace("$RUN_ID", "1");
+    const count = (runs: unknown[]) =>
+      Bun.spawnSync(["jq", jq], {
+        stdin: Buffer.from(JSON.stringify({ workflow_runs: runs })),
+        env: { ...process.env, TITLE: "Release gates on aaa" },
+      })
+        .stdout.toString()
+        .trim();
+    const r = (id: number, status: string, display_title: string) => ({
+      id,
+      status,
+      display_title,
+    });
+    expect(count([r(2, "queued", "Release gates on aaa")])).toBe("1");
+    expect(count([r(2, "queued", "Release gates on bbb")])).toBe("0");
+    expect(count([r(2, "completed", "Release gates on aaa")])).toBe("0");
+    expect(count([r(1, "in_progress", "Release gates on aaa")])).toBe("0");
   });
 });
