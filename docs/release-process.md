@@ -26,7 +26,7 @@ At a glance:
 2. **Build.** PRs target the minor's release branch and squash-merge into it as they become ready,
    each after an independent agent review whose reviewer also ran the local checks clean, with no CI
    on the PR and no human approval. Branch CI is coalesced, so every merge is covered by a run, and
-   a watcher bisects, fixes or reverts whatever turns it red. `main` is synced into it after each patch.
+   a watcher bisects, fixes or reverts whatever turns it red. `main` is synced into it on every push.
 3. **Release.** One human review of the whole minor, from a generated surface report, the release
    notes and the upgrade guide, on a branch that is green at its tip, the nightly macOS and Windows
    suites included. The release branch then lands on `main` as one merge commit under
@@ -193,16 +193,33 @@ release (section 3).
 4. **Fix later problems the same way.** A fix to a merged PR is a new PR into the release branch,
    with its own review. A CI break the branch watcher reports is fixed forward, or its squash is
    reverted, the same way.
-5. **Stay in step with `main`.** After each patch release, or any merge to `main`, an agent syncs
-   `main` into every open release branch: a PR from a `sync/<minor>-<first 10 of main's sha>` branch
-   (one per sync, so two never collide; `markers.mjs` defines the name) whose head merges that `main`
-   commit into the release branch, resolving any conflicts, into `release/<minor>`, merged as a merge
-   commit, never a squash, so `main`'s commits stay
+5. **Stay in step with `main`.** Every push to `main` syncs it into every open release branch:
+   a PR from a `sync/<minor>-<first 10 of main's sha>` branch (one per sync, so two never collide;
+   `markers.mjs` defines the name) whose head merges that `main` commit into the release branch,
+   into `release/<minor>`, merged as a merge commit, never a squash, so `main`'s commits stay
    ancestors of the release branch and the landing does not conflict again. Its review covers only
    the difference from a clean merge (`git merge-tree` of its two parents against its head): a
    head equal to the clean merge carries no tier; any difference (a conflict resolution, or a
    change of its own) is tiered like any PR, needs the security review's marker when it touches a
    security path, and is held while the branch is red unless the PR is labelled `branch-fix`.
+   - **The sync is automatic.** `sync-release-branches.yml` runs `scripts/release/auto-sync.mjs` on
+     each push to `main`. A branch is skipped when `main` is already in it, and once its landing PR
+     is open.
+   - **A clean merge opens its own PR.** The workflow merges `main` into the branch's tip locally and
+     runs the install, the builds, drift, typecheck and lint on the merged tree, in a job that can
+     write nothing. The release App then makes the same merge on GitHub (the merges API) and opens
+     the PR, refusing a head whose tree is not the one checked. A newer sync PR closes an older one
+     into the same branch.
+   - **It merges itself.** The CI evidence App posts `publisher/sync-checks` on the head, and the
+     workflow runs `merge-when-green.mjs`. For a clean sync merge with no review marker, that status
+     stands in for the reviewer's block, and a clean sync merge is never held on a red branch, so a
+     fix on `main` reaches a red branch without anyone. A marker on the PR, pass or fail, still
+     decides.
+   - **A conflict pushes nothing.** Nor does a failed check (two changes that each pass can still
+     disagree once merged, such as two migrations with one number). The workflow opens one issue for
+     the branch, or updates the one open, and stops. An agent then syncs by hand as above, resolving
+     the conflict; its difference from a clean merge is reviewed at its tier. The next clean sync
+     closes the issue.
 6. **Watch the branch.** The agent building the minor keeps `branch-watch.mjs` running on it for as
    long as the branch is open ([the branch watcher](#the-branch-watcher)).
 7. **Run the heavy tier** on the release branch daily if it changed, after a PR touching processes,
@@ -649,7 +666,7 @@ once, labels the issue `needs-info`, and closes it after 14 days without a reply
 3. **Merge.** The agent merges a fix PR to `main` only when its review passed (with red first
    confirmed), its CI is green, and
    its changeset is a patch. Patches merge one PR at a time. If a minor's release branch is open,
-   `main` is synced into it after the patch releases (section 2).
+   `main` is synced into it on every push to `main` (section 2).
 4. **Announce, then release.** Once the gates pass on `main`, the agent records the gated commit's
    full sha in the ledger, as the `outputs.commit` of its `gates-on-main` step. A patch releases when
    its gates are green on the pinned commit, the maintainer read is recorded, and the release is

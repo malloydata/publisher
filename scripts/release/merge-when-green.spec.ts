@@ -197,6 +197,8 @@ type Fixture = {
   gqlComments?: unknown[];
   /** A sync merge head's difference from a clean merge of its parents (syncMergeExtra); default none. */
   mergeExtra?: { file: string; status: string; patch: string | null; previous?: string }[];
+  /** The head's commit statuses, newest first. */
+  statuses?: { context: string; state: string; creator: { login: string } }[];
   /** classifyRed's answer for a red branch; default unclassified. */
   scope?: Record<string, unknown>;
   /** How many of the base's commits the head lacks (the compare API's behind_by); default 0. */
@@ -236,6 +238,9 @@ function fakeGh(fx: Fixture, headSequence?: string[]) {
       return tsv((fx.required ?? (args[2].includes("release") ? ["DCO"] : ["ci"])).map((n) => [n]));
     }
     if (args[0] === "api" && args[2]?.includes("/check-runs")) return tsv(fx.checkRuns ?? []);
+    if (args[0] === "api" && args[2]?.includes("/statuses")) {
+      return { status: 0, stdout: (fx.statuses ?? []).map((x) => JSON.stringify(x)).join("\n"), stderr: "" };
+    }
     if (args[0] === "api" && args[2]?.includes("/actions/runs")) {
       return tsv((fx.runs ?? []).map((r) => [
         r.name, r.path ?? `.github/workflows/${r.name}.yml`, r.status, r.createdAt ?? new Date(T0).toISOString(), r.suite ?? "0",
@@ -1519,5 +1524,42 @@ describe("a red branch holds only the PRs it can involve", () => {
     expect(fix.result.merged).toEqual([7]);
     const sync = await run({ ...into, ...pureSync(), files: ["README.md"], comments: [reviewed] });
     expect(sync.merges[0][3]).toBe("--merge");
+  });
+});
+
+describe("a clean sync merge the workflow checked merges with no marker", () => {
+  const into = { base: "release/0.29", required: ["DCO"], checks: [dco], files: ["README.md"] };
+  const evidence = (state = "success", login = "malloy-publisher-ci-evidence[bot]") => ({
+    context: "publisher/sync-checks", state, creator: { login },
+  });
+  it("takes the CI evidence App's publisher/sync-checks in place of the review marker, and merges it as a merge commit", async () => {
+    const r = await run({ ...into, ...pureSync(), statuses: [evidence()] });
+    expect(r.merges[0][3]).toBe("--merge");
+    expect(r.lines).toContain("its checks passed on its tree (publisher/sync-checks from malloy-publisher-ci-evidence[bot])");
+  });
+  it("merges it while the branch is red, so a fix on main reaches a red branch", async () => {
+    const red = { state: "red", redAt: "2026-12-21T05:53:00Z", culprit: { sha: OLD, pr: 41 } };
+    const r = await run({ ...into, ...pureSync(), statuses: [evidence()], branch: red });
+    expect(r.result.merged).toEqual([7]);
+  });
+  it("counts the status only from the evidence App, only passed, and only the newest", async () => {
+    for (const statuses of [[evidence("success", "kylenesbit")], [evidence("failure")], [evidence("failure"), evidence()], []]) {
+      const r = await run({ ...into, ...pureSync(), statuses }, { dryRun: true });
+      expect(r.merges).toEqual([]);
+      expect(r.lines).toContain("or publisher/sync-checks passed from malloy-publisher-ci-evidence[bot]");
+    }
+  });
+  it("lets a marker decide when there is one: a fail at the head is not outvoted by the status", async () => {
+    const r = await run({ ...into, ...pureSync(), statuses: [evidence()], comments: [member(`<!-- review: fail @${SHORT} -->`)] });
+    expect(r.merges).toEqual([]);
+  });
+  it("never stands in for the review of a sync with a difference from a clean merge, or of any other PR", async () => {
+    const evil = await run(
+      { ...into, ...pureSync(), statuses: [evidence()] },
+      { mergeExtra: () => [{ file: "packages/server/src/a.ts", status: "modified", patch: "@@ -1 +1 @@\n-a\n+b" }] },
+    );
+    expect(evil.merges).toEqual([]);
+    const plain = await run({ ...into, statuses: [evidence()] });
+    expect(plain.merges).toEqual([]);
   });
 });

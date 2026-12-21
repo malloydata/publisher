@@ -53,7 +53,10 @@
 //        PR is high tier, until it is green again; a clean sync merge and a PR
 //        labelled FIX_LABEL are never held. A sync merge is
 //        compared with a clean merge of its parents (syncMergeExtra): equal,
-//        it carries no tier; any difference is tiered and checked as above;
+//        it carries no tier, and with no review marker at all its checks may
+//        be the CI evidence App's SYNC_CONTEXT status on the head
+//        (auto-sync.mjs, which opens one on each push to main); any
+//        difference is tiered and checked as above;
 //      - this repository's `release/<major>.<minor>` into `main`, the landing:
 //        main's required checks, every check on the branch's tip passed
 //        (its push run, the security scans and the nightly PLATFORM_CHECK
@@ -116,6 +119,8 @@ import {
   syncBranch,
 } from "./markers.mjs";
 import { ALL_SECURITY_PATHS as SECURITY_PATHS } from "./security-paths.mjs";
+import { EVIDENCE_BOT, SYNC_CONTEXT } from "./auto-sync.mjs";
+import { latestByContext } from "./statuses.mjs";
 
 export { checksVerdict, ghRun, isTransient, requiredCheckNames, TransientError };
 
@@ -849,12 +854,18 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
   }
   // With the agent Apps on, the block counts only from the reviewer identity (markerSource).
   const review = newestMarker({ kind: "review", head: pinned, comments, canWrite, env });
+  // A clean sync merge with no marker at all may carry its checks as the CI
+  // evidence App's status instead: sync-release-branches.yml ran them on its
+  // tree. A marker, pass or fail, still decides when there is one.
+  const attested = cleanSync && !review && syncAttested(gh, pinned);
   const want =
     `"<!-- review: pass @${short}${tier ? ` tier: ${tier.tier}` : ""} checks: ${wanted.map((c) => `${c}=pass`).join(",")} -->"` +
     ` (review-tier.mjs --run's result block${tier?.tier === "low" ? "; no agent review" : ""})`;
   const diffs = checksDiff(review, wanted);
-  if (review?.verdict !== "pass") {
-    missing.push(`the marker ${want}`);
+  if (attested) {
+    // The evidence App's status stands in for the block; nothing else to compare.
+  } else if (review?.verdict !== "pass") {
+    missing.push(`the marker ${want}${cleanSync ? `, or ${SYNC_CONTEXT} passed from ${EVIDENCE_BOT}` : ""}`);
   } else if (tier && !review.tier) {
     missing.push(`a tier in the review marker (${tier.tier}: ${tier.reasons.slice(0, 3).join("; ")}); the form is ${want}`);
   } else if (tier && below(review.tier, tier.tier)) {
@@ -912,9 +923,24 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
   return {
     action: "merge",
     method: sync ? "merge" : "squash",
-    why: `required checks (${DCO_CHECK}) pass; ${cleanSync ? "clean sync merge, " : `${sync ? "sync merge, its difference from a clean merge at " : ""}${tier.tier} tier, `}reviewed with a clean local run at this head` +
+    why: `required checks (${DCO_CHECK}) pass; ${cleanSync ? "clean sync merge, " : `${sync ? "sync merge, its difference from a clean merge at " : ""}${tier.tier} tier, `}` +
+      (attested ? `its checks passed on its tree (${SYNC_CONTEXT} from ${EVIDENCE_BOT})` : "reviewed with a clean local run at this head") +
       (secure.length ? "; security review passed" : "") + onRed,
   };
+}
+
+/**
+ * Whether `sha` carries SYNC_CONTEXT passed, posted by EVIDENCE_BOT: the
+ * newest such status counts. That App's key is a secret of the `ci-evidence`
+ * environment, which only main reaches, so no branch's workflow can post it.
+ */
+export function syncAttested(gh, sha) {
+  const r = ghCall(gh, [
+    "api", "--paginate", `repos/{owner}/{repo}/commits/${sha}/statuses?per_page=100`, "--jq", ".[] | tojson",
+  ]);
+  if (r.status !== 0) return false;
+  const rows = r.stdout.split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  return latestByContext(rows, EVIDENCE_BOT).get(SYNC_CONTEXT)?.state === "success";
 }
 
 /** The unit a file shares with its neighbours: its workspace package, or scripts/, .github/ or docs/; else none. */

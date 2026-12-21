@@ -1,0 +1,276 @@
+# Syncs main into every open release branch on each push to main
+# (scripts/release/auto-sync.mjs; docs/release-process.md, "Stay in step with
+# main"). For each `release/<minor>` that lacks the new main and has not landed
+# (auto-sync.mjs landedReason: its landing PR open or merged, its tag
+# released, or its ledger closed), it merges main into the branch's tip, runs
+# drift, typecheck and lint on the merged tree, and opens one
+# `sync/<minor>-<main sha10>` PR
+# (closing an older one). A merge that conflicts, or whose checks fail, pushes
+# nothing and opens or updates one issue for the branch. The PR then merges
+# itself through merge-when-green.mjs, which takes a clean sync merge on the CI
+# evidence App's `publisher/sync-checks` status and never holds one on a red
+# branch, so a fix on main reaches a red release branch without anyone, except
+# when the sync brings a security path: that one still waits for the security
+# review marker.
+#
+# Least privilege, job by job:
+# - plan reads, with this run's token;
+# - check, one job per branch, runs the merged tree's code (install, builds,
+#   checks) and can write nothing; nothing it writes is read back;
+# - verdict installs nothing: it makes each merge again (the same tree) and
+#   reads each branch's checks from its check job's conclusion;
+# - publish and merge hold the release App's token (contents and pull requests;
+#   App pushes trigger the release branch's own CI, which this run's token
+#   would not) and run no repository code but auto-sync.mjs and
+#   merge-when-green.mjs from main; issues go through this run's token;
+# - attest holds the CI evidence App's token, which posts statuses only, in the
+#   `ci-evidence` environment, which only main reaches.
+# Every job is off until both Apps are configured (their client-id variables).
+
+name: Sync release branches
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+# One run at a time, never cancelled: a run behind it waits, and a newer push
+# replaces a waiting one, whose main the newer one contains.
+concurrency:
+  group: sync-release-branches
+  cancel-in-progress: false
+
+env:
+  BUN_VERSION: 1.4.4
+
+jobs:
+  plan:
+    name: Which release branches lack main
+    if: >-
+      github.repository == 'malloydata/publisher' && github.ref == 'refs/heads/main' &&
+      vars.RELEASE_APP_CLIENT_ID != '' && vars.CI_EVIDENCE_CLIENT_ID != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      any: ${{ steps.plan.outputs.any }}
+      branches: ${{ steps.plan.outputs.branches }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAIN: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          node scripts/release/auto-sync.mjs plan --main "$MAIN" --out "$RUNNER_TEMP/plan.json"
+          cat "$RUNNER_TEMP/plan.json"
+          echo "any=$(jq '[.[] | select(.skip == null)] | length > 0' "$RUNNER_TEMP/plan.json")" >> "$GITHUB_OUTPUT"
+          echo "branches=$(jq -c '[.[] | select(.skip == null) | .branch]' "$RUNNER_TEMP/plan.json")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sync-plan
+          path: ${{ runner.temp }}/plan.json
+
+  check:
+    # The name is the one auto-sync.mjs's verdict looks up (checkJobName).
+    name: Check ${{ matrix.branch }}
+    needs: plan
+    if: needs.plan.outputs.any == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        branch: ${{ fromJSON(needs.plan.outputs.branches) }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: sync-plan
+          path: ${{ runner.temp }}
+      # The script is copied out of the tree first: checking out the merge
+      # replaces the working tree under it. Its exit status is the verdict.
+      - env:
+          BRANCH: ${{ matrix.branch }}
+          GIT_AUTHOR_NAME: sync-release-branches
+          GIT_AUTHOR_EMAIL: sync-release-branches@users.noreply.github.com
+          GIT_COMMITTER_NAME: sync-release-branches
+          GIT_COMMITTER_EMAIL: sync-release-branches@users.noreply.github.com
+        run: |
+          set -euo pipefail
+          cp -R scripts/release "$RUNNER_TEMP/release-scripts"
+          node "$RUNNER_TEMP/release-scripts/auto-sync.mjs" check --in "$RUNNER_TEMP/plan.json" --branch "$BRANCH"
+
+  verdict:
+    name: Each merge's verdict
+    needs: [plan, check]
+    if: always() && needs.plan.outputs.any == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: sync-plan
+          path: ${{ runner.temp }}
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GIT_AUTHOR_NAME: sync-release-branches
+          GIT_AUTHOR_EMAIL: sync-release-branches@users.noreply.github.com
+          GIT_COMMITTER_NAME: sync-release-branches
+          GIT_COMMITTER_EMAIL: sync-release-branches@users.noreply.github.com
+        run: node scripts/release/auto-sync.mjs verdict --in "$RUNNER_TEMP/plan.json" --out "$RUNNER_TEMP/checked.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sync-checked
+          path: ${{ runner.temp }}/checked.json
+
+  publish:
+    name: Open the sync PRs, or an issue per branch that does not merge
+    needs: verdict
+    if: needs.verdict.result == 'success' && vars.RELEASE_APP_CLIENT_ID != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read
+      issues: write
+    outputs:
+      any: ${{ steps.publish.outputs.any }}
+    steps:
+      - name: Release App token
+        id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: sync-checked
+          path: ${{ runner.temp }}
+      - id: publish
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          ISSUES_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          node scripts/release/auto-sync.mjs publish --in "$RUNNER_TEMP/checked.json" --out "$RUNNER_TEMP/published.json"
+          echo "any=$(jq 'length > 0' "$RUNNER_TEMP/published.json")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sync-published
+          path: ${{ runner.temp }}/published.json
+
+  attest:
+    name: Record the checks on each sync PR's head
+    needs: publish
+    if: needs.publish.outputs.any == 'true' && vars.CI_EVIDENCE_CLIENT_ID != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: ci-evidence
+    permissions:
+      contents: read
+    steps:
+      - name: CI evidence App token
+        id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.CI_EVIDENCE_CLIENT_ID }}
+          private-key: ${{ secrets.CI_EVIDENCE_PRIVATE_KEY }}
+          permission-statuses: write
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: sync-published
+          path: ${{ runner.temp }}
+      - env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: node scripts/release/auto-sync.mjs attest --in "$RUNNER_TEMP/published.json"
+
+  merge:
+    name: Merge each sync PR when green
+    needs: attest
+    if: vars.RELEASE_APP_CLIENT_ID != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - name: Release App token
+        id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-checks: read
+          permission-actions: read
+          permission-statuses: read
+      # merge-when-green.mjs fetches the sync head to compare it with a clean merge of its parents.
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: sync-published
+          path: ${{ runner.temp }}
+      - env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          set -uo pipefail
+          worst=0
+          while IFS=$'\t' read -r branch pr; do
+            node scripts/release/merge-when-green.mjs --base "$branch" --interval 30 --wait-timeout 30 "$pr"
+            code=$?
+            [ "$code" -gt "$worst" ] && worst=$code
+          done < <(jq -r '.[] | [.branch, (.pr | tostring)] | @tsv' "$RUNNER_TEMP/published.json")
+          exit "$worst"

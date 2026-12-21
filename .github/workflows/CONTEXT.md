@@ -174,6 +174,18 @@ the branch watcher. `workflow_run` runs with main's token, which is safe because
 `main`'s own tree and reads the run's fields as data. `red-run-issue.spec.ts` covers each decision
 and fails when a scheduled workflow is missing from the watched list.
 
+**Each push to `main` syncs it into the open release branches.** `sync-release-branches.yml` runs
+`scripts/release/auto-sync.mjs`: for each `release/<minor>` (or patch line) that lacks the new `main`
+and has not landed (its landing PR open or merged, its tag released, or its ledger closed), it merges `main` into the branch's tip locally, runs the install, the
+builds, drift, typecheck and lint on the merged tree in one job per branch that can write nothing,
+takes each verdict from that job's conclusion in a job that installs nothing, then opens one
+`sync/<minor>-<main sha10>` PR made by the release App with the merges API (closing an older sync PR
+into that branch), refusing a head whose tree is not the one checked. The CI evidence App posts
+`publisher/sync-checks` on the head, and `merge-when-green.mjs` merges it as a merge commit, also on a
+red branch, unless the sync brings a security path, which waits for the security review. Off until
+both Apps' client-id variables are set. A conflict, or a failed check, pushes nothing and opens or updates one issue per branch,
+closed by the next clean sync. One run at a time, never cancelled.
+
 A release does not re-run the suites: it releases a commit already on `main`, whose PR passed them,
 and `stage-npm` builds and checks the packages from that commit (Publishing, below).
 
