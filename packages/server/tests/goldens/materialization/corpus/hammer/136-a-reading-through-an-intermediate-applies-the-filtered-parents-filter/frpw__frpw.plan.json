@@ -1,0 +1,244 @@
+{
+  "internal": {
+    "annotationFindings": [],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "deals@<hammer>/frpw/frpw.malloy": [],
+          "w@<hammer>/frpw/frpw.malloy": [
+            "deals@<hammer>/frpw/frpw.malloy"
+          ]
+        },
+        "order": [
+          "deals@<hammer>/frpw/frpw.malloy",
+          "w@<hammer>/frpw/frpw.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "deals@<hammer>/frpw/frpw.malloy": "materialize",
+      "w@<hammer>/frpw/frpw.malloy": "materialize"
+    },
+    "materializePlans": {
+      "deals@<hammer>/frpw/frpw.malloy": {
+        "buildSourceName": "deals__mat",
+        "columns": [
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          },
+          {
+            "column": "deal_id",
+            "computed": false,
+            "dimension": "deal_id"
+          },
+          {
+            "column": "is_deleted",
+            "computed": false,
+            "dimension": "is_deleted"
+          },
+          {
+            "column": "is_open",
+            "computed": false,
+            "dimension": "is_open"
+          }
+        ],
+        "persist": {
+          "name": "frpw_deals_t"
+        },
+        "sourceID": "deals@<hammer>/frpw/frpw.malloy",
+        "sourceName": "deals",
+        "storedColumns": [
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "deal_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "is_deleted",
+            "type": "BOOLEAN"
+          },
+          {
+            "name": "is_open",
+            "type": "BOOLEAN"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "w@<hammer>/frpw/frpw.malloy": {
+        "buildSourceName": "w__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 7
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/frpw/frpw.malloy"
+          },
+          "mode": {},
+          "path": [
+            {
+              "range": {
+                "end": {
+                  "character": 44,
+                  "line": 9
+                },
+                "start": {
+                  "character": 8,
+                  "line": 9
+                }
+              },
+              "url": "<hammer>/frpw/frpw.malloy"
+            }
+          ],
+          "sourceID": "deals@<hammer>/frpw/frpw.malloy",
+          "sourceName": "deals"
+        },
+        "columns": [
+          {
+            "column": "total",
+            "computed": false,
+            "dimension": "total"
+          }
+        ],
+        "persist": {
+          "name": "frpw_w"
+        },
+        "sourceID": "w@<hammer>/frpw/frpw.malloy",
+        "sourceName": "w",
+        "storedColumns": [
+          {
+            "name": "total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "deals@<hammer>/frpw/frpw.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "w@<hammer>/frpw/frpw.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "deals@<hammer>/frpw/frpw.malloy": "frpw.malloy",
+      "w@<hammer>/frpw/frpw.malloy": "frpw.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "deals@<hammer>/frpw/frpw.malloy"
+            },
+            {
+              "dependsOn": [
+                "deals@<hammer>/frpw/frpw.malloy"
+              ],
+              "sourceID": "w@<hammer>/frpw/frpw.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "deals@<hammer>/frpw/frpw.malloy": {
+        "addressScheme": "publisher-stored/1",
+        "annotationFields": {
+          "name": "frpw_deals_t"
+        },
+        "columns": [
+          {
+            "name": "amount",
+            "type": "number"
+          },
+          {
+            "name": "deal_id",
+            "type": "number"
+          },
+          {
+            "name": "is_deleted",
+            "type": "boolean"
+          },
+          {
+            "name": "is_open",
+            "type": "boolean"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "frpw.malloy",
+        "name": "deals",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.frpw_deals"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "54ca58635fb51e88db51ea97550bebd1b351c559c0f86a5ccd7df0f813683941",
+        "sourceID": "deals@<hammer>/frpw/frpw.malloy",
+        "sql": "sha256:7f75bf360dfeb81a"
+      },
+      "w@<hammer>/frpw/frpw.malloy": {
+        "addressScheme": "publisher-stored/1",
+        "annotationFields": {
+          "name": "frpw_w"
+        },
+        "columns": [
+          {
+            "name": "total",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "frpw.malloy",
+        "name": "w",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.frpw_deals"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "4d2ce8ce1ec284eebb073a76e5bef910073328990532fd46c4acd2d4e5d4d46c",
+        "sourceID": "w@<hammer>/frpw/frpw.malloy",
+        "sql": "sha256:0b28664e0865a648"
+      }
+    }
+  }
+}

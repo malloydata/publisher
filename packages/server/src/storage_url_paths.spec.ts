@@ -12,8 +12,8 @@ import { MalloyError } from "@malloydata/malloy";
 import { describe, expect, it } from "bun:test";
 import { CompileController } from "./controller/compile.controller";
 import { internalErrorToHttpError, ModelCompilationError } from "./errors";
-import { readPackageCatalog } from "./retrieval/model/package_catalog";
-import { EnvironmentStore } from "./service/environment_store";
+import { readPackageCatalog } from "./mcp/package_catalog";
+import { EnvironmentStore } from "./service/server_root/environment_store";
 import { notServed } from "./service/materialization/run/manifest_committer";
 import { redactConnectionSecrets } from "./service/materialization/run/connection_redaction";
 import { fakeOf } from "./test_helpers/store_fakes";
@@ -77,6 +77,7 @@ describe("P6-21: no storage URL reaches a caller", () => {
       >;
       store.failedEnvironments = new Map([["env", URL_TEXT]]);
       store.environments = new Map();
+      // Built without the constructor: give every field addStatusProblems reads.
       const status: {
          environments: unknown[];
          loadErrors?: { message?: string }[];

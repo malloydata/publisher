@@ -38,8 +38,8 @@ import type { components } from "../../../../api";
 import { logger } from "../../../../logger";
 import { recordAttributionSkipped } from "../run_telemetry";
 import { BilledReadNotCapturedError } from "../billed_read_error";
-import { escapeSQL } from "../../../duckdb_session_setup";
-import type { QueryMetadata } from "../../../query_metadata";
+import { escapeSQL } from "../../../duckdb/duckdb_session_setup";
+import type { QueryMetadata } from "../../../connections/query_metadata";
 import {
    bigQueryReadCost,
    resultRows,
@@ -47,8 +47,7 @@ import {
    type BuildReadCost,
 } from "../build_read_cost";
 import { BIGQUERY_COST_COLUMNS } from "../warehouse_sql";
-import { runSQLBounded } from "../../../bounded_sql";
-import { bigQueryReadProject } from "../../../dialects/bigquery";
+import { runSQLBounded } from "../../../core/bounded_sql";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -575,6 +574,34 @@ export async function splitBigQueryRead(
 function firstColumn(result: unknown, column: string): string | null {
    const rows = resultRows(result);
    return rows.length > 0 ? str(rows[0][column]) : null;
+}
+
+/**
+ * The project a BigQuery connection's reads run in, as its federation
+ * resolves it: the key's own project, else `defaultProjectId`; undefined when
+ * neither resolves. Never throws: a key the federation would refuse has
+ * already failed the build before anything asks.
+ */
+function bigQueryReadProject(
+   config: ApiConnection["bigqueryConnection"],
+): string | undefined {
+   let keyProject: unknown;
+   try {
+      keyProject = config?.serviceAccountKeyJson
+         ? (
+              JSON.parse(config.serviceAccountKeyJson) as {
+                 project_id?: unknown;
+              }
+           ).project_id
+         : undefined;
+   } catch {
+      keyProject = undefined;
+   }
+   return (
+      (typeof keyProject === "string" && keyProject) ||
+      config?.defaultProjectId ||
+      undefined
+   );
 }
 
 /**

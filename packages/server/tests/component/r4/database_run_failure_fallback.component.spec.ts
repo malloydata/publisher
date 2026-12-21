@@ -6,12 +6,11 @@
  * a column renamed after the build, so the stored read is a binder error.
  * Every mechanism answers live with live's rows (`servedFrom: live_fallback`).
  *
- * Before the fix a database rollup returned the error: it reads its table
- * through the build manifest, not a virtual map, and only an answer read
- * through a virtual map was retried live, though a rollup only accelerates.
- * A database `#@ persist` or `#(materialize)` table, which the served copy
- * reads through `virtual()`, already fell back. And the path report names the
- * failed table `READ_FAILED`, never as the table that answered.
+ * A database rollup reads its table through the build manifest, not a
+ * virtual map, and still falls back, as a rollup only accelerates. A
+ * database `#(materialize)` table, over a table or a `.sql()` root, is read by
+ * the served copy through `virtual()`. The path report names the failed
+ * table `READ_FAILED`, never as the table that answered.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -38,12 +37,12 @@ source: m is ev extend { measure: total is amt.sum() }
       servedBy: "materialized",
       renamed: "amt",
    },
-   persist: {
+   "materialize over .sql()": {
       model: `##! experimental { persistence }
-#@ persist name="runfail_m" freshness.window="24h" freshness.fallback="live"
+#(materialize) name="runfail_m" freshness.window="24h" freshness.fallback="live"
 source: m is duckdb.sql("SELECT * FROM ev") extend { measure: total is amt.sum() }
 `,
-      scenario: {},
+      scenario: { materialize: true },
       servedBy: "materialized",
       renamed: "amt",
    },

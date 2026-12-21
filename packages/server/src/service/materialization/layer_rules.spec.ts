@@ -14,11 +14,11 @@
  *  - The five ratchets: annotation payload reads (a tag parse, or a regular
  *    expression asking whether a note is on a materialization route) outside
  *    the declaration reader, in materialization and service/extracts, reads
- *    of the compiler's IR outside governance/ir (in both again), clock reads in
+ *    of the compiler's IR outside model/ir (in both again), clock reads in
  *    serve/ and domain/, a registered dialect spelled as a string literal
  *    or an object key (or a dialect compared to any literal), a connection
  *    type spelled the same way (in materialization and the connection
- *    modules the registry in service/dialects/ absorbs), and a function over
+ *    modules the registry in service/connections/types/ absorbs), and a function over
  *    200 lines.
  *
  * Every list lives in materialization_allowlists.mjs, each entry tagged with
@@ -31,7 +31,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as ts from "typescript";
 import * as lists from "../../../materialization_allowlists.mjs";
-import { CONNECTION_DIALECTS } from "../dialects";
+import { CONNECTION_DIALECTS } from "../connections/types";
 import { CAPABILITIES } from "./domain/dialect";
 import { LEGS, TABLE_KINDS, TIERS } from "./domain/vocabulary";
 
@@ -183,6 +183,44 @@ describe("H1 and H2: the documentation lint rules", () => {
       expect(history?.message).toContain("has 7");
    });
 
+   it("H2 fires on a numbered entry of a plan's list", async () => {
+      // Each counts once: an option letter in both spellings, an evidence
+      // number, a row pair, a plan rule, a case and a decision.
+      const [planted] = await eslint.lintText(
+         "/** Header. */\n// Per option A and option (b) (Evidence 8, rows 1 and 21, rule R12, cases 3 and 4, decision 2).\nexport const x = 1;\n",
+         { filePath: path.join(MZ_DIR, "plan", "__planted__.ts") },
+      );
+      const history = planted.messages.find(
+         (m) => m.ruleId === "publisher/no-history-comments",
+      );
+      expect(history?.message).toContain("has 7");
+   });
+
+   it("H2 fires on a design doc's numbered decision, divergence, fact, table or limitation", async () => {
+      // Each counts once, a limitation split across a line break included.
+      const [planted] = await eslint.lintText(
+         "/** Header. */\n// Per docs/freshness.md, Decision 12 (divergence 5, contract fact 3, table 1, known\n// limitation 29).\nexport const x = 1;\n",
+         { filePath: path.join(MZ_DIR, "plan", "__planted__.ts") },
+      );
+      const history = planted.messages.find(
+         (m) => m.ruleId === "publisher/no-history-comments",
+      );
+      expect(history?.message).toContain("has 5");
+   });
+
+   it("H2 does not read a list's words without a number as a label", async () => {
+      // The same words in ordinary prose, and a module's own numbered rule.
+      const [clean] = await eslint.lintText(
+         "/** Header. */\n// An option, the rows it reads, a rule of thumb, in any case a decision; Rule 6 of this module; a table, in fact; an optional A, 10 rows.\nexport const x = 1;\n",
+         { filePath: path.join(MZ_DIR, "plan", "__planted__.ts") },
+      );
+      expect(
+         clean.messages.filter(
+            (m) => m.ruleId === "publisher/no-history-comments",
+         ),
+      ).toEqual([]);
+   });
+
    it("H2 does not read an ordinary word as a plan label", async () => {
       // A percentile, a quarter, a cache level and a bare R2 bucket; the
       // ambiguous series count only cited in parentheses, as the plan does.
@@ -239,7 +277,7 @@ describe("H1 and H2: the documentation lint rules", () => {
 /** The `.ts` files a README's tables name in their first column. */
 function readmeModules(readme: string): Set<string> {
    const names = new Set<string>();
-   for (const line of fs.readFileSync(readme, "utf8").split("\n")) {
+   for (const line of fs.readFileSync(readme, "utf8").split(/\r?\n/)) {
       const cell = /^\|\s*`([\w.]+\.ts)`\s*\|/.exec(line);
       if (cell) names.add(cell[1]);
    }
@@ -707,20 +745,14 @@ const DIALECT_LITERAL = new RegExp(`["'\`](${REGISTERED})["'\`]`);
 /** A registered dialect as a bare object key (`{ postgres: 50 }`). */
 const DIALECT_KEY = new RegExp(`(?<![\\w$."'\`])(${REGISTERED})\\s*:(?!:)`);
 
-/** A registered dialect as a `case` label. */
-const DIALECT_CASE = new RegExp(`\\bcase\\s+["'\`](${REGISTERED})["'\`]`, "g");
-
 /**
  * How many dialect literals `lines` hold, once type tests are taken out: every
  * string literal that is exactly a registered dialect, every bare object key
  * that is one, and every comparison of a dialect-named value to another
- * literal. `caseLabels` frees `case` labels naming a registered dialect.
+ * literal.
  */
-function dialectLiterals(lines: string[], caseLabels = false): number {
-   const code = lines.map((l) => {
-      const line = l.replace(TYPE_TEST, "");
-      return caseLabels ? line.replace(DIALECT_CASE, "") : line;
-   });
+function dialectLiterals(lines: string[]): number {
+   const code = lines.map((l) => l.replace(TYPE_TEST, ""));
    return (
       matchesIn(code, DIALECT_COMPARISON) +
       matchesIn(code, DIALECT_LITERAL) +
@@ -739,44 +771,47 @@ const CONNECTION_TYPE_KEY = new RegExp(
    `(?<![\\w$."'\`-])(${CONNECTION_TYPES})\\s*:(?!:)`,
 );
 
-/** A connection type as a `case` label. */
-const CONNECTION_TYPE_CASE = new RegExp(
-   `\\bcase\\s+["'\`](${CONNECTION_TYPES})["'\`]`,
-   "g",
-);
-
 /**
  * How many connection-type literals `lines` hold: every string literal that
  * is exactly a configured connection type (a `case` label, an element, a
  * comparison, a type) and every bare object key that is one. Counted apart
  * from the dialect literals, since `duckdb`, `motherduck` and `ducklake` share
  * one dialect and the branches keyed on them are keyed on the type.
- * `caseLabels` frees `case` labels, for the SQL half of the dialect table,
- * whose switches are over a dialect that shares a type's spelling.
  */
-function connectionTypeLiterals(lines: string[], caseLabels = false): number {
-   const code = caseLabels
-      ? lines.map((l) => l.replace(CONNECTION_TYPE_CASE, ""))
-      : lines;
+function connectionTypeLiterals(lines: string[]): number {
    return (
-      matchesIn(code, CONNECTION_TYPE_LITERAL) +
-      matchesIn(code, CONNECTION_TYPE_KEY)
+      matchesIn(lines, CONNECTION_TYPE_LITERAL) +
+      matchesIn(lines, CONNECTION_TYPE_KEY)
    );
 }
 
 /**
  * The connection modules whose branches on a connection type move into the
- * registry (service/dialects/), counted beside materialization's own files.
+ * registry (service/connections/types/), counted beside materialization's own files.
  */
 const CONNECTION_MODULES = [
-   "service/connection.ts",
-   "service/connection_config.ts",
-   "service/connection_service.ts",
-   "service/db_utils.ts",
-   "service/destination_overlap.ts",
-   "service/quoting.ts",
+   "service/connections/connection.ts",
+   "service/connections/connection_config.ts",
+   "usecases/connections.ts",
+   "service/connections/db_utils.ts",
+   "service/connections/destination_overlap.ts",
+   "service/core/quoting.ts",
    "controller/connection.controller.ts",
 ];
+
+/**
+ * Files that left materialization for the module that uses them, still
+ * counted by the ratchets that held them there: the query pipeline's live
+ * rounding and float4 text, and the admin API's table load.
+ */
+const LEFT_MATERIALIZATION = [
+   "service/query/live_big_integers.ts",
+   "service/query/live_float4.ts",
+   "service/admin/storage_table_load.ts",
+].map((f) => path.join(SRC_DIR, f));
+
+/** A dialect's own SQL text: its port row, outside the literal counts. */
+const DIALECT_PORT = /^service\/materialization\/run\/sql\//;
 
 function expectCounts(
    name: string,
@@ -845,7 +880,7 @@ describe("the ratchets", () => {
       ).toEqual({});
    });
 
-   it("the compiler's IR is read only under governance/ir", () => {
+   it("the compiler's IR is read only under model/ir", () => {
       expectCounts(
          "IR reads",
          countMatches(
@@ -856,12 +891,14 @@ describe("the ratchets", () => {
       );
    });
 
-   it("the compiled IR is walked only under governance/ir and reads/", () => {
+   it("the compiled IR is walked only under model/ir and reads/", () => {
       // reads/ is the layer that walks what an expression reads; every other
-      // walk over a compiled query or source belongs in governance/ir.
-      const files = [...mzFiles(), ...extractsFiles()].filter(
-         (f) => !/^service\/materialization\/reads\//.test(srcRel(f)),
-      );
+      // walk over a compiled query or source belongs in model/ir.
+      const files = [
+         ...mzFiles(),
+         ...extractsFiles(),
+         ...LEFT_MATERIALIZATION,
+      ].filter((f) => !/^service\/materialization\/reads\//.test(srcRel(f)));
       const actual = countMatches(files, /\.(pipeline|structRef)\b/);
       for (const file of files) {
          const n = destructuredIRWalks(fs.readFileSync(file, "utf8"), file);
@@ -901,13 +938,12 @@ describe("the ratchets", () => {
    });
 
    it("a dialect literal is counted wherever it is", () => {
-      // run/warehouse_sql.ts, the SQL half of the dialect table, switches
-      // over a registered dialect, so its case labels are free; its
-      // comparisons are counted like any other file's.
-      const sqlHalf = "service/materialization/run/warehouse_sql.ts";
       const actual: Record<string, number> = {};
-      for (const file of mzFiles()) {
-         const n = dialectLiterals(codeLines(file), srcRel(file) === sqlHalf);
+      const files = [...mzFiles(), ...LEFT_MATERIALIZATION].filter(
+         (f) => !DIALECT_PORT.test(srcRel(f)),
+      );
+      for (const file of files) {
+         const n = dialectLiterals(codeLines(file));
          if (n > 0) actual[srcRel(file)] = n;
       }
       expectCounts("dialect literals", actual, lists.RATCHET_DIALECT_LITERALS);
@@ -917,14 +953,11 @@ describe("the ratchets", () => {
       const actual: Record<string, number> = {};
       const files = [
          ...mzFiles(),
+         ...LEFT_MATERIALIZATION,
          ...CONNECTION_MODULES.map((f) => path.join(SRC_DIR, f)),
-      ];
-      const sqlHalf = "service/materialization/run/warehouse_sql.ts";
+      ].filter((f) => !DIALECT_PORT.test(srcRel(f)));
       for (const file of files) {
-         const n = connectionTypeLiterals(
-            codeLines(file),
-            srcRel(file) === sqlHalf,
-         );
+         const n = connectionTypeLiterals(codeLines(file));
          if (n > 0) actual[srcRel(file)] = n;
       }
       expectCounts(
@@ -936,7 +969,6 @@ describe("the ratchets", () => {
 
    it("the connection-type count reads literals and keys, not longer words", () => {
       expect(connectionTypeLiterals([`case "ducklake":`])).toBe(1);
-      expect(connectionTypeLiterals([`case "ducklake":`], true)).toBe(0);
       expect(connectionTypeLiterals([`type === 'motherduck'`])).toBe(1);
       expect(connectionTypeLiterals([`["bigquery", "postgres"]`])).toBe(2);
       expect(connectionTypeLiterals([`{ bigquery: 1, ducklake: 2 }`])).toBe(2);
@@ -956,7 +988,6 @@ describe("the ratchets", () => {
       expect(dialectLiterals([`if (dialect === "mysql") {`])).toBe(1);
       expect(dialectLiterals([`"mysql" !== args.dialectName`])).toBe(1);
       expect(dialectLiterals([`case "snowflake":`])).toBe(1);
-      expect(dialectLiterals([`case "snowflake":`], true)).toBe(0);
       expect(dialectLiterals([`new Set(["sqlserver"])`])).toBe(1);
       // A literal counts wherever it is: a multi-line set, a later element,
       // a comparison on a name that does not say dialect.
@@ -974,8 +1005,8 @@ describe("the ratchets", () => {
    it("no function is over 200 lines", () => {
       const scope = [
          ...mzFiles(),
-         path.join(SRC_DIR, "service/model.ts"),
-         path.join(SRC_DIR, "service/query_serving.ts"),
+         path.join(SRC_DIR, "service/package/model.ts"),
+         path.join(SRC_DIR, "service/query/query_serving.ts"),
       ];
       const actual: Record<string, number> = {};
       for (const file of scope) {
@@ -1034,9 +1065,9 @@ const serverFiles = () =>
 
 /** The query pipeline's shells, which the domain-model rules also cover. */
 const SHELLS = [
-   "service/model.ts",
-   "service/environment.ts",
-   "service/query_serving.ts",
+   "service/package/model.ts",
+   "service/environment/environment.ts",
+   "service/query/query_serving.ts",
 ];
 
 /** A switch read: the settings the domain model's `Switches` hold. */
@@ -1139,8 +1170,8 @@ describe("the domain model's ratchets", () => {
       // them. Elsewhere in the server a switch is read where it is used.
       const free = new Set([
          "service/materialization/package_materialization.ts",
-         "service/model.ts",
-         "service/query_serving.ts",
+         "service/package/model.ts",
+         "service/query/query_serving.ts",
       ]);
       expectCounts(
          "switch reads",
@@ -1181,7 +1212,7 @@ describe("the domain model's ratchets", () => {
    it("a stored type is classed only by stored_column_types.ts", () => {
       const files = [
          ...mzFiles(),
-         path.join(SRC_DIR, "service/query_serving.ts"),
+         path.join(SRC_DIR, "service/query/query_serving.ts"),
       ].filter(
          (f) => srcRel(f) !== "service/materialization/stored_column_types.ts",
       );

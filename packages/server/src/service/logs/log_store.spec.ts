@@ -19,8 +19,8 @@ import {
    type MetricsHarness,
    startMetricsHarness,
 } from "../../test_helpers/metrics_harness";
-import type { AccessRecord } from "../access_record";
-import { DUCKDB_STATEMENT_SEPARATOR } from "../single_select";
+import type { AccessRecord } from "../governance/access_record";
+import { DUCKDB_STATEMENT_SEPARATOR } from "../duckdb/single_select";
 import { pollUntil } from "../../test_helpers/poll";
 import { withSettings } from "../../test_helpers/settings_env";
 import { builtinDirectoryOwner, startRetention } from "./builtin_environment";
@@ -47,7 +47,7 @@ const record = (over: Partial<AccessRecord> = {}): AccessRecord => ({
    status: 200,
    durationMs: 12.4,
    rowCount: 3,
-   servedFrom: "storage",
+   servedFrom: "database",
    ...over,
 });
 
@@ -142,7 +142,7 @@ describe("logs store", () => {
          status: 500,
          duration_ms: 12,
          row_count: 3,
-         served_from: "storage",
+         served_from: "database",
          shape_key: "0123456789abcdef",
          given_names: ["ROLES"],
          error: "ConversionException",
@@ -172,7 +172,7 @@ describe("logs store", () => {
             `SELECT row_count::INTEGER AS row_count, served_from FROM "server"."query" ORDER BY event_id`,
          ),
       ).toEqual([
-         { row_count: 0, served_from: "storage" },
+         { row_count: 0, served_from: "database" },
          { row_count: null, served_from: null },
       ]);
    });

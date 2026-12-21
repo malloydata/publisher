@@ -36,9 +36,6 @@ export const CONFIGURATION_DOCS_URL =
 /** The reports guide, whose legacy `.malloynb` section gives each refusal's fix. */
 export const REPORTS_DOCS_URL =
    "https://github.com/malloydata/publisher/blob/main/docs/reports.md";
-/** The recipe for moving v1 `#@ persist` annotations to v2's. */
-export const MATERIALIZATION_MIGRATION_DOCS_URL =
-   "https://github.com/malloydata/publisher/blob/main/docs/materialization-migration.md";
 
 /**
  * The model file that declares a package's published surface. With no
@@ -106,12 +103,17 @@ export const DEFAULT_QUERY_TIMEOUT_MS = 300_000;
  */
 export const DEFAULT_MAX_CONCURRENT_QUERIES = 32;
 /**
- * Default cap on open database sessions for one database in one publisher
- * process (`sessions.perDatabase`, once `postgres.poolMax`). Kept small
- * because a database's `max_connections` and a role's CONNECTION LIMIT are
- * shared by every server that reaches it.
+ * Default size of a connection's `query` pool (`sessions.queryPoolSize`):
+ * the most statement sessions its queries hold at once, in one process. Its
+ * catalog connection's `query` pool takes the same size.
  */
-export const DEFAULT_SESSIONS_PER_DATABASE = 5;
+export const DEFAULT_QUERY_POOL_SIZE = 4;
+/**
+ * Default size of a connection's `build` pool (`sessions.buildPoolSize`):
+ * a federated build holds two, its DuckDB attach and its own statement, so
+ * one fits.
+ */
+export const DEFAULT_BUILD_POOL_SIZE = 2;
 /**
  * Default `statement_timeout` of a session lent to a catalog read
  * (`sessions.metadataStatementTimeoutMs`): shorter than a query's.

@@ -47,10 +47,10 @@ import type {
    CatalogDatabase,
    EnvironmentPeek,
    PackageLookup,
-} from "../../service/environment_ports";
-import type { Package } from "../../service/package";
-import { fcjSettingsOf } from "../../service/package_retrieval_settings";
-import { getDimensionValueSettings } from "../config";
+} from "../../service/server_root/environment_ports";
+import type { Package } from "../../service/package/package";
+import { fcjSettingsOf } from "../../service/package/package_retrieval_settings";
+import { getDimensionValueSettings } from "../../settings/retrieval_config";
 import { logger } from "../../logger";
 import { PROVIDER_FAILURE_COOLDOWN_MS } from "../shared";
 import type { RetrievalRegistry } from "../registry";
@@ -66,6 +66,7 @@ import type { CredentialLack, FcjState } from "./fcj_state";
 import { buildFcjIndex, type FcjIndex } from "./index_build";
 import type { VectorProgress } from "./vectors";
 import { indexValueFetcherFor } from "./values_index";
+import { valueRefreshOf } from "./value_refresh";
 
 export function fcjStateOf(
    registry: RetrievalRegistry,
@@ -250,10 +251,42 @@ export function stillServed(args: {
 }
 
 /**
- * After a build: when the package went away while it ran, drop its state and
- * remove the rows the build wrote, since the delete's own cleanup may have
- * run before them. The stored values are warehouse data and must not
- * outlive the package.
+ * Whether any package is served under `args`' environment and name: the
+ * same one, or one that replaced it (a reload, a watch recompile, a new
+ * version). A versioned package counts while it has a `latest`, loaded or
+ * not yet loaded. A name whose delete is under way does not count: the
+ * delete purges the name's rows before it unloads the package, so rows this
+ * build wrote after that purge would otherwise outlive the delete. When the
+ * versions cannot be read the name does not count either: purging a served
+ * package's rows costs a rebuild, keeping a deleted one's keeps its stored
+ * warehouse values.
+ */
+async function nameStillServed(
+   args: Parameters<typeof stillServed>[0],
+): Promise<boolean> {
+   const store = args.environmentStore;
+   if (typeof store.peekEnvironment !== "function") return true;
+   const environment = store.peekEnvironment(args.environmentName);
+   if (!environment) return false;
+   if (environment.isDeletingPackage?.(args.packageName)) return false;
+   if (environment.peekPackage?.(args.packageName) !== undefined) return true;
+   const versions = environment.getVersionService?.();
+   if (!versions) return false;
+   try {
+      return (await versions.latestOf(args.packageName)) !== null;
+   } catch {
+      return false;
+   }
+}
+
+/**
+ * After a build: when the package went away while it ran, drop its state.
+ * When no package of its name is served any more (unloaded or deleted),
+ * also remove the rows the build wrote, since the delete's own cleanup may
+ * have run before them: the stored values are warehouse data and must not
+ * outlive the package. A package replaced under the same name keeps them:
+ * the rows are keyed by name, so they are the replacement's rows too, and
+ * its build reuses every one whose input is unchanged.
  */
 async function droppedDuringBuild(
    args: Parameters<typeof kickFcjBuild>[0],
@@ -261,6 +294,7 @@ async function droppedDuringBuild(
 ): Promise<boolean> {
    if (stillServed(args)) return false;
    states.delete(args.pkg);
+   if (await nameStillServed(args)) return true;
    try {
       await deleteEngineRows(
          args.catalog.getDuckDbConnection(),
@@ -297,7 +331,8 @@ export function valueRetryDelayMs(failures: number): number {
 }
 
 /**
- * The ready state for a new index, due for a rebuild when value reads failed.
+ * The ready state for a new index, due for a rebuild when value reads failed,
+ * and once its earliest live-source value read comes due.
  * `failuresBefore` counts the builds in a row before this one that left
  * values unread.
  */
@@ -313,11 +348,13 @@ function readyState(
    // when its vectors went live.
    const lastSyncedAt =
       index.vectors.size > 0 ? (lastWrite ?? Date.now()) : undefined;
+   const values = index.report.values;
+   const valuesDueAt = index.valuesDueAt;
    const synced = {
       ...(lastSyncedAt !== undefined ? { lastSyncedAt } : {}),
       ...(lacked && (lacked.embedding || lacked.llm) ? { lacked } : {}),
+      ...(valuesDueAt !== undefined ? { valuesDueAt } : {}),
    };
-   const values = index.report.values;
    const failed = "failed" in values ? values.failed : [];
    if (failed.length === 0) return { status: "ready", index, ...synced };
    const valueFailures = failuresBefore + 1;
@@ -624,6 +661,13 @@ async function buildFor(
                sourceName: node.source,
                fieldName: node.name,
             }) ?? "",
+         // A live-source dimension re-reads on its own window, else the
+         // package's, else its schedule, else daily (value_refresh.ts).
+         refresh: (node) =>
+            valueRefreshOf(node.indexWindow, {
+               window: pkg.getMaterializationConfig?.()?.freshness?.window,
+               schedule: pkg.getMaterializationConfig?.()?.schedule,
+            }),
       },
       budget,
       // A package removed mid-build stops reading values and embedding.
@@ -758,7 +802,12 @@ function rebuildDue(
    let now: CredentialLack | undefined;
    const current = () => (now ??= credentialLack(registry));
    const cooledDown =
-      state.rebuildAt !== undefined && Date.now() >= state.rebuildAt;
+      (state.rebuildAt !== undefined && Date.now() >= state.rebuildAt) ||
+      // A live-source dimension's values came due (value_refresh.ts); a
+      // failed rebuild's cool-down still ahead waits first.
+      (state.valuesDueAt !== undefined &&
+         Date.now() >= state.valuesDueAt &&
+         (state.rebuildAt === undefined || Date.now() >= state.rebuildAt));
    const arrived =
       arrivedSince(state.lacked, current) &&
       (state.rebuildError === undefined ||

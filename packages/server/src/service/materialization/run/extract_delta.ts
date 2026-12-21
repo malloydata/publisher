@@ -14,7 +14,7 @@
  */
 
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
-import { quoteIdentifier } from "../../quoting";
+import { quoteIdentifier } from "../../core/quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import { duckdbString } from "../domain/duckdb_sql";
 import type {
@@ -31,6 +31,7 @@ import {
 import { fromSubselect, subselectFor } from "../subselect";
 import {
    claimGeneration,
+   type GenerationWriter,
    confirmedApart,
    settleCommit,
    quoted,
@@ -61,6 +62,7 @@ import {
    inTransaction,
    type IsolatedSessionConnection,
 } from "./materialization_build_session";
+import { ownedTableMarkStatement } from "./table_ownership";
 import {
    bytewiseWatermarkSql,
    extractDeltaSql,
@@ -239,7 +241,7 @@ export async function commitDelta(
    sql: string,
    read: ExtractOriginRead,
    readDelta: (deltaSQL: string) => Promise<string>,
-   nonce: string,
+   writer: GenerationWriter,
 ): Promise<CommittedDelta> {
    const { planned } = order;
    const incremental = planned.incremental!;
@@ -338,22 +340,25 @@ export async function commitDelta(
       }
       // The commit always changes the generation's table, though its delta
       // be empty: its snapshot is then one that changed that table, which
-      // confirmation and binding require. Nothing reads the comment.
+      // confirmation and binding require. DuckLake lists it as altered even
+      // for a mark of the same value.
       await session.runSQL(
-         `COMMENT ON TABLE ${target} IS ${duckdbString(`extract ${planned.address} g${order.generation}`)}`,
+         ownedTableMarkStatement(site, order.table, writer.owner),
       );
       await claimGeneration(
          session,
          site,
          planned.address,
          order.generation,
-         nonce,
-         planned.decision,
+         writer,
          await boundaryOf(session, target, w),
       );
       claimed = true;
    }).catch((error: unknown) =>
-      settleCommit(error, order, site, nonce, { claimed, committed: false }),
+      settleCommit(error, order, site, writer.nonce, {
+         claimed,
+         committed: false,
+      }),
    );
    return { target, watermark, kind };
 }

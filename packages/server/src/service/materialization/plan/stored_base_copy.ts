@@ -10,15 +10,18 @@
  * manifest (rollup_compile.ts, persisted_view_compile.ts).
  */
 
-import { parseSourceID } from "../../source_identity";
+import { parseSourceID } from "../../core/source_identity";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import type { PersistSource } from "@malloydata/malloy";
-import { ownLevelNotes, type AnnotationsDef } from "../../annotations";
-import { declaredNotes } from "../../governance/ir/declared_notes";
+import {
+   ownLevelNotes,
+   type AnnotationsDef,
+} from "../../core/annotations/annotations";
+import { declaredNotes } from "../../model/ir/declared_notes";
 import { SourceMap, reachableSourceIDs } from "../text/source_map";
 import { optedOutBeyond, reachedSourceIDsOf } from "./downstream_upstreams";
-import { overlayKey } from "../../overlay_key";
+import { overlayKey } from "../../core/overlay_key";
 import {
    type MaterializePlan,
    type OverStoredBase,
@@ -145,8 +148,8 @@ function storedMaterializeBase(
    if ((plan.readTimeTerms ?? []).length > 0) {
       return "its source filters its table's rows again at read";
    }
-   // Where the build source is declared: the companion, or, with a chain
-   //, its level's file (build_file_generator.ts).
+   // Where the build source is declared: the companion, or, with a chain,
+   // its level's file (build_file_generator.ts).
    const levels = chainLevels(plans);
    const modelName = path.basename(declaringFile);
    const importFrom = [...levels.values()].some((level) => level > 0)
@@ -460,7 +463,6 @@ function joinsOf(source: unknown): unknown[] {
       : [];
 }
 
-/** The file a sourceID is declared in, by its overlay key. */
 function fileKeyOf(id: string): string | undefined {
    const url = parseSourceID(id)?.url;
    return url === undefined ? undefined : overlayKey(url);
@@ -519,7 +521,6 @@ function throughOtherFiles(
    return out;
 }
 
-/** A definition's own query time zone, if it sets one. */
 function zoneOf(def: unknown): string | undefined {
    const zone = (def as { queryTimezone?: unknown } | undefined)?.queryTimezone;
    return typeof zone === "string" ? zone : undefined;

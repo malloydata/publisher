@@ -6,7 +6,7 @@
  * answered from (`BuildPlan.indexes`), so a host re-embeds only the indexes
  * a run could have changed.
  *
- * The reach is the union of three over-approximations, each covering what
+ * The reach is the union of four over-approximations, each covering what
  * the others miss:
  *
  * - The recorded lookups: Malloy's own, while the fingerprint query compiled
@@ -41,11 +41,11 @@
  * Pure, but for {@link indexReachesYielding}'s yields.
  */
 
-import { parseSourceID } from "../../source_identity";
+import { parseSourceID } from "../../core/source_identity";
 import type { ModelDef } from "@malloydata/malloy";
 import path from "path";
 import { fileURLToPath } from "url";
-import { resolveStructRefSource } from "../../governance/ir/prepared_query";
+import { resolveStructRefSource } from "../../model/ir/prepared_query";
 import type {
    IndexedDimension,
    IndexReach,
@@ -57,6 +57,7 @@ import type {
 import type { BuildPlan } from "../domain/types";
 import { buildIdOf, scanStruct } from "../text/persist_build_ids";
 import { reachableSourceIDs } from "../text/source_map";
+import { yieldToEventLoop } from "../../core/event_loop_yield";
 
 type WireIndexUpstreams = NonNullable<BuildPlan["indexes"]>[number];
 
@@ -178,12 +179,10 @@ export class RootReaches {
 
    constructor(private readonly inputs: RootReachInputs) {}
 
-   /** Whether `key` ({@link rootReachKey}) is computed already. */
    has(key: string): boolean {
       return this.roots.has(key);
    }
 
-   /** `modelPath`'s `sourceName`'s reach, computed on first ask. */
    of(modelPath: string, sourceName: string): RootReach {
       const key = rootReachKey(modelPath, sourceName);
       let reach = this.roots.get(key);
@@ -198,7 +197,6 @@ export class RootReaches {
       return reach;
    }
 
-   /** Every reach computed, by {@link rootReachKey}. */
    entries(): [string, RootReach][] {
       return [...this.roots];
    }
@@ -252,10 +250,6 @@ export class RootReaches {
    }
 }
 
-/**
- * The distinct indexed sources of `dimensions`, as {@link RootReaches.of}
- * takes them, each once.
- */
 function indexedRoots(
    dimensions: readonly { modelPath: string; sourceName: string }[],
 ): { modelPath: string; sourceName: string }[] {
@@ -364,18 +358,12 @@ export function computeRootReaches(
    return roots.entries();
 }
 
-function yieldToEventLoop(): Promise<void> {
-   return new Promise((resolve) => setImmediate(resolve));
-}
-
 /** What one struct reaches in `modelDef`: its persistent structs' build IDs, the sourceIDs and the tables it reads. */
-type StructReach = RootReach;
-
 function structReachOf(
    struct: object,
    modelDef: ModelDef,
    inputs: Pick<RootReachInputs, "connectionDigests">,
-): StructReach {
+): RootReach {
    const { structs, tooDeep, composite, tablePaths } = scanStruct(struct);
    if (composite) return { unknown: "composite" };
    if (tooDeep) return { unknown: "depth_limit" };

@@ -16,16 +16,16 @@
  * instructions and the instructed build; `gateEnforcedAtRead`, the one
  * question the build, the serve bind and the host-instructed build ask of a
  * gated source; `isAuthorizeAttributedToEntryPoint`, for the build plan's
- * gate classification; and `READ_ONLY_DIALECTS`, shared with the connection
- * attributes and the dialect table.
+ * gate classification.
  *
  * Fails closed throughout: IR it cannot read is a refusal, since the failure
  * it guards against is a stored table served past a gate or to the wrong
  * caller.
  */
 
+import { queryNameOfBuildName } from "../domain/table_name";
 import { isUnkeyable } from "./addressing";
-import { sourceDefOf } from "../../governance/ir/compiled_model";
+import { sourceDefOf } from "../../model/ir/compiled_model";
 import type { PersistSource } from "@malloydata/malloy";
 import { tableKeepsGates } from "../domain/gate_policy";
 import {
@@ -35,8 +35,8 @@ import {
 } from "../domain/gate_refusal";
 import { capabilitiesOf } from "../domain/dialect";
 import { MaterializationEligibilityError } from "../../../errors";
-import type { AnnotationNote } from "../../annotations";
-import { parseAuthorizeAnnotation } from "../../authorize";
+import type { AnnotationNote } from "../../core/annotations/annotations";
+import { parseAuthorizeAnnotation } from "../../governance/authorize";
 import {
    declaresEmptyStorage,
    deriveAnnotationFields,
@@ -59,7 +59,7 @@ import {
    inheritedGivenWhereRefusal,
    readTimeDynamicTerms,
 } from "./persist_dynamic_terms";
-import { routeReadsEnv } from "../../motly";
+import { routeReadsEnv } from "../../core/annotations/motly";
 import { EVERY_SOURCE } from "../domain/compiled_build_plan";
 import { EMPTY_STORAGE_REASON } from "./declaration";
 import { mergeKeyColumns, type AnnotationFields } from "../domain/types";
@@ -135,15 +135,6 @@ function assertMergeKeyScopeResolvable(
 }
 
 /**
- * Dialects whose connection cannot create a table, so a database CTAS has
- * nowhere to write. Must agree with `canPersist: false` in
- * `getStaticConnectionAttributes` (connection_config.ts), which clients read
- * to decide whether to offer persistence. Refused at load so the author sees a
- * package warning rather than a failed first DDL.
- */
-export const READ_ONLY_DIALECTS: ReadonlySet<string> = new Set(["sqlserver"]);
-
-/**
  * A database `#@ persist` whose given-reading `where:` is inherited from a
  * base is refused: only the declaration carrying its `#@ persist` is
  * re-applied over its table at read, so the source answers live, under the
@@ -214,7 +205,9 @@ export function assertDatabasePersistNotAuthorizeGated(
 ): void {
    const subject = options.subject;
    const source = subject?.label ?? `Source '${sourceName}'`;
-   if (READ_ONLY_DIALECTS.has(persistSource.dialectName)) {
+   // Refused at load, so the author sees a package warning rather than a
+   // failed first DDL.
+   if (capabilitiesOf(persistSource.dialectName).readOnly) {
       const what =
          origin === "rollup"
             ? `Pre-aggregation rollup '${sourceName}'`
@@ -591,7 +584,6 @@ function walkGateNotes(
    walk(def, 0);
 }
 
-/** A note's gate route, `authorize` when it is a malformed gate, or undefined. */
 function gateRouteOf(text: string): string | undefined {
    try {
       return parseAuthorizeAnnotation(text)?.route;
@@ -600,7 +592,6 @@ function gateRouteOf(text: string): string | undefined {
    }
 }
 
-/** A note entry's text: entries are strings or `{ text }`; anything else has none. */
 function noteText(note: unknown): string | undefined {
    if (typeof note === "string") return note;
    if (note === null || typeof note !== "object") return undefined;
@@ -623,7 +614,7 @@ function noteText(note: unknown): string | undefined {
  *   with no row filter inherited from a source it extends: the bar the
  *   database tier sets.
  *
- * A rollup is asked {@link rollupGateEnforcedAtRead} instead (rows 1 and 21).
+ * A rollup is asked {@link rollupGateEnforcedAtRead} instead.
  *
  * The build, the serve bind and the host-instructed build all ask this one
  * question, so a table is never built that cannot be served, nor served
@@ -741,7 +732,7 @@ export function persistedResultSubject(
    if (isPersistedQuerySourceID(source.sourceID)) {
       const name =
          plan?.persistedQueries?.[source.sourceID]?.queryName ??
-         source.name.replace(/__query$/, "");
+         queryNameOfBuildName(source.name);
       return {
          label: `${sigil} query '${name}'`,
          ...(spelling ? { spelling } : {}),

@@ -24,7 +24,7 @@
 
 import { getDialect } from "@malloydata/malloy";
 import type { SQLSourceDef, TableSourceDef } from "@malloydata/malloy";
-import { inputKey } from "../governance/ir/column_reads";
+import { inputKey } from "../model/ir/column_reads";
 import type { VersionContract } from "./contract";
 import { schemaRefusal } from "./schema_shape";
 
@@ -54,6 +54,23 @@ export class ContractSchemas {
       return this.tables.has(inputKey(connectionName, tablePath));
    }
 
+   /**
+    * Whether the contract holds table `handle` on `connectionName` as the
+    * answer to a read of `asked`: a table the connection reads at another
+    * path than the one the compile asked for, named, as Malloy names every
+    * table read, for the path asked (`<connection>:<asked>`).
+    */
+   holdsTableReadAs(
+      connectionName: string,
+      handle: string,
+      asked: string,
+   ): boolean {
+      const schema = this.tables.get(inputKey(connectionName, handle)) as
+         | { name?: unknown }
+         | undefined;
+      return schema?.name === `${connectionName}:${asked}`;
+   }
+
    /** Whether the contract holds the `.sql()` read of `selectStr` on `connectionName`. */
    holdsSql(connectionName: string, selectStr: string): boolean {
       return this.sql.has(inputKey(connectionName, selectStr));
@@ -63,20 +80,24 @@ export class ContractSchemas {
     * The contract's answer for table `tablePath` (the path the compile asks
     * for, canonical), on `connectionName` in `dialectName`: its captured
     * schema, or why it may not answer. Undefined when the contract does not
-    * hold the table.
+    * hold the table. `handle` is the path the connection reads `tablePath`
+    * at, when that is another ({@link holdsTableReadAs}), which the
+    * caller derives from the connection, never from the contract.
     */
    answerTable(
       connectionName: string,
       dialectName: string,
       tablePath: string,
+      handle: string = tablePath,
    ): { schema: TableSourceDef } | { refused: string } | undefined {
-      const schema = this.tables.get(inputKey(connectionName, tablePath));
+      const schema = this.tables.get(inputKey(connectionName, handle));
       if (schema === undefined) return undefined;
       const refused = refusedAnswer(schema, {
          type: "table",
          connectionName,
          dialectName,
          tablePath,
+         ...(handle !== tablePath ? { readAt: handle } : {}),
       });
       // A copy: the compile may annotate the object it is answered.
       return refused
@@ -122,6 +143,8 @@ function refusedAnswer(
       connectionName: string;
       dialectName: string;
       tablePath?: string;
+      /** The path the connection reads `tablePath` at, when another. */
+      readAt?: string;
       selectStr?: string;
    },
 ): string | undefined {
@@ -129,6 +152,7 @@ function refusedAnswer(
       type?: unknown;
       connection?: unknown;
       dialect?: unknown;
+      name?: unknown;
       tablePath?: unknown;
       selectStr?: unknown;
       fields?: unknown;
@@ -143,10 +167,17 @@ function refusedAnswer(
       return refuse(`it names another dialect`);
    }
    if (asked.tablePath !== undefined) {
-      if (s.tablePath !== asked.tablePath) {
+      const readAt = asked.readAt ?? asked.tablePath;
+      if (s.tablePath !== readAt) {
          return refuse(
             `it answers table ${JSON.stringify(asked.tablePath)} with ${JSON.stringify(s.tablePath)}, which is not the table asked for`,
          );
+      }
+      if (
+         asked.readAt !== undefined &&
+         s.name !== `${asked.connectionName}:${asked.tablePath}`
+      ) {
+         return refuse(`it is not named for the table asked for`);
       }
       let dialect;
       try {

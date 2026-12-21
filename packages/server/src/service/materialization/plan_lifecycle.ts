@@ -12,7 +12,7 @@
  * Effects: logs, and the plan-compute and eligibility metrics.
  */
 
-import type { PackageAnnotationFinding } from "../annotation_reader";
+import type { PackageAnnotationFinding } from "../core/annotations/annotation_reader";
 import { components } from "../../api";
 import { errorCodeOf } from "../../error_code";
 import { BuildPlanRefreshingError } from "../../errors";
@@ -21,8 +21,9 @@ import {
    recordBuildPlanComputeDuration,
    recordBuildPlanComputeFailed,
 } from "../../materialization_metrics";
-import type { LoadPackageOutcome } from "../../package_load/package_load_pool";
+import type { LoadPackageOutcome } from "../package/load/package_load_pool";
 import { errMessage } from "../../utils";
+import { withheldFatalMessage } from "../../duckdb_fatal";
 import type { BuildPlanPackage } from "./domain/plan_input";
 import type {
    AsOfBuildSource,
@@ -41,7 +42,7 @@ import {
    recordOmissions,
    reportPlanDiagnostics,
 } from "./run/run_telemetry";
-import { observeUnreturnedPlanFindings } from "../../package_load/unreturned_plan_findings";
+import { observeUnreturnedPlanFindings } from "./domain/unreturned_plan_findings";
 import type { PlanDiagnostic } from "./domain/plan_diagnostic";
 import {
    incrementalPolicySourcesOf,
@@ -56,6 +57,10 @@ import type { UpstreamSchemaReadings } from "./domain/upstream_schemas";
 import type { PlannedExtract } from "./domain/extract_generation";
 import { ExtractPlanState } from "./extract_plan_state";
 import { withExtractPlan } from "./plan/extract_plan";
+import {
+   noFreshnessFacts,
+   type FreshnessFacts,
+} from "./domain/freshness_facts";
 import { withStoredUpstreams } from "../extracts/extract_stored_upstreams";
 
 // A worker load that failed or timed out never returns its plan; the
@@ -114,14 +119,6 @@ interface PlanRecord {
    asOfBuild: Readonly<Record<string, AsOfBuildSource>>;
    /** See PackagePlan.upstreamSchemas. */
    upstreamSchemas: UpstreamSchemaReadings;
-   /** Addresses not served while this record serves (see withdraw). */
-   withdrawn: ReadonlySet<string>;
-   /**
-    * The addresses in `withdrawn` taken out because a read of an upstream
-    * they are built from failed, so whether it changed is not known (see
-    * withdraw).
-    */
-   withdrawnUnread: ReadonlySet<string>;
    /** See PackagePlan.missingContainers. */
    missingContainers: Readonly<Record<string, TargetContainer>>;
    /** See PackagePlan.connectionDigests: the connections the plan resolved. */
@@ -136,6 +133,8 @@ interface PlanRecord {
     * (`withheldKeysOf`): no manifest handed to Malloy holds one.
     */
    withheldKeys: ReadonlySet<string>;
+   /** See PackagePlan.freshnessFacts. */
+   freshnessFacts: FreshnessFacts;
 }
 
 /** A record holding nothing: no plan, eligibility unknown. */
@@ -155,12 +154,11 @@ const EMPTY_RECORD: PlanRecord = {
    buildConnectionNames: new Set(),
    asOfBuild: {},
    upstreamSchemas: {},
-   withdrawn: new Set(),
-   withdrawnUnread: new Set(),
    missingContainers: {},
    connectionDigests: {},
    rollupBases: {},
    withheldKeys: new Set(),
+   freshnessFacts: noFreshnessFacts(),
 };
 
 /**
@@ -209,10 +207,6 @@ export class PlanLifecycle {
    private refreshFailedTransiently = false;
    /** Why the last derivation failed; undefined after one that succeeded. */
    private lastFailure: string | undefined;
-   /** Addresses every derived record starts withdrawn (see {@link holdWithdrawn}). */
-   private heldWithdrawn: ReadonlySet<string> = new Set();
-   /** The held addresses withdrawn as unread (see {@link holdWithdrawn}). */
-   private heldWithdrawnUnread: ReadonlySet<string> = new Set();
    /**
     * Set when a connection edit makes the plan stale, and resolved once a
     * re-derivation started after the latest edit has finished.
@@ -222,6 +216,14 @@ export class PlanLifecycle {
    private staleSeq = 0;
    /** The re-derivation in flight, so refreshes run one at a time. */
    private refreshChain: Promise<boolean> = Promise.resolve(true);
+   /** Bumped as each derivation starts (a load's or a refresh's). */
+   private derivationsStarted = 0;
+   /**
+    * The derivation whose plan is in force, by when it started: a refresh
+    * installed after a later one finished (it waited for a lock) would put
+    * back an older plan, so it is dropped instead.
+    */
+   private derivationInForce = 0;
    /**
     * The package's extracts, as their binding plans them after each load:
     * the other half of the one plan, which {@link servedBuildPlan} joins to
@@ -398,6 +400,10 @@ export class PlanLifecycle {
    get persistedQueries(): Record<string, PersistedQueryName> {
       return this.serving().persistedQueries;
    }
+   /** What the freshness checks read beside the plan (plan/freshness_facts.ts). */
+   get freshnessFacts(): FreshnessFacts {
+      return this.serving().freshnessFacts;
+   }
    /**
     * The readings of the tables the plan's sources read, as its load read
     * them (PackagePlan.upstreamSchemas): a run reuses them, so it addresses
@@ -441,97 +447,6 @@ export class PlanLifecycle {
       this.patch({ databaseSourceEligibility });
    }
 
-   /**
-    * Stop serving the stored tables of `sourceIDs` (the addresses they are
-    * at) while this record keeps serving, so their queries answer live. For
-    * a failed reload whose refetch found these sources' upstream columns
-    * changed (`Package.withdrawChangedUpstreams`); the next derivation
-    * replaces the record, unless {@link holdWithdrawn} carries them into it. The bindings stay as they are, so the served copy
-    * is not recompiled (its files no longer compile against the refetched
-    * schemas): each query's pin leaves the withdrawn tables out
-    * (`domain/binding.ts`, `Snapshot.withdrawn`).
-    *
-    * `unread` are the sources whose upstream that refetch could not read,
-    * so whether it changed is not known: withdrawn too, and recorded as
-    * unread ({@link withdrawnUnread}). They REPLACE the unread set the
-    * record held, so a later refetch that reads an upstream and finds it
-    * unchanged returns its tables to serving; an address withdrawn as
-    * changed stays withdrawn as changed, and a source in both is withdrawn
-    * as changed.
-    */
-   withdraw(
-      sourceIDs: readonly string[],
-      unread: readonly string[] = [],
-   ): void {
-      const record = this.state.serving;
-      if (!record) return;
-      if (
-         sourceIDs.length === 0 &&
-         unread.length === 0 &&
-         record.withdrawnUnread.size === 0
-      ) {
-         return;
-      }
-      const addresses = (ids: readonly string[]) =>
-         ids.flatMap((id) => {
-            const address = record.plan?.sources[id]?.sourceEntityId;
-            return address ? [address] : [];
-         });
-      // Withdrawn as changed, before or now: stays so, whatever is unread.
-      const changed = new Set([
-         ...[...record.withdrawn].filter((a) => !record.withdrawnUnread.has(a)),
-         ...addresses(sourceIDs),
-      ]);
-      const withdrawnUnread = new Set(
-         addresses(unread).filter((a) => !changed.has(a)),
-      );
-      const withdrawn = new Set([...changed, ...withdrawnUnread]);
-      const serving: PlanRecord = { ...record, withdrawn, withdrawnUnread };
-      this.state = {
-         ...this.state,
-         serving,
-         ...(this.state.current === record ? { current: serving } : {}),
-         ...(this.state.lastGood === record ? { lastGood: serving } : {}),
-      };
-   }
-
-   /** The addresses {@link withdraw} took out of serving. */
-   get withdrawn(): ReadonlySet<string> {
-      return this.serving().withdrawn;
-   }
-
-   /**
-    * The addresses in {@link withdrawn} taken out because their upstream
-    * could not be read, so whether it changed is not known.
-    */
-   get withdrawnUnread(): ReadonlySet<string> {
-      return this.serving().withdrawnUnread;
-   }
-
-   /** Whether {@link holdWithdrawn} holds anything now. */
-   get holdingWithdrawn(): boolean {
-      return this.heldWithdrawn.size > 0;
-   }
-
-   /**
-    * Carry the addresses withdrawn now into every record derived from here
-    * on (`hold` true), or stop carrying them (`hold` false). A package that
-    * serves a model kept over an upstream table that changed
-    * (`Package.keepLastGoodModels`) holds them, so a derivation in the
-    * meantime (a connection edit, a rebind's incompatibility) cannot hand
-    * the stored tables built from that upstream back to serving while it is
-    * still changed (or, for one withdrawn as unread, still not known to be
-    * unchanged). Released only once nothing it protects remains: every
-    * file compiles again and a read of the upstream succeeds
-    * (`Package.reloadAllModels`).
-    */
-   holdWithdrawn(hold: boolean): void {
-      this.heldWithdrawn = hold ? new Set(this.withdrawn) : new Set();
-      this.heldWithdrawnUnread = hold
-         ? new Set(this.withdrawnUnread)
-         : new Set();
-   }
-
    /** The plan bindings are matched against: the current one, else the last good one. */
    servingPlan(): BuildPlan | null {
       return this.state.serving?.plan ?? null;
@@ -551,6 +466,7 @@ export class PlanLifecycle {
       workerPlan: LoadPackageOutcome["buildPlan"],
    ): Promise<number | undefined> {
       const start = performance.now();
+      this.derivationInForce = ++this.derivationsStarted;
       const record = await this.derive(workerPlan);
       this.state = record
          ? { current: record, lastGood: record, serving: record, failed: false }
@@ -598,7 +514,10 @@ export class PlanLifecycle {
          if (!reported) {
             reportPlanDiagnostics(found, this.owner.packageName());
          }
-         this.lastFailure = errMessage(err);
+         // Served in the `materialization-plan-rederive-failed` warning: a
+         // DuckDB INTERNAL or FATAL error's text can quote a value or a server
+         // path, so it is recorded as fixed words.
+         this.lastFailure = withheldFatalMessage(err) ?? errMessage(err);
          recordBuildPlanComputeFailed();
          logger.warn("Failed to compute build plan", {
             packageName: this.owner.packageName(),
@@ -635,12 +554,11 @@ export class PlanLifecycle {
          buildConnectionNames: new Set(outcome.buildConnectionNames),
          asOfBuild: outcome.asOfBuild ?? {},
          upstreamSchemas: outcome.upstreamSchemas ?? {},
-         withdrawn: new Set(this.heldWithdrawn),
-         withdrawnUnread: new Set(this.heldWithdrawnUnread),
          missingContainers: outcome.missingContainers ?? {},
          connectionDigests: outcome.connectionDigests,
          rollupBases: rollupBasesOf(outcome.tables),
          withheldKeys: withheldKeysOf(outcome.addresses),
+         freshnessFacts: outcome.freshnessFacts ?? noFreshnessFacts(),
       };
    }
 
@@ -684,8 +602,9 @@ export class PlanLifecycle {
    }
 
    /**
-    * Why the last derivation failed, as its error said it (unredacted);
-    * undefined when it succeeded.
+    * Why the last derivation failed, as its error said it (unredacted, but
+    * fixed words for a DuckDB INTERNAL or FATAL error); undefined when it
+    * succeeded.
     */
    lastDerivationError(): string | undefined {
       return this.lastFailure;
@@ -711,96 +630,190 @@ export class PlanLifecycle {
     * was: a re-derivation nothing invalidated (a run's plan found a refusal
     * the warehouse no longer gives) improves on a plan that still holds, so
     * its failure must not make the package's plan unavailable.
+    *
+    * A plan a refresh derives is not checked against the string
+    * capabilities read on this thread, as a load's is: a connection edit's
+    * re-derivation runs in the load worker, which reads none, so it judges
+    * every unbound upstream unread until the next bind or load checks it
+    * again.
+    *
+    * With `install`, the outcome is derived in the chain but installed
+    * outside it, through `install`, which runs the install under the
+    * caller's lock and only if what it derived against is still current,
+    * resolving whether it ran it: a connection edit's refresh. Nothing
+    * changes when it does not run it, so the plan stays stale for the
+    * refresh that supersedes it. The chain is let go before `install` waits,
+    * so a refresh started under that lock (a run's re-plan) never waits on
+    * one waiting for it.
     */
-   refresh(
+   async refresh(
       derive: () => Promise<LoadPackageOutcome["buildPlan"]>,
       {
          retryFailed = false,
          isStale,
          keepOnFailure = false,
+         install,
       }: {
          retryFailed?: boolean;
          /** Whether the package serves an older model than its files. */
          isStale?: () => boolean;
          keepOnFailure?: boolean;
+         install?: (apply: () => void) => Promise<boolean>;
       } = {},
    ): Promise<boolean> {
-      const run = this.refreshChain.then(async () => {
-         // A retry of a failed re-derivation runs while the plan is
-         // unavailable but not stale (readers get 409, not a wait).
-         const retrying = retryFailed && this.state.failed;
-         if (!this.stale && !retrying) return !this.state.failed;
-         const seq = this.staleSeq;
-         let workerPlan: LoadPackageOutcome["buildPlan"];
-         let poolFailed = false;
-         try {
-            workerPlan = await derive();
-            // The files on disk now carry an invalid annotation, or the
-            // package serves an older model than its files: that plan is not
-            // this package's, so the re-derivation fails and no run builds it.
-            const invalid = workerPlan?.ok
-               ? loadGateText(workerPlan.packagePlan, {
-                    versionScoped: this.versionOwnsTables(),
-                 })
-               : "";
-            const stale = isStale?.() ?? false;
-            if (invalid || stale) {
-               workerPlan = failedPlan(
-                  invalid
-                     ? "The package's files carry an invalid materialization " +
-                          `annotation, which its load refuses:\n${invalid}`
-                     : "The package's files changed and its last reload " +
-                          "refused them, so it serves an older model; reload " +
-                          "it once they are fixed.",
-               );
-            }
-         } catch (err) {
-            poolFailed = true;
-            workerPlan = failedPlan(errMessage(err));
-         }
-         const record = await this.derive(workerPlan);
-         if (
-            !record &&
-            keepOnFailure &&
-            this.connectionsChangedSinceDerived.size === 0
-         ) {
-            // As it was. A connection edit marked since takes the failure
-            // as its own refresh would, below.
-         } else if (record) {
-            this.refreshFailedTransiently = false;
-            this.connectionsChangedSinceDerived.clear();
-            this.state = {
-               current: record,
-               lastGood: record,
-               serving: record,
-               failed: false,
-            };
-         } else {
-            this.refreshFailedTransiently = poolFailed;
-            const { lastGood } = this.state;
-            this.state = {
-               current: null,
-               lastGood,
-               serving: lastGood && {
-                  ...lastGood,
-                  databaseSourceEligibility: withoutChangedConnections(
-                     lastGood.databaseSourceEligibility,
-                     lastGood.plan,
-                     this.connectionsChangedSinceDerived,
-                  ),
-               },
-               failed: true,
-            };
-         }
-         if (seq === this.staleSeq && this.stale) {
-            this.stale.resolve();
-            this.stale = undefined;
-         }
-         this.onRefreshed();
-         return record !== undefined;
+      const prepared = this.refreshChain.then(() =>
+         this.prepareRefresh(derive, { retryFailed, isStale }),
+      );
+      if (install === undefined) {
+         const run = prepared.then((outcome) =>
+            "settled" in outcome
+               ? outcome.settled
+               : this.applyRefresh(outcome, keepOnFailure),
+         );
+         this.refreshChain = run.catch(() => false);
+         return run;
+      }
+      this.refreshChain = prepared.then(
+         () => true,
+         () => false,
+      );
+      const outcome = await prepared;
+      if ("settled" in outcome) return outcome.settled;
+      let derived = false;
+      const ran = await install(() => {
+         derived = this.applyRefresh(outcome, keepOnFailure);
       });
-      this.refreshChain = run.catch(() => false);
-      return run;
+      return ran && derived;
+   }
+
+   /**
+    * A refresh's derivation: the record `derive` gives (or undefined when it
+    * failed), with the staleness it started from, or `settled` when there
+    * was nothing to derive.
+    */
+   private async prepareRefresh(
+      derive: () => Promise<LoadPackageOutcome["buildPlan"]>,
+      {
+         retryFailed,
+         isStale,
+      }: { retryFailed: boolean; isStale?: () => boolean },
+   ): Promise<
+      | { settled: boolean }
+      | {
+           record: PlanRecord | undefined;
+           seq: number;
+           derivation: number;
+           poolFailed: boolean;
+        }
+   > {
+      // A retry of a failed re-derivation runs while the plan is
+      // unavailable but not stale (readers get 409, not a wait).
+      const retrying = retryFailed && this.state.failed;
+      if (!this.stale && !retrying) return { settled: !this.state.failed };
+      const seq = this.staleSeq;
+      const derivation = ++this.derivationsStarted;
+      let workerPlan: LoadPackageOutcome["buildPlan"];
+      let poolFailed = false;
+      try {
+         workerPlan = await derive();
+         // The files on disk now carry an invalid annotation, or the
+         // package serves an older model than its files: that plan is not
+         // this package's, so the re-derivation fails and no run builds it.
+         // The freshness checks are not in this text: they read the
+         // package's `materialization`, which the worker's plan does not
+         // carry, and a package that fails them never loads or publishes
+         // (the main-thread load gate and the publish checks refuse it).
+         // Files edited since the load to fail them fail its reload too,
+         // which leaves the package stale, and `stale` below fails this
+         // re-derivation.
+         const invalid = workerPlan?.ok
+            ? loadGateText(workerPlan.packagePlan, {
+                 versionScoped: this.versionOwnsTables(),
+              })
+            : "";
+         const stale = isStale?.() ?? false;
+         if (invalid || stale) {
+            workerPlan = failedPlan(
+               invalid
+                  ? "The package's files carry an invalid materialization " +
+                       `annotation, which its load refuses:\n${invalid}`
+                  : "The package's files changed and its last reload " +
+                       "refused them, so it serves an older model; reload " +
+                       "it once they are fixed.",
+            );
+         }
+      } catch (err) {
+         poolFailed = true;
+         workerPlan = failedPlan(errMessage(err));
+      }
+      const record = await this.derive(workerPlan);
+      return { record, seq, derivation, poolFailed };
+   }
+
+   /**
+    * Install what {@link prepareRefresh} derived, unless a derivation that
+    * started after it is in force already. Returns whether it was derived.
+    */
+   private applyRefresh(
+      {
+         record,
+         seq,
+         derivation,
+         poolFailed,
+      }: {
+         record: PlanRecord | undefined;
+         seq: number;
+         derivation: number;
+         poolFailed: boolean;
+      },
+      keepOnFailure: boolean,
+   ): boolean {
+      if (derivation < this.derivationInForce) {
+         // A later derivation's plan is in force: it read the
+         // connections and files at least as they were for this one.
+         return !this.state.failed;
+      }
+      if (
+         !record &&
+         keepOnFailure &&
+         this.connectionsChangedSinceDerived.size === 0
+      ) {
+         // As it was. A connection edit marked since takes the failure
+         // as its own refresh would, below.
+      } else if (record) {
+         this.derivationInForce = derivation;
+         this.refreshFailedTransiently = false;
+         this.connectionsChangedSinceDerived.clear();
+         this.state = {
+            current: record,
+            lastGood: record,
+            serving: record,
+            failed: false,
+         };
+      } else {
+         this.derivationInForce = derivation;
+         this.refreshFailedTransiently = poolFailed;
+         const { lastGood } = this.state;
+         this.state = {
+            current: null,
+            lastGood,
+            serving: lastGood && {
+               ...lastGood,
+               databaseSourceEligibility: withoutChangedConnections(
+                  lastGood.databaseSourceEligibility,
+                  lastGood.plan,
+                  this.connectionsChangedSinceDerived,
+               ),
+            },
+            failed: true,
+         };
+      }
+      if (seq === this.staleSeq && this.stale) {
+         this.stale.resolve();
+         this.stale = undefined;
+      }
+      this.onRefreshed();
+      return record !== undefined;
    }
 
    /**

@@ -10,18 +10,16 @@
  *
  * Capabilities only: whether a dialect can, and how much (its identifier
  * budget), not the SQL it is asked in. The text that differs by dialect is
- * the table's other half, `run/warehouse_sql.ts`.
+ * the port's other half, each dialect's SQL row (`service/materialization/run/sql/`).
  *
  * An allowlist, not a probe: a dialect this table does not name has no
  * capability (and the least leaf budget), so whatever asks refuses it or
  * rebuilds in full. Adding a dialect
  * is a row here, and the record is total, so a missing flag does not compile.
  *
- * Not here: whether a dialect can hold a table at all. That is a deny-list
- * (`READ_ONLY_DIALECTS` in `plan/materialization_eligibility.ts`, and a
- * connection type's `canPersist` in `connection_config.ts`), so an unknown
- * dialect is writable; as a capability here it would turn every unknown
- * dialect read-only. A new read-only dialect is added there too.
+ * The one leaf both sides read: materialization's layers, and the
+ * connection-type registry (`service/connections/types/`), whose `canPersist` is a
+ * row's {@link DialectFacts.readOnly}, so neither keeps a copy.
  *
  * Every row is frozen: a dialect's capabilities change only here.
  */
@@ -287,9 +285,68 @@ export interface Capabilities {
       | "schemata"
       | "duckdb_schemas"
       | undefined;
+   /**
+    * Its collation names are told apart by case (Postgres, where `"en_US"`
+    * and `"en_us"` are two collations), so a column contract compares them
+    * exactly; elsewhere but for case (`column_contract.ts`).
+    */
+   caseSensitiveCollationNames: boolean;
 }
 
-const NONE: Capabilities = Object.freeze({
+/**
+ * What a dialect is, beside what it can do: facts its row carries that are
+ * no engine behaviour to probe (`dialect_evidence.ts` asks evidence only of
+ * {@link Capabilities}).
+ */
+export interface DialectFacts {
+   /**
+    * Its connections cannot hold a table: the connector creates none and has
+    * no PersistSQLResults (SQL Server), so a database `#@ persist` is refused
+    * at load (`connection_cannot_hold_table`), and the registry reports its
+    * connection types' `canPersist` false. A deny flag, so a dialect this
+    * table does not name stays writable.
+    */
+   readOnly: boolean;
+   /**
+    * Its connector carries a statement's query metadata beside the
+    * statement (a BigQuery job label, a Snowflake `QUERY_TAG`), not as a
+    * leading SQL comment in its text, so tagging a statement leaves its
+    * text, and a result cache keyed by it, as they were.
+    */
+   nativeQueryTag: boolean;
+   /**
+    * How a build statement a dead process left running is found and
+    * cancelled (run/orphan_statements.ts): `in_process` (it died with the
+    * process: DuckDB), `backend` (a Postgres backend, by its pid, start and
+    * `application_name`), `job_labels` (BigQuery jobs, by the run's label),
+    * `query_tag` (Snowflake queries, by the run's `QUERY_TAG`). Undefined:
+    * it cannot be, and a staging table it may write stays owed.
+    */
+   orphanStatements:
+      | "in_process"
+      | "backend"
+      | "job_labels"
+      | "query_tag"
+      | undefined;
+   /**
+    * A staging table's CTAS and the comment that stamps its build run as one
+    * statement string, committed together (Postgres's simple query protocol
+    * runs a multi-statement string as one transaction): no crash leaves a
+    * complete staging table without its stamp. Elsewhere the stamp is
+    * written right after the CTAS (database_build_strategy.ts).
+    */
+   stampsWithCreate: boolean;
+   /**
+    * The name an author would recognize in a message, where Malloy's is not
+    * it (`standardsql (BigQuery)`). Undefined: Malloy's own.
+    */
+   displayName: string | undefined;
+}
+
+/** One dialect's row: its capabilities and its facts. */
+export type DialectRow = Capabilities & DialectFacts;
+
+const NONE: DialectRow = Object.freeze({
    incrementalSourceRange: false,
    incrementalTargetDml: false,
    merge: false,
@@ -321,10 +378,16 @@ const NONE: Capabilities = Object.freeze({
    unprovenKeyGrouping: undefined,
    binary64Types: undefined,
    containerCatalog: undefined,
+   caseSensitiveCollationNames: false,
+   readOnly: false,
+   nativeQueryTag: false,
+   orphanStatements: undefined,
+   stampsWithCreate: false,
+   displayName: undefined,
 });
 
 /** Each dialect's capabilities. */
-export const CAPABILITIES: Record<DialectName, Capabilities> = {
+export const CAPABILITIES: Record<DialectName, DialectRow> = {
    duckdb: Object.freeze({
       ...NONE,
       caseBlindColumnNames: true,
@@ -333,6 +396,7 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
       incrementalTargetDml: true,
       merge: true,
       transactionalSwap: true,
+      orphanStatements: "in_process",
       relationProbe: true,
       tableOwnership: true,
       nestedColumns: true,
@@ -352,6 +416,9 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
    }),
    postgres: Object.freeze({
       ...NONE,
+      orphanStatements: "backend",
+      stampsWithCreate: true,
+      caseSensitiveCollationNames: true,
       containerCatalog: "pg_namespace",
       naiveWatermarkExact: true,
       bytewiseStringCompare: true,
@@ -392,6 +459,9 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
    }),
    standardsql: Object.freeze({
       ...NONE,
+      orphanStatements: "job_labels",
+      displayName: "standardsql (BigQuery)",
+      nativeQueryTag: true,
       decodedTablePath: true,
       naiveWatermarkExact: true,
       bytewiseStringCompare: true,
@@ -419,6 +489,8 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
    }),
    snowflake: Object.freeze({
       ...NONE,
+      orphanStatements: "query_tag",
+      nativeQueryTag: true,
       containerCatalog: "schemata",
       naiveWatermarkExact: true,
       bytewiseStringCompare: true,
@@ -488,6 +560,7 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
    }),
    sqlserver: Object.freeze({
       ...NONE,
+      readOnly: true,
       caseBlindColumnNames: true,
       relationProbe: true,
       tableOwnership: true,
@@ -507,8 +580,8 @@ export function isBinary64Type(dialect: unknown, nativeType: string): boolean {
    return capabilitiesOf(dialect).binary64Types?.includes(named) === true;
 }
 
-/** A dialect's capabilities; none for a dialect the table does not name. */
-export function capabilitiesOf(dialect: unknown): Capabilities {
+/** A dialect's row; no capability for a dialect the table does not name. */
+export function capabilitiesOf(dialect: unknown): DialectRow {
    const name = registeredDialect(dialect);
    return name === undefined ? NONE : CAPABILITIES[name];
 }
@@ -534,9 +607,9 @@ export function registeredDialect(dialect: unknown): DialectName | undefined {
       : undefined;
 }
 
-/** The dialects that have a capability (any but the leaf budget, a number). */
+/** The dialects that have a capability or fact (any but the leaf budget, a number). */
 export function dialectsWith(
-   capability: Exclude<keyof Capabilities, "leafBudget">,
+   capability: Exclude<keyof DialectRow, "leafBudget">,
 ): ReadonlySet<DialectName> {
    return new Set(
       (Object.keys(CAPABILITIES) as DialectName[]).filter(
@@ -545,15 +618,10 @@ export function dialectsWith(
    );
 }
 
-/** Malloy `dialectName` -> the name an author would recognize, for a message. */
-const DIALECT_DISPLAY_NAMES: Record<string, string> = {
-   standardsql: "standardsql (BigQuery)",
-};
-
 /** A dialect set as message text, e.g. `postgres, standardsql (BigQuery)`. */
 export function describeDialects(dialects: ReadonlySet<string>): string {
    return [...dialects]
       .sort()
-      .map((d) => DIALECT_DISPLAY_NAMES[d] ?? d)
+      .map((d) => capabilitiesOf(d).displayName ?? d)
       .join(", ");
 }

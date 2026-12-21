@@ -6,13 +6,13 @@ import { type AddressInfo, connect } from "node:net";
 import request from "supertest";
 import type { WatchModeController } from "../controller/watch-mode.controller";
 import { EnvironmentNotFoundError } from "../errors";
-import { markNotReady, markReady } from "../health";
+import { markNotReady, markReady } from "../service/server_root/health";
 import {
    CatalogAdmin,
    CatalogAdminError,
    catalogAdminConfig,
    connectionStringAsRole,
-} from "../service/catalog_admin";
+} from "../service/admin/catalog_admin";
 import { logger } from "../logger";
 import { settings } from "../settings";
 import { buildRouteApp } from "../test_helpers/route_app";
@@ -529,25 +529,32 @@ describe("the admin listener", () => {
       );
    });
 
-   it("still answers the main API's deprecated watch-mode status, marked", async () => {
-      const main = await request(
-         buildRouteApp({ watchModeController: watch }),
-      ).get("/api/v0/watch-mode/status");
-      expect(main.status).toBe(200);
-      expect(main.headers.deprecation).toBe("true");
+   it("no longer serves the main API's watch-mode routes, removed in 0.27.0", async () => {
+      const app = buildRouteApp({ watchModeController: watch });
+      expect((await request(app).get("/api/v0/watch-mode/status")).status).toBe(
+         404,
+      );
+      for (const path of [
+         "/api/v0/watch-mode/start",
+         "/api/v0/watch-mode/stop",
+      ])
+         expect(
+            (await request(app).post(path).send({ environmentName: "local" }))
+               .status,
+         ).toBe(404);
+      expect(watched.environmentName).toBe("");
    });
 
-   it("still serves the main API's deprecated storage routes, marked", async () => {
-      const app = buildRouteApp({
-         storageDestinationController: {
-            listTables: async () => [{ name: "t" }],
-         },
-      });
+   it("no longer serves the main API's storage routes, removed in 0.27.0", async () => {
+      const app = buildRouteApp({});
       const listed = await request(app).get(
          "/api/v0/environments/e/storageDestinations/lake/schemas/main/tables",
       );
-      expect(listed.status).toBe(200);
-      expect(listed.headers.deprecation).toBe("true");
+      expect(listed.status).toBe(404);
+      const cleanup = await request(app)
+         .post("/api/v0/environments/e/storageDestinations/lake/fileCleanups")
+         .send({});
+      expect(cleanup.status).toBe(404);
    });
 });
 
@@ -626,7 +633,7 @@ describe("the admin listener's configuration", () => {
             PUBLISHER_ADMIN_STORAGE_PROVIDER: "azure",
          }),
       ).toThrow(
-         'admin.storage.provider from PUBLISHER_ADMIN_STORAGE_PROVIDER: expected one of "s3", "s3_credential_chain" or "gcs", got "azure"',
+         'admin.storage.provider from PUBLISHER_ADMIN_STORAGE_PROVIDER: expected one of "s3", "s3_credential_chain", "gcs" or "azure_credential_chain", got "azure"',
       );
       expect(() =>
          catalogConfigFrom({
@@ -1144,36 +1151,71 @@ describe("the admin listener's Host and Origin guard", () => {
       const warn = spyOn(logger, "warn").mockImplementation(
          (() => {}) as never,
       );
+      // Declare a 2 MB body and send none of it: the 403 can only arrive if
+      // the guard answered without reading the body. Sending the body would
+      // race the guard's close, which a client sees as EPIPE (macOS) or
+      // ECONNRESET (Windows) before it reads the response.
+      const server = guardedApp().listen(0, "127.0.0.1");
+      await new Promise((resolve) => server.once("listening", resolve));
       try {
-         let res;
-         try {
-            res = await request(guardedApp())
-               .post(CATALOGS)
-               .set("Origin", "http://localhost:3000")
-               .set("Content-Type", "application/json")
-               .send(JSON.stringify({ filler: "x".repeat(2_000_000) }));
-         } catch (err) {
-            // The guard answers and closes before the body is read. On
-            // Windows the client, still writing the body, sees that close as
-            // a reset before it reads the 403; the guard's own log line below
-            // still says it refused.
-            if (
-               process.platform !== "win32" ||
-               (err as NodeJS.ErrnoException).code !== "ECONNRESET"
-            ) {
-               throw err;
-            }
-         }
-         if (res !== undefined) {
-            expect([res.status, res.body.reason]).toEqual([
-               403,
-               "CROSS_ORIGIN_REFUSED",
-            ]);
-         }
+         const port = (server.address() as AddressInfo).port;
+         const text = await new Promise<string>((resolve, reject) => {
+            const socket = connect(port, "127.0.0.1", () =>
+               socket.write(
+                  [
+                     `POST ${CATALOGS} HTTP/1.1`,
+                     `Host: 127.0.0.1:${port}`,
+                     "Origin: http://localhost:3000",
+                     "Content-Type: application/json",
+                     "Content-Length: 2000000",
+                     "",
+                     "",
+                  ].join("\r\n"),
+               ),
+            );
+            let received = "";
+            const finish = () => {
+               socket.destroy();
+               resolve(received);
+            };
+            socket.on("data", (chunk) => {
+               received += chunk;
+               const split = received.indexOf("\r\n\r\n");
+               if (split < 0) return;
+               const length = /\r\ncontent-length: *(\d+)/i.exec(
+                  received.slice(0, split),
+               )?.[1];
+               if (
+                  length !== undefined &&
+                  Buffer.byteLength(received.slice(split + 4)) >= Number(length)
+               ) {
+                  finish();
+               }
+            });
+            socket.on("end", finish);
+            socket.on("error", reject);
+            // A guard that waited for the body would never answer; fail with
+            // that reason, inside the test's own timeout, so `finally` runs.
+            socket.setTimeout(2000, () => {
+               socket.destroy();
+               reject(
+                  new Error(
+                     "no response before the body was sent: the guard is reading the body",
+                  ),
+               );
+            });
+         });
+         const split = text.indexOf("\r\n\r\n");
+         expect([
+            Number(/^HTTP\/1\.[01] (\d{3})/.exec(text)?.[1]),
+            JSON.parse(text.slice(split + 4)).reason,
+         ]).toEqual([403, "CROSS_ORIGIN_REFUSED"]);
          expect(warn.mock.calls.map((call) => (call as unknown[])[1])).toEqual([
             expect.objectContaining({ path: CATALOGS, status: 403 }),
          ]);
       } finally {
+         server.close();
+         server.closeAllConnections();
          warn.mockRestore();
       }
    });

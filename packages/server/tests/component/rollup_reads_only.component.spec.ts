@@ -16,10 +16,10 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { Environment } from "../../src/service/environment/environment";
+import { parsePackageName } from "../../src/service/core/identity";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
-import type { Package } from "../../src/service/package";
+import type { Package } from "../../src/service/package/package";
 import type {
    Materialization,
    ResourceRepository,
@@ -62,7 +62,6 @@ interface Entry {
    physicalTableName: string;
    builtAt?: string;
    builtFrom?: { sourceEntityId: string }[];
-   error?: string;
 }
 
 const entriesOf = (m: Materialization): Record<string, Entry> =>
@@ -179,13 +178,25 @@ describe("a rollup over a source joining a stored base its build never reads", (
       await warehouse.runSQL("DROP TABLE main.rr_regions");
       const run = await build({});
       expect(run.status).toBe("MANIFEST_FILE_READY");
-      const [regions] = entriesNamed(run, "regions");
-      expect(regions?.[1].error).toContain("rr_regions");
+      // The failed base has no entry, only its failure.
+      expect(entriesNamed(run, "regions")).toEqual([]);
+      const failures = Object.values(
+         (
+            run.manifest as {
+               failures?: Record<
+                  string,
+                  { sourceName?: string; reason: string }
+               >;
+            }
+         ).failures ?? {},
+      );
+      expect(
+         failures.find((f) => f.sourceName === "regions")?.reason,
+      ).toContain("rr_regions");
       const [orders] = entriesNamed(run, "orders");
-      expect(orders?.[1].error).toBeUndefined();
+      expect(orders).toBeDefined();
       const rollups = entriesNamed(run, "both");
       expect(rollups).toHaveLength(1);
-      expect(rollups[0]![1].error).toBeUndefined();
       expect(
          (rollups[0]![1].builtFrom ?? []).map((b) => b.sourceEntityId),
       ).toEqual([orders![0]]);

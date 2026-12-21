@@ -34,11 +34,12 @@ import {
    postgresJudged,
 } from "../materialization/domain/collation";
 import { unfinalizedPostgresSQL } from "../materialization";
-import { quoteIdentifier, TablePath } from "../quoting";
+import { duckdbDecimal } from "../materialization/domain/native_type";
+import { quoteIdentifier, TablePath } from "../core/quoting";
 import type {
    ExtractColumnRef,
    ExtractDescribeColumn,
-} from "../governance/ir/extract_query_shape";
+} from "../model/ir/extract_query_shape";
 import type { DescribeDeadline } from "./describe_timeout";
 import {
    type CastFamily,
@@ -638,20 +639,19 @@ async function aggregateNumeric(
       // `a bare numeric column`, or `numeric(50,2), past what … holds`.
       return { ...type, reason: `${name} of ${o.reason}` };
    }
-   const m =
-      o.kind === "scalar" ? /^DECIMAL\((\d+),(\d+)\)$/.exec(o.duckdb) : null;
-   if (!m || o.kind !== "scalar") {
+   const decimal = o.kind === "scalar" ? duckdbDecimal(o.duckdb) : undefined;
+   if (!decimal || o.kind !== "scalar") {
       return { ...type, reason: `${name} of a ${o.origin} column` };
    }
    if (agg.fn !== "sum") {
       return { kind: "scalar", origin: type.origin, duckdb: o.duckdb };
    }
-   if (Number(m[1]) > SUM_MAX_PRECISION) {
+   if (decimal.precision > SUM_MAX_PRECISION) {
       return {
          ...type,
-         reason: `${name} of ${o.origin}, which may overflow DECIMAL(${DUCKDB_MAX_PRECISION},${m[2]})`,
+         reason: `${name} of ${o.origin}, which may overflow DECIMAL(${DUCKDB_MAX_PRECISION},${decimal.scale})`,
          fix: {
-            cast: `::"numeric(${DUCKDB_MAX_PRECISION},${m[2]})"`,
+            cast: `::"numeric(${DUCKDB_MAX_PRECISION},${decimal.scale})"`,
             changesValues: true,
             note: "keeps the column's scale; a sum past 38 digits cannot be held",
          },
@@ -660,7 +660,7 @@ async function aggregateNumeric(
    return {
       kind: "scalar",
       origin: type.origin,
-      duckdb: `DECIMAL(${DUCKDB_MAX_PRECISION},${m[2]})`,
+      duckdb: `DECIMAL(${DUCKDB_MAX_PRECISION},${decimal.scale})`,
    };
 }
 

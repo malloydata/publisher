@@ -5,8 +5,8 @@
 -- ==== source daily
 -- sourceID: daily@<hammer>/rfs/rfs.malloy
 -- connection: orders_pg
--- sourceEntityId: 63eb6f138def5a8cec8822721ecfcaf8283ab8c37d6c3f908ae852f806e0b582
--- compiler key: 63eb6f138def5a8cec8822721ecfcaf8283ab8c37d6c3f908ae852f806e0b582 (the sourceEntityId)
+-- sourceEntityId: b6e355ee7a33403db04f71ad925527537c2c610089ba980e595d39addae8474a
+-- compiler key: 63eb6f138def5a8cec8822721ecfcaf8283ab8c37d6c3f908ae852f806e0b582
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -24,8 +24,8 @@ FROM __stage0 as base
 -- ==== source weekly
 -- sourceID: weekly@<hammer>/rfs/rfs.malloy
 -- connection: orders_pg
--- sourceEntityId: e0ed5e3dbe1b187a1a8c4eff065bfd44dcab5c94161cae2973de802ef7571f21
--- compiler key: e0ed5e3dbe1b187a1a8c4eff065bfd44dcab5c94161cae2973de802ef7571f21 (the sourceEntityId)
+-- sourceEntityId: b785e3ba724739cf95fa5ad8ee41bfa64395ad1fe143a32080dca70eb84f1741
+-- compiler key: e0ed5e3dbe1b187a1a8c4eff065bfd44dcab5c94161cae2973de802ef7571f21
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -47,14 +47,14 @@ FROM __stage0 as base
 import { daily__mat__base is daily } from 'rfs.malloy'
 import { weekly__mat__base is weekly } from 'rfs.malloy'
 
-#@ persist name="rfs_daily"
+#@ persist name="rfs_daily" freshness.fallback="live"
 source: daily__mat is daily__mat__base -> {
   select:
     order_date,
     total
 }
 
-#@ persist name="rfs_weekly"
+#@ persist name="rfs_weekly" freshness.fallback="refuse"
 source: weekly__mat is weekly__mat__base -> {
   select:
     order_date,

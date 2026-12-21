@@ -26,6 +26,7 @@ import {
    ConnectionError,
    ConnectionNotFoundError,
    databaseAccessFailure,
+   sessionBrokerRefusal,
    snowflakeObjectMissing,
    type SnowflakeHome,
    statementRejection,
@@ -41,43 +42,43 @@ import {
    UnconfiguredConnectionError,
 } from "../errors";
 import { errorCodeOf } from "../error_code";
-import { bigIntReplacer } from "../json_utils";
-import { recordQueryCapExceeded } from "../query_cap_metrics";
+import { bigIntReplacer } from "../service/query/json_utils";
+import { recordQueryCapExceeded } from "../service/query/query_cap_metrics";
 import { logger } from "../logger";
 import { assertBodyNamesPath, assertSafePackageName } from "../path_safety";
-import { redactSecrets } from "../redaction";
+import { redactLocation, redactSecrets } from "../redaction";
 import {
    isDatabaseStatementTimeout,
    runWithQueryTimeout,
-} from "../query_timeout";
-import { raceStatementAbort } from "../service/statement_cancel";
+} from "../service/query/query_timeout";
+import { raceStatementAbort } from "../service/connections/statement_cancel";
 import {
    type AccessIdentity,
    withAccessRecord,
-} from "../service/access_record";
-import { testConnectionConfig } from "../service/connection";
+} from "../service/governance/access_record";
+import { testConnectionConfig } from "../service/connections/connection";
 import {
    connectionDialectOf,
    registeredConnectionType,
-} from "../service/dialects";
+} from "../service/connections/types";
 import {
    toPublicConnection,
    toPublicConnections,
-} from "../service/connection_public_view";
+} from "../service/connections/connection_public_view";
 import {
    PACKAGE_SANDBOX_CONNECTION,
    validateConnectionSqlFields,
    validateDuckdbApiSurface,
    validateReservedAttachNames,
-} from "../service/connection_config";
-import { managedReadSchemas } from "../service/connection_type";
+} from "../service/connections/connection_config";
+import { managedReadSchemas } from "../service/connections/connection_type";
 import {
    managedCatalogMessage,
    managedCatalogRefusal,
    managedTablePathRefusal,
    withoutCatalogSuggestions,
-} from "../service/managed_catalog_scope";
-import { assertSingleSelect } from "../service/single_select";
+} from "../service/connections/managed_catalog_scope";
+import { assertSingleSelect } from "../service/duckdb/single_select";
 import {
    assertNotDeclaredTarget,
    MANAGED_DIALECT,
@@ -99,8 +100,8 @@ import {
    responseBytes,
    usageCatalog,
    type PendingStatementUsage,
-} from "../service/statement_usage";
-import { ConnectionService } from "../service/connection_service";
+} from "../service/connections/statement_usage";
+import { ConnectionService } from "../usecases/connections";
 import {
    type ColumnCollations,
    driverStatements,
@@ -109,8 +110,8 @@ import {
    readTableStats,
    statsCountRows,
 } from "../service/materialization";
-import type { ForwardedCollations } from "../service/dialects/types";
-import { duckdbTablePathLiteral, TablePath } from "../service/quoting";
+import type { ForwardedCollations } from "../service/connections/types/types";
+import { duckdbTablePathLiteral, TablePath } from "../service/core/quoting";
 import {
    columnsOfSchema,
    forwardedTableCollations,
@@ -119,7 +120,7 @@ import {
    getSchemasForConnection,
    listTablesForSchema,
    validateAzureUrl,
-} from "../service/db_utils";
+} from "../service/connections/db_utils";
 import {
    mergeQueryMetadata,
    mintCorrelationId,
@@ -128,21 +129,22 @@ import {
    queryMetadataViolations,
    type QueryClass,
    type QueryMetadata,
-} from "../service/query_metadata";
-import type { Environment } from "../service/environment";
-import type { QuerySlotHandle } from "../query_concurrency";
-import type { ConnectionAdmin } from "../service/environment_ports";
+} from "../service/connections/query_metadata";
+import type { Environment } from "../service/environment/environment";
+import type { QuerySlotHandle } from "../service/query/query_concurrency";
+import type { ConnectionAdmin } from "../service/server_root/environment_ports";
 import {
    isStreamingConnection,
    streamSqlWithBudget,
    UnreadableRowError,
-} from "../stream_helpers";
+} from "./stream_helpers";
 import {
    parseEnvironmentName,
    parsePackageName,
    VersionRef,
-} from "../service/identity";
-import { withPackageSandboxUse } from "../service/package_sandbox_use";
+} from "../service/core/identity";
+import { withPackageSandboxUse } from "../service/duckdb/package_sandbox_use";
+import { columnNamed } from "../service/materialization/domain/column_diff";
 
 type ApiConnection = components["schemas"]["Connection"];
 type ApiConnectionStatus = components["schemas"]["ConnectionStatus"];
@@ -330,8 +332,9 @@ function classifyDriverFailure(
  * `reason: CONNECTION_AUTH_FAILED`), answered that an object the statement
  * names does not exist (404: a Postgres table, or a Snowflake object other
  * than the connection's own database or schema, which Snowflake also answers
- * for one the role cannot see), or -- Postgres and BigQuery only --
- * rejected the statement itself (400 with the driver's message).
+ * for one the role cannot see), or -- Postgres and BigQuery, and Snowflake
+ * for the rows a statement read -- rejected the statement itself (400 with
+ * the driver's message).
  *
  * `home` is read when the connection that ran the statement was resolved,
  * not here: an update can replace the config while the old connection still
@@ -606,19 +609,6 @@ function metadataTablePath(
 /** The extra parts a table read may include (its `include` query parameter). */
 export const TABLE_INCLUDES = ["collations"] as const;
 export type TableInclude = (typeof TABLE_INCLUDES)[number];
-
-/** The column of `columns` named `name`: exactly, else the one that matches it case-blind. */
-function columnNamed<C extends { name: string }>(
-   columns: readonly C[],
-   name: string,
-): C | undefined {
-   const exact = columns.find((c) => c.name === name);
-   if (exact) return exact;
-   const folded = columns.filter(
-      (c) => c.name.toLowerCase() === name.toLowerCase(),
-   );
-   return folded.length === 1 ? folded[0] : undefined;
-}
 
 /**
  * `table` with a collation read merged in: each column the read names gains
@@ -1344,18 +1334,21 @@ export class ConnectionController {
          // the disconnect while its describe runs on.
          const schema = await runWithQueryTimeout(
             (signal) =>
-               raceStatementAbort(signal, () =>
-                  (
-                     malloyConnection as Connection & {
-                        fetchSelectSchema: (params: {
-                           connection: string;
-                           selectStr: string;
-                        }) => Promise<unknown>;
-                     }
-                  ).fetchSelectSchema({
-                     connection: connectionName,
-                     selectStr: sqlStatement,
-                  }),
+               raceStatementAbort(
+                  signal,
+                  () =>
+                     (
+                        malloyConnection as Connection & {
+                           fetchSelectSchema: (params: {
+                              connection: string;
+                              selectStr: string;
+                           }) => Promise<unknown>;
+                        }
+                     ).fetchSelectSchema({
+                        connection: connectionName,
+                        selectStr: sqlStatement,
+                     }),
+                  malloyConnection.dialectName,
                ),
             getQueryTimeoutMs(),
             clientSignal,
@@ -1596,7 +1589,8 @@ export class ConnectionController {
                   undefined,
                   fileName,
                   duckdbTablePathLiteral(fullFileUrl),
-                  fullFileUrl,
+                  // The answer's source names the file without the attachment's SAS token.
+                  redactLocation(fullFileUrl),
                );
                return { ...table, resource: tablePath };
             }
@@ -2264,10 +2258,13 @@ export class ConnectionController {
       return await runWithQueryTimeout(
          async (signal) => {
             try {
-               const tableName = await raceStatementAbort(signal, () =>
-                  (
-                     malloyConnection as PersistSQLResults
-                  ).manifestTemporaryTable(sqlStatement),
+               const tableName = await raceStatementAbort(
+                  signal,
+                  () =>
+                     (
+                        malloyConnection as PersistSQLResults
+                     ).manifestTemporaryTable(sqlStatement),
+                  malloyConnection.dialectName,
                );
                return { table: JSON.stringify(tableName) };
             } catch (error) {
@@ -2352,6 +2349,10 @@ export class ConnectionController {
       try {
          return await testConnectionConfig(connectionConfig);
       } catch (error) {
+         // This server had no database session for the test: 503
+         // CONNECTION_POOL_EXHAUSTED, never a failed test.
+         const refusal = sessionBrokerRefusal(error);
+         if (refusal) throw refusal;
          // The driver's text is the payload, not a leak: the caller supplied
          // this config and is being told why it does not work. Unlike the
          // 500/502 bodies the mapper generalizes, nothing in scope belongs to
@@ -2362,7 +2363,7 @@ export class ConnectionController {
             // Defence in depth, NOT the redaction point: testConnectionConfig
             // resolves failures into a ConnectionStatus, so this fires only if
             // it throws before its own catch-all (untestable without a module
-            // mock). The redaction that matters is in service/connection.ts.
+            // mock). The redaction that matters is in service/connections/connection.ts.
             errorMessage: redactSecrets(
                `Connection test failed: ${
                   error instanceof Error ? error.message : String(error)

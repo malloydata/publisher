@@ -18,6 +18,7 @@ import {
    DROP_OCCASIONS,
    KEY_CHECK_KINDS,
    KEY_CHECK_OUTCOMES,
+   observeSchedules,
    recordQueryWalk,
    recordAnnotationFindings,
    recordAttributionSkipped,
@@ -28,6 +29,7 @@ import {
    recordBuildPlanComputeDuration,
    recordBuildPlanComputeFailed,
    recordBuildReadBytes,
+   INCREMENTAL_STEP_MECHANISMS,
    recordIncrementalStep,
    recordContractCapture,
    recordIncompatibleDetected,
@@ -97,8 +99,8 @@ import {
    invalidCodes,
    ownedTagCodes,
    parseCodes,
-} from "./service/annotation_placement";
-import { GIVEN_CONTROL_UNKNOWN_KEY_CODE } from "./service/annotation_reader";
+} from "./service/core/annotations/annotation_placement";
+import { GIVEN_CONTROL_UNKNOWN_KEY_CODE } from "./service/core/annotations/annotation_reader";
 import { withoutMetrics } from "./telemetry";
 
 describe("materialization_metrics", () => {
@@ -274,7 +276,10 @@ describe("materialization_metrics", () => {
          "cancelled",
          "swept",
       ]);
-      expect(INCREMENTAL_STEP_REASONS).toHaveLength(17);
+      // 16 (table_rebuilt_since_ledger the newest), plus head_mismatch and
+      // base_snapshot_missing (an extract's), and address_scheme_changed (the
+      // flip's one reseed).
+      expect(INCREMENTAL_STEP_REASONS).toHaveLength(19);
 
       // Each kind builds in one tier: a stored kind in `database`, an extract
       // in `extract`. build_total: failure_class is none for the four other
@@ -288,17 +293,25 @@ describe("materialization_metrics", () => {
       expect([...BUILD_TIERS]).toEqual(["database", "extract"]);
    });
 
-   it("labels an incremental step with its closed reason code", async () => {
+   it("labels an incremental step with its mechanism and its closed reason code, one vocabulary for both", async () => {
       recordIncrementalStep("seed", "no_boundary");
       recordIncrementalStep("delta");
+      recordIncrementalStep("seed", "head_mismatch", "extract");
+      recordIncrementalStep("delta", undefined, "extract");
       expect(
          await harness.collectAttributes(
             "publisher_materialization_incremental_step_total",
          ),
       ).toEqual([
-         { step: "seed", reason: "no_boundary" },
-         { step: "delta", reason: "none" },
+         { mechanism: "stored", step: "seed", reason: "no_boundary" },
+         { mechanism: "stored", step: "delta", reason: "none" },
+         { mechanism: "extract", step: "seed", reason: "head_mismatch" },
+         { mechanism: "extract", step: "delta", reason: "none" },
       ]);
+      expect(INCREMENTAL_STEP_REASONS).toContain("base_snapshot_missing");
+      expect(INCREMENTAL_STEP_REASONS).not.toContain("ledger_unreadable");
+      expect(INCREMENTAL_STEP_REASONS).not.toContain("ledger_unheld");
+      expect([...INCREMENTAL_STEP_MECHANISMS]).toEqual(["stored", "extract"]);
    });
 
    it("labels an annotation finding by its severity", async () => {
@@ -471,7 +484,7 @@ const EMISSIONS: Record<string, () => void> = {
       recordContractCapture("database", "unread"),
    publisher_extract_build_attribution_skipped_total: () =>
       recordAttributionSkipped("tag_failed"),
-   publisher_extract_refusals_total: () => recordExtractRefusal("expired"),
+   publisher_extract_refusals_total: () => recordExtractRefusal("refused"),
    publisher_materialization_eligibility_refused_total: () =>
       recordEligibilityRefused("authorize"),
    publisher_extract_column_type_mismatch_total: () =>
@@ -493,9 +506,18 @@ const EMISSIONS: Record<string, () => void> = {
    publisher_served_copy_compile_duration_ms: () =>
       recordServedCopyCompile("served", "worker", "compiled", 12),
    publisher_materialization_pin_excluded_total: () =>
-      recordPinExcluded("stale"),
+      recordPinExcluded("expired"),
    publisher_materialization_simulation_reads_total: () =>
       recordSimulationReads("timed_out", 2),
+   publisher_materialization_schedules: () =>
+      observeSchedules(() => ({
+         armed: 1,
+         due: 0,
+         held: 0,
+         stuck: 0,
+         disarmed: 0,
+         failing: 0,
+      })),
 };
 
 /** Every instrument name `materialization_metrics.ts` passes to a lazy constructor. */
@@ -504,9 +526,11 @@ function declaredInstruments(): string[] {
       path.join(__dirname, "materialization_metrics.ts"),
       "utf8",
    );
-   return [...text.matchAll(/lazy(?:Counter|Histogram)\(\s*"([a-z_]+)"/g)].map(
-      (m) => m[1],
-   );
+   return [
+      ...text.matchAll(
+         /(?:lazy(?:Counter|Histogram)|createObservableGauge)\(\s*"([a-z_]+)"/g,
+      ),
+   ].map((m) => m[1]);
 }
 
 describe("every materialization instrument", () => {
@@ -617,6 +641,7 @@ describe("the routing and bind label vocabularies", () => {
          "missing_table",
          "unquotable_name",
          "connection_mismatch",
+         "address_moved",
          "compile_failed",
          "column_types",
          "no_declaration",
@@ -730,9 +755,21 @@ describe("labels filled from runtime values", () => {
          .filter(([, why]) => why === PLAN_WARNING)
          .map(([c]) => c);
       expect(planWarnings).toEqual([GATE_FIELD_THROUGH_JOIN_NO_FRESHNESS_CODE]);
+      // The freshness checks are planner package warnings too, written in
+      // plan/freshness_checks.ts and listed through the package's
+      // warnings, never annotationFindingWarnings.
+      const freshnessChecks = Object.entries(OTHER_WARNING_CODES)
+         .filter(([, why]) => why === FRESHNESS_CHECK)
+         .map(([c]) => c);
+      expect(freshnessChecks).toHaveLength(7);
       const { literals } = codeSites();
       for (const [code, why] of Object.entries(OTHER_WARNING_CODES)) {
-         if (why === SET_ASIDE || why === PLAN_WARNING) continue;
+         if (
+            why === SET_ASIDE ||
+            why === PLAN_WARNING ||
+            why === FRESHNESS_CHECK
+         )
+            continue;
          for (const file of literals.get(code) ?? []) {
             expect([code, COUNTED_PRODUCER.test(file)]).toEqual([code, false]);
          }
@@ -825,7 +862,7 @@ describe("the rebind, read, retry, plan, verdict, compile, pin and simulation si
          "exhausted",
       ]);
       expect([...COMPILE_PLACES]).toEqual(["worker", "inline"]);
-      expect([...PIN_EXCLUSION_REASONS]).toEqual(["stale"]);
+      expect([...PIN_EXCLUSION_REASONS]).toEqual(["expired"]);
       expect([...SIMULATION_READ_OUTCOMES]).toEqual([
          "read",
          "failed",
@@ -996,7 +1033,7 @@ const CODE_FAMILY =
 
 /** The producers of the findings the metric counts: the readers, the `#(column)` and index checks, the `query_metadata` reader and the planners. */
 const COUNTED_PRODUCER =
-   /^service\/(?:annotation_reader|annotation_near_miss|column_note|dbmeta_note|index_note|filter|materialization\/domain\/query_metadata_group)\.ts$|^service\/materialization\/plan\//;
+   /^service\/(?:core\/annotations\/(?:annotation_reader|column_note|dbmeta_note|index_note)|model\/annotation_near_miss|governance\/filter|materialization\/domain\/query_metadata_group)\.ts$|^service\/materialization\/plan\//;
 
 const SET_ASIDE =
    "a counted producer writes it, and Package.annotationFindingWarnings leaves it out";
@@ -1007,6 +1044,10 @@ const RUN_CHECK = "an incremental build's check, found by a run";
 const BOUND = "a warning on what is bound, found by a build or a bind";
 const PLAN_WARNING =
    "a planner's package warning, listed beside the findings, not one of them";
+const HOST_INPUT_DEPRECATION =
+   "a deprecated host input's log and run-metadata code, not a package warning";
+const FRESHNESS_CHECK =
+   "a freshness check's package warning (plan/freshness_checks.ts), about how settings fit together";
 
 /**
  * The codes a producer writes that the annotation-findings metric never
@@ -1016,6 +1057,9 @@ const PLAN_WARNING =
 const OTHER_WARNING_CODES: Readonly<Record<string, string>> = {
    "incremental-shared-address": SET_ASIDE,
    "deprecated-malloynb-notebook": DEPRECATION,
+   // A deprecated host input (0.28.0, refusal planned for 0.29.0): logged
+   // once per lineage and counted in publisher_deprecated_usage_total.
+   "deprecated-stored-entry-without-generation": HOST_INPUT_DEPRECATION,
    "materialization-unreachable": SERVE_VERDICT,
    "materialization-connection-cannot-hold-table": SERVE_VERDICT,
    "materialization-contract-missing": SERVE_VERDICT,
@@ -1029,6 +1073,17 @@ const OTHER_WARNING_CODES: Readonly<Record<string, string>> = {
    "materialize-reads-current-time": BOUND,
    "rollup-join-one-key-repeated": BOUND,
    "gate-field-through-join-no-freshness": PLAN_WARNING,
+   // The freshness checks (plan/freshness_checks.ts): package warnings
+   // about how a package's freshness settings fit together.
+   "freshness-schedule-with-window": FRESHNESS_CHECK,
+   "freshness-reader-fresher-than-input": FRESHNESS_CHECK,
+   "freshness-key-on-follower": FRESHNESS_CHECK,
+   "freshness-shared-table-mismatch": FRESHNESS_CHECK,
+   "freshness-max-below-window": FRESHNESS_CHECK,
+   "freshness-fallback-not-allowed": FRESHNESS_CHECK,
+   "freshness-max-below-schedule-gap": FRESHNESS_CHECK,
+   "materialization-key-unknown":
+      "a publisher.json check on the package's warnings, not an annotation",
    "materialization-plan-rederive-failed":
       "a re-derivation of the build plan a run asked for that failed",
 };
@@ -1039,22 +1094,24 @@ const OTHER_WARNING_CODES: Readonly<Record<string, string>> = {
  * (checked where they are), so each writes its `persist-` code alone.
  */
 const TEMPLATED: Readonly<Record<string, readonly string[]>> = {
-   'service/annotation_reader.ts: `${route === "@" ? "persist" : route}-retired-key`':
+   'service/core/annotations/annotation_reader.ts: `${route === "@" ? "persist" : route}-retired-key`':
       ["persist-retired-key", "materialize-retired-key"],
-   "service/annotation_reader.ts: `${routeCodeWord(route)}-unknown-key`": [
-      "persist-unknown-key",
-      "column-unknown-key",
-      "materialize-unknown-key",
-   ],
-   "service/annotation_placement.ts: `${routeCodeWord(route)}-invalid`":
+   "service/core/annotations/annotation_reader.ts: `${routeCodeWord(route)}-unknown-key`":
+      ["persist-unknown-key", "column-unknown-key", "materialize-unknown-key"],
+   "service/core/annotations/annotation_placement.ts: `${routeCodeWord(route)}-invalid`":
       invalidCodes(),
-   "service/annotation_placement.ts: `${routeCodeWord(route)}-unparseable`":
+   "service/core/annotations/annotation_placement.ts: `${routeCodeWord(route)}-unparseable`":
       parseCodes(),
-   "service/annotation_reader.ts: `deprecated-${word}`":
+   // assertNoEmptyGates: a gate note with no condition, on either gate route.
+   "service/governance/authorize.ts: `${routeCodeWord(route)}-invalid`": [
+      "authorize-invalid",
+      "access-filter-invalid",
+   ],
+   "service/core/annotations/annotation_reader.ts: `deprecated-${word}`":
       deprecatedRouteCodes().filter((c) => c.startsWith("deprecated-")),
-   "service/annotation_reader.ts: `${word}-retired`":
+   "service/core/annotations/annotation_reader.ts: `${word}-retired`":
       deprecatedRouteCodes().filter((c) => c.endsWith("-retired")),
-   'service/annotation_reader.ts: `${tag.replaceAll("_", "-")}-unknown-key`':
+   'service/core/annotations/annotation_reader.ts: `${tag.replaceAll("_", "-")}-unknown-key`':
       ownedTagCodes().filter((c) => c !== GIVEN_CONTROL_UNKNOWN_KEY_CODE),
 };
 
@@ -1093,9 +1150,19 @@ function sourceFiles(): Map<string, string> {
          continue;
       }
       const text = readFileSync(path.join(__dirname, file), "utf8")
-         .split("\n")
+         .split(/\r?\n/)
          .filter((line) => !/^\s*(?:\/\/|\/\*|\*)/.test(line))
+         // A deprecation register row's id (`id: "persist-origin"`) names the
+         // row, not a finding code; its warning codes are still read.
+         .filter(
+            (line) =>
+               file !== "deprecations/registry.ts" || !/^\s*id: "/.test(line),
+         )
          .map((line) => line.replace(/\s\/\/\s.*$/, ""))
+         // So does the id a guard's generic refusal is read by.
+         .map((line) =>
+            line.replace(/guardRefusal\("[^"]*"\)/g, "guardRefusal()"),
+         )
          .join("\n");
       out.set(file, text);
    }

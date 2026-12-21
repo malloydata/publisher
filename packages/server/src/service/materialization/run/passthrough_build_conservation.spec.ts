@@ -8,8 +8,8 @@ import { tmpdir } from "node:os";
 import * as path from "path";
 import type { components } from "../../../api";
 import { installSettings } from "../../../test_helpers/settings_env";
-import { storageDestinationRoot } from "../../connection_config";
-import type { FederatedSourceType } from "../../dialects";
+import { storageDestinationRoot } from "../../connections/connection_config";
+import type { FederatedSourceType } from "../../connections/types";
 import {
    buildGeneration,
    issuePassthroughRead,

@@ -3,40 +3,13 @@
 
 import { describe, expect, it } from "bun:test";
 import type { components } from "../../api";
-import {
-   databricksHostName,
-   databricksNameParts,
-   databricksSettingName,
-} from "./databricks_names";
+import { databricksHostName } from "./databricks_names";
 import { unqualifiedRead } from "./extract_binding";
 import { connectionIdentityOf } from "./extract_connection_identity";
 
 type ApiConnection = components["schemas"]["Connection"];
 
 describe("Databricks names", () => {
-   it("splits a table path by its backtick rules and lower-cases every part", () => {
-      expect(databricksNameParts("Main.Sales.Orders")).toEqual([
-         "main",
-         "sales",
-         "orders",
-      ]);
-      expect(databricksNameParts("`my.cat`.`Sales`.t")).toEqual([
-         "my.cat",
-         "sales",
-         "t",
-      ]);
-      expect(databricksNameParts('"main".sales.t')).toBeUndefined();
-      expect(databricksNameParts("main..t")).toBeUndefined();
-   });
-
-   it("reads a default catalog or schema as the one name it is, else as written", () => {
-      expect(databricksSettingName("Sales")).toBe("sales");
-      expect(databricksSettingName("`Sales`")).toBe("sales");
-      expect(databricksSettingName("my-cat")).toEqual({ raw: "my-cat" });
-      expect(databricksSettingName(" ")).toBeUndefined();
-      expect(databricksSettingName(undefined)).toBeUndefined();
-   });
-
    it("reads a workspace host as the workspace, whatever its spelling", () => {
       for (const host of [
          "adb-1.azuredatabricks.net",

@@ -19,14 +19,12 @@
  */
 
 import type { BuildTarget, PersistSource } from "@malloydata/malloy";
-import {
-   plannedModelDefOf,
-   sourceDefOf,
-} from "../../governance/ir/compiled_model";
+import { plannedModelDefOf, sourceDefOf } from "../../model/ir/compiled_model";
 import type { SourceBuild } from "../domain/compiled_build_plan";
+import { authorModelOfGenerated } from "../domain/table_name";
+import { mkSourceID, parseSourceID } from "../../core/source_identity";
 import { reachableSourceIDs } from "../text/source_map";
 
-/** What a planned table's definition reads. */
 interface TableReads {
    /**
     * Every sourceID its definition reaches ({@link reachableSourceIDs}), or
@@ -38,7 +36,6 @@ interface TableReads {
 /** Each compiled source's reads: a compiled source never changes. */
 const readsBySource = new WeakMap<PersistSource, TableReads>();
 
-/** {@link TableReads} of `source`, walked on first use. */
 function tableReadsOf(source: PersistSource): TableReads {
    let reads = readsBySource.get(source);
    if (!reads) {
@@ -82,6 +79,44 @@ export function targetUpstreams(
       const read = ids.filter((id) => reached.has(id));
       return read.length > 0 ? read : ids;
    });
+}
+
+/**
+ * The author's sourceID a source declared in a generated file stands for: a
+ * build copy (`daily@m.malloy.1.materialize-build.malloy`) or a chain copy
+ * (`counts@c.malloy.m.malloy.0.materialize-chain.malloy`) declares the
+ * author's source again, re-rooted on its build source, so reaching it reads
+ * that source's table. Any other sourceID is unchanged.
+ */
+function authorSourceIDOf(sourceID: string): string {
+   const parsed = parseSourceID(sourceID);
+   if (!parsed) return sourceID;
+   const slash = parsed.url.lastIndexOf("/");
+   const file = parsed.url.slice(slash + 1);
+   const author = authorModelOfGenerated(file);
+   return author === undefined || author === file
+      ? sourceID
+      : mkSourceID(parsed.name, parsed.url.slice(0, slash + 1) + author);
+}
+
+/**
+ * The planned upstreams among `reached`, each named as planned: a sourceID
+ * declared in a generated file reads as its author's
+ * ({@link authorSourceIDOf}). A stored parent's build copy, and a joined
+ * stored side's, import their build sources from generated files, so a
+ * downstream that reads the parent reaches the side only there.
+ */
+function plannedReads(
+   reached: ReadonlySet<string> | undefined,
+   upstreamIDs: ReadonlySet<string>,
+): string[] {
+   return [
+      ...new Set(
+         [...(reached ?? [])].map((id) =>
+            upstreamIDs.has(id) ? id : authorSourceIDOf(id),
+         ),
+      ),
+   ].filter((id) => upstreamIDs.has(id));
 }
 
 /** A planned table, as {@link withReadEdges} reads it. */
@@ -131,7 +166,7 @@ interface EdgedTable {
  * place, so the render falls through to `pc`'s table only while `pb`'s is
  * missing. Same-placement twins it reaches (one compiler key, one place)
  * all keep their edges: a run fills the key with whichever reached twin's
- * entry it files last (`manifestForCompiler`), so the build may read any of
+ * entry it files last (`fileForCompiler`), so the build may read any of
  * them, and an edge to each only orders the run and bounds the table's
  * freshness.
  */
@@ -184,10 +219,12 @@ export function withReadEdges<T extends EdgedTable>(
       const first =
          table?.materialize === undefined
             ? []
-            : [...(tableReadsOf(table.source).reached ?? [])].filter(
+            : plannedReads(
+                 tableReadsOf(table.source).reached,
+                 upstreamIDs,
+              ).filter(
                  (id) =>
                     id !== sourceID &&
-                    upstreamIDs.has(id) &&
                     !reads.includes(id) &&
                     readsTable(table, id, reads),
               );

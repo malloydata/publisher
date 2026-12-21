@@ -32,20 +32,34 @@ import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import type { components } from "../../api";
 import { errorCodeOf } from "../../error_code";
 import { mixedKeyTypes } from "./run/key_type_probe";
-import { connectionConfigOf, remoteConnectionTypeOf } from "../connection_type";
-import { forwardedTableCollations, forwardedTableStats } from "../db_utils";
-import { DUCKLAKE } from "../dialects/ducklake";
-import { PUBLISHER } from "../dialects/publisher";
-import { TablePath } from "../quoting";
+import {
+   connectionConfigOf,
+   remoteConnectionTypeOf,
+} from "../connections/connection_type";
+import {
+   forwardedTableCollations,
+   forwardedTableStats,
+} from "../connections/db_utils";
+import { DUCKLAKE } from "../connections/types/ducklake";
+import { PUBLISHER } from "../connections/types/publisher";
+import { TablePath } from "../core/quoting";
 import {
    contractKeyName,
    type ContractKeyCheck,
 } from "./domain/column_contract";
 import { capabilitiesOf } from "./domain/dialect";
 import { upstreamTableKey } from "./domain/upstream_schemas";
-import type { GrainJoinKeyCheck } from "./domain/table_plans";
 import { upstreamTablesOf } from "./plan/addressing";
-import { pairLeafKeyChecksOf } from "./run/inline_uniqueness";
+import {
+   assertInlinedJoinsUnique,
+   InlinedJoinNotUniqueError,
+   keyCollationReader,
+   pairLeafKeyChecksOf,
+} from "./run/inline_uniqueness";
+import {
+   rollupKeyChecksRun,
+   rollupStoredBaseIDs,
+} from "./run/rollup_key_checks";
 import type { RunPlan } from "./run/run_plan";
 import { readTableStats, type TableStats } from "./run/table_metadata_read";
 import type { Collation } from "./domain/collation";
@@ -54,7 +68,7 @@ import { probeSelect } from "./run/warehouse_sql";
 import { fromSubselect } from "./subselect";
 import { packageRelativeSourceID } from "./text/read_text";
 import type { HostCollationReader } from "./serve/source_capability";
-import { runSQLBounded } from "../bounded_sql";
+import { runSQLBounded } from "../core/bounded_sql";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -100,8 +114,8 @@ interface Memo {
  * code: the caller (the environment) logs it ({@link simulationNoteMessage}).
  * A read step (`describe`, `collations`, `key_check`, `stats`) leaves the fact
  * or key it would have given unknown; a table step (`render`, `pair_leaf`,
- * `upstream_not_built`) leaves the table out of the prediction, so its source
- * is predicted answered live.
+ * `inline_join`, `upstream_not_built`) leaves the table out of the
+ * prediction, so its source is predicted answered live.
  */
 export interface SimulationNote {
    step:
@@ -111,6 +125,7 @@ export interface SimulationNote {
       | "key_check"
       | "stats"
       | "pair_leaf"
+      | "inline_join"
       | "upstream_not_built";
    sourceName: string;
    code: string;
@@ -128,6 +143,8 @@ export function simulationNoteMessage(note: SimulationNote): string {
          return "Simulated materialization could not render a table's build SQL; the table is not predicted, and its source is predicted answered live";
       case "pair_leaf":
          return "Simulated materialization predicts a run would refuse a table: a pair table it builds over is predicted to fail its leaf key check, so the table is not predicted and its source is predicted answered live";
+      case "inline_join":
+         return "Simulated materialization predicts a run would refuse a table: an inlined join_one's key is predicted to repeat, or its key cannot be proved to compare alike, so the table is not predicted and its source is predicted answered live";
       case "upstream_not_built":
          return "Simulated materialization predicts a run would refuse a table: a stored upstream it builds over is not predicted built, so the table is not predicted and its source is predicted answered live";
       default:
@@ -222,8 +239,6 @@ interface PlannedKeyCheck {
    contractKey: string;
    level: NonNullable<ContractKeyCheck["level"]>;
    keyColumn: string;
-   /** The connection it runs on; the table's own when absent. */
-   connectionName?: string;
    /** The check's SQL: one row when the key repeats. */
    sql: string;
    /**
@@ -256,35 +271,32 @@ export type PredictedKey =
         check?: undefined;
      };
 
-/** The rollup plan's checks a build runs over the rollup's base. */
+/**
+ * The rollup plan's checks a build of `table` runs, on the table's
+ * connection: the run's own list (rollupKeyChecksRun), with the stored
+ * upstream the run's build reads when its plan builds it over one.
+ */
 function rollupChecks(
    runPlan: RunPlan,
-   sourceID: string,
+   table: Pick<PredictedTable, "sourceID" | "connectionName">,
    relative: (sourceID: string) => string,
 ): PlannedKeyCheck[] {
-   const rollup = runPlan.tables[sourceID]?.rollup as
-      | {
-           keyCheck?: { keyColumn: string; sql: string };
-           grainJoinKeyChecks?: GrainJoinKeyCheck[];
-           parentKeyChecks?: {
-              sourceID: string;
-              keyColumn: string;
-              connectionName: string | undefined;
-              sql: string;
-           }[];
-        }
-      | undefined;
-   if (!rollup) return [];
+   const checks = rollupKeyChecksRun(runPlan, table.sourceID, {
+      connectionName: table.connectionName,
+      ...(rollupStoredBaseIDs(runPlan, table.sourceID)
+         ? { upstreamReuse: "reused" as const }
+         : {}),
+   });
    const out: PlannedKeyCheck[] = [];
-   if (rollup.keyCheck) {
+   if (checks.own) {
       out.push({
-         contractKey: contractKeyName("rollup", "", rollup.keyCheck.keyColumn),
+         contractKey: contractKeyName("rollup", "", checks.own.keyColumn),
          level: "rollup",
-         keyColumn: rollup.keyCheck.keyColumn,
-         sql: rollup.keyCheck.sql,
+         keyColumn: checks.own.keyColumn,
+         sql: checks.own.sql,
       });
    }
-   for (const check of rollup.grainJoinKeyChecks ?? []) {
+   for (const check of checks.grainJoins) {
       out.push({
          contractKey: contractKeyName(
             "grain_join",
@@ -293,14 +305,11 @@ function rollupChecks(
          ),
          level: "grain_join",
          keyColumn: check.keyColumn,
-         ...(check.connectionName
-            ? { connectionName: check.connectionName }
-            : {}),
          sql: check.sql,
          ...(check.keyTypesSql ? { keyTypesSql: check.keyTypesSql } : {}),
       });
    }
-   for (const check of rollup.parentKeyChecks ?? []) {
+   for (const check of checks.parents) {
       out.push({
          contractKey: contractKeyName(
             "parent",
@@ -309,9 +318,6 @@ function rollupChecks(
          ),
          level: "parent",
          keyColumn: check.keyColumn,
-         ...(check.connectionName
-            ? { connectionName: check.connectionName }
-            : {}),
          sql: check.sql,
       });
    }
@@ -327,7 +333,7 @@ function plannedKeyChecks(
    const relative = (sourceID: string) =>
       packageRelativeSourceID(packagePath, sourceID);
    const plan = runPlan.tables[table.sourceID];
-   const out = rollupChecks(runPlan, table.sourceID, relative);
+   const out = rollupChecks(runPlan, table, relative);
    for (const leaf of pairLeafKeyChecksOf(plan?.materialize)) {
       out.push({
          contractKey: leaf.contractKey,
@@ -340,15 +346,25 @@ function plannedKeyChecks(
 }
 
 /**
- * The one aggregate a key prediction runs: counts, never a key value,
- * wrapped so every driver hands its columns back by name
- * ({@link probeSelect}: Postgres's driver keeps only a `row` column).
+ * How many rows a check's `sql` finds, by the one aggregate a prediction
+ * runs: counts, never a key value, wrapped so every driver hands its columns
+ * back by name ({@link probeSelect}: Postgres's driver keeps only a `row`
+ * column).
  */
-function countSQL(check: PlannedKeyCheck, dialect: string): string {
-   return probeSelect(
-      dialect,
-      `SELECT COUNT(*) AS found ${fromSubselect(check.sql, "key_check")}`,
+async function countFound(
+   connection: MalloyConnection,
+   sql: string,
+   abortSignal: AbortSignal,
+): Promise<number> {
+   const result = await runSQLBounded(
+      connection,
+      probeSelect(
+         connection.dialectName,
+         `SELECT COUNT(*) AS found ${fromSubselect(sql, "key_check")}`,
+      ),
+      { abortSignal },
    );
+   return numberIn((result.rows[0] ?? {}) as Record<string, unknown>, "found");
 }
 
 /** A row's number in `column`, read case-blind (a warehouse may fold it). */
@@ -397,17 +413,13 @@ async function countKey(
          if (typed.value) return { unique: false, counts: {} };
       }
       const bounded = await budget.run((abortSignal) =>
-         runSQLBounded(connection, countSQL(check, connection.dialectName), {
-            abortSignal,
-         }),
+         countFound(connection, check.sql, abortSignal),
       );
       if ("timedOut" in bounded) {
          failed(TIMED_OUT);
          return bounded.started ? TIMED_OUT : "unread";
       }
-      const result = bounded.value;
-      const row = (result.rows[0] ?? {}) as Record<string, unknown>;
-      const found = numberIn(row, "found");
+      const found = bounded.value;
       return { unique: found === 0, counts: { found } };
    } catch (err) {
       failed(errorCodeOf(err));
@@ -432,9 +444,8 @@ export async function predictKeys(
 ): Promise<PredictedKey[]> {
    const out: PredictedKey[] = [];
    for (const check of plannedKeyChecks(table, runPlan, context.packagePath)) {
-      const connection = runPlan.connections.get(
-         check.connectionName ?? table.connectionName,
-      );
+      // Every check a build runs runs on the table's own connection.
+      const connection = runPlan.connections.get(table.connectionName);
       if (!connection) continue;
       const address = table.address;
       const counted = await context.cache.memo(
@@ -462,6 +473,107 @@ export async function predictKeys(
       );
    }
    return out;
+}
+
+/** Why a run refuses a table for its inlined join_ones, as its note says it. */
+export interface InlineRefusal {
+   /** The run's SourceFailure code (`inlined_join_not_unique`). */
+   code: string;
+   message: string;
+}
+
+/**
+ * Why a run would refuse the build of `table` for its inlined join_ones:
+ * the run's own check (`assertInlinedJoinsUnique`), with each check's rows
+ * counted rather than read. Undefined when every check passes, or when a
+ * read it needs did not answer (noted): the run's verdict is then not
+ * knowable locally, and the table is predicted built. Kept by table address
+ * until a reload, as a key count is.
+ */
+export async function predictInlineRefusal(
+   table: Pick<PredictedTable, "address" | "sourceID" | "sourceName">,
+   connectionName: string,
+   runPlan: RunPlan,
+   context: { cache: Memo; note: Note; budget: ReadBudget },
+): Promise<InlineRefusal | undefined> {
+   const plan = runPlan.tables[table.sourceID]?.materialize;
+   const checks = (plan?.uniquenessChecks ?? []).filter((c) => !c.recordOnly);
+   if (!plan || (checks.length === 0 && !plan.keyTypeProbe)) return undefined;
+   const connection = runPlan.connections.get(connectionName);
+   if (!connection) return undefined;
+   const { address } = table;
+   const failed = (code: string) =>
+      context.note({ step: "key_check", sourceName: table.sourceName, code });
+   const verdict = await context.cache.memo(
+      `inline\u0000${address}\u0000${checks.map((c) => c.sql).join("\u0000")}`,
+      async (): Promise<
+         { refused?: InlineRefusal } | typeof TIMED_OUT | "unread"
+      > => {
+         try {
+            const bounded = await context.budget.run(async (abortSignal) => {
+               // One budget covers every read the check makes, so each
+               // starts only while it holds: a check that ran out of time
+               // issues no further read after the prediction moved on.
+               const live = <T>(read: () => Promise<T>): Promise<T> => {
+                  abortSignal.throwIfAborted();
+                  return read();
+               };
+               const collations = keyCollationReader(
+                  connectionName,
+                  connection,
+               );
+               try {
+                  // Over the joined source as compiled (no `storedJoin`):
+                  // a run whose build reads the joined source's stored
+                  // table checks that table instead.
+                  await assertInlinedJoinsUnique(
+                     plan,
+                     {
+                        runSQL: (sql, options) =>
+                           live(() =>
+                              connection.runSQL(sql, {
+                                 ...options,
+                                 abortSignal,
+                              }),
+                           ),
+                     },
+                     undefined,
+                     undefined,
+                     {
+                        tables: (paths) => live(() => collations.tables(paths)),
+                        instanceCompareBytes: () =>
+                           live(() => collations.instanceCompareBytes()),
+                     },
+                     (sql) =>
+                        live(
+                           async () =>
+                              (await countFound(connection, sql, abortSignal)) >
+                              0,
+                        ),
+                  );
+                  return {};
+               } catch (err) {
+                  if (!(err instanceof InlinedJoinNotUniqueError)) throw err;
+                  return {
+                     refused: { code: errorCodeOf(err), message: err.message },
+                  };
+               }
+            });
+            if ("timedOut" in bounded) {
+               failed(TIMED_OUT);
+               return bounded.started ? TIMED_OUT : "unread";
+            }
+            return bounded.value;
+         } catch (err) {
+            failed(errorCodeOf(err));
+            return "unread";
+         }
+      },
+      // A check that never started or failed is asked again next time; one
+      // that ran out of time is kept, unread, until a reload.
+      (verdict) => verdict !== "unread",
+   );
+   return typeof verdict === "object" ? verdict.refused : undefined;
 }
 
 /**

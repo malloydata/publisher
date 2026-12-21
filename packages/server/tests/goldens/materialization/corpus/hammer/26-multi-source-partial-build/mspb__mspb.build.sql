@@ -5,8 +5,8 @@
 -- ==== source by_date
 -- sourceID: by_date@<hammer>/mspb/mspb.malloy
 -- connection: orders_pg
--- sourceEntityId: 07ebf3a9abb46395ca8a2e271fbb60730ecea03beb9c8ca3288351f7d1494bd9
--- compiler key: 07ebf3a9abb46395ca8a2e271fbb60730ecea03beb9c8ca3288351f7d1494bd9 (the sourceEntityId)
+-- sourceEntityId: 5742e09d03d26df39c9e547c8fb9917a5d38d3fb4cfd5c20e1fd595d6743a8d3
+-- compiler key: 07ebf3a9abb46395ca8a2e271fbb60730ecea03beb9c8ca3288351f7d1494bd9
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -24,8 +24,8 @@ FROM __stage0 as base
 -- ==== source by_region
 -- sourceID: by_region@<hammer>/mspb/mspb.malloy
 -- connection: orders_pg
--- sourceEntityId: 701e5f6d65b01eda3e55c87a5027df91f2dafa0fc103e0b07754fde992ef2231
--- compiler key: 701e5f6d65b01eda3e55c87a5027df91f2dafa0fc103e0b07754fde992ef2231 (the sourceEntityId)
+-- sourceEntityId: 7ccae506ab9ea8f543bcedd2d60d98167cd8e6826479c223d3f6ba5d1955adea
+-- compiler key: 701e5f6d65b01eda3e55c87a5027df91f2dafa0fc103e0b07754fde992ef2231
 -- build SQL:
 WITH __stage0 AS (
   SELECT 

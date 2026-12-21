@@ -3,8 +3,8 @@
 
 // The upgrade test's report (hammer/upgrade/run.ts writes it as
 // upgrade-report.json) and its Markdown rendering for a CI job summary
-// (hammer/upgrade/summary.ts). Read by tooling that posts a nightly result, so
-// the shape is versioned and only grows.
+// (hammer/upgrade/summary.ts). Read by tooling that posts a gate or nightly
+// result, so the shape is versioned and only grows.
 
 export interface UpgradeCheck {
    phase: string;
@@ -37,10 +37,31 @@ export interface UpgradeReport {
          before?: ProbeRecord;
          after?: ProbeRecord;
          afterRebuild?: ProbeRecord;
+         /** The released server again, on the data this tree wrote. */
+         afterDowngrade?: ProbeRecord;
       }
    >;
+   /**
+    * The downgrade step: the released server started again on the data this
+    * tree wrote. Absent in reports from before the step existed.
+    */
+   downgrade?: DowngradeResult;
    /** What the test saw but does not assert (see run.ts's header). */
    notes: string[];
+}
+
+export interface DowngradeResult {
+   /** `not run` when the upgrade itself failed first. */
+   status: "passed" | "failed" | "skipped" | "not run";
+   /** Why it was skipped or not run. */
+   reason?: string;
+}
+
+/** The downgrade outcome in one line, for a status description and a summary. */
+export function downgradeLine(d: DowngradeResult | undefined): string {
+   if (!d) return "not run";
+   const status = d.status === "failed" ? "FAILED" : d.status;
+   return d.reason ? `${status}: ${d.reason}` : status;
 }
 
 /**
@@ -73,6 +94,11 @@ export function renderUpgradeMarkdown(r: UpgradeReport): string {
          `${(r.durationMs / 60_000).toFixed(1)} min. Released server: ` +
          `@malloy-publisher/server@${from}.`,
    ];
+   if (r.downgrade)
+      lines.push(
+         "",
+         `Downgrade back to ${from} on the data main wrote: ${mdText(downgradeLine(r.downgrade), 200)}.`,
+      );
    if (r.harnessError)
       lines.push("", `**Harness error:** ${mdText(r.harnessError, 1000)}`);
    if (failed.length) {
@@ -84,14 +110,14 @@ export function renderUpgradeMarkdown(r: UpgradeReport): string {
    }
    lines.push(
       "",
-      "| Probe | Route | Before | After | After rebuild |",
-      "| --- | --- | --- | --- | --- |",
+      "| Probe | Route | Before | After | After rebuild | After downgrade |",
+      "| --- | --- | --- | --- | --- | --- |",
    );
    const tier = (x?: ProbeRecord): string =>
       !x ? "–" : x.error ? "error" : mdText(x.servedFrom ?? "not reported", 40);
    for (const [id, p] of Object.entries(r.probes)) {
       lines.push(
-         `| ${mdText(id, 60)} | ${mdText(p.route, 80)} | ${tier(p.before)} | ${tier(p.after)} | ${tier(p.afterRebuild)} |`,
+         `| ${mdText(id, 60)} | ${mdText(p.route, 80)} | ${tier(p.before)} | ${tier(p.after)} | ${tier(p.afterRebuild)} | ${tier(p.afterDowngrade)} |`,
       );
    }
    if (r.notes.length) {

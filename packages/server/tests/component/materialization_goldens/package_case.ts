@@ -26,9 +26,9 @@
  */
 
 import type { GivenValue } from "@malloydata/malloy";
-import { unrecordedAudit } from "../../../src/service/access_record";
+import { unrecordedAudit } from "../../../src/service/governance/access_record";
 import { compilePackageBuildPlan } from "../../../src/service/materialization/plan/build_plan_compile";
-import { QueryPrivileges } from "../../../src/service/model_query_request";
+import { QueryPrivileges } from "../../../src/service/query/model_query_request";
 import {
    rowDifference,
    type Row,
@@ -43,6 +43,7 @@ import {
 } from "../../../src/test_helpers/conformance/package_runner";
 import {
    addressesOf,
+   fixedTextAddresses,
    GeneratedFiles,
    internalPlans,
    learnAddresses,
@@ -146,7 +147,17 @@ export async function runCase(c: GoldenCase): Promise<CaseGoldens> {
                planError =
                   error instanceof Error ? error.message : String(error);
             }
-            addresses = compiled ? addressesOf(compiled) : [];
+            // Each address under fixed connection identities: the same on
+            // every machine, whatever path the package's sandbox reads.
+            addresses = compiled
+               ? addressesOf(
+                    compiled,
+                    await fixedTextAddresses(
+                       compiled,
+                       await pkg.storedAddressPort(),
+                    ),
+                 )
+               : [];
             learnAddresses(normalizer, addresses);
 
             plan = {

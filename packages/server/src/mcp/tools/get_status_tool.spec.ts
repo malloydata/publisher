@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "bun:test";
 import { registerGetStatusTool } from "./get_status_tool";
-import type { EnvironmentStore } from "../../service/environment_store";
+import type { EnvironmentStore } from "../../service/server_root/environment_store";
 import type { PackageUrlScope } from "../package_scope";
 
 type Content = Array<{
@@ -43,6 +43,7 @@ describe("get_status", () => {
                frozenConfig: false,
                operationalState: "serving",
                version: "9.9.9",
+               bootId: "boot-1",
                environments: [
                   {
                      name: "local",
@@ -66,6 +67,7 @@ describe("get_status", () => {
          operationalState: "serving",
          initialized: true,
          version: "9.9.9",
+         bootId: "boot-1",
          environments: [{ name: "local", packages: ["spotify"] }],
          loadErrors: [
             {
@@ -169,6 +171,27 @@ describe("get_status", () => {
       expect(parse(result).error).toBe(
          "Resource not found: package 'nope' in environment 'local'",
       );
+      expect(parse(result).reason).toBe("PACKAGE_NOT_FOUND");
+   });
+
+   it("on a package URL naming an environment that is not served, answers ENVIRONMENT_NOT_FOUND", async () => {
+      const handler = captureHandler(
+         {
+            getStatus: async () =>
+               ({
+                  initialized: true,
+                  operationalState: "serving",
+                  version: "9.9.9",
+                  environments: [
+                     { name: "local", packages: [{ name: "orders" }] },
+                  ],
+               }) as never,
+         },
+         { environment: "elsewhere", package: "orders" },
+      );
+      const result = await handler();
+      expect(result.isError).toBe(true);
+      expect(parse(result).reason).toBe("ENVIRONMENT_NOT_FOUND");
    });
 
    it("on a package URL, names a package on its first load in `loading`, from the snapshot it checked", async () => {
@@ -318,5 +341,42 @@ describe("get_status", () => {
             ],
          },
       ]);
+   });
+
+   it("passes the scheduler's counts through, and leaves them off a package URL", async () => {
+      const materializationScheduler = {
+         enabled: true,
+         intervalMs: 60_000,
+         maxRuns: 4,
+         inFlight: 1,
+         schedules: {
+            armed: 2,
+            due: 0,
+            held: 1,
+            stuck: 0,
+            disarmed: 1,
+            failing: 0,
+         },
+      };
+      const store = {
+         getStatus: async () =>
+            ({
+               initialized: true,
+               operationalState: "serving",
+               environments: [{ name: "local", packages: [{ name: "pkg" }] }],
+               materializationScheduler,
+            }) as never,
+      };
+      const payload = parse(await captureHandler(store)());
+      expect(payload.materializationScheduler).toEqual(
+         materializationScheduler,
+      );
+      const scoped = parse(
+         await captureHandler(store, {
+            environment: "local",
+            package: "pkg",
+         } as PackageUrlScope)(),
+      );
+      expect(scoped.materializationScheduler).toBeUndefined();
    });
 });

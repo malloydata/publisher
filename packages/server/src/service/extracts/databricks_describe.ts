@@ -32,10 +32,13 @@
  */
 
 import type { Connection } from "@malloydata/malloy";
-import type { ExtractDescribeColumn } from "../governance/ir/extract_query_shape";
-import { INTERNAL_READ_ROW_LIMIT } from "../bounded_sql";
-import { quoteIdentifier } from "../quoting";
-import type { DescribeDeadline } from "./describe_timeout";
+import type { ExtractDescribeColumn } from "../model/ir/extract_query_shape";
+import { INTERNAL_READ_ROW_LIMIT } from "../core/bounded_sql";
+import { quoteIdentifier } from "../core/quoting";
+import {
+   type DescribeDeadline,
+   DescribeTimeoutError,
+} from "./describe_timeout";
 import {
    type CastFamily,
    decimalType,
@@ -46,7 +49,10 @@ import {
    type TextComparison,
    textCastFix,
 } from "./extract_types";
-import { type DatabricksType, parseDatabricksType } from "./databricks_type";
+import {
+   type DatabricksType,
+   parseDatabricksType,
+} from "../materialization/domain/databricks_type";
 
 /** `t` written back as Databricks writes it, for an origin type in a message. */
 function typeText(t: DatabricksType): string {
@@ -296,7 +302,7 @@ function cell(row: Record<string, unknown>, key: string): unknown {
  * origin) as `DESCRIBE QUERY` on `connection` types it. `shapes` are the
  * query's IR, by output name. Throws when Databricks cannot describe the
  * query (a second statement in it among the reasons), and a timeout error
- * when it outlasts `deadline`.
+ * when it outlasts `deadline`, cancelling the statement.
  */
 export async function describeDatabricksColumns(
    connection: Connection,
@@ -304,11 +310,8 @@ export async function describeDatabricksColumns(
    shapes: ReadonlyMap<string, ExtractDescribeColumn>,
    deadline: DescribeDeadline,
 ): Promise<OriginColumn[]> {
+   deadline.left("DESCRIBE QUERY");
    const abort = new AbortController();
-   const timer = setTimeout(
-      () => abort.abort(),
-      deadline.left("DESCRIBE QUERY"),
-   );
    let rows: Record<string, unknown>[];
    try {
       // The query closes on a line of its own, so a trailing `--` comment
@@ -323,8 +326,12 @@ export async function describeDatabricksColumns(
             }),
          )
       ).rows as Record<string, unknown>[];
-   } finally {
-      clearTimeout(timer);
+   } catch (err) {
+      // The deadline's own rejection cancels the statement. A second timer
+      // racing it could be cleared before it fired, leaving the statement
+      // running on the warehouse.
+      if (err instanceof DescribeTimeoutError) abort.abort();
+      throw err;
    }
    const out: OriginColumn[] = [];
    for (const row of rows) {

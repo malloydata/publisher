@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 import { assertEnvironmentWritable } from "../service/logs/builtin_environment";
-import { createHash } from "node:crypto";
 import { components } from "../api";
 import {
    BadRequestError,
@@ -11,6 +10,7 @@ import {
    FrozenConfigError,
    InstalledFromLocationError,
    InvalidModelPathError,
+   PackageLoadTimeoutError,
    PackageNotFoundError,
    PackageVersionError,
    ReportNotFoundError,
@@ -24,29 +24,31 @@ import {
    type ReportLayout,
    type ReportWriteOutcome,
    type ReportWriteReason,
-} from "../report_metrics";
+} from "../service/reports/report_metrics";
 import { assertSafeRelativeModelPath } from "../path_safety";
 import {
    carriesArtifactTag,
    readReportTagOfText,
    reportWritePathProblem,
-} from "../service/report";
+} from "../service/reports/report";
 import {
    annotationLimitProblem,
    assertAnnotationsWithinLimits,
-} from "../service/annotation_size";
-import { formatProblem } from "../service/query_text";
+} from "../service/compile/annotation_size";
+import { formatProblem } from "../service/core/query_text";
 import type {
    ConfigFreezeReader,
    PackageLookup,
-} from "../service/environment_ports";
-import type { Package } from "../service/package";
+} from "../service/server_root/environment_ports";
+import type { Package } from "../service/package/package";
 import { loadedPackage } from "./loaded_package";
 import {
    parseEnvironmentName,
    parsePackageName,
    VersionRef,
-} from "../service/identity";
+} from "../service/core/identity";
+import { NO_MODEL_READ_PARTS } from "../service/package/model";
+import { sha256Hex } from "../service/address/digest";
 
 type ApiReport = components["schemas"]["Report"];
 type ApiReportManifest = components["schemas"]["ReportManifest"];
@@ -85,7 +87,7 @@ class ReportWriteRefusedError extends BadRequestError {
  * error's type rather than set at each throw site, so a new branch cannot be
  * forgotten. Every refusal shares outcome `refused` (nothing was written).
  */
-function outcomeOf(error: Error): {
+export function reportWriteOutcomeOf(error: Error): {
    outcome: ReportWriteOutcome;
    reason: ReportWriteReason;
 } {
@@ -95,7 +97,14 @@ function outcomeOf(error: Error): {
       return { outcome: "compile_failed", reason: "compile_failed" };
    if (error instanceof WriteRollbackFailedError)
       return { outcome: "rollback_failed", reason: "reload_failed" };
-   if (error instanceof WriteRolledBackError)
+   // A reload that ran out of time after the write is rolled back too, and
+   // answers 504. One that ran out before anything was written (a cold
+   // package's first load) rolled nothing back.
+   if (
+      error instanceof WriteRolledBackError ||
+      (error instanceof PackageLoadTimeoutError &&
+         error.rolledBack !== undefined)
+   )
       return { outcome: "rolled_back", reason: "reload_failed" };
    const reason: ReportWriteReason =
       error instanceof InstalledFromLocationError ||
@@ -118,8 +127,7 @@ function outcomeOf(error: Error): {
 }
 
 /** SHA-256 of a file's text, hex: what a caller hands back as `expectedHash`. */
-export const contentHashOf = (text: string): string =>
-   createHash("sha256").update(text, "utf8").digest("hex");
+export const contentHashOf = (text: string): string => sha256Hex(text);
 
 /**
  * A package's reports: two read routes over load-time state, and the builder's
@@ -223,7 +231,7 @@ export class ReportController {
          );
          return result;
       } catch (error) {
-         const { outcome, reason } = outcomeOf(error as Error);
+         const { outcome, reason } = reportWriteOutcomeOf(error as Error);
          recordReportWrite(outcome, reason, Date.now() - startedAt, layout);
          throw error;
       }
@@ -292,9 +300,9 @@ export class ReportController {
          false,
       );
       // A package installed from a location is fetched again from it on
-      // reload, which replaces its files: a report written here would be lost.
-      // Interim, until package storage keeps API writes apart from the fetched
-      // copy (#1560).
+      // reload, which replaces its files: a report written here would be lost,
+      // since package storage does not keep API writes apart from the fetched
+      // copy.
       const installedFrom = target.getPackageMetadata().location;
       if (installedFrom) {
          throw new InstalledFromLocationError(
@@ -368,7 +376,8 @@ export class ReportController {
                throw new WriteVerifyError(
                   `\`${modelPath}\` is not in the reloaded package`,
                );
-            await written.getModel().catch((cause) => {
+            // Only whether it compiled: no larger part of the read is built.
+            await written.getModel(NO_MODEL_READ_PARTS).catch((cause) => {
                throw new WriteVerifyError(
                   `\`${modelPath}\` did not compile once the package reloaded`,
                   { cause },

@@ -44,6 +44,23 @@ export function caseVariantOf(
 }
 
 /**
+ * The first two names in `names` that differ only in letter case, if any: a
+ * pair of packages that would share one folder on a case-insensitive file
+ * system (SD-A6).
+ */
+export function caseVariantPairOf(
+   names: Iterable<string>,
+): [string, string] | undefined {
+   const seen = new Map<string, string>();
+   for (const name of names) {
+      const earlier = seen.get(name.toLowerCase());
+      if (earlier !== undefined && earlier !== name) return [earlier, name];
+      seen.set(name.toLowerCase(), name);
+   }
+   return undefined;
+}
+
+/**
  * Reject an environment name that differs only in case from one in
  * `existing`: on a case-insensitive file system both would resolve to one
  * directory, and share its files.

@@ -16,12 +16,12 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { resetReportMetricsForTest } from "../../src/report_metrics";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { setEventLoopYieldBudgetMsForTesting } from "../../src/service/event_loop_yield";
-import { Model } from "../../src/service/model";
+import { resetReportMetricsForTest } from "../../src/service/reports/report_metrics";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { setEventLoopYieldBudgetMsForTesting } from "../../src/service/core/event_loop_yield";
+import { Model } from "../../src/service/package/model";
 import { startMetricsHarness } from "../../src/test_helpers/metrics_harness";
-import { Package } from "../../src/service/package";
+import { Package } from "../../src/service/package/package";
 import {
    loadPackageCopy,
    loadTempPackage,
@@ -278,16 +278,17 @@ describe("a .malloynb cell the query route refuses warns at load", () => {
       }
    });
 
-   it("each join check on its own: the early one before the prepare stage, the compiled one for a join the text cannot follow", () => {
-      // Cell 8 joins hidden to the required-filter source: the early join
-      // check refuses it (404) before the filter is read. Cell 9 joins hq, a
-      // query over hidden: only the compiled join check sees hidden.
+   it("each check on its own: the prepare stage before the compile, the compiled join check for a join the text cannot follow", () => {
+      // Cell 8 joins hidden to the required-filter source: hidden names
+      // nothing in the namespace the cell compiles in, so, as for a missing
+      // name, the filter refuses it first. Cell 9 joins hq, a query over
+      // hidden: only the compiled join check sees hidden.
       expect(
          reasons(curated.pkg, "route_text.malloynb").filter(
             ([cell]) => (cell as number) >= 8,
          ),
       ).toEqual([
-         [8, "off_surface"],
+         [8, "required_filter"],
          [9, "off_surface"],
       ]);
       // With no surface, the filter is what refuses cell 8, and cell 9 runs.

@@ -26,11 +26,12 @@
  * Pure: the build and the served copy apply what it decides.
  */
 
-import { exploreOf } from "../governance/ir/compiled_model";
+import { activeName } from "../model/ir/fields";
+import { exploreOf } from "../model/ir/compiled_model";
 import { getDialect } from "@malloydata/malloy";
 import { capabilitiesOf, STORAGE_DIALECT } from "./domain/dialect";
-import { identifier } from "../malloy_text";
-import { quoteIdentifier } from "../quoting";
+import { identifier } from "../core/malloy_text";
+import { quoteIdentifier } from "../core/quoting";
 import { fromSubselect } from "./subselect";
 import type { Binding } from "./domain/binding";
 import type { StoredColumn } from "./domain/table_plans";
@@ -326,6 +327,17 @@ export function isCastConversionError(err: unknown): boolean {
    );
 }
 
+/**
+ * Whether `err` is DuckDB refusing a value too wide for
+ * {@link EXACT_INTEGER_STORAGE_TYPE} (a 128-bit integer past 38 digits), and
+ * nothing else: a build that cast its computed integers retries uncast only
+ * for that, never for another conversion its SELECT makes.
+ */
+export function isExactIntegerOverflow(err: unknown): boolean {
+   const message = err instanceof Error ? err.message : String(err);
+   return /Could not cast value \S+ to DECIMAL\(38,0\)/.test(message);
+}
+
 /** A stored column read through a cast to its declared type at serve. */
 export interface ReadCast {
    column: string;
@@ -353,6 +365,27 @@ const NAIVE_TIMESTAMP_TYPES =
  */
 export function isZonedTimestamp(type: string): boolean {
    return /^(TIMESTAMP WITH TIME ZONE|TIMESTAMPTZ)$/i.test(type.trim());
+}
+
+/**
+ * Whether a stored column's type is a zoned timestamp or a list or struct
+ * holding one at any depth ({@link isZonedTimestamp} at each leaf). False for
+ * a type that does not parse.
+ */
+export function holdsZonedTimestamp(type: string): boolean {
+   const parsed = parseStoredType(type);
+   return parsed !== undefined && hasZonedLeaf(parsed);
+}
+
+function hasZonedLeaf(t: StoredType): boolean {
+   switch (t.kind) {
+      case "scalar":
+         return isZonedTimestamp(t.raw);
+      case "array":
+         return hasZonedLeaf(t.element);
+      case "record":
+         return t.fields.some((f) => hasZonedLeaf(f.type));
+   }
 }
 
 /**
@@ -485,8 +518,12 @@ export function storedColumnReadPlan(
  * A field whose type has no faithful spelling here (`timestamptz`, `json`, a
  * `sql native` type, a nested type where `nested` is off: a dialect without
  * `nestedColumns`) is left out, so the served copy finds the column missing
- * and the source serves live: never declared as a type its table does not
- * hold.
+ * and a query reading it serves live: never declared as a type its table does
+ * not hold. A `timestamptz`, alone or in a list or struct, is spelled only
+ * with `timestamptz` on, from a table's own schema: whether a warehouse holds
+ * one with its zone is known only from the table, so a `#(materialize)`
+ * binding takes such a column from its build's capture
+ * (`deriveDatabaseServeBindings`).
  */
 export function storedColumnsOfOutput(
    fields: readonly unknown[] | undefined,
@@ -1149,7 +1186,7 @@ function fitStoredType(
          const parts: string[] = [];
          for (const f of t.fields) {
             const match = liveFields.find(
-               (l) => (l.as ?? l.name) === f.name && !matched.has(l),
+               (l) => activeName(l) === f.name && !matched.has(l),
             );
             if (match) matched.add(match);
             const inner =
@@ -1329,4 +1366,27 @@ export function canonicalStoredSchema<C extends { name: string }>(
    return schema.map((c) =>
       renamed.has(c.name) ? { ...c, name: renamed.get(c.name)! } : c,
    );
+}
+
+/**
+ * A table's columns from the warehouse types its build captured, spelled as
+ * a capture spells them (`spelledNativeType`): for a table whose build could
+ * not read its columns back (Postgres's schema reader refuses a name with no
+ * schema, which is how a build names its tables). Undefined with none to
+ * read.
+ */
+export function capturedOfNative(
+   nativeSchema: readonly { name: string; type: string }[] | undefined,
+   dialect: string | undefined,
+): StoredColumn[] | undefined {
+   if (!nativeSchema?.length || !dialect) return undefined;
+   try {
+      return nativeSchema.flatMap((c) => {
+         const type = spelledNativeType(c.type, dialect);
+         return type ? [{ name: c.name, type }] : [];
+      });
+   } catch {
+      // A dialect Malloy does not know: no spelling to read them with.
+      return undefined;
+   }
 }

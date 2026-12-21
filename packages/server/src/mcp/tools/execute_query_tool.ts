@@ -1,23 +1,26 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import {
+   McpServer,
+   ProtocolError,
+   ProtocolErrorCode,
+} from "@modelcontextprotocol/server";
 import { registerTool } from "../register_tool";
 import {
    InvalidArgumentError,
    InvalidQueryRequestError,
    modelNotQueryable,
 } from "../../errors";
-import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod/v3";
 import type { GivenValue } from "@malloydata/malloy";
 import { logger } from "../../logger";
-import { accessIdentityOf } from "../../service/access_record";
-import type { Package } from "../../service/package";
+import { accessIdentityOf } from "../../service/governance/access_record";
+import type { Package } from "../../service/package/package";
 import type {
    McpExposureReader,
    PackageLookup,
-} from "../../service/environment_ports";
+} from "../../service/server_root/environment_ports";
 import { QueryUseCase, type QueryTransportOptions } from "../../usecases/query";
 import { RESTRICTED_CONSTRUCTS, type ErrorDetails } from "../error_messages";
 import {
@@ -31,12 +34,12 @@ import type { RequestExtra } from "../request_extra";
 import { jsonResource, jsonToolError } from "../tool_response";
 import { buildQueryEnvelope } from "../query_envelope";
 import { compactQueryPath, type QueryProvenance } from "../query_provenance";
-import { bigIntReplacer } from "../../json_utils";
-import { recordDeprecatedFilterUsage } from "../../filter_deprecation";
+import { bigIntReplacer } from "../../service/query/json_utils";
+import { recordDeprecatedFilterUsage } from "../../deprecations/filter_deprecation";
 import {
    MAX_REQUEST_TIMEOUT_MS,
    requestTimeoutMs,
-} from "../../query_request_timeout";
+} from "../../service/query/query_request_timeout";
 
 /**
  * Malloy's two ways of saying a name is not in the model's namespace: a bare
@@ -225,7 +228,7 @@ export function registerExecuteQueryTool(
                },
                new InvalidArgumentError(message),
             );
-            throw new McpError(ErrorCode.InvalidParams, message);
+            throw invalidQueryParameters(message);
          }
          let refusal: ErrorDetails | undefined;
          let pkg: Package | undefined;
@@ -349,7 +352,7 @@ export function registerExecuteQueryTool(
             // The request's shape (query_target.ts), refused inside the
             // record and answered as the protocol error.
             if (queryError instanceof InvalidQueryRequestError) {
-               throw new McpError(ErrorCode.InvalidParams, queryError.message);
+               throw invalidQueryParameters(queryError.message);
             }
             if (refusal) {
                return jsonToolError(
@@ -400,4 +403,8 @@ export function registerExecuteQueryTool(
          }
       },
    );
+}
+function invalidQueryParameters(message: string): ProtocolError {
+   const code = ProtocolErrorCode.InvalidParams;
+   return new ProtocolError(code, `MCP error ${code}: ${message}`);
 }

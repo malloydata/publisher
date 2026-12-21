@@ -29,6 +29,8 @@ function text(file: string): string {
  * file, to its `run` step, or to a guard it calls changes its checksum.
  */
 export function fileChecksum(file: string): string {
+   // Its own hash call and framing, kept: publisher.db stores every checksum
+   // forever, so this module depends on nothing a refactor could move.
    const own = text(file);
    const hash = createHash("sha256").update(own);
    const siblings = [...own.matchAll(/from "\.\/([a-z0-9_]+)"/g)]
@@ -61,25 +63,53 @@ export interface ChecksumMerge {
    changed: string[];
    /** Recorded with no file: kept. */
    removed: string[];
+   /** Each migration's accepted earlier checksums after the merge. */
+   previous: Record<string, string[]>;
+   /** Named in `acceptPrevious`: the recorded checksum moved to `previous`. */
+   accepted: string[];
+}
+
+export interface PreviousChecksums {
+   /**
+    * Shipped migrations whose file changed on purpose: each takes its file's
+    * checksum, and the one it recorded becomes an accepted earlier checksum,
+    * so a store that applied the earlier copy still opens.
+    */
+   acceptPrevious?: ReadonlySet<string>;
+   /** The earlier checksums already recorded (checksums.ts). */
+   previous?: Readonly<Record<string, readonly string[]>>;
 }
 
 /**
  * Merge the files' current checksums into the recorded ones without moving a
  * recorded checksum, except for the labels in `rewrite` (migrations that have
- * not shipped). The generator writes `merged` and fails on `changed` or
+ * not shipped) and in `acceptPrevious` (shipped migrations rewritten on
+ * purpose, whose recorded checksum stays accepted as an earlier one). The
+ * generator writes `merged` and `previous`, and fails on `changed` or
  * `removed`.
  */
 export function mergeChecksums(
    recorded: Readonly<Record<string, string>>,
    current: Readonly<Record<string, string>>,
    rewrite: ReadonlySet<string> = new Set(),
+   { acceptPrevious = new Set(), previous = {} }: PreviousChecksums = {},
 ): ChecksumMerge {
+   const both = [...rewrite].filter((label) => acceptPrevious.has(label));
+   if (both.length > 0) {
+      throw new Error(
+         `${both.join(", ")}: named in both --rewrite and --accept-previous. --rewrite drops the recorded checksum (a migration that has not shipped); --accept-previous keeps it accepted (one that has). Name each migration in one.`,
+      );
+   }
    const out: ChecksumMerge = {
       merged: {},
       added: [],
       rewritten: [],
       changed: [],
       removed: [],
+      previous: Object.fromEntries(
+         Object.entries(previous).map(([label, list]) => [label, [...list]]),
+      ),
+      accepted: [],
    };
    for (const [label, checksum] of Object.entries(current)) {
       const before = recorded[label];
@@ -91,6 +121,12 @@ export function mergeChecksums(
       } else if (rewrite.has(label)) {
          out.merged[label] = checksum;
          out.rewritten.push(label);
+      } else if (acceptPrevious.has(label)) {
+         out.merged[label] = checksum;
+         const earlier = out.previous[label] ?? [];
+         if (!earlier.includes(before)) earlier.push(before);
+         out.previous[label] = earlier;
+         out.accepted.push(label);
       } else {
          out.merged[label] = before;
          out.changed.push(label);
@@ -105,11 +141,20 @@ export function mergeChecksums(
    return out;
 }
 
-/** The text of checksums.ts for `checksums`. */
-export function checksumsModule(checksums: Record<string, string>): string {
+/** The text of checksums.ts for `checksums` and their accepted earlier ones. */
+export function checksumsModule(
+   checksums: Record<string, string>,
+   previous: Readonly<Record<string, readonly string[]>> = {},
+): string {
    const lines = Object.entries(checksums).map(
       ([label, hash]) => `   "${label}":\n      "${hash}",`,
    );
+   const earlier = Object.entries(previous)
+      .filter(([, list]) => list.length > 0)
+      .map(
+         ([label, list]) =>
+            `   "${label}": [\n${list.map((hash) => `      "${hash}",`).join("\n")}\n   ],`,
+      );
    return `// Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
@@ -121,5 +166,13 @@ export function checksumsModule(checksums: Record<string, string>): string {
 export const MIGRATION_CHECKSUMS: Readonly<Record<string, string>> = {
 ${lines.join("\n")}
 };
+
+// Checksums of earlier copies of a shipped migration that was rewritten on
+// purpose (\`--accept-previous\`). A store that recorded one of these still
+// opens, and keeps the checksum it recorded, so the release before still
+// recognizes it.
+export const MIGRATION_PREVIOUS_CHECKSUMS: Readonly<
+   Record<string, readonly string[]>
+> = {${earlier.length ? `\n${earlier.join("\n")}\n` : ""}};
 `;
 }

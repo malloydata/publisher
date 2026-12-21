@@ -3,24 +3,32 @@
 
 /**
  * The session broker (docs/database-sessions.md): one per process, owning
- * every session Publisher opens on a database it brokers. Sessions are
- * pooled per database (host, port and database name; behind an SSH tunnel
- * the database at the far end), and grouped inside it by what makes one
- * session unlike another (role, credentials, setup). Every group counts
- * against the database's one cap, which every connection that names the
- * database shares, in any environment.
+ * every session Publisher opens on a database it brokers. The connection is
+ * the unit of isolation: sessions are pooled per connection, by its identity
+ * (its environment and name), and one connection's traffic never waits on
+ * another's. Publisher keeps no state per database; the host sizes how many
+ * connections, and so how many sessions, each database gets.
  *
- * A statement is admitted by lane (`lanes.ts`) and by the database's
- * statement caps, then gets an idle session of its group, or a new one
- * through the database's login token bucket. A caller that cannot be served
- * waits in a bounded queue, per database and lane, until its deadline, then
- * fails with `CONNECTION_POOL_EXHAUSTED`. A session goes back to its group
- * after use, reset, and is destroyed only on a connection error, a cancel,
- * or a failed reset.
+ * Each connection has two pools, `query` and `build`, each with a hard size
+ * and its own first-in, first-out queue, plus its own login token bucket and
+ * refusal breaker. Catalog reads never enter them: each brokered connection
+ * registers a second member, its catalog connection (`role: "catalog"`),
+ * which logs in exactly as it does and carries only catalog reads, in its
+ * own `query` pool. A caller that cannot be served waits in its pool's
+ * bounded queue until its deadline, then fails with
+ * `CONNECTION_POOL_EXHAUSTED`. `sessions.total` caps the sessions of the
+ * whole process, the backstop above every pool.
+ *
+ * A connection's sessions are grouped by what makes one unlike another
+ * (role, credentials, setup: its `groupKey`). An edit that keeps the group
+ * keeps the pools; an edit that changes it opens a new generation with full
+ * pools at once while the old one drains, never cancelled, so a connection
+ * may hold up to twice its sizes until the old statements finish.
  *
  * Driver-neutral: what a session is, and how one logs in, resets, takes a
  * lane's settings and is cancelled, is the {@link SessionDriver}'s
- * (`postgres_sessions.ts` for Postgres).
+ * (`postgres_sessions.ts` for Postgres, `sqlserver_sessions.ts` for SQL
+ * Server).
  */
 
 import {
@@ -28,21 +36,14 @@ import {
    SessionLoginTimeoutError,
 } from "../../errors";
 import { logger } from "../../logger";
-import { type CancelRecord, currentCancelRecord } from "../statement_cancel";
 import {
-   capForLongLivedAttaches,
-   buildAttachAdmits,
-   FEDERATED_BUILD_MIN_CAP,
-   grantAdmits,
-   laneAdmits,
-   laneLimits,
-   longLivedAttachesAllowed,
-   METADATA_STATEMENT_LIMIT,
-} from "./lanes";
+   type CancelRecord,
+   currentCancelRecord,
+} from "../connections/statement_cancel";
 import {
-   buildSessionCapMessage,
+   buildPoolSizeMessage,
    SESSIONS_CAP_TOO_SMALL,
-   sessionCapMessage,
+   attachTotalMessage,
 } from "./cap_messages";
 import {
    type CloseReason,
@@ -58,7 +59,7 @@ import {
    isHolding,
    type Lane,
    type ReservationGrant,
-   LANES,
+   waitDeadlineOf,
    withSessionScope,
 } from "./scope";
 
@@ -74,7 +75,8 @@ export interface SessionDriver<S> {
    /**
     * Apply `lane`'s settings as the session is lent, for `path`;
     * `statementTimeoutMs` replaces the query lane's statement timeout (a
-    * request that asked for its own).
+    * request that asked for its own). A catalog connection's sessions are
+    * lent as `metadata`: read-only, with the catalog timeouts.
     */
    lend(
       session: S,
@@ -95,9 +97,18 @@ export interface SessionDriver<S> {
    isRefusal(error: unknown): boolean;
 }
 
+/** A connection's two pools. */
+export type PoolClass = "query" | "build";
+
+export const POOL_CLASSES: readonly PoolClass[] = ["query", "build"];
+
 /** The limits the broker applies, read on each use. */
 export interface BrokerLimits {
-   perDatabase: number;
+   /** A connection's `query` pool, where it sets none of its own. */
+   queryPoolSize: number;
+   /** A connection's `build` pool, where it sets none of its own. */
+   buildPoolSize: number;
+   /** The most sessions this process holds across every connection. */
    total: number;
    waitMs: number;
    queueMax: number;
@@ -105,33 +116,54 @@ export interface BrokerLimits {
    maxLifetimeMs: number;
    loginsPerSecond: number;
    loginBurst: number;
-   /** undefined: the database's session cap. */
-   statementsPerDatabase: number | undefined;
    breaker: boolean;
 }
 
+/**
+ * What a member is to its connection: a `user` connection's, which carries
+ * queries and builds, or its `catalog` connection's, which carries only
+ * catalog reads.
+ */
+export type ConnectionRole = "user" | "catalog";
+
 /** What one connection registers with the broker. */
 export interface MemberSpec<S> {
-   /** The database: host, port and name (the far end, behind a tunnel). Never logged. */
-   databaseKey: string;
    /** A digest of what makes this connection's sessions unlike another's. Never logged. */
    groupKey: string;
-   /** The connection's name: in messages and metrics. */
+   /** The connection's name: in messages and metrics, and half its identity. */
    connectionName: string;
-   /** The environment that names the connection, for /status. */
+   /** The environment that names the connection: the other half of its identity. */
    environment?: string;
-   /** The connection's `sessionLimit`, if it sets one. */
-   sessionLimit?: number;
+   /** `catalog` for a connection's catalog connection; `user` by default. */
+   role?: ConnectionRole;
+   /** This connection's own pool sizes, over the settings' defaults. */
+   poolSizes?: Partial<Record<PoolClass, number>>;
    /** false (`pooler: "transaction"`, a connection test): one session per statement, no lane settings. */
    reuse: boolean;
    /**
     * Behind a transaction-mode pooler: each statement logs in to the pooler,
-    * so its logins skip the login rate (the cap and the breaker still hold).
+    * so its logins skip the login rate (the pools and the breaker still hold).
     */
    loginRateExempt?: boolean;
    driver: SessionDriver<S>;
-   /** A long-lived DuckDB attach's reservation ({@link DatabaseStatus} findings). */
-   longLivedAttach?: true;
+   /**
+    * A DuckDB attach's reservation: `build`, a build's or an extract's
+    * attach, from the `build` pool of the Postgres connection it reads;
+    * `long-lived`, a DuckDB connection's attached Postgres database, under
+    * the DuckDB connection's own identity, held to `sessions.total` only.
+    */
+   attach?: "build" | "long-lived";
+   /**
+    * A connection test's: a fresh login on its connection's catalog
+    * connection's login token, outside every pool, so a test never waits
+    * behind the connection's queries, builds or catalog reads; with no
+    * token it is refused at once (`login_rate`), so concurrent tests open
+    * at most the bucket's burst. A draft connection, which has no catalog
+    * connection yet, gets a throwaway one with its own bucket.
+    */
+   probe?: true;
+   /** Only declares the connection, for /status, before its first statement. Opens no session. */
+   declared?: true;
    /** Called once no connection uses its group and the group holds no session. */
    onGroupRetired?: () => void;
 }
@@ -145,9 +177,19 @@ export interface Lease<S> {
    release(destroy?: boolean): void;
 }
 
-/** One connection's handle on its database's pool. */
+/** A reservation held for a DuckDB attach. */
+export interface Reservation {
+   /** The key a build's scope files its grant under ({@link SessionScope.reservations}). */
+   readonly key: string;
+   /** The build's own statements on the connection run under it. */
+   readonly grant: ReservationGrant;
+   release(): void;
+}
+
+/** One connection's handle on its pools. */
 export interface BrokerMember<S> {
    readonly connectionName: string;
+   readonly role: ConnectionRole;
    /** A session for one statement, in the current scope's lane or `lane`. */
    acquire(lane: Lane, path: string): Promise<Lease<S>>;
    /** `fn` with a session held across it; a holder never waits for a second. */
@@ -157,14 +199,12 @@ export interface BrokerMember<S> {
       fn: (session: S) => Promise<T>,
    ): Promise<T>;
    /**
-    * `k` sessions of the database held for something that opens them itself
-    * (a DuckDB attach), from `lane`, until the returned release.
+    * `k` sessions held for something that opens them itself (a DuckDB
+    * attach), until the returned release.
     */
-   reserve(lane: Lane, k: number, path: string): Promise<() => void>;
-   /** Statements of this member's database waiting now. */
+   reserve(lane: Lane, k: number, path: string): Promise<Reservation>;
+   /** Statements of this member's connection waiting now. */
    waiting(): number;
-   /** Its database's session cap in force now. */
-   cap(): number;
    /**
     * Leave the pool: its waiting statements are refused, its idle sessions
     * close, and busy ones close at their return. Resolves once every session
@@ -183,33 +223,36 @@ export class NestedSessionLeaseError extends Error {
    }
 }
 
-/** `/status`'s `databases` entry for one database. */
-/** A long-lived attach the broker refused, by its environment and connection. */
+/**
+ * A catalog read asked a user connection's pools for a session: every
+ * catalog read goes to the connection's catalog connection, so this is a
+ * caller that skipped the router (docs/database-sessions.md §4).
+ */
+export class CatalogReadOnUserPoolError extends Error {
+   constructor(connectionName: string) {
+      super(
+         `A catalog read asked connection '${connectionName}''s query or build pool for a session; catalog reads run on its catalog connection.`,
+      );
+      this.name = "CatalogReadOnUserPoolError";
+   }
+}
+
+/** A DuckDB attach the broker refused, by its environment and connection. */
 interface RefusedAttach {
    environment?: string;
    connection: string;
-   /** The attaches the database's connections then declared, this one included. */
-   attaches: number;
-   /** A federated build's attach, which needs FEDERATED_BUILD_MIN_CAP. */
+   /** A federated build's attach, which needs a `build` pool of 2. */
    build?: boolean;
 }
 
-/** The refusal map's key: environment and connection, never confused across environments. */
-function refusalKey(
-   environment: string | undefined,
-   connection: string,
-): string {
-   return `${environment ?? ""}\u0000${connection}`;
-}
-
-/** A connection that reaches a database, by the environment that names it. */
+/** A connection, by the environment that names it. */
 export interface DatabaseConnectionRef {
-   /** Absent for a session no environment's connection owns (a connection test's, a build's own attach). */
+   /** Absent for a session no environment's connection owns (a connection test's). */
    environment?: string;
    connection: string;
 }
 
-/** `sessions-cap-too-small`: a long-lived attach the broker refused. */
+/** `sessions-cap-too-small`: an attach the broker refused. */
 export interface DatabaseFinding {
    code: string;
    /** The environment of the refused connection, when it has one. */
@@ -219,137 +262,176 @@ export interface DatabaseFinding {
    message: string;
 }
 
-export interface DatabaseStatus {
-   /**
-    * Every connection that reaches this physical database now, with its
-    * environment: the cap is per database, shared by all of them.
-    */
-   connections: DatabaseConnectionRef[];
+/** One pool's figures, for `/status`. */
+export interface PoolStatus {
    open: number;
    inUse: number;
    waiting: number;
-   cap: number;
-   capEffective: number;
+   size: number;
+   sizeEffective: number;
+}
+
+/** One connection's sessions, for `/status.connections[].sessions`. */
+export interface ConnectionSessionsStatus {
+   query: PoolStatus;
+   build: PoolStatus;
    breaker: "closed" | "open";
-   /**
-    * `sessions-cap-too-small`: each connection whose long-lived DuckDB attach
-    * holds a session of a database whose cap is below 2. Absent when none.
-    */
+   catalog?: {
+      query: PoolStatus;
+      breaker: "closed" | "open";
+   };
    findings?: DatabaseFinding[];
+}
+
+/** One connection's entry in `/status.connections`. */
+export interface ConnectionStatus extends DatabaseConnectionRef {
+   sessions: ConnectionSessionsStatus;
 }
 
 interface Entry<S> {
    session: S;
-   group: Group<S>;
+   gen: Gen<S>;
    openedAt: number;
    idleTimer?: ReturnType<typeof setTimeout>;
    /** The waiter this session goes to once its reset ends. */
    claimedBy?: Waiter<S>;
+   /** Closed already (its generation left while it was being reset). */
+   closed?: boolean;
 }
 
-interface Group<S> {
+/**
+ * One generation of a connection: the sessions of one group (`groupKey`),
+ * and the two pools they are lent from. A connection holds one, or two
+ * while an edit that changed its group drains the old one.
+ */
+interface Gen<S> {
    key: string;
+   conn: Conn<S>;
    driver: SessionDriver<S>;
    reuse: boolean;
+   /** Whether its statements are held to the pools (not a connection test's). */
+   pooled: boolean;
+   /** Members using it. */
    members: number;
    idle: Entry<S>[];
    /** Sessions given back and being reset now. */
    resetting: Entry<S>[];
-   /** Its sessions open now (and logins in flight). */
+   /** Its sessions open now, reserved ones included. */
    open: number;
+   /** Logins in flight. */
+   opening: number;
+   /** Slots taken in each pool: statements, reservations and the room a build's attach holds for its statements. */
+   inUse: Record<PoolClass, number>;
+   queues: Record<PoolClass, Waiter<S>[]>;
+   /** Sessions reserved by DuckDB attaches, within `open`. */
+   reserved: number;
+   /** Its own pool sizes, from the member that made it current. */
+   sizes?: Partial<Record<PoolClass, number>>;
+   /** Made by a build's attach before any member of the connection: taken over by its first. */
+   attachOnly?: true;
    onRetired?: () => void;
 }
 
+/** One connection identity: environment, name and role. */
+interface Conn<S> {
+   key: string;
+   role: ConnectionRole | "attach";
+   environment?: string;
+   connectionName: string;
+   members: Set<Member<S>>;
+   gens: Map<string, Gen<S>>;
+   /** The generation new statements go to: the newest pool member's. */
+   current?: Gen<S>;
+   /** A declared connection's own pool sizes, for /status before its first generation. */
+   declaredSizes?: Partial<Record<PoolClass, number>>;
+   /** Statements in flight. */
+   statements: number;
+   /** Every session lent now, by its waiter: the exhaustion log's `holders`. */
+   holders: Map<object, Holder>;
+   tokens: number;
+   tokensAt: number;
+   tokenTimer?: ReturnType<typeof setTimeout>;
+   /**
+    * While the breaker is open: the most statement sessions (not
+    * reservations) the connection may hold, and the timer that raises it
+    * after each cool-down.
+    */
+   breakerCap?: number;
+   breakerTimer?: ReturnType<typeof setTimeout>;
+   /** Attaches it refused, kept for /status until the connection goes. */
+   refusedAttaches: Map<string, RefusedAttach>;
+   loginsHeldUntil?: number;
+   loginsHeldTimer?: ReturnType<typeof setTimeout>;
+   loginsHeldFailFast?: boolean;
+}
+
 interface Waiter<S> {
-   db: Database<S>;
+   conn: Conn<S>;
+   gen: Gen<S>;
    member: Member<S>;
-   group: Group<S>;
+   /** The pool it is lent from. */
+   cls: PoolClass;
+   /** Its lane: the settings it is lent with. */
    lane: Lane;
    path: string;
    k: number;
    reservation: boolean;
-   /** The reservation of this database the caller's build holds, if any. */
+   /** The reservation of this connection its build holds, when it runs under it. */
    grant?: ReservationGrant;
-   /** Its scope's own statement timeout (a request's), if any. */
    statementTimeoutMs?: number;
-   /** Its query's cancel record, read where it asked: its abort is dispatched elsewhere. */
    cancelRecord?: CancelRecord;
+   probe: boolean;
    enqueuedAt: number;
-   /** Whether its own login is running now: a deadline then answers it as the database's slowness, not a full pool. */
    loggingIn?: boolean;
-   /** Whether its wait went into the wait histogram: once per caller. */
    waitRecorded?: boolean;
    blockedOn: ExhaustionCause;
-   /** Whether the caller was answered already. */
    done: () => boolean;
-   /**
-    * Out of the queue and being served (a login, a reset it claimed, or its
-    * lane's settings): its deadline and abort no longer answer it.
-    */
    serving: boolean;
    signal?: AbortSignal;
    observer?: { waitingForSession: boolean };
-   /** Answer the caller; false when it was answered already (then a lease is the caller's to give back). */
    settle: (
       outcome: { lease: InternalLease<S> } | { error: unknown },
    ) => boolean;
    detach: () => void;
 }
 
+/** A session held now, for the exhaustion log. */
+interface Holder {
+   lane: Lane;
+   path: string;
+   connection: string;
+   since: number;
+   sessions: number;
+   reservation: boolean;
+}
+
+const HOLDERS_LOGGED = 10;
+
 interface InternalLease<S> extends Lease<S> {
    entry?: Entry<S>;
 }
 
-interface Database<S> {
-   key: string;
-   label: string;
-   members: Set<Member<S>>;
-   groups: Map<string, Group<S>>;
-   /** Sessions open: in use, idle, resetting, and reserved. */
-   open: number;
-   /** Logins in flight. */
-   opening: number;
-   inUse: Record<Lane, number>;
-   /** Statements in flight (not reservations). */
-   statements: number;
-   metadataStatements: number;
-   queues: Record<Lane, Waiter<S>[]>;
-   tokens: number;
-   tokensAt: number;
-   tokenTimer?: ReturnType<typeof setTimeout>;
-   /** Sessions reserved by DuckDB attaches, within `open`. */
-   reserved: number;
-   /**
-    * While the breaker is open: the most statement sessions (not
-    * reservations) the database may hold, and the timer that raises it after
-    * each cool-down.
-    */
-   breakerCap?: number;
-   breakerTimer?: ReturnType<typeof setTimeout>;
-   /** Of `inUse.build`, builds' own statements under their reservations. */
-   grantedBuild: number;
-   /** Sessions long-lived attaches hold, within `reserved`. */
-   longLived: number;
-   /** Connections whose long-lived attach found no room, to the attaches then declared. */
-   refusedAttaches: Map<string, RefusedAttach>;
-   /** After a refused login, no other is tried before this (the cool-down). */
-   loginsHeldUntil?: number;
-   /** Wakes the waiters the cool-down held, as it ends, whatever the breaker does meanwhile. */
-   loginsHeldTimer?: ReturnType<typeof setTimeout>;
-   /** Whether the hold is the breaker's cool-down, whose callers with nothing to wait for fail at once. */
-   loginsHeldFailFast?: boolean;
-}
-
 interface Member<S> extends BrokerMember<S> {
    spec: MemberSpec<S>;
+   conn: Conn<S>;
+   gen?: Gen<S>;
    closed: boolean;
-   /** Leases it holds now. */
    active: number;
-   /** Called as its last lease comes back, once it is closed. */
    drained?: () => void;
 }
 
-/** The error an aborted wait rejects with: the signal's reason when it is one. */
+/** What a build's attach holds of the `build` pool: its attach, and its own statement beside it. */
+export const FEDERATED_BUILD_SESSIONS = 2;
+
+/** The key of a connection identity, as a build's scope files its reservations by. */
+export function connectionKey(
+   environment: string | undefined,
+   connectionName: string,
+   role: ConnectionRole | "attach" = "user",
+): string {
+   return `${role}\u0000${environment ?? ""}\u0000${connectionName}`;
+}
+
 function abortError(signal: AbortSignal): Error {
    const reason: unknown = signal.reason;
    if (reason instanceof Error) return reason;
@@ -369,9 +451,9 @@ export class SessionRoundTripTimeout extends Error {
 }
 
 /**
- * A long-lived DuckDB attach on a database whose cap has no room for it
- * above the query floor (`sessions-cap-too-small`): refused at once, never
- * waited for, so the attach fails at load with its message.
+ * An attach the broker refused (`sessions-cap-too-small`): a federated
+ * build whose connection's `build` pool is under 2, or a long-lived attach
+ * `sessions.total` had no room for.
  */
 export class SessionsCapTooSmallError extends Error {
    readonly code = SESSIONS_CAP_TOO_SMALL;
@@ -381,26 +463,15 @@ export class SessionsCapTooSmallError extends Error {
    }
 }
 
-/** A statement of a connection that closed while it waited. */
 function closedError(member: { connectionName: string }): Error {
    return new Error(`Connection '${member.connectionName}' is closed`);
 }
 
 /** The broker's fixed timings, not settings; a spec shortens them. */
 export interface BrokerTimings {
-   /** The most a login (connect, authenticate, setup) may take. */
    loginMs: number;
-   /** The most a session's reset or its lane settings may take. */
    roundTripMs: number;
-   /**
-    * How long the breaker holds a lowered cap before it lets one more
-    * session try: the cool-down of docs/database-sessions.md §5.
-    */
    breakerCooldownMs: number;
-   /**
-    * With the breaker off, how long a refused login still holds the next
-    * one back, so a database that refuses is not asked again in a loop.
-    */
    refusedLoginBackoffMs: number;
 }
 
@@ -412,14 +483,21 @@ const DEFAULT_TIMINGS: BrokerTimings = {
    refusedLoginBackoffMs: 1_000,
 };
 
-/** Whether a nested lease throws (dev and specs) rather than only logging (production). */
+/** Whether a nested lease (or a catalog read on a user pool) throws (dev and specs) rather than only logging (production). */
 export type NestingPolicy = "throw" | "warn";
 
+/** The pool a lane's statement is lent from. */
+function classOf(lane: Lane): PoolClass {
+   return lane === "build" ? "build" : "query";
+}
+
 export class SessionBroker {
-   private readonly databases = new Map<string, Database<unknown>>();
+   private readonly conns = new Map<string, Conn<unknown>>();
    private totalOpen = 0;
    private totalOpening = 0;
    private warnedNesting = false;
+   private warnedCatalog = false;
+   private readonly timings: BrokerTimings;
 
    constructor(
       private readonly limits: () => BrokerLimits,
@@ -430,324 +508,511 @@ export class SessionBroker {
       this.timings = { ...DEFAULT_TIMINGS, ...timings };
    }
 
-   private readonly timings: BrokerTimings;
+   /**
+    * Whether any connection still has a generation of group `key`: two
+    * connections with the same login share a key, which is retired only
+    * when neither uses it.
+    */
+   groupInUse(key: string): boolean {
+      for (const conn of this.conns.values()) {
+         if (conn.gens.has(key)) return true;
+      }
+      return false;
+   }
 
-   /** One connection's handle on its database's pool. */
+   /** One connection's handle on its pools. */
    register<S>(spec: MemberSpec<S>): BrokerMember<S> {
-      let db = this.databases.get(spec.databaseKey) as Database<S> | undefined;
-      if (!db) {
-         const limits = this.limits();
-         db = {
-            key: spec.databaseKey,
-            label: spec.connectionName,
+      const role: Conn<S>["role"] =
+         spec.attach === "long-lived"
+            ? "attach"
+            : spec.probe
+              ? "catalog"
+              : (spec.role ?? "user");
+      let key = connectionKey(spec.environment, spec.connectionName, role);
+      if (spec.probe && !this.conns.get(key)?.members.size) {
+         // A draft connection under test has no catalog connection: a
+         // throwaway one, with its own bucket, gone with the test.
+         key = `${key}\u0000${spec.groupKey}`;
+      }
+      let conn = this.conns.get(key) as Conn<S> | undefined;
+      if (!conn) {
+         conn = {
+            key,
+            role,
+            ...(spec.environment !== undefined
+               ? { environment: spec.environment }
+               : {}),
+            connectionName: spec.connectionName,
             members: new Set(),
-            groups: new Map(),
-            open: 0,
-            opening: 0,
-            reserved: 0,
-            longLived: 0,
-            refusedAttaches: new Map(),
-            inUse: { query: 0, metadata: 0, build: 0 },
-            grantedBuild: 0,
+            gens: new Map(),
             statements: 0,
-            metadataStatements: 0,
-            queues: { query: [], metadata: [], build: [] },
-            tokens: limits.loginBurst,
+            holders: new Map(),
+            tokens: this.limits().loginBurst,
             tokensAt: this.now(),
+            refusedAttaches: new Map(),
          };
-         this.databases.set(spec.databaseKey, db as Database<unknown>);
+         this.conns.set(key, conn as Conn<unknown>);
       }
-      let group = db.groups.get(spec.groupKey);
-      if (!group) {
-         group = {
-            key: spec.groupKey,
-            driver: spec.driver,
-            reuse: spec.reuse,
-            members: 0,
-            idle: [],
-            resetting: [],
-            open: 0,
-            ...(spec.onGroupRetired ? { onRetired: spec.onGroupRetired } : {}),
-         };
-         db.groups.set(spec.groupKey, group);
+      if (spec.declared) {
+         if (spec.poolSizes) conn.declaredSizes = spec.poolSizes;
+         else delete conn.declaredSizes;
       }
-      group.members++;
-      const database = db;
-      const owning = group;
+      const gen = spec.declared ? undefined : this.genFor(conn, spec);
+      if (gen) gen.members++;
       const member: Member<S> = {
          spec,
+         conn,
+         ...(gen ? { gen } : {}),
          closed: false,
          active: 0,
          connectionName: spec.connectionName,
-         acquire: (lane, path) =>
-            this.acquire(database, member, owning, lane, path, 1, false),
+         role: spec.role ?? "user",
+         acquire: (lane, path) => this.acquire(member, lane, path, 1, false),
          withLease: async (lane, path, fn) => {
-            const lease = await this.acquire(
-               database,
-               member,
-               owning,
-               lane,
-               path,
-               1,
-               false,
-            );
+            const lease = await this.acquire(member, lane, path, 1, false);
             let destroy = false;
             try {
                return await withSessionScope({ holding: true }, () =>
                   fn(lease.session),
                );
             } catch (err) {
-               destroy = owning.driver.broken(lease.session);
+               destroy = member.gen?.driver.broken(lease.session) ?? true;
                throw err;
             } finally {
                lease.release(destroy);
             }
          },
          reserve: async (lane, k, path) => {
-            const lease = await this.acquire(
-               database,
-               member,
-               owning,
-               lane,
-               path,
-               k,
-               true,
-            );
-            return () => lease.release();
+            const lease = await this.acquire(member, lane, path, k, true);
+            return {
+               key: member.conn.key,
+               grant: (lease as { grant?: ReservationGrant }).grant ?? {
+                  k,
+                  active: 0,
+               },
+               release: () => lease.release(),
+            };
          },
-         waiting: () =>
-            LANES.reduce((sum, l) => sum + database.queues[l].length, 0),
-         cap: () => this.effectiveCap(database),
-         close: () => {
-            if (!member.closed) {
-               member.closed = true;
-               database.members.delete(member);
-               owning.members--;
-               // The database's name in /status and metrics: a connection
-               // that still reaches it, once the one it was named for left.
-               const names = [...database.members]
-                  .map((m) => m.connectionName)
-                  .sort();
-               if (names.length > 0 && !names.includes(database.label)) {
-                  database.label = names[0];
-               }
-               // Its waiting statements have no connection to run on.
-               for (const lane of LANES) {
-                  for (const waiter of [...database.queues[lane]]) {
-                     if (waiter.member !== member) continue;
-                     waiter.settle({ error: closedError(member) });
-                  }
-               }
-               if (owning.members === 0) {
-                  for (const entry of owning.idle.splice(0)) {
-                     this.closeEntry(database, entry, "drained");
-                  }
-                  this.retireIfUnused(database, owning);
-               }
-               this.forget(database);
-               this.pumpAll();
-            }
-            if (member.active === 0) return Promise.resolve();
-            return new Promise<void>((resolve) => {
-               const previous = member.drained;
-               member.drained = () => {
-                  previous?.();
-                  resolve();
-               };
-            });
-         },
+         waiting: () => this.waitingIn(member.conn),
+         close: () => this.closeMember(member),
       };
-      db.members.add(member);
+      conn.members.add(member);
       this.pumpAll();
       return member;
    }
 
-   /** `/status`'s `databases` block. */
-   status(): DatabaseStatus[] {
-      return [...this.databases.values()].map((db) => ({
-         connections: connectionRefs(db.members),
-         open: db.open,
-         inUse: LANES.reduce((sum, l) => sum + db.inUse[l], 0),
-         waiting: LANES.reduce((sum, l) => sum + db.queues[l].length, 0),
-         cap: this.configuredCap(db),
-         capEffective: this.effectiveCap(db),
-         breaker: db.breakerCap === undefined ? "closed" : "open",
-         ...this.findings(db),
-      }));
+   /** The generation a new member joins, made current when it is a pool member's. */
+   private genFor<S>(conn: Conn<S>, spec: MemberSpec<S>): Gen<S> {
+      // A build's attach reserves from the connection's current pools; a
+      // connection that has none yet gets a generation of its own.
+      const key =
+         spec.attach === "build" && conn.current
+            ? conn.current.key
+            : spec.groupKey;
+      let gen = conn.gens.get(key);
+      const adopt = conn.current?.attachOnly ? conn.current : undefined;
+      if (!gen && !spec.probe && !spec.attach && adopt) {
+         // A build's attach that arrived before the connection's first member
+         // made a generation of its own: the connection takes it over, so
+         // its reservation and the build's own statements stay in the one
+         // `build` pool. It holds no session of its own to carry over.
+         conn.gens.delete(adopt.key);
+         adopt.key = key;
+         adopt.driver = spec.driver;
+         adopt.reuse = spec.reuse;
+         delete adopt.attachOnly;
+         if (spec.onGroupRetired) adopt.onRetired = spec.onGroupRetired;
+         conn.gens.set(key, adopt);
+         gen = adopt;
+      }
+      if (!gen) {
+         gen = {
+            key,
+            conn,
+            driver: spec.driver,
+            reuse: spec.reuse,
+            pooled: !spec.probe,
+            members: 0,
+            idle: [],
+            resetting: [],
+            open: 0,
+            opening: 0,
+            inUse: { query: 0, build: 0 },
+            queues: { query: [], build: [] },
+            reserved: 0,
+            ...(spec.poolSizes ? { sizes: spec.poolSizes } : {}),
+            ...(spec.onGroupRetired ? { onRetired: spec.onGroupRetired } : {}),
+            ...(spec.attach === "build" ? { attachOnly: true as const } : {}),
+         };
+         conn.gens.set(key, gen);
+      }
+      if (!spec.probe && !spec.attach) {
+         // The newest generation is the one new statements go to; its sizes
+         // follow the member that made it current (an edit that keeps the
+         // group may change them).
+         if (spec.poolSizes) gen.sizes = spec.poolSizes;
+         else delete gen.sizes;
+         conn.current = gen;
+      } else if (spec.attach === "build" && !conn.current) {
+         conn.current = gen;
+      }
+      return gen;
    }
 
-   private findings<S>(db: Database<S>): Pick<DatabaseStatus, "findings"> {
-      const cap = this.attachCap(db);
-      const standing = this.standingRefusals(db);
-      if (standing.length === 0) return {};
-      return {
-         findings: standing.map((r) => this.finding(r, cap)),
-      };
+   private closeMember<S>(member: Member<S>): Promise<void> {
+      if (!member.closed) {
+         member.closed = true;
+         const conn = member.conn;
+         conn.members.delete(member);
+         if (
+            !member.spec.attach &&
+            !member.spec.probe &&
+            ![...conn.members].some((m) => !m.spec.attach && !m.spec.probe)
+         ) {
+            // The connection is gone, not replaced: its refused federated
+            // builds leave /status with it. A replacement registered first
+            // keeps them until it is refused, or not, itself.
+            for (const [name, r] of [...conn.refusedAttaches]) {
+               if (r.build) conn.refusedAttaches.delete(name);
+            }
+         }
+         const gen = member.gen;
+         for (const waiter of this.waitersOf(conn)) {
+            if (waiter.member !== member) continue;
+            waiter.settle({ error: closedError(member) });
+         }
+         if (gen) {
+            gen.members--;
+            if (gen.members === 0) {
+               for (const entry of gen.idle.splice(0)) {
+                  this.closeEntry(entry, "drained");
+               }
+               // A session being reset has no one to go to: closed now, so
+               // the connection leaves with its last member.
+               for (const entry of [...gen.resetting]) {
+                  if (entry.claimedBy) continue;
+                  gen.resetting.splice(gen.resetting.indexOf(entry), 1);
+                  this.closeEntry(entry, "drained");
+               }
+            }
+            if (conn.current === gen && gen.members === 0) {
+               conn.current = this.newestPoolGen(conn);
+            }
+            this.retireIfUnused(gen);
+         }
+         this.forget(conn);
+         this.pumpAll();
+      }
+      if (member.active === 0) return Promise.resolve();
+      return new Promise<void>((resolve) => {
+         const previous = member.drained;
+         member.drained = () => {
+            previous?.();
+            resolve();
+         };
+      });
+   }
+
+   /** The generation of the newest open pool member, if any. */
+   private newestPoolGen<S>(conn: Conn<S>): Gen<S> | undefined {
+      let found: Gen<S> | undefined;
+      for (const m of conn.members) {
+         if (m.gen && !m.spec.probe && !m.spec.attach) found = m.gen;
+      }
+      return found;
+   }
+
+   private waitersOf<S>(conn: Conn<S>): Waiter<S>[] {
+      const out: Waiter<S>[] = [];
+      for (const gen of conn.gens.values()) {
+         out.push(...gen.queues.query, ...gen.queues.build);
+      }
+      return out;
+   }
+
+   private waitingIn<S>(conn: Conn<S>): number {
+      return this.waitersOf(conn).length;
+   }
+
+   /** A pool's size: the generation's own, else the setting. */
+   private sizeOf<S>(
+      gen: Gen<S> | undefined,
+      cls: PoolClass,
+      conn?: Conn<S>,
+   ): number {
+      // With no generation yet, a declared connection's own sizes.
+      const own = gen ? gen.sizes?.[cls] : conn?.declaredSizes?.[cls];
+      if (own !== undefined && own >= 1) return own;
+      const limits = this.limits();
+      return cls === "query" ? limits.queryPoolSize : limits.buildPoolSize;
    }
 
    /**
-    * Refusals that still stand: the cap still has no room for them (raised
-    * since, the attach is made at its next load). In a stable order.
+    * A pool's size in force: while the connection's breaker is open, its two
+    * pools are lowered in proportion so that together they hold no more
+    * than the breaker's cap ({@link breakerSplit}).
     */
-   private standingRefusals<S>(db: Database<S>): RefusedAttach[] {
-      const cap = this.attachCap(db);
-      // Read against the attaches held now: one whose room came free (its
-      // neighbour removed) needs only another load, not a larger cap.
-      const attachesNow = db.longLived + 1;
-      return [...db.refusedAttaches.entries()]
-         .filter(([, r]) =>
-            r.build
-               ? cap < FEDERATED_BUILD_MIN_CAP
-               : attachesNow > longLivedAttachesAllowed(cap),
-         )
-         .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-         .map(([, r]) => (r.build ? r : { ...r, attaches: attachesNow }));
+   private effectiveSize<S>(gen: Gen<S> | undefined, cls: PoolClass): number {
+      const conn = gen?.conn;
+      // A catalog connection carries no builds: its whole cap is `query`'s.
+      const query = this.sizeOf(gen, "query");
+      const build = conn?.role === "catalog" ? 0 : this.sizeOf(gen, "build");
+      if (conn?.breakerCap === undefined) {
+         return cls === "query" ? query : this.sizeOf(gen, "build");
+      }
+      const split = breakerSplit(conn.breakerCap, query, build);
+      return split[cls];
    }
 
-   private finding(r: RefusedAttach, cap: number): DatabaseFinding {
+   /** The statement sessions a connection is sized for now: its current generation's two pools. */
+   private capacity<S>(conn: Conn<S>): number {
+      if (conn.role === "attach") return Number.POSITIVE_INFINITY;
+      // A catalog connection opens no build sessions.
+      return (
+         this.sizeOf(conn.current, "query") +
+         (conn.role === "catalog" ? 0 : this.sizeOf(conn.current, "build"))
+      );
+   }
+
+   // -- /status ------------------------------------------------------------
+
+   /** `/status.connections`: each connection's pools, and its catalog connection's. */
+   connectionStatus(): ConnectionStatus[] {
+      const out: ConnectionStatus[] = [];
+      for (const conn of this.sortedConns()) {
+         if (conn.role === "catalog") continue;
+         const catalog = this.catalogOf(conn);
+         out.push({
+            ...this.refOf(conn),
+            sessions: {
+               query: this.poolStatus(conn, "query"),
+               build: this.poolStatus(conn, "build"),
+               breaker: conn.breakerCap === undefined ? "closed" : "open",
+               ...(catalog
+                  ? {
+                       catalog: {
+                          query: this.poolStatus(catalog, "query"),
+                          breaker:
+                             catalog.breakerCap === undefined
+                                ? "closed"
+                                : "open",
+                       },
+                    }
+                  : {}),
+               ...this.findingsOf(conn),
+            },
+         });
+      }
+      return out;
+   }
+
+   private poolStatus<S>(conn: Conn<S>, cls: PoolClass): PoolStatus {
+      let inUse = 0;
+      let waiting = 0;
+      let open = 0;
+      for (const gen of conn.gens.values()) {
+         inUse += gen.inUse[cls];
+         waiting += gen.queues[cls].length;
+         if (cls === "query") open += gen.open;
+      }
+      return {
+         // A connection's sessions are one group, lent from either pool:
+         // all of them are reported under `query`, reservations included.
+         open,
+         inUse,
+         waiting,
+         size:
+            conn.role === "attach"
+               ? open
+               : this.sizeOf(conn.current, cls, conn),
+         sizeEffective:
+            conn.role === "attach"
+               ? open
+               : conn.current
+                 ? this.effectiveSize(conn.current, cls)
+                 : this.sizeOf(undefined, cls, conn),
+      };
+   }
+
+   private sortedConns(): Conn<unknown>[] {
+      return [...this.conns.values()].sort((a, b) =>
+         this.refKey(a) < this.refKey(b)
+            ? -1
+            : this.refKey(a) > this.refKey(b)
+              ? 1
+              : 0,
+      );
+   }
+
+   private refKey<S>(conn: Conn<S>): string {
+      return `${conn.environment ?? ""}\u0000${conn.connectionName}\u0000${conn.role}`;
+   }
+
+   private refOf<S>(conn: Conn<S>): DatabaseConnectionRef {
+      return {
+         ...(conn.environment !== undefined
+            ? { environment: conn.environment }
+            : {}),
+         connection: conn.connectionName,
+      };
+   }
+
+   private catalogOf<S>(conn: Conn<S>): Conn<S> | undefined {
+      return this.conns.get(
+         connectionKey(conn.environment, conn.connectionName, "catalog"),
+      ) as Conn<S> | undefined;
+   }
+
+   private openOf<S>(conn: Conn<S>): number {
+      let n = 0;
+      for (const gen of conn.gens.values()) n += gen.open;
+      return n;
+   }
+
+   private findingsOf<S>(conn: Conn<S>): { findings?: DatabaseFinding[] } {
+      const standing = this.standingRefusals(conn);
+      if (standing.length === 0) return {};
+      return { findings: standing.map((r) => this.finding(conn, r)) };
+   }
+
+   /** Refusals that still stand: a build's while the `build` pool is under 2; a long-lived attach's until it attaches or its connection goes. */
+   private standingRefusals<S>(conn: Conn<S>): RefusedAttach[] {
+      return [...conn.refusedAttaches.entries()]
+         .filter(([, r]) =>
+            r.build
+               ? this.sizeOf(conn.current, "build") < FEDERATED_BUILD_SESSIONS
+               : true,
+         )
+         .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+         .map(([, r]) => r);
+   }
+
+   private finding<S>(conn: Conn<S>, r: RefusedAttach): DatabaseFinding {
+      const cap = r.build
+         ? this.sizeOf(conn.current, "build")
+         : this.limits().total;
       return {
          code: SESSIONS_CAP_TOO_SMALL,
          ...(r.environment !== undefined ? { environment: r.environment } : {}),
          connection: r.connection,
          cap,
          message: r.build
-            ? buildSessionCapMessage(r.connection, cap, FEDERATED_BUILD_MIN_CAP)
-            : sessionCapMessage(
-                 r.connection,
-                 cap,
-                 r.attaches,
-                 capForLongLivedAttaches(r.attaches),
-              ),
+            ? buildPoolSizeMessage(r.connection, cap, FEDERATED_BUILD_SESSIONS)
+            : attachTotalMessage(r.connection, cap),
       };
    }
 
-   /**
-    * The refusals that stand for `environment`'s connections, on every
-    * database: what the broker actually refused, for its packages' warnings.
-    */
+   /** The refusals that stand for `environment`'s connections: what the broker actually refused, for its packages' warnings. */
    refusalsFor(environment: string): DatabaseFinding[] {
       const out: DatabaseFinding[] = [];
-      for (const db of this.databases.values()) {
-         const cap = this.attachCap(db);
-         for (const r of this.standingRefusals(db)) {
-            if (r.environment === environment) out.push(this.finding(r, cap));
+      for (const conn of this.sortedConns()) {
+         for (const r of this.standingRefusals(conn)) {
+            if (r.environment === environment) out.push(this.finding(conn, r));
          }
       }
       return out;
    }
 
-   /** The cap long-lived attaches are measured against: the database's, or the server's where lower. */
-   private attachCap<S>(db: Database<S>): number {
-      return Math.min(this.configuredCap(db), this.limits().total);
-   }
-
-   /**
-    * Forget `connectionName`'s refused long-lived attaches: the connection
-    * is gone, so /status no longer reports them.
-    */
+   /** Forget `connectionName`'s refused attaches: the connection is gone, so /status no longer reports them. */
    forgetRefusedAttaches(connectionName: string, environment?: string): void {
-      for (const db of [...this.databases.values()]) {
-         db.refusedAttaches.delete(refusalKey(environment, connectionName));
-         // Kept only for its refusals: gone with them.
-         this.forget(db);
+      for (const conn of [...this.conns.values()]) {
+         if (
+            conn.connectionName !== connectionName ||
+            conn.environment !== environment
+         ) {
+            continue;
+         }
+         conn.refusedAttaches.clear();
+         this.forget(conn);
       }
    }
 
    /**
-    * The cap of the database `databaseKey` names: the lowest of
-    * `sessions.perDatabase` and its connections' `sessionLimit`, as it would
-    * be now, whether or not anything holds a session there yet.
+    * The gauges' reading at a scrape: one per connection and one per
+    * catalog connection, each with its pools.
     */
-   capOf(databaseKey: string): number {
-      const db = this.databases.get(databaseKey);
-      const limits = this.limits();
-      return Math.min(
-         db ? this.configuredCap(db) : limits.perDatabase,
-         limits.total,
-      );
-   }
-
-   /** The gauges' reading at a scrape. */
    gauges(): DatabaseGaugeReading[] {
-      return [...this.databases.values()].map((db) => ({
-         connection: db.label,
-         open: db.open,
-         capEffective: this.effectiveCap(db),
-         inUse: { ...db.inUse },
-         waiting: {
-            query: db.queues.query.length,
-            metadata: db.queues.metadata.length,
-            build: db.queues.build.length,
-         },
-      }));
-   }
-
-   private configuredCap<S>(db: Database<S>): number {
-      let cap = this.limits().perDatabase;
-      for (const m of db.members) {
-         const limit = m.spec.sessionLimit;
-         if (limit !== undefined && limit >= 1) cap = Math.min(cap, limit);
+      const out: DatabaseGaugeReading[] = [];
+      for (const conn of this.sortedConns()) {
+         if (conn.role === "catalog" && !this.isListedCatalog(conn)) continue;
+         const catalog = conn.role === "catalog";
+         const classes: PoolClass[] = catalog ? ["query"] : [...POOL_CLASSES];
+         out.push({
+            connection: conn.connectionName,
+            catalog,
+            open: this.openOf(conn),
+            pools: classes.map((cls) => {
+               const p = this.poolStatus(conn, cls);
+               return {
+                  class: cls,
+                  inUse: p.inUse,
+                  waiting: p.waiting,
+                  capEffective: p.sizeEffective,
+               };
+            }),
+         });
       }
-      return cap;
+      return out;
    }
 
-   /**
-    * The cap in force: the configured cap, or the server's total where that
-    * is lower, or while the breaker is open its cap on statement sessions
-    * plus the sessions attaches hold.
-    */
-   private effectiveCap<S>(db: Database<S>): number {
-      const cap = this.attachCap(db);
-      return db.breakerCap === undefined
-         ? cap
-         : Math.min(cap, db.breakerCap + db.reserved);
-   }
-
-   /**
-    * A refused login: statement sessions held to those open now less one, at
-    * least one, then raised by one with each login that succeeds and after
-    * each cool-down, so a database that takes logins again is reached again
-    * even when no login can run under the lowered cap.
-    */
-   private openBreaker<S>(db: Database<S>): void {
-      const statementSessions = db.open - db.reserved;
-      const cap = Math.max(1, statementSessions - 1);
-      if (db.breakerCap !== undefined && cap >= db.breakerCap) return;
-      db.breakerCap = cap;
-      logger.warn(
-         "Session broker: the database refused a login; lowering its session cap",
-         { connection: db.label, capEffective: this.effectiveCap(db) },
+   /** Whether `conn` is a connection's catalog connection, not a draft test's throwaway one. */
+   private isListedCatalog<S>(conn: Conn<S>): boolean {
+      return (
+         conn.key ===
+         connectionKey(conn.environment, conn.connectionName, "catalog")
       );
-      this.armBreakerTimer(db);
    }
 
-   private armBreakerTimer<S>(db: Database<S>): void {
-      clearTimeout(db.breakerTimer);
-      db.breakerTimer = setTimeout(() => {
-         db.breakerTimer = undefined;
-         this.raiseBreaker(db);
+   // -- the breaker --------------------------------------------------------
+
+   private statementSessionsOpen<S>(conn: Conn<S>): number {
+      let n = 0;
+      for (const gen of conn.gens.values()) n += gen.open - gen.reserved;
+      return n;
+   }
+
+   /**
+    * A refused login: the connection's statement sessions held to those open
+    * now less one, at least one, then raised by one with each login that
+    * succeeds and after each cool-down. Only this connection is lowered.
+    */
+   private openBreaker<S>(conn: Conn<S>): void {
+      const cap = Math.max(1, this.statementSessionsOpen(conn) - 1);
+      if (conn.breakerCap !== undefined && cap >= conn.breakerCap) return;
+      conn.breakerCap = cap;
+      logger.warn(
+         "Session broker: the database refused a login; lowering this connection's pools",
+         { connection: conn.connectionName, capEffective: cap },
+      );
+      this.armBreakerTimer(conn);
+   }
+
+   private armBreakerTimer<S>(conn: Conn<S>): void {
+      clearTimeout(conn.breakerTimer);
+      conn.breakerTimer = setTimeout(() => {
+         conn.breakerTimer = undefined;
+         this.raiseBreaker(conn);
          this.pumpAll();
       }, this.timings.breakerCooldownMs);
-      (db.breakerTimer as { unref?: () => void }).unref?.();
+      (conn.breakerTimer as { unref?: () => void }).unref?.();
    }
 
-   /** One step back up; the breaker closes once the configured cap is reached. */
-   private raiseBreaker<S>(db: Database<S>): void {
-      if (db.breakerCap === undefined) return;
-      db.breakerCap++;
-      if (db.breakerCap + db.reserved >= this.attachCap(db)) {
-         db.breakerCap = undefined;
-         clearTimeout(db.breakerTimer);
-         db.breakerTimer = undefined;
+   private raiseBreaker<S>(conn: Conn<S>): void {
+      if (conn.breakerCap === undefined) return;
+      conn.breakerCap++;
+      if (conn.breakerCap >= this.capacity(conn)) {
+         conn.breakerCap = undefined;
+         clearTimeout(conn.breakerTimer);
+         conn.breakerTimer = undefined;
       } else {
-         this.armBreakerTimer(db);
+         this.armBreakerTimer(conn);
       }
    }
 
+   // -- acquiring ----------------------------------------------------------
+
    private acquire<S>(
-      db: Database<S>,
       member: Member<S>,
-      group: Group<S>,
       requestedLane: Lane,
       requestedPath: string,
       k: number,
@@ -765,12 +1030,52 @@ export class SessionBroker {
             });
          }
       }
-      const lane = reservation ? requestedLane : (scope?.lane ?? requestedLane);
+      const conn = member.conn;
+      let lane = reservation ? requestedLane : (scope?.lane ?? requestedLane);
       const path = reservation ? requestedPath : (scope?.path ?? requestedPath);
+      // A catalog connection's statements are all catalog reads.
+      if (conn.role === "catalog" && !reservation) lane = "metadata";
+      if (
+         lane === "metadata" &&
+         conn.role === "user" &&
+         !reservation &&
+         !member.spec.probe
+      ) {
+         // Catalog reads never enter a user connection's pools: a caller
+         // that reaches one skipped the router.
+         const error = new CatalogReadOnUserPoolError(member.connectionName);
+         if (this.nesting === "throw") return Promise.reject(error);
+         if (!this.warnedCatalog) {
+            this.warnedCatalog = true;
+            logger.warn("Session broker: a catalog read reached a user pool", {
+               connection: member.connectionName,
+               stack: error.stack,
+            });
+         }
+      }
+      const cls: PoolClass = reservation
+         ? member.spec.attach === "build"
+            ? "build"
+            : "query"
+         : classOf(lane);
       const signal = scope?.signal;
+      // Only a wait under way when the run stops gives up: a statement that
+      // asks after it (the build's cleanup) waits as before.
+      const waitSignal =
+         scope?.waitSignal && !scope.waitSignal.aborted
+            ? scope.waitSignal
+            : undefined;
       const limits = this.limits();
+      // A load's, publish's or bind's read waits until its own deadline;
+      // every other caller, sessions.waitMs.
+      const until = waitDeadlineOf(scope);
+      const waitMs =
+         until !== undefined
+            ? Math.max(0, Math.min(2_147_483_647, until - this.now()))
+            : limits.waitMs;
       return new Promise<InternalLease<S>>((resolve, reject) => {
-         if (member.closed) {
+         const gen = member.gen;
+         if (member.closed || !gen) {
             reject(closedError(member));
             return;
          }
@@ -778,67 +1083,34 @@ export class SessionBroker {
             reject(abortError(signal));
             return;
          }
-         if (reservation && lane === "build") {
-            // A federated build needs its attach and its own statement
-            // beside the floors: below that cap it is refused, never waited.
-            const cap = this.attachCap(db);
-            if (cap < FEDERATED_BUILD_MIN_CAP) {
-               reject(this.refuseFederatedBuild(db, member, cap));
+         if (reservation && member.spec.attach === "build") {
+            // A federated build holds its attach and its own statement in
+            // the `build` pool: one smaller than that is refused, never
+            // waited for.
+            if (this.sizeOf(gen, "build") < FEDERATED_BUILD_SESSIONS * k) {
+               reject(this.refuseFederatedBuild(conn, member));
                return;
             }
          }
-         if (reservation && member.spec.longLivedAttach) {
-            // Only the query sessions above the floor: never waited for.
-            // Attaches still queued count, so two at once cannot both fit.
-            const queued = db.queues.query
-               .filter((w) => w.reservation && w.member.spec.longLivedAttach)
-               .reduce((sum, w) => sum + w.k, 0);
-            const attaches = db.longLived + queued + k;
-            const cap = this.attachCap(db);
-            if (attaches > longLivedAttachesAllowed(cap)) {
-               db.refusedAttaches.set(
-                  refusalKey(member.spec.environment, member.connectionName),
-                  {
-                     ...(member.spec.environment !== undefined
-                        ? { environment: member.spec.environment }
-                        : {}),
-                     connection: member.connectionName,
-                     attaches,
-                  },
-               );
-               const needed = capForLongLivedAttaches(attaches);
-               const message = sessionCapMessage(
-                  member.connectionName,
-                  cap,
-                  attaches,
-                  needed,
-               );
-               logger.warn(
-                  "Database session cap too small for a long-lived attach",
-                  {
-                     code: SESSIONS_CAP_TOO_SMALL,
-                     connection: member.connectionName,
-                     cap,
-                     attaches,
-                     needed,
-                  },
-               );
-               reject(new SessionsCapTooSmallError(message));
-               return;
-            }
-         }
-         const queue = db.queues[lane];
+         const grant =
+            !reservation && cls === "build"
+               ? scope?.reservations?.get(conn.key)
+               : undefined;
+         const queue = gen.queues[cls];
          const wait: { timer?: ReturnType<typeof setTimeout> } = {};
          let onAbort: (() => void) | undefined;
+         let onWaitAbort: (() => void) | undefined;
          let settled = false;
          const waiter: Waiter<S> = {
-            db,
+            conn,
+            gen,
             member,
-            group,
+            cls,
             lane,
             path,
             k,
             reservation,
+            probe: !reservation && member.spec.probe === true,
             enqueuedAt: this.now(),
             blockedOn: "cap",
             serving: false,
@@ -846,9 +1118,7 @@ export class SessionBroker {
             ...(scope?.statementTimeoutMs !== undefined
                ? { statementTimeoutMs: scope.statementTimeoutMs }
                : {}),
-            ...(!reservation && scope?.reservations?.has(db.key)
-               ? { grant: scope.reservations.get(db.key)! }
-               : {}),
+            ...(grant && (grant as GrantInternal).gen === gen ? { grant } : {}),
             signal,
             cancelRecord: currentCancelRecord(),
             observer: scope?.observer,
@@ -864,56 +1134,52 @@ export class SessionBroker {
             detach: () => {
                clearTimeout(wait.timer);
                if (onAbort) signal?.removeEventListener("abort", onAbort);
+               if (onWaitAbort)
+                  waitSignal?.removeEventListener("abort", onWaitAbort);
                const at = queue.indexOf(waiter);
                if (at >= 0) queue.splice(at, 1);
             },
          };
          queue.push(waiter);
          if (waiter.observer) waiter.observer.waitingForSession = true;
-         // The caller is answered at its deadline even while a login or a
-         // reset is under way for it: the session that comes of it then goes
-         // back to the pool, and its slot stays taken until it does.
-         // A waiter that leaves the queue may have been what held the ones
-         // behind it, so they are tried again.
          wait.timer = setTimeout(() => {
             waiter.settle({
                error: waiter.loggingIn
                   ? new SessionLoginTimeoutError(
                        member.connectionName,
-                       limits.waitMs,
+                       waitMs,
+                       until !== undefined
+                          ? "its caller's deadline"
+                          : "sessions.waitMs",
                     )
-                  : this.exhausted(waiter, waiter.blockedOn),
+                  : member.spec.attach === "long-lived"
+                    ? this.refuseLongLivedAttach(conn, member)
+                    : this.exhausted(waiter, waiter.blockedOn),
             });
-            this.pump(db);
-         }, limits.waitMs);
+            this.pump(conn);
+         }, waitMs);
          (wait.timer as { unref?: () => void }).unref?.();
          if (signal) {
             onAbort = () => {
-               waiter.settle({
-                  error: abortError(signal),
-               });
-               this.pump(db);
+               waiter.settle({ error: abortError(signal) });
+               this.pump(conn);
             };
             signal.addEventListener("abort", onAbort, { once: true });
          }
-         this.pump(db);
-         // Served at once (an idle session, a login, a reset to claim), it
-         // never waited. Left waiting past the queue's bound, it is refused.
+         if (waitSignal) {
+            // Until the waiter settles with its lease: a login under way is
+            // abandoned as a scope signal's is (lendTo gives the lease back).
+            onWaitAbort = () => {
+               waiter.settle({ error: abortError(waitSignal) });
+               this.pump(conn);
+            };
+            waitSignal.addEventListener("abort", onWaitAbort, { once: true });
+         }
+         this.pump(conn);
          if (queue.includes(waiter) && queue.length - 1 >= limits.queueMax) {
             waiter.settle({ error: this.exhausted(waiter, "queue_full") });
          }
       });
-   }
-
-   private statementRoom<S>(waiter: Waiter<S>): boolean {
-      const db = waiter.db;
-      const cap = this.effectiveCap(db);
-      const limit = this.limits().statementsPerDatabase ?? cap;
-      if (db.statements + 1 > limit) return false;
-      return !(
-         waiter.lane === "metadata" &&
-         db.metadataStatements >= METADATA_STATEMENT_LIMIT
-      );
    }
 
    private exhausted<S>(
@@ -921,22 +1187,51 @@ export class SessionBroker {
       cause: ExhaustionCause,
       options: { immediate?: boolean; retryAfterSeconds?: number } = {},
    ): ConnectionPoolExhaustedError {
-      const db = waiter.db;
+      const conn = waiter.conn;
       const waitedMs = options.immediate
          ? 0
          : Math.round(this.now() - waiter.enqueuedAt);
       this.recordWait(waiter, waitedMs);
-      recordSessionExhausted(db.label, waiter.lane, cause);
+      recordSessionExhausted(
+         conn.connectionName,
+         waiter.cls,
+         conn.role === "catalog",
+         cause,
+      );
+      const queue = waiter.gen.queues[waiter.cls];
       const detail = {
          connection: waiter.member.connectionName,
-         lane: waiter.lane,
-         cap: this.effectiveCap(db),
-         inUse: LANES.reduce((sum, l) => sum + db.inUse[l], 0),
-         waiting: LANES.reduce((sum, l) => sum + db.queues[l].length, 0),
+         class: waiter.cls,
+         ...(conn.role === "catalog"
+            ? { catalogConnection: true as const }
+            : {}),
+         cap: waiter.probe
+            ? this.limits().loginBurst
+            : this.effectiveSize(waiter.gen, waiter.cls),
+         inUse: waiter.gen.inUse[waiter.cls],
+         waiting: queue.length,
          waitedMs,
          cause,
       };
-      logger.warn("Database sessions exhausted", detail);
+      const now = this.now();
+      const holders = [...conn.holders.values()]
+         .sort((a, b) => a.since - b.since)
+         .slice(0, HOLDERS_LOGGED)
+         .map((h) => ({
+            lane: h.lane,
+            path: h.path,
+            connection: h.connection,
+            ageMs: Math.round(now - h.since),
+            ...(h.sessions !== 1 ? { sessions: h.sessions } : {}),
+            ...(h.reservation ? { reservation: true } : {}),
+         }));
+      logger.warn("Database sessions exhausted", {
+         ...detail,
+         holders,
+         ...(conn.holders.size > holders.length
+            ? { holdersNotListed: conn.holders.size - holders.length }
+            : {}),
+      });
       return ConnectionPoolExhaustedError.forSessions(
          detail,
          options.retryAfterSeconds,
@@ -944,231 +1239,212 @@ export class SessionBroker {
    }
 
    private pumpAll(): void {
-      for (const db of [...this.databases.values()]) this.pump(db);
+      for (const conn of [...this.conns.values()]) this.pump(conn);
    }
 
-   /** Serve every waiter of `db` that can be served now, by lane priority. */
-   private pump<S>(db: Database<S>): void {
-      this.closeOverCap(db);
-      for (const lane of LANES) {
-         const queue = db.queues[lane];
-         // Set once a waiter with no grant is blocked: the waiters with no
-         // grant behind it keep their place behind it.
-         let ungrantedBlocked = false;
-         for (let i = 0; i < queue.length; ) {
-            const waiter = queue[i];
-            if (ungrantedBlocked && waiter.grant === undefined) {
+   /** Serve every waiter of `conn` that can be served now, each pool first in, first out. */
+   private pump<S>(conn: Conn<S>): void {
+      this.closeOverCap(conn);
+      for (const gen of [...conn.gens.values()]) {
+         for (const cls of POOL_CLASSES) {
+            const queue = gen.queues[cls];
+            // Set once a waiter with no grant is blocked: the waiters with
+            // no grant behind it keep their place behind it. A build's own
+            // statement under its reservation passes them: its slot was
+            // held when its attach was admitted.
+            let ungrantedBlocked = false;
+            for (let i = 0; i < queue.length; ) {
+               const waiter = queue[i];
+               if (ungrantedBlocked && waiter.grant === undefined) {
+                  i++;
+                  continue;
+               }
+               const outcome = this.tryServe(waiter);
+               if (outcome === "served") continue;
+               waiter.blockedOn = outcome;
+               if (waiter.grant === undefined) ungrantedBlocked = true;
                i++;
-               continue;
             }
-            const outcome = this.tryServe(waiter);
-            if (outcome === "served") continue; // it left the queue
-            waiter.blockedOn = outcome;
-            if (waiter.grant === undefined && outcome === "lane") {
-               // A statement of a build that holds a reservation passes the
-               // waiters without one (another build's attach, say). It does
-               // take a session, but one its build's reservation already
-               // counted when its attach was admitted, so it delays none of
-               // them; waiting behind them could outlast its own build.
-               ungrantedBlocked = true;
-               i++;
-               continue;
-            }
-            // The lane is full for every waiter in it: the rest wait too.
-            // Not when the waiter is held by its own build's reservation,
-            // full with that build's statements: the waiters behind it are
-            // other builds, or other statements of this one.
-            const ownGrantFull =
-               waiter.grant !== undefined && outcome === "lane";
-            // Strictly first in, first out otherwise: a waiter held for the
-            // login rate or the server's total keeps its place, and the
-            // token's timer or a session coming free wakes it.
-            if (!ownGrantFull) break;
-            i++;
          }
       }
    }
 
-   /** Record, log and answer a federated build's attach on a database whose cap is below {@link FEDERATED_BUILD_MIN_CAP}. */
    private refuseFederatedBuild<S>(
-      db: Database<S>,
+      conn: Conn<S>,
       member: Member<S>,
-      cap: number,
    ): SessionsCapTooSmallError {
-      db.refusedAttaches.set(
-         refusalKey(member.spec.environment, member.connectionName),
-         {
-            ...(member.spec.environment !== undefined
-               ? { environment: member.spec.environment }
-               : {}),
-            connection: member.connectionName,
-            attaches: 1,
-            build: true,
-         },
-      );
-      logger.warn("Database session cap too small for a federated build", {
+      conn.refusedAttaches.set(member.connectionName, {
+         ...(member.spec.environment !== undefined
+            ? { environment: member.spec.environment }
+            : {}),
+         connection: member.connectionName,
+         build: true,
+      });
+      const size = this.sizeOf(member.gen, "build");
+      logger.warn("Connection's build pool too small for a federated build", {
          code: SESSIONS_CAP_TOO_SMALL,
          connection: member.connectionName,
-         cap,
-         needed: FEDERATED_BUILD_MIN_CAP,
+         cap: size,
+         needed: FEDERATED_BUILD_SESSIONS,
       });
       return new SessionsCapTooSmallError(
-         buildSessionCapMessage(
+         buildPoolSizeMessage(
             member.connectionName,
-            cap,
-            FEDERATED_BUILD_MIN_CAP,
+            size,
+            FEDERATED_BUILD_SESSIONS,
          ),
       );
    }
 
-   private tryServe<S>(waiter: Waiter<S>): "served" | ExhaustionCause {
-      const db = waiter.db;
-      const cap = this.effectiveCap(db);
-      const { lane, k } = waiter;
-      // A federated build's attach still has its minimum: the cap may have
-      // dropped (a new sessionLimit) while it waited.
-      if (waiter.reservation && lane === "build") {
-         const attachCap = this.attachCap(db);
-         if (attachCap < FEDERATED_BUILD_MIN_CAP) {
-            this.served(waiter);
-            waiter.settle({
-               error: this.refuseFederatedBuild(db, waiter.member, attachCap),
-            });
-            return "served";
-         }
+   private refuseLongLivedAttach<S>(
+      conn: Conn<S>,
+      member: Member<S>,
+   ): SessionsCapTooSmallError {
+      conn.refusedAttaches.set(member.connectionName, {
+         ...(member.spec.environment !== undefined
+            ? { environment: member.spec.environment }
+            : {}),
+         connection: member.connectionName,
+      });
+      const total = this.limits().total;
+      logger.warn("No room under sessions.total for a long-lived attach", {
+         code: SESSIONS_CAP_TOO_SMALL,
+         connection: member.connectionName,
+         cap: total,
+      });
+      return new SessionsCapTooSmallError(
+         attachTotalMessage(member.connectionName, total),
+      );
+   }
+
+   /** The slots a waiter takes of its pool. */
+   private slots<S>(waiter: Waiter<S>): number {
+      if (waiter.grant) return 0;
+      if (waiter.reservation && waiter.member.spec.attach === "build") {
+         return FEDERATED_BUILD_SESSIONS * waiter.k;
       }
-      // A long-lived attach still has room above the query floor: the
-      // cap may have dropped (a new sessionLimit) while it waited.
-      if (waiter.reservation && waiter.member.spec.longLivedAttach) {
-         const allowed = longLivedAttachesAllowed(this.attachCap(db));
-         if (db.longLived + k > allowed) {
-            const attaches = db.longLived + k;
-            db.refusedAttaches.set(
-               refusalKey(
-                  waiter.member.spec.environment,
-                  waiter.member.connectionName,
-               ),
-               {
-                  ...(waiter.member.spec.environment !== undefined
-                     ? { environment: waiter.member.spec.environment }
-                     : {}),
-                  connection: waiter.member.connectionName,
-                  attaches,
-               },
-            );
-            const cap = this.attachCap(db);
+      // A long-lived attach's sessions are its DuckDB connection's, in use
+      // for as long as it lasts.
+      return waiter.k;
+   }
+
+   private tryServe<S>(waiter: Waiter<S>): "served" | ExhaustionCause {
+      const conn = waiter.conn;
+      const gen = waiter.gen;
+      const { cls, k } = waiter;
+      const limits = this.limits();
+      const breakerHeld = () =>
+         conn.breakerCap !== undefined &&
+         this.effectiveSize(gen, cls) < this.sizeOf(gen, cls);
+      if (waiter.reservation && waiter.member.spec.attach === "build") {
+         // The pool may have shrunk (an edit) while it waited.
+         if (this.sizeOf(gen, "build") < FEDERATED_BUILD_SESSIONS * k) {
             this.served(waiter);
             waiter.settle({
-               error: new SessionsCapTooSmallError(
-                  sessionCapMessage(
-                     waiter.member.connectionName,
-                     cap,
-                     attaches,
-                     capForLongLivedAttaches(attaches),
-                  ),
-               ),
+               error: this.refuseFederatedBuild(conn, waiter.member),
             });
             return "served";
          }
       }
       if (waiter.grant) {
-         // A build's own statement on a database it holds a reservation on:
-         // admitted under the reservation, as many at once as it reserved,
-         // whatever its lane's ceiling; a real session, so still under the
-         // cap.
-         if (waiter.grant.active >= waiter.grant.k) return "lane";
-         // Never the slots held for catalog reads' floor and for direct
-         // queries: both always find theirs beside a build's statements.
-         if (!grantAdmits(k, cap, db.inUse, db.longLived)) return "lane";
-      } else if (
-         waiter.reservation && lane === "build"
-            ? // A federated build's attach: only with room for its statement.
-              !buildAttachAdmits(
-                 k,
-                 cap,
-                 db.inUse,
-                 db.longLived,
-                 db.grantedBuild,
-              )
-            : !laneAdmits(
-                 lane,
-                 k,
-                 cap,
-                 db.inUse,
-                 db.longLived,
-                 waiter.reservation &&
-                    waiter.member.spec.longLivedAttach === true,
-                 db.grantedBuild,
-              )
+         // A build's own statement under its attach's reservation: in the
+         // slot its attach held for it, as many at once as it reserved.
+         if (waiter.grant.active >= waiter.grant.k) return "cap";
+      } else if (waiter.probe) {
+         // Outside every pool: only its login token, the breaker's cool-down
+         // and the server's total hold it.
+      } else if (gen.pooled && conn.role !== "attach") {
+         // Hard sizes: never past the pool's size, nor, across an edit's
+         // drain, past twice it for the connection.
+         const want = this.slots(waiter);
+         if (gen.inUse[cls] + want > this.effectiveSize(gen, cls)) {
+            if (
+               !waiter.reservation &&
+               this.loginsHeld(conn) &&
+               conn.loginsHeldFailFast &&
+               this.failFastDuringCooldown(waiter)
+            ) {
+               return "served";
+            }
+            return breakerHeld() ? "breaker" : "cap";
+         }
+         // Pooled generations only: a connection test's sessions are
+         // outside every pool, held by its token and the server's total.
+         let acrossGens = want;
+         for (const g of conn.gens.values()) {
+            if (g.pooled) acrossGens += g.inUse[cls];
+         }
+         if (acrossGens > 2 * this.sizeOf(conn.current ?? gen, cls)) {
+            return "cap";
+         }
+      }
+      if (
+         !waiter.reservation &&
+         !waiter.probe &&
+         conn.breakerCap !== undefined &&
+         conn.statements + k > conn.breakerCap
       ) {
          if (
-            !waiter.reservation &&
-            this.loginsHeld(db) &&
-            db.loginsHeldFailFast &&
+            this.loginsHeld(conn) &&
+            conn.loginsHeldFailFast &&
             this.failFastDuringCooldown(waiter)
          ) {
             return "served";
          }
-         const used = LANES.reduce((sum, l) => sum + db.inUse[l], 0);
-         if (used + k > cap || laneLimits(cap).ceiling[lane] < k) {
-            return cap < this.attachCap(db) ? "breaker" : "cap";
-         }
-         return "lane";
+         return "breaker";
       }
-      const limits = this.limits();
       if (waiter.reservation) {
-         // Sessions the attach opens itself: room for k under the caps.
-         // Checked before any idle session is closed, so one that cannot
-         // make room closes nothing a statement could have reused.
-         const idleHere = this.idleCount(db);
-         const idleAll = [...this.databases.values()].reduce(
-            (sum, d) => sum + this.idleCount(d as Database<unknown>),
+         // A build's attach is inside its connection's pools: it waits
+         // while closing this generation's idle sessions could not keep
+         // the connection within query + build (sessions resetting or in
+         // use), and is served when one comes back idle.
+         const poolCapacity =
+            waiter.member.spec.attach === "build" && gen.pooled
+               ? this.sizeOf(gen, "query") + this.sizeOf(gen, "build")
+               : undefined;
+         if (
+            poolCapacity !== undefined &&
+            gen.open + gen.opening + k - gen.idle.length > poolCapacity
+         ) {
+            return "cap";
+         }
+         // Sessions the attach opens itself: room for k under the total.
+         const idleAll = [...this.conns.values()].reduce(
+            (sum, c) => sum + this.idleCount(c as Conn<unknown>),
             0,
          );
-         if (db.open + db.opening + k - idleHere > cap) return "cap";
          if (this.totalOpen + this.totalOpening + k - idleAll > limits.total) {
             return "total";
          }
-         while (db.open + db.opening + k > cap) {
-            if (!this.evictIdle(db)) return "cap";
-         }
          while (this.totalOpen + this.totalOpening + k > limits.total) {
-            if (!this.evictIdleAnywhere(db)) return "total";
+            if (!this.evictIdleAnywhere(conn)) return "total";
          }
-         db.open += k;
-         db.reserved += k;
-         if (waiter.member.spec.longLivedAttach) {
-            db.longLived += k;
-            db.refusedAttaches.delete(
-               refusalKey(
-                  waiter.member.spec.environment,
-                  waiter.member.connectionName,
-               ),
-            );
+         if (poolCapacity !== undefined) {
+            // Its sessions close idle ones first, so the connection's
+            // sessions stay within query + build.
+            while (gen.open + gen.opening + k > poolCapacity) {
+               const entry = gen.idle.shift();
+               if (!entry) break;
+               this.closeEntry(entry, "evicted");
+            }
          }
+         gen.open += k;
+         gen.reserved += k;
+         gen.inUse[cls] += this.slots(waiter);
          this.totalOpen += k;
-         db.inUse[lane] += k;
+         if (waiter.member.spec.attach === "long-lived") {
+            conn.refusedAttaches.delete(waiter.member.connectionName);
+         }
+         this.hold(waiter);
          this.served(waiter);
          const lease = this.reservationLease(waiter);
          if (!waiter.settle({ lease })) lease.release();
          return "served";
       }
-      if (!waiter.grant && !this.statementRoom(waiter)) return "statements";
-      // A build's own catalog read is held to the catalog lane's ceiling of
-      // concurrent statements too; only sessions.statementsPerDatabase
-      // exempts it.
-      if (
-         waiter.grant &&
-         lane === "metadata" &&
-         db.metadataStatements >= METADATA_STATEMENT_LIMIT
-      ) {
-         return "statements";
-      }
-      let idle = waiter.group.idle.pop();
-      // One the database ended while it sat idle is closed, never lent.
-      while (idle && waiter.group.driver.broken(idle.session)) {
-         this.closeEntry(db, idle, "error");
-         idle = waiter.group.idle.pop();
+      let idle = gen.idle.pop();
+      while (idle && gen.driver.broken(idle.session)) {
+         this.closeEntry(idle, "error");
+         idle = gen.idle.pop();
       }
       if (idle) {
          this.take(waiter);
@@ -1176,51 +1452,57 @@ export class SessionBroker {
          void this.lendTo(waiter, idle);
          return "served";
       }
-      // A session of its group being reset comes free in a round trip or
-      // three: wait for it rather than log in again.
-      const resetting = waiter.group.resetting.find((e) => !e.claimedBy);
+      const resetting = gen.resetting.find((e) => !e.claimedBy);
       if (resetting) {
          this.take(waiter);
          this.served(waiter);
          resetting.claimedBy = waiter;
          return "served";
       }
-      // A refused login holds the next one back: for the breaker's
-      // cool-down, or with the breaker off for a short back-off.
-      if (this.loginsHeld(db)) {
-         if (!db.loginsHeldFailFast) return "cap";
+      if (this.loginsHeld(conn)) {
+         if (waiter.probe) {
+            // A test never queues: during the cool-down it is told at once,
+            // with the cool-down left as its Retry-After.
+            return this.refuseProbe(
+               waiter,
+               "breaker",
+               (conn.loginsHeldUntil ?? 0) - this.now(),
+            );
+         }
+         if (!conn.loginsHeldFailFast) return "cap";
          return this.failFastDuringCooldown(waiter) ? "served" : "breaker";
       }
-      // Room for a login: under the caps, or by closing an idle session,
-      // checked first and closed only once the login may run, so a login
-      // the token bucket holds back closes nothing.
-      // Over a lowered cap by more than one, as many idle sessions must
-      // close as it is over.
-      const overBy = db.open + db.opening + 1 - cap;
-      const overCap = overBy > 0;
-      if (overCap && this.idleCount(db) < overBy) {
-         return cap < this.attachCap(db) ? "breaker" : "cap";
-      }
+      // Room for a login: a generation's statement sessions stay within its
+      // pools, closing one of its idle sessions first when they would not.
+      // A catalog connection opens no build sessions (as in capacity()).
+      const capacity = gen.pooled
+         ? this.sizeOf(gen, "query") +
+           (conn.role === "catalog" ? 0 : this.sizeOf(gen, "build"))
+         : Number.POSITIVE_INFINITY;
+      const overBy = gen.open - gen.reserved + gen.opening + 1 - capacity;
+      if (overBy > 0 && gen.idle.length < overBy) return "cap";
       const overTotal =
-         this.totalOpen + this.totalOpening + 1 - (overCap ? 1 : 0) >
+         this.totalOpen + this.totalOpening + 1 - (overBy > 0 ? 1 : 0) >
          limits.total;
       if (
          overTotal &&
-         ![...this.databases.values()].some((d) =>
-            this.idleIn(d as Database<unknown>),
+         ![...this.conns.values()].some(
+            (c) => this.idleCount(c as Conn<unknown>) > 0,
          )
       ) {
-         return "total";
+         // A test never queues for the server's total either.
+         return waiter.probe ? this.refuseProbe(waiter, "total") : "total";
       }
-      // A connection behind a transaction-mode pooler logs in to the pooler,
-      // once per statement: the login rate would cap its statements, so it
-      // skips the bucket. The cap and the breaker still hold.
-      if (!waiter.member.spec.loginRateExempt && !this.takeToken(db)) {
-         return "login_rate";
+      if (!waiter.member.spec.loginRateExempt && !this.takeToken(conn)) {
+         // A test never queues for a token: refused at once, so tests at
+         // once open at most the bucket's burst.
+         return waiter.probe
+            ? this.refuseProbe(waiter, "login_rate")
+            : "login_rate";
       }
-      for (let i = 0; i < overBy; i++) this.evictIdle(db, waiter.group);
+      for (let i = 0; i < overBy; i++) this.evictIdle(conn, gen);
       if (this.totalOpen + this.totalOpening + 1 > limits.total) {
-         this.evictIdleAnywhere(db);
+         this.evictIdleAnywhere(conn);
       }
       this.take(waiter);
       this.served(waiter);
@@ -1228,43 +1510,56 @@ export class SessionBroker {
       return "served";
    }
 
-   /**
-    * Hold logins back for the cool-down, and wake the waiters it held as it
-    * ends: a login that succeeds meanwhile can close the breaker and its
-    * timer, and a waiter held only by the cool-down must still try again.
-    */
-   private holdLogins<S>(db: Database<S>, ms: number, failFast: boolean): void {
-      db.loginsHeldUntil = this.now() + ms;
-      db.loginsHeldFailFast = failFast;
-      clearTimeout(db.loginsHeldTimer);
-      db.loginsHeldTimer = setTimeout(() => {
-         db.loginsHeldTimer = undefined;
-         this.pump(db);
-      }, ms);
-      (db.loginsHeldTimer as { unref?: () => void }).unref?.();
+   /** Refuse a connection test at once, never queued; `leftMs` sets its Retry-After. */
+   private refuseProbe<S>(
+      waiter: Waiter<S>,
+      cause: ExhaustionCause,
+      leftMs?: number,
+   ): "served" {
+      this.served(waiter);
+      waiter.settle({
+         error: this.exhausted(waiter, cause, {
+            immediate: true,
+            ...(leftMs !== undefined
+               ? { retryAfterSeconds: Math.max(1, Math.ceil(leftMs / 1000)) }
+               : {}),
+         }),
+      });
+      return "served";
    }
 
-   /** Whether a refused login's cool-down holds logins back now. */
-   private loginsHeld<S>(db: Database<S>): boolean {
-      if (db.loginsHeldUntil === undefined) return false;
-      if (this.now() < db.loginsHeldUntil) return true;
-      db.loginsHeldUntil = undefined;
+   private holdLogins<S>(conn: Conn<S>, ms: number, failFast: boolean): void {
+      conn.loginsHeldUntil = this.now() + ms;
+      conn.loginsHeldFailFast = failFast;
+      clearTimeout(conn.loginsHeldTimer);
+      conn.loginsHeldTimer = setTimeout(() => {
+         conn.loginsHeldTimer = undefined;
+         this.pump(conn);
+      }, ms);
+      (conn.loginsHeldTimer as { unref?: () => void }).unref?.();
+   }
+
+   private loginsHeld<S>(conn: Conn<S>): boolean {
+      if (conn.loginsHeldUntil === undefined) return false;
+      if (this.now() < conn.loginsHeldUntil) return true;
+      conn.loginsHeldUntil = undefined;
       return false;
    }
 
    /**
-    * During the cool-down, a caller that only a new login could serve, its
-    * group holding no session that could come free, is told at once
-    * (CONNECTION_POOL_EXHAUSTED, cause breaker, Retry-After the cool-down
-    * left). One whose group holds sessions waits for one to come free,
-    * unless its group is behind a transaction-mode pooler: its sessions are
-    * never lent again, so only a login could serve it.
-    * True when it was told.
+    * During the cool-down, a caller only a new login could serve, its
+    * generation holding no session that could come free, is told at once
+    * (cause breaker, Retry-After the cool-down left). True when it was told.
     */
    private failFastDuringCooldown<S>(waiter: Waiter<S>): boolean {
-      const db = waiter.db;
-      if (waiter.group.reuse && waiter.group.open > 0) return false;
-      const left = (db.loginsHeldUntil ?? 0) - this.now();
+      const conn = waiter.conn;
+      // An attach's reserved session is never lent: only a statement
+      // session that could come free is worth waiting for.
+      const gen = waiter.gen;
+      if (gen.reuse && gen.open - gen.reserved + gen.opening > 0) {
+         return false;
+      }
+      const left = (conn.loginsHeldUntil ?? 0) - this.now();
       this.served(waiter);
       waiter.settle({
          error: this.exhausted(waiter, "breaker", {
@@ -1275,147 +1570,154 @@ export class SessionBroker {
       return true;
    }
 
-   /** Count a statement waiter's slot as taken. */
-   private take<S>(waiter: Waiter<S>): void {
-      const db = waiter.db;
-      db.inUse[waiter.lane]++;
-      db.statements++;
-      if (waiter.lane === "metadata") db.metadataStatements++;
-      if (waiter.grant) {
-         waiter.grant.active++;
-         if (waiter.lane === "build") db.grantedBuild++;
-      }
+   private hold<S>(waiter: Waiter<S>): void {
+      waiter.conn.holders.set(waiter, {
+         lane: waiter.lane,
+         path: waiter.path,
+         connection: waiter.member.connectionName,
+         since: this.now(),
+         sessions: waiter.k,
+         reservation: waiter.reservation,
+      });
    }
 
-   /** Give back a statement's slot. */
+   /** Count a statement waiter's slot as taken. */
+   private take<S>(waiter: Waiter<S>): void {
+      const conn = waiter.conn;
+      this.hold(waiter);
+      conn.statements++;
+      if (waiter.grant) waiter.grant.active++;
+      else waiter.gen.inUse[waiter.cls]++;
+   }
+
    private untake<S>(waiter: Waiter<S>): void {
-      const db = waiter.db;
-      db.inUse[waiter.lane]--;
-      db.statements--;
-      if (waiter.lane === "metadata") db.metadataStatements--;
-      if (waiter.grant) {
-         waiter.grant.active--;
-         if (waiter.lane === "build") db.grantedBuild--;
-      }
+      const conn = waiter.conn;
+      conn.holders.delete(waiter);
+      conn.statements--;
+      if (waiter.grant) waiter.grant.active--;
+      else waiter.gen.inUse[waiter.cls]--;
    }
 
    private served<S>(waiter: Waiter<S>): void {
       waiter.serving = true;
-      const at = waiter.db.queues[waiter.lane].indexOf(waiter);
-      if (at >= 0) waiter.db.queues[waiter.lane].splice(at, 1);
+      const queue = waiter.gen.queues[waiter.cls];
+      const at = queue.indexOf(waiter);
+      if (at >= 0) queue.splice(at, 1);
       this.recordWait(waiter, this.now() - waiter.enqueuedAt);
    }
 
-   /**
-    * Record how long `waiter` waited, once: a caller served for a login that
-    * is refused, then served again, or told at once after being served,
-    * waited one wait.
-    */
    private recordWait<S>(waiter: Waiter<S>, waitedMs: number): void {
       if (waiter.waitRecorded) return;
       waiter.waitRecorded = true;
-      recordSessionWait(waiter.db.label, waiter.lane, waitedMs);
+      recordSessionWait(
+         waiter.conn.connectionName,
+         waiter.cls,
+         waiter.conn.role === "catalog",
+         waitedMs,
+      );
    }
 
-   private takeToken<S>(db: Database<S>): boolean {
+   private takeToken<S>(conn: Conn<S>): boolean {
       const { loginsPerSecond, loginBurst } = this.limits();
       const now = this.now();
-      db.tokens = Math.min(
+      conn.tokens = Math.min(
          loginBurst,
-         db.tokens + ((now - db.tokensAt) / 1000) * loginsPerSecond,
+         conn.tokens + ((now - conn.tokensAt) / 1000) * loginsPerSecond,
       );
-      db.tokensAt = now;
-      if (db.tokens >= 1) {
-         db.tokens -= 1;
+      conn.tokensAt = now;
+      if (conn.tokens >= 1) {
+         conn.tokens -= 1;
          return true;
       }
-      if (!db.tokenTimer) {
-         // Bounded to the longest timer the runtime keeps: a longer one fires
-         // at once, and a tiny rate would spin.
+      if (!conn.tokenTimer) {
          const ms = Math.min(
             2_147_483_647,
-            Math.ceil(((1 - db.tokens) / loginsPerSecond) * 1000),
+            Math.ceil(((1 - conn.tokens) / loginsPerSecond) * 1000),
          );
-         db.tokenTimer = setTimeout(() => {
-            db.tokenTimer = undefined;
-            this.pump(db);
+         conn.tokenTimer = setTimeout(() => {
+            conn.tokenTimer = undefined;
+            this.pump(conn);
          }, ms);
-         (db.tokenTimer as { unref?: () => void }).unref?.();
+         (conn.tokenTimer as { unref?: () => void }).unref?.();
       }
       return false;
    }
 
    private async login<S>(waiter: Waiter<S>): Promise<void> {
-      const db = waiter.db;
-      const group = waiter.group;
-      db.opening++;
+      const conn = waiter.conn;
+      const gen = waiter.gen;
+      gen.opening++;
       this.totalOpening++;
-      group.open++;
       let session: S;
       waiter.loggingIn = true;
-      // Its own login, not a wait for a session: a deadline that falls now
-      // is the database's slowness, not a full pool.
       if (waiter.observer) waiter.observer.waitingForSession = false;
       try {
          session = await this.bounded(
-            group.driver.open(),
+            gen.driver.open(),
             this.timings.loginMs,
             "a login",
-            // A login that answers after its deadline is closed at once.
-            (late) => group.driver.close(late),
+            (late) => gen.driver.close(late),
          );
       } catch (err) {
          waiter.loggingIn = false;
-         db.opening--;
+         gen.opening--;
          this.totalOpening--;
-         group.open--;
-         this.retireIfUnused(db, group);
-         const refused = group.driver.isRefusal(err);
-         recordSessionLogin(db.label, refused ? "refused" : "failed");
+         const refused = gen.driver.isRefusal(err);
+         recordSessionLogin(
+            conn.connectionName,
+            refused ? "refused" : "failed",
+         );
          if (refused) {
             if (this.limits().breaker) {
-               this.openBreaker(db);
-               this.holdLogins(db, this.timings.breakerCooldownMs, true);
-               this.armBreakerTimer(db);
+               this.openBreaker(conn);
+               this.holdLogins(conn, this.timings.breakerCooldownMs, true);
+               this.armBreakerTimer(conn);
             } else {
-               this.holdLogins(db, this.timings.refusedLoginBackoffMs, false);
+               this.holdLogins(conn, this.timings.refusedLoginBackoffMs, false);
             }
-            // The database has no room now: the caller goes back to the
-            // queue rather than logging in again. During the cool-down it
-            // waits, until its deadline, only for a session of its group to
-            // come free; with none that could, it is told at once
-            // (failFastDuringCooldown).
             waiter.blockedOn = this.limits().breaker ? "breaker" : "cap";
             this.requeue(waiter, err);
          } else {
             this.untake(waiter);
-            waiter.settle({ error: err });
+            // A login that outlived its own bound (a connect, then a setup
+            // that never answers) is the database being slow to log in,
+            // answered as one whatever the caller's wait: a load's, publish's
+            // or bind's deadline outlasts the bound, and the caller retries
+            // a login timeout as transient.
+            waiter.settle({
+               error:
+                  err instanceof SessionRoundTripTimeout
+                     ? new SessionLoginTimeoutError(
+                          conn.connectionName,
+                          this.timings.loginMs,
+                          "its login timeout",
+                       )
+                     : err,
+            });
          }
-         // The last member may have closed during the login: nothing left.
-         this.forget(db);
+         this.retireIfUnused(gen);
+         this.forget(conn);
          this.pumpAll();
          return;
       }
-      db.opening--;
+      gen.opening--;
       this.totalOpening--;
-      db.open++;
+      gen.open++;
       this.totalOpen++;
       waiter.loggingIn = false;
-      recordSessionLogin(db.label, "ok");
-      this.raiseBreaker(db);
-      const entry: Entry<S> = { session, group, openedAt: this.now() };
+      recordSessionLogin(conn.connectionName, "ok");
+      this.raiseBreaker(conn);
+      const entry: Entry<S> = { session, gen, openedAt: this.now() };
       await this.lendTo(waiter, entry);
    }
 
-   /** Lend `entry` to `waiter`, with its lane's settings. */
    private async lendTo<S>(waiter: Waiter<S>, entry: Entry<S>): Promise<void> {
-      const db = waiter.db;
       clearTimeout(entry.idleTimer);
       entry.idleTimer = undefined;
-      if (entry.group.reuse) {
+      if (entry.gen.reuse) {
          try {
             await this.bounded(
-               entry.group.driver.lend(
+               entry.gen.driver.lend(
                   entry.session,
                   waiter.lane,
                   waiter.path,
@@ -1429,15 +1731,14 @@ export class SessionBroker {
          } catch (err) {
             const broke =
                err instanceof SessionRoundTripTimeout ||
-               entry.group.driver.broken(entry.session);
+               entry.gen.driver.broken(entry.session);
             if (broke) {
-               // Its connection went under it: the waiter asks again.
                this.requeue(waiter, err);
             } else {
                this.untake(waiter);
                waiter.settle({ error: err });
             }
-            this.closeEntry(db, entry, "error");
+            this.closeEntry(entry, "error");
             this.pumpAll();
             return;
          }
@@ -1448,8 +1749,6 @@ export class SessionBroker {
       } else if (waiter.signal?.aborted) {
          waiter.settle({ error: abortError(waiter.signal) });
       }
-      // Answered already (its deadline, an abort, its connection closed):
-      // the session goes back.
       if (!waiter.settle({ lease })) lease.release();
    }
 
@@ -1457,26 +1756,34 @@ export class SessionBroker {
       waiter: Waiter<S>,
       entry: Entry<S>,
    ): InternalLease<S> {
-      const db = waiter.db;
-      const driver = entry.group.driver;
+      const driver = entry.gen.driver;
       let released = false;
       let cancelled = false;
+      let closeTimer: ReturnType<typeof setTimeout> | undefined;
       const signal = waiter.signal;
       const onAbort = () => {
          if (released) return;
          cancelled = true;
-         // For publisher_query_cancelled_total's cancelled_at_driver.
          if (waiter.cancelRecord)
             waiter.cancelRecord.interruptedAtDriver = true;
-         // Cancel on the database, then destroy the session, whether the
-         // cancel landed or not: its state is no longer known.
+         // The cancel is sent before the statement learns of it: Postgres
+         // closes the cancel request's socket before the backend sends the
+         // statement its error. Closing the session then would cut that error
+         // off, and a row stream on it (pg-cursor) waits for an answer that
+         // never comes, so its statement never settles and its lease is never
+         // given back. The statement gets a round trip to answer the cancel;
+         // only one that has not is closed, and release closes the rest.
          void driver.cancel(entry.session).finally(() => {
-            if (!released) driver.close(entry.session);
+            if (released) return;
+            closeTimer = setTimeout(() => {
+               if (!released) driver.close(entry.session);
+            }, this.timings.roundTripMs);
+            closeTimer.unref?.();
          });
       };
       signal?.addEventListener("abort", onAbort, { once: true });
       waiter.member.active++;
-      const lease: InternalLease<S> = {
+      return {
          session: entry.session,
          entry,
          get cancelled() {
@@ -1485,38 +1792,43 @@ export class SessionBroker {
          release: (destroy = false) => {
             if (released) return;
             released = true;
+            clearTimeout(closeTimer);
             signal?.removeEventListener("abort", onAbort);
             this.untake(waiter);
-            this.giveBack(db, entry, destroy, cancelled);
+            this.giveBack(entry, destroy, cancelled);
             this.leaseBack(waiter.member);
          },
       };
-      return lease;
    }
 
-   private reservationLease<S>(waiter: Waiter<S>): InternalLease<S> {
-      const db = waiter.db;
+   private reservationLease<S>(waiter: Waiter<S>): InternalLease<S> & {
+      grant: ReservationGrant;
+   } {
+      const gen = waiter.gen;
       let released = false;
       waiter.member.active++;
+      const slots = this.slots(waiter);
+      const grant: GrantInternal = { k: waiter.k, active: 0, gen };
       return {
          session: undefined as unknown as S,
          cancelled: false,
+         grant,
          release: () => {
             if (released) return;
             released = true;
-            db.inUse[waiter.lane] -= waiter.k;
-            db.open -= waiter.k;
-            db.reserved -= waiter.k;
-            if (waiter.member.spec.longLivedAttach) db.longLived -= waiter.k;
+            gen.inUse[waiter.cls] -= slots;
+            waiter.conn.holders.delete(waiter);
+            gen.open -= waiter.k;
+            gen.reserved -= waiter.k;
             this.totalOpen -= waiter.k;
-            this.forget(db);
+            this.retireIfUnused(gen);
+            this.forget(waiter.conn);
             this.leaseBack(waiter.member);
             this.pumpAll();
          },
       };
    }
 
-   /** A member's lease came back; a closed member's last one ends its close. */
    private leaseBack<S>(member: Member<S>): void {
       member.active--;
       if (member.closed && member.active === 0) {
@@ -1526,40 +1838,35 @@ export class SessionBroker {
       }
    }
 
-   /** A statement's session back: reset and kept, or closed. */
    private giveBack<S>(
-      db: Database<S>,
       entry: Entry<S>,
       destroy: boolean,
       cancelled: boolean,
    ): void {
-      const group = entry.group;
-      const driver = group.driver;
+      const gen = entry.gen;
+      const driver = gen.driver;
       if (cancelled) {
-         this.closeEntry(db, entry, "cancel");
+         this.closeEntry(entry, "cancel");
       } else if (destroy || driver.broken(entry.session)) {
-         this.closeEntry(db, entry, "error");
-      } else if (!group.reuse) {
-         this.closeEntry(db, entry, "no_reuse");
-      } else if (group.members === 0) {
-         // Its connections are gone: nobody to reset it for.
-         this.closeEntry(db, entry, "drained");
+         this.closeEntry(entry, "error");
+      } else if (!gen.reuse) {
+         this.closeEntry(entry, "no_reuse");
+      } else if (gen.members === 0) {
+         this.closeEntry(entry, "drained");
       } else if (this.retires(entry)) {
-         // Past its life, or closed as it comes back: never handed on.
          this.closeEntry(
-            db,
             entry,
             this.limits().idleMs === 0 ? "idle" : "lifetime",
          );
       } else {
-         group.resetting.push(entry);
+         gen.resetting.push(entry);
          this.bounded(
             driver.reset(entry.session),
             this.timings.roundTripMs,
             "a session's reset",
          ).then(
-            () => this.resetDone(db, entry, true),
-            () => this.resetDone(db, entry, false),
+            () => this.resetDone(entry, true),
+            () => this.resetDone(entry, false),
          );
          this.pumpAll();
          return;
@@ -1567,12 +1874,6 @@ export class SessionBroker {
       this.pumpAll();
    }
 
-   /**
-    * `work`, or a {@link SessionRoundTripTimeout} after `ms`: a round trip
-    * the database never answers (a silent failover) gives its slot back
-    * rather than holding it. What `work` answers after the deadline goes to
-    * `late`.
-    */
    private bounded<T>(
       work: Promise<T>,
       ms: number,
@@ -1596,29 +1897,28 @@ export class SessionBroker {
       ]).finally(() => clearTimeout(timer));
    }
 
-   /** A reset ended: the session goes to the waiter that claimed it, or is kept. */
-   private resetDone<S>(db: Database<S>, entry: Entry<S>, ok: boolean): void {
-      const group = entry.group;
-      const at = group.resetting.indexOf(entry);
-      if (at >= 0) group.resetting.splice(at, 1);
+   private resetDone<S>(entry: Entry<S>, ok: boolean): void {
+      if (entry.closed) return;
+      const gen = entry.gen;
+      const at = gen.resetting.indexOf(entry);
+      if (at >= 0) gen.resetting.splice(at, 1);
       const waiter = entry.claimedBy;
       entry.claimedBy = undefined;
-      if (!ok || group.driver.broken(entry.session)) {
+      if (!ok || gen.driver.broken(entry.session)) {
          if (waiter) this.requeue(waiter);
-         this.closeEntry(db, entry, ok ? "error" : "reset_failed");
+         this.closeEntry(entry, ok ? "error" : "reset_failed");
       } else if (waiter) {
          void this.lendTo(waiter, entry);
       } else {
-         this.keep(db, entry);
+         this.keep(entry);
       }
       this.pumpAll();
    }
 
-   /** A waiter whose claimed session failed: first in its lane's queue again. */
+   /** A waiter whose claimed session failed: first in its queue again. */
    private requeue<S>(waiter: Waiter<S>, error?: unknown): void {
       this.untake(waiter);
       if (waiter.member.closed) {
-         // Its connection closed meanwhile: nothing to ask again on.
          waiter.settle({ error: error ?? closedError(waiter.member) });
          return;
       }
@@ -1626,20 +1926,16 @@ export class SessionBroker {
          waiter.settle({ error: abortError(waiter.signal) });
          return;
       }
-      // Its deadline's timer still runs: it answers this wait as well.
       if (waiter.done()) return;
       waiter.serving = false;
-      const queue = waiter.db.queues[waiter.lane];
-      // In the breaker's cool-down, one only a login could serve is told so
-      // (cause breaker, with its Retry-After) before any queue_full.
+      const queue = waiter.gen.queues[waiter.cls];
       if (
-         this.loginsHeld(waiter.db) &&
-         waiter.db.loginsHeldFailFast &&
+         this.loginsHeld(waiter.conn) &&
+         waiter.conn.loginsHeldFailFast &&
          this.failFastDuringCooldown(waiter)
       ) {
          return;
       }
-      // Back in a queue that is already full: refused, as on arrival.
       if (queue.length >= this.limits().queueMax) {
          waiter.settle({ error: this.exhausted(waiter, "queue_full") });
          return;
@@ -1647,7 +1943,6 @@ export class SessionBroker {
       queue.unshift(waiter);
    }
 
-   /** Whether a returned session closes rather than being kept or handed on. */
    private retires<S>(entry: Entry<S>): boolean {
       const limits = this.limits();
       return (
@@ -1657,138 +1952,148 @@ export class SessionBroker {
       );
    }
 
-   /** A reset session: idle in its group, or closed when it should not stay. */
-   private keep<S>(db: Database<S>, entry: Entry<S>): void {
+   private keep<S>(entry: Entry<S>): void {
       const limits = this.limits();
-      const group = entry.group;
-      if (group.driver.broken(entry.session)) {
-         return this.closeEntry(db, entry, "error");
+      const gen = entry.gen;
+      if (gen.driver.broken(entry.session)) {
+         return this.closeEntry(entry, "error");
       }
       if (
          limits.maxLifetimeMs > 0 &&
          this.now() - entry.openedAt >= limits.maxLifetimeMs
       ) {
-         return this.closeEntry(db, entry, "lifetime");
+         return this.closeEntry(entry, "lifetime");
       }
-      if (group.members === 0) return this.closeEntry(db, entry, "drained");
-      if (db.open > this.effectiveCap(db)) {
-         return this.closeEntry(db, entry, "over_cap");
-      }
-      if (limits.idleMs === 0) return this.closeEntry(db, entry, "idle");
-      group.idle.push(entry);
+      if (gen.members === 0) return this.closeEntry(entry, "drained");
+      if (this.overCap(gen.conn)) return this.closeEntry(entry, "over_cap");
+      if (limits.idleMs === 0) return this.closeEntry(entry, "idle");
+      gen.idle.push(entry);
       entry.idleTimer = setTimeout(() => {
-         const at = group.idle.indexOf(entry);
+         const at = gen.idle.indexOf(entry);
          if (at < 0) return;
-         group.idle.splice(at, 1);
-         this.closeEntry(db, entry, "idle");
+         gen.idle.splice(at, 1);
+         this.closeEntry(entry, "idle");
          this.pumpAll();
       }, limits.idleMs);
       (entry.idleTimer as { unref?: () => void }).unref?.();
    }
 
-   private closeEntry<S>(
-      db: Database<S>,
-      entry: Entry<S>,
-      reason: CloseReason,
-   ): void {
+   private closeEntry<S>(entry: Entry<S>, reason: CloseReason): void {
+      if (entry.closed) return;
+      entry.closed = true;
       clearTimeout(entry.idleTimer);
       entry.idleTimer = undefined;
-      entry.group.driver.close(entry.session);
-      db.open--;
+      const gen = entry.gen;
+      gen.driver.close(entry.session);
+      gen.open--;
       this.totalOpen--;
-      entry.group.open--;
-      recordSessionClosed(db.label, reason);
-      this.retireIfUnused(db, entry.group);
-      this.forget(db);
+      recordSessionClosed(gen.conn.connectionName, reason);
+      this.retireIfUnused(gen);
+      this.forget(gen.conn);
    }
 
-   /** Drop a group no connection uses and no session is left in. */
-   private retireIfUnused<S>(db: Database<S>, group: Group<S>): void {
-      if (group.members > 0 || group.open > 0) return;
-      if (db.groups.get(group.key) !== group) return;
-      db.groups.delete(group.key);
-      group.onRetired?.();
+   /** Drop a generation no member uses and no session or waiter is left in. */
+   private retireIfUnused<S>(gen: Gen<S>): void {
+      if (
+         gen.members > 0 ||
+         gen.open > 0 ||
+         gen.opening > 0 ||
+         gen.queues.query.length > 0 ||
+         gen.queues.build.length > 0
+      ) {
+         return;
+      }
+      const conn = gen.conn;
+      if (conn.gens.get(gen.key) !== gen) return;
+      conn.gens.delete(gen.key);
+      if (conn.current === gen) conn.current = this.newestPoolGen(conn);
+      gen.onRetired?.();
    }
 
-   /** Whether `db` holds an idle session that could be closed to make room. */
-   private idleCount<S>(db: Database<S>): number {
+   private idleCount<S>(conn: Conn<S>): number {
       let n = 0;
-      for (const group of db.groups.values()) n += group.idle.length;
+      for (const gen of conn.gens.values()) n += gen.idle.length;
       return n;
    }
 
-   private idleIn<S>(db: Database<S>): boolean {
-      for (const group of db.groups.values()) {
-         if (group.idle.length > 0) return true;
-      }
-      return false;
-   }
-
-   /** Close one idle session of `db` (another group's first), to make room. */
-   private evictIdle<S>(db: Database<S>, prefer?: Group<S>): boolean {
-      const groups = [...db.groups.values()].sort(
+   /** Close one idle session of `conn` (another generation's first), to make room. */
+   private evictIdle<S>(conn: Conn<S>, prefer?: Gen<S>): boolean {
+      const gens = [...conn.gens.values()].sort(
          (a, b) => Number(a === prefer) - Number(b === prefer),
       );
-      for (const group of groups) {
-         const entry = group.idle.shift();
+      for (const gen of gens) {
+         const entry = gen.idle.shift();
          if (entry) {
-            this.closeEntry(db, entry, "evicted");
+            this.closeEntry(entry, "evicted");
             return true;
          }
       }
       return false;
    }
 
-   /** Close one idle session of any database, `db`'s last, under the server-wide cap. */
-   private evictIdleAnywhere<S>(db: Database<S>): boolean {
-      const all = [...this.databases.values()] as Database<unknown>[];
-      const self = db as unknown as Database<unknown>;
-      for (const other of [...all.filter((d) => d !== self), self]) {
+   /** Close one idle session of any connection, `conn`'s last, under the server-wide cap. */
+   private evictIdleAnywhere<S>(conn: Conn<S>): boolean {
+      const all = [...this.conns.values()];
+      const self = conn as unknown as Conn<unknown>;
+      for (const other of [...all.filter((c) => c !== self), self]) {
          if (this.evictIdle(other)) return true;
       }
       return false;
    }
 
-   /** Close idle sessions over a lowered cap. */
-   private closeOverCap<S>(db: Database<S>): void {
-      while (db.open > this.effectiveCap(db) && this.evictIdle(db)) {
+   /** Whether the connection holds more statement sessions than its breaker allows. */
+   private overCap<S>(conn: Conn<S>): boolean {
+      return (
+         conn.breakerCap !== undefined &&
+         this.statementSessionsOpen(conn) > conn.breakerCap
+      );
+   }
+
+   private closeOverCap<S>(conn: Conn<S>): void {
+      while (this.overCap(conn) && this.evictIdle(conn)) {
          // evictIdle closed one
       }
    }
 
-   /** Drop a database no connection reaches and no session holds. */
-   private forget<S>(db: Database<S>): void {
+   /** Drop a connection no member uses and no session holds. */
+   private forget<S>(conn: Conn<S>): void {
       if (
-         db.members.size === 0 &&
-         db.refusedAttaches.size === 0 &&
-         db.open === 0 &&
-         db.opening === 0 &&
-         LANES.every((l) => db.queues[l].length === 0)
+         conn.members.size === 0 &&
+         conn.refusedAttaches.size === 0 &&
+         conn.gens.size === 0
       ) {
-         clearTimeout(db.tokenTimer);
-         clearTimeout(db.breakerTimer);
-         clearTimeout(db.loginsHeldTimer);
-         if (this.databases.get(db.key) === db) this.databases.delete(db.key);
+         clearTimeout(conn.tokenTimer);
+         clearTimeout(conn.breakerTimer);
+         clearTimeout(conn.loginsHeldTimer);
+         if (this.conns.get(conn.key) === conn) this.conns.delete(conn.key);
       }
    }
 }
 
-/** Each environment and connection of `members`, once, in a stable order. */
-function connectionRefs(
-   members: Iterable<{
-      connectionName: string;
-      spec: { environment?: string };
-   }>,
-): DatabaseConnectionRef[] {
-   const byKey = new Map<string, DatabaseConnectionRef>();
-   for (const m of members) {
-      const environment = m.spec.environment;
-      byKey.set(`${environment ?? ""}\u0000${m.connectionName}`, {
-         ...(environment !== undefined ? { environment } : {}),
-         connection: m.connectionName,
-      });
-   }
-   return [...byKey.entries()]
-      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-      .map(([, ref]) => ref);
+/**
+ * A connection's two pool sizes lowered to `cap` in proportion, their sum
+ * never past it: `build` keeps its share, rounded down, at least 1 while the
+ * cap leaves `query` one too; `query` takes the rest. Neither exceeds its
+ * own size. At a cap of 1 only `query` has a session.
+ */
+export function breakerSplit(
+   cap: number,
+   query: number,
+   build: number,
+): Record<PoolClass, number> {
+   if (cap >= query + build) return { query, build };
+   const c = Math.max(1, cap);
+   const buildShare =
+      build === 0 || c < 2
+         ? 0
+         : Math.min(
+              build,
+              Math.max(1, Math.floor((c * build) / (query + build))),
+           );
+   return { query: Math.min(query, c - buildShare), build: buildShare };
+}
+
+/** A grant, with the generation whose `build` pool holds its slot. */
+interface GrantInternal extends ReservationGrant {
+   gen?: unknown;
 }

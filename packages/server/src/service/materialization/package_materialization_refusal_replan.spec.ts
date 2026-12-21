@@ -17,10 +17,10 @@
  */
 
 import { MalloyConfig } from "@malloydata/malloy";
-import { recordDigestConnections } from "../connection_digest_peers";
+import { recordDigestConnections } from "../connections/connection_digest_peers";
 import { describe, expect, it } from "bun:test";
-import type { Model } from "../model";
-import { Package } from "../package";
+import type { Model } from "../package/model";
+import { Package } from "../package/package";
 import { PackageMaterialization } from "./package_materialization";
 import type { BuildPlan, RefusedSource } from "./domain/types";
 import {
@@ -100,7 +100,7 @@ async function facade(plan: BuildPlan) {
       },
       publishedSurface: () => undefined,
    });
-   await m.applyLoadBuildPlan(
+   await m.plan.load(
       okWorkerPlan(
          makePlanOutcome({
             plan,
@@ -131,7 +131,7 @@ async function replan(
       packageName: "pkg",
       getVersionId: () => undefined,
       refreshBuildPlan: (opts: Parameters<Package["refreshBuildPlan"]>[0]) =>
-         m.refreshBuildPlan(async () => {
+         m.plan.refresh(async () => {
             derived++;
             return derive();
          }, opts),
@@ -161,6 +161,20 @@ describe("a run's plan that plans what the package's plan refused", () => {
       }
    });
 
+   it("names a source the plan left out as upstream_check_incomplete that the run planned", async () => {
+      const m = await facade(
+         makeBuildPlan({
+            graphs: [],
+            sources: {},
+            omittedSources: [
+               { sourceID: X, reason: "upstream_check_incomplete" },
+            ],
+         }),
+      );
+      expect(m.refusalsPlannedBy(new Set([X]))).toEqual([X]);
+      expect(m.refusalsPlannedBy(new Set())).toEqual([]);
+   });
+
    it("names nothing when the run's plan refuses it too, or the refusal is not a warehouse reading", async () => {
       const m = await facade(refusingPlan("container_not_found"));
       expect(m.refusalsPlannedBy(new Set())).toEqual([]);
@@ -177,18 +191,18 @@ describe("a run's plan that plans what the package's plan refused", () => {
    it("declines the run's table under the refusing plan, and binds it once the plan is derived again", async () => {
       const m = await facade(refusingPlan("container_not_found"));
       await m.bindCompiled({ database: RUN_ENTRY });
-      expect(m.getBuildManifestEntries()?.[ADDRESS]).toBeUndefined();
+      expect(m.binding.getBuildManifestEntries()?.[ADDRESS]).toBeUndefined();
 
       const { derived, result } = await replan(m, new Set([X]), async () =>
          okWorkerPlan(plannedOutcome()),
       );
       expect([derived, result]).toEqual([1, true]);
-      expect(m.isBuildPlanStale()).toBe(false);
+      expect(m.plan.isStale()).toBe(false);
       expect(m.getBuildPlan()?.refusedSources ?? {}).toEqual({});
 
       await m.bindCompiled({ database: RUN_ENTRY });
       // Quoted for its dialect at bind.
-      expect(m.getBuildManifestEntries()?.[ADDRESS]?.tableName).toBe(
+      expect(m.binding.getBuildManifestEntries()?.[ADDRESS]?.tableName).toBe(
          '"analytics"."orders_tbl"',
       );
       // Nothing left to contradict: the next run derives nothing.
@@ -212,7 +226,7 @@ describe("a run's plan that plans what the package's plan refused", () => {
          ),
       );
       await m.bindCompiled({ database: RUN_ENTRY });
-      expect(m.getBuildManifestEntries()?.[ADDRESS]).toBeUndefined();
+      expect(m.binding.getBuildManifestEntries()?.[ADDRESS]).toBeUndefined();
    });
 
    it("keeps the plan in force when the package serves an older model than its files", async () => {
@@ -226,7 +240,7 @@ describe("a run's plan that plans what the package's plan refused", () => {
       );
       // Derived, but not this package's plan: refused, and the plan stays.
       expect([derived, result]).toEqual([1, false]);
-      expect(m.isBuildPlanUnavailable()).toBe(false);
+      expect(m.plan.failed).toBe(false);
       expect(m.getBuildPlan({ mechanism: "stored" })).toBe(plan);
    });
 
@@ -237,8 +251,8 @@ describe("a run's plan that plans what the package's plan refused", () => {
          failedWorkerPlan(),
       );
       expect([derived, result]).toEqual([1, false]);
-      expect(m.isBuildPlanUnavailable()).toBe(false);
-      expect(m.isBuildPlanStale()).toBe(false);
+      expect(m.plan.failed).toBe(false);
+      expect(m.plan.isStale()).toBe(false);
       expect(m.getBuildPlan({ mechanism: "stored" })).toBe(plan);
    });
 });

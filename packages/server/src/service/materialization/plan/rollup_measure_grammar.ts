@@ -31,7 +31,6 @@
  * column's distinct values over the rows whose partial counted one. Whether
  * `x` is in the grain is the planner's question (`rollup_plan.ts`), since one
  * measure may be rolled up at several grains; the grammar records the field.
- * A distinct count of an expression (`count(upper(x))`) is refused.
  *
  * A measure that cannot be merged is refused (`not_mergeable`): `avg`, a
  * distinct count of an expression, an ungrouped aggregate (`all`,
@@ -50,14 +49,14 @@
  * compiler internals. So the text is parsed, with the shared materialization
  * lexer (`malloy_lexer.ts`). The compiler stays the authority on what a
  * measure aggregates: the planner compares the leaves found here with the
- * compiled expression's aggregates (`governance/ir/measure_aggregates.ts`)
+ * compiled expression's aggregates (`model/ir/measure_aggregates.ts`)
  * and stores nothing on any disagreement. Where the text is outside what is
  * read here, the measure is `unreadable` (served live), never refused at
  * publish; only a reading that is certain (`avg`, `count(upper(x))`, `all`) is
  * `not_mergeable`.
  */
 
-import { lexAll, type Token as LexToken } from "../../malloy_lexer_core";
+import { lexAll, type Token as LexToken } from "../../core/malloy_lexer_core";
 import type {
    AggregateLeaf,
    MeasureExpr,
@@ -83,10 +82,6 @@ export interface DecomposedMeasure {
 export type MeasureRefusal =
    | { kind: "not_mergeable"; detail: string }
    | { kind: "unreadable"; detail: string };
-
-// ---------------------------------------------------------------------------
-// Tokens
-// ---------------------------------------------------------------------------
 
 type Token =
    | { t: "ident"; v: string }
@@ -123,11 +118,8 @@ const OPERATORS = new Set([
 const NUMBER = /^[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?/;
 
 /**
- * The grammar's tokens, read with the materialization lexer
- * (`malloy_lexer.ts`), the one lexer every Malloy-text reader here shares: it
- * splits words, brackets and quoted text, and skips comments; this joins its
- * one-character tokens back into numbers and two-character operators by
- * position, and decodes quoted text. Anything else is {@link Unreadable}.
+ * The grammar's tokens, read with the shared materialization lexer
+ * (`malloy_lexer.ts`). Anything else is {@link Unreadable}.
  */
 function tokenize(text: string): Token[] {
    const lexed = lexAll(text);
@@ -382,7 +374,6 @@ class Parser {
          return { kind: "literal", value: word };
       }
       if (KEYWORDS.has(word)) throw new Unreadable(`\`${t.v}\``);
-      // A call: `f(…)`.
       if (this.isOp("(", 1)) {
          this.i++;
          return { kind: "call", name: t.v, args: this.args() };
@@ -413,10 +404,6 @@ function parse(text: string): MeasureExpr {
    return new Parser(tokenize(text)).parseAll();
 }
 
-// ---------------------------------------------------------------------------
-// Decomposition
-// ---------------------------------------------------------------------------
-
 /** Aggregate functions Malloy has that do not merge from partials. */
 const NOT_MERGEABLE_AGGREGATES = new Set([
    "avg",
@@ -444,7 +431,6 @@ const REAGGREGATE: Record<
 interface MeasureScope {
    /** The source's measures, by name, with their text (the compiler's `code`). */
    measureCode(name: string): string | undefined;
-   /** Whether a name is one of the source's joins. */
    isJoin?(name: string): boolean;
 }
 
@@ -635,7 +621,6 @@ export function decomposeMeasure(
             if (e.kind === "method") {
                throw new Unreadable(`\`.${e.fn}()\``);
             }
-            // A scalar function over the measure's values.
             return {
                kind: "call",
                name: e.name,
@@ -720,7 +705,6 @@ export function decomposeMeasure(
    };
 }
 
-/** Whether `e` contains an aggregate call anywhere. */
 function containsAggregate(e: MeasureExpr): boolean {
    switch (e.kind) {
       case "call":
@@ -739,7 +723,6 @@ function containsAggregate(e: MeasureExpr): boolean {
    }
 }
 
-/** Whether `d` is a refusal rather than a decomposition. */
 export function isMeasureRefusal(
    d: DecomposedMeasure | MeasureRefusal,
 ): d is MeasureRefusal {

@@ -87,8 +87,8 @@ interface Probe {
 
 const PROBES: Probe[] = [
    {
-      id: "persist-database",
-      route: "#@ persist (database tier, Postgres)",
+      id: "named-materialize-database",
+      route: "#(materialize) name= (database tier, Postgres)",
       tier: "database",
       query: "run: pg_daily -> { select: order_date, total_amount; order_by: order_date asc }",
       live: "run: live_orders -> { group_by: order_date; aggregate: total_amount is amount.sum(); order_by: order_date asc }",
@@ -102,7 +102,7 @@ const PROBES: Probe[] = [
    },
    {
       id: "view-over-pair-table",
-      route: "#@ persist view over a #(materialize) pair table (database tier)",
+      route: "#(materialize) view over a #(materialize) pair table (database tier)",
       tier: "database",
       query: "run: pair_views -> by_region -> { select: region, total_amount, item_count; order_by: region asc }",
       live: "run: live_orders -> { group_by: region; aggregate: total_amount is amount.sum(); order_by: region asc }",

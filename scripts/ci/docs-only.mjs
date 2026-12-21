@@ -5,8 +5,9 @@
 // test-gate.mjs lets a workflow's test jobs skip their work.
 //
 // The rule is an allow-list, so a path nobody thought of runs the suites:
-// every changed file must be `.coderabbit.yaml` or a Markdown file that no test
-// reads, and must be added or modified. A deleted or renamed doc runs the
+// every changed file must be a Markdown file that no test reads, and must be
+// added or modified. `.coderabbit.yaml` is not documentation: a spec checks it,
+// and an invalid one stops every CodeRabbit review. A deleted or renamed doc runs the
 // suites, because docLinks.spec.ts checks that the Console's doc links name
 // files that exist. Markdown under skills/, packages/ or examples/ ships or is
 // read by tests (the skills bundle, the scaffolder's templates), so it always
@@ -21,8 +22,10 @@ export const CHECKED_DOCS = new Set([
   "docs/annotation-reference.md", // annotation_reference.spec.ts
   "docs/api-overview.md", // errors_mapping.snapshot.spec.ts
   "docs/configuration.md", // settings/reference.spec.ts
+  "docs/deprecations.md", // deprecations/reference.spec.ts
   "docs/extracts.md", // extracts_contract.spec.ts
   "docs/materialization.md", // dialect_evidence.spec.ts
+  "docs/publisher-v1.md", // deprecations/reference.spec.ts
 ]);
 
 /** Where documentation-only Markdown lives: the not-shipped docs of scripts/release/paths.mjs. */
@@ -30,7 +33,6 @@ const DOC_DIRS = [/^[^/]+\.md$/, /^docs\//, /^changelog\//, /^\.changeset\//, /^
 
 /** Whether one path is documentation that no test reads. */
 export function isDocPath(path) {
-  if (path === ".coderabbit.yaml") return true;
   if (!path.endsWith(".md") || CHECKED_DOCS.has(path)) return false;
   return DOC_DIRS.some((dir) => dir.test(path));
 }

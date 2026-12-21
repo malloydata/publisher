@@ -6,7 +6,7 @@
  * each dialect's own where that does not do.
  */
 
-import { SQLSERVER } from "../dialects/sqlserver";
+import { SQLSERVER } from "../connections/types/sqlserver";
 import { hoistedCtes } from "./sqlserver_subselect";
 
 /**

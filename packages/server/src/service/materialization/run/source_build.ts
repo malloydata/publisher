@@ -12,9 +12,9 @@
  * strict miss by the author's source.
  */
 
-import { parseSourceID } from "../../source_identity";
+import { parseSourceID } from "../../core/source_identity";
 import { errorCodeOf } from "../../../error_code";
-import { plannedModelDefOf } from "../../governance/ir/compiled_model";
+import { plannedModelDefOf } from "../../model/ir/compiled_model";
 import type {
    Connection as MalloyConnection,
    Manifest,
@@ -26,20 +26,24 @@ import {
 } from "../../../errors";
 import { logger } from "../../../logger";
 import { recordUpstreamReadUnchecked } from "./run_telemetry";
-import { mergeQueryMetadata, type QueryMetadata } from "../../query_metadata";
+import {
+   mergeQueryMetadata,
+   type QueryMetadata,
+} from "../../connections/query_metadata";
 import { buildSQLOf, resolveQueryMetadata } from "./run_plan";
 import { authorModelLiftContext } from "../text/author_model";
 import { reachPersisted } from "../text/source_map";
 import {
    BuildInstruction,
-   isLegacyFailedEntry,
    ManifestEntry,
    entryDestination,
 } from "../domain/types";
 import { isPersistedResultSourceID } from "../domain/table_plans";
 import type { ExtensionParent } from "./incremental_apply";
 import type { DatabaseBuildRequest } from "./tier";
+import type { TargetCheckpoint } from "./target_checkpoints";
 import { DatabaseTier } from "./database_build_strategy";
+import { extractScopeOf } from "../../connections/connection_type";
 import { isManagedCatalog, withManagedBuildSession } from "./managed_build";
 import {
    sourceIncrementalRefresh,
@@ -51,19 +55,18 @@ import {
    ChainedPlanFacts,
    HostSuppliedWrongTierError,
    manifestExcludingStorage,
-   manifestForCompiler,
    NO_PLAN_FACTS,
    presentedSourceName,
    refuseInlinedUpstreams,
    strictMissSourceId,
-   upstreamEntryIsCurrent,
    refuseUnprovenUpstreams,
    upstreamReuseFromManifest,
-   wrongTierDetail,
 } from "./build_upstreams";
+import { pinBuild, type BuildPin } from "../domain/build_resolution";
 import {
    BuildQueryMetadata,
    connectionMetadataLayers,
+   withPublisherRun,
 } from "./build_query_tag";
 import { compiledTextReader } from "../../../utils";
 import { movedSinceBuild, type UpstreamMove } from "./database_column_read";
@@ -73,7 +76,7 @@ import { movedSinceBuild, type UpstreamMove } from "./database_column_read";
  * (`reachPersisted`), with the lift context the walk used: `reached`, the
  * stored tables a build stacks on or reports, and `reachedIds`, those and
  * every persisted source below them, which alone may fill a compiler key
- * they map to ({@link manifestForCompiler}).
+ * they map to (`BuildPin.compilerManifest`).
  */
 export function persistedReach(
    persistSource: PersistSource,
@@ -287,6 +290,7 @@ function renderBuildSQL(
    planFacts: ChainedPlanFacts,
    reach: ReturnType<typeof persistedReach>,
    moved: MovedUpstreams,
+   pin: BuildPin,
 ) {
    // Warehouse-executed build SQL cannot see a table in a storage
    // destination, so such an entry is excluded from the build manifest, and
@@ -296,31 +300,36 @@ function renderBuildSQL(
    // `reducedManifest` is keyed by address only, as the ledger is; the
    // compiler looks an upstream up by its own key, which differs from the
    // address of a source whose address folds in a `name=` or projection. So
-   // the render reads `buildManifest`, which also files each
-   // entry under that key: for an upstream this source reads, only that
-   // upstream's own entry, never a same-SQL sibling's.
+   // the render reads `buildManifest`, the pin's compiler manifest, which
+   // also files each bound entry under that key: for an upstream this
+   // source reads, only that upstream's own entry, never a same-SQL
+   // sibling's. Every counterfactual render below is the same pin with an
+   // address resolved otherwise.
    //
    // `_model._modelDef` is compiler-internal. If a compiler bump removes it,
    // the walk below finds nothing and the entry carries no
    // `upstreamReuse`: a visible gap, not a wrong answer.
    const { lift, reached, reachedIds } = reach;
-   // An upstream whose table moved since its build is left out too, so the
-   // render inlines it, and a build that reads it is refused
+   // The pin refuses an upstream whose table moved since its build too, so
+   // the render inlines it, and a build that reads it is refused
    // (refuseMovedRead).
-   const reducedManifest = withoutEntries(
-      manifestExcludingStorage(manifest, builtEntries, planFacts),
-      moved,
-   );
-   const buildManifest = manifestForCompiler(
-      reducedManifest,
+   const reducedManifest = manifestExcludingStorage(
+      manifest,
+      builtEntries,
       planFacts,
-      reachedIds,
+      pin,
    );
-   // Warehouse entries left out of the render only because they are not
-   // current for their upstream (upstreamEntryIsCurrent), by address.
-   const wrongTier = Object.entries(builtEntries).filter(([address, entry]) =>
-      suppliedAtWrongTier(address, entry, manifest, planFacts),
+   const quoted = {
+      entries: manifest.buildManifest.entries,
+      strict: manifest.strict,
+   };
+   const buildManifest = pin.compilerManifest(quoted, reachedIds);
+   // Warehouse entries the pin refuses for their connection or tier, by
+   // address.
+   const wrongTier = Object.entries(builtEntries).filter(([address]) =>
+      suppliedAtWrongTier(address, manifest, pin),
    );
+
    // The not-current upstreams a strict render misses, by the name its
    // error quotes; a reference carries no sourceName, so the plan's names
    // for the address are tried too.
@@ -349,7 +358,7 @@ function renderBuildSQL(
          persistSource.name,
          stale.map((s) => ({
             name: s.name,
-            detail: wrongTierDetail(s.name, s.address, s.entry, planFacts),
+            detail: pin.unusable(s.name, s.address, s.entry),
          })),
       );
    };
@@ -362,18 +371,16 @@ function renderBuildSQL(
    // happens to report first. The entry is rendered only to compare, never
    // run.
    if (planFacts.hostInstructed && wrongTier.length > 0) {
-      const render = (entries: typeof buildManifest.entries) =>
+      const render = (bind: string[]) =>
          buildSQLOf(
             persistSource,
-            manifestForCompiler(
-               { ...buildManifest, entries, strict: false },
-               planFacts,
-               reachedIds,
-            ),
+            pin.compilerManifest({ ...quoted, strict: false }, reachedIds, {
+               bind,
+            }),
          );
       let base: string | undefined;
       try {
-         base = render(buildManifest.entries);
+         base = render([]);
       } catch {
          // The source does not render at all; the build below reports why.
       }
@@ -381,10 +388,7 @@ function renderBuildSQL(
          const read = wrongTier.flatMap(([address, entry]) => {
             let withEntry: string;
             try {
-               withEntry = render({
-                  ...buildManifest.entries,
-                  [address]: manifest.buildManifest.entries[address],
-               });
+               withEntry = render([address]);
             } catch {
                return [];
             }
@@ -411,9 +415,8 @@ function renderBuildSQL(
    };
    const movedRead = movedUpstreamsRead(
       persistSource,
-      manifest,
-      reducedManifest,
-      planFacts,
+      quoted,
+      pin,
       reachedIds,
       moved,
    );
@@ -433,9 +436,7 @@ function renderBuildSQL(
             stale.map((s) => s.name),
             `Failed to materialize source '${persistSource.name}': ` +
                stale
-                  .map((s) =>
-                     wrongTierDetail(s.name, s.address, s.entry, planFacts),
-                  )
+                  .map((s) => pin.unusable(s.name, s.address, s.entry))
                   .join("; ") +
                `, and strict upstreams forbid recomputing it from raw`,
          );
@@ -461,6 +462,7 @@ function renderBuildSQL(
       throw err;
    }
    return {
+      pin,
       reducedManifest,
       buildManifest,
       wrongTier,
@@ -491,47 +493,30 @@ function refuseMovedRead(sourceName: string, movedRead: MovedUpstreams): void {
    );
 }
 
-/** `manifest` without the entries at `addresses`. */
-function withoutEntries(
-   manifest: Manifest["buildManifest"],
-   addresses: ReadonlyMap<string, unknown>,
-): Manifest["buildManifest"] {
-   if (addresses.size === 0) return manifest;
-   return {
-      ...manifest,
-      entries: Object.fromEntries(
-         Object.entries(manifest.entries).filter(([id]) => !addresses.has(id)),
-      ),
-   };
-}
-
 /**
  * The moved upstreams the build actually reads, by address: those whose
  * entry, put back, changes the permissive render (its table would replace
  * the SQL inlined for it). A moved upstream the source does not read (a join
  * the query never uses) changes nothing, and is not refused.
  */
-function movedUpstreamsRead(
+export function movedUpstreamsRead(
    persistSource: PersistSource,
-   manifest: Manifest,
-   reducedManifest: Manifest["buildManifest"],
-   planFacts: ChainedPlanFacts,
+   quoted: Manifest["buildManifest"],
+   pin: BuildPin,
    reachedIds: ReadonlySet<string>,
    moved: MovedUpstreams,
 ): MovedUpstreams {
    if (moved.size === 0) return moved;
-   const render = (entries: Manifest["buildManifest"]["entries"]) =>
+   const render = (bind: string[]) =>
       buildSQLOf(
          persistSource,
-         manifestForCompiler(
-            { ...reducedManifest, entries, strict: false },
-            planFacts,
-            reachedIds,
-         ),
+         pin.compilerManifest({ ...quoted, strict: false }, reachedIds, {
+            bind,
+         }),
       );
    let base: string | undefined;
    try {
-      base = render(reducedManifest.entries);
+      base = render([]);
    } catch {
       // Unrenderable: every moved upstream counts as read (fail safe).
    }
@@ -539,13 +524,7 @@ function movedUpstreamsRead(
    for (const [address, upstream] of moved) {
       let withEntry: string | undefined;
       try {
-         withEntry =
-            base === undefined
-               ? undefined
-               : render({
-                    ...reducedManifest.entries,
-                    [address]: manifest.buildManifest.entries[address],
-                 });
+         withEntry = base === undefined ? undefined : render([address]);
       } catch {
          // As above.
       }
@@ -572,6 +551,7 @@ function classifyStoredUpstreams(
    overStoredUpstreams = false,
 ) {
    const {
+      pin,
       reducedManifest,
       buildManifest,
       wrongTier,
@@ -589,19 +569,24 @@ function classifyStoredUpstreams(
    // A moved upstream is left out of the render for a reason of its own
    // (`movedRead`), not because it was excluded: compared without it, so
    // `sqlInlinesStored` still means a stored table inlined.
-   const fullWithoutMoved = withoutEntries(manifest.buildManifest, moved);
+   const everyUnmoved = Object.keys(manifest.buildManifest.entries).filter(
+      (address) => !moved.has(address),
+   );
    const excludedSomething =
-      Object.keys(reducedManifest.entries).length !==
-      Object.keys(fullWithoutMoved.entries).length;
+      Object.keys(reducedManifest.entries).length !== everyUnmoved.length;
    let sqlInlinesStored = false;
    let classified = true;
    try {
       if (excludedSomething) {
          sqlInlinesStored =
-            buildSQLOf(persistSource, {
-               ...manifestForCompiler(fullWithoutMoved, planFacts, reachedIds),
-               strict: false,
-            }) !== buildSQL;
+            buildSQLOf(
+               persistSource,
+               pin.compilerManifest(
+                  { ...manifest.buildManifest, strict: false },
+                  reachedIds,
+                  { bind: everyUnmoved },
+               ),
+            ) !== buildSQL;
       }
    } catch (err) {
       classified = false;
@@ -649,7 +634,7 @@ function classifyStoredUpstreams(
          if (!entry || !reuse.inManifestOnly.includes(name)) continue;
          refused.push({
             name,
-            detail: wrongTierDetail(name, address!, entry, planFacts),
+            detail: pin.unusable(name, address!, entry),
          });
       }
       if (refused.length > 0) {
@@ -744,6 +729,10 @@ export interface SourceBuildOptions {
     * again ({@link movedUpstreams}).
     */
    builtThisRun?: ReadonlySet<string>;
+   /** The run's record of this table, written as its build moves (tier.ts). */
+   checkpoint?: TargetCheckpoint;
+   /** Who the built table is stamped as built by (tier.ts). */
+   stampAs?: DatabaseBuildRequest["stampAs"];
 }
 
 /**
@@ -788,6 +777,9 @@ export async function buildSource(
       sourceID: persistSource.sourceID,
       ...(rollup ? { rollup } : {}),
    });
+   // Each upstream entry of the run resolved once, for this build: those it
+   // built so far read over those it was seeded with.
+   const pin = pinBuild(builtEntries, planFacts, moved, builtThisRun);
    // An upstream whose entry does not prove it was built on this source's
    // connection is never read: the build is refused, typed, for the host.
    refuseUnprovenUpstreams(
@@ -804,6 +796,7 @@ export async function buildSource(
          planFacts,
          reach,
          moved,
+         pin,
       ),
    );
    const { buildSQL } = rendered;
@@ -852,11 +845,14 @@ export async function buildSource(
          ...(extensionParent ? { parent: extensionParent } : {}),
       }),
       ...(signal ? { signal } : {}),
+      ...(options.checkpoint ? { checkpoint: options.checkpoint } : {}),
+      ...(options.stampAs ? { stampAs: options.stampAs } : {}),
    };
    // A managed DuckLake catalog's serve attach is read-only: its build runs
    // on a session of its own that holds the catalog read-write, with the
    // credentials of the storage destination over the catalog, if any.
    const apiConnection = managedConnectionOf(environment, persistSource);
+   const compiledAs = extractScopeOf(connection)?.catalog;
    const built = apiConnection
       ? await withManagedBuildSession(
            {
@@ -866,6 +862,9 @@ export async function buildSource(
               physicalTableName,
               buildSQL,
               destinations: environment.listStorageDestinations?.() ?? [],
+              // The view the SQL was compiled on names the catalog by its
+              // destination's name; the build session, by the connection's.
+              ...(compiledAs ? { compiledAs } : {}),
               ...(environment.managedStorageScope
                  ? {
                       managedScope: () =>
@@ -876,7 +875,12 @@ export async function buildSource(
                  : {}),
               ...(signal ? { signal } : {}),
            },
-           (session) => DATABASE.build({ ...request, connection: session }),
+           (session, sql) =>
+              DATABASE.build({
+                 ...request,
+                 buildSQL: sql,
+                 connection: session,
+              }),
         )
       : await DATABASE.build(request);
    // The stored upstream tables its SQL read, as provenance.
@@ -963,6 +967,8 @@ function extensionParentOf(args: {
  * The `RunSQLOptions` for one source's build statements. Layers, least
  * specific first: connection default, the model's declaration (via
  * {@link resolveQueryMetadata}), then the run's context naming the source.
+ * On a BigQuery or Snowflake connection the run's own tag
+ * (`publisher_run`) rides as well, even with the opt-in metadata off.
  *
  * Fails OPEN: a build must not fail over metadata, so an unresolvable
  * connection contributes no default and a dropped property is logged and
@@ -993,7 +999,13 @@ function buildRunSQLOptions(
          drops: resolved.drops,
       });
    }
-   return resolved.metadata ? { queryMetadata: resolved.metadata } : {};
+   // The run's tag rides even with the opt-in metadata off.
+   const metadata = withPublisherRun(
+      resolved.metadata,
+      persistSource.dialectName,
+      buildMetadata.publisherRunId,
+   );
+   return metadata ? { queryMetadata: metadata } : {};
 }
 
 /** `render`, handing a moved upstream's tables to the drift handler. */
@@ -1009,23 +1021,22 @@ function reportingDrift<T>(environment: BuildEnvironment, render: () => T): T {
 }
 
 /**
- * Whether `entry`, at `address`, is a warehouse table supplied for its
- * upstream that is not current ({@link upstreamEntryIsCurrent}): in the build
- * manifest, labeled a warehouse table, and not current. A failed or refused
- * upstream's mirror
- * (`ManifestEntry.error`) is no table at any tier, so its downstream fails
+ * Whether the entry at `address` is a warehouse table supplied for its
+ * upstream that `pin` refuses for its connection or tier: in the build
+ * manifest, naming no storage destination, and refused other than for a
+ * move. A failed or refused upstream has no entry, so its downstream fails
  * as that upstream having failed in this run (strictMissReason).
  */
 function suppliedAtWrongTier(
    address: string,
-   entry: ManifestEntry,
    manifest: Manifest,
-   planFacts: ChainedPlanFacts,
+   pin: BuildPin,
 ): boolean {
+   const r = pin.resolve(address);
    return (
-      !isLegacyFailedEntry(entry) &&
-      !entryDestination(entry) &&
-      address in manifest.buildManifest.entries &&
-      !upstreamEntryIsCurrent(address, entry, planFacts)
+      r?.state === "refused" &&
+      r.destination === undefined &&
+      r.code !== "upstream-moved" &&
+      address in manifest.buildManifest.entries
    );
 }

@@ -1,7 +1,6 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { Mutex } from "async-mutex";
 import {
    DuckDBConnection as NeoConnection,
    DuckDBInstance,
@@ -9,10 +8,11 @@ import {
 } from "@duckdb/node-api";
 import * as path from "path";
 import { errorCodeOf } from "../../error_code";
+import { Lock } from "../../service/locks";
 import { StoreUnrecoverableError } from "../../errors";
 import { logger } from "../../logger";
 import { markStoreUnrecoverable } from "../../liveness";
-import { DUCKDB_FATAL_ERROR, fatalErrorType } from "../../service/duckdb_fatal";
+import { DUCKDB_FATAL_ERROR, fatalErrorType } from "../../duckdb_fatal";
 import {
    DUCKDB_STORAGE_COMPATIBILITY_VERSION,
    getDuckDBBulkDeallocationFlushThreshold,
@@ -21,6 +21,7 @@ import {
    getDuckDBThreads,
    withAsyncThreadsCap,
 } from "../../config";
+import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 
 /**
  * The `memory_limit` / `temp_directory` / `threads` (and with it
@@ -71,11 +72,7 @@ export function isUniqueViolation(err: unknown): boolean {
  * run on the transaction's connection without taking its mutex, which the
  * transaction already holds.
  */
-export interface TransactionQueries {
-   run(query: string, params?: unknown[]): Promise<void>;
-   all<T>(query: string, params?: unknown[]): Promise<T[]>;
-   get<T>(query: string, params?: unknown[]): Promise<T | null>;
-}
+export type TransactionQueries = CatalogQueries;
 
 /**
  * Embedded persistence layer for the publisher's own metadata (environments,
@@ -104,11 +101,13 @@ export class StoreCloseIncompleteError extends Error {
    }
 }
 
-export class DuckDBConnection {
+export class DuckDBConnection implements CatalogDriver {
+   readonly dialect = "duckdb";
    private instance: DuckDBInstance | null = null;
    private connection: NeoConnection | null = null;
    private dbPath: string;
-   private mutex: Mutex = new Mutex();
+   /** The store's own connection (`storeConn`, rank 95): one call at a time. */
+   private readonly mutex = new Lock("storeConn", "duckdb");
    /** The type of a fatal error the current instance hit, until it is replaced. */
    private invalidatedBy: "INTERNAL" | "FATAL" | null = null;
    /** A replacement failed to open; the next call retries once. */
@@ -173,7 +172,7 @@ export class DuckDBConnection {
     * refused as not initialized rather than run on a closed handle.
     */
    async close(): Promise<void> {
-      return this.mutex.runExclusive(async () => {
+      return this.mutex.run(async () => {
          // Why the file may not hold every commit once the handle is gone: a
          // checkpoint that failed, or a handle no checkpoint could run on.
          // Reported after the native cleanup, which runs either way.
@@ -236,7 +235,7 @@ export class DuckDBConnection {
    async isInitialized(): Promise<boolean> {
       if (!this.connection) return false;
 
-      return this.mutex.runExclusive(async () => {
+      return this.mutex.run(async () => {
          if (!this.connection) return false;
          try {
             const reader = await this.connection.runAndReadAll(
@@ -250,7 +249,7 @@ export class DuckDBConnection {
    }
 
    async run(query: string, params?: unknown[]): Promise<void> {
-      return this.mutex.runExclusive(async () => {
+      return this.mutex.run(async () => {
          const connection = await this.liveConnection();
          try {
             await this.runUnlocked(connection, query, params);
@@ -261,7 +260,7 @@ export class DuckDBConnection {
    }
 
    async all<T>(query: string, params?: unknown[]): Promise<T[]> {
-      return this.mutex.runExclusive(async () => {
+      return this.mutex.run(async () => {
          const connection = await this.liveConnection();
          try {
             return await this.allUnlocked<T>(connection, query, params);
@@ -269,6 +268,15 @@ export class DuckDBConnection {
             await this.replaceIfInvalidated();
          }
       });
+   }
+
+   isUniqueViolation(err: unknown, column?: string): boolean {
+      // DuckDB names the key's value, not the index: `Duplicate key "col: v"`.
+      return (
+         isUniqueViolation(err) &&
+         (column === undefined ||
+            (err as Error).message.includes(`Duplicate key "${column}:`))
+      );
    }
 
    async get<T>(query: string, params?: unknown[]): Promise<T | null> {
@@ -291,7 +299,7 @@ export class DuckDBConnection {
    async transaction<T>(
       fn: (tx: TransactionQueries) => Promise<T>,
    ): Promise<T> {
-      return this.mutex.runExclusive(async () => {
+      return this.mutex.run(async () => {
          const connection = await this.liveConnection();
          const tx: TransactionQueries = {
             run: (query, params) => this.runUnlocked(connection, query, params),

@@ -6,7 +6,7 @@
  * point's extend chain defines again is denied over REST when the entry point
  * declares its own `#(authorize)` lock, exactly as it is without one. The
  * full per-shape sweep is
- * `tests/component/authorize/own_lock_inherited_filter.spec.ts`; this proves
+ * `tests/component/authorize/own_lock_inherited_filter.component.spec.ts`; this proves
  * the real route answers 403 and no rows.
  */
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";

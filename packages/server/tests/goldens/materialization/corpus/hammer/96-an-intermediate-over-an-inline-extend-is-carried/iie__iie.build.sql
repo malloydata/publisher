@@ -5,32 +5,45 @@
 -- ==== source daily
 -- sourceID: daily@<hammer>/iie/iie.malloy
 -- connection: orders_pg
--- sourceEntityId: ac1cb5568b19bda1d9472ea4e97ec242e757ea623b8155df506cea8602f06df2
--- compiler key: ac1cb5568b19bda1d9472ea4e97ec242e757ea623b8155df506cea8602f06df2 (the sourceEntityId)
+-- sourceEntityId: b55733ef64bbcdca76a06f41f8d1b04e644324c983651cf91567b7808aceb822
+-- compiler key: 4155fdf0ab3dd8d1ba60d72f57db185cac77c3f93974a7b4665158ccad9da0cd
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."region_id" as "region_id",
+     COALESCE(SUM(base."amount"),0) as "total"
+  FROM public.iie_orders as base
+  GROUP BY 1
+  ORDER BY 2 desc NULLS LAST
+)
 SELECT 
    base."region_id" as "region_id",
-   COALESCE(SUM(base."amount"),0) as "total"
-FROM public.iie_orders as base
-GROUP BY 1
-ORDER BY 2 desc NULLS LAST
+   base."total" as "total"
+FROM __stage0 as base
 
 -- ==== source regions_kept
 -- sourceID: regions_kept@<hammer>/iie/iie.malloy
 -- connection: orders_pg
--- sourceEntityId: 040a61d03225555b2a8bc5216a1b0bbd245b84185b194929736b1eeb664fd11f
--- compiler key: 040a61d03225555b2a8bc5216a1b0bbd245b84185b194929736b1eeb664fd11f (the sourceEntityId)
+-- sourceEntityId: eeca43cb99d4267a11027c6b734c8ad71f3a354af3acb481de3982ec98520be6
+-- compiler key: a8fa2cbfb2563a3a726aca6c93d105b6fcc697822206f90a5387f943d1244c64
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."region" as "region",
+     base."region_id" as "region_id"
+  FROM public.iie_regions as base
+)
 SELECT 
    base."region" as "region",
    base."region_id" as "region_id"
-FROM public.iie_regions as base
+FROM __stage0 as base
 
 -- ==== source rollup
 -- sourceID: rollup@<hammer>/iie/iie.malloy
 -- connection: orders_pg
--- sourceEntityId: 33a0a8a71a03697f7e667ee6b75e9c0a964f7608fb06f7717431b5f1ce167150
--- compiler key: 33a0a8a71a03697f7e667ee6b75e9c0a964f7608fb06f7717431b5f1ce167150 (the sourceEntityId)
+-- reads: daily@<hammer>/iie/iie.malloy
+-- sourceEntityId: 05d3cce0decdc003d8632f9ca9e68a1a5d1ef22cf3f52b141bb85403ab6cb838
+-- compiler key: 54ae3891de6edb71cb1341f36e93caf9c5f9c6ac7f20db14d8f1d3a3f984330e
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -42,68 +55,129 @@ WITH __stage0 AS (
 )
 , __stage1 AS (
   SELECT 
+     base."region_id" as "region_id",
+     base."total" as "total"
+  FROM __stage0 as base
+)
+, __stage2 AS (
+  SELECT 
      base."region" as "region",
      base."region_id" as "region_id"
   FROM public.iie_regions as base
 )
-, __stage2 AS (
+, __stage3 AS (
   SELECT 
      r_0."region" as "region",
      COALESCE(SUM(base."total"),0) as "total"
-  FROM __stage0 as base
-   LEFT JOIN __stage1 AS r_0
+  FROM __stage1 as base
+   LEFT JOIN __stage2 AS r_0
     ON base."region_id"=r_0."region_id"
+  GROUP BY 1
+  ORDER BY 2 desc NULLS LAST
+)
+, __stage4 AS (
+  SELECT 
+     base."region" as "region",
+     COALESCE(SUM(base."total"),0) as "grand_total"
+  FROM __stage3 as base
   GROUP BY 1
   ORDER BY 2 desc NULLS LAST
 )
 SELECT 
    base."region" as "region",
-   COALESCE(SUM(base."total"),0) as "grand_total"
+   base."grand_total" as "grand_total"
+FROM __stage4 as base
+-- build SQL with every other planned source built:
+WITH __stage0 AS (
+  SELECT 
+     base."region" as "region",
+     base."region_id" as "region_id"
+  FROM public.iie_regions as base
+)
+, __stage1 AS (
+  SELECT 
+     r_0."region" as "region",
+     COALESCE(SUM(base."total"),0) as "total"
+  FROM built.daily as base
+   LEFT JOIN __stage0 AS r_0
+    ON base."region_id"=r_0."region_id"
+  GROUP BY 1
+  ORDER BY 2 desc NULLS LAST
+)
+, __stage2 AS (
+  SELECT 
+     base."region" as "region",
+     COALESCE(SUM(base."total"),0) as "grand_total"
+  FROM __stage1 as base
+  GROUP BY 1
+  ORDER BY 2 desc NULLS LAST
+)
+SELECT 
+   base."region" as "region",
+   base."grand_total" as "grand_total"
 FROM __stage2 as base
-GROUP BY 1
-ORDER BY 2 desc NULLS LAST
 
 -- generated files
 
--- ==== <hammer>/iie/iie.malloy
+-- ==== <hammer>/iie/iie.malloy.0.materialize-build.malloy
 ##! experimental.persistence
 
+import { daily__mat } from 'iie.malloy.0.materialize-level.malloy'
 source: orders is orders_pg.table('public.iie_orders')
 source: regions is orders_pg.table('public.iie_regions')
 
-                           
-source: daily is orders -> {
-  group_by: region_id
-  aggregate: total is amount.sum()
-}
+#(materialize) name="iie_daily"
+source: daily is daily__mat
 
-                               
+#(materialize) name="iie_regions_t"
 source: regions_kept is regions -> { select: * }
 
-source: hits is (daily extend {
+source: daily_j is daily extend {
   join_one: r is regions_kept on region_id = r.region_id
-}) -> {
+}
+
+source: hits is daily_j -> {
   group_by: region is r.region
   aggregate: total is total.sum()
 }
 
-                            
+#(materialize) name="iie_rollup"
 source: rollup is hits -> {
   group_by: region
   aggregate: grand_total is total.sum()
 }
 
--- ==== <hammer>/iie/iie.malloy.materialize.malloy
+-- ==== <hammer>/iie/iie.malloy.0.materialize-level.malloy
 ##! experimental.persistence
 import { daily__mat__base is daily } from 'iie.malloy'
 import { regions_kept__mat__base is regions_kept } from 'iie.malloy'
-import { rollup__mat__base is rollup } from 'iie.malloy'
 
 #@ persist name="iie_daily"
-source: daily__mat is daily__mat__base
+source: daily__mat is daily__mat__base -> {
+  select:
+    region_id,
+    total
+}
 
 #@ persist name="iie_regions_t"
-source: regions_kept__mat is regions_kept__mat__base
+source: regions_kept__mat is regions_kept__mat__base -> {
+  select:
+    region,
+    region_id
+}
+
+-- ==== <hammer>/iie/iie.malloy.1.materialize-level.malloy
+##! experimental.persistence
+import { rollup__mat__base is rollup } from 'iie.malloy.0.materialize-build.malloy'
 
 #@ persist name="iie_rollup"
-source: rollup__mat is rollup__mat__base
+source: rollup__mat is rollup__mat__base -> {
+  select:
+    region,
+    grand_total
+}
+
+-- ==== <hammer>/iie/iie.malloy.materialize.malloy
+##! experimental.persistence
+import { daily__mat, regions_kept__mat } from 'iie.malloy.0.materialize-level.malloy'
+import { rollup__mat } from 'iie.malloy.1.materialize-level.malloy'

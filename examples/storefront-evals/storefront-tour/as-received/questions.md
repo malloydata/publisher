@@ -1,12 +1,15 @@
 # storefront-tour — the questions
 
-Twelve natural-language questions over the bundled `storefront` package, authored
+Fifteen natural-language questions over the bundled `storefront` package, authored
 by hand for the eval-loop walkthrough. Chosen to vary grain, join depth, filter
 shape and answerability, and deliberately NOT all answerable from the model as
 it stands: two ask for a business convention `storefront.malloy` does not
 encode, which is what gives the run something to diagnose. A third, net of
 cancellations, is reachable through the `status` dimension and tests whether
 the agent builds the filter rather than trusting a named measure.
+
+Questions 13 to 15 were added on 2026-12-12. Each uses a word a store's analyst
+would use for something the model has under another name.
 
 Question text below is the source of truth. `cases.jsonl` copies it byte for
 byte and seals it with `questionSha`.
@@ -23,6 +26,9 @@ byte and seals it with `questionSha`.
 10. Who are our best customers?
 11. What were our summer sales in 2025?
 12. How many customers do we have?
+13. How many transactions did we have in 2025?
+14. What's the average price a customer pays for one item?
+15. Which label sells the most items?
 
 ## Business conventions that came with the questions
 

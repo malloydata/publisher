@@ -5,7 +5,6 @@ import {
    DataAppViewer,
    encodeResourceUri,
    Loading,
-   Model,
    ModelCode,
    packageFileUrl,
    useGivenUrlParams,
@@ -23,17 +22,12 @@ import {
    isCodeSearch,
 } from "../../common/codeView";
 import { isEditSearch } from "../../common/documentRoutes";
-import { packagePath } from "../../common/packageRoute";
 import { usePackageRoute } from "../../common/usePackageRoute";
+import { useHiddenFilesAccepted } from "../../common/useHiddenFilesAccepted";
 import { useWatchedEnvironment } from "../../common/useWatchedEnvironment";
 import ReportPage from "../ReportPage/ReportPage";
 import RoutedDocument from "./RoutedDocument";
-import {
-   PrivateModelNote,
-   publishedSourceHref,
-   PUBLISHED_FILE,
-   usePrivateFile,
-} from "./PrivateModel";
+import ModelFileView from "./ModelFileView";
 import { PAGE_FRAME_SX } from "../pageFrame";
 
 function ModelPage() {
@@ -49,23 +43,13 @@ function ModelPage() {
    // Asked for a model file's page, and afresh each time it opens.
    const watched = useWatchedEnvironment(params.environmentName, malloyFile);
    // Who may read the package's hidden files: the Code view's rule, for both
-   // views. A private file's Model view cannot query it, so it points at the
-   // published sources instead of failing.
-   const read = codeViewRead({ ...route, watched });
-   const privateFile = usePrivateFile({
-      environmentName: params.environmentName,
-      packageName: params.packageName,
-      modelPath,
-      versionId,
-      enabled: malloyFile && !codeView && read.includeHiddenFilesAndSources,
-   });
+   // views (the Model view's use of it is in ModelFileView).
+   const accepted = useHiddenFilesAccepted();
+   const read = codeViewRead({ ...route, watched, accepted });
    const routerClick = useRouterClickHandler();
    const { server } = useServer();
-   // Given values ride in the query string, beside `?source=`, so a link to a
-   // model (and its Copy link) opens with the values the page was running with.
-   // The source is written by the same hook, so neither write drops the other
-   // or the fragment.
-   const { params: query, onGivensChange, setParam } = useGivenUrlParams();
+   // The Code view opens on the source the address names.
+   const { params: query } = useGivenUrlParams();
    if (!params.environmentName) {
       return (
          <div>
@@ -85,10 +69,9 @@ function ModelPage() {
    // `sales/q3` is `sales/q3.malloy`, and `?edit` on it opens the builder;
    // the file itself, `sales/q3.malloy`, keeps opening in the Model view,
    // which is the author's "view the Malloy" path. The package's report
-   // listing decides whether a path is a report, not a directory name: an old
-   // `dashboards/<name>` or `notebooks/<name>` link with no file there is
-   // redirected by name, and a legacy `<path>/edit` link is redirected to
-   // `<path>?edit` only when no report is at `<path>/edit.malloy`.
+   // listing decides whether a path is a report, not a directory name: a
+   // legacy `<path>/edit` link is redirected to `<path>?edit` only when no
+   // report is at `<path>/edit.malloy`.
    //
    // The report lookup comes FIRST, ahead of the `data-apps/` viewer, so a
    // report under `data-apps/` opens as a report. A path there that is not a
@@ -191,43 +174,15 @@ function ModelPage() {
       );
    }
    if (modelPath?.endsWith(".malloy")) {
-      if (!read.ready || privateFile.state === "loading")
-         return <Loading text="Fetching Model..." />;
-      if (privateFile.state === "private") {
-         const published = `${packagePath(
-            params.environmentName,
-            params.packageName,
-            versionSegment,
-         )}/${PUBLISHED_FILE}`;
-         return (
-            <Box sx={PAGE_FRAME_SX}>
-               <PrivateModelNote
-                  sources={privateFile.sources}
-                  sourceHref={(source) =>
-                     publishedSourceHref(published, search, source)
-                  }
-                  onNavigate={(href, event) => routerClick(href, event)}
-               />
-            </Box>
-         );
-      }
       return (
-         <Box sx={PAGE_FRAME_SX}>
-            <Model
-               resourceUri={resourceUri}
-               // The Explorer page's named queries wait for their Run; the model
-               // viewer's run only when opened anyway.
-               runOnDemand={true}
-               // The model viewer's source on screen is in the address, so a
-               // link to one opens on it. Replaced, not pushed: picking a source
-               // is a choice within this page, and Back should leave the model.
-               sourceName={query.source}
-               onSourceChange={(source) => setParam("source", source)}
-               givens={query}
-               onGivensChange={onGivensChange}
-               maxResultSize={512 * 1024}
-            />
-         </Box>
+         <ModelFileView
+            environmentName={params.environmentName}
+            packageName={params.packageName}
+            modelPath={modelPath}
+            versionId={versionId}
+            versionSegment={versionSegment}
+            read={read}
+         />
       );
    }
    if (modelPath?.endsWith(".malloynb")) {

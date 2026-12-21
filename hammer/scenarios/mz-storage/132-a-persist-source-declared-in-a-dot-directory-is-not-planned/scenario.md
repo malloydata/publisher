@@ -9,7 +9,7 @@ Copyright (c) Credible Data Inc.
 SPDX-License-Identifier: MIT
 -->
 
-# A `#@ persist` source declared in a dot-directory file is not planned
+# A `#(materialize)` source declared in a dot-directory file is not planned
 
 A package's model list skips dot-directories, so a file under `.shared/` is in
 no model list, and a stored source declared there is not planned. A listed
@@ -41,7 +41,7 @@ source: top is by_region extend { measure: grand is total.sum() }
 
 source: orders is orders_pg.table('public.ddp_orders')
 
-#@ persist name="ddp_by_region"
+#(materialize) name="ddp_by_region"
 source: by_region is orders -> {
   group_by: region
   aggregate: total is amount.sum()

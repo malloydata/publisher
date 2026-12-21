@@ -25,8 +25,8 @@ import { plannedSources } from "./addressing";
 import {
    createGateClassificationDeps,
    type GateClassificationDeps,
-} from "../../gate_classification";
-import { malloyGivenToApi, type MalloyGiven } from "../../given";
+} from "../../governance/gate_classification";
+import { malloyGivenToApi, type MalloyGiven } from "../../governance/given";
 import { assertDatabasePersistNotAuthorizeGated } from "./materialization_eligibility";
 
 const ROOT = "file:///gate-classify/";

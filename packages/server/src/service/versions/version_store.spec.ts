@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -9,8 +9,9 @@ import {
    PackageVersionError,
    type PackageVersionErrorReason,
 } from "../../errors";
+import { withPackageLoadDeadline } from "../sessions/package_load_deadline";
 import { hashPackageTree } from "./package_content_hash";
-import { uuidV7, VersionStore } from "./version_store";
+import { PENDING_PLACEMENTS_DIR, uuidV7, VersionStore } from "./version_store";
 
 let root: string;
 let envPath: string;
@@ -163,6 +164,48 @@ describe("VersionStore.place", () => {
       expect(fs.readdirSync(path.join(envPath, "sales"))).toEqual(["2.0.0"]);
       await store.removePackage("sales");
       expect(fs.existsSync(path.join(envPath, "sales"))).toBe(false);
+   });
+
+   it("keeps a pending placement's marker when its folder's removal and read both fail", async () => {
+      await store.place(
+         await store.stage("sales", writes({ version: "1.0.0" })),
+         { pending: true },
+      );
+      const marker = path.join(
+         envPath,
+         PENDING_PLACEMENTS_DIR,
+         "sales",
+         "1.0.0",
+      );
+      expect(fs.existsSync(marker)).toBe(true);
+      const folder = path.join(envPath, "sales", "1.0.0");
+      const denied = () =>
+         Object.assign(new Error("EACCES: permission denied"), {
+            code: "EACCES",
+         });
+      const realRm = fs.promises.rm;
+      const realLstat = fs.promises.lstat;
+      const rm = spyOn(fs.promises, "rm").mockImplementation(((
+         target: fs.PathLike,
+         options?: fs.RmOptions,
+      ) =>
+         String(target) === folder
+            ? Promise.reject(denied())
+            : realRm(target, options)) as typeof fs.promises.rm);
+      const lstat = spyOn(fs.promises, "lstat").mockImplementation(((
+         target: fs.PathLike,
+      ) =>
+         String(target) === folder
+            ? Promise.reject(denied())
+            : realLstat(target)) as typeof fs.promises.lstat);
+      try {
+         await store.remove("sales", "1.0.0");
+      } finally {
+         rm.mockRestore();
+         lstat.mockRestore();
+      }
+      // Its folder may still be there: the marker still accounts for it.
+      expect(fs.existsSync(marker)).toBe(true);
    });
 
    it("refuses a folder name that is not a version's", () => {
@@ -567,5 +610,34 @@ describe("VersionStore path containment", () => {
          }),
       ).rejects.toThrow(/Not a path under/);
       expect(fs.readdirSync(outside)).toEqual(["keep"]);
+   });
+});
+
+describe("a staging that fails", () => {
+   it("answers its own failure, not a cancel that lands during its cleanup", async () => {
+      const disconnect = new AbortController();
+      const cloneFailed = new Error("the clone failed");
+      // The client goes while the failed staging is removed.
+      const realRm = fs.promises.rm;
+      const rm = spyOn(fs.promises, "rm").mockImplementation((async (
+         ...args: Parameters<typeof fs.promises.rm>
+      ) => {
+         disconnect.abort(new Error("client disconnected"));
+         return realRm(...args);
+      }) as typeof fs.promises.rm);
+      try {
+         const failure = await withPackageLoadDeadline(
+            "sales",
+            () =>
+               store.stage("sales", async () => {
+                  throw cloneFailed;
+               }),
+            { disconnect: disconnect.signal, startedAt: performance.now() },
+         ).catch((error: unknown) => error);
+         expect(disconnect.signal.aborted).toBe(true);
+         expect(failure).toBe(cloneFailed);
+      } finally {
+         rm.mockRestore();
+      }
    });
 });

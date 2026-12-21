@@ -12,8 +12,9 @@
  * (served_copy_serve.ts).
  */
 
-import { queryTimezoneOf, sameZone } from "../../governance/ir/compiled_model";
-import { annotatedJoinedOutput } from "../../governance/ir/joined_field_output";
+import { compileFacts, type CompileFacts } from "../../model/compile_facts";
+import { queryTimezoneOf, sameZone } from "../../model/ir/compiled_model";
+import { annotatedJoinedOutput } from "../../model/ir/joined_field_output";
 import {
    joinGrainAggregatePaths,
    queryFieldUsagePaths,
@@ -22,12 +23,11 @@ import {
    type PreparedQueryView,
    type readPreparedQuery,
    resolveStructRefSource,
-} from "../../governance/ir/prepared_query";
+} from "../../model/ir/prepared_query";
 import type { Binding } from "../domain/binding";
 import type { ServedCopyDeclineCode } from "../domain/leg_decline";
-import { lexAll } from "../../malloy_lexer_core";
+import { lexAll } from "../../core/malloy_lexer_core";
 import { SourceMap } from "../text/source_map";
-import { sqlReadsTable } from "./bindings";
 import { entryPointGateExprs, gateReadNames } from "../reads/gate_reads";
 import type {
    AnswerAttempt,
@@ -61,13 +61,13 @@ const ZONED_COLUMN_REASON =
  */
 export async function readsRerootedTables(
    attempt: AnswerAttempt,
-): Promise<{ sql: string; tablesRead: Binding[] }> {
+): Promise<{ compiledSql: CompileFacts; tablesRead: Binding[] }> {
    const { compiled, runnable, virtualMap, givens, compiling } = attempt;
-   const sql = await compiling(() =>
-      runnable.getSQL({ virtualMap, givens: givens as never }),
+   const compiledSql = await compiling(() =>
+      compileFacts(runnable, { virtualMap, givens: givens as never }),
    );
    const tablesRead = compiled.rerooted.filter((b) =>
-      sqlReadsTable(sql, b.tablePath),
+      compiledSql.readsTable(b.tablePath),
    );
    if (tablesRead.length === 0) {
       const asWritten = leftAsWritten(compiled);
@@ -78,7 +78,7 @@ export async function readsRerootedTables(
          asWritten?.tableIds,
       );
    }
-   return { sql, tablesRead };
+   return { compiledSql, tablesRead };
 }
 
 /**

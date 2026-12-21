@@ -5,8 +5,8 @@
 -- ==== source customers_blocks
 -- sourceID: customers_blocks@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: c058478f6fd7ba6db74b5a5bfc1e6e83509095e4f9088595a8f3d8f110b275a9
--- compiler key: c058478f6fd7ba6db74b5a5bfc1e6e83509095e4f9088595a8f3d8f110b275a9 (the sourceEntityId)
+-- sourceEntityId: 5c9dcdff5ee4c72c864fd6ff06cd813f27c3c02bc93b1f7f4b35c148e6aa5081
+-- compiler key: c058478f6fd7ba6db74b5a5bfc1e6e83509095e4f9088595a8f3d8f110b275a9
 -- build SQL:
 SELECT * FROM ((SELECT 
    base."id" as "id",
@@ -117,8 +117,8 @@ ORDER BY 1 ASC NULLS LAST
 -- ==== source customers_path
 -- sourceID: customers_path@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: 86beef7e3f90b49adcf4a9b57106ab241236ddb36df39ba354767030f794e373
--- compiler key: 86beef7e3f90b49adcf4a9b57106ab241236ddb36df39ba354767030f794e373 (the sourceEntityId)
+-- sourceEntityId: 3dcbaf8ddf51d9c0592c5ee021bf10be41e5ab38195891b2d714c2ad3db35574
+-- compiler key: 86beef7e3f90b49adcf4a9b57106ab241236ddb36df39ba354767030f794e373
 -- build SQL:
 SELECT 
    base."id" as "id",
@@ -168,8 +168,8 @@ ORDER BY 1 ASC NULLS LAST
 -- ==== source orders_pair
 -- sourceID: orders_pair@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: 19d80b436ce31978acec04b3d99ce0adea58a8c832e8f450c8d8052ce14b7016
--- compiler key: 19d80b436ce31978acec04b3d99ce0adea58a8c832e8f450c8d8052ce14b7016 (the sourceEntityId)
+-- sourceEntityId: e5e23f81f857038266912415753699c7e2dc2a3097971b9cd2460e8d5d9eb1a6
+-- compiler key: 19d80b436ce31978acec04b3d99ce0adea58a8c832e8f450c8d8052ce14b7016
 -- build SQL:
 SELECT 
    base."id" as "id",

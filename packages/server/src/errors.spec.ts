@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { isTransientDatabaseMessage } from "./transient_database_errors";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { PostgresConnection } from "@malloydata/db-postgres";
 import { describe, expect, it } from "bun:test";
@@ -25,6 +26,9 @@ import {
    isConnectionFailure,
    isCredentialRejection,
    snowflakeObjectMissing,
+   isSessionSetupFailure,
+   isStatementDataRejection,
+   markSessionSetupFailure,
    statementRejection,
    UnconfiguredConnectionError,
    TableNotFoundError,
@@ -32,14 +36,19 @@ import {
    ModelCompilationError,
    NotQueryableError,
    PackageVersionError,
+   ManifestBindFailedError,
+   ArchiveTooLargeError,
+   PackageFetchFailedError,
    PayloadTooLargeError,
    QueryCompileError,
    ResponseUnserializableError,
    QueryTimeoutError,
    ServiceUnavailableError,
+   AdmissionRefusedError,
    SkillNotFoundError,
 } from "./errors";
 import { snowflakeServerError } from "./test_helpers/fake_snowflake";
+import { classifyToolError } from "./mcp/handler_utils";
 
 describe("internalErrorToHttpError", () => {
    // The control plane that routes to this server matches a
@@ -51,15 +60,13 @@ describe("internalErrorToHttpError", () => {
          "queue_full",
          "cap",
          "breaker",
-         "lane",
-         "statements",
          "login_rate",
          "total",
       ] as const) {
          for (const waitedMs of [0, 10_000]) {
             const message = noFreeDatabaseSessionMessage({
                connection: "pg",
-               lane: "query",
+               class: "query",
                cap: 5,
                inUse: 5,
                waiting: 1,
@@ -75,10 +82,36 @@ describe("internalErrorToHttpError", () => {
       }
    });
 
+   it("words a login-rate or breaker refusal without a pool size, which its cap is not", () => {
+      // A connection test's cap is the login burst, not a pool's size.
+      const pool = {
+         connection: "pg",
+         class: "query" as const,
+         catalogConnection: true as const,
+         cap: 1,
+         inUse: 0,
+         waiting: 0,
+         waitedMs: 0,
+      };
+      const rate = noFreeDatabaseSessionMessage({
+         ...pool,
+         cause: "login_rate",
+      });
+      expect(rate).toContain("login rate (sessions.loginsPerSecond");
+      expect(rate).not.toContain("holds at most");
+      const breaker = noFreeDatabaseSessionMessage({
+         ...pool,
+         cause: "breaker",
+      });
+      expect(breaker).toContain("cool-down");
+      expect(breaker).not.toContain("holds at most");
+   });
+
    it("answers the session broker's refusal 503 with Retry-After and its account of the wait", () => {
       const pool = {
          connection: "pg",
-         lane: "metadata" as const,
+         class: "query" as const,
+         catalogConnection: true as const,
          cap: 5,
          inUse: 5,
          waiting: 3,
@@ -94,7 +127,7 @@ describe("internalErrorToHttpError", () => {
       expect(answer.json.reason).toBe("CONNECTION_POOL_EXHAUSTED");
       expect(answer.json.pool).toEqual(pool);
       expect(answer.json.message).toContain(
-         "Connection 'pg' has no free database session for its metadata lane",
+         "Connection 'pg' has no free database session for a catalog read on its catalog connection",
       );
    });
 
@@ -110,6 +143,8 @@ describe("internalErrorToHttpError", () => {
          message:
             "The database rejected the connection's credentials. Check the connection's user, password, key or token.",
          reason: "CONNECTION_AUTH_FAILED",
+         retry: "none",
+         scope: "all",
       });
    });
 
@@ -121,7 +156,12 @@ describe("internalErrorToHttpError", () => {
       ]) {
          const { status, json } = internalErrorToHttpError(error);
          expect(status).toBe(404);
-         expect(json).toEqual({ code: 404, message: error.message });
+         expect(json).toEqual({
+            code: 404,
+            message: error.message,
+            retry: "none",
+            scope: "all",
+         });
       }
    });
 
@@ -130,7 +170,12 @@ describe("internalErrorToHttpError", () => {
          new BadRequestError("bad input"),
       );
       expect(status).toBe(400);
-      expect(json).toEqual({ code: 400, message: "bad input" });
+      expect(json).toEqual({
+         code: 400,
+         message: "bad input",
+         retry: "none",
+         scope: "all",
+      });
    });
 
    it("maps AccessDeniedError to 403 (authorize gate)", () => {
@@ -142,6 +187,8 @@ describe("internalErrorToHttpError", () => {
          code: 403,
          message: 'Access denied for source "gated".',
          reason: "ACCESS_DENIED",
+         retry: "none",
+         scope: "all",
       });
    });
 
@@ -168,6 +215,8 @@ describe("internalErrorToHttpError", () => {
          code: 422,
          message: "refused",
          reason: "MATERIALIZATION_REFUSED",
+         retry: "none",
+         scope: "all",
          refusalReason: "reads_given",
       });
    });
@@ -181,6 +230,8 @@ describe("internalErrorToHttpError", () => {
          code: 409,
          message: "held",
          reason: "TABLE_OWNED_ELSEWHERE",
+         retry: "none",
+         scope: "all",
       });
       expect(
          internalErrorToHttpError(
@@ -190,6 +241,8 @@ describe("internalErrorToHttpError", () => {
          code: 409,
          message: "unknown",
          reason: "TABLE_OWNERSHIP_UNVERIFIED",
+         retry: "none",
+         scope: "all",
       });
    });
 
@@ -201,6 +254,8 @@ describe("internalErrorToHttpError", () => {
       expect(json).toEqual({
          code: 404,
          message: 'No queryable source "hidden".',
+         retry: "none",
+         scope: "all",
       });
    });
 
@@ -231,6 +286,8 @@ describe("internalErrorToHttpError", () => {
       expect(json).toEqual({
          code: 400,
          message: "line 2:29 Unknown function 'coutn'.",
+         retry: "none",
+         scope: "all",
          problems: [
             {
                message: "Unknown function 'coutn'.",
@@ -252,7 +309,12 @@ describe("internalErrorToHttpError", () => {
          new ModelCompilationError({ message: "compile failed" }),
       );
       expect(status).toBe(424);
-      expect(json).toEqual({ code: 424, message: "compile failed" });
+      expect(json).toEqual({
+         code: 424,
+         message: "compile failed",
+         retry: "none",
+         scope: "all",
+      });
    });
 
    it("maps TableNotFoundError to 404 with a machine-readable reason", () => {
@@ -264,6 +326,8 @@ describe("internalErrorToHttpError", () => {
          code: 404,
          message: "Not found: Table proj:ds.missing",
          reason: "TABLE_NOT_FOUND",
+         retry: "none",
+         scope: "all",
       });
    });
 
@@ -272,7 +336,12 @@ describe("internalErrorToHttpError", () => {
          new InvalidArgumentError("Improper table path: sal"),
       );
       expect(status).toBe(400);
-      expect(json).toEqual({ code: 400, message: "Improper table path: sal" });
+      expect(json).toEqual({
+         code: 400,
+         message: "Improper table path: sal",
+         retry: "none",
+         scope: "all",
+      });
    });
 
    it("omits reason entirely on errors that carry none", () => {
@@ -304,6 +373,8 @@ describe("internalErrorToHttpError", () => {
          code: 503,
          message,
          reason: "CONNECTION_POOL_EXHAUSTED",
+         retry: "same_target",
+         scope: "copy",
       });
       expect(headers).toEqual({ "Retry-After": "5" });
    });
@@ -351,6 +422,8 @@ describe("internalErrorToHttpError", () => {
          code: 413,
          message:
             "Query returned more than 100000 rows; refine the query or raise PUBLISHER_MAX_QUERY_ROWS.",
+         retry: "none",
+         scope: "all",
       });
    });
 
@@ -374,9 +447,9 @@ describe("internalErrorToHttpError", () => {
       );
    });
 
-   it("maps ServiceUnavailableError to 503 (load shedding / back-pressure)", () => {
-      const { status, json } = internalErrorToHttpError(
-         new ServiceUnavailableError(
+   it("maps AdmissionRefusedError to 503 ADMISSION_REFUSED (load shedding / back-pressure)", () => {
+      const { status, json, headers } = internalErrorToHttpError(
+         new AdmissionRefusedError(
             "Pod at max concurrent queries (32); retry later.",
          ),
       );
@@ -385,7 +458,67 @@ describe("internalErrorToHttpError", () => {
          code: 503,
          message: "Pod at max concurrent queries (32); retry later.",
          reason: "ADMISSION_REFUSED",
+         retry: "same_target",
+         scope: "copy",
       });
+      expect(headers?.["Retry-After"]).toBeDefined();
+   });
+
+   it("maps a plain ServiceUnavailableError to 503 UNAVAILABLE, not an admission refusal", () => {
+      const error = new ServiceUnavailableError(
+         "Package-load worker pool unavailable: worker exited",
+      );
+      const { status, json, headers } = internalErrorToHttpError(error);
+      expect(status).toBe(503);
+      expect(json.reason).toBe("UNAVAILABLE");
+      // Not a limit: no Retry-After, and no advice to raise one.
+      expect(headers?.["Retry-After"]).toBeUndefined();
+      expect(
+         JSON.stringify(classifyToolError("op", "env/pkg", error).suggestions),
+      ).not.toContain("raise the limit");
+   });
+
+   it("answers 500 for a manifest read of an Azure location when the server has no Azure identity, as a gs:// or s3:// read does with no credentials", async () => {
+      const { CredentialUnavailableError } = await import("@azure/identity");
+      const error = new ManifestBindFailedError(
+         "https://acct.blob.core.windows.net/c/m.json",
+         new CredentialUnavailableError("no identity"),
+         false,
+      );
+      expect(internalErrorToHttpError(error, { log: false })).toMatchObject({
+         status: 500,
+         json: { reason: "MANIFEST_UNAVAILABLE" },
+      });
+   });
+
+   it("sends Retry-After with a package location's 502, as a manifest's 503 does, and none with the 424", () => {
+      const unreachable = internalErrorToHttpError(
+         new PackageFetchFailedError("x", "unreachable"),
+         { log: false },
+      );
+      expect(unreachable.status).toBe(502);
+      expect(unreachable.headers).toEqual({ "Retry-After": "5" });
+      const refused = internalErrorToHttpError(
+         new PackageFetchFailedError("x", "refused"),
+         { log: false },
+      );
+      expect(refused.status).toBe(424);
+      expect(refused.headers?.["Retry-After"]).toBeUndefined();
+   });
+
+   it("advises raising a cap for a result cap, never for an archive's fixed limit", () => {
+      const advice = (error: PayloadTooLargeError) =>
+         JSON.stringify(classifyToolError("op", "env/pkg", error).suggestions);
+      expect(advice(new PayloadTooLargeError("rows", "rows"))).toContain(
+         "raise the configured cap",
+      );
+      expect(
+         advice(
+            new ArchiveTooLargeError(
+               "it expands past 8 bytes (a fixed limit).",
+            ),
+         ),
+      ).not.toContain("raise");
    });
 
    it("maps QueryTimeoutError to 504 (gateway timeout, distinct from 503 back-pressure)", () => {
@@ -399,6 +532,8 @@ describe("internalErrorToHttpError", () => {
          code: 504,
          message:
             "Query exceeded PUBLISHER_QUERY_TIMEOUT_MS (300000ms) and was aborted.",
+         retry: "none",
+         scope: "all",
       });
    });
 });
@@ -414,6 +549,8 @@ describe("connection failure vs a rejected query", () => {
          message:
             "The database connection is down: the database could not be reached, so the query did not run.",
          reason: "CONNECTION_FAILED",
+         retry: "same_target",
+         scope: "all",
       });
    });
 
@@ -426,6 +563,8 @@ describe("connection failure vs a rejected query", () => {
          code: 424,
          message: 'No connection named "bq_demo" found in config',
          reason: "CONNECTION_NOT_FOUND",
+         retry: "none",
+         scope: "all",
       });
    });
 
@@ -451,6 +590,8 @@ describe("connection failure vs a rejected query", () => {
       expect(json).toEqual({
          code: 502,
          message: "Upstream connection error.",
+         retry: "none",
+         scope: "all",
       });
    });
 });
@@ -886,7 +1027,18 @@ describe("PackageVersionError", () => {
          );
          expect(answer).toEqual({
             status,
-            json: { code: status, message: `refused: ${reason}`, reason },
+            json: {
+               code: status,
+               message: `refused: ${reason}`,
+               reason,
+               retry:
+                  reason === "VERSION_BUILDING"
+                     ? "same_target"
+                     : reason === "VERSION_NOT_FOUND"
+                       ? "other_replica"
+                       : "none",
+               scope: reason === "VERSION_NOT_FOUND" ? "copy" : "all",
+            },
          });
       }
    });
@@ -907,7 +1059,12 @@ describe("statementRejection", () => {
       expect(classified).toBeInstanceOf(InvalidArgumentError);
       expect(internalErrorToHttpError(classified!)).toEqual({
          status: 400,
-         json: { code: 400, message: 'column "sundance_name" does not exist' },
+         json: {
+            code: 400,
+            message: 'column "sundance_name" does not exist',
+            retry: "none",
+            scope: "all",
+         },
       });
    });
 
@@ -1011,6 +1168,46 @@ describe("statementRejection", () => {
       );
    });
 
+   it("#2664: leaves an error a session's setup raised to the 502, whatever its SQLSTATE", () => {
+      // Setup runs on the same session just before the caller's statement:
+      // a connection's setupSQL, its lane settings. Its failure is the
+      // connection's, even when it carries a code the caller's SELECT could
+      // also raise.
+      for (const [code, message] of [
+         ["42601", 'syntax error at or near "SETT"'],
+         ["42704", 'unrecognized configuration parameter "nope"'],
+         ["22P02", 'invalid input syntax for type integer: "n/a"'],
+      ]) {
+         const setup = markSessionSetupFailure(
+            Object.assign(new Error(message), { code, severity: "ERROR" }),
+         );
+         expect([code, statementRejection(setup)]).toEqual([code, undefined]);
+         // Behind a wrapper, as a driver's "Failed to run SQL" puts it.
+         const wrapped = new Error("Failed to run SQL", { cause: setup });
+         expect(isSessionSetupFailure(wrapped)).toBe(true);
+         expect([code, statementRejection(wrapped)]).toEqual([code, undefined]);
+         // The same code from the statement itself is still the caller's.
+         expect([
+            code,
+            statementRejection(
+               Object.assign(new Error(message), { code, severity: "ERROR" }),
+            ),
+         ]).toEqual([code, expect.any(InvalidArgumentError)]);
+      }
+      // A thrown string cannot be marked, and is returned as it was.
+      expect(markSessionSetupFailure("refused")).toBe("refused");
+      expect(isSessionSetupFailure("refused")).toBe(false);
+      // Nor can a frozen error, which is returned as it was, not thrown over.
+      const frozen = Object.freeze(new Error("frozen"));
+      expect(markSessionSetupFailure(frozen)).toBe(frozen);
+      expect(isSessionSetupFailure(frozen)).toBe(false);
+      // Marking a second time is harmless.
+      const twice = markSessionSetupFailure(
+         markSessionSetupFailure(new Error("twice")),
+      );
+      expect(isSessionSetupFailure(twice)).toBe(true);
+   });
+
    it("#18: answers a statement BigQuery rejected (reason invalidQuery) as a 400 with its message, a reserved word as an alias included", () => {
       // The shape @google-cloud/bigquery raises: an ApiError with `code` 400
       // and the job's `errors`, each with a `reason`.
@@ -1032,7 +1229,7 @@ describe("statementRejection", () => {
          expect(classified).toBeInstanceOf(InvalidArgumentError);
          expect(internalErrorToHttpError(classified!)).toEqual({
             status: 400,
-            json: { code: 400, message },
+            json: { code: 400, message, retry: "none", scope: "all" },
          });
       }
       // Its other reasons are the connection's or the project's: they keep
@@ -1064,6 +1261,96 @@ describe("statementRejection", () => {
          expect(statementRejection(error)).toBeUndefined();
       }
    });
+
+   it("#1405: answers a statement the rows it read refused (class 22, 21000, 54001) as a 400", () => {
+      // A model casting a text column fails this way once a row arrives that
+      // the cast refuses, as the dropped column above did: only the model can
+      // fix it, and a 502 burned the router's server-error budget.
+      for (const [code, message] of [
+         ["22P02", 'invalid input syntax for type integer: "n/a"'],
+         // Postgres raises the SQL-standard code too, for a cast in a few
+         // types' input functions, so it is classified for both drivers.
+         ["22018", "invalid character value for cast"],
+         ["22012", "division by zero"],
+         ["22003", "integer out of range"],
+         ["22007", 'invalid input syntax for type timestamp: "soon"'],
+         ["22008", 'date/time field value out of range: "2026-13-01"'],
+         [
+            "21000",
+            "more than one row returned by a subquery used as an expression",
+         ],
+         ["54001", "stack depth limit exceeded"],
+      ]) {
+         const classified = statementRejection(
+            Object.assign(new Error(message), { code, severity: "ERROR" }),
+         );
+         expect([code, classified]).toEqual([
+            code,
+            expect.any(InvalidArgumentError),
+         ]);
+         expect([code, isStatementDataRejection(classified)]).toEqual([
+            code,
+            true,
+         ]);
+         expect(internalErrorToHttpError(classified!)).toEqual({
+            status: 400,
+            json: { code: 400, message, retry: "none", scope: "all" },
+         });
+      }
+   });
+
+   it("#1405: leaves 0A000 and the generic class-22 code where they were", () => {
+      // 0A000 is raised on the caller's statement by a server or role
+      // setting (a serializable isolation level on a hot standby), not by
+      // the statement; 22000 and 22023 are a bad setting's own codes.
+      for (const code of ["0A000", "22000", "22023"]) {
+         expect(
+            statementRejection(
+               Object.assign(new Error("refused"), { code, severity: "ERROR" }),
+            ),
+         ).toBeUndefined();
+      }
+   });
+
+   it("#1405: answers Snowflake's data exceptions by their sqlState, and nothing else of Snowflake's", () => {
+      // snowflake-sdk carries the SQLSTATE as `sqlState`; its `code` is its
+      // own error number.
+      for (const [code, sqlState, message] of [
+         ["100051", "22012", "Division by zero"],
+         ["100038", "22018", "Numeric value 'n/a' is not recognized"],
+         ["100035", "22007", "Timestamp 'soon' is not recognized"],
+         ["090150", "21000", "Single-row subquery returns more than one row."],
+      ]) {
+         const classified = statementRejection(
+            new Error("Failed to run SQL", {
+               cause: snowflakeServerError(code, sqlState, message),
+            }),
+         );
+         expect([sqlState, classified]).toEqual([
+            sqlState,
+            expect.any(InvalidArgumentError),
+         ]);
+         expect(classified!.message).toBe(message);
+      }
+      // A compilation error at large, a missing object or a missing grant,
+      // and a session with no current database stay the connection's.
+      for (const [code, sqlState] of [
+         ["000904", "42000"],
+         ["002003", "42S02"],
+         ["003001", "42501"],
+         ["090105", "22000"],
+      ]) {
+         expect(
+            statementRejection(snowflakeServerError(code, sqlState, "refused")),
+         ).toBeUndefined();
+      }
+      // A `sqlState` on an error that is not snowflake-sdk's is not read.
+      expect(
+         statementRejection(
+            Object.assign(new Error("division by zero"), { sqlState: "22012" }),
+         ),
+      ).toBeUndefined();
+   });
 });
 
 describe("snowflakeObjectMissing", () => {
@@ -1086,6 +1373,8 @@ describe("snowflakeObjectMissing", () => {
             message:
                "Schema 'SALES_DB.FINANCE' does not exist, or the connection's role is not authorized to use it.",
             reason: "TABLE_NOT_FOUND",
+            retry: "none",
+            scope: "all",
          },
       });
    });
@@ -1202,6 +1491,53 @@ describe("databaseBusyMarker", () => {
       }
    });
 
+   it("reads this server's session cap inside SQL Server's numbered table read, and keeps a numbered error's class", () => {
+      const cap =
+         "Connection 'mssql' has no free database session: this server opens at most 5 at a time for it, and none came free within 10 s.";
+      expect(
+         databaseBusyMarker(
+            `Error fetching schema for table dbo.orders: 0: ${cap}`,
+         ),
+      ).toBeDefined();
+      expect(
+         isTransientDatabaseMessage(
+            `Error fetching schema for table dbo.orders: 0: ${cap}`,
+         ),
+      ).toBe(true);
+      expect(
+         databaseBusyMarker(
+            "Error fetching schema for table dbo.orders: 229: The SELECT permission was denied on the object 'orders'.",
+         ),
+      ).toBeUndefined();
+      // A quoted path may hold a colon.
+      expect(
+         databaseBusyMarker(
+            `Error fetching schema for table dbo."orders:archive": 0: ${cap}`,
+         ),
+      ).toBeDefined();
+      expect(
+         isTransientDatabaseMessage(
+            `Error fetching schema for table dbo."orders:archive": 0: ${cap}`,
+         ),
+      ).toBe(true);
+      expect(
+         databaseBusyMarker(
+            `Error fetching schema for table dbo."orders:archive": 229: The SELECT permission was denied.`,
+         ),
+      ).toBeUndefined();
+      // And a line break, which a quoted segment keeps.
+      expect(
+         databaseBusyMarker(
+            `Error fetching schema for table dbo."orders\narchive": 0: ${cap}`,
+         ),
+      ).toBeDefined();
+      expect(
+         isTransientDatabaseMessage(
+            `Error fetching schema for table dbo."orders\narchive": 0: ${cap}`,
+         ),
+      ).toBe(true);
+   });
+
    it("reads a busy database inside the wrappers a schema read puts around the driver's message", () => {
       for (const message of [
          // Postgres's table read returns its error under this prefix.
@@ -1223,7 +1559,7 @@ describe("databaseBusyMarker", () => {
          // (the GRANT … WITH MAX_USER_CONNECTIONS form).
          "User 'reader' has exceeded the 'max_user_connections' resource (current value: 10)",
          // This server's session cap, built by the code the connection uses.
-         `Error fetching schema for etl.persons: ${noFreeDatabaseSessionMessage({ connection: "pg", lane: "metadata", cap: 10, inUse: 10, waiting: 1, waitedMs: 10000, cause: "cap" })}`,
+         `Error fetching schema for etl.persons: ${noFreeDatabaseSessionMessage({ connection: "pg", class: "query", catalogConnection: true, cap: 10, inUse: 10, waiting: 1, waitedMs: 10000, cause: "cap" })}`,
          // An error's string form, as a driver that keeps only the text gives it.
          "Error: Too many connections",
          "Error fetching schema for etl.persons: Error: out of shared memory",
@@ -1269,7 +1605,8 @@ describe("databaseRefusedRead", () => {
       for (const message of [
          noFreeDatabaseSessionMessage({
             connection: "pg",
-            lane: "metadata",
+            class: "query",
+            catalogConnection: true,
             cap: 10,
             inUse: 10,
             waiting: 1,
@@ -1300,5 +1637,25 @@ describe("databaseRefusedRead", () => {
       expect(
          databaseBusyMarker("Connection terminated unexpectedly"),
       ).toBeUndefined();
+   });
+});
+
+describe("ADMISSION_REFUSED's Retry-After", () => {
+   it("is jittered from 5 to 10 seconds, so the callers one episode refused do not retry in lockstep", () => {
+      const seen = new Set<string>();
+      for (let i = 0; i < 400; i++) {
+         const { status, json, headers } = internalErrorToHttpError(
+            new AdmissionRefusedError("memory limit reached"),
+         );
+         expect(status).toBe(503);
+         expect(json.reason).toBe("ADMISSION_REFUSED");
+         const after = Number(headers?.["Retry-After"]);
+         expect(Number.isInteger(after)).toBe(true);
+         expect(after).toBeGreaterThanOrEqual(5);
+         expect(after).toBeLessThanOrEqual(10);
+         seen.add(String(after));
+      }
+      // Spread over the range, not one fixed value.
+      expect(seen.size).toBeGreaterThan(3);
    });
 });

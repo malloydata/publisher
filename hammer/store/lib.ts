@@ -404,7 +404,6 @@ export async function query(
 export type StoreDump = Record<string, Record<string, unknown>[]>;
 
 const SKIP_TABLES = new Set([
-   "entity_embeddings",
    "catalog_embeddings",
    "value_embeddings",
    "workload_log",
@@ -571,7 +570,7 @@ export function duckPackage(
          "source: numbers is duckdb.table('data.csv') extend {\n" +
          "  view: which is { group_by: answer; order_by: answer }\n}\n" +
          (persist
-            ? `\n#@ persist name="${name.replace(/-/g, "_")}_sums"\n` +
+            ? `\n#(materialize) name="${name.replace(/-/g, "_")}_sums"\n` +
               "source: sums is duckdb.table('data.csv') -> {\n" +
               "  group_by: grp\n  aggregate: total is answer.sum()\n}\n"
             : ""),

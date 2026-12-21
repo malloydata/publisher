@@ -31,15 +31,15 @@ import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath } from "url";
 import type { components } from "../../api";
-import { environmentResource } from "../../api_resource";
+import { environmentResource } from "../core/api_resource";
 import { PUBLISHER_DATA_DIR } from "../../constants";
 import { errorCodeOf } from "../../error_code";
 import { BuiltinEnvironmentError, FrozenConfigError } from "../../errors";
 import { logger } from "../../logger";
 import { safeJoinUnderRoot } from "../../path_safety";
 import { settings } from "../../settings";
-import { registerPublisherOwnedDuckDBFile } from "../connection_config";
-import type { Environment } from "../environment";
+import { registerPublisherOwnedDuckDBFile } from "../connections/connection_config";
+import type { Environment } from "../environment/environment";
 import { LocalSink, lookedUpEachTime, type SqlRunner } from "./local_sink";
 import type { LogSink } from "./log_store";
 import { logStoreExporter } from "./log_store_exporter";
@@ -56,7 +56,7 @@ export interface BuiltinEnvironmentHost {
       environment: ApiEnvironment,
       skipInitialization: boolean,
    ): Promise<Environment>;
-   addEnvironmentToDatabase(
+   writeEnvironmentRows(
       environment: Environment,
       options: { syncPath: "boot" },
    ): Promise<void>;
@@ -366,7 +366,7 @@ export async function setUpLogsEnvironment(
       // Loads and records the registered packages. Not addPackageToDatabase:
       // that looks the environment up through the store, which waits for the
       // very initialization this runs inside.
-      await store.addEnvironmentToDatabase(environment, { syncPath: "boot" });
+      await store.writeEnvironmentRows(environment, { syncPath: "boot" });
    } catch (error) {
       // The caller unloads the environment and closes its connection, so
       // nothing writes to it or prunes it again.

@@ -28,7 +28,7 @@ import {
    reportedVariantCompile,
 } from "./serve/compile_timing";
 import { ReadBudget } from "./simulation_facts";
-import { countingExclusions } from "../model_serving";
+import { countingExclusions } from "../query/model_serving";
 
 let harness: MetricsHarness;
 
@@ -153,7 +153,7 @@ describe("a simulation's read budget", () => {
 describe("the legs' compile reports", () => {
    it("reaches the observer the pipeline installs, which times and counts it", async () => {
       // query_serving.ts installs the production observer on import.
-      await import("../query_serving");
+      await import("../query/query_serving");
       compileStarted("served")("worker", "compiled");
       await reportedVariantCompile("view", async () => ({ error: "boom" }));
       // A refusal never compiled: not reported.
@@ -247,11 +247,11 @@ describe("a query pin's left-out tables", () => {
       freshnessFallback: "live",
    } as unknown as Binding;
 
-   it("counts a stale table a lookup finds once per query, however often it is looked up", async () => {
+   it("counts an expired table a lookup finds once per query, however often it is looked up", async () => {
       const snapshot = makeSnapshot([stale], {});
       const first = countingExclusions(pin(snapshot, new Date()));
-      expect(first.tableFor("orders@m", "persist").state).toBe("stale");
-      expect(first.tableFor("orders@m", "persist").state).toBe("stale");
+      expect(first.tableFor("orders@m", "persist").state).toBe("expired");
+      expect(first.tableFor("orders@m", "persist").state).toBe("expired");
       const second = countingExclusions(pin(snapshot, new Date()));
       second.tableFor("orders@m", "persist");
       // Nothing for a table no lookup reached.
@@ -259,7 +259,7 @@ describe("a query pin's left-out tables", () => {
       expect(
          await harness.collectCounter(
             "publisher_materialization_pin_excluded_total",
-            { reason: "stale" },
+            { reason: "expired" },
          ),
       ).toBe(2);
    });

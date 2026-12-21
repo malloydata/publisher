@@ -122,7 +122,7 @@ describe("materializationSummary", () => {
       );
       expect(summary?.items[0]).toEqual({
          name: "orders",
-         kind: "persist",
+         kind: "materialize",
          queries: ["orders"],
          sourceID: orders.sourceID,
          sourceEntityId: "addr_orders",
@@ -180,7 +180,7 @@ describe("materializationSummary", () => {
       expect(materializationDigest(summary!).notServed).toEqual([
          {
             name: "orders",
-            kind: "persist",
+            kind: "materialize",
             sourceID: orders.sourceID,
             modelPath: "m.malloy",
             tier: "database",
@@ -375,7 +375,6 @@ describe("materializationSummary", () => {
       for (const reason of [
          "connection_cannot_hold_table",
          "materialization_off",
-         "upstream_unread",
       ] as const) {
          const orders = source({ name: "orders" });
          const summary = materializationSummary(

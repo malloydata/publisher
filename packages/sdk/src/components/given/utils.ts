@@ -1,6 +1,42 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import type { Given } from "../../client";
+import { readProseNote } from "../../utils/annotationRoute";
+
+/**
+ * A given's helper text, the one description an author writes for it, read in
+ * this order:
+ *
+ * 1. its `#(doc)` notes (and Malloy's `#"` doc string), the description every
+ *    other object takes, so a given is described the way a field is;
+ * 2. else its `# description=` tag, which the server reads into
+ *    `given.description`;
+ * 3. else the older `#(description="…")` note, whose text sits inside the
+ *    route's brackets.
+ *
+ * The second and third are older spellings, still read. Any other note on the
+ * given (`#(secure)`, a host's own route) is not a description and never
+ * shows. Undefined when the given has none of the three.
+ */
+export function givenHelperText(given: Given): string | undefined {
+   const docs: string[] = [];
+   const legacy: string[] = [];
+   for (const raw of given.annotations ?? []) {
+      const trimmed = raw.trim();
+      const note = readProseNote(trimmed);
+      if (note?.route === "doc" || note?.route === '"') {
+         if (note.payload.trim()) docs.push(note.payload.trim());
+         continue;
+      }
+      const old = /^#\(description="([^"]*)"\)/.exec(trimmed);
+      if (old?.[1].trim()) legacy.push(old[1].trim());
+   }
+   if (docs.length > 0) return docs.join("\n");
+   if (given.description) return given.description;
+   return legacy.length > 0 ? legacy.join("\n") : undefined;
+}
+
 /**
  * Render a given's `default` (a raw Malloy source literal) for display in the
  * input as placeholder / helper text. Returns undefined when there is no

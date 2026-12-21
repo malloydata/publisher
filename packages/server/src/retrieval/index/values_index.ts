@@ -53,11 +53,11 @@
  */
 
 import type { GivenValue } from "@malloydata/malloy";
-import { createHash } from "crypto";
+import { readDueAt, type ValueRefresh } from "./value_refresh";
 import { QueryTimeoutError, ServiceUnavailableError } from "../../errors";
 import { logger } from "../../logger";
-import type { PackageLookup } from "../../service/environment_ports";
-import { parseEnvironmentName } from "../../service/identity";
+import type { PackageLookup } from "../../service/server_root/environment_ports";
+import { parseEnvironmentName } from "../../service/core/identity";
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import {
    editDistance,
@@ -75,7 +75,8 @@ import { fieldPathOf } from "../model/package_entities";
 import type { DocParts } from "./doc_parts";
 import { dot } from "./vectors";
 import { type DesiredRow, type RowDiffSpec, writeRowDiff } from "./row_diff";
-import { withPackageSandboxUse } from "../../service/package_sandbox_use";
+import { withPackageSandboxUse } from "../../service/duckdb/package_sandbox_use";
+import { canonicalJson, sha256Hex } from "../../service/address/digest";
 
 /** One stored value of one dimension. */
 export interface IndexedValue {
@@ -829,12 +830,24 @@ export async function buildValueIndex(args: {
    /** Test seam for {@link VALUE_REUSE_MAX_AGE_MS}. */
    reuseMaxAgeMs?: number;
    /**
+    * When a dimension over a live source re-reads (value_refresh.ts): a
+    * stored read of one is reused only until it comes due. Absent, such a
+    * read is reused for {@link VALUE_REUSE_MAX_AGE_MS}, as one over a stored
+    * table is, whose re-read follows the table's builds.
+    */
+   refresh?: (node: CatalogNode) => ValueRefresh;
+   /**
     * `retrieval.dimensionValues.givens` for this package: every dimension is
     * read once per combination of these values, with that combination as
     * its givens.
     */
    givens?: Readonly<Record<string, readonly unknown[]>>;
-}): Promise<{ index: ValueIndex; report: ValueBuildReport }> {
+}): Promise<{
+   index: ValueIndex;
+   report: ValueBuildReport;
+   /** When the earliest live-source read comes due again; absent with none. */
+   valuesDueAt?: number;
+}> {
    const started = Date.now();
    const budgetMs = args.readBudgetMs ?? VALUE_READ_BUDGET_MS;
    const maxAgeMs = args.reuseMaxAgeMs ?? VALUE_REUSE_MAX_AGE_MS;
@@ -851,6 +864,12 @@ export async function buildValueIndex(args: {
    const connections = args.read ? await connectionsDigest(args.read) : "";
    const values: IndexedValue[] = [];
    const givenCombinations = combinationsOf(args.givens);
+   /**
+    * When the earliest read of a dimension over a live source comes due
+    * again (value_refresh.ts), in epoch ms. Kept off the report, which the
+    * build logs and replays compare: it is a clock reading.
+    */
+   let valuesDueAt: number | undefined;
    const report: ValueBuildReport = {
       dimensionsRead: 0,
       dimensionsReused: 0,
@@ -896,6 +915,7 @@ export async function buildValueIndex(args: {
       if (args.shouldStop?.()) break;
       const source = args.catalog.sources.get(node.sourceKey);
       const partitionKey = source?.partitionKey;
+      const boundData = args.read.boundData?.(node) ?? "";
       const readKey = source?.readDefinition
          ? readKeyOf(
               source.readDefinition,
@@ -903,9 +923,17 @@ export async function buildValueIndex(args: {
               args.cap,
               partitionKey,
               connections,
-              args.read.boundData?.(node) ?? "",
+              boundData,
            )
          : undefined;
+      // A dimension over a live source re-reads on its refresh rule; one
+      // over a stored table follows the table's builds (its read key).
+      const rule =
+         boundData === "" && args.reuseMaxAgeMs === undefined
+            ? args.refresh?.(node)
+            : undefined;
+      const dueAt = (readAt: number) =>
+         rule ? readDueAt(rule, readAt) : readAt + maxAgeMs;
       const combinations = combinationsFor(
          givenCombinations,
          source?.readGivens,
@@ -915,14 +943,25 @@ export async function buildValueIndex(args: {
       const now = Date.now();
       const kept = givenIds.map((id) => {
          const old = stored.get(`${node.key}\u0000${id}`);
-         return readKey &&
-            old?.readKey === readKey &&
-            now - old.readAt < maxAgeMs
+         return readKey && old?.readKey === readKey && now < dueAt(old.readAt)
             ? old
             : undefined;
       });
+      // When each combination was read: a kept read's own time, a new
+      // read's once it completes. One not read (failed, or past the
+      // budget) keeps this build's start, so it is tried again a window on.
+      const readAts = kept.map((k) => k?.readAt ?? now);
+      // The earliest of this dimension's reads to come due again.
+      const noteDue = () => {
+         if (!rule) return;
+         const due = Math.min(...readAts.map(dueAt));
+         if (valuesDueAt === undefined || due < valuesDueAt) {
+            valuesDueAt = due;
+         }
+      };
       const allKept = kept.every((k) => k !== undefined);
       if (!allKept && Date.now() - started >= budgetMs) {
+         noteDue();
          report.failed.push({
             dimension: node.key,
             reason: `not read: this build's value reads used their ${Math.round(budgetMs / 1000)} s budget`,
@@ -962,6 +1001,8 @@ export async function buildValueIndex(args: {
                        }
                      : {}),
                });
+               const readAt = Date.now();
+               readAts[i] = readAt;
                if (readKey) {
                   reads.push({
                      dimension: node.key,
@@ -969,7 +1010,7 @@ export async function buildValueIndex(args: {
                      readKey,
                      truncated: fresh.truncated,
                      values: fresh.values,
-                     readAt: Date.now(),
+                     readAt,
                   });
                }
                return fresh;
@@ -1020,9 +1061,15 @@ export async function buildValueIndex(args: {
                ? `the read needs the given ${unset[1]}, which has no default. Fix: name its values for this package in publisher.config.json, "retrieval": { "dimensionValues": { "givens": { "${args.read.packageName}": { "${unset[1]}": [...] } } } }`
                : `the read failed: ${message.slice(0, 200)}`,
          });
+      } finally {
+         noteDue();
       }
    }
-   if (args.db && args.read) {
+   // A build that stopped (its package was replaced or removed) read only
+   // part of what it wanted, and saving makes the stored rows equal to what
+   // it read: it saves nothing, so a replacement under the same name reuses
+   // every stored read.
+   if (args.db && args.read && !args.shouldStop?.()) {
       try {
          await saveValues(
             args.db,
@@ -1046,7 +1093,11 @@ export async function buildValueIndex(args: {
       }
    }
    report.ms = Date.now() - started;
-   return { index: new ValueIndex(values), report };
+   return {
+      index: new ValueIndex(values),
+      report,
+      ...(valuesDueAt !== undefined ? { valuesDueAt } : {}),
+   };
 }
 
 /** A combination of givens as text that does not depend on key order. */
@@ -1110,7 +1161,8 @@ async function connectionsDigest(read: {
          (key, value: unknown) =>
             key && CREDENTIAL_KEY.test(key) ? undefined : value,
       );
-      return createHash("sha256").update(text, "utf8").digest("hex");
+      // Its own JSON, kept: a stored value read's key, in the order the environment lists its connections.
+      return sha256Hex(text);
    } catch (error) {
       // Unknown: a key no stored read matches, so every read runs again.
       logger.warn(
@@ -1134,21 +1186,18 @@ function readKeyOf(
    connections: string,
    boundData: string,
 ): string {
-   return createHash("sha256")
-      .update(
-         JSON.stringify([
-            readDefinition,
-            node.modelPaths[0],
-            node.source,
-            node.name,
-            cap,
-            (partitionKey ?? []).map((p) => [p.column, p.type]),
-            connections,
-            ...(boundData ? [boundData] : []),
-         ]),
-         "utf8",
-      )
-      .digest("hex");
+   return sha256Hex(
+      canonicalJson([
+         readDefinition,
+         node.modelPaths[0],
+         node.source,
+         node.name,
+         cap,
+         (partitionKey ?? []).map((p) => [p.column, p.type]),
+         connections,
+         ...(boundData ? [boundData] : []),
+      ]),
+   );
 }
 
 /** The package's stored reads, by dimension and givens. Empty when unreadable. */

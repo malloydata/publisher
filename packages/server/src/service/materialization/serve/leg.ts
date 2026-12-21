@@ -11,7 +11,7 @@
  * `{ kind, applies, attempt }` and nothing more: `applies` is pure and
  * compiles nothing; `attempt` resolves with a {@link LegAnswer} or throws a
  * `LegDecline` (domain/leg_decline.ts). A leg does not know the gate policy or
- * the router: the query pipeline (`variantsOf` in `service/query_serving.ts`)
+ * the router: the query pipeline (`variantsOf` in `service/query/query_serving.ts`)
  * asks the policy before an attempt, by leg kind, and after it, over the
  * bindings the answer read, and it reads the decline's code itself.
  *
@@ -33,22 +33,24 @@
  */
 
 import { isDuckDBCatalogMissing } from "../../../driver_errors";
-import { isDuckLakeCatalogUnavailable } from "../../ducklake_catalog_unavailable";
+import { isDuckLakeCatalogUnavailable } from "../../duckdb/ducklake_catalog_unavailable";
+import { isMissingRelation } from "../../../relation_errors";
 import type { Leg as LegName } from "../domain/vocabulary";
 import type {
    GivenValue,
    QueryMaterializer,
    VirtualMap,
 } from "@malloydata/malloy";
-import type { GraftScope } from "../../gate_classification";
+import type { GraftScope } from "../../governance/gate_classification";
 import { isRuntimeGivenError } from "../../governance/givens";
-import type { ConsideredVariant } from "../../query_router";
+import type { ConsideredVariant } from "../../query/query_router";
 import {
    type Binding,
    type KeyedTable,
    type Pinned,
-   underCompilerKeys,
+   storeFailureFallbackOfBinding,
 } from "../domain/binding";
+import type { StoreFailureFallback } from "../domain/freshness";
 import type { BuildManifest } from "../domain/types";
 import type { TableRead } from "../domain/gate_policy";
 import { assertSameCompositeMember } from "./composite_member";
@@ -116,6 +118,12 @@ export interface LegAnswer {
    readonly graftScope: GraftScope | undefined;
    /** For a rollup answer: the rollup that answered. */
    readonly rollupMember?: string;
+   /**
+    * What a store failure under this answer does when it read no table
+    * through a virtual map (a database rollup, through the build manifest):
+    * `base` falls to the base source. Absent: the bindings decide.
+    */
+   readonly storeFailureFallback?: StoreFailureFallback;
    /** For a rollup answer: the `sourceID` of the source that declares it. */
    readonly rollupBaseSourceID?: string;
    /**
@@ -234,11 +242,8 @@ function persistedResultLeg(
             givens: q.givens,
             authorRunnable: q.authorRunnable,
             pinned: p,
-            // As Malloy reads it (underCompilerKeys).
-            buildManifest: underCompilerKeys(
-               pinnedManifest(p),
-               p.snapshot.compilerKeys,
-            ),
+            // As Malloy reads it: filed by the pin's store.
+            buildManifest: p.store.file(pinnedManifest(p)),
          });
          return {
             runnable: answer.runnable,
@@ -278,6 +283,10 @@ function rollupLeg(rollups: RollupVariantServe): Leg {
          return {
             runnable: answer.runnable,
             tablesRead: undefined,
+            // A rollup only accelerates: a store failure falls to its base
+            // (resolved, not read off the leg; a `refuse` base or rollup is
+            // refused before this is read: model_serving.ts).
+            storeFailureFallback: "base",
             // The rollup's table, for the gate policy and the row-scope and
             // collation checks: its binding when it is read through
             // `virtual()` (altered outside its build), else the table the
@@ -394,9 +403,10 @@ export function servedFromOf(
 function bindingsAllowDegradeToLive(bindings: readonly Binding[]): boolean {
    return (
       bindings.length > 0 &&
-      bindings.every(
-         (b) => b.kind === "rollup" || b.freshnessFallback === "live",
-      )
+      bindings.every((b) => {
+         const resolved = storeFailureFallbackOfBinding(b);
+         return resolved === "live" || resolved === "base";
+      })
    );
 }
 
@@ -417,12 +427,22 @@ function bindingsAllowDegradeToLive(bindings: readonly Binding[]): boolean {
 export function canDegradeToLive(
    answer: Answer,
    error: unknown,
-   opts: { hasLiveRunnable: boolean; aborted: boolean },
+   opts: {
+      hasLiveRunnable: boolean;
+      aborted: boolean;
+      /**
+       * The answer stands for a table, or a rollup's base, whose
+       * `freshness.fallback` refuses live (`refuse`): never retried on the
+       * warehouse, whatever the failure.
+       */
+      refusesLive?: boolean;
+   },
 ): answer is RoutedAnswer {
    if (
       answer.leg === "live" ||
       !opts.hasLiveRunnable ||
       opts.aborted ||
+      opts.refusesLive === true ||
       isRuntimeGivenError(error)
    ) {
       return false;
@@ -431,7 +451,9 @@ export function canDegradeToLive(
    // the table gone since the bind): the table is the incompatible one, and
    // live answers, on every leg.
    if (isStoredSchemaError(error)) return true;
-   if (!answer.answer.virtualMap) return answer.leg === "rollup";
+   if (!answer.answer.virtualMap) {
+      return answer.answer.storeFailureFallback === "base";
+   }
    return (
       bindingsAllowDegradeToLive(answer.answer.shapeBindings) ||
       isStoredDecimalArithmeticError(error) ||
@@ -440,22 +462,16 @@ export function canDegradeToLive(
 }
 
 /**
- * Whether `error` is a stored read finding the table not as its bind found it:
- * a column or the table itself missing (DuckDB's binder and catalog errors,
- * Postgres 42703 and 42P01, BigQuery's unrecognized name and not-found
- * table, Snowflake's invalid identifier and missing object). The failed-read
- * trigger of the drift handler (`reportIncompatible`). A name whose catalog
- * is not attached is a misbinding, not drift, though DuckDB 2.0 words it as a
- * missing table ({@link isDuckDBCatalogMissing}).
+ * Whether `error` is a stored read finding the table not as its bind found it
+ * ({@link isMissingRelation}): a column or the table itself missing. The
+ * failed-read trigger of the drift handler (`reportIncompatible`), and a
+ * stored answer that degrades to live. A name whose catalog is not attached
+ * is a misbinding, not drift, though DuckDB 2.0 words it as a missing table
+ * ({@link isDuckDBCatalogMissing}).
  */
 export function isStoredSchemaError(error: unknown): boolean {
-   const code = String((error as { code?: unknown })?.code ?? "");
-   if (code === "42703" || code === "42P01") return true;
    const message = error instanceof Error ? error.message : String(error);
-   if (isDuckDBCatalogMissing(message)) return false;
-   return /Binder Error: (Referenced column|Table)|Catalog Error: Table with name .* does not exist|column "[^"]+" does not exist|relation "[^"]+" does not exist|Unrecognized name:|Not found: Table|invalid identifier|does not exist or not authorized/i.test(
-      message,
-   );
+   return isMissingRelation(error) && !isDuckDBCatalogMissing(message);
 }
 
 /**

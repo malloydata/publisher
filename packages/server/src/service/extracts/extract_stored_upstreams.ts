@@ -19,7 +19,8 @@
  *
  * When every table that would answer is one the plan refused (a refused
  * source, view or query; for a rollup base, every rollup on it), the extract
- * is refused alone: its readers answer 409 `EXTRACT_REFUSED` naming that
+ * is refused alone: its readers answer 409 `SOURCE_REFUSED` (its own
+ * `extract-*` finding) naming that
  * upstream, and the load does not fail.
  *
  * A view's and a rollup's author names come from the plan's own records
@@ -37,6 +38,7 @@ import type {
    StoredUpstreamPlan,
 } from "../materialization/domain/extract_generation";
 import type { BuildPlan } from "../materialization/domain/types";
+import { queryNameOfBuildName } from "../materialization/domain/table_name";
 
 /** The code an extract is refused with when the build plan refused a stored table it reads. */
 export const EXTRACT_UPSTREAM_REFUSED = "extract-upstream-refused";
@@ -88,12 +90,41 @@ export function withStoredUpstreams(
          const { storedUpstreams: _none, ...rest } = p;
          return rest;
       }
+      // An extract reading both another extract and a stored table is
+      // refused at plan time: no build reads both.
+      const refused =
+         found.refused ??
+         (found.upstreams.length > 0 && (p.upstreams ?? []).length > 0
+            ? mixedChainRefusal(p.target, p.upstreams, found.upstreams)
+            : undefined);
       return {
          ...p,
          storedUpstreams: found.upstreams,
-         ...(found.refused && !p.refusal ? { refusal: found.refused } : {}),
+         ...(refused && !p.refusal ? { refusal: refused } : {}),
       };
    });
+}
+
+/**
+ * The refusal of an extract that reads both the package's own
+ * extracts (`extracts`) and a stored table (`stored`): a chained build reads
+ * only the upstream extracts' generations, and a build over stored tables
+ * reads only those, so no build reads both. Refused alone, at plan time,
+ * rather than failing every build with a message about the managed database.
+ */
+function mixedChainRefusal(
+   target: string,
+   extracts: readonly string[],
+   stored: readonly StoredUpstreamPlan[],
+): NonNullable<PlannedExtract["refusal"]> {
+   const extract = [...extracts].sort()[0];
+   const table = [...stored.map((u) => u.label)].sort()[0];
+   return {
+      code: EXTRACT_UPSTREAM_REFUSED,
+      message: `${target} reads both the extract ${extract} and the stored table of ${table}: an extract is built either from the package's own extracts or over its stored tables, never both, so it is not built. Read ${table} through an extract of its own, or read it without ${extract}`,
+      why: `a chained extract reads only the package's own extracts, and ${table} is a stored table`,
+      fix: [],
+   };
 }
 
 /**
@@ -125,7 +156,7 @@ export function storedUpstreamsOf(
    const heldByStoredQuery = new Set<string>();
    for (const source of Object.values(buildPlan?.sources ?? {})) {
       if (source.origin !== "query") continue;
-      const q = queryOf(source.name);
+      const q = queryNameOfBuildName(source.name);
       if (readsName(source.modelPath, q) && storedQueryAtHead(q)) {
          heldByStoredQuery.add(q);
       }
@@ -370,7 +401,8 @@ function storedOfPlanned(
       return base ? { origin, base } : "unresolved";
    }
    if (origin === "view") return viewOf(sourceID, names);
-   if (origin === "query") return { origin, query: queryOf(source.name) };
+   if (origin === "query")
+      return { origin, query: queryNameOfBuildName(source.name) };
    return { origin: origin as "persist" | "materialize", source: source.name };
 }
 
@@ -401,7 +433,8 @@ function storedOfRefused(
       return bases.length === 1 ? { origin, base: bases[0] } : undefined;
    }
    if (origin === "view") return viewOf(sourceID, names);
-   if (origin === "query") return { origin, query: queryOf(refused.name) };
+   if (origin === "query")
+      return { origin, query: queryNameOfBuildName(refused.name) };
    return {
       origin: origin as "persist" | "materialize",
       source: refused.name,
@@ -414,15 +447,6 @@ function viewOf(sourceID: string, names: PlanNames): Stored | "unresolved" {
       ? { origin: "view", source: view.sourceName, view: view.viewName }
       : "unresolved";
 }
-
-/** A persisted query's name: its build source's, less the fixed `__query` suffix. */
-function queryOf(buildSourceName: string): string {
-   return buildSourceName.endsWith(QUERY_SUFFIX)
-      ? buildSourceName.slice(0, -QUERY_SUFFIX.length)
-      : buildSourceName;
-}
-
-const QUERY_SUFFIX = "__query";
 
 function labelOf(s: Stored): string {
    switch (s.origin) {

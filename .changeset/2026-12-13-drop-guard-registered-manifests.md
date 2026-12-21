@@ -1,0 +1,13 @@
+---
+"@malloy-publisher/server": minor
+---
+
+A table drop refuses a table a registered version's manifest names, loaded or not
+
+**[breaking] `drop-materialized-table` and `drop-storage-materialized-table` refuse 409 `TABLE_IN_USE` while a build manifest registered on this server names the table.** Before, the drop checked only this server's run records and its loaded copies, so a stale or misrouted drop could remove a table that a registered version not loaded here (after a memory unload or a restart) would bind on its next load: a loss only a rebuild undoes, and an incremental extract generation may not be rebuildable at all. Now the worker also reads the current bytes of every registered version's manifest in the environment, of every package, loaded or not, and of each unversioned package's `publisher.json` `manifestLocation`. An archived version's manifest holds a connection's table and not a destination's, as its runs do. A manifest that cannot be read refuses the drop (retry it here), as does one rebound while the drop was checked. The worker still sees only itself: a host checks the other replicas' `/status` and serializes its placements and drops for a package. **What to do:** a host that drops a version's tables before archiving it now gets 409s; delete or rebind the version first, then drop (archiving it is enough only for a storage destination's table). Never retry a `TABLE_IN_USE` on another replica.
+
+**[breaking] A run a registered version would serve holds its table.** `drop-storage-materialized-table` let an archived version's runs go, so a generation an archived version's `scope: package` run recorded was dropped even while an unarchived version with no newer run of its own (not loaded) would bind that run from the store on its next load. Now a run holds the table while any registered, unarchived version, loaded or not, would serve it as its newest run. **What to do:** archive or delete that version, or build it again, before the drop.
+
+A manifest that cannot be read refuses with what to do: a timeout or server error says to retry; a location holding no usable manifest says to bind that version to one that can be read, or to archive or delete it. Manifest bytes rewritten at the same location during a drop are judged as read before the drop's locks.
+
+**Every `TABLE_IN_USE` names its holder.** The 409 body carries `heldBy`, `{packageName, versionId?, loaded, via}`, where `via` is `run`, `binding` or `manifest`; it is absent when nothing on this server is named (the warehouse's dependent objects). See the routes in [api-doc.yaml](https://github.com/malloydata/publisher/blob/main/api-doc.yaml) and [docs/upgrading-to-0.26.md](https://github.com/malloydata/publisher/blob/main/docs/upgrading-to-0.26.md).

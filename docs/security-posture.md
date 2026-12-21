@@ -48,7 +48,10 @@ stands in front of Publisher and does all of the following:
      model gate applies. On a connection whose driver accepts more than one statement, or anything
      but a SELECT, that SQL can modify data or the schema as far as those credentials allow; only a
      DuckDB-backed connection and a managed database hold it to a single SELECT (below). Restrict
-     these routes to callers you would give the connection's credentials. These routes, and the
+     these routes to callers you would give the connection's credentials. They are the one
+     exception to the rule that every query reaching SQL goes through policy first
+     ([policy over data](materialization-architecture.md#policy-over-data-rule-k-1)): they
+     compile no model, so there is no gate for policy to apply. These routes, and the
      table and listing routes below, read whatever the connection reaches: for a managed DuckLake
      connection, its `main` schema, the schemas its `readableSchemas` lists, and the schema each
      storage destination over its catalog writes into (`destinationSchema`), read-only. Publisher's
@@ -69,6 +72,10 @@ stands in front of Publisher and does all of the following:
      the stats route does;
    - `/compile` at `file` or `package` scope, and the MCP `compile_model` tool at the same scopes;
    - the `x-publisher-bypass-authorize` header;
+   - the `includeHiddenFilesAndSources` query parameter on the model, query and entities routes,
+     which lifts a package's curation for one request: strip it, or allow it only for trusted
+     callers (the Console's editor sends it). The gates on the source a query enters through still
+     apply;
    - the operator write routes: creating, updating or deleting an environment or package, writing a
      model (`PUT …/models/{path}`), and managing connections. A caller who can write a package can
      publish an ungated source over the same connection. Block them at the gateway, or set
@@ -79,6 +86,13 @@ stands in front of Publisher and does all of the following:
      including ones the model marks private or internal, with its warehouse type. No row value is
      returned, but the names and types describe your warehouse, so restrict these routes to
      operators.
+   - the binding-record push (`PUT …/packages/{packageName}/versions/{versionId}/inputs`, from
+     0.25.0). It refuses a version's sources, or serves a refused one again, with no reload, so
+     it is a governance write: admit it on the host's path only, never from a client
+     ([who may rebind](inputs.md#who-may-rebind)). Publisher cannot tell a host's call from a
+     client's; it checks only that the record's generation is newer than the one applied. The
+     same record rides a publish and a manifest bind as `bindingRecord`: admit that field on the
+     host's path only, too.
    - the materialized-table drop
      (`DELETE …/packages/{packageName}/connections/{connectionName}/materializedTables/{tableName}`,
      from 0.16.0). It drops a table in the warehouse, so allow it only to the operator that owns
@@ -94,7 +108,9 @@ stands in front of Publisher and does all of the following:
      `COMMENT ON` but not `DROP`. Grant comment and description edits accordingly. It never
      drops one that a committed run of the package, a loaded package's binding or an active run
      still uses, or that another package marked
-     ([the drop route](materialization.md#the-drop-route)). Two limits remain. The in-use check
+     ([the drop route](materialization.md#the-drop-route)). An extract's generation and head
+     tables carry the same mark, so the admin API's table writes refuse them too
+     (`409 TABLE_OWNED_ELSEWHERE`). Two limits remain. The in-use check
      sees only this server's records and loaded packages: not an unloaded package bound through a
      host manifest or `manifestLocation`, a reader outside Malloy, another environment or server
      on the same schema, or a re-pointed connection. And the answer tells a caller whether a
@@ -108,13 +124,23 @@ stands in front of Publisher and does all of the following:
 **Headers a gateway must strip.** `x-publisher-bypass-authorize` is the one request header that
 changes what Publisher enforces: carrying the value of `PUBLISHER_AUTHORIZE_BYPASS_SECRET` (or, during a
 rotation, of `PUBLISHER_AUTHORIZE_BYPASS_SECRET_PREVIOUS`), it skips
-`#(authorize)` and `#(access_filter)` on a query or a compile check. Remove it from every inbound
+`#(authorize)` and `#(access_filter)` on a query. A compile check, and every MCP tool, ignores it.
+Remove it from every inbound
 request at the gateway, so only an internal service behind the gateway (an indexer) can set it. The
 `/api/v1` spec states the same rule in its overview rather than as a parameter or a security scheme,
 so no generated client offers it.
 
+`includeHiddenFilesAndSources` is not a header but belongs beside it: it decides what a request may
+reach, past the package's curation. Strip it at the gateway, or allow it only for trusted callers.
+
 Without that tier the controls are advisory. Anyone who can reach the port can set their own givens
 and pass any gate. The rest of this page is the detail behind that rule.
+
+**A `role: build` process limits what is read back, not what runs.** It answers only the
+[host-driven routes](configuration.md#process-roles), refuses every other with `403 ROLE_NOT_SERVING`, and
+mounts no MCP and no Console, so it returns no query result. A caller that reaches it can still create
+environments and connections, publish a package and start builds, which execute the package's SQL. Only the host may reach it, and the routes it does answer are as
+unauthenticated as any other ([deployment.md](deployment.md#process-roles)).
 
 ## The trust boundary
 
@@ -144,6 +170,17 @@ Concretely:
   over plain http sends neither header and its `Host` is a name. The main API and MCP have no Host check, so a
   rebinding page can still reach them. A proxy that rewrites `Host` owns the host check, and a
   browser behind one is refused ([ducklake.md](ducklake.md#managing-ducklake-catalogs-the-admin-api)).
+- **A publish can make the server fetch an https URL.** A package `location` that is an `https://` URL of
+  a `.zip`, or a `manifestLocation` that is an `https://` URL, makes the server download from any host the
+  caller names, so a caller who can publish can reach whatever the server's network can. (A GitHub
+  `https://` location is cloned by git instead, which none of what follows applies to.) Link-local addresses (169.254.0.0/16, fe80::/10) and the
+  cloud metadata names and addresses are refused where the host is resolved, on the first request and on
+  every redirect hop, and the connection goes to the address checked. Private and loopback ranges are
+  allowed, since operators host packages on internal servers, so the egress policy of the network the
+  server runs in is the control for the rest. The download connects to the host directly and does not
+  use `HTTPS_PROXY`, so it does not pass through a proxy that would apply a policy of its own; a server
+  whose only egress is a proxy cannot fetch an https location. A download is cut off after five minutes
+  without a byte and after an hour in all, so an origin that trickles bytes cannot hold a publish open.
 - **A query reaches the host, not just the warehouse.** DuckDB runs in-process with its own
   defaults, so a model can read and write local files and open network connections. That is what
   lets a package read the Parquet beside it, and on a single-tenant deployment it is ordinary. It
@@ -189,8 +226,8 @@ Concretely:
   at every scope, the build plan, and the generated build and served-copy models. A `file:` URL
   is read only when its realpath is the package root or inside it. For a versioned package the
   root is the version's own directory, so a version cannot read its siblings or the directory
-  that holds them. Both sides are resolved, so a package mounted as a symlink (watch mode) reads
-  its own files and a `../` between the package's own directories still works. A `../` that
+  that holds them. Both sides are resolved, so a package watch mode serves from its source directory, or
+  through an older release's watch-mode link, reads its own files and a `../` between the package's own directories still works. A `../` that
   climbs past the root, an absolute path, a symlink inside the package that leads out of it, and
   any scheme but `file:` are refused. The refusal is one fixed message, "imports must stay inside
   the package", with no path in it and the same whether or not the target exists, so an import
@@ -319,7 +356,7 @@ Concretely:
   functions other than `range`, `generate_series` and `unnest` are refused, as is a table name that is a
   path, glob or DuckDB catalog name however it is qualified; on a local data path its file allowlist
   is those schemas' files, as its secret is scoped elsewhere; and its schema listing
-  shows only `main` and the listed schemas (`packages/server/src/service/managed_catalog_scope.ts`). DuckDB and DuckLake
+  shows only `main` and the listed schemas (`packages/server/src/service/connections/managed_catalog_scope.ts`). DuckDB and DuckLake
   offer no attach option that hides a schema, the metadata, file statistics or inlined rows from a
   read-only attach, so this check is the control. A storage destination's own session still reads
   every schema.
@@ -341,6 +378,50 @@ sandboxing it if an equivalent capability is available unsandboxed next to it.**
 worth building when it closes a boundary, not when it decorates one of several open doors. This
 is why the custom JSX dashboard sandbox was cut after it was built and working — see
 [malloyyo-dashboards-design.md](malloyyo-dashboards-design.md#custom-jsx-components-cut).
+
+## A package location's fetch
+
+A package location, and a signed `manifestLocation`, is a URL the server fetches (an https `.zip`, a
+`gs://` or `s3://` prefix). Who names it, and what the fetch refuses. Everything below about addresses,
+connection pinning and `HTTPS_PROXY` is the guarded downloader's, which reads an https `.zip` and an https
+build manifest; a GitHub `https://` location is cloned by git (`GitPackageSource`), which has none of those
+guards and is as exposed as git is to the network it runs in.
+
+- **The URL comes from an admin route.** A publish, a configured package and a manifest bind are made by
+  the gateway's operator or by the host it authenticates, never by a tenant's model, so the caller is
+  already trusted to name where a package comes from. Package content does not name an `https://`
+  manifest: a version's manifest is the one a request binds it to, so its `publisher.json` is never read for one,
+  and a package with no versions, which does read the field, never binds an https one it names (it is logged and
+  the package serves live), so no package content causes a fetch of an https URL, a private address included. A
+  reload keeps the manifest the package bound, so the rule holds there too. (A `gs://`, `s3://`, Azure identity
+  or local `manifestLocation` in a package's own `publisher.json` is a known gap, below.)
+- **Metadata ranges are refused.** An https fetch refuses link-local addresses (`169.254.0.0/16`, which
+  holds the AWS, GCP, Azure and EKS Pod Identity endpoints, and `fe80::/10`), Alibaba's and Oracle's
+  metadata addresses, Azure's WireServer (`168.63.129.16`), the EC2 and GCP IPv6 metadata addresses,
+  and `metadata.google.internal`, on the first request and on every redirect hop, whether the address is written
+  or reached by name. An IPv6 form that carries one of those IPv4 addresses is refused by what it carries
+  (mapped, SIIT, compatible, the well-known NAT64 prefix and 6to4), so private IPv4 behind a NAT64 gateway
+  is still reachable, as it is directly. The local-use NAT64 prefix `64:ff9b:1::/48` is refused whole, private
+  IPv4 behind it included: RFC 6052 embeds the address four ways in it, so a decode of one layout would let
+  the metadata address through another.
+- **DNS rebinding is closed.** The guard checks the address the connection is made to, not a lookup made
+  beforehand, so a host that answers one address to a check and another to the connection reaches only
+  the checked one.
+- **Private ranges are allowed, by design.** Packages are hosted on internal servers, so a loopback,
+  RFC 1918 or other private address is fetched. This differs from `allow.proxyConnections`, whose
+  Publisher-to-Publisher connections are denied unless an operator turns them on: those connections are
+  authored by tenants in their own connection config, where a private address is an attack on the network
+  the server sits in, while this URL is supplied by the admin who runs the server. A deployment that
+  cannot trust the callers of the admin routes does not expose them.
+- **The answer names no upstream status.** A refused or unreachable package archive is answered with its
+  class (`PACKAGE_FETCH_FAILED`, 424 or 502, for an Azure Blob Storage archive as for the others), and a refused or unreachable build manifest with
+  `MANIFEST_UNAVAILABLE` (400 or 503 with `Retry-After: 5`), and neither names the status, errno or
+  response body the host gave, so the route is no probe of what an internal host answers; the server log
+  keeps the detail. A manifest that does not parse answers a fixed "not a JSON manifest" for every source
+  (https, object store or file), never the parser's text, which quotes the body.
+- **Certificates are always checked.** The guarded request sets `rejectUnauthorized: true` itself, so
+  `NODE_TLS_REJECT_UNAUTHORIZED=0`, set for anything else, does not turn certificate checks off for the one
+  path that puts a bearer credential in the URL.
 
 ## Row-level access: rows are protected, the schema is not
 
@@ -396,14 +477,21 @@ a source that should not answer schema questions to outsiders wants a lock as we
   ([materialization.md](materialization.md#the-served-copy-materialization-v2)). An extract's copy
   in a storage destination holds the rows of a query read for no caller, and its gates are enforced
   per caller over the copy ([extracts.md](extracts.md)). Tables are named predictably, by package
-  and source. Publisher hides none of its own tables: a `managed` connection over a destination's
-  catalog reads the destination's schema, and any connection that reaches a destination's
-  catalog, data path or DuckDB file reads its tables by name, every caller's rows, with no gate.
-  Gates apply only to reads through the model; a model that reads one of these tables by its
-  physical name loads with a `physical-table-read-by-name` warning, since the name changes on a
-  rebuild. So who may reach such a connection, through raw SQL, a table route or a package author
-  writing a model, is the gateway's and the operator's to decide, as it is for the destination's
-  own credentials. Publisher warns at environment load when a DuckLake connection other than a
+  and source. Gates apply only to reads through the model. Model text is held to its own package:
+  a `.table()` path, a `.sql()` source or a `sql_*` expression reads no table of a destination's
+  schema but its own package's extracts, through their targets, at the bound snapshot: never
+  another package's extract, a stored table there, or a table at a version its package does not
+  bind. Anything else fails the load, or the statement, `extract-read-out-of-scope`
+  ([extracts.md](extracts.md#what-model-text-reads-in-a-destinations-schema)). Model text cannot
+  read another package's extracts; to share them, read through the owning package's sources, over
+  its API, where its gates apply. That holds on a `managed` connection and on the connection a
+  package extracts into; a connection that reaches a destination's catalog any other way (a DuckLake
+  or DuckDB connection an operator configures over it, or a `setupSQL` that attaches it) reads its
+  tables as any reader of the database may, so keep such a connection away from packages. Raw SQL is not held so: a `managed` connection's raw SQL routes and table routes read
+  the destination's schema, and any connection that reaches a destination's catalog, data path or
+  DuckDB file reads its tables by name, every caller's rows, with no gate. So who may reach such a
+  connection through raw SQL or a table route is the gateway's and the operator's to decide, as it
+  is for the destination's own credentials. Publisher warns at environment load when a DuckLake connection other than a
   read-only `managed` view names the same catalog and metadata schema as a destination, or a data
   path that overlaps the destination's; that check is not exhaustive (a DuckDB connection attaching the
   destination in its `setupSQL` is not caught).
@@ -443,6 +531,10 @@ that cannot be read answers live. The list is in
 The gate itself is still proven by `govern()` on every answer, and it holds only on reads through
 Publisher, never on a direct read of a destination.
 
+### Stored tables and warehouse-side access control
+
+Publisher's own gates are evaluated per request; the warehouse's are not, for a stored table. The principal a connection runs as is not part of a stored table's identity, so one stored table serves every principal on the connection, built with what its first builder could see. A connection whose principals see different rows (warehouse row-level security, masking policies, authorized views) must not use stored tables, or must be split into one connection per visibility class. See [materialization.md](materialization.md#one-stored-table-serves-every-principal-on-a-connection).
+
 ## Where author code executes today
 
 One surface runs author-written JavaScript, and it runs it with everything the viewer has.
@@ -469,6 +561,13 @@ layout, or a legacy `.malloynb`) is Malloy, markdown and renderer tags. It is de
 is what makes them reviewable in a pull request and agent-authorable. Keeping them that way is a
 deliberate property, not an accident of scope. It is not absolute today: gap 3 below is where a
 declarative artifact still carries author-controlled HTML.
+
+**Ingest's dlt sources (proposed, not shipped; [ingest](ingest-design.md#7-execution-and-security)).** Once ingest lands,
+a dlt child runs Python, but never a package's: a sync names its source as `builtin:<name>`, inside the `-dlt`
+image, or as a file inside `sync.sourcesDir`. Every `sync.*` setting is a launch setting the operator sets by
+environment variable or flag, never by the config file, REST or a push. A path is refused when the sync is written, and with the setting unset
+only built-in sources run. So publishing a package never runs code on the server. Standalone, the child runs as
+Publisher's own user and is not a sandbox: install only sources you trust.
 
 **Process backstop.** An unhandled promise rejection, whether from a connection driver (a fire-and-forget cancel, for one) or from Publisher's own code, is logged at error and counted on `publisher_unhandled_rejection_total`, and the server keeps running, including a rejection inside a package-load worker. An uncaught synchronous exception still ends the process, because it can leave state half-written.
 
@@ -535,7 +634,7 @@ specific environment, and none returns the whole set.
 Caller SQL reaches DuckDB (a raw `sqlQuery`, on the package sandbox too), and so does model text
 (`duckdb.sql(...)`, `duckdb.table(...)`). Every DuckDB instance Publisher creates now runs under one
 of two policies, chosen by what the instance legitimately needs
-(`packages/server/src/service/duckdb_lockdown.ts`):
+(`packages/server/src/service/duckdb/duckdb_lockdown.ts`):
 
 | Instance                                                                  | Policy                                                                                                                       |
 | ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
@@ -597,13 +696,21 @@ What it does not cover, so a multi-tenant deployment still has to:
   prefixes that credential can read. Isolating orgs inside one bucket requires credentials the host
   scopes per org (a GCS Credential Access Boundary, AWS STS session policies, or a bucket per org),
   so the credential itself cannot read another org's prefix.
+- **A remote path's `.` and `..` segments.** DuckDB's allowlist and a secret's scope compare a
+  remote path's text, and the object store resolves `.` and `..` after, so `…/dir/../other/` passes
+  a check for `…/dir/`. On a locked instance Publisher refuses a statement whose literal remote path
+  has such a segment, percent-encoded or not, and refuses a configured location or secret scope
+  with one. That is defence in depth: a path built at run time (concatenation, `chr(46)`,
+  `replace()`) is not a literal and still reaches DuckDB. The boundary for a remote read is the
+  credential's own scope: the SAS's container or path, the IAM policy, the role assignment.
 - **Network reach through a database extension.** An instance whose own setup loads a database
   extension (the Postgres catalog of a DuckLake connection, an attached Postgres, BigQuery or
   Snowflake database) keeps that extension's own client, which DuckDB's external-access setting does
   not govern. Egress policy is the control.
 - **The host's credential chain.** An instance whose own setup resolves the host's identity
   (`provider: credential_chain`) can resolve it again; the allowlist still bounds what it can read
-  with it. `PUBLISHER_ALLOW_S3_CREDENTIAL_CHAIN` restricts which connections may use the chain at all.
+  with it. `PUBLISHER_ALLOW_S3_CREDENTIAL_CHAIN` and `PUBLISHER_ALLOW_AZURE_CREDENTIAL_CHAIN` restrict
+  which connections may use the S3 and Azure chains at all.
 - **Relative reads in the sandbox** resolve against the process working directory for DuckDB's
   permission check, so the package's top-level names are allowed there too, unless the working
   directory already holds that name. A sandbox may therefore create, but never overwrite or read
@@ -652,15 +759,15 @@ without serving it, leave the store off and send the events to a collector with
 the store off a tool call's record carries no arguments. `PUBLISHER_LOGS_TOOL_ARGUMENTS_ENABLED=false`
 drops tool arguments only.
 
-**9. The main listener has no Host or Origin check, and still serves deprecated copies of admin
-operations.** The admin listener refuses a rebinding or cross-origin page (see [the trust
-boundary](#the-trust-boundary)); the main API and MCP do not, and the main API still serves
-`POST /watch-mode/start` and `/stop` (`routes/api.ts`) and a storage destination's `fileCleanups`
-(`routes/storage_destinations.ts`), both deprecated in favor of the admin API's resources. A page
-that rebinds a name to the main port can therefore reach them. The main listener is deliberately
-not guarded today: it serves a cross-origin development Console (`routes/main_app.ts`). The target
-is the same guard on every listener, each with its own allowed list, and those deprecated copies
-removed in v1, so the operations an operator uses exist only where the guard already is.
+**9. The main listener has no Host or Origin check.** The admin listener refuses a rebinding or
+cross-origin page (see [the trust boundary](#the-trust-boundary)); the main API and MCP do not. The
+main API no longer serves copies of admin operations: 0.27.0 removed the storage destination's
+`fileCleanups` and `POST /watch-mode/start` and `/stop`, so the operations an operator uses exist
+only where the guard already is. The main listener is deliberately not guarded today: it serves a
+cross-origin development Console (`routes/main_app.ts`). The target is the same guard on every
+listener, each with its own allowed list.
+
+**10. A package's own `publisher.json` can name a non-https manifest, which the server reads with its own identity.** For a package with no versions, `manifestLocation` is read from the package content and bound at every load, so content can name a `gs://`, `s3://` or Azure blob location (read with the server's own cloud credentials) or a local path (a file read). This predates the https manifest, which such a package never binds (above); reading `manifestLocation` from package content is deprecated ([the register](deprecations.md#content-manifest-location)), and 0.29.0 stops reading it (as `location` already is not), leaving only a request to this server to name one. That removal waits on Publisher's install record, which keeps a location a request named apart from content: an unversioned `PATCH` writes `manifestLocation` into `publisher.json` (and stays until 1.0.0), so stopping the content read before the record lands would also stop binding what a request named. A slip edits `removeIn` in the register. The rule for an https manifest is made where an unversioned package binds, so it covers a tree an earlier release (0.26) installed and a local directory, a `file://` location or an absolute path alike.
 
 ## If isolation gets built
 

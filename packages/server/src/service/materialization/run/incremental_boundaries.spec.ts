@@ -33,7 +33,8 @@ import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
 import type { PlannedExtract } from "../domain/extract_generation";
 import { checkExtractInstructions } from "../domain/extract_instructions";
 import type { ManifestEntry } from "../domain/types";
-import { buildExtracts, type ExtractBuildContext } from "./extract_build";
+import { type ExtractBuildContext } from "./extract_build";
+import { buildExtracts } from "../../../test_helpers/extract_builds";
 import {
    applyDeltaScript,
    planIncrementalStep,
@@ -407,6 +408,7 @@ async function extractRefresh(
       },
    };
    const ctx: ExtractBuildContext = {
+      owner: "e1/pkg",
       environment: {
          getApiConnection: () => ({ name: "wh", type: "postgres" }) as never,
          getStorageDestination: () => lake.destination,
@@ -450,13 +452,13 @@ async function extractRefresh(
                   ? base.physicalTableName
                   : `${planned.address}__g${generation}`,
                destination: "lake",
+               generation,
                extract: {
-                  generation,
                   ...(base
                      ? {
                           mode: "incremental" as const,
                           base: {
-                             generation: base.extract!.generation,
+                             generation: base.generation!,
                              entry: base,
                           },
                        }

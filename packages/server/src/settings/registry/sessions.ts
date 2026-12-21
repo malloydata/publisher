@@ -2,41 +2,41 @@
 // SPDX-License-Identifier: MIT
 
 import {
+   DEFAULT_BUILD_POOL_SIZE,
    DEFAULT_METADATA_STATEMENT_TIMEOUT_MS,
-   DEFAULT_SESSIONS_PER_DATABASE,
+   DEFAULT_QUERY_POOL_SIZE,
 } from "../../constants";
-import {
-   MAX_STATEMENT_TIMEOUT_MS,
-   statementTimeoutFor,
-} from "../../service/sessions/timeouts";
+import { MAX_STATEMENT_TIMEOUT_MS, statementTimeoutFor } from "./timeouts";
 import { setting } from "../setting";
 import { boolean, integer, number } from "../types";
 
 /**
- * The session broker's settings (docs/database-sessions.md, Appendix A): one
- * budget of database sessions per database, shared by every connection, lane
- * and path that opens one there. Postgres only for now; other drivers keep
- * their own pools.
+ * The session broker's settings (docs/database-sessions.md, Appendix A):
+ * the defaults of every brokered connection's two pools, `query` and
+ * `build`, and of its catalog connection, plus this process's total.
+ * Postgres and SQL Server for now; other drivers keep their own pools.
  */
 export const sessions = [
    setting({
-      key: "sessions.perDatabase",
+      key: "sessions.queryPoolSize",
       type: integer({ min: 1 }),
-      default: DEFAULT_SESSIONS_PER_DATABASE,
-      description: "Most sessions this server opens on one database.",
-      notes: "The most sessions this server holds open on one database (host, port and database name; behind an SSH tunnel, the database at the far end), across every connection, environment, lane and path that reaches it: queries, schema and catalog reads, connection tests, builds, a DuckDB connection's attached Postgres database (one session each, room for one from a cap of 5) and a build's or an extract's DuckDB attach (one session each, with its own statement beside it: a federated build needs a cap of at least 4). Not counted yet: a DuckLake catalog's in Postgres (at most 2 each when DuckDB takes that cap, else DuckDB's own pool, logged), the admin API's catalog lock, and each admin catalog read running at once (one each); budget them beside it. A connection's `sessionLimit` lowers it for its database, and the lowest among the connections that share a database wins. When every session is busy a caller waits up to `sessions.waitMs` in a queue, then fails with HTTP 503 `CONNECTION_POOL_EXHAUSTED`. Size it with [the sizing rule](connections.md#sizing-the-session-budget): this cap times the servers that reach the database, plus headroom, under the database's `max_connections`. Replaces `postgres.poolMax`, which was per connection and is read as this setting, deprecated.",
-      aliases: {
-         env: ["PUBLISHER_POSTGRES_POOL_MAX"],
-         flags: ["--postgres-pool-max"],
-         file: ["postgres.poolMax"],
-      },
+      default: DEFAULT_QUERY_POOL_SIZE,
+      description: "Sessions each connection's query pool holds.",
+      notes: "The size of each Postgres or SQL Server connection's `query` pool: the most of its queries that hold a session at once in this server. Each connection also has a catalog connection, a second set of sessions on the same login that carries only its schema, catalog and collation reads and its connection tests, whose `query` pool takes the same size, so catalog reads never wait behind queries or builds. A connection's own `queryPoolSize` replaces it for that connection. A connection's sessions never count against another's, and nothing is shared per database: a database reached by N connections from R servers can hold up to N × R × (this + `sessions.buildPoolSize` + this) sessions, so size it with [the sizing rule](connections.md#sizing-database-sessions) under the database's `max_connections` and each role's `CONNECTION LIMIT`. When the pool is full a query waits up to `sessions.waitMs` in its queue, then fails with HTTP 503 `CONNECTION_POOL_EXHAUSTED`. Replaces `sessions.perDatabase` (and `postgres.poolMax`), which is ignored with a warning and not translated.",
+   }),
+   setting({
+      key: "sessions.buildPoolSize",
+      type: integer({ min: 1 }),
+      default: DEFAULT_BUILD_POOL_SIZE,
+      description: "Sessions each connection's build pool holds.",
+      notes: "The size of each Postgres or SQL Server connection's `build` pool: the most sessions its materialization and extract builds hold at once in this server, apart from its queries. A federated build holds two, its DuckDB attach and its own statement, so a pool of 1 refuses one at once (`sessions-cap-too-small`), and at 2 a second federated build on the same connection waits. A connection's catalog connection opens no build sessions. A connection's own `buildPoolSize` replaces it for that connection.",
    }),
    setting({
       key: "sessions.total",
       type: integer({ min: 1 }),
       default: 64,
       description: "Most sessions this server opens across all databases.",
-      notes: "The most database sessions this server holds open at once across every database. A login that would cross it closes another database's idle session first, or waits.",
+      notes: "The most database sessions this server holds open at once across every connection, catalog connections and DuckDB attaches included: the backstop above every connection's pools when a server holds many connections. A login that would cross it closes another connection's idle session first, or waits.",
    }),
    setting({
       key: "sessions.waitMs",
@@ -45,15 +45,15 @@ export const sessions = [
       default: 10_000,
       description:
          "How long a caller waits for a database session before a 503, in ms.",
-      notes: "How long a statement waits in the queue for a session of its database before it fails with HTTP 503 `CONNECTION_POOL_EXHAUSTED` and a `Retry-After`. A package load's schema read that waits it out stops the load with the same `503 CONNECTION_POOL_EXHAUSTED`.",
+      notes: "How long a statement waits in its connection's pool queue for a session before it fails with HTTP 503 `CONNECTION_POOL_EXHAUSTED` and a `Retry-After`. An interactive caller's wait (a schema search, a `.sql()` read for an authoring compile); a package load's, publish's or bind's catalog read waits until its own deadline instead, and a materialization or extract build's statement as long as a build statement may run (`sessions.buildStatementTimeoutMs`, or without limit when that is `0`).",
       defaultText: "`10000` (10 s)",
    }),
    setting({
       key: "sessions.queueMax",
       type: integer({ min: 0 }),
       default: 100,
-      description: "Callers that may wait per database and lane.",
-      notes: "How many callers may wait for a session per database and lane. One more fails at once with HTTP 503 `CONNECTION_POOL_EXHAUSTED`. `0` lets none wait.",
+      description: "Callers that may wait per connection and pool.",
+      notes: "How many callers may wait for a session in each pool of each connection (its `query` pool, its `build` pool, its catalog connection's `query` pool). One more fails at once with HTTP 503 `CONNECTION_POOL_EXHAUSTED`. `0` lets none wait.",
    }),
    setting({
       key: "sessions.idleMs",
@@ -76,29 +76,23 @@ export const sessions = [
       key: "sessions.loginsPerSecond",
       type: number({ above: 0 }),
       default: 5,
-      description: "New sessions a second per database.",
-      notes: 'The rate of the token bucket every login to one database goes through. A caller that finds no idle session and no token waits in the queue. A login that fails still spends its token, so a database that refuses logins is not asked faster than this. A connection with `pooler: "transaction"` logs in to its pooler once per statement and skips the bucket; the cap and the breaker still apply to it. A connection test\'s fresh login takes a token like any other, unless it is behind a transaction-mode pooler, where it logs in to the pooler as its statements do. The sessions a DuckDB attach opens itself are counted against the cap, not the bucket.',
+      description: "New sessions a second per connection.",
+      notes: 'The rate of the token bucket every login of one connection goes through; its catalog connection has a bucket of its own. A caller that finds no idle session and no token waits in the queue. A login that fails still spends its token, so a database that refuses logins is not asked faster than this. A connection with `pooler: "transaction"` logs in to its pooler once per statement and skips the bucket; its pools and the breaker still apply to it. A connection test\'s fresh login takes a token like any other, unless it is behind a transaction-mode pooler, where it logs in to the pooler as its statements do. The sessions a DuckDB attach opens itself are counted against a pool or `sessions.total`, not the bucket.',
    }),
    setting({
       key: "sessions.loginBurst",
       type: integer({ min: 1 }),
       default: 5,
-      description: "Logins a database may take at once above the rate.",
-      notes: "The size of the login token bucket: how many logins one database may take back to back before `sessions.loginsPerSecond` applies.",
-   }),
-   setting({
-      key: "sessions.statementsPerDatabase",
-      type: integer({ min: 1 }),
-      description: "Statements in flight per database.",
-      notes: "The most statements the broker lends a session for in flight on one database at once; the sessions a DuckDB attach opens itself, and a federated build's own statements under its attach's reservation, are not held to it (an in-warehouse build's are). A Postgres session runs one statement at a time, so this binds only when it is set below the session cap. Separately, at most 2 catalog statements (the `metadata` lane) run at once per database, whatever this is.",
-      defaultText: "the database's session cap",
+      description: "Logins a connection may take at once above the rate.",
+      notes: "The size of the login token bucket: how many logins one connection may take back to back before `sessions.loginsPerSecond` applies.",
    }),
    setting({
       key: "sessions.breaker",
       type: boolean(),
       default: true,
-      description: "Lower a database's session cap when it refuses a login.",
-      notes: "When a database refuses a login for lack of connections (Postgres `53300`, which covers a role's `CONNECTION LIMIT`, or a pooler's refusal), its effective cap drops to the sessions open now less one, at least one, and climbs back by one with each login that succeeds or each 5 s cool-down that passes. For the 5 s after a refusal no login is tried: a caller only a new login could serve fails at once with `503 CONNECTION_POOL_EXHAUSTED`, `pool.cause` `breaker` and a `Retry-After` of the cool-down left, and one whose connection holds a session that can come free waits for it. `false` turns it off; a refused login then still holds the next one back for 1 s.",
+      description:
+         "Lower a connection's pools when the database refuses a login.",
+      notes: "When a database refuses a login for lack of connections (Postgres `53300`, which covers a role's `CONNECTION LIMIT`, or a pooler's refusal; SQL Server 17809, its `user connections` limit, or Azure SQL's 10928, 10929 or 10936), that connection's two pools drop, in proportion, to the sessions it has open now less one, at least one, and climb back by one with each login that succeeds or each 5 s cool-down that passes. Another connection to the same database is not lowered; it trips its own breaker if it meets the refusal too. For the 5 s after a refusal no login is tried: a caller only a new login could serve fails at once with `503 CONNECTION_POOL_EXHAUSTED`, `pool.cause` `breaker` and a `Retry-After` of the cool-down left, and one whose connection holds a session that can come free waits for it. `false` turns it off; a refused login then still holds the next one back for 1 s.",
    }),
    setting({
       key: "sessions.queryStatementTimeoutMs",
@@ -108,7 +102,7 @@ export const sessions = [
          statementTimeoutFor(resolving.get("query.timeoutMs") as number),
       description:
          "statement_timeout of a database session lent to a query, in ms; 0 sets none.",
-      notes: "The `statement_timeout` a session gets while it runs a query. By default 30 s less than {query.timeoutMs}, so the database cancels the statement first, which answers 504 as a timeout, like the route's own: 270 s at the default 300 s. Under 60 s it keeps half of {query.timeoutMs} instead, never less than 1 s or more than {query.timeoutMs}; at {query.timeoutMs} `0` (no timeout) it is `0` too. A request's own `timeoutMs` gets the same rule. A connection's own `statementTimeoutMilliseconds` wins when it is lower. Set it to override; `0` sets none, leaving the connection's.",
+      notes: "The `statement_timeout` a session gets while it runs a query. By default 30 s less than {query.timeoutMs}, so the database cancels the statement first, which answers 504 as a timeout, like the route's own: 270 s at the default 300 s. Under 60 s it keeps half of {query.timeoutMs} instead, never less than 1 s or more than {query.timeoutMs}; at {query.timeoutMs} `0` (no timeout) it is `0` too. A request's own `timeoutMs` gets the same rule. A connection's own `statementTimeoutMilliseconds` wins when it is lower. On SQL Server, which has no server-side statement timeout, Publisher times the whole statement on the wall clock, from the session's lend to its return, whether its rows are still streaming or its reader has paused: at the deadline the statement fails with `ETIMEOUT`, which answers 504 as a timeout too, an attention cancels it on the server, and its session is closed. A SQL Server connection's own `requestTimeoutMs` wins when it is lower; one that sets none is not held to the connector's 10 min default. Set it to override; `0` sets none, leaving the connection's.",
       defaultText: "{query.timeoutMs} less 30 s",
    }),
    setting({
@@ -128,7 +122,7 @@ export const sessions = [
       default: DEFAULT_METADATA_STATEMENT_TIMEOUT_MS,
       description:
          "statement_timeout of a database session lent to a catalog read, in ms; 0 sets none.",
-      notes: "The `statement_timeout` a session gets while it runs a schema, catalog or collation read, or a connection test. Shorter than a query's, so a catalog read stuck on a busy database ends instead of holding its session. A connection's own `statementTimeoutMilliseconds` wins when it is lower. `0` sets none, leaving the connection's.",
+      notes: "The `statement_timeout` a session gets while it runs a schema, catalog or collation read, or a connection test. Shorter than a query's, so a catalog read stuck on a busy database ends instead of holding its session. A connection's own `statementTimeoutMilliseconds` wins when it is lower. On SQL Server it is a wall-clock deadline on the whole statement, as for a query. `0` sets none, leaving the connection's.",
       defaultText: "`30000` (30 s)",
    }),
 ];

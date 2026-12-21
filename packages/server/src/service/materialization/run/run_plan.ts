@@ -155,10 +155,8 @@ export {
    type PlanAddresses,
    upstreamSchemasOfSource,
    withheldKeysOf,
-   withoutWithheldKeys,
 } from "../plan/addressing";
 export {
-   buildReadsTable,
    collectIncrementalDeclarations,
    deriveAnnotationFields,
    deriveColumns,

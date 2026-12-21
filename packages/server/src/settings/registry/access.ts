@@ -46,6 +46,16 @@ export const access = [
       aliases: { env: ["S3_CREDENTIAL_CHAIN_POLICY"] },
    }),
    setting({
+      key: "allow.azureCredentialChain",
+      type: oneOf(["any", "destinations-only", "off"]),
+      // As allow.s3CredentialChain: a cell that reads Azure storage through
+      // the pod's workload identity depends on it.
+      default: "any",
+      description:
+         "Where an Azure DuckLake storage connection may use the host's identity: any, destinations-only or off.",
+      notes: "Where a DuckLake catalog's Azure storage (`storage.azureConnection`) may use `provider: credential_chain`, which makes DuckDB sign as the **host's own** Azure identity (an AKS pod's workload identity, a managed identity, an `AZURE_*` service principal in the environment) instead of a configured service principal. The same three values as `allow.s3CredentialChain`: `any`, allowed everywhere; `destinations-only`, allowed on a [storage destination](connections.md#storage-destinations) and on an admin-API catalog, and refused on an environment connection, which an author may supply; `off`, refused everywhere. A refused config fails at load, on create and update, and by the connection test, with an error naming the policy. Any other value fails startup.",
+   }),
+   setting({
       key: "authorize.bypassSecret",
       type: string(),
       secret: true,
@@ -68,7 +78,7 @@ export const access = [
       default: "debug",
       description: "Least severe level logged.",
       notes: "One of `error`, `warn`, `info`, `verbose`, `debug`, `silly`.",
-      aliases: { env: ["LOG_LEVEL"], today: { invalid: "warn" } },
+      aliases: { env: ["LOG_LEVEL"] },
    }),
    setting({
       key: "logging.responseBodiesEnabled",
@@ -88,11 +98,27 @@ export const access = [
       default: 0,
       description:
          "Seconds to report draining before closing the listeners on shutdown.",
-      notes: "After SIGTERM, how long to keep serving in-flight and new requests (readiness reports not-ready immediately) before the server starts refusing new traffic.",
+      notes: "After SIGTERM (or Ctrl+C: SIGINT, and SIGBREAK on Windows), how long to keep serving in-flight and new requests (readiness reports not-ready immediately) before the server starts refusing new traffic.",
       aliases: {
          env: ["SHUTDOWN_DRAIN_DURATION_SECONDS"],
          flags: ["--shutdown_drain_duration_seconds"],
       },
+   }),
+   setting({
+      key: "shutdown.runDrainSeconds",
+      type: integer({ min: 0 }),
+      default: 0,
+      description:
+         "Seconds a shutdown waits for materialization runs to finish before interrupting them.",
+      notes: "On SIGTERM or Ctrl+C (or any graceful shutdown), how long to wait for the materialization runs in flight in this process to finish on their own before interrupting them (see {shutdown.runCancelSeconds}). The wait starts as the shutdown begins and ends early once no run is left. `0`, the default, interrupts them at once. A run that finishes in time commits as usual. Size `terminationGracePeriodSeconds` (Kubernetes) or `--stop-timeout` (Docker) above the longer of {shutdown.drainDurationSeconds} and this plus {shutdown.runCancelSeconds}, plus {shutdown.gracefulCloseTimeoutSeconds}: the runs' waits begin with the shutdown and run beside the listeners' drain, and the graceful-close wait follows both, or the process is killed first. See [local-state.md](local-state.md#a-run-and-a-shutdown).",
+   }),
+   setting({
+      key: "shutdown.runCancelSeconds",
+      type: integer({ min: 0 }),
+      default: 10,
+      description:
+         "Seconds a shutdown waits for interrupted materialization runs to unwind before closing the store.",
+      notes: "On SIGTERM or Ctrl+C (or any graceful shutdown), once {shutdown.runDrainSeconds} has passed, every materialization run still in flight in this process is aborted as a stop is, so its warehouse statement is cancelled where the driver can (a BigQuery job's cancel, a Postgres cancel, a DuckDB interrupt), and the shutdown waits up to this long for the runs to unwind before it closes Publisher's store. Each run that unwinds records `FAILED` with `Interrupted: the server shut down`, `metadata.errorCode` `RUN_INTERRUPTED` and `metadata.errorRetryable` `true`. A run still unwinding when the wait ends (a statement that ignores its cancel) is left active, and the next boot fails it the same way. `0` aborts the runs and does not wait. See [local-state.md](local-state.md#a-run-and-a-shutdown).",
    }),
    setting({
       key: "shutdown.gracefulCloseTimeoutSeconds",

@@ -12,7 +12,7 @@ import {
 import { LegDecline } from "../domain/leg_decline";
 import { makeLegs } from "./leg";
 import { ReadAdmission } from "./read_admission";
-import { PersistedViewServe } from "./view_variants";
+import { compileFailureLogFields, PersistedViewServe } from "./view_variants";
 
 /**
  * The persisted view leg against a real compile: which query texts call a
@@ -26,9 +26,9 @@ source: orders is duckdb.sql("""
   select * from (values (1, 'east', 10.0), (2, 'west', 20.0)) as t(id, region, amount)
 """) extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: by_region is { group_by: region; aggregate: total; order_by: region }
-  #@ persist
+  #(materialize)
   view: grand is { aggregate: total }
   view: plain is { group_by: region }
 }
@@ -77,7 +77,7 @@ describe("PersistedViewServe (database)", () => {
    });
 
    it("plans the model's persisted views, and only those", () => {
-      expect(f.views.hasViews()).toBe(true);
+      expect(f.views.hasPlans()).toBe(true);
       expect(
          f.views
             .plans()
@@ -244,7 +244,8 @@ describe("PersistedViewServe (database)", () => {
             Record<string, unknown>,
          ];
          expect(message).toBe("A persisted-view variant did not compile");
-         // The compile's text never reaches the log.
+         // Why it did not compile, as a code: no error text reaches a log.
+         expect(meta).toMatchObject({ errorCode: "variant_unavailable" });
          expect(meta).not.toHaveProperty("error");
       } finally {
          warn.restore();
@@ -294,8 +295,10 @@ describe("PersistedViewServe (database)", () => {
 
    it("names the compiler key of a planned table, and none for an unplanned one", () => {
       const id = f.buildSourceIDOf("orders__by_region__view");
-      // The table's own address is the compiler's key here.
-      expect(f.views.compilerKeyOf(id)).toBeUndefined();
+      // A table's address hashes its text, so it is never the compiler's key.
+      const key = f.views.compilerKeyOf(id);
+      expect(key).toMatch(/^[0-9a-f]{64}$/);
+      expect(key).not.toBe(f.tableIdOf("orders__by_region__view"));
       expect(f.views.compilerKeyOf("nothing@file:///x")).toBeUndefined();
    });
 });
@@ -392,5 +395,45 @@ describe("PersistedViewServe (a table altered outside its build)", () => {
       expect(decline.callerDetail).toBe(
          "the stored result cannot answer `by_region` with live's columns: the stored `total` (VARCHAR) cannot be read as live's number",
       );
+   });
+});
+
+describe("compileFailureLogFields", () => {
+   it("logs a compile failure as a code, with no compiler text", () => {
+      // Malloy's own shape: a FILE line, each diagnostic, then the offending
+      // line quoted with a caret under it.
+      const error = [
+         "Error(s) compiling model:",
+         "FILE: internal://loadModel/secret_model.malloy",
+         "line 3: `secret_region` is not defined",
+         "  | run: orders -> { where: secret_region = 'ACME-42' group_by: carrier }",
+         "  |                         ^",
+         "line 4: 'ACME-42' cannot be compared with \"hidden_col\"",
+      ].join("\n");
+      const fields = compileFailureLogFields(error);
+      expect(fields).toEqual({ errorCode: "compile_error" });
+      const logged = JSON.stringify(fields);
+      for (const fragment of [
+         "secret_model",
+         "secret_region",
+         "ACME-42",
+         "hidden_col",
+         "orders",
+         "carrier",
+         "where:",
+         "not defined",
+         "compared",
+      ]) {
+         expect(logged).not.toContain(fragment);
+      }
+   });
+
+   it("logs a reason of this module's own as a code too", () => {
+      expect(
+         compileFailureLogFields("unreadable source `m.malloy`\nmore text"),
+      ).toEqual({ errorCode: "variant_unavailable" });
+      expect(compileFailureLogFields(undefined)).toEqual({
+         errorCode: "unknown",
+      });
    });
 });

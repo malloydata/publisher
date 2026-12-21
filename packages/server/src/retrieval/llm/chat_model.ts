@@ -7,13 +7,13 @@ import {
    recordLlmJsonRepair,
    recordLlmRetry,
    recordLlmTokens,
-} from "../../llm_metrics";
+} from "./llm_metrics";
 import {
    DEFAULT_RETRY,
    HttpRequestError,
    type RetryPolicy,
    withRetry,
-} from "../../service/http_retry";
+} from "../../http_retry";
 import { httpFailureReason } from "./http";
 import { FailureCooldown, ProviderCooldownError } from "./cooldown";
 import { LlmJsonError, parseAndValidate } from "./json";

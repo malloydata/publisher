@@ -10,9 +10,9 @@
  */
 
 import type { ModelMaterializer, QueryMaterializer } from "@malloydata/malloy";
-import type { GraftRuntime } from "../../gate_classification";
-import type { FlatPair } from "../../governance/ir/pair_flat_query";
-import type { readPreparedQuery } from "../../governance/ir/prepared_query";
+import type { GraftRuntime } from "../../governance/gate_classification";
+import type { FlatPair } from "../../model/ir/pair_flat_query";
+import type { readPreparedQuery } from "../../model/ir/prepared_query";
 import type { Binding } from "../domain/binding";
 import type { LegDecline, ServedCopyDeclineCode } from "../domain/leg_decline";
 import type { ServedCopyProblemReason } from "../domain/source_decline";
@@ -198,8 +198,8 @@ export interface Compiled {
     * Queries this compiled copy declined for their shape (they read no
     * re-rooted table, or read an opted-out source), by query text, with the
     * reason. Neither depends on the givens or the clock, only on the query and
-    * this compile, so a repeat is declined without compiling it again
-    * (decision 6). Dropped with the compile: a rebind or reload starts empty.
+    * this compile, so a repeat is declined without compiling it again.
+    * Dropped with the compile: a rebind or reload starts empty.
     */
    declined?: Map<string, LegDecline>;
    /**
@@ -210,7 +210,7 @@ export interface Compiled {
    sourceDeclines?: ReadonlyMap<string, SourceDeclines>;
    /**
     * The pair tables (inlined join_many) the copy reads flat: a query that
-    * reads one is checked against it (governance/ir/pair_flat_query.ts).
+    * reads one is checked against it (model/ir/pair_flat_query.ts).
     */
    pairs?: readonly {
       sourceID: string;

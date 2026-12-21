@@ -16,8 +16,8 @@
  * metric counts loads, not packages.
  */
 
-import { recordDeprecatedUsage } from "../../deprecated_usage_metrics";
-import type { ApiPackageWarning } from "../classification";
+import { recordDeprecatedUsage } from "../../deprecations/deprecated_usage_metrics";
+import type { ApiPackageWarning } from "../governance/classification";
 
 export type DeprecatedManifestKey = "explores" | "queryableSources" | "agents";
 

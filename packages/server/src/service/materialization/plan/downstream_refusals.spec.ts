@@ -7,7 +7,7 @@
  * package is planned, with a reason and a message naming which upstream and
  * why, and answered live: a rollup over a persisted base it reads through a
  * build copy (a given-reading term, a private grain dimension), a downstream
- * over a refused `#@ persist` upstream, and a downstream over an extension
+ * over a refused `#(materialize)` upstream, and a downstream over an extension
  * of a `#(materialize)` source in another file whose table it cannot read
  * (which otherwise builds over that table).
  */

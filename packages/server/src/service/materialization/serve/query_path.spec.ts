@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { accessPathOf } from "../../governance/access_record";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
@@ -11,7 +12,7 @@ import { afterAll, describe, expect, it } from "bun:test";
 import {
    readPreparedQuery,
    resolveStructRefSource,
-} from "../../governance/ir/prepared_query";
+} from "../../model/ir/prepared_query";
 import {
    buildQueryPath as buildQueryPathWithOrigins,
    MAX_NOT_CONSIDERED,
@@ -55,7 +56,7 @@ const shape = {
 
 const planned = (
    name: string,
-   origin: PlannedTable["origin"] = "persist",
+   origin: PlannedTable["origin"] = "materialize",
 ): PlannedTable => ({
    sourceID: `${name}@file:///m.malloy`,
    name,
@@ -78,7 +79,7 @@ function catalog(
 const storageOf = (name: string): ServedCopyTable => ({
    sourceName: name,
    sourceIDs: [`${name}@file:///m.malloy`],
-   origin: "persist",
+   origin: "materialize",
    tablePath: `lake.t_${name}`,
 });
 
@@ -107,7 +108,7 @@ describe("buildQueryPath", () => {
    });
 
    it("names a served-copy decline for a left-out stored column against that column's table only", () => {
-      // Two database `#@ persist` tables on the chain, neither read by the
+      // Two database `#(materialize)` tables on the chain, neither read by the
       // run; the served copy declined for a column only `daily`'s table
       // leaves out.
       const report = buildQueryPath(
@@ -141,8 +142,45 @@ describe("buildQueryPath", () => {
       ]);
    });
 
+   it("names a left-out stored column, not NOT_BUILT, for a table the served copy read that this report's catalog does not list as bound", () => {
+      // The served copy re-rooted onto `daily`'s built table and declined
+      // for a column it leaves out; the catalog the report reads has no
+      // entry for that table.
+      const report = buildQueryPath(
+         input({
+            catalog: catalog([planned("daily"), planned("orders")]),
+            considered: [
+               {
+                  kind: "served",
+                  outcome: "skipped",
+                  reason: "does_not_answer",
+                  code: "served_copy_column_left_out",
+                  callerDetail: "no cast reads column `n` as declared",
+                  tableIds: ["id_daily"],
+               },
+            ],
+         }),
+      );
+      expect(report.considered).toEqual([
+         {
+            tableId: "id_daily",
+            kind: "materialized",
+            outcome: "skipped",
+            reason: "MISSING_FIELD",
+            detail: "no cast reads column `n` as declared",
+            declineCode: "served_copy_column_left_out",
+         },
+         {
+            tableId: "id_orders",
+            kind: "materialized",
+            outcome: "skipped",
+            reason: "NOT_BUILT",
+         },
+      ]);
+   });
+
    it("names a gate the served copy could not keep against the queried source's own database table", () => {
-      // Two database `#@ persist` tables on the chain, the queried source's
+      // Two database `#(materialize)` tables on the chain, the queried source's
       // own nearest; the served copy was skipped for the query's gate.
       const report = buildQueryPath(
          input({
@@ -560,6 +598,86 @@ describe("buildQueryPath", () => {
          kind: "materialized",
          tableId: "id_orders",
          tier: "database",
+      });
+   });
+
+   it("marks the answer stale when a table that answered is past its window and within its bound", () => {
+      const tables = catalog([planned("daily"), planned("orders")], {
+         id_daily: "daily_t",
+         id_orders: "orders_t",
+      });
+      const report = buildQueryPath(
+         input({
+            catalog: tables,
+            databaseRead: new Set(["id_orders"]),
+            staleTables: new Set(["id_orders"]),
+         }),
+      );
+      expect(report.servedBy).toEqual({
+         kind: "materialized",
+         tableId: "id_orders",
+         tier: "database",
+         stale: true,
+      });
+      // The access record keeps the marker.
+      expect(accessPathOf(report)?.servedBy.stale).toBe(true);
+      const fresh = buildQueryPath(
+         input({ catalog: tables, databaseRead: new Set(["id_orders"]) }),
+      );
+      expect(fresh.servedBy.stale).toBeUndefined();
+      expect(accessPathOf(fresh)?.servedBy.stale).toBeUndefined();
+   });
+
+   it("marks the answer stale when a joined table it read is past its window, though the table that answered is fresh", () => {
+      const tables = catalog([planned("orders"), planned("regions")], {
+         id_orders: "orders_t",
+         id_regions: "regions_t",
+      });
+      const report = buildQueryPath(
+         input({
+            catalog: tables,
+            chain: ["orders@file:///m.malloy"],
+            databaseRead: new Set(["id_orders", "id_regions"]),
+            staleTables: new Set(["id_regions"]),
+         }),
+      );
+      expect(report.servedBy).toEqual({
+         kind: "materialized",
+         tableId: "id_orders",
+         tier: "database",
+         stale: true,
+      });
+      expect(accessPathOf(report)?.servedBy.stale).toBe(true);
+      // A failed stored read answered live: nothing it named was read.
+      const failed = buildQueryPath(
+         input({
+            catalog: tables,
+            chain: ["orders@file:///m.malloy"],
+            databaseRead: new Set(["id_regions"]),
+            staleTables: new Set(["id_regions"]),
+            runFailed: true,
+         }),
+      );
+      expect(failed.servedBy.stale).toBeUndefined();
+   });
+
+   it("marks a served copy answer stale when a second table it read is past its window", () => {
+      const daily = storageOf("daily");
+      const orders = storageOf("orders");
+      const report = buildQueryPath(
+         input({
+            catalog: catalog([planned("daily"), planned("orders")]),
+            storage: { all: [daily, orders], fresh: [daily, orders] },
+            considered: [{ kind: "served", outcome: "used" }],
+            chain: ["daily@file:///m.malloy"],
+            storageTablesRead: [daily, orders],
+            staleTables: new Set(["id_orders"]),
+         }),
+      );
+      expect(report.servedBy).toMatchObject({
+         kind: "materialized",
+         tableId: "id_daily",
+         stale: true,
       });
    });
 

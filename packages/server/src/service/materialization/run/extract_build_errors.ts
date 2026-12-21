@@ -8,8 +8,10 @@
  * `reason` and whether a retry may build it.
  */
 
+import { EXTRACT_GATE_REFUSAL } from "../domain/gate_refusal";
 import type { components } from "../../../api";
 import { errMessage } from "../../../utils";
+import { withheldFatalMessage } from "../../../duckdb_fatal";
 import {
    extractTargetFormOf,
    extractIntoOf,
@@ -65,6 +67,17 @@ export class ExtractUnconfirmedError extends ExtractBuildRefusedError {
          `generation ${generation} of ${address} committed, but its snapshot could not be confirmed: build generation ${generation + 1} next, and never build ${generation} again`,
       );
    }
+}
+
+/**
+ * A build whose query depends on a caller (`extract-caller-dependent`): it
+ * carries a gate or reads a given, which a build, with no caller, cannot
+ * decide. The extract scan refuses such a query at load; this is the
+ * build's own refusal when governance (`QueryGovernor.governBuild`) finds
+ * one the scan let through. Never retried.
+ */
+export class ExtractCallerDependentError extends ExtractBuildRefusedError {
+   override readonly code = EXTRACT_GATE_REFUSAL;
 }
 
 /**
@@ -133,15 +146,18 @@ export function extractFailureOf(
            ? error.code
            : undefined);
    const prefix = `extract ${planned.target} generation ${order.generation}: `;
+   // A DuckDB INTERNAL or FATAL error is recorded as fixed words, as a load
+   // records it: its text can quote a value or a server path.
+   const text = withheldFatalMessage(error) ?? errMessage(error);
    const reason = finding
       ? finding.message
       : conflict
         ? `generation ${order.generation} of ${planned.address} was not written: a concurrent build of ${planned.address} committed first. Build again`
         : code !== undefined
-          ? errMessage(error)
+          ? text
           : arrivedUntaken(error)
-            ? `${prefix}a value the origin sent cannot be taken by the copy's column type, so no retry will build it: ${errMessage(error)}`
-            : `${prefix}${errMessage(error)}`;
+            ? `${prefix}a value the origin sent cannot be taken by the copy's column type, so no retry will build it: ${text}`
+            : `${prefix}${text}`;
    const extractFinding: ExtractFinding | undefined =
       finding ??
       (code === undefined

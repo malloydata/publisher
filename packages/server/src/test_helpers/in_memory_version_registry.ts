@@ -68,6 +68,7 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
       const row = packages.get(packageKey(environmentId, packageName))!;
       row.latestVersion = next;
       row.updatedAt = now;
+      row.revision += 1;
       const promoted = versions.get(
          versionKey(environmentId, packageName, next),
       );
@@ -88,7 +89,10 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
          return row ? { ...row } : null;
       },
       createPackage: async (
-         data: Omit<PackageRecord, "id" | "createdAt" | "updatedAt">,
+         data: Omit<
+            PackageRecord,
+            "id" | "createdAt" | "updatedAt" | "revision"
+         >,
       ) => {
          const key = packageKey(data.environmentId, data.name);
          if (packages.has(key)) {
@@ -103,6 +107,7 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
             latestVersion: null,
             createdAt: now,
             updatedAt: now,
+            revision: 1,
          };
          packages.set(key, row);
          return { ...row };
@@ -113,7 +118,10 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
          const [, row] = found;
          // `latest` moves only through the version calls.
          const { latestVersion: _ignored, ...rest } = updates;
-         Object.assign(row, rest, { updatedAt: new Date() });
+         Object.assign(row, rest, {
+            updatedAt: new Date(),
+            revision: row.revision + 1,
+         });
          return { ...row };
       },
       setPackageDescription: async (
@@ -123,7 +131,11 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
       ) => {
          const row = packages.get(packageKey(environmentId, name));
          if (!row) return false;
-         Object.assign(row, { description, updatedAt: new Date() });
+         Object.assign(row, {
+            description,
+            updatedAt: new Date(),
+            revision: row.revision + 1,
+         });
          return true;
       },
       deletePackage: async (id: string) => {
@@ -183,10 +195,10 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
                environmentId,
                name: packageName,
                manifestPath: "",
-               metadata: {},
                latestVersion: null,
                createdAt: now,
                updatedAt: now,
+               revision: 1,
             });
          }
          const described = packages.get(pkgKey);
@@ -194,6 +206,7 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
             Object.assign(described, {
                description: options.packageDescription,
                updatedAt: new Date(),
+               revision: described.revision + 1,
             });
          }
          const current = readLatest(environmentId, packageName);
@@ -202,14 +215,31 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
          versions.set(key, {
             ...version,
             hostOwned: version.hostOwned === true,
+            owner: version.hostOwned === true ? "host:legacy" : "standalone",
             archived: false,
             archivedAt: null,
             promotedAt: null,
             demotedAt: null,
             gitCommitSha: null,
-            gitRef: null,
+            gitRef: version.gitRef ?? null,
             createdAt: now,
             updatedAt: now,
+            revision: 1,
+            // The package's highest plus one, as the repository numbers.
+            seq:
+               Math.max(
+                  0,
+                  ...[...versions.values()]
+                     .filter(
+                        (v) =>
+                           v.environmentId === environmentId &&
+                           v.packageName === packageName,
+                     )
+                     .map((v) => v.seq ?? 0),
+               ) + 1,
+            origin: "publish",
+            parentVersion: null,
+            pinned: false,
          });
          if (promoted) {
             movePointer(environmentId, packageName, current, versionId);
@@ -270,6 +300,7 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
          target.archived = archived;
          target.archivedAt = archived ? now : null;
          target.updatedAt = now;
+         target.revision += 1;
          return { ...target };
       },
       setVersionManifestPath: async (
@@ -284,7 +315,19 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
          if (!target) throw notFound(packageName, versionId);
          target.manifestPath = manifestPath;
          target.updatedAt = new Date();
+         target.revision += 1;
          return { ...target };
+      },
+      setVersionFiles: async (
+         environmentId: string,
+         packageName: string,
+         versionId: string,
+         fileManifest: string,
+      ) => {
+         const row = versions.get(
+            versionKey(environmentId, packageName, versionId),
+         );
+         if (row && !row.fileManifest) row.fileManifest = fileManifest;
       },
       setVersionRestoreStatus: async (
          environmentId: string,
@@ -305,7 +348,11 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
          const target = versions.get(
             versionKey(environmentId, packageName, versionId),
          );
-         if (target) target.hostOwned = true;
+         if (target) {
+            target.hostOwned = true;
+            if (!target.owner?.startsWith("host:"))
+               target.owner = "host:legacy";
+         }
       },
       deleteVersion: async (
          environmentId: string,

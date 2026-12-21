@@ -64,7 +64,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "daily",
-            "tableId": "9bb02ad5a6d9a5376a2b6505820469260321bc0737501bc008f516da04b133b3"
+            "tableId": "0570d4caf681b54fa22a85e03168201f665e9fbafa32e84a774dd1a9675711a1"
           }
         ],
         "notConsidered": [],
@@ -85,7 +85,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "9bb02ad5a6d9a5376a2b6505820469260321bc0737501bc008f516da04b133b3",
+          "tableId": "0570d4caf681b54fa22a85e03168201f665e9fbafa32e84a774dd1a9675711a1",
           "tableSql": "sha256:7b3b6ce0cf751601",
           "tier": "database",
           "via": "served_copy"
@@ -143,7 +143,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "daily",
-            "tableId": "9bb02ad5a6d9a5376a2b6505820469260321bc0737501bc008f516da04b133b3"
+            "tableId": "0570d4caf681b54fa22a85e03168201f665e9fbafa32e84a774dd1a9675711a1"
           }
         ],
         "notConsidered": [],
@@ -163,7 +163,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "9bb02ad5a6d9a5376a2b6505820469260321bc0737501bc008f516da04b133b3",
+          "tableId": "0570d4caf681b54fa22a85e03168201f665e9fbafa32e84a774dd1a9675711a1",
           "tableSql": "sha256:935aea1d62fa1468",
           "tier": "database",
           "via": "served_copy"
@@ -221,7 +221,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "daily",
-            "tableId": "9bb02ad5a6d9a5376a2b6505820469260321bc0737501bc008f516da04b133b3"
+            "tableId": "0570d4caf681b54fa22a85e03168201f665e9fbafa32e84a774dd1a9675711a1"
           }
         ],
         "notConsidered": [],
@@ -241,7 +241,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "9bb02ad5a6d9a5376a2b6505820469260321bc0737501bc008f516da04b133b3",
+          "tableId": "0570d4caf681b54fa22a85e03168201f665e9fbafa32e84a774dd1a9675711a1",
           "tableSql": "sha256:151b2db47fb96fab",
           "tier": "database",
           "via": "served_copy"

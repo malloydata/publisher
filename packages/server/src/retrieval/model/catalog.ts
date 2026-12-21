@@ -20,13 +20,16 @@
  * themselves; here it is one source with three model paths.
  */
 
-import { mkSourceID, parseSourceID } from "../../service/source_identity";
+import { mkSourceID, parseSourceID } from "../../service/core/source_identity";
 import { isSourceDef, type ModelDef } from "@malloydata/malloy";
-import { createHash } from "crypto";
-import { isIndexNote, marksSecure } from "../../service/annotation_reader";
+import {
+   isIndexNote,
+   marksSecure,
+} from "../../service/core/annotations/annotation_reader";
+import { indexPolicyOf } from "../../service/core/annotations/index_note";
 import type { Relationship } from "@malloydata/malloy-interfaces";
 import { compareText as comparePaths } from "../../compare_text";
-import { forEachFieldPath } from "../../service/governance/ir/array_query";
+import { forEachFieldPath } from "../../service/model/ir/array_query";
 import {
    collectRecordMembers,
    entityDocs,
@@ -49,7 +52,8 @@ import {
 import {
    accessFilterTerms,
    isUnconditionalDenyAuthorize,
-} from "../../service/entities/access_gates";
+} from "../../service/governance/access_gates";
+import { sha256Hex } from "../../service/address/digest";
 
 type NodeKind = Entity["kind"];
 
@@ -101,6 +105,12 @@ export interface CatalogNode {
     * carries the tag.
     */
    indexed: boolean;
+   /**
+    * A source's own `#(index)` dimension's `freshness.window=`, when it
+    * declares one: how often a live-source index re-reads its values
+    * (retrieval/index/value_refresh.ts).
+    */
+   indexWindow?: string;
    /**
     * On a joined copy the join walk reached: the field's reference, one
     * unquoted segment per join and per field name (`["species",
@@ -568,6 +578,16 @@ export function referencedPaths(e: unknown): string[][] {
 }
 
 const REFERENCED_PATH_SKIPPED_KEYS = new Set(["at", "path"]);
+
+/** The `freshness.window=` a field's `#(index)` declares, if any. */
+function indexWindowOf(field: {
+   annotations?: Array<string | { value: string }>;
+}): string | undefined {
+   const lines = (field.annotations ?? []).map((a) =>
+      typeof a === "string" ? a : a.value,
+   );
+   return indexPolicyOf(lines)?.freshness?.window;
+}
 
 /** Whether a field's annotations carry an `#(index)` tag. */
 function hasIndexTag(field: {
@@ -1143,7 +1163,11 @@ export function buildCatalog(input: CatalogInput): Catalog {
                const node = nodes.get(
                   nodeKeyOf("dimension", sourceKey, field.name),
                );
-               if (node) node.indexed = true;
+               if (node) {
+                  node.indexed = true;
+                  const window = indexWindowOf(field);
+                  if (window !== undefined) node.indexWindow = window;
+               }
             }
             if (field.kind === "view") {
                const view = nodes.get(nodeKeyOf("view", sourceKey, field.name));
@@ -1399,7 +1423,8 @@ export function readDefinitionOf(
             : kept;
       },
    );
-   return createHash("sha256").update(text, "utf8").digest("hex");
+   // Its own JSON, kept: a stored value read's key, its replacer scrubbing what moves on every compile.
+   return sha256Hex(text);
 }
 
 const SCALAR_GIVEN_TYPES = new Set([

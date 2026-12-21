@@ -9,20 +9,20 @@ import { MalloyError } from "@malloydata/malloy";
 import { isMcpIncludeHiddenFilesAndSources } from "../../config";
 import { logger } from "../../logger";
 import { registerExecuteQueryTool } from "./execute_query_tool";
-import { QuerySlots } from "../../query_concurrency";
+import { QuerySlots } from "../../service/query/query_concurrency";
 import { QueryUseCase } from "../../usecases/query";
 import {
    PackageLoadPool,
    __setPackageLoadPoolForTests,
-} from "../../package_load/package_load_pool";
-import type { EnvironmentStore } from "../../service/environment_store";
-import { Package } from "../../service/package";
+} from "../../service/package/load/package_load_pool";
+import type { EnvironmentStore } from "../../service/server_root/environment_store";
+import { Package } from "../../service/package/package";
 import type {
    QueryPrivileges,
    QueryRequest,
-} from "../../service/model_query_request";
+} from "../../service/query/model_query_request";
 import { withSettings } from "../../test_helpers/settings_env";
-import type { ModelQueryMetadataInput } from "../../service/model";
+import type { ModelQueryMetadataInput } from "../../service/package/model";
 import {
    EnvironmentNotFoundError,
    NotQueryableError,
@@ -30,7 +30,7 @@ import {
    PackageVersionError,
    QueryTimeoutError,
    ResultTruncatedError,
-   ServiceUnavailableError,
+   AdmissionRefusedError,
 } from "../../errors";
 
 // Capture the handler registerExecuteQueryTool passes to McpServer.registerTool, so it
@@ -81,10 +81,12 @@ function captureTool(
    const fakeServer = {
       registerTool: (
          _name: string,
-         { inputSchema: s }: { inputSchema: Record<string, unknown> },
+         {
+            inputSchema: s,
+         }: { inputSchema: { shape: Record<string, unknown> } },
          h: Handler,
       ) => {
-         shape = s;
+         shape = s.shape;
          handler = h;
       },
    };
@@ -123,7 +125,7 @@ function parse(result: { content: Array<{ resource?: { text: string } }> }) {
  * `environment.assertCanAdmitQuery()`, which runs outside it, so a test that
  * trips that path passes even with the catch's classifyToolError call reverted.
  * Failing at runQuery puts the error where QuerySlots.tryAcquire's
- * ServiceUnavailableError lands, which is the case that was reported.
+ * AdmissionRefusedError lands, which is the case that was reported.
  */
 function storeWhoseQueryThrows(error: unknown): Partial<EnvironmentStore> {
    return {
@@ -141,6 +143,7 @@ function storeWhoseQueryThrows(error: unknown): Partial<EnvironmentStore> {
                   getCompilationError: () => undefined,
                   isFileOnSurface: () => true,
                   carriesReportTag: () => false,
+                  assertFileOnSurface: () => {},
                   getModel: async () => ({}),
                   runQuery: async () => {
                      throw error;
@@ -193,6 +196,7 @@ function storeCapturingMetadata(
                   getCompilationError: () => undefined,
                   isFileOnSurface: () => true,
                   carriesReportTag: () => false,
+                  assertFileOnSurface: () => {},
                   getModel: async () => ({}),
                   runQuery: async (
                      _audit: unknown,
@@ -257,13 +261,13 @@ describe("execute_query error classification", () => {
 
    it("tells an at-capacity caller to retry, not to check its Malloy", async () => {
       // The reported bug. The slot is taken inside the tool's try, so at
-      // the concurrency cap its ServiceUnavailableError landed in a catch that
+      // the concurrency cap its AdmissionRefusedError landed in a catch that
       // funnelled everything through the Malloy helper: a 503 told the agent to
       // go verify its syntax. This is the assertion that fails if the catch
       // stops routing through classifyToolError.
       const handler = captureHandler(
          storeWhoseQueryThrows(
-            new ServiceUnavailableError("Memory limit reached"),
+            new AdmissionRefusedError("Memory limit reached"),
          ),
       );
       const parsed = parse(await handler(args));
@@ -540,13 +544,12 @@ describe("execute_query includeHiddenFilesAndSources", () => {
    it("is not offered, and true is ignored, unless the config turns it on", async () => {
       // No config file is what every server without the block gets, an
       // eval's included: an agent answering over the curated surface must not
-      // be able to leave it. A non-boolean value is warned about and ignored.
+      // be able to leave it. A non-boolean value fails startup instead, which
+      // the settings contract covers.
       for (const mcp of [
          undefined,
          {},
          { includeHiddenFilesAndSources: false },
-         { includeHiddenFilesAndSources: "true" },
-         "on",
       ]) {
          for (const call of calls) {
             const { store, capturedPrivileges } = storeCapturingMetadata();
@@ -728,6 +731,7 @@ describe("execute_query on a package with published versions", () => {
                         getCompilationError: () => undefined,
                         isFileOnSurface: () => true,
                         carriesReportTag: () => false,
+                        assertFileOnSurface: () => {},
                         getModel: async () => ({}),
                         runQuery: async () => {
                            if (options.queryError) throw options.queryError;

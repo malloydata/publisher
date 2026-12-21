@@ -2,30 +2,31 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A `#(materialize)` source over a `#@ persist` source that inlines a join to
- * a second `#@ persist` source. `#@ persist` on a source is `#(materialize)`'s
+ * A `#(materialize)` source over a `#(materialize)` source that inlines a join to
+ * a second `#(materialize)` source. `#(materialize)` on a source is `#(materialize)`'s
  * synonym, so the inlined source is read as any inlined `#(materialize)`
- * source is: from its warehouse SQL, never its table, and the plan names no
- * edge to it. End to end on DuckDB, through a real Environment and
- * MaterializationService:
+ * source is: from its table, which the plan names as an upstream
+ * (docs/inputs.md, Appendix D, I10). End to end on DuckDB, through a real
+ * Environment and MaterializationService:
  *
  *  - a run of the `#(materialize)` source alone builds it over its parent's
- *    table, and needs no table of the joined source;
+ *    table and the joined source's, building both first;
  *  - after the joined source's raw rows change, a run that rebuilds the
  *    `#(materialize)` source past its window stores live's rows;
- *  - a joined source built over another is read from the warehouse too.
+ *  - a joined source that is not stored itself, an extension of stored
+ *    ones, is read from the warehouse, and names none of them.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { Environment } from "../../src/service/environment/environment";
+import { parsePackageName } from "../../src/service/core/identity";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
-import { QueryPrivileges } from "../../src/service/model_query_request";
-import type { Package } from "../../src/service/package";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
+import type { Package } from "../../src/service/package/package";
 import type {
    Materialization,
    ResourceRepository,
@@ -47,10 +48,10 @@ const MODEL = `##! experimental { persistence }
 source: raw is warehouse.table('main.ij_raw') extend { primary_key: id }
 source: raw2 is warehouse.table('main.ij_raw2') extend { primary_key: id }
 
-#@ persist name="ij_pa"
+#(materialize) name="ij_pa" freshness.window="${WINDOW_SECONDS}s"
 source: pa is raw -> { group_by: id, c }
 
-#@ persist name="ij_pb"
+#(materialize) name="ij_pb"
 source: pb is raw2 -> { group_by: id, e } extend { primary_key: id }
 
 #(materialize) name="ij_ma" inline=["pb"] freshness.window="${WINDOW_SECONDS}s"
@@ -64,11 +65,13 @@ interface Entry {
    sourceName?: string;
    physicalTableName: string;
    builtAt?: string;
+   generation?: number;
    dataAsOf?: string;
    builtFrom?: {
       sourceEntityId: string;
       physicalTableName: string;
       builtAt?: string;
+      generation?: number;
    }[];
 }
 
@@ -213,29 +216,37 @@ function packageOf(model: string) {
    return { build, sql, live, stored, upstreamsOf };
 }
 
-describe("a #(materialize) source inlining a join to a #@ persist source", () => {
+describe("a #(materialize) source inlining a join to a #(materialize) source", () => {
    const { build, sql, live, stored, upstreamsOf } = packageOf(MODEL);
 
-   it("names only the parent it extends as an upstream in the plan", () => {
-      expect(upstreamsOf("ma")).toEqual(["pa"]);
+   it("names the parent it extends and the source it inlines as upstreams in the plan", () => {
+      expect(upstreamsOf("ma")).toEqual(["pa", "pb"]);
    });
 
-   it("builds it alone over its parent's table, the joined source inlined from the warehouse", async () => {
+   it("builds it alone over its parent's table and the joined source's", async () => {
       const scoped = await build({ sourceNames: ["ma"] });
       expect([scoped.status, scoped.error]).toEqual([
          "MANIFEST_FILE_READY",
          null,
       ]);
-      expect(scoped.metadata).toMatchObject({ sourcesBuilt: 2 });
-      const [paAddress, pa] = entryNamed(scoped, "pa");
+      expect(scoped.metadata).toMatchObject({ sourcesBuilt: 3 });
       const [, ma] = entryNamed(scoped, "ma");
-      expect(ma.builtFrom).toEqual([
-         {
-            sourceEntityId: paAddress,
-            physicalTableName: pa.physicalTableName,
-            builtAt: pa.builtAt,
-         },
-      ]);
+      const upstream = (name: string) => {
+         const [sourceEntityId, e] = entryNamed(scoped, name);
+         // A build writes its generation: never absent on either side.
+         expect(e.generation).toBeGreaterThanOrEqual(1);
+         return {
+            sourceEntityId,
+            physicalTableName: e.physicalTableName,
+            builtAt: e.builtAt,
+            generation: e.generation,
+         };
+      };
+      const byAddress = (a: { sourceEntityId: string }, b: typeof a) =>
+         a.sourceEntityId.localeCompare(b.sourceEntityId);
+      expect([...(ma.builtFrom ?? [])].sort(byAddress)).toEqual(
+         [upstream("pa"), upstream("pb")].sort(byAddress),
+      );
       expect(await stored(scoped)).toEqual(await live());
    });
 
@@ -264,18 +275,18 @@ describe("a #(materialize) source inlining a join to a #@ persist source", () =>
    });
 });
 
-describe("a #(materialize) source inlining an extension of a #@ persist source built over another", () => {
+describe("a #(materialize) source inlining an extension of a #(materialize) source built over another", () => {
    const { build, upstreamsOf } = packageOf(`##! experimental { persistence }
 source: raw is warehouse.table('main.ij_raw') extend { primary_key: id }
 source: raw2 is warehouse.table('main.ij_raw2') extend { primary_key: id }
 
-#@ persist name="ij_pa"
+#(materialize) name="ij_pa"
 source: pa is raw -> { group_by: id, c }
 
-#@ persist name="ij_pc"
+#(materialize) name="ij_pc"
 source: pc is raw2 -> { group_by: id, e } extend { primary_key: id }
 
-#@ persist name="ij_pb"
+#(materialize) name="ij_pb"
 source: pb is pc -> { group_by: id, e } extend { primary_key: id }
 
 source: pb3 is pb extend { where: id > 0 }

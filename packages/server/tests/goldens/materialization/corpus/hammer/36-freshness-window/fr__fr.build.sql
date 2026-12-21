@@ -5,8 +5,8 @@
 -- ==== source daily
 -- sourceID: daily@<hammer>/fr/fr.malloy
 -- connection: orders_pg
--- sourceEntityId: 6b48a8bd35a87db444beca6d07a5bc865a140ef6d21ba96e89385d4ec7a4d06d
--- compiler key: 6b48a8bd35a87db444beca6d07a5bc865a140ef6d21ba96e89385d4ec7a4d06d (the sourceEntityId)
+-- sourceEntityId: c7666b143acf8b509ed64d4756bd76cf1dc6384eccc7da70e8ae937635852d1b
+-- compiler key: 6b48a8bd35a87db444beca6d07a5bc865a140ef6d21ba96e89385d4ec7a4d06d
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -27,7 +27,7 @@ FROM __stage0 as base
 ##! experimental.persistence
 import { daily__mat__base is daily } from 'fr.malloy'
 
-#@ persist name="fr_daily"
+#@ persist name="fr_daily" freshness.fallback="live" freshness.window="1h"
 source: daily__mat is daily__mat__base -> {
   select:
     order_date,

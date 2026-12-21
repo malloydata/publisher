@@ -1,8 +1,12 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import type { McpServices } from "../app_services";
+import {
+   McpServer,
+   ProtocolError,
+   ProtocolErrorCode,
+} from "@modelcontextprotocol/server";
+import type { McpServices } from "../routes/app_services";
 
 import { registerCompileTool } from "./tools/compile_tool";
 import { registerDocsSearchTool } from "./tools/docs_search_tool";
@@ -26,7 +30,7 @@ import {
    type PackageUrlScope,
 } from "./package_scope";
 import { InvalidArgumentError } from "../errors";
-import { accessIdentityOf } from "../service/access_record";
+import { accessIdentityOf } from "../service/governance/access_record";
 import type { QueryUseCase } from "../usecases/query";
 import { compareText } from "../compare_text";
 import {
@@ -35,7 +39,8 @@ import {
 } from "../service/skills/build_skills_bundle";
 import { BUNDLED_CATALOG } from "../service/skills/package_skills";
 import { SKILL_MD } from "../service/skills/skill_files";
-import { SERVER_VERSION } from "../version";
+import { MCP_SERVER_INFO } from "./server_info";
+import { attachPackageSkills } from "./skills_extension";
 
 /** A bundled skill as a prompt: its body, then where to read its other files, since the relative paths in the text cannot be followed over MCP. */
 function promptOf({ name, bodies }: BundledSkill) {
@@ -50,13 +55,6 @@ function promptOf({ name, bodies }: BundledSkill) {
 
 /** Parsed once at load: `initializeMcpServer` runs on every stateless MCP POST. */
 const BUNDLED_PROMPTS = BUNDLED_CATALOG.map(promptOf);
-
-const testServerInfo = {
-   name: "malloy-publisher-mcp-server",
-   version: SERVER_VERSION,
-   displayName: "Malloy Publisher MCP Server",
-   description: "Provides access to Malloy models and query execution via MCP.",
-};
 
 // Orientation sent in the initialize response (the on-the-wire AGENTS.md).
 // Workflow-focused, not a tool catalog (listTools covers that), so it does not
@@ -124,10 +122,11 @@ export function initializeMcpServer(
       queryController,
       themeStore,
    } = services;
-   const mcpServer = new McpServer(testServerInfo, {
+   const mcpServer = new McpServer(MCP_SERVER_INFO, {
       instructions: scope ? PACKAGE_URL_MCP_INSTRUCTIONS : MCP_INSTRUCTIONS,
    });
    if (scope) {
+      attachPackageSkills(mcpServer, environmentStore, scope);
       holdToPackage(mcpServer, scope, {
          onRefusal: recordQueryRefusal(queryUseCase),
       });
@@ -155,6 +154,41 @@ export function initializeMcpServer(
       reportController,
       queryController,
       themeStore,
+   });
+   // SDK v2 omits the code from input validation errors returned as tool text.
+   mcpServer.server.use("tools/call", async (request, context, next) => {
+      const result = await next(request, context).catch((error: unknown) => {
+         // v1 reports a missing tool as an in-band error. Some clients call a
+         // cached tool after switching from /mcp to a package URL.
+         const name = request.params?.name;
+         if (
+            error instanceof ProtocolError &&
+            error.code === ProtocolErrorCode.InvalidParams &&
+            error.message === `Tool ${name} not found`
+         ) {
+            return {
+               isError: true,
+               content: [
+                  {
+                     type: "text",
+                     text: `MCP error ${error.code}: ${error.message}`,
+                  },
+               ],
+            };
+         }
+         throw error;
+      });
+      const content = result.content;
+      const message = Array.isArray(content) ? content[0] : undefined;
+      if (
+         result.isError === true &&
+         message?.type === "text" &&
+         typeof message.text === "string" &&
+         message.text.startsWith("Input validation error:")
+      ) {
+         message.text = `MCP error ${ProtocolErrorCode.InvalidParams}: ${message.text}`;
+      }
+      return result;
    });
 
    // Dual-channel: also expose each skill as an MCP prompt, so hosts that ingest

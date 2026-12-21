@@ -15,7 +15,7 @@ import {
    packageTableSuffix,
    versionedTableName,
    versionTableSuffix,
-} from "../../versions/materialization_scope";
+} from "../../../test_helpers/legacy_table_names";
 import type { BuildInstruction, ManifestEntry } from "../domain/types";
 import {
    databaseTableSite,
@@ -30,7 +30,7 @@ import {
    hasAuthorTableName,
    markedFor,
    markOwnedTable,
-   ownedElsewhere,
+   markedElsewhere,
    ownedTableComment,
    ownedTableMarkSql,
    packageRecordsName,
@@ -414,7 +414,6 @@ describe("whose name a table is", () => {
          { physicalTableName: "s.named_t" },
          { connectionName: "wh2" },
          { storageDestinationName: "lake" },
-         { error: "boom" },
       ]) {
          expect(packageRecordsName([run(entry)], target)).toBe(false);
       }
@@ -549,11 +548,17 @@ describe("on a DuckDB connection", () => {
    it("a drop sees a table another package marked", async () => {
       const site = databaseTableSite(connection);
       await run("CREATE TABLE named_t AS SELECT 1 AS x");
-      expect(await ownedElsewhere(site, "named_t", A)).toBeUndefined();
+      expect(
+         (await markedElsewhere(site, "named_t", A)).markedBy,
+      ).toBeUndefined();
       await markOwnedTable(site, "named_t", B);
-      expect(await ownedElsewhere(site, "named_t", A)).toBe(B);
-      expect(await ownedElsewhere(site, "named_t", B)).toBeUndefined();
-      expect(await ownedElsewhere(site, "no_such_table", A)).toBeUndefined();
+      expect((await markedElsewhere(site, "named_t", A)).markedBy).toBe(B);
+      expect(
+         (await markedElsewhere(site, "named_t", B)).markedBy,
+      ).toBeUndefined();
+      expect(
+         (await markedElsewhere(site, "no_such_table", A)).markedBy,
+      ).toBeUndefined();
    });
 
    it("a carried table at the author's name= is reused only while marked as this package's", async () => {
@@ -573,6 +578,7 @@ describe("on a DuckDB connection", () => {
          ({
             sourceEntityId: table,
             materializedTableId: `local-${table}`,
+            generation: 1,
             physicalTableName: table,
             realization: "COPY",
          }) as BuildInstruction;
@@ -647,6 +653,6 @@ describe("in a DuckLake destination", () => {
             ).catch((e) => e)
          ).code,
       ).toBe(TABLE_OWNED_ELSEWHERE);
-      expect(await ownedElsewhere(site, "stored_named", B)).toBe(A);
+      expect((await markedElsewhere(site, "stored_named", B)).markedBy).toBe(A);
    });
 });

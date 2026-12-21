@@ -115,6 +115,39 @@ export interface CompiledBuildPlan<Finding = unknown> {
            }
       >
    >;
+   /**
+    * What each planned table's build reads, by sourceID: the inputs of its
+    * text address's upstream fold (`plan/text_addresses.ts`).
+    */
+   addressReads?: Readonly<
+      Record<
+         string,
+         {
+            reads: readonly {
+               connectionName: string;
+               kind: "table" | "virtual" | "sql";
+               handle: string;
+               columns: readonly string[] | "all";
+            }[];
+            sqlOutputs: Readonly<
+               Record<
+                  string,
+                  {
+                     columns: readonly { name: string; nativeType: string }[];
+                     dialect?: string;
+                  }
+               >
+            >;
+            input?: string;
+         }
+      >
+   >;
+   /**
+    * Each planned table's text address (`publisher-stored/1`), or why it has
+    * none, by sourceID: what {@link addresses} keys each table by, with the
+    * reason a table has none. Absent from a plan a spec assembles.
+    */
+   textAddresses?: Readonly<Record<string, string | { untextable: string }>>;
    /** Findings on the authored `#@` annotations (see annotation_reader). */
    annotationFindings?: Finding[];
    /**
@@ -151,12 +184,12 @@ export interface CompiledBuildPlan<Finding = unknown> {
     */
    missingContainers?: Readonly<Record<string, TargetContainer>>;
    /**
-    * Each source served through another's `#@ persist` table rather than
+    * Each source served through another's stored table rather than
     * planned (an extension or rename that only inherits `#@ persist`), by
-    * its sourceID: the source whose table it reads, and its own effective
-    * freshness short of the package layer. The table takes the narrowest of
-    * its sources' declarations, as when every one was planned at its
-    * address. Absent: none.
+    * its sourceID: the source whose table it reads, and the freshness keys
+    * it writes of its own. It follows that table's freshness; for one
+    * release its own keys still fold into the table, and the plan reports
+    * them (`freshness-key-on-follower`). Absent: none.
     */
    servedThroughFreshness?: Readonly<Record<string, ServedThroughFreshness>>;
 }
@@ -165,11 +198,12 @@ export interface CompiledBuildPlan<Finding = unknown> {
 export interface ServedThroughFreshness {
    /** The sourceID of the `#@ persist` or `#(materialize)` source whose table it reads. */
    owner: string;
-   /**
-    * Its own effective freshness, source and model-file layers only (over a
-    * `#(materialize)` table, its base's declaration between the two).
-    */
+   /** The freshness keys its own `#@` notes write, or null when none. */
    freshness: DeclaredFreshness | null;
+   /** Its name, as the plan's finding names it. */
+   name?: string;
+   /** The package-relative model path that declares it. */
+   modelPath?: string;
 }
 
 /**

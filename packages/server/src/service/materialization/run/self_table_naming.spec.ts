@@ -13,7 +13,7 @@ import { installSettings } from "../../../test_helpers/settings_env";
 import {
    packageTableSuffix,
    versionTableSuffix,
-} from "../../versions/materialization_scope";
+} from "../../../test_helpers/legacy_table_names";
 import type { CompiledBuildPlan } from "../plan/build_plan";
 import type { ManifestEntry } from "../domain/types";
 import {
@@ -443,7 +443,7 @@ describe("a table whose name changed", () => {
 });
 
 describe("a table named before readable names", () => {
-   it("is rebuilt under its readable name and offered for reclaim", () => {
+   it("keeps the name an earlier release gave it: carried, nothing offered for reclaim", () => {
       const r = deriveSelfInstructions(
          withRollup(compiled()),
          undefined,
@@ -457,23 +457,8 @@ describe("a table named before readable names", () => {
          undefined,
          PKG,
       );
-      expect(r.carried).toEqual({});
-      expect(r.renamed).toEqual([
-         {
-            sourceEntityId: "a1",
-            sourceName: "summary",
-            previousName: `summary${LEGACY_PKG}`,
-            physicalTableName: names(r).a1,
-            connectionName: "duckdb",
-         },
-         {
-            sourceEntityId: "a4",
-            sourceName: ROLLUP,
-            previousName: `ns.orders__preagg__category__1a2b3c4d${LEGACY_PKG}`,
-            physicalTableName: names(r).a4,
-            connectionName: "duckdb",
-         },
-      ]);
+      expect(Object.keys(r.carried).sort()).toEqual(["a1", "a4"]);
+      expect(r.renamed).toEqual([]);
    });
 
    it("under scope: version, a name= too, since every name took the version's suffix", () => {
@@ -551,12 +536,12 @@ describe("a table named before readable names", () => {
          calculateFields: [],
          outputColumns: ["order_date", "revenue"],
       };
-      const context = (forceRefresh: boolean) =>
+      const context = (reseed: boolean) =>
          ({
             environmentId: "env-1",
             packageName: "pa",
             materializationId: "run-1",
-            forceRefresh,
+            reseed,
             now: new Date("2024-07-01T00:00:00Z"),
             declarations: { s1: DECLARATION },
             ledger: {},
@@ -611,16 +596,16 @@ describe("a table named before readable names", () => {
          expect(scheduled.renamed).toEqual([]);
       });
 
-      it("moves to its readable name when reseeded, and its old table is offered", () => {
-         const moved = deriveSelfInstructions(
+      it("keeps its old name when reseeded too", () => {
+         const reseeded = deriveSelfInstructions(
             c,
             undefined,
             priorEntries,
             context(true),
             PKG,
          );
-         expect(moved.instructions[0].physicalTableName).toMatch(READABLE);
-         expect(moved.renamed.map((t) => t.previousName)).toEqual([legacy]);
+         expect(reseeded.instructions[0].physicalTableName).toBe(legacy);
+         expect(reseeded.renamed).toEqual([]);
       });
    });
 });
@@ -861,7 +846,7 @@ describe("a forced refresh (every scheduled fire)", () => {
       expect(now.a1).not.toBe(recorded);
    });
 
-   it("offers a table named before readable names for reclaim", () => {
+   it("rebuilds a table named before readable names in place, offering nothing", () => {
       const r = deriveSelfInstructions(
          compiled(),
          undefined,
@@ -870,9 +855,8 @@ describe("a forced refresh (every scheduled fire)", () => {
          PKG,
          { forceRefresh: true },
       );
-      expect(r.renamed.map((t) => t.previousName)).toEqual([
-         `summary${LEGACY_PKG}`,
-      ]);
+      expect(names(r).a1).toBe(`summary${LEGACY_PKG}`);
+      expect(r.renamed).toEqual([]);
    });
 });
 
@@ -1165,16 +1149,11 @@ describe("a persisted named query's table", () => {
       );
    });
 
-   it("built under its `_query` name before, is renamed, rebuilt once, and the old one offered for reclaim", () => {
+   it("built under its `_query` name before, keeps that name", () => {
       const legacy = "pa__sales__top_query__p0123abcd";
       const r = run({ q1: prior(legacy, "q1") });
-      expect(names(r).q1).toMatch(/^pa__sales__top__p[0-9a-f]{8}$/);
-      expect(r.carried.q1).toBeUndefined();
-      expect(r.renamed.map((t) => t.previousName)).toEqual([legacy]);
-      // Once: the next run carries the new name.
-      const next = run({ q1: prior(names(r).q1, "q1") });
-      expect(next.carried.q1).toBeDefined();
-      expect(next.renamed).toEqual([]);
+      expect(r.carried.q1).toBeDefined();
+      expect(r.renamed).toEqual([]);
    });
 
    it("keeps a name that ends `_query` because the query's own name does, and a source's", () => {
@@ -1189,5 +1168,128 @@ describe("a persisted named query's table", () => {
          "pa__old__mine_query__p0123abcd",
       );
       expect(r.renamed).toEqual([]);
+   });
+});
+
+describe("a table kept under a sticky name, across the address flip", () => {
+   // `summary` (now at a1) was built under 0.27 at another address, at a
+   // name a moved file left it: no entry at a1, so it builds at its fresh
+   // name, and the old table is recorded replaced, found by its identity.
+   const STICKY = "pa__old_file__summary__p12345678";
+   const before = (over: Partial<ManifestEntry> = {}): ManifestEntry =>
+      ({
+         ...prior(STICKY, "old-a1"),
+         sourceName: "summary",
+         ...over,
+      }) as ManifestEntry;
+   const fresh = () =>
+      names(deriveSelfInstructions(compiled(), undefined, {}, undefined, PKG))
+         .a1;
+
+   it("records the old table replaced by the source's fresh one", () => {
+      const r = deriveSelfInstructions(
+         compiled(),
+         undefined,
+         { "old-a1": before() },
+         undefined,
+         PKG,
+      );
+      expect(names(r).a1).toBe(fresh());
+      expect(r.renamed).toEqual([
+         expect.objectContaining({
+            sourceEntityId: "a1",
+            sourceName: "summary",
+            previousName: STICKY,
+            physicalTableName: fresh(),
+         }),
+      ]);
+   });
+
+   it("finds nothing for an entry under the text address, an extract's, another source's, an author's name, or two of them", () => {
+      const cases: Record<string, ManifestEntry>[] = [
+         { "old-a1": before({ addressScheme: "publisher-stored/1" }) },
+         { "old-a1": before({ extract: { address: "x-a1" } as never }) },
+         { "old-a1": before({ sourceName: "other" }) },
+         { "old-a1": before({ physicalTableName: "summary_by_hand" }) },
+         {
+            "old-a1": before(),
+            "old-b1": before({
+               sourceEntityId: "old-b1",
+               physicalTableName: "pa__x__summary__p87654321",
+            }),
+         },
+      ];
+      for (const entries of cases) {
+         const r = deriveSelfInstructions(
+            compiled(),
+            undefined,
+            entries,
+            undefined,
+            PKG,
+         );
+         expect(r.renamed).toEqual([]);
+      }
+   });
+
+   describe("where another model plans a source of the same name", () => {
+      // An entry records no model, so only the package and file segments of
+      // its readable name (`pa__<file>__…`) tell the two apart.
+      const withTwin = (twinModel: string): CompiledBuildPlan => {
+         const base = compiled();
+         const twin = fakeSource({ name: "summary", sourceEntityId: "b1" });
+         // The planned source itself, so its build target is still known.
+         (twin as { sourceID: string }).sourceID = "summary@other";
+         return {
+            ...base,
+            tables: {
+               ...base.tables,
+               "summary@other": {
+                  kind: "persist",
+                  source: twin,
+                  modelPath: twinModel,
+               },
+            },
+            builds: [
+               ...base.builds,
+               { ...base.builds[0], order: ["summary@other"] },
+            ],
+         };
+      };
+      const run = (plan: CompiledBuildPlan, table: string) =>
+         deriveSelfInstructions(
+            plan,
+            undefined,
+            { "old-a1": before({ physicalTableName: table }) },
+            undefined,
+            PKG,
+         ).renamed;
+      const own = "pa__sales__old_summary__p12345678";
+
+      it("matches only a name whose file segment is this source's model", () => {
+         const plan = withTwin("models/other.malloy");
+         // A moved file's name carries neither model: nothing is claimed.
+         expect(run(plan, STICKY)).toEqual([]);
+         // A renamed source's name carries its own model: only it claims it.
+         expect(run(plan, own)).toEqual([
+            expect.objectContaining({
+               sourceEntityId: "a1",
+               previousName: own,
+            }),
+         ]);
+         expect(run(plan, "pa__other__old_summary__p12345678")).toEqual([
+            expect.objectContaining({ sourceEntityId: "b1" }),
+         ]);
+      });
+
+      it("never matches the model's name in another segment of the name", () => {
+         const plan = withTwin("models/other.malloy");
+         expect(run(plan, "pa__x__sales__p12345678")).toEqual([]);
+         expect(run(plan, "sales__x__summary__p12345678")).toEqual([]);
+      });
+
+      it("claims nothing when the two models' files read alike", () => {
+         // One basename in two directories: one file segment for both.
+         expect(run(withTwin("other/sales.malloy"), own)).toEqual([]);
+      });
    });
 });

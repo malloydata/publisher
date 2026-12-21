@@ -4,8 +4,8 @@
 /**
  * An extract over a stored source, on a real server (docs/extracts.md, "An
  * extract over a stored source"): an extract whose query reads a
- * `#(materialize)` source, a `#(rollup)` base, a `#@ persist` view it calls
- * or a `#@ persist` query is built over that stored table, never from the
+ * `#(materialize)` source, a `#(rollup)` base, a `#(materialize)` view it calls
+ * or a `#(materialize)` query is built over that stored table, never from the
  * origin's raw rows. Each stored table is changed after the first run (ids
  * shifted by 100) while the origin gains a row (id 9): the extract's next
  * generation holds the stored table's rows, never the new origin row.
@@ -39,6 +39,28 @@ import {
    tempDir,
    type SpawnedServer,
 } from "../../harness/spawn_server";
+
+/**
+ * A 409's reason as 0.24.x named it, from the body: an extract's refusal
+ * answers SOURCE_REFUSED since 0.25.0, told apart by its finding
+ * (`load-table-unbuilt`, `load-table-expired`, or the extract's own code),
+ * and carries no `detail` since 0.26.0.
+ */
+function extractReasonOf(body: unknown): unknown {
+   const b = body as {
+      reason?: unknown;
+      finding?: { code?: string };
+      extract?: unknown;
+   };
+   expect(b ?? {}).not.toHaveProperty("detail");
+   if (b?.reason !== "SOURCE_REFUSED") return b?.reason;
+   const code = b.finding?.code;
+   if (code === "load-table-expired") return "EXTRACT_EXPIRED";
+   if (!b.extract) return b.reason;
+   return code === "load-table-unbuilt"
+      ? "EXTRACT_AWAITING_BUILD"
+      : "EXTRACT_REFUSED";
+}
 
 setDefaultTimeout(600_000);
 
@@ -80,7 +102,7 @@ source: e_roll is credible.table('e_roll') extend { measure: n is count() }
       reader: "e_view",
       text: `${H}source: v is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: by_id is { group_by: id; aggregate: total }
 }
 
@@ -92,7 +114,7 @@ source: e_view is credible.table('e_view') extend { measure: n is count() }
    },
    over_pq: {
       reader: "e_pq",
-      text: `${H}#@ persist
+      text: `${H}#(materialize)
 query: pq is pg.table('public.orders') -> { group_by: id; aggregate: total is amount.sum() }
 
 #(extract) into="credible.e_pq" freshness.window="1h"
@@ -128,7 +150,7 @@ source: e_iroll is credible.table('e_iroll') extend { measure: n is count() }
 `,
          "f.malloy": `${H}import "g.malloy"
 
-#@ persist
+#(materialize)
 query: pq is s -> { group_by: id; aggregate: total }
 `,
       },
@@ -145,7 +167,7 @@ source: e_ipq is credible.table('e_ipq') extend { measure: n is count() }
       reader: "e_vd",
       text: `${H}source: v is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: by__id is { group_by: id; aggregate: total }
 }
 
@@ -157,7 +179,7 @@ source: e_vd is credible.table('e_vd') extend { measure: n is count() }
    },
    over_pq_dunder: {
       reader: "e_pqd",
-      text: `${H}#@ persist
+      text: `${H}#(materialize)
 query: p__q is pg.table('public.orders') -> { group_by: id; aggregate: total is amount.sum() }
 
 #(extract) into="credible.e_pqd" freshness.window="1h"
@@ -177,49 +199,6 @@ query: e_md_extract is m__x -> { group_by: id; aggregate: total }
 source: e_md is credible.table('e_md') extend { measure: n is count() }
 `,
    },
-   // A retired storage= over each stored shape: the generated extract reads
-   // the stored table too.
-   storage_over_mat: {
-      reader: "s_mat",
-      text: `${H}#(materialize)
-source: sm is pg.table('public.orders') extend { measure: total is amount.sum() }
-
-#(materialize) storage="credible"
-source: s_mat is sm -> { group_by: id; aggregate: total }
-`,
-   },
-   storage_over_rollup: {
-      reader: "s_roll",
-      text: `${H}source: sr is pg.table('public.orders') extend {
-  #(rollup) grain=[id]
-  measure: total is amount.sum()
-}
-
-#(materialize) storage="credible"
-source: s_roll is sr -> { group_by: id; aggregate: total }
-`,
-   },
-   storage_over_view: {
-      reader: "s_view",
-      text: `${H}source: sv is pg.table('public.orders') extend {
-  measure: total is amount.sum()
-  #@ persist
-  view: by_id is { group_by: id; aggregate: total }
-}
-
-#(materialize) storage="credible"
-source: s_view is sv -> by_id
-`,
-   },
-   storage_over_pq: {
-      reader: "s_pq",
-      text: `${H}#@ persist
-query: spq is pg.table('public.orders') -> { group_by: id; aggregate: total is amount.sum() }
-
-#(materialize) storage="credible"
-source: s_pq is spq -> { select: * }
-`,
-   },
    // Its stored upstream is refused: its name= names no schema.
    refused: {
       text: `${H}#(materialize) name="no_such_schema.gone"
@@ -236,13 +215,13 @@ source: e_gone is credible.table('e_gone') extend { measure: n is count() }
    collision: {
       text: `${H}source: a__b is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: c is { group_by: id; aggregate: total }
 }
 
 source: a is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: b__c is { group_by: id; aggregate: total }
 }
 
@@ -259,13 +238,13 @@ source: e_coll is credible.table('e_coll') extend { measure: n is count() }
       files: {
          "f1.malloy": `${H}source: a__b is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: c is { where: id = 1; group_by: id; aggregate: total }
 }
 `,
          "f2.malloy": `${H}source: a is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: b__c is { where: id = 2; group_by: id; aggregate: total }
 }
 `,
@@ -287,7 +266,7 @@ source: e_cf2 is credible.table('e_cf2') extend { measure: n is count() }
    via_extend: {
       text: `${H}source: v is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: by_id is { group_by: id; aggregate: total }
 }
 
@@ -304,7 +283,7 @@ source: e_ve is credible.table('e_ve') extend { measure: n is count() }
    u_inline_ext: {
       text: `${H}source: v is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: by__id is { group_by: id; aggregate: total }
   view: w is by__id -> { group_by: id }
 }
@@ -319,7 +298,7 @@ source: e_u_inline_ext is credible.table('e_u_inline_ext') extend { measure: n i
    u_src_ext: {
       text: `${H}source: v is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: by__id is { group_by: id; aggregate: total }
   view: w is by__id -> { group_by: id }
 }
@@ -334,7 +313,7 @@ source: e_u_src_ext is credible.table('e_u_src_ext') extend { measure: n is coun
    u_nest: {
       text: `${H}source: v is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: by__id is { group_by: id; aggregate: total }
   view: w is by__id -> { group_by: id }
 }
@@ -349,7 +328,7 @@ source: e_u_nest is credible.table('e_u_nest') extend { measure: n is count() }
    u_join_inline: {
       text: `${H}source: v is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: by__id is { group_by: id; aggregate: total }
   view: w is by__id -> { group_by: id }
 }
@@ -364,7 +343,7 @@ source: e_u_join_inline is credible.table('e_u_join_inline') extend { measure: n
    u_join_src: {
       text: `${H}source: v is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: by__id is { group_by: id; aggregate: total }
   view: w is by__id -> { group_by: id }
 }
@@ -379,7 +358,7 @@ source: e_u_join_src is credible.table('e_u_join_src') extend { measure: n is co
    u_view_in_view: {
       text: `${H}source: v is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: by__id is { group_by: id; aggregate: total }
   view: w is by__id -> { group_by: id }
 }
@@ -394,7 +373,7 @@ source: e_u_view_in_view is credible.table('e_u_view_in_view') extend { measure:
    u_src_query: {
       text: `${H}source: v is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: by__id is { group_by: id; aggregate: total }
   view: w is by__id -> { group_by: id }
 }
@@ -408,7 +387,7 @@ source: e_u_src_query is credible.table('e_u_src_query') extend { measure: n is 
    },
    u_star_nest: {
       text: `${H}source: st is pg.table('public.orders') extend {
-  #@ persist
+  #(materialize)
   view: all_rows is { select: * }
 }
 
@@ -421,7 +400,7 @@ source: e_u_star_nest is credible.table('e_u_star_nest') extend { measure: n is 
    },
    u_star_join: {
       text: `${H}source: st is pg.table('public.orders') extend {
-  #@ persist
+  #(materialize)
   view: all_rows is { select: * }
 }
 source: s3 is pg.table('public.orders') extend { join_one: j is st -> all_rows on id = j.id }
@@ -437,7 +416,7 @@ source: e_u_star_join is credible.table('e_u_star_join') extend { measure: n is 
    u_inherits: {
       text: `${H}source: v is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: by__id is { group_by: id; aggregate: total }
 }
 source: other_base is pg.table('public.orders') extend {
@@ -453,7 +432,7 @@ source: e_u_inherits is credible.table('e_u_inherits') extend { measure: n is co
    },
    // A refined call of a stored query: its table answers only the query.
    u_pq_refine: {
-      text: `${H}#@ persist
+      text: `${H}#(materialize)
 query: pq is pg.table('public.orders') -> { group_by: id; aggregate: total is amount.sum() }
 
 #(extract) into="credible.e_u_pq_refine" freshness.window="1h"
@@ -479,6 +458,7 @@ type Entry = {
    sourceEntityId?: string;
    physicalTableName?: string;
    builtAt?: string;
+   generation?: number;
    dataAsOf?: string;
    extract?: { upstreams?: Record<string, unknown>[] };
 };
@@ -727,10 +707,13 @@ describe.skipIf(!url)("an extract over a stored source", () => {
             const table = stored.find(
                (e) => e.sourceEntityId === u.sourceEntityId,
             )!;
+            // A build writes its generation: never absent on either side.
+            expect(table.generation).toBeGreaterThanOrEqual(1);
             expect(u).toEqual({
                kind: "stored",
                sourceEntityId: table.sourceEntityId,
                physicalTableName: table.physicalTableName,
+               generation: table.generation,
                builtAt: table.builtAt,
             });
             // As old as the run that built the table: never newer.
@@ -802,64 +785,6 @@ describe.skipIf(!url)("an extract over a stored source", () => {
       }
    });
 
-   it("builds a retired storage= over each stored shape from the stored table", async () => {
-      const STORAGE = [
-         "storage_over_mat",
-         "storage_over_rollup",
-         "storage_over_view",
-         "storage_over_pq",
-      ];
-      const outcomes: Record<string, unknown> = {};
-      for (const pkg of STORAGE) {
-         const first = await run(pkg);
-         if (first.status !== "MANIFEST_FILE_READY") {
-            outcomes[pkg] = [first.status, first.manifest?.failures ?? {}];
-            continue;
-         }
-         const entries = Object.values(first.manifest!.entries!);
-         const extract = entries.find((e) => e.extract);
-         // Each stored table changed: ids shifted by 100.
-         for (const e of entries) {
-            if (e.extract) continue;
-            await origin.runSQL(
-               `UPDATE ${e.physicalTableName} SET id = id + 100`,
-            );
-         }
-         const second = await run(pkg);
-         let ids: number[] = [];
-         await pollUntil(async () => {
-            const answer = await query(
-               pkg,
-               `run: ${PKGS[pkg].reader} -> { group_by: id; order_by: id }`,
-            );
-            ids =
-               answer.status === 200
-                  ? (answer.rows as { id: number }[]).map((r) => Number(r.id))
-                  : [];
-            return ids.length > 0 && ids[0] > 100;
-         }, 60_000).catch(() => undefined);
-         outcomes[pkg] = {
-            status: second.status,
-            failures: second.manifest?.failures ?? {},
-            stored: (extract?.extract?.upstreams ?? []).map((u) => u.kind),
-            ids,
-         };
-      }
-      // The origin holds ids 1, 2 and 9; each stored table, shifted, holds
-      // 101, 102 and 109: the copy holds the stored rows, never the origin's.
-      for (const pkg of STORAGE) {
-         expect([pkg, outcomes[pkg]]).toEqual([
-            pkg,
-            {
-               status: "MANIFEST_FILE_READY",
-               failures: {},
-               stored: expect.arrayContaining(["stored"]),
-               ids: [101, 102, 109],
-            },
-         ]);
-      }
-   });
-
    it("builds each of two files' same-named view tables into its own extract", async () => {
       const p = await plan("coll_files");
       const nodes = p.graphs.flatMap((g) => g.nodes.flat());
@@ -911,9 +836,9 @@ describe.skipIf(!url)("an extract over a stored source", () => {
       expect(refusal?.extractFinding?.code).toBe("extract-upstream-refused");
       const answer = await query("refused", "run: e_gone -> { aggregate: n }");
       expect(answer.status).toBe(409);
-      expect((answer as { body: Record<string, unknown> }).body.reason).toBe(
-         "EXTRACT_REFUSED",
-      );
+      expect(
+         extractReasonOf((answer as { body: Record<string, unknown> }).body),
+      ).toBe("EXTRACT_REFUSED");
       expect(
          String((answer as { body: Record<string, unknown> }).body.message),
       ).toContain("reads g, a stored source the build plan refused");
@@ -1012,7 +937,8 @@ describe.skipIf(!url)("an extract over a stored source", () => {
                   materializedTableId: "g9",
                   physicalTableName: `${address}__g9`,
                   destination: "credible",
-                  extract: { generation: 9 },
+                  generation: 9,
+                  extract: {},
                },
             ],
          },
@@ -1041,6 +967,7 @@ describe.skipIf(!url)("an extract over a stored source", () => {
                {
                   sourceEntityId: stored.sourceEntityId,
                   materializedTableId: "mt-earlier",
+                  generation: 1,
                   physicalTableName: "m_built_earlier",
                },
             ],
@@ -1061,7 +988,8 @@ describe.skipIf(!url)("an extract over a stored source", () => {
                   materializedTableId: "g11",
                   physicalTableName: `${address}__g11`,
                   destination: "credible",
-                  extract: { generation: 11 },
+                  generation: 11,
+                  extract: {},
                },
             ],
             referenceManifest: [

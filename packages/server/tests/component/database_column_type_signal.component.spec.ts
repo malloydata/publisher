@@ -3,7 +3,7 @@
 
 /**
  * A database table whose column type the bind found moved outside a build
- * (a `#@ persist` source, a `#(materialize)` source and a rollup) no longer
+ * (a `#(materialize)` source, a `#(materialize)` source and a rollup) no longer
  * matches its column contract: it is left out, `incompatible`, and warned as
  * `materialization-table-incompatible`, never cast or narrowed. A table the
  * bind could not read for a transient failure is unread, never
@@ -15,8 +15,8 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { Environment } from "../../src/service/environment/environment";
+import { parsePackageName } from "../../src/service/core/identity";
 import type { ObservedColumns } from "../../src/service/materialization/domain/types";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
@@ -183,11 +183,7 @@ describe("a database table read again after a transient failure", () => {
       }
       const mz = pkg.materialization();
       // The retry's read succeeds, and finds the table as built.
-      (
-         mz as unknown as {
-            binding: Pick<typeof mz, "readDatabaseColumns">;
-         }
-      ).binding.readDatabaseColumns = async (retried) =>
+      mz.binding.readDatabaseColumns = async (retried) =>
          new Map(
             Object.keys(retried).map((id) => [
                id,
@@ -201,15 +197,15 @@ describe("a database table read again after a transient failure", () => {
       });
       const reasonOf = (name: string) =>
          mz.serveVerdicts().find((v) => v.sourceName === name)?.reason;
-      expect(mz.hasUnreadDatabaseTables()).toBe(true);
+      expect(mz.binding.hasUnreadDatabaseTables()).toBe(true);
       // A transient read failure is the worker's, never the table's.
       expect(reasonOf("daily")).not.toBe("incompatible");
       expect(reasonOf("orders")).toBe("incompatible");
       const deadline = Date.now() + 10_000;
-      while (mz.hasUnreadDatabaseTables() && Date.now() < deadline) {
+      while (mz.binding.hasUnreadDatabaseTables() && Date.now() < deadline) {
          await new Promise((r) => setTimeout(r, 100));
       }
-      expect(mz.hasUnreadDatabaseTables()).toBe(false);
+      expect(mz.binding.hasUnreadDatabaseTables()).toBe(false);
       expect(reasonOf("daily")).not.toBe("incompatible");
       expect(idOf.daily).toBeDefined();
    });

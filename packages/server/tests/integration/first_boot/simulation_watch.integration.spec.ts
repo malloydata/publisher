@@ -89,9 +89,10 @@ describe("simulated materialization's watched environments at startup", () => {
       ).toBe(true);
       expect(server.stderr()).toContain("PUBLISHER_READY");
       expect(server.stderr()).not.toContain("PUBLISHER_INIT_FAILED");
-      const status = await fetch(`${server.baseUrl}/api/v0/watch-mode/status`);
-      expect(((await status.json()) as { enabled: boolean }).enabled).toBe(
-         true,
-      );
+      const status = await fetch(`${server.baseUrl}/api/v0/status`);
+      expect(
+         ((await status.json()) as { watchedEnvironment?: string })
+            .watchedEnvironment,
+      ).toBe("sim");
    });
 });

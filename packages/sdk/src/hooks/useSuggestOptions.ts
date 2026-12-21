@@ -299,6 +299,13 @@ export function useSuggestOptions(
     * quoted on a `viewer` server, written as given otherwise.
     */
    quoteNames?: boolean,
+   /**
+    * Send every suggest with `includeHiddenFilesAndSources`, for a page that
+    * reads a file the package's `index.malloy` hides: without it the server
+    * refuses the file, and every picker on that page says its options are
+    * unavailable. Absent, the request and its cache key are as before.
+    */
+   includeHiddenFilesAndSources?: boolean,
 ): {
    options: Map<string, string[]>;
    isLoading: boolean;
@@ -361,6 +368,9 @@ export function useSuggestOptions(
          // Quoted names are a different query: a list fetched before /status
          // said viewer is asked again, quoted. The default key is unchanged.
          ...(quoteSuggestNames ? ["quoteNames"] : []),
+         // A hidden file's list is read with the flag, so it never answers a
+         // plain read of the same path. Last, so no other key changes shape.
+         ...(includeHiddenFilesAndSources ? ["off-surface"] : []),
       ];
       const run = async (
          search: string | undefined,
@@ -394,7 +404,7 @@ export function useSuggestOptions(
                     versionId,
                     givens,
                  },
-            undefined,
+            includeHiddenFilesAndSources ? true : undefined,
             // versionId: carried in the body.
             undefined,
             { signal },

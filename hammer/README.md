@@ -117,13 +117,27 @@ forever. Write the second. Put the investigation in a `## Note`.
 ## Red scenarios, and why there is no `bug-report` tag
 
 A scenario may assert a rule the Publisher does **not yet** meet. Tag it
-`known-red`: it fails on purpose, and the fix turns it green.
+`known-red`, and mark the steps whose checks fail on purpose with the `known-red`
+header attribute: `## Query rollup (again, known-red)` marks every check the
+step records, `## Publish (known-red=upstreams)` only those whose name contains
+`upstreams`. Mark only what the open bug breaks; every other check in the
+scenario stays enforced, so a regression in it still fails the run. A tagged
+scenario that marks nothing, a mark without the tag, and `known-red=` with no
+substring (which would match every check) are refused at load.
+
+A mark never covers the harness's own guards. A query that errors throws, so
+the scenario reports FAIL whatever its marks say, and a marked step that
+asserts nothing still records `step "<kind>" asserted nothing` as an enforced
+check.
 
 The runner treats that as a first-class status, not a convention:
 
-- it reports **KRED** rather than FAIL, and **does not fail the run** — so a suite
-  carrying known debt can still be green, which is what makes it usable as a gate;
-- a known-red that **passes** reports **FIXED** and _does_ fail the run. The rule
+- when only marked checks fail it reports **KRED** rather than FAIL, and **does
+  not fail the run** — so a suite carrying known debt can still be green, which
+  is what makes it usable as a gate;
+- an unmarked check that fails, or a scenario that **throws**, reports **FAIL**
+  and fails the run: the tag covers the marked checks failing, not anything else;
+- a known-red whose marked checks all **pass** reports **FIXED** and _does_ fail the run. The rule
   now holds and the tag has become a lie — which is exactly how a fix lands
   without anyone remembering to retire the scenario;
 - they get their own report block with ages, taken from `## Note (since=…)`, and
@@ -145,8 +159,9 @@ deliberately no `bug-report` tag, because it would license the rotting kind.
 - **Topic** — `serve-correctness`, `security`, `eligibility`, `lifecycle`, … What
   area this is about. Free-form; used by `--tags` and for grouping the report.
 - **Status** — how to read a result:
-   - `known-red` — asserts a rule not yet met. Expected to fail; reported KRED and
-     excluded from the exit code, but FIXED (and failing) if it starts passing.
+   - `known-red` — asserts a rule not yet met. Its `(known-red)` steps' checks are
+     expected to fail; reported KRED and excluded from the exit code, but FIXED
+     (and failing) once they pass, and FAIL if any other check fails.
    - `needs-attention` — passes, but carries an open question. Surfaced in the
      report's **⚠ needs attention** block along with the `## Note`.
 
@@ -329,14 +344,18 @@ job writes to its summary.
 `bun hammer/upgrade/run.ts` checks that a release's stored state survives an
 upgrade to this checkout. The last released server (npm's `latest`, or
 `--from <version>`) builds the fixture package in `hammer/upgrade/fixture`
-(`#@ persist`, `#(materialize)` and a `#(rollup)` in the Postgres warehouse,
-and `#@ persist` and `#(materialize)` in DuckDB), the source data changes, and
-the answers are recorded. This checkout's build then starts on the same server
+(named and unnamed `#(materialize)` and a `#(rollup)` in the Postgres
+warehouse, and named and unnamed `#(materialize)` in DuckDB), the source data
+changes, and the answers are recorded. This checkout's build then starts on the same server
 root and data and must load cleanly, answer every probe from the same tier
 with the same rows, read every run record and manifest, and build again. It
 reuses this harness's Postgres, server and REST helpers, and its header lists
 the differences between releases it deliberately does not assert on.
-`nightly.yml` runs it every night; with `HAMMER_LOG_DIR` set it writes
+It is a release gate: `release-gates.yml` runs it (`upgrade-test.yml`) on
+`main` as it moves and marks each commit it tests `publisher/upgrade`, and a
+release takes no commit without a passing mark (unless an admin releases past
+the gates with `skip_gates`). `store-migrations.yml` runs it
+on a pull request that changes the store. With `HAMMER_LOG_DIR` set it writes
 `upgrade-report.json`, which `bun hammer/upgrade/summary.ts` renders.
 
 ## Each scenario is a clean room

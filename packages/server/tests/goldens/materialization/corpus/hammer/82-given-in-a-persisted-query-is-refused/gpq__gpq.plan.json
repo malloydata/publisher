@@ -1,17 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"inside\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
-        "model": "gpq.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"gpq_inside\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "inside"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -44,7 +33,6 @@
         "persist": {
           "name": "gpq_inside"
         },
-        "persistSynonym": true,
         "sourceID": "inside@<hammer>/gpq/gpq.malloy",
         "sourceName": "inside",
         "storedColumns": [

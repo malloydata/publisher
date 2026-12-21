@@ -28,15 +28,13 @@ import {
 } from "bun:test";
 import mysql from "mysql2/promise";
 import type { components } from "../../../src/api";
-import { escapeSQL } from "../../../src/service/duckdb_session_setup";
+import { escapeSQL } from "../../../src/service/duckdb/duckdb_session_setup";
 import { describeExtractColumns } from "../../../src/service/extracts/describe_extract";
 import type { PlannedExtract } from "../../../src/service/materialization/domain/extract_generation";
 import { checkExtractInstructions } from "../../../src/service/materialization/domain/extract_instructions";
 import type { ManifestEntry } from "../../../src/service/materialization/domain/types";
-import {
-   buildExtracts,
-   type ExtractBuildContext,
-} from "../../../src/service/materialization/run/extract_build";
+import { type ExtractBuildContext } from "../../../src/service/materialization/run/extract_build";
+import { buildExtracts } from "../../../src/test_helpers/extract_builds";
 import type { OriginDescribe } from "../../../src/service/materialization/host";
 import { tempDir } from "../../harness/spawn_server";
 
@@ -366,6 +364,7 @@ describe.skipIf(!mysqlUrl)("a MySQL extract origin", () => {
             },
          });
          context = {
+            owner: "e1/pkg",
             environment: {
                getApiConnection: (name) => {
                   if (name === "my") {
@@ -458,13 +457,13 @@ describe.skipIf(!mysqlUrl)("a MySQL extract origin", () => {
                      ? base.physicalTableName
                      : `${p.address}__g${generation}`,
                   destination: "credible",
+                  generation,
                   extract: {
-                     generation,
                      ...(base
                         ? {
                              mode: "incremental" as const,
                              base: {
-                                generation: base.extract!.generation,
+                                generation: base.generation!,
                                 entry: base,
                              },
                           }

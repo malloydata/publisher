@@ -50,15 +50,18 @@ BRAND = "dimension:order_items:brand"
 
 
 class Labels(unittest.TestCase):
-    def test_the_case_and_every_target_are_merged_and_a_repeat_counts_once(self):
-        case = {"qid": "q", "expectedEntities": {"required": [SALES], "requiredAnyOf": [[CAT, PCAT]]},
+    def test_every_target_and_the_route_needs_are_merged_and_a_repeat_counts_once(self):
+        # The case's own expectedEntities is not read: what an answer needs is its routes'.
+        case = {"qid": "q", "expectedEntities": {"required": [BRAND]},
                 "searchTargets": [
                     {"target_type": "measure", "search_text": "x",
                      "expectedEntities": {"required": [SALES], "acceptable": [MARGIN]}},
                     {"target_type": "dimension", "search_text": "y",
                      "expectedEntities": {"requiredAnyOf": [[PCAT, CAT], [SALES]]}}]}
-        self.assertEqual(rr.labels_of(case), {"required": [SALES], "requiredAnyOf": [[CAT, PCAT]],
+        self.assertEqual(rr.labels_of(case), {"required": [SALES], "requiredAnyOf": [[PCAT, CAT]],
                                               "acceptable": [MARGIN]})
+        self.assertEqual(rr.labels_of(case, [SALES, CAT]),
+                         {"required": [SALES, CAT], "requiredAnyOf": [[PCAT, CAT]], "acceptable": [MARGIN]})
 
     def test_problems_name_the_case_the_target_and_the_fix(self):
         """The targets go through import_cases' validator, the one check for searchTargets."""
@@ -78,6 +81,42 @@ class Labels(unittest.TestCase):
     def test_a_target_with_no_text_is_valid(self):
         case = {"qid": "q", "searchTargets": [{"target_type": "source"}]}
         self.assertEqual(rr.case_problems(case), [])
+
+
+class Routes(unittest.TestCase):
+    """What the question's answer needs is its closest route's needs on the served model version."""
+
+    BODY = payload(SALES)
+
+    def line(self, **over):
+        return {"qid": "q1", "missing": [], "routes": [
+            {"needs": [SALES, CAT], "state": "reproduces"}, {"needs": [SALES, BRAND, MARGIN], "state": "reproduces"}],
+            **over}
+
+    def score(self, routes):
+        case = a_case(required=[SALES])
+        args = rr.request_for(case, {"environment": "e", "package": "p"})
+        return rr.score(case, rr.call_event("q1", args, self.BODY, None), routes)
+
+    def test_a_need_of_the_closest_route_that_did_not_come_back_is_missing(self):
+        row = self.score(self.line())
+        self.assertEqual(row["route_search"]["status"], "never")
+        self.assertEqual(row["route_search"]["missing"], [CAT])
+        self.assertEqual((row["n_required"], row["recall_exact"]), (2, 0.5))
+
+    def test_a_definition_the_model_lacks_has_no_route_and_adds_no_need(self):
+        row = self.score(self.line(routes=[], missing=[{"term": "summer", "why": "no field"}]))
+        self.assertEqual(row["route_search"]["status"], "no_route")
+        self.assertEqual((row["n_required"], row["recall_exact"]), (1, 1.0))
+
+    def test_no_routes_line_scores_the_targets_own_labels_alone(self):
+        row = self.score(None)
+        self.assertIsNone(row["route_search"])
+        self.assertEqual((row["n_required"], row["recall_exact"]), (1, 1.0))
+
+    def test_the_summary_counts_each_status(self):
+        rows = [self.score(self.line()), self.score(None)]
+        self.assertEqual(rr.summarize(rows, 0)["routes"], {"never": 1})
 
 
 class Request(unittest.TestCase):
@@ -157,11 +196,11 @@ class Score(unittest.TestCase):
         self.assertEqual((row["recall_exact"], row["recall"]), (1.0, 1.0))
         self.assertEqual(row["precision"], 0.5)          # products card + products.category
 
-    def test_the_same_name_under_another_source_is_credited_but_not_exact(self):
+    def test_the_same_name_under_another_source_is_not_delivered(self):
         row = scored(a_case(required=[CAT]), payload("dimension:inventory:category"))
-        self.assertEqual(row["recall"], 1.0)
+        self.assertEqual(row["recall"], 0.0)
         self.assertEqual(row["recall_exact"], 0.0)
-        self.assertEqual(row["delivery"], {CAT: "alias"})
+        self.assertEqual(row["delivery"], {CAT: "missing"})
 
     def test_a_case_with_no_label_has_no_recall_and_still_counts_what_came_back(self):
         row = scored(a_case(), payload(BRAND))
@@ -478,6 +517,72 @@ class EndToEnd(unittest.TestCase):
         run = json.loads((self.d / "work" / "runs" / "r1" / "run.json").read_text())
         self.assertEqual((run["getContextUrl"], run["caseScopes"], run["target"]), (self.url, True, "platform"))
 
+    def platform_run(self, label: str, *extra: str) -> tuple[dict, str]:
+        StubMcp.rest = True
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                code = rr.main(["--set", str(self.d), "--get-context-url", self.url, "--environment", "org",
+                                "--package", "pk", "--label", label, *extra])
+        finally:
+            StubMcp.rest = False
+        self.assertEqual(code, 0)
+        return json.loads((self.d / "work" / "runs" / label / "run.json").read_text()), out.getvalue()
+
+    def test_a_host_that_names_no_model_is_recorded_as_naming_none_and_its_fallbacks_are_counted(self):
+        # A hosted answer: no `retrieval`, no `retrieval_model`, no `judge_model`, and `ranking: search`.
+        StubMcp.body = {**payload(SALES, BRAND, retrieval=None), "ranking": "search"}
+        run, _ = self.platform_run("r1")
+        self.assertEqual((run["retrievalMode"], run["retrievalModel"], run["retrievalJudgeModel"],
+                          run["rankingFallback"]), ("unreported", None, None, 2))
+        events = ledger.read_jsonl(self.d / "work" / "runs" / "r1" / "events.jsonl")
+        self.assertEqual({e.get("judge_model") for e in events}, {None})
+        # A server that names its models: both are pinned, and nothing fell back.
+        StubMcp.body = {**payload(SALES), "retrieval_model": "e@512", "judge_model": "m", "ranking": "relevance"}
+        run, _ = self.platform_run("r2")
+        self.assertEqual((run["retrievalModel"], run["retrievalJudgeModel"], run["rankingFallback"]),
+                         ("e@512", "m", 0))
+
+    def test_a_platform_replay_reads_routes_by_routes_model_and_says_when_it_cannot(self):
+        (self.d / "routes.jsonl").write_text(json.dumps(
+            {"qid": "q1", "model": "abc123", "missing": [],
+             "routes": [{"needs": [SALES, CAT], "state": "reproduces"}]}) + "\n")
+        run, said = self.platform_run("r1")
+        self.assertEqual(run["routeScoring"], rr.ROUTES_SKIPPED)
+        self.assertIsNone(run["routesModel"])
+        self.assertIn(rr.ROUTES_SKIPPED, said)
+        run, said = self.platform_run("r2", "--routes-model", "abc123")
+        self.assertEqual(run["routesModel"], "abc123")
+        self.assertNotIn("routeScoring", run)
+        self.assertNotIn(rr.ROUTES_SKIPPED, said)
+        rows = {r["qid"]: r for r in ledger.read_jsonl(self.d / "work" / "runs" / "r2" / "results.jsonl")}
+        self.assertEqual(rows["q1"]["route_search"]["missing"], [CAT])
+
+    def test_a_routes_model_that_scores_nothing_or_is_not_the_served_one_is_refused(self):
+        """A hash the set holds no routes for scored no case by its routes, yet the run named it; a hash other than
+        the one a local server serves scored by another model's routes. A local replay names the served one."""
+        import argparse
+        (self.d / "routes.jsonl").write_text(json.dumps(
+            {"qid": "q1", "model": "abc123", "missing": [], "routes": [{"needs": [SALES], "state": "reproduces"}]}) + "\n")
+        ns = lambda **kw: argparse.Namespace(**{"set_dir": self.d, "target": "platform", "get_context_url": None,  # noqa: E731
+                                                "publisher": None, "environment": "e", "package": "p",
+                                                "routes_model": None, **kw})
+        with self.assertRaisesRegex(SystemExit, "names no model version the set holds routes for.*abc123"):
+            rr.routes_of_served(ns(routes_model="nope"))
+        with unittest.mock.patch.object(rr.pin_rules, "served_pins", return_value={"packageSha": "abc123"}):
+            local = ns(target="local", publisher="http://x")
+            got, skipped, model = rr.routes_of_served(local)
+            self.assertEqual((sorted(got), skipped, model), (["q1"], None, "abc123"))
+            # Served Z, routes only for other versions: nothing is route-scored, so the run names no version and
+            # says why.
+            unittest.mock.patch.object(rr.pin_rules, "served_pins", return_value={"packageSha": "zzz"}).start()
+            got, skipped, model = rr.routes_of_served(local)
+            unittest.mock.patch.stopall()
+            self.assertEqual((got, skipped, model),
+                             ({}, "route scoring skipped: the set holds no routes for the served content hash zzz", None))
+            with self.assertRaisesRegex(SystemExit, "is not the model version the server serves \\(abc123\\)"):
+                rr.routes_of_served(ns(target="local", publisher="http://x", routes_model="other"))
+
     def test_a_platform_target_version_is_sent_in_the_scope(self):
         StubMcp.rest = True
         try:
@@ -491,6 +596,25 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(StubMcp.seen[0][1]["scopes"][0]["version"], "1.0.0")
         run = json.loads((self.d / "work" / "runs" / "r1" / "run.json").read_text())
         self.assertEqual(run["packageVersion"]["id"], "1.0.0")
+
+    def test_the_gate_under_case_scopes_probes_a_cases_own_scope(self):
+        # No --environment or --package: each case names its own. The gate's
+        # probe used to send scopes [{"environment": None, "package": None}],
+        # which a server refuses, so the gate waited out its stall window.
+        cases = [dict(a_case("q1", required=[SALES]), scope={"environment": "org", "package": "pk"})]
+        (self.d / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = rr.main(["--set", str(self.d), "--mcp-url", self.url, "--target", "platform",
+                            "--case-scopes", "--label", "r1", "--ready-pause", "0", "--ready-stall", "0"])
+        self.assertEqual(code, 0)
+        self.assertEqual([args["scopes"] for _, args in StubMcp.seen[:2]],
+                         [[{"environment": "org", "package": "pk"}]] * 2)
+
+    def test_limit_zero_selects_no_case_as_in_an_answer_run(self):
+        with self.assertRaises(SystemExit) as e, contextlib.redirect_stdout(io.StringIO()):
+            self.run_main("--limit", "0")
+        self.assertEqual(str(e.exception), "no cases selected (--limit 0)")
+        self.assertEqual(StubMcp.seen, [])
 
     def test_case_scopes_refuses_a_case_without_one(self):
         with self.assertRaises(SystemExit) as e, contextlib.redirect_stdout(io.StringIO()):
@@ -506,7 +630,7 @@ class EndToEnd(unittest.TestCase):
     def test_retrieval_that_stops_ranking_mid_run_is_an_error_not_a_miss(self):
         StubMcp.first = [payload(SALES), payload(SALES)]        # the two gate probes
         StubMcp.body = {"retrieval": "indexing", "sources": []}
-        # Its only case errored, so the replay measured nothing: aborted, exit 1.
+        # Its only case errored, more than half of them: incomplete, exit 1.
         self.assertEqual(self.run_main("--only", "q1"), 1)
         out = self.d / "work" / "runs" / "r1"
         row = ledger.read_jsonl(out / "results.jsonl")[0]
@@ -515,7 +639,7 @@ class EndToEnd(unittest.TestCase):
         s = json.loads((out / "summary.json").read_text())
         self.assertEqual((s["errors"], s["scored"], s["recall_exact"]), (1, 0, None))
         run = json.loads((out / "run.json").read_text())
-        self.assertEqual((run["retrievalMode"], run["status"]), ("unavailable", "aborted"))
+        self.assertEqual((run["retrievalMode"], run["status"]), ("unavailable", "incomplete"))
 
     def test_a_slice_runs_only_its_cases_and_run_json_records_what_it_resolved_to(self):
         (self.d / "slices.json").write_text('{"one": {"qids": ["q2"]}}')

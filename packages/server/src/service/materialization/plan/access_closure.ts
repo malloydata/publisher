@@ -22,7 +22,7 @@
  * query's source, and transitively, each of theirs.
  */
 
-import { readsAGiven } from "../../probe_compiler";
+import { readsAGiven } from "../../model/probe_compiler";
 import { EVERY_SOURCE } from "../domain/compiled_build_plan";
 import { irCarriesAGate } from "./materialization_eligibility";
 
@@ -80,7 +80,6 @@ export function collectAccessReads(contents: unknown, out: Set<string>): void {
    const keys = new Map(entries.map(([name, def]) => [name, keyOf(name, def)]));
    // A name the contents do not hold cannot be followed: fail closed.
    const byName = (name: string): string => keys.get(name) ?? EVERY_SOURCE;
-   // Each definition's direct dependencies, by its key.
    const direct = new Map<string, Set<string>>();
    const access: Set<string>[] = [];
    for (const [name, def] of entries) {

@@ -57,6 +57,8 @@ describe("deleteMaterialization", () => {
             getApiConnection: () => ({ name: "lake", type: "duckdb" }),
             getEnvironmentName: () => "env",
             getEnvironmentPath: () => "/test",
+            withPackageLock: async (_n: string, fn: () => Promise<unknown>) =>
+               fn(),
             // What the rebind read binds: database always, storage= when
             // the read returns it.
             rebindPackageFromStore: async (
@@ -406,7 +408,12 @@ describe("table drop telemetry", () => {
 
    it("meters a failed drop as outcome=failure", async () => {
       // The drop is best-effort: a failure is metered but never surfaces.
-      await dropOrders(sinon.stub().rejects(new Error("drop boom")));
+      // The ownership probe reads (a probe it cannot read owes the drop
+      // instead, reclaim_unread_ownership.spec.ts); the DROP fails.
+      const runSQL = sinon.stub();
+      runSQL.resolves({ rows: [] });
+      runSQL.withArgs(sinon.match(/^DROP/)).rejects(new Error("drop boom"));
+      await dropOrders(runSQL);
 
       expect(
          await harness.collectCounter(DROP_COUNTER, { outcome: "failed" }),

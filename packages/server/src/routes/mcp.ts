@@ -1,14 +1,15 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { createMcpHandler } from "@modelcontextprotocol/server";
+import { toNodeHandler } from "@modelcontextprotocol/node";
 import cors from "cors";
 import express from "express";
 import { getMcpCorsOrigins } from "../config";
-import { registerHealthEndpoints } from "../health";
+import { registerHealthEndpoints } from "../service/server_root/health";
 import { logger } from "../logger";
 import { initializeMcpServer } from "../mcp/server";
-import type { McpServices } from "../app_services";
+import type { McpServices } from "./app_services";
 import type { PackageUrlScope } from "../mcp/package_scope";
 
 export const MCP_ENDPOINT = "/mcp";
@@ -57,36 +58,28 @@ export function createMcpApp(services: McpServices): express.Express {
 
       try {
          if (req.method === "POST") {
-            const transport = new StreamableHTTPServerTransport({
-               sessionIdGenerator: undefined,
-            });
-
-            transport.onclose = () => {
-               logger.debug("[MCP] Stateless transport closed");
-            };
-            transport.onerror = (err: Error) => {
-               logger.error(
-                  `[MCP Transport Error] Stateless transport error:`,
-                  {
-                     error: err,
-                  },
-               );
-            };
-
-            const requestMcpServer = initializeMcpServer(services, scope);
-            await requestMcpServer.connect(transport);
-
-            res.on("close", () => {
-               logger.debug("[MCP] Response closed; closing transport");
-               transport.close().catch((err) => {
-                  logger.error(
-                     "[MCP Transport Error] Error closing stateless transport on response close:",
-                     { error: err },
-                  );
+            const onerror = (error: Error) => {
+               logger.error("[MCP Transport Error] Stateless transport error", {
+                  error,
                });
-            });
-
-            await transport.handleRequest(req, res, req.body);
+            };
+            const handler = createMcpHandler(
+               ({ era }) => {
+                  const server = initializeMcpServer(services, scope);
+                  if (era === "modern") {
+                     // Each request has its own handler and cannot receive
+                     // list-change events from other requests.
+                     server.server.registerCapabilities({
+                        prompts: { listChanged: false },
+                        resources: { listChanged: false },
+                        tools: { listChanged: false },
+                     });
+                  }
+                  return server;
+               },
+               { onerror },
+            );
+            await toNodeHandler(handler, { onerror })(req, res, req.body);
          } else if (req.method === "GET" || req.method === "DELETE") {
             logger.warn(
                `[MCP Transport Warn] Method Not Allowed in Stateless Mode: ${req.method}`,

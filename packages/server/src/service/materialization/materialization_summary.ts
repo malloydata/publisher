@@ -10,6 +10,7 @@
  * Pure: it reads what its caller hands it and computes no verdict itself.
  */
 
+import { queryNameOfBuildName } from "./domain/table_name";
 import type { components } from "../../api";
 import {
    extractFindingOf,
@@ -19,10 +20,10 @@ import type { PersistedViewName, RefusedRollup } from "./domain/package_plan";
 import {
    isPersistedQuerySourceID,
    isRollupOrigin,
-   originOf,
+   viewSubject,
 } from "./domain/table_plans";
 import type { BuildPlan } from "./domain/types";
-import type { ServeVerdict } from "./serve/serve_verdict";
+import { type ServeVerdict, verdictReasonFacts } from "./serve/serve_verdict";
 
 export type MaterializationSummary =
    components["schemas"]["MaterializationSummary"];
@@ -78,18 +79,6 @@ export interface MaterializationSummaryInput {
 export function extractBoundKey(target: string, address: string): string {
    return `${target.toLowerCase()}\u0000${address}`;
 }
-
-/**
- * The `live` verdicts no build changes, judged on an item with no table: a
- * connection that cannot hold it, the served copy switched off, an upstream
- * that cannot be read. A run skips such an item, so it is `not_buildable`,
- * never `awaiting_build`.
- */
-const UNBUILDABLE_REASONS: ReadonlySet<string> = new Set([
-   "connection_cannot_hold_table",
-   "materialization_off",
-   "upstream_unread",
-]);
 
 const FAILED_FIX =
    "Fix what the failure names, then build again (POST …/materializations, or the CLI).";
@@ -183,11 +172,11 @@ function identityOf(
          name: view.viewName,
          kind: "view",
          source: view.sourceName,
-         queries: [`${view.sourceName} -> ${view.viewName}`],
+         queries: [viewSubject(view)],
       };
    }
    if (isPersistedQuerySourceID(sourceID) || origin === "query") {
-      const name = planName.replace(/__query$/, "");
+      const name = queryNameOfBuildName(planName);
       return { name, kind: "query", queries: [name] };
    }
    if (isRollupOrigin(origin) || rollup) {
@@ -202,10 +191,9 @@ function identityOf(
       };
    }
    if (origin === "view") return { name: planName, kind: "view" };
-   const kind = originOf(origin as "persist" | "materialize" | null);
    return {
       name: planName,
-      kind: kind === "materialize" ? "materialize" : "persist",
+      kind: "materialize",
       queries: [planName],
    };
 }
@@ -263,6 +251,35 @@ function plannedItem(
       serves: servesOf(refusedAtBind, verdict, !!failure),
       ...whyOf(state, verdict, failure),
       ...(facts.length > 0 && { facts }),
+      ...freshnessOf(verdict),
+   };
+}
+
+/** A planned table's freshness status, as its verdict carries it. */
+function freshnessOf(
+   verdict: ServeVerdict | undefined,
+): Pick<
+   MaterializationItem,
+   | "freshnessWindow"
+   | "freshnessOrigin"
+   | "freshnessState"
+   | "nextDueAt"
+   | "lastSkipReason"
+> {
+   if (!verdict) return {};
+   const {
+      freshnessWindow,
+      freshnessOrigin,
+      freshnessState,
+      nextDueAt,
+      lastSkipReason,
+   } = verdict;
+   return {
+      ...(freshnessWindow !== undefined && { freshnessWindow }),
+      ...(freshnessOrigin !== undefined && { freshnessOrigin }),
+      ...(freshnessState !== undefined && { freshnessState }),
+      ...(nextDueAt !== undefined && { nextDueAt }),
+      ...(lastSkipReason !== undefined && { lastSkipReason }),
    };
 }
 
@@ -280,7 +297,7 @@ function stateOf(facts: {
    if (
       verdict?.verdict === "live" &&
       verdict.reason !== undefined &&
-      UNBUILDABLE_REASONS.has(verdict.reason)
+      verdictReasonFacts(verdict.reason)?.unbuildable
    ) {
       return "not_buildable";
    }

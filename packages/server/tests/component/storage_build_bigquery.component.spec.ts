@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import { storageDestinationRoot } from "../../src/service/connection_config";
+import { storageDestinationRoot } from "../../src/service/connections/connection_config";
 import { buildGeneration } from "../../src/service/materialization/run/materialization_build_session";
 
 /**

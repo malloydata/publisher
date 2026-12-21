@@ -105,7 +105,7 @@ is a Console convenience.
   **Done**, which returns to the report. The page under it stays the report as it reads. On a grid
   report, drag a tile by its heading or its padding to place it in any cell, or move the selected one
   with Option/Alt and the arrows (a step into the tile beside it
-  swaps the two), drag any edge or corner to resize it (the cursor turns to a two-headed arrow over an edge and a
+  swaps the two; on a report whose tiles flow, the arrows move it one place earlier or later), drag any edge or corner to resize it (the cursor turns to a two-headed arrow over an edge and a
   diagonal one over a corner; a label says what it will snap to; double-click the bottom edge to fit the
   result again), and set its chart and clickable cells, or duplicate it,
   from its **⋯** menu; on a linear report, drag tiles into a new order and use the **+** on a tile to
@@ -172,6 +172,14 @@ is a Console convenience.
   versions, in the environment the server watches (`--watch-env`). A package with no versions that
   is not watched shows only what it publishes. A published version shows only what it publishes, and a hidden file there says
   it is not on the published surface. The Code view runs nothing.
+- **Work on a private file** — in a package you can edit (the same rule), the **Model** view of a
+  file `index.malloy` does not export works as it does for a published file: it lists the file's
+  sources and runs their views and queries. A line above it says the file is private to the
+  package, and links to the published sources that people and agents outside it query through
+  `index.malloy`. `#(authorize)` and access filters still apply to every query. Discovery is
+  unchanged: `get_context` and the package's listing for everyone else still show only what
+  `index.malloy` publishes. In a published version, or a package the server does not watch, the
+  Model view of a hidden file answers the server's 404, as before.
 - **Read a legacy notebook** — a `.malloynb` in a package renders as a linear report: its markdown,
   and its query cells run inline, including `# dashboard` views (KPI tiles + nested charts). The
   format is deprecated and the bundled examples no longer ship one, but the viewer stays for packages

@@ -29,13 +29,15 @@
  * on real compiled queries.
  */
 
-import { parseSourceID } from "../../source_identity";
-import { recordedTimezoneOf } from "../../governance/ir/compiled_model";
+import { verdictReasonFacts } from "./serve_verdict";
+import { fieldAt, isAggregateExpression } from "../../model/ir/fields";
+import { parseSourceID } from "../../core/source_identity";
+import { recordedTimezoneOf } from "../../model/ir/compiled_model";
 import type { components } from "../../../api";
-import type { ConsideredVariant } from "../../query_router";
+import type { ConsideredVariant } from "../../query/query_router";
 import type { FreshnessManifest } from "../domain/types";
 import type { TableOrigin } from "../domain/table_plans";
-import { forEachFieldPath } from "../../governance/ir/array_query";
+import { forEachFieldPath } from "../../model/ir/array_query";
 import { declineOfCode } from "../domain/leg_decline";
 
 export type ApiQueryPath = components["schemas"]["QueryPath"];
@@ -163,7 +165,7 @@ interface TableState {
    kind: "materialized" | "rollup" | "view" | "query";
    /** The mechanism that declared it, when known. */
    origin?: TableOrigin;
-   /** Built and bound, but withheld by its freshness window. */
+   /** Built and bound, but withheld: past its freshness bound. */
    stale: boolean;
    /** Not bound to the package at all. */
    unbuilt: boolean;
@@ -196,12 +198,11 @@ export interface QueryPathInput {
     */
    freshDatabase?: ReadonlySet<string>;
    /**
-    * The content addresses withdrawn because an upstream they were built
-    * from could not be read (`Snapshot.withdrawnUnread`): left out of the
-    * fresh sets, but not stale, so named `NOT_SERVED` with code
-    * `upstream_unread`.
+    * The tables read past their freshness window and within their bound at
+    * the pin, by content address (docs/inputs.md, §5): one that answers is
+    * marked `stale` on `servedBy`.
     */
-   withdrawnUnread?: ReadonlySet<string>;
+   staleTables?: ReadonlySet<string>;
    /** This model's served copy bindings, and the fresh subset of them. */
    storage: {
       all: readonly ServedCopyTable[];
@@ -217,6 +218,11 @@ export interface QueryPathInput {
    considered: readonly ConsideredVariant[];
    /** For a served copy answer: the bindings whose tables the routed query read. */
    storageTablesRead?: readonly ServedCopyTable[];
+   /**
+    * For a rollup answer: the other stored tables its variant read (a joined
+    * side), each of which marks the answer stale when past its window.
+    */
+   rollupTablesRead?: readonly ServedCopyTable[];
    /**
     * The `sourceID`s the queried source's own `%{}` embeds read, when it is
     * a `.sql()` source (`ownSqlEmbedReach`): the tables of a union it reads
@@ -291,7 +297,7 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
    // Computed once per report.
    const freshStorage = new Set(input.storage.fresh.map((b) => b.tablePath));
    const tables = tablesFor(input, onChain, freshStorage, !!storageDecision);
-   const tally = pathTally(input.withdrawnUnread, input.isVisibleSource);
+   const tally = pathTally(input.staleTables, input.isVisibleSource);
 
    const viewAnswer = viewTableDecision(input, tally, decided, onChain);
    if (viewAnswer) return viewAnswer;
@@ -314,6 +320,11 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
       storageAnswered,
    );
    const { considered, skipped, markUsed, skip } = tally;
+   // A table the served copy read (its decision names the table) is built,
+   // whatever the catalog this report reads says: it is never NOT_BUILT.
+   const servedCopyRead = (t: TableState) =>
+      t.tableId !== undefined &&
+      storageDecision?.tableIds?.includes(t.tableId) === true;
 
    // Database `#@ persist`: Malloy substitutes the bound table into whatever
    // runnable answered, unless a stored variant replaced the source.
@@ -324,7 +335,13 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
       // table did not answer, and is named rather than dropped.
       let gateNamed = false;
       for (const t of tables) {
-         if (t.kind !== "materialized" || t.unbuilt || t.binding) continue;
+         if (
+            t.kind !== "materialized" ||
+            (t.unbuilt && !servedCopyRead(t)) ||
+            t.binding
+         ) {
+            continue;
+         }
          if (t.stale) {
             skip(t, "STALE");
          } else if (!answered && readByRun(input, t)) {
@@ -378,7 +395,21 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
       }
    }
 
-   for (const t of tables) if (t.unbuilt) skip(t, "NOT_BUILT");
+   for (const t of tables) {
+      if (t.unbuilt && !servedCopyRead(t)) skip(t, "NOT_BUILT");
+   }
+
+   // Stale is a fact of every table the answer read, not only the one
+   // `servedBy` names: a joined side, or a second `%{}` embed.
+   if (!input.runFailed) {
+      for (const id of input.databaseRead ?? []) tally.noteRead(id);
+      for (const b of [
+         ...(input.storageTablesRead ?? []),
+         ...(input.rollupTablesRead ?? []),
+      ]) {
+         tally.noteRead(stateOfBinding(input, b, freshStorage).tableId);
+      }
+   }
 
    const warnings = applyServeVerdicts(considered, skipped, input);
    // A gate's skip never names what the gate reads, and a grain dimension may
@@ -413,6 +444,11 @@ interface PathTally {
    skipped: Set<ApiCandidate>;
    readonly servedBy: ApiServer;
    markUsed(t: TableState): void;
+   /**
+    * A table the answer read beside the one that answered (a joined side,
+    * a second `%{}` embed): past its window, it marks the answer stale.
+    */
+   noteRead(tableId: string | undefined): void;
    skip(
       t: TableState,
       reason: SkipReason,
@@ -467,17 +503,17 @@ function nameFields(
 
 /**
  * An empty tally: nothing considered, the query answered live. A table of
- * `withdrawnUnread` is out of the fresh sets, so read as `STALE`; it is
- * named for why it was withdrawn instead.
+ * `staleTables` that answers is marked `stale`.
  */
 function pathTally(
-   withdrawnUnread?: ReadonlySet<string>,
+   staleTables?: ReadonlySet<string>,
    isVisibleSource?: QueryPathInput["isVisibleSource"],
 ): PathTally {
    const considered: ApiCandidate[] = [];
    // The candidates skip() recorded, whose table's serve verdict is read.
    const skipped = new Set<ApiCandidate>();
    let servedBy: ApiServer = { kind: "live" };
+   let answeredStale = false;
    const markUsed = (t: TableState) => {
       if (t.tableId) {
          considered.push({
@@ -495,6 +531,14 @@ function pathTally(
          tier: "database",
          ...(t.dataAsOf ? { dataAsOf: t.dataAsOf } : {}),
       };
+      // Any table the answer read past its window marks the answer stale.
+      if (t.tableId && staleTables?.has(t.tableId)) answeredStale = true;
+      if (answeredStale) servedBy = { ...servedBy, stale: true };
+   };
+   const noteRead = (tableId: string | undefined) => {
+      if (!tableId || !staleTables?.has(tableId)) return;
+      answeredStale = true;
+      if (servedBy.kind !== "live") servedBy = { ...servedBy, stale: true };
    };
    const skip = (
       t: TableState,
@@ -504,10 +548,6 @@ function pathTally(
       declined?: Declined,
    ) => {
       if (!t.tableId) return;
-      if (reason === "STALE" && withdrawnUnread?.has(t.tableId)) {
-         reason = "NOT_SERVED";
-         code = "upstream_unread";
-      }
       const candidate: ApiCandidate = {
          tableId: t.tableId,
          kind: t.kind,
@@ -529,6 +569,7 @@ function pathTally(
          return servedBy;
       },
       markUsed,
+      noteRead,
       skip,
    };
 }
@@ -923,36 +964,12 @@ function ownVerdictExplains(
    );
 }
 
-/**
- * A caller-safe sentence for a verdict reason. Never the package warning's own
- * text, which can carry a refusal's detail; that stays on the package's
- * warnings and its status.
- */
+/** A caller-safe sentence for a verdict reason ({@link verdictReasonFacts}). */
 function verdictWarningMessage(reason: string): string {
-   switch (reason) {
-      case "unreachable":
-         return "No source the package publishes reaches this table, so no query is answered from it.";
-      case "row_level_gate":
-         return "Every published entry point over this table carries a row-level gate it cannot keep yet, so its queries are answered live.";
-      case "refused":
-         return "The package refuses to serve this table, so its queries are answered live; the package's warnings say why.";
-      case "served_copy":
-         return "Only the served copy reads this table, and it does not answer from it here, so its queries are answered live.";
-      case "materialization_off":
-         return "Only the served copy reads this table, and no model file of the package has a served copy, so its queries are answered live.";
-      case "stale":
-         return "This table is past its freshness window, so its queries are answered live until a build refreshes it.";
-      case "connection_cannot_hold_table":
-         return "This table's connection cannot hold a table, so its queries are answered live.";
-      case "incompatible":
-         return "This table no longer matches the column contract its build recorded, so its queries are answered live until a build rebuilds it.";
-      case "upstream_unread":
-         return "A warehouse table this table was built from could not be read, so whether it changed is not known; its queries are answered live until a read of it succeeds.";
-      case "contract_missing":
-         return "This table carries no column contract, so its queries are answered live until a build rebuilds it in full.";
-      default:
-         return "This table carries a publish warning and serves live; the package's warnings say why.";
-   }
+   return (
+      verdictReasonFacts(reason)?.callerMessage ??
+      "This table carries a publish warning and serves live; the package's warnings say why."
+   );
 }
 
 /**
@@ -1309,7 +1326,7 @@ export function queryShapeOf(
       const at = (path: readonly string[]) => [...prefix, ...path].join(".");
       for (const f of s?.queryFields ?? []) {
          if (f.type === "fieldref" && f.path) {
-            const def = resolvePath(root, f.path);
+            const def = fieldAt<IrField>(root, f.path);
             if (def?.type === "turtle") {
                // A nested named view (`nest: by_category`): its own groups,
                // filters and measures are part of what the query reads. (Malloy
@@ -1324,11 +1341,16 @@ export function queryShapeOf(
                ]);
                continue;
             }
-            (isAggregate(def) ? measures : grouped).add(at(f.path));
+            (isAggregateExpression(def?.expressionType)
+               ? measures
+               : grouped
+            ).add(at(f.path));
          } else if (f.type === "turtle") {
             visitStage(f.pipeline?.[0], root, prefix);
          } else if (f.e !== undefined) {
-            const into = isAggregate(f) ? measures : grouped;
+            const into = isAggregateExpression(f.expressionType)
+               ? measures
+               : grouped;
             for (const path of fieldPathsIn(f.e)) into.add(at(path.split(".")));
          }
       }
@@ -1350,32 +1372,12 @@ export function queryShapeOf(
    };
 }
 
-function isAggregate(field: IrField | undefined): boolean {
-   const t = field?.expressionType;
-   return t === "aggregate" || t === "ungrouped_aggregate";
-}
-
 /** The struct a path of joins leads to (the root itself for an empty path). */
 function resolveStruct(
    root: { fields?: readonly IrField[] } | undefined,
    path: readonly string[],
 ): { fields?: readonly IrField[] } | undefined {
-   return path.length === 0 ? root : resolvePath(root, path);
-}
-
-/** The field a dotted path names, through the joins on the way. */
-function resolvePath(
-   source: { fields?: readonly IrField[] } | undefined,
-   path: readonly string[],
-): IrField | undefined {
-   let fields = source?.fields;
-   let found: IrField | undefined;
-   for (const name of path) {
-      found = fields?.find((f) => (f.as ?? f.name) === name);
-      if (!found) return undefined;
-      fields = found.fields;
-   }
-   return found;
+   return path.length === 0 ? root : fieldAt<IrField>(root, path);
 }
 
 /**

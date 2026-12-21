@@ -1,17 +1,24 @@
 {
   "frozenConfig": false,
-  "servingApiEnabled": true,
+  "role": "serve",
   "adminApiEnabled": true,
   "port": null,
   "host": null,
   "rateLimit": 0,
+  "refuseOnDrift": true,
+  "inputs": {
+    "recheckSweepSeconds": 0
+  },
+  "strictPublish": true,
   "contractLargeColumns": 5000,
   "contractLocationRoots": [],
   "frameAncestors": "'self'",
   "callerHeader": "x-publisher-caller",
   "versionPromotion": "on-publish",
-  "packageInlineFields": "off",
   "modelPage": "explorer",
+  "rest": {
+    "includeHiddenFilesAndSources": false
+  },
   "theme": null,
   "environments": null,
   "mcp": {
@@ -37,7 +44,8 @@
       "keyId": null,
       "secret": null,
       "region": null,
-      "endpoint": null
+      "endpoint": null,
+      "accountName": null
     }
   },
   "query": {
@@ -60,11 +68,13 @@
   },
   "packageLoad": {
     "workers": 1,
-    "jobTimeoutMs": 120000,
+    "jobTimeoutMs": null,
+    "timeoutMs": null,
     "schemaCacheBytes": 16777216
   },
   "sessions": {
-    "perDatabase": 5,
+    "queryPoolSize": 4,
+    "buildPoolSize": 2,
     "total": 64,
     "waitMs": 10000,
     "queueMax": 100,
@@ -72,7 +82,6 @@
     "maxLifetimeMs": 1800000,
     "loginsPerSecond": 5,
     "loginBurst": 5,
-    "statementsPerDatabase": null,
     "breaker": true,
     "queryStatementTimeoutMs": null,
     "buildStatementTimeoutMs": 3600000,
@@ -97,17 +106,23 @@
     "targetFileSizeBytes": null
   },
   "store": {
-    "onUnusable": "refuse"
+    "onUnusable": "refuse",
+    "backend": "duckdb",
+    "postgresUrl": null
   },
   "materialization": {
     "schedulerEnabled": false,
-    "schedulerIntervalMs": 60000
+    "schedulerIntervalMs": 60000,
+    "runTimeoutSeconds": 0,
+    "schedulerMaxRuns": 4,
+    "resumeOnBoot": true
   },
   "allow": {
     "proxyConnections": false,
     "duckdbSetupSql": false,
     "unverifiedSshHostKey": false,
-    "s3CredentialChain": "any"
+    "s3CredentialChain": "any",
+    "azureCredentialChain": "any"
   },
   "authorize": {
     "bypassSecret": null,
@@ -119,6 +134,8 @@
   },
   "shutdown": {
     "drainDurationSeconds": 0,
+    "runDrainSeconds": 0,
+    "runCancelSeconds": 10,
     "gracefulCloseTimeoutSeconds": 0
   },
   "retrieval": {
@@ -141,6 +158,7 @@
       "location": null,
       "queryPrefix": null,
       "documentPrefix": null,
+      "timeoutMs": null,
       "apiKey": null,
       "model": null,
       "baseUrl": null,

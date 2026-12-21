@@ -122,7 +122,7 @@ four legs (a persisted view called exactly, a persisted named query called exact
 served copy, the author's source re-rooted on its stored table) and answers live whenever none of
 them can prove the same answer.
 
-**The query path.** `ModelServing` (`service/model_serving.ts`) answers one query in six stages:
+**The query path.** `ModelServing` (`service/query/model_serving.ts`) answers one query in six stages:
 **pin** the model's snapshot once, so every leg, the run and the path report read the tables bound
 at one instant; **prepare** the caller's own compile (the boundary, the caller-text guards, filter
 injection); **route** over the legs `makeLegs` made for that pin, each `{ kind, applies, attempt }`;
@@ -138,8 +138,7 @@ and **report**: the caps, the metrics, the access record and the path report, al
 
 **The build path.** A package's load plans it: the load worker compiles each model and plans it in
 `plan/`, which reads each declaration once (`declaration.ts`), plans and compiles each generated
-companion (`#(materialize)` sources, persisted views, rollups, and one per file for its `#@ persist`
-sources), and classifies each planned table's gate where its model compiled. The result is one **table plan** per
+companion (`#(materialize)` sources, persisted views, and rollups), and classifies each planned table's gate where its model compiled. The result is one **table plan** per
 table (`TablePlan`, in `domain/table_plans.ts`), its **kind** (`persist`, `materialize`, `pair`,
 `rollup` or `view`, a persisted named query's table being a `view`'s) fixed by the planner that made
 it, so nothing downstream derives it; a
@@ -182,3 +181,65 @@ shrink.
 
 The module's [README](../packages/server/src/service/materialization/README.md) has the glossary, and
 each layer's README lists its modules and what reads them.
+
+## Hashing
+
+Every hash, digest and identity the server derives is built from five primitives: one hash function and one
+canonical encoding (`service/address/digest.ts`), the per-version file manifest, the connection's stored identity
+(`storedIdentity/1`), the source text closure and the frozen type spelling (`addressSpelling/1`).
+[design/hashing.md](design/hashing.md) lists them, which hash composes from which, and the hashes that keep a
+preimage of their own and why. `hash_ratchet.spec.ts` holds new code to them.
+
+## Domain model and locks
+
+The server's state is a tree, and its locks follow the tree. [design/server-domain.md](design/server-domain.md) is
+the design of record: the target model, every decision behind it, and which parts are on `main`. This section is
+the short form for a contributor.
+
+**The tree.** The server root (`EnvironmentStore`) holds environments by name. An environment holds its
+connections and its packages. A package holds its versions; a versioned package's loaded versions live in the
+environment's `VersionService`, an unversioned package's copy in the environment's `packages` map. A package's runs
+and the stored tables they write are claimed per package (`TableClaims`, under `materialization/run/`). Each
+compiled copy of a version or package is a `Package` object, swapped on reload; it is not the identity of the
+package.
+
+**The locks on `main`**, taken outermost first and never in the other direction:
+
+| Lock                                              | Keyed by                            | Held for                                                                                                                                                                                   |
+| ------------------------------------------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Environment (`EnvironmentStore`'s per-name mutex) | the environment name, case-folded   | load, reload, create, PATCH, delete of the environment                                                                                                                                     |
+| Connections (`Environment`'s `connectionMutex`)   | one per environment                 | reading and writing the environment's connections                                                                                                                                          |
+| Package (`Environment.withPackageLock`)           | the package name, case-folded       | the package's directory and unversioned copy, installs and reloads, moving `latest`, a versioned package's PATCH                                                                           |
+| Version, then version files (`VersionService`)    | folded package and version          | a version's row, binding, archive and delete, its publish (with the promotion of `latest` on publish), a versioned run's manifest load and a version reclaim's DROPs; its folder's restore |
+| Table (`TableClaims.withTableLock`)               | the package                         | which tables a run writes, drop claims, run metadata                                                                                                                                       |
+| Owned name (`withOwnedNameLock`)                  | the table's leaf name, process-wide | a `name=` table's build and mark; a caller drop takes it only when free                                                                                                                    |
+
+Below these sit leaf locks: the catalog-admin advisory locks on Postgres (per table, and per schema since 0.26.0),
+the theme store, a DuckDB instance's open, the store connection's mutex and a connection's statement gate. Each
+takes nothing further, except the theme store's, which goes on to take the store connection's mutex. `service/materialization/run/README.md` lists which run path takes which of the package, version,
+table and owned-name locks. Two rules hold today and are kept by the design:
+
+- **Long work stays outside the package and version locks.** A download and a build's warehouse work run with no
+  lock: the result is checked against the current state under the lock and installed only if it is still current.
+  The exceptions are known. A version reclaim decides under the table lock and then drops under the version lock,
+  with the table lock released (the package lock as well on its retry, `retryVetoedReclaims`); the rename, superseded-generation and swept-run reclaims and a caller's drop still drop under every lock they hold: the table lock, or, for the rename and superseded-generation reclaims of an unversioned package, the package lock alone (`service/materialization/run/README.md`). A package delete's reclaim (since 0.27.0) decides under the table lock and drops holding the package lock and every version's, which it took to remove the package: the package is dying, so the DROPs block nothing live. A run's commit loads its manifest under the version lock (the package
+  lock for an unversioned package) on purpose, so a query sent after `MANIFEST_FILE_READY` reads the new tables. Two paths hold a version's locks across slow work and move out in
+  0.27.0: `PUT …/versions/{v}/manifest` on a cold version, which holds the version lock across the load, and a lazy
+  load's restore, which holds the files lock.
+- **Runs settle before locks.** A package delete aborts the package's runs and waits for them with no lock held, then takes its locks. A version reclaim aborts nothing: with no lock held it waits for the version's registered builds to settle (`versionBuildsSettled`), then takes its locks. A version delete first cancels the version's own active auto-runs (`cleanUpDeletedVersion` → `stopVersionRuns`) and then reclaims; an orchestrated run is left to the caller that instructed it. Since 0.27.0 an environment delete
+  (SD-F7) marks the environment deleting, so its lookups answer 404, and then deletes each package as a package delete
+  does, runs settled first; a package that cannot be reclaimed returns the environment to live and fails the delete.
+
+These locks are maps keyed by name, and the order is enforced by review, comments and one check, `assertNoOwnedNameHeld`: the table lock and the
+owned-name lock refuse to be taken under an owned-name lock, throwing under test and logging an error in
+production. 0.26.0 and 0.26.1 fixed the races found against them: folded
+keys, the environment lock on every environment write, `latest` moved only under the package lock (except the
+promotion on publish, which moves it inside the publish, under the new version's lock, through the store's
+conditional move), a package delete
+that takes every version's lock first, and a version reclaim that no longer holds the table lock across its DROPs.
+
+**Planned for 0.27.0.** One object per identity for its whole life (`PackageNode` for a package, `VersionSlot` for a version; a package's tables stay in `TableClaims` until v1's storage replaces it), each lock a field on its object, ranked by depth; one acquisition module
+(`service/locks/`) with a lint and a test-only lock-order assertion, the owned-name order log kept as the one production check; dead marks
+and one create/delete protocol; environment and package deletes that reclaim their tables and fail closed (a direct versioned package DELETE becomes synchronous with the warehouse); and the per-version
+state now spread over `Environment` moved onto the VersionSlot. None of it is on `main` yet;
+[the design's §5](design/server-domain.md#5-phase-plan) has the phases and their order.

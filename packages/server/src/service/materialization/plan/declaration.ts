@@ -12,42 +12,41 @@
  * serve and text read too.
  *
  * Read by plan, and by `service/extracts` (the extract scan and the
- * `storage=` rewrite, rule R12): a table plan carries what it resolved.
+ * `storage=` refusal): a table plan carries what it resolved.
  *
  * The placement rule, for every route alike: a table builds in the
  * database tier, in the source's own warehouse; `name=` names it, written
  * beside the route's key (`#@ persist name="t"`). A key inside
  * `#@ persist { … }` is never read here: it fails the load. A `storage=`
  * refuses that source alone, never placing it: one that names a destination
- * is rewritten into an extract at load (docs/extracts.md, "Rewritten
- * `storage=` declarations") and so never reaches here, and one that names
- * nothing (empty, only whitespace, or not text), or one a load did not
- * rewrite, places nothing. A rollup reads only an empty one
- * ({@link emptyStorageOf}): its named `storage=` is the rewrite's to drop or
- * refuse.
+ * fails the load first (`storage-retired`, docs/extracts.md, "Retired
+ * `storage=` declarations"), and one that names nothing (empty, only
+ * whitespace, or not text) places nothing. A rollup reads only an empty one
+ * ({@link emptyStorageOf}): its named `storage=` fails the load first.
  *
  * Pure: reads only the annotations it is handed.
  */
 
 import type { AnnotationFields } from "../domain/types";
-import { Annotations } from "@malloydata/malloy";
-import { payloadOfNote, routeOfNote } from "../../annotation_reader";
+import { Annotations, type DocumentLocation } from "@malloydata/malloy";
+import {
+   payloadOfNote,
+   routeOfNote,
+} from "../../core/annotations/annotation_reader";
 import {
    hasEnvReference,
    parseRouteTag,
    routeHasKey,
    writesPath,
-} from "../../motly";
+} from "../../core/annotations/motly";
 import { Tag } from "@malloydata/malloy-tag";
 import {
    noteAttribution,
    type NotedSourceDef,
-} from "../../governance/ir/declared_notes";
+} from "../../model/ir/declared_notes";
 
-/** A route's parsed tag. */
 export type RouteTag = ReturnType<typeof parseRouteTag>["tag"];
 
-/** A route's parse: its tag and the parser's log. */
 type RouteParse = ReturnType<typeof parseRouteTag>;
 
 /** Where a declaration asks its table to live: its own warehouse, under `name=` when given. */
@@ -115,6 +114,21 @@ export function readNotesIfAny(
    } catch {
       return undefined;
    }
+}
+
+/**
+ * Where the `#@` line that writes `persist` sits among `notes`: the last one
+ * that does, so a finding about it points at its line. Undefined when no note
+ * carries a location.
+ */
+export function persistNoteAt(
+   notes: readonly { text: string; at?: DocumentLocation }[],
+): DocumentLocation | undefined {
+   for (const note of [...notes].reverse()) {
+      if (routeOfNote(note.text) !== "@") continue;
+      if (readNotesIfAny([note], "@")?.has("persist")) return note.at;
+   }
+   return undefined;
 }
 
 /**
@@ -266,9 +280,9 @@ export function materializeNotes<N extends { text: string }>(
 }
 
 /**
- * The keys a `#@ persist` source inherits along its `#@` chain, as the chain
- * has always given them: how its table refreshes and when it goes stale. Its
- * `name=` and `query_metadata` are its own.
+ * The keys a `#@ persist` source inherits along its `#@` chain: how its table
+ * refreshes and when it goes stale. Its `name=` and `query_metadata` are its
+ * own.
  */
 const INHERITED_KEYS = [
    "refresh",

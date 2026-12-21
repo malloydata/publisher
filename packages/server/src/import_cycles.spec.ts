@@ -36,6 +36,17 @@ const RUNTIME_CYCLES: Array<{ files: string[]; why: string }> = [];
 /** Empty: no module is typed against its caller. Keep it so. */
 const TYPE_BACK_EDGES: Array<{ from: string; to: string; why: string }> = [];
 
+/**
+ * The largest strongly connected group of the DIRECTORY graph, in directories:
+ * a directory imports another when any module in it does, by a value or a
+ * type-only edge. Today's directories still form one large cycle, which the
+ * server-domain phases (docs/design/server-domain.md, section 4.3) break up.
+ * Lower it in the change that shrinks it; never raise it. A change that would
+ * raise it adds an upward directory edge: move the shared piece down to a
+ * leaf, or declare the narrow interface the callee reads, instead.
+ */
+const LARGEST_DIRECTORY_CYCLE = 29;
+
 const SRC_DIR = __dirname;
 
 function sourceFiles(): string[] {
@@ -205,15 +216,15 @@ describe("import cycles", () => {
 
    it("reads the graph it judges", () => {
       // A parser that found no edges would pass every check below.
-      expect(runtime.get("service/package.ts")).toContain(
-         "service/package_load_gates.ts",
+      expect(runtime.get("service/package/package.ts")).toContain(
+         "service/package/package_load_gates.ts",
       );
       expect(
          edges.some(
             (e) =>
                e.type &&
-               e.from === "service/package_load_gates.ts" &&
-               e.to === "package_load/package_load_pool.ts",
+               e.from === "service/package/package_load_gates.ts" &&
+               e.to === "service/package/load/package_load_pool.ts",
          ),
       ).toBe(true);
    });
@@ -229,6 +240,20 @@ describe("import cycles", () => {
    it("has no other cycle once TYPE_BACK_EDGES are set aside", () => {
       const found = cycles(reduced).map(groupKey).sort();
       expect(found).toEqual(runtimeListed);
+   });
+
+   it("keeps the largest directory cycle at LARGEST_DIRECTORY_CYCLE", () => {
+      const directories: Graph = new Map();
+      for (const f of files) directories.set(path.posix.dirname(f), new Set());
+      for (const e of edges) {
+         const from = path.posix.dirname(e.from);
+         const to = path.posix.dirname(e.to);
+         if (from !== to) directories.get(from)!.add(to);
+      }
+      const largest = Math.max(0, ...cycles(directories).map((c) => c.length));
+      // Lower: the cycle shrank; lower the pin with it. Higher: a new upward
+      // directory edge; move the shared piece down instead.
+      expect(largest).toBe(LARGEST_DIRECTORY_CYCLE);
    });
 
    it("lists only type-only back edges that still close a cycle", () => {

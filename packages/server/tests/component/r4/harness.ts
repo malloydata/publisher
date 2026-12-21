@@ -54,7 +54,7 @@ import {
    runGrainJoinKeyCheck,
    runKeyCheck,
 } from "../../../src/service/materialization/run/inline_uniqueness";
-import { createModelRuntime } from "../../../src/service/model_runtime";
+import { createModelRuntime } from "../../../src/service/model/model_runtime";
 import { tryCompilePersistedViewCompanion } from "../../../src/service/materialization/plan/persisted_view_compile";
 import { type MaterializePlan } from "../../../src/service/materialization/domain/table_plans";
 import type { ServedCopyServe } from "../../../src/service/materialization/serve/served_copy_serve";
@@ -64,7 +64,7 @@ import {
    persistStoredColumnsOf,
 } from "../../../src/service/materialization/serve/bind";
 import { capturedNativeSchema } from "../../../src/service/materialization/run/database_native_types";
-import { capturedDatabaseSchema } from "../../../src/service/materialization/run/database_build_strategy";
+import { capturedDatabaseSchema } from "../../../src/service/materialization/run/database_schema_capture";
 import { observedDatabaseColumns } from "../../../src/service/materialization/run/database_column_read";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import * as fs from "fs";
@@ -81,13 +81,15 @@ import {
    type QueryRecord,
    Runtime,
 } from "@malloydata/malloy";
-import { unrecordedAudit } from "../../../src/service/access_record";
+import { unrecordedAudit } from "../../../src/service/governance/access_record";
 import type { PlannedTable } from "../../../src/service/materialization/serve/query_path";
 import {
    buildSQLOf,
    plannedSources,
 } from "../../../src/service/materialization/plan/addressing";
 import { computePackageBuildPlan } from "../../../src/service/materialization/plan/build_plan_compile";
+import { UnknownConnectionKeys } from "../../../src/service/address/stored_identity";
+import { storedAddressPortOf } from "../../../src/service/package/stored_address_port";
 import {
    addressSQL,
    compilerBuildId,
@@ -101,17 +103,20 @@ import type {
    FreshnessAwareManifestEntry,
    KeyUniqueness,
 } from "../../../src/service/materialization/domain/types";
-import { Model } from "../../../src/service/model";
-import type { HydrationRuntime } from "../../../src/service/model_runtime";
-import { malloyGivenToApi, type MalloyGiven } from "../../../src/service/given";
-import { ModelPolicy } from "../../../src/service/model_policy";
+import { Model } from "../../../src/service/package/model";
+import type { HydrationRuntime } from "../../../src/service/model/model_runtime";
+import {
+   malloyGivenToApi,
+   type MalloyGiven,
+} from "../../../src/service/governance/given";
+import { ModelPolicy } from "../../../src/service/model/model_policy";
 import {
    orderingOfStruct,
    type ResultStructShape,
    type RowOrdering,
    withOrdering,
 } from "../../../src/test_helpers/conformance/answer_difference";
-import { QueryPrivileges } from "../../../src/service/model_query_request";
+import { QueryPrivileges } from "../../../src/service/query/model_query_request";
 import {
    declinesOf,
    recordStrictCase,
@@ -145,7 +150,7 @@ export interface R4Scenario {
    seedSql: string[];
    /**
     * Build the generated `#(materialize)` sources (`<src>__mat`, in the
-    * companion model) instead of the author's `#@ persist` sources, and hand
+    * companion model) instead of the author's `#(materialize)` sources, and hand
     * the model their plans, as a package with PUBLISHER_MATERIALIZE on does.
     */
    materialize?: boolean;
@@ -193,7 +198,7 @@ export interface R4Scenario {
     */
    pairLeafKeyChecks?: boolean;
    /**
-    * Also build the generated `#@ persist` view sources (`<src>__<view>__view`,
+    * Also build the generated `#(materialize)` view sources (`<src>__<view>__view`,
     * in the persisted-view companion), as a package with PUBLISHER_MATERIALIZE
     * on does. Their refusals are on {@link R4Fixture.viewRefusals}.
     */
@@ -297,7 +302,7 @@ export interface R4Fixture {
       freshness: {
          dataAsOf: string;
          freshnessWindowSeconds: number;
-         freshnessFallback: "live" | "stale_ok";
+         freshnessFallback: "live" | "refuse";
       },
    ): () => void;
    /** One query under the bindings already set, with nothing around it. */
@@ -762,7 +767,7 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
          ]);
       }
    }
-   // `#@ persist` views (phase 4, P14): their generated build sources keep
+   // `#(materialize)` views (phase 4, P14): their generated build sources keep
    // their own sourceIDs, as the package's build plan keeps them.
    const viewRefusals: string[] = [];
    const viewBuildSourceIDs = new Set<string>();
@@ -846,7 +851,7 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
       };
    });
    // The tables the served copy binds: each `#(materialize)` one and each
-   // `#@ persist` one, as the package binds them.
+   // `#(materialize)` one, as the package binds them.
    const databaseServeEntries: Record<
       string,
       {
@@ -953,8 +958,8 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
       Object.keys(databaseServeEntries).length > 0,
       { dir, files: Object.keys(scenario.files), connections },
    );
-   // The `#(materialize)` and `#@ persist` tables, through the package's own
-   // derivation: a `#@ persist` one is read by the served copy re-rooted on
+   // The `#(materialize)` and `#(materialize)` tables, through the package's own
+   // derivation: a `#(materialize)` one is read by the served copy re-rooted on
    // it, as a real run reads it.
    const bindings = deriveDatabaseServeBindings({
       entries: databaseServeEntries,
@@ -994,7 +999,7 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
                         sourceID: source.sourceID,
                         name: source.name,
                         sourceEntityId: plan[source.sourceID].sourceEntityId,
-                        origin: "persist" as const,
+                        origin: "materialize" as const,
                      },
                   ] as const,
             ),
@@ -1125,7 +1130,10 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
       model,
       viewRefusals,
       rollupRefusals: (rollups?.refused ?? []).map((r) => ({
-         reason: r.outcome === "unservable" ? r.refused.reason : r.code,
+         reason:
+            "refused" in r.outcome
+               ? r.outcome.refused.reason
+               : r.outcome.malformed,
          sourceName: r.sourceName,
       })),
       materializePlans: Object.fromEntries(
@@ -1368,6 +1376,16 @@ async function databaseEligibilityOf(
          if (!c) throw new Error(`no connection ${name}`);
          return c;
       },
+      // Each table's text address, as a package's own port answers: the
+      // eligibility is keyed by it.
+      storedAddressPort: () =>
+         storedAddressPortOf({
+            packagePath: scenario.dir,
+            environmentName: "r4",
+            packageName: "r4",
+            versionId: undefined,
+            unknownKeys: new UnknownConnectionKeys(() => {}),
+         }),
    });
    const eligible = outcome.databaseSourceEligibility.eligibleEntityIds;
    const sources = outcome.plan?.sources ?? {};

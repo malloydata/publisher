@@ -27,12 +27,12 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { Environment } from "../../src/service/environment/environment";
+import { parsePackageName } from "../../src/service/core/identity";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
-import { QueryPrivileges } from "../../src/service/model_query_request";
-import type { Package } from "../../src/service/package";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
+import type { Package } from "../../src/service/package/package";
 import type {
    Materialization,
    ResourceRepository,
@@ -149,7 +149,7 @@ source: raw is warehouse.sql("""
 }
 
 source: viewed is raw extend {
-  #@ persist
+  #(materialize)
   view: v_top is { group_by: cat; aggregate: top; order_by: 1 }
 }
 
@@ -480,7 +480,7 @@ for (const tier of tiers) {
       });
    });
 
-   describe(`the served copy of a #(materialize) table: a narrowing or a widening answers live (${tier.label})`, () => {
+   describe(`the served copy of a #(materialize) table: a narrowing answers live, a widening holds (${tier.label})`, () => {
       const s = scenario(tier, "double");
 
       it("served each from its table, equal to live, before the alter", () => {
@@ -509,10 +509,12 @@ for (const tier of tiers) {
          expect(after.rows?.map((r) => r.cat)).toEqual(["a"]);
       });
 
-      it("a column widened from INTEGER to BIGINT: incompatible with its contract, answered live, equal to live", async () => {
+      it("a column widened from INTEGER to BIGINT: holds as built, served from its table, equal to live", async () => {
+         // A lossless widening keeps every value it was built with, so the
+         // table keeps serving (reported as load-type-field-widened).
          const after = await s.ask("mat_widen");
          expect(after.rows).toEqual(s.live.mat_widen.rows);
-         expect(after.kind).toBe("live");
+         expect(after.kind).not.toBe("live");
       });
    });
 

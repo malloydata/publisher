@@ -9,7 +9,7 @@ import path from "node:path";
 
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { components } from "../../src/api";
-import { createEnvironmentConnections } from "../../src/service/connection";
+import { createEnvironmentConnections } from "../../src/test_helpers/environment_connections";
 
 type ApiConnection = components["schemas"]["Connection"];
 

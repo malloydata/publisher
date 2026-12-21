@@ -11,16 +11,20 @@
  * table.
  */
 
-import type { SourceDelta } from "../../governance/ir/source_graph";
+import { activeName } from "../../model/ir/fields";
+import type { SourceDelta } from "../../model/ir/source_graph";
 import type { queryShapeOf } from "./query_path";
-import { enforcedGatesOf, type EnforcedGates } from "../../access_record";
-import { givenWhereCodes } from "../../governance/ir/compiled_model";
+import {
+   enforcedGatesOf,
+   type EnforcedGates,
+} from "../../governance/access_record";
+import { givenWhereCodes } from "../../model/ir/compiled_model";
 import {
    readPreparedQuery,
    resolveStructRefSource,
-} from "../../governance/ir/prepared_query";
+} from "../../model/ir/prepared_query";
 import { sameGateSet } from "../../governance/query_governor";
-import { malloyIdentifiers } from "../../query_text";
+import { malloyIdentifiers } from "../../core/query_text";
 import { LegDecline } from "../domain/leg_decline";
 import type { RollupVariantPlan } from "../domain/table_plans";
 import { entryGates, gateIdentifiers } from "../reads/gate_reads";
@@ -101,7 +105,7 @@ export function joinGateDecline(
             join?: unknown;
             expressionType?: unknown;
          }[]
-      ).map((f) => [String(f.as ?? f.name), f] as const),
+      ).map((f) => [activeName(f), f] as const),
    );
    for (const expr of [...gates.authorize, ...gates.accessFilter]) {
       for (const id of malloyIdentifiers(expr)) {
@@ -164,7 +168,7 @@ export function proveGates(
             name?: unknown;
             as?: unknown;
          }[]
-      ).map((f) => [String(f.as ?? f.name), f]),
+      ).map((f) => [activeName(f), f]),
    );
    const grain = new Set(plan.grainDimensions);
    for (const expr of [...written.authorize, ...written.accessFilter]) {

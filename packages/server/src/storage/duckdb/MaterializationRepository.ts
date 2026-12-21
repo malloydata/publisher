@@ -3,6 +3,7 @@
 
 import {
    BuildManifestResult,
+   INTERRUPTED_RUN_METADATA,
    Materialization,
    MaterializationListOptions,
    MaterializationStatus,
@@ -12,9 +13,9 @@ import {
    ACTIVE_RUN_STATUSES,
    isActiveRun,
 } from "../../service/materialization/domain/types";
-import { DuckDBConnection } from "./DuckDBConnection";
+import type { CatalogDriver } from "../catalog_driver";
 import { logger } from "../../logger";
-import { newId, Row, rowTimestamps, updateRowSql } from "./rows";
+import { newId, Row, rowRevision, rowTimestamps, updateRowSql } from "./rows";
 import {
    createRunLeasePolicy,
    isAbandonedAtOpen,
@@ -52,6 +53,15 @@ export class DuplicateActiveMaterializationError extends Error {
    }
 }
 
+/** A run control field from its metadata, as its column holds it. */
+function controlField(
+   metadata: Record<string, unknown> | null,
+   key: "trigger" | "mode" | "scope",
+): string | null {
+   const value = metadata?.[key];
+   return typeof value === "string" ? value : null;
+}
+
 /**
  * DuckDB-backed repository for package materializations.
  *
@@ -61,7 +71,7 @@ export class DuplicateActiveMaterializationError extends Error {
  */
 export class MaterializationRepository {
    constructor(
-      private db: DuckDBConnection,
+      private db: CatalogDriver,
       private readonly lease: RunLeasePolicy = createRunLeasePolicy(),
    ) {}
 
@@ -122,7 +132,7 @@ export class MaterializationRepository {
       const row = await this.db.get<{ created_at: unknown }>(
          `SELECT created_at FROM materializations
            WHERE environment_id = ? AND package_name = ?
-             AND json_extract_string(metadata, '$.trigger') = 'scheduler'
+             AND coalesce(trigger, metadata->>'trigger') = 'scheduler'
              ${version !== undefined ? "AND version = ?" : ""}
            ORDER BY created_at DESC
            LIMIT 1`,
@@ -187,8 +197,8 @@ export class MaterializationRepository {
 
       try {
          const rows = await this.db.all<Row>(
-            `INSERT INTO materializations (id, environment_id, package_name, status, active_key, metadata, manifest, created_at, updated_at, version, lease_owner, lease_expires_at)
-            VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)
+            `INSERT INTO materializations (id, environment_id, package_name, status, active_key, metadata, manifest, created_at, updated_at, version, lease_owner, lease_expires_at, trigger, mode, scope)
+            VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)
             RETURNING *`,
             [
                id,
@@ -202,11 +212,18 @@ export class MaterializationRepository {
                options.version ?? null,
                holdsLease ? ownerOf(this.lease) : null,
                holdsLease ? this.leaseExpiry() : null,
+               // The run's control fields as columns; the metadata keeps them
+               // for the release before.
+               controlField(metadata, "trigger"),
+               controlField(metadata, "mode"),
+               controlField(metadata, "scope"),
             ],
          );
          return mapRow(rows[0]);
       } catch (err) {
-         if (isActiveSlotViolation(err)) {
+         // A duplicate on the active slot is a lost race for it; any other
+         // collision (an `id`) is rethrown.
+         if (this.db.isUniqueViolation(err, "active_key")) {
             throw new DuplicateActiveMaterializationError(
                environmentId,
                packageName,
@@ -237,21 +254,38 @@ export class MaterializationRepository {
     * one statement, so no writer can change the status between the check and
     * the write. Null when the status is another (or the run is gone), and
     * nothing is written.
+    *
+    * With `whileLatest`, also only while the run's package's `latest` is
+    * that version or unset, read in the same statement. On Postgres the
+    * package's row is read `FOR SHARE`: a move of `latest` not yet committed
+    * holds the write until it is, and the write then reads the moved value;
+    * one that comes after waits for the write. The embedded store runs one
+    * statement or transaction at a time, so no move lands inside it.
     */
    async updateFrom(
       id: string,
       updates: MaterializationUpdate,
       fromStatuses: readonly MaterializationStatus[],
+      whileLatest?: string,
    ): Promise<Materialization | null> {
       if (fromStatuses.length === 0) return null;
+      const statusCondition = `status IN (${fromStatuses.map(() => "?").join(", ")})`;
       const { sql, params } = updateRowSql(
          "materializations",
          id,
          ...updateColumns(updates),
-         {
-            condition: `status IN (${fromStatuses.map(() => "?").join(", ")})`,
-            params: [...fromStatuses],
-         },
+         whileLatest === undefined
+            ? { condition: statusCondition, params: [...fromStatuses] }
+            : {
+                 condition: `${statusCondition} AND EXISTS (
+                    SELECT 1 FROM packages
+                     WHERE packages.environment_id = materializations.environment_id
+                       AND packages.name = materializations.package_name
+                       AND (packages.latest_version IS NULL OR packages.latest_version = ?)${
+                          this.db.dialect === "postgres" ? " FOR SHARE" : ""
+                       })`,
+                 params: [...fromStatuses, whileLatest],
+              },
       );
       const rows = await this.db.all<Row>(`${sql} RETURNING *`, params);
       return rows.length > 0 ? mapRow(rows[0]) : null;
@@ -333,19 +367,40 @@ export class MaterializationRepository {
       if (ids.length === 0) return [];
       const placeholders = ACTIVE_RUN_STATUSES.map(() => "?").join(", ");
       const iso = new Date().toISOString();
+      // Each keeps its metadata and gains the interrupted code and
+      // `errorRetryable: true`, in the same statement.
+      const mergeMetadata =
+         this.db.dialect === "postgres"
+            ? "(coalesce(metadata::jsonb, '{}'::jsonb) || ?::jsonb)::json"
+            : "json_merge_patch(coalesce(metadata, '{}'::JSON), ?::JSON)";
       const rows = await this.db.all<Row>(
          `UPDATE materializations
-             SET status = 'FAILED', active_key = NULL, error = ?, completed_at = ?, updated_at = ?
+             SET status = 'FAILED', active_key = NULL, error = ?, completed_at = ?, updated_at = ?,
+                 metadata = ${mergeMetadata},
+                 revision = coalesce(revision, 1) + 1
            WHERE id IN (${ids.map(() => "?").join(", ")})
              AND status IN (${placeholders})
            RETURNING *`,
-         [error, iso, iso, ...ids, ...ACTIVE_RUN_STATUSES],
+         [
+            error,
+            iso,
+            iso,
+            JSON.stringify(INTERRUPTED_RUN_METADATA),
+            ...ids,
+            ...ACTIVE_RUN_STATUSES,
+         ],
       );
       return rows.map(mapRow);
    }
 
    async deleteById(id: string): Promise<void> {
-      await this.db.run("DELETE FROM materializations WHERE id = ?", [id]);
+      await this.db.transaction(async (tx) => {
+         await tx.run(
+            "DELETE FROM materialization_targets WHERE materialization_id = ?",
+            [id],
+         );
+         await tx.run("DELETE FROM materializations WHERE id = ?", [id]);
+      });
    }
 
    // Cascade deletes remove records only and issue no DDL: dropping physical
@@ -356,10 +411,15 @@ export class MaterializationRepository {
    // drops those tables, so they accumulate in the warehouse. A best-effort
    // drop-before-teardown belongs above these methods, not in them.
    async deleteByEnvironmentId(environmentId: string): Promise<void> {
-      await this.db.run(
-         "DELETE FROM materializations WHERE environment_id = ?",
-         [environmentId],
-      );
+      await this.db.transaction(async (tx) => {
+         await tx.run(
+            "DELETE FROM materialization_targets WHERE environment_id = ?",
+            [environmentId],
+         );
+         await tx.run("DELETE FROM materializations WHERE environment_id = ?", [
+            environmentId,
+         ]);
+      });
    }
 
    /** Whether a package has any run record, of any version or none. */
@@ -399,7 +459,8 @@ function updateColumns(
          metadata: jsonOrNull(updates.metadata),
          manifest: jsonOrNull(updates.manifest),
       },
-      activeKey,
+      // A change of the run moves its revision; a lease renewal does not.
+      [...activeKey, "revision = coalesce(revision, 1) + 1"],
    ];
 }
 
@@ -410,10 +471,8 @@ function mapRow(row: Row): Materialization {
       environmentId: row.environment_id as string,
       packageName: row.package_name as string,
       status: row.status as MaterializationStatus,
-      manifest: parseJsonColumn<BuildManifestResult>(
-         row.manifest,
-         "manifest",
-         row.id,
+      manifest: withoutLegacyFailedEntries(
+         parseJsonColumn<BuildManifestResult>(row.manifest, "manifest", row.id),
       ),
       metadata,
       startedAt: row.started_at ? new Date(row.started_at as string) : null,
@@ -423,8 +482,30 @@ function mapRow(row: Row): Materialization {
       error: row.error != null ? (row.error as string) : null,
       version: row.version != null ? (row.version as string) : null,
       ...rowTimestamps(row),
+      ...rowRevision(row),
       ...leaseOf(row),
    };
+}
+
+/**
+ * `manifest` less any entry that records a FAILED source in the shape
+ * releases before 0.25.0 wrote (an entry carrying `error`, mirroring
+ * `failures`). Such an entry names a table its build never created; under
+ * auto-run's stable names that is the previous generation's real table,
+ * which would be served as though fresh. A run read from the store is
+ * the one way such an entry at rest reaches serving, reuse or a reclaim.
+ */
+export function withoutLegacyFailedEntries(
+   manifest: BuildManifestResult | null,
+): BuildManifestResult | null {
+   const entries = manifest?.entries;
+   if (!entries) return manifest;
+   const kept = Object.entries(entries).filter(
+      ([, entry]) => !(entry as { error?: unknown }).error,
+   );
+   return kept.length === Object.keys(entries).length
+      ? manifest
+      : { ...manifest, entries: Object.fromEntries(kept) };
 }
 
 /** A row's lease; both null on a run written without one. */
@@ -471,16 +552,4 @@ function parseJsonColumn<T>(
       );
       return null;
    }
-}
-
-/**
- * Whether `err` is DuckDB's unique-constraint violation on the active slot
- * (`Duplicate key "active_key: ..."`). DuckDB does not name the index, so the
- * key column identifies it; any other collision (an `id`) is not a lost race
- * for the slot, and is rethrown.
- */
-function isActiveSlotViolation(err: unknown): boolean {
-   return (
-      err instanceof Error && err.message.includes('Duplicate key "active_key:')
-   );
 }

@@ -266,6 +266,15 @@ export function isConnectionFailure(error: unknown): boolean {
          }
       }
       if (fatal === true && !isMysqlConfigFault(code)) return true;
+      // An Azure SQL database being moved, throttled or not available, as
+      // the session broker's login numbers it (SQLSERVER_UNAVAILABLE_LOGIN_NUMBERS).
+      const { number } = current as { number?: unknown };
+      if (
+         typeof number === "number" &&
+         SQLSERVER_DATABASE_UNAVAILABLE_NUMBERS.has(number)
+      ) {
+         return true;
+      }
       const message = current.message.trim();
       if (CODELESS_CONNECTION_MESSAGES.some((re) => re.test(message))) {
          return true;
@@ -327,6 +336,33 @@ const SNOWFLAKE_AUTH_CODES = new Set(["390100", "390144", "390195", "390318"]);
  * `EFEDAUTH`, a Snowflake login code, or the `BigQueryAuthenticationError`
  * Malloy's BigQuery driver raises for a rejected key or token.
  */
+/** Azure SQL's database moved (40197), throttled (40501) or not available (40613). */
+const SQLSERVER_DATABASE_UNAVAILABLE_NUMBERS = new Set([40197, 40501, 40613]);
+
+/**
+ * Azure SQL login errors that say the database is unavailable or out of
+ * room, not that the credentials are wrong: tedious raises them as `ELOGIN`
+ * once its own retries are spent, and the session broker's login carries the
+ * number the server sent as the error's `number`
+ * (`sessions/sqlserver_sessions.ts`). 40197, 40501 and 40613 are the
+ * database being moved, throttled or unavailable; 10928, 10929 and 10936 its
+ * resource limits.
+ */
+const SQLSERVER_UNAVAILABLE_LOGIN_NUMBERS = new Set([
+   40197, 40501, 40613, 10928, 10929, 10936,
+]);
+
+/** Whether a SQL Server login error carries one of {@link SQLSERVER_UNAVAILABLE_LOGIN_NUMBERS}. */
+function sqlserverUnavailable(error: unknown): boolean {
+   for (const current of causeChain(error)) {
+      const n = (current as { number?: unknown }).number;
+      if (typeof n === "number" && SQLSERVER_UNAVAILABLE_LOGIN_NUMBERS.has(n)) {
+         return true;
+      }
+   }
+   return false;
+}
+
 export function isCredentialRejection(error: unknown): boolean {
    for (const current of causeChain(error)) {
       const { code } = current as Error & { code?: unknown };
@@ -334,7 +370,9 @@ export function isCredentialRejection(error: unknown): boolean {
          const value = String(code);
          if (POSTGRES_AUTH_SQLSTATE.test(value)) return true;
          if (MYSQL_AUTH_CODES.has(value)) return true;
-         if (SQLSERVER_AUTH_CODES.has(value)) return true;
+         if (SQLSERVER_AUTH_CODES.has(value) && !sqlserverUnavailable(error)) {
+            return true;
+         }
          if (SNOWFLAKE_AUTH_CODES.has(value)) return true;
       }
       if (current.name === "BigQueryAuthenticationError") return true;
@@ -497,7 +535,9 @@ export const PERMANENT_CODE = /^28[0-9A-Z]{3}$/;
  * that broke, and a DNS lookup that could not answer now (`EAI_AGAIN`; a name
  * that does not resolve, `ENOTFOUND`, is a wrong host and is permanent).
  * MySQL's too many connections (1040) and Azure SQL's request and session
- * limits (10928, 10929) are the same condition on those databases.
+ * limits (10928, 10929, and an elastic pool's 10936) are the same condition
+ * on those databases, and so is an Azure SQL database being moved, throttled
+ * or not yet available (40197, 40501, 40613).
  */
 export const TRANSIENT_CODES = new Set([
    "53300",
@@ -517,7 +557,9 @@ export const TRANSIENT_CODES = new Set([
 
 // MALLOY-GAP(unfiled): ConnectionErrorKind from each db-* driver
 /** mysql2's `errno` and tedious's `number` for the codes above. */
-export const TRANSIENT_ERROR_NUMBERS = new Set([1040, 10928, 10929]);
+export const TRANSIENT_ERROR_NUMBERS = new Set([
+   1040, 10928, 10929, 10936, 40197, 40501, 40613,
+]);
 
 /**
  * What a driver's error says about the database, in the shape a driver could
@@ -532,7 +574,8 @@ export const TRANSIENT_ERROR_NUMBERS = new Set([1040, 10928, 10929]);
  * - `timeout`: the statement was canceled by its timeout (57014);
  * - `busy`: the database had no room for the session now (a code in
  *   {@link TRANSIENT_CODES} or {@link TRANSIENT_ERROR_NUMBERS} that is not
- *   already unreachable: 53300, `ER_CON_COUNT_ERROR`, 1040, 10928, 10929);
+ *   already unreachable: 53300, `ER_CON_COUNT_ERROR`, 1040, and Azure SQL's
+ *   10928, 10929, 10936, 40197, 40501 and 40613);
  * - `unknown`: none of these.
  *
  * The first that applies wins, in that order. It reads codes only (and the
@@ -713,4 +756,134 @@ export function isUnderStorageLocation(
          prefix === "" || at.path === prefix || at.path.startsWith(`${prefix}/`)
       );
    });
+}
+
+/**
+ * SQL Server's table read (`Error fetching schema for table <path>: 0: `)
+ * in front of this server's own session-cap refusal, which carries no SQL
+ * Server error number. Only that refusal: a numbered server error keeps its
+ * number. The path may hold a colon (`dbo."orders:archive"`), so it is read
+ * up to the first `: 0: Connection '`, not the first colon, and across a line
+ * break a quoted segment keeps.
+ */
+export const SQLSERVER_UNNUMBERED_SCHEMA_READ =
+   /^Error fetching schema for table [\s\S]+?: 0: (?=Connection ')/;
+
+/** The error and every error it wraps, a multi-address connect's members included. */
+export function driverFailureChain(failure: unknown): Error[] {
+   // A host name with several addresses (`localhost`) fails as an
+   // AggregateError with an empty message: its members say why.
+   return [...causeChain(failure)].flatMap((e) =>
+      e instanceof AggregateError
+         ? [e, ...e.errors.flatMap((member) => [...causeChain(member)])]
+         : [e],
+   );
+}
+
+/**
+ * Whether a driver's message, with a schema read's prefix stripped, says the
+ * failure is transient: {@link TRANSIENT_MESSAGES}, unless a deterministic
+ * marker or {@link PERMANENT_MESSAGES} says otherwise.
+ */
+export function transientDriverMessage(message: string | undefined): boolean {
+   if (!message || hasDeterministicMarker(message)) return false;
+   const driverMessage = message
+      .replace(SQLSERVER_UNNUMBERED_SCHEMA_READ, "")
+      .replace(/^Error fetching schema for [^:]*: /, "")
+      .replace(/^Invalid SQL, /, "")
+      .replace(/^Error: /, "")
+      .trim();
+   if (PERMANENT_MESSAGES.some((re) => re.test(driverMessage))) return false;
+   return TRANSIENT_MESSAGES.some((re) => re.test(driverMessage));
+}
+
+// The code tables (PERMANENT_CODES, PERMANENT_CODE, TRANSIENT_CODES,
+// TRANSIENT_ERROR_NUMBERS) live in driver_errors.ts beside the other driver
+// codes. The load policy (transient_database_errors.ts) reads them its own way: EHOSTUNREACH and
+// ENETUNREACH are unreachable to classifyDriverError (a query answers them
+// as retryable) but are not in TRANSIENT_CODES, so a load does not retry
+// them. Kept as it is here; aligning the two is a behaviour change.
+
+/** What an error's own driver code says: transient, permanent, or nothing. */
+export function driverCodeVerdict(error: Error): boolean | undefined {
+   const { code, errno, number } = error as Error & {
+      code?: unknown;
+      errno?: unknown;
+      number?: unknown;
+   };
+   if (typeof code === "string") {
+      if (PERMANENT_CODES.has(code) || PERMANENT_CODE.test(code)) return false;
+      if (TRANSIENT_CODES.has(code)) return true;
+   }
+   for (const n of [errno, number]) {
+      if (typeof n === "number" && TRANSIENT_ERROR_NUMBERS.has(n)) return true;
+   }
+   return undefined;
+}
+
+// MALLOY-GAP(unfiled): ConnectionErrorKind from each db-* driver
+/**
+ * The wordings of {@link PERMANENT_CODES}, for an error whose code was
+ * dropped. Read before the transient ones.
+ */
+const PERMANENT_MESSAGES = [
+   /^password authentication failed for user /,
+   /^no pg_hba\.conf entry for /,
+   /^database "[^"]*" does not exist$/,
+   /^canceling statement due to statement timeout$/,
+   /^could not (extend|write to) file /,
+];
+
+// MALLOY-GAP(unfiled): ConnectionErrorKind from each db-* driver
+/**
+ * The wordings of {@link TRANSIENT_CODES}, and of the drivers and poolers
+ * that raise the same conditions with no code.
+ */
+const TRANSIENT_MESSAGES = [
+   // Postgres 53300: max_connections reached, or a role's or database's own
+   // limit.
+   /^sorry, too many clients already/,
+   /^remaining connection slots are reserved/,
+   /^too many connections for (role|database) /,
+   // Postgres 57P01, 57P02, 57P03.
+   /^terminating connection due to administrator command/,
+   /^terminating connection due to unexpected postmaster exit/,
+   /^terminating connection because of crash of another server process/,
+   /^the database system is (starting up|shutting down|in recovery mode|not yet accepting connections|not accepting connections)/,
+   // node-pg: a session lost, or a connect that timed out.
+   /^Connection terminated unexpectedly$/,
+   /^Connection terminated due to connection timeout$/,
+   /^Client has encountered a connection error and is not queryable$/,
+   // pg-pool: no session came free (or none could be opened) in time.
+   /^timeout exceeded when trying to connect$/,
+   // This server's own per-connection session cap (noFreeDatabaseSessionMessage).
+   /^Connection '[^']*' has no free database session/,
+   // A login of this server's that did not finish in its caller's wait
+   // (SessionLoginTimeoutError).
+   /^Connection '.*' did not finish logging in to its database/,
+   // A Node socket error as a driver words it with the code dropped.
+   /^(connect|read|write|getaddrinfo) (ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|EAI_AGAIN)\b/,
+   // PgBouncer's max_client_conn; Supavisor's session limit and checkout
+   // wait; MySQL's max_connections.
+   /^no more connections allowed/,
+   /\(EMAXCONNSESSION\)/,
+   /\(ECHECKOUTTIMEOUT\)/,
+   /^Too many connections$/,
+];
+
+/**
+ * Whether a driver failure is transient by its codes and messages alone: the
+ * driver's code, on the error or any error it wraps, wins (a permanent code
+ * over anything its message says); only with no telling code is it read by
+ * its message. The DuckDB refusals, fatal errors and this server's own
+ * error classes are read by their callers (`databaseFailureClass`).
+ */
+export function isTransientDriverFailure(error: unknown): boolean {
+   if (typeof error === "string") return transientDriverMessage(error);
+   const chain = driverFailureChain(error);
+   for (const current of chain) {
+      const verdict = driverCodeVerdict(current);
+      if (verdict !== undefined) return verdict;
+   }
+   return chain.some((current) => transientDriverMessage(current.message));
 }

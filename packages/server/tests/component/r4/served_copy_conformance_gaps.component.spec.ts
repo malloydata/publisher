@@ -145,7 +145,7 @@ for (const c of CASES) {
       const entry = Object.keys(shape.files)[0];
 
       beforeAll(async () => {
-         restore = withSwitch("on");
+         restore = withSwitch();
          const loader = await loadFixture({
             ...DATA_FILES,
             ...renderFiles(shape, c.variant),
@@ -208,7 +208,7 @@ for (const variant of ["database", "materialize_database"] as const) {
       let want: Outcome | undefined;
       let served: Outcome | undefined;
       beforeAll(async () => {
-         restore = withSwitch("on");
+         restore = withSwitch();
          const loader = await loadFixture({
             ...DATA_FILES,
             ...renderFiles(shape, variant),
@@ -289,7 +289,7 @@ source: order_facts is orders_raw -> {
    const liveInFacts = new Map<string, Outcome>();
 
    beforeAll(async () => {
-      restore = withSwitch("on");
+      restore = withSwitch();
       const loader = await loadFixture({
          ...DATA_FILES,
          "raw.malloy": RAW_MODEL,
@@ -359,7 +359,7 @@ source: order_facts is orders_raw -> {
 });
 
 /**
- * Decision 3: a connection-rooted `#@ persist` source re-roots with its own
+ * Decision 3: a connection-rooted `#(materialize)` source re-roots with its own
  * extend run applied again over the table. A `where:` there that reads a
  * given must answer each caller as live does, whatever the build applied.
  */
@@ -387,7 +387,7 @@ source: raw_scoped is duckdb.sql("""
    const served = new Map<string, Outcome>();
 
    beforeAll(async () => {
-      restore = withSwitch("on");
+      restore = withSwitch();
       const loader = await loadFixture({ ...DATA_FILES, ...files });
       for (const region of callers) {
          live.set(

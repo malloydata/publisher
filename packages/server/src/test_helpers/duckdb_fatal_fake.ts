@@ -12,7 +12,7 @@ import {
    type DuckDBActiveInstance,
    instanceOfHandle,
    withFreshDuckDBConnection,
-} from "../service/duckdb_hard_close";
+} from "../service/duckdb/duckdb_hard_close";
 import { rawSQL } from "./ducklake_fake";
 
 export const INTERNAL_ERROR =

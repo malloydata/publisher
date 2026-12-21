@@ -1,0 +1,70 @@
+// Each workflow step and command as the history reads it: one row per step from its started, ended and voided
+// rows, with its status defined once. Real Malloy over record.malloy, the same local and hosted.
+import "record.malloy"
+
+#(doc) One row per step (a workflow step `R begin` opened, or a command inside one), from its started, ended and voided rows. `command` is false on rows written before record.py stored it: such a step counts as a workflow step.
+source: step_rows is workflow_event -> {
+  where: from_table = 'step'
+  group_by: workflow_run_id, seq
+  aggregate:
+    target is max(target)
+    task is max(task)
+    kind is max(kind)
+    commands is count() { where: command }
+    started_at is max(`at`) { where: event = 'started' }
+    ended_at is max(`at`) { where: event = 'ended' }
+    ended_status is max(status) { where: event = 'ended' }
+    last_at is max(`at`)
+    reason is max(reason) { where: event = 'ended' }
+    run_id is max(run_id) { where: run_id != '' }
+    label is max(label) { where: label != '' }
+    voids is count() { where: event = 'voided' }
+    void_why is max(why) { where: event = 'voided' and why != '' }
+    // What the end said beside its reason code: for a run the golden audit voided, the call it found.
+    end_why is max(why) { where: event = 'ended' and why != '' }
+    // The step as a reader takes it, stored on its started row (loop_rules.step_readings), and when a step that
+    // reads running reads lost if nothing more is stored for it (loop_rules.step_deadlines).
+    stored_reading is max(reading) { where: event = 'started' }
+    lost_at is max(lost_at) { where: event = 'started' }
+} extend {
+  #(doc) A command's step (R exec, R measure, ...), not a workflow step.
+  dimension: command is commands > 0
+  #(doc) `R void --step`: a person said the step must not count.
+  dimension: voided is voids > 0
+}
+
+#(doc) One row per step, with its status: the stored reading (loop_rules.step_readings): `voided` when a person voided it; `retried` for a command that stopped when a later command of the same run did the same thing and ended done; `done` for a step with no end when the run went on past it; `lost` when nothing came after it for two hours, which a step stored as running reads once its stored `lost_at` has passed, with no other write; else the status it ended with. A step of a run not filled yet reads as the status it ended with, else `running`.
+source: steps is step_rows extend {
+  primary_key: step_key
+  dimension:
+    #(doc) The step's key: its workflow run and place.
+    step_key is concat(workflow_run_id, '|', seq::string)
+    #(doc) How long it took, from its start to its end.
+    `seconds` is seconds(started_at to ended_at)
+    #(doc) done, stopped, skipped, retried, running, lost or voided. The app says a status, a kind and a reason in words (rules.json: status_words, kinds, stop_reasons).
+    status is
+      pick 'voided' when voided
+      pick 'lost' when stored_reading = 'running' and lost_at < now
+      else stored_reading ?? ended_status ?? 'running'
+}
+
+#(doc) Each workflow run's last workflow step (not a command): why the run stopped is the code it was ended with (R end --reason). A command's own exit is not that.
+source: run_stop is steps -> {
+  where: not command
+  group_by: workflow_run_id, seq, reason
+  calculate: newest is row_number() { partition_by: workflow_run_id; order_by: seq desc }
+} -> {
+  where: newest = 1
+  select: workflow_run_id, stop_reason is pick null when reason = '' else reason
+}
+
+#(doc) Each workflow run: whether a step of it is still running, and why it stopped (run_stop).
+source: run_running is steps extend {
+  join_one: rs is run_stop on rs.workflow_run_id = workflow_run_id
+} -> {
+  group_by: workflow_run_id, stop_reason is rs.stop_reason
+  aggregate: running_steps is count() { where: status = 'running' }
+} extend {
+  primary_key: workflow_run_id
+  dimension: running is running_steps > 0
+}

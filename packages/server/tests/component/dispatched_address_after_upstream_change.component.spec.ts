@@ -14,11 +14,11 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { Environment } from "../../src/service/environment/environment";
+import { parsePackageName } from "../../src/service/core/identity";
 import { readUpstreamSchemas } from "../../src/service/materialization";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
-import type { Package } from "../../src/service/package";
+import type { Package } from "../../src/service/package/package";
 import type {
    Materialization,
    ResourceRepository,
@@ -134,6 +134,7 @@ describe("F-60: a source dispatched at an address its upstream has since moved",
                sourceID,
                materializedTableId: "mt-c",
                physicalTableName: "c_mat_t1",
+               generation: 1,
                realization: "COPY",
             },
          ],
@@ -168,11 +169,8 @@ describe("F-60: a source dispatched at an address its upstream has since moved",
          code: "definition_changed",
          retryable: false,
       });
-      // No entry under any other address: only the dispatched one's failure mirror.
-      for (const key of Object.keys(manifest?.entries ?? {})) {
-         expect(key).toBe(dispatched);
-         expect(manifest!.entries![key].error).toBeDefined();
-      }
+      // No entry at all: the failure is reported in failures only.
+      expect(Object.keys(manifest?.entries ?? {})).toEqual([]);
       expect(tablesAfter).toEqual([]);
    });
 });

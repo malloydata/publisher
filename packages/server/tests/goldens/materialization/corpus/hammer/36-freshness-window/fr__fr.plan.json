@@ -31,6 +31,8 @@
           }
         ],
         "persist": {
+          "freshness.fallback": "live",
+          "freshness.window": "1h",
           "name": "fr_daily"
         },
         "sourceID": "daily@<hammer>/fr/fr.malloy",
@@ -79,6 +81,7 @@
     "refusedSources": {},
     "sources": {
       "daily@<hammer>/fr/fr.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "fr_daily"
         },
@@ -94,7 +97,10 @@
         ],
         "connectionName": "orders_pg",
         "dialect": "duckdb",
-        "freshness": null,
+        "freshness": {
+          "fallback": "live",
+          "window": "1h"
+        },
         "modelPath": "fr.malloy",
         "name": "daily",
         "origin": "materialize",
@@ -107,7 +113,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "6b48a8bd35a87db444beca6d07a5bc865a140ef6d21ba96e89385d4ec7a4d06d",
+        "sourceEntityId": "c7666b143acf8b509ed64d4756bd76cf1dc6384eccc7da70e8ae937635852d1b",
         "sourceID": "daily@<hammer>/fr/fr.malloy",
         "sql": "sha256:362f50e9ba77ffe2"
       }

@@ -67,7 +67,9 @@ describe("a package's extracts in its build plan", () => {
          sql: "SELECT id FROM orders",
          columns: [{ name: "id", type: "number" }],
          refresh: "incremental",
-         freshness: { window: "1h" },
+         // Resolved as every entry's: an extract's fallback is `refuse`,
+         // fixed, and `neverLive` is derived from it (divergence 2).
+         freshness: { window: "1h", fallback: "refuse" },
          freshnessMaxSeconds: 86400,
          modelPath: "a.malloy",
          extract: {
@@ -118,7 +120,7 @@ describe("a package's extracts in its build plan", () => {
          exactCompare: ["name"],
       });
       const source = plan.sources["sales@a.malloy"];
-      expect(source.origin).toBe("persist");
+      expect(source.origin).toBe("materialize");
       expect(source.extract).toEqual({
          target: "credible.sales",
          address: "sales__x0123456789abcdef",
@@ -151,6 +153,7 @@ describe("a package's extracts in its build plan", () => {
       expect(plan.refusedSources?.["tagged_extract@a.malloy"]).toMatchObject({
          // Refused, it is still never live: its readers fail EXTRACT_REFUSED.
          neverLive: true,
+         freshness: { fallback: "refuse" },
          reason: "extract_finding",
          tier: "extract",
          origin: "query",
@@ -167,27 +170,18 @@ describe("a package's extracts in its build plan", () => {
       });
    });
 
-   it("marks every extract entry neverLive: planned and refused, hand-written and generated from storage=", () => {
-      const generatedFrom = {
-         modelPath: "a.malloy",
-         annotation: "persist" as const,
-         queryName: "x",
-      };
+   it("marks every extract entry neverLive: planned and refused", () => {
       const refusal = { code: "extract-type-unmapped", message: "m" };
       const plan = withExtractPlan(EMPTY, [
          planned("written"),
-         planned("generated", { generatedFrom }),
          planned("written_refused", { refusal }),
-         planned("generated_refused", { generatedFrom, refusal }),
       ]);
       expect(
          [
             plan.sources["written_extract@a.malloy"],
-            plan.sources["generated_extract@a.malloy"],
             plan.refusedSources?.["written_refused_extract@a.malloy"],
-            plan.refusedSources?.["generated_refused_extract@a.malloy"],
          ].map((entry) => entry?.neverLive),
-      ).toEqual([true, true, true, true]);
+      ).toEqual([true, true]);
    });
 
    it("places each extract in its origin's graph, after the extracts it reads", () => {

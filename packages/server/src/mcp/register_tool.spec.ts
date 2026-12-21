@@ -12,7 +12,7 @@ import {
 } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer } from "@modelcontextprotocol/server";
 import { SpanStatusCode } from "@opentelemetry/api";
 import {
    BasicTracerProvider,
@@ -229,6 +229,9 @@ describe("MCP tool telemetry", () => {
          ),
       ).toEqual({
          error: details.message,
+         reason: "PACKAGE_NOT_FOUND",
+         retry: "other_replica",
+         scope: "copy",
          suggestions: details.suggestions,
          things: [],
       });

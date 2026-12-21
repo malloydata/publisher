@@ -6,7 +6,7 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { recordConnectionType } from "../../connection_type";
+import { recordConnectionType } from "../../connections/connection_type";
 import { postgresLiteral } from "./ducklake_metadata";
 import { inlinedSnapshotColumns } from "./ducklake_table_stats";
 import { readTableStats, statsCountRows } from "./table_metadata_read";
@@ -45,8 +45,11 @@ function stubLake(rules: [RegExp, Rows | Error][]) {
    };
 }
 
-/** The table is a DuckLake table `lake.main.t`, id 7, in a catalog of `catalogType`. */
-function located(catalogType = "duckdb"): [RegExp, Rows][] {
+/** The table is a DuckLake table `lake.main.t`, id 7, in a catalog of `catalogType`; `inlinedDeletes`: what a Postgres catalog says of its inlined-delete table (an in-process one says nothing). */
+function located(
+   catalogType = "duckdb",
+   inlinedDeletes?: boolean,
+): [RegExp, Rows][] {
    return [
       [/duckdb_views\(\)/, [{ tables: 1, views: 0 }]],
       [
@@ -54,7 +57,19 @@ function located(catalogType = "duckdb"): [RegExp, Rows][] {
          [{ database_name: "lake", schema_name: "main", table_name: "t" }],
       ],
       [/ducklake_settings/, [{ catalog_type: catalogType }]],
-      [/s\.schema_name = /, [{ table_id: 7, created: 1, format: "1.0" }]],
+      [
+         /s\.schema_name = /,
+         [
+            {
+               table_id: 7,
+               created: 1,
+               format: "1.0",
+               ...(inlinedDeletes === undefined
+                  ? {}
+                  : { has_inlined_deletes: inlinedDeletes }),
+            },
+         ],
+      ],
    ];
 }
 
@@ -256,6 +271,24 @@ describe("DuckLake stats from the catalog (stubbed)", () => {
    });
 
    it("reads a catalog with no inlined-delete table as no inlined deletes, and only that", async () => {
+      // A Postgres catalog says the table is absent, so no statement reads it: a failed one would abort a transaction.
+      const absent = stubLake([
+         ...located("postgres", false),
+         files({ deleted: 10 }),
+         [/ducklake_inlined_data_tables/, []],
+         SNAPSHOT_TIME,
+      ]);
+      const none = await readTableStats({
+         connection: absent.connection,
+         connectionType: "ducklake",
+         tablePath: "main.t",
+      });
+      expect(none).toMatchObject({ status: "answered", rowCount: 990 });
+      expect(none).not.toHaveProperty("rowCountBand");
+      expect(
+         absent.sent.filter((s) => /ducklake_inlined_delete_7/.test(s)),
+      ).toEqual([]);
+      // An in-process catalog cannot be asked, so the table is read and its absence taken as none.
       const missingTable = stubLake([
          ...located(),
          files({ deleted: 10 }),
@@ -296,6 +329,40 @@ describe("DuckLake stats from the catalog (stubbed)", () => {
          rowCount: 990,
          rowCountBand: { low: 0, high: 990 },
       });
+      // A table a Postgres catalog says exists, and that does not read, is unaccounted too.
+      const unread = stubLake([
+         ...located("postgres", true),
+         files({ deleted: 10 }),
+         [/ducklake_inlined_data_tables/, []],
+         [/ducklake_inlined_delete_7/, new Error("permission denied")],
+         SNAPSHOT_TIME,
+      ]);
+      expect(
+         await readTableStats({
+            connection: unread.connection,
+            connectionType: "ducklake",
+            tablePath: "main.t",
+         }),
+      ).toMatchObject({
+         rowCount: 990,
+         rowCountBand: { low: 0, high: 990 },
+      });
+   });
+
+   it("asks a Postgres catalog whether the inlined-delete table exists, in the statement that reads the table's id", async () => {
+      const { connection, sent } = stubLake([
+         ...located("postgres"),
+         files(),
+         ...REST,
+      ]);
+      await readTableStats({
+         connection,
+         connectionType: "ducklake",
+         tablePath: "main.t",
+      });
+      const tableId = sent.find((s) => /s\.schema_name = /.test(s));
+      expect(tableId).toMatch(/pg_catalog\.pg_tables/);
+      expect(tableId).toContain("has_inlined_deletes");
    });
 
    it("answers an estimate with a band where the catalog leaves deletes unaccounted", async () => {
@@ -611,6 +678,25 @@ describe("DuckLake stats from a real catalog", () => {
          rowCount: 0,
          lastModified: empty.logged,
       });
+   });
+
+   it("keeps the last modification when read inside a transaction, where the missing inlined-delete table is read and fails", async () => {
+      await duckdb.runSQL(
+         "CREATE TABLE lake.main.in_tx AS SELECT range AS i FROM range(1000)",
+      );
+      sent.length = 0;
+      await duckdb.runSQL("BEGIN TRANSACTION");
+      const stats = await readTableStats({
+         connection: recording,
+         connectionType: "ducklake",
+         tablePath: "lake.main.in_tx",
+      }).finally(() => duckdb.runSQL("ROLLBACK"));
+      expect(stats).toMatchObject({
+         status: "answered",
+         rowCount: 1000,
+         lastModified: await loggedLastChange("in_tx"),
+      });
+      expect(sent.some((s) => /ducklake_inlined_delete_\d/.test(s))).toBe(true);
    });
 
    it("answers a view unsupported", async () => {

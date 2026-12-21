@@ -13,11 +13,11 @@ import type { Connection } from "@malloydata/malloy";
 import {
    runAsInternalStatement,
    runInternalSQL,
-} from "../../../duckdb_lockdown";
+} from "../../../duckdb/duckdb_lockdown";
 import {
    bigqueryTableGet,
    type BigQueryTableResource,
-} from "../../../bigquery_table_get";
+} from "../../../connections/bigquery_table_get";
 import type { Collation } from "../../domain/collation";
 import { withSessionLane } from "../../../sessions/scope";
 
@@ -59,7 +59,7 @@ export interface CatalogIO {
    jobContext(): { projects: string[]; location: string | undefined };
    /**
     * BigQuery: `tables.get` of the table `parts` names, through the client
-    * the connection holds (`service/bigquery_table_get.ts`), which needs
+    * the connection holds (`service/connections/bigquery_table_get.ts`), which needs
     * only `bigquery.tables.get`, so an account refused a dataset's
     * `INFORMATION_SCHEMA` may still read it; `bigqueryTableGetColumns`
     * (`domain/collation.ts`) reads its answer with the identities the

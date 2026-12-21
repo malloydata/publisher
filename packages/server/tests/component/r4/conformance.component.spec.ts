@@ -3,7 +3,7 @@
 
 /**
  * The conformance fixture (ms2data/service#7098): synthetic packages shaped
- * like real ones, each served two ways (v1 `#@ persist` and `#(materialize)`,
+ * like real ones, each served two ways (v1 `#(materialize)` and `#(materialize)`,
  * each table built in the origin warehouse), under the v1 cutover
  * (`cutover`: tables are read by the served copy, the rollup and view legs,
  * or not at all), through the real package path
@@ -213,7 +213,7 @@ for (const lake of LAKES) {
             beforeAll(async () => {
                // One package per shape and variant, loaded, built and bound
                // under the shape's settings by a load pool spawned with them.
-               restore = withSwitch("cutover", settingsUnder(lake, shape.env));
+               restore = withSwitch(settingsUnder(lake, shape.env));
                try {
                   await freshLoadPool();
                   const cutoverLoader = await loadFixture(
@@ -451,7 +451,7 @@ describe("conformance: the parquet run reads Parquet", () => {
    // The Parquet run proves nothing if the rows stay inline in the catalog
    // (DuckLake's default inlining limit), where every type is kept.
    it("stores a database table as Parquet files", async () => {
-      const restore = withSwitch("cutover", settingsUnder("parquet"));
+      const restore = withSwitch(settingsUnder("parquet"));
       await freshLoadPool();
       const loader = await loadFixture(
          { ...DATA_FILES, ...renderFiles(SHAPES[0], "database") },

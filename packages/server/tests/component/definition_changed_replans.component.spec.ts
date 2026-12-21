@@ -20,17 +20,17 @@ import * as os from "os";
 import * as path from "path";
 import type { Connection } from "@malloydata/malloy";
 import { logger } from "../../src/logger";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName, VersionRef } from "../../src/service/identity";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { Environment } from "../../src/service/environment/environment";
+import { parsePackageName, VersionRef } from "../../src/service/core/identity";
 import { readUpstreamSchemas } from "../../src/service/materialization";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
-import { QueryPrivileges } from "../../src/service/model_query_request";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
 import {
    DEFINITION_REPLAN_BACKOFF_MS,
    type Package,
-} from "../../src/service/package";
-import { runStoreBindingResolverFor } from "../../src/service/versions/materialization_scope";
+} from "../../src/service/package/package";
+import { runStoreBindingResolverFor } from "../../src/service/materialization/run/run_history";
 import type {
    Materialization,
    ResourceRepository,
@@ -39,6 +39,7 @@ import { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
 import { createDuckDBRepository } from "../../src/storage/duckdb/DuckDBRepository";
 import { initializeSchema } from "../../src/storage/duckdb/schema";
 import { freshLoadPool } from "../../src/test_helpers/conformance/package_runner";
+import { failedWorkerPlan } from "../../src/test_helpers/materialization_test_fixtures";
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
@@ -227,6 +228,7 @@ async function fixture(
                   sourceID: entryOf("c_mat")[0],
                   materializedTableId: `mt-${physicalTableName}`,
                   physicalTableName,
+                  generation: 1,
                   realization: "COPY",
                },
             ],
@@ -297,7 +299,13 @@ let restore: () => void;
 
 beforeAll(async () => {
    restore = installSettings({
-      env: { PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true" },
+      env: {
+         PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
+         // Each case moves an address by changing a column's type, which an
+         // enforced binding check refuses as drift (docs/inputs.md): these
+         // cases are about the re-plan, so the check observes.
+         PUBLISHER_REFUSE_ON_DRIFT: "false",
+      },
    }).restore;
    await freshLoadPool();
 });
@@ -504,6 +512,60 @@ describe("a failed re-derivation after a moved address", () => {
       expect(await f.pkg.replanWhereDefinitionChanged([f.loaded])).toBe(true);
       expect(rederiveFailed()).toEqual([]);
       expect(await f.plannedAddress()).not.toBe(f.loaded);
+   });
+});
+
+describe("a re-derivation that fails on a DuckDB FATAL error", () => {
+   let f: Fixture;
+   let restorePlan: () => void;
+
+   beforeAll(async () => {
+      f = await fixture();
+      // The plan compute fails as a DuckDB instance that kept running past a
+      // FATAL error leaves it: DuckDB's text, quoting a path and a value.
+      const plan = (
+         f.pkg as unknown as {
+            mz: {
+               plan: {
+                  refresh: (
+                     derive: () => Promise<unknown>,
+                     options?: object,
+                  ) => Promise<boolean>;
+               };
+            };
+         }
+      ).mz.plan;
+      const original = plan.refresh;
+      plan.refresh = (_derive, options) =>
+         original.call(
+            plan,
+            async () =>
+               failedWorkerPlan(
+                  "FATAL Error: failed to read '/srv/private/t.parquet' at value 'hunter2'",
+               ),
+            options,
+         );
+      restorePlan = () => {
+         plan.refresh = original;
+      };
+   }, 300_000);
+
+   afterAll(async () => {
+      restorePlan?.();
+      await f?.close();
+   });
+
+   it("warns on the package in fixed words, never DuckDB's text (#2379)", async () => {
+      expect(await f.pkg.replanWhereDefinitionChanged([f.loaded])).toBe(false);
+      const [warning, ...rest] = (
+         f.pkg.getPackageMetadata().warnings ?? []
+      ).filter((w) => w.code === "materialization-plan-rederive-failed");
+      expect(rest).toEqual([]);
+      expect(warning.message).toContain(
+         "could not be derived again: FATAL Error: this statement crashed its DuckDB instance and its text is withheld; do not resend it unchanged. The plan in force keeps serving",
+      );
+      expect(warning.message).not.toContain("hunter2");
+      expect(warning.message).not.toContain("/srv/private");
    });
 });
 

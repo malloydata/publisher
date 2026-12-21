@@ -12,7 +12,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { unrecordedAudit } from "../../../src/service/access_record";
+import { unrecordedAudit } from "../../../src/service/governance/access_record";
 import { installSettings } from "../../../src/test_helpers/settings_env";
 import { DATA_FILES } from "./conformance/data";
 import {
@@ -88,7 +88,7 @@ export { order_facts, c_only }
       const joined = await servedBy(THROUGH_JOIN);
       expect(joined).toEqual({
          kind: "materialized",
-         // `#@ persist` on a source is `#(materialize)`'s synonym.
+         // `#(materialize)` on a source is `#(materialize)`'s synonym.
          origin: "materialize",
          tier: "database",
          tableId: facts!.tableId,

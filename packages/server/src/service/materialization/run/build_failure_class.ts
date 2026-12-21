@@ -14,11 +14,14 @@
  * guess.
  */
 
-import { parseRelativeSourceID, parseSourceID } from "../../source_identity";
+import {
+   parseRelativeSourceID,
+   parseSourceID,
+} from "../../core/source_identity";
 import { MalloyError } from "@malloydata/malloy";
 import * as path from "path";
 import { packageRelativeSourceID } from "../text/read_text";
-import { COMPANION_SUFFIXES } from "../domain/table_name";
+import { authorModelOfGenerated } from "../domain/table_name";
 import {
    BadRequestError,
    ChainedShapeNotCarriedError,
@@ -33,9 +36,10 @@ import {
    ModelCompilationError,
    UnconfiguredConnectionError,
    ContractCaptureFailedError,
+   CutSwapUnsettledError,
    SchemaIncompatibleError,
    UpstreamConnectionUnprovenError,
-   ConnectionPoolExhaustedError,
+   sessionBrokerRefusal,
    type SessionPoolExhaustion,
 } from "../../../errors";
 import {
@@ -45,7 +49,7 @@ import {
    snowflakeStateInMessage,
 } from "../../../driver_errors";
 import { errMessage } from "../../../utils";
-import { isDuckDBSpillRefusal } from "../../duckdb_spill";
+import { isDuckDBSpillRefusal } from "../../duckdb/duckdb_spill";
 import {
    HostSuppliedWrongTierError,
    strictMissSourceId,
@@ -193,6 +197,8 @@ export function classifyBuildError(err: unknown): BuildRetryable {
    if (err instanceof DefinitionChangedError) return false;
    // A table's contract did not read back: a retry reads it again.
    if (err instanceof ContractCaptureFailedError) return true;
+   // A swap another runner cut short, not yet settled: a retry, once it is.
+   if (err instanceof CutSwapUnsettledError) return true;
    // DuckDB stopped returning a stream's rows and the statement was interrupted.
    if (err instanceof DuckDBStreamStalledError) return true;
    // The plan was stale: the package derives it again, and a retry builds
@@ -325,34 +331,6 @@ function modelLabelOf(
    } catch {
       return undefined;
    }
-}
-
-/** The suffixes a generated file adds after its author's model file name. */
-const GENERATED_SUFFIXES = [...COMPANION_SUFFIXES, ".materialize-chain.malloy"];
-
-/**
- * `label` (a package-relative file) as the author's model it was generated
- * from: `sub/m.malloy.materialize.malloy` and `sub/m.malloy.2.materialize-level.malloy`
- * read `sub/m.malloy`. Any other file is unchanged.
- */
-function authorModelOfGenerated(label: string | undefined): string | undefined {
-   if (label === undefined) return undefined;
-   for (const suffix of GENERATED_SUFFIXES) {
-      if (!label.endsWith(suffix)) continue;
-      const stem = label.slice(0, -suffix.length);
-      // A numbered copy (a level or build file, a chain copy) names its
-      // author first and may name another model after it
-      // (`m.malloy.down.malloy.1`): the first `.malloy` name. A direct
-      // companion's stem is the author's file name whole, dots and all
-      // (`sales.malloy.daily.malloy`).
-      if (!/\.\d+$/.test(stem)) {
-         if (stem.endsWith(".malloy")) return stem;
-         continue;
-      }
-      const author = /^(.*?\.malloy)(?:\..*)?$/.exec(stem)?.[1];
-      if (author !== undefined) return author;
-   }
-   return label;
 }
 
 /**
@@ -599,23 +577,14 @@ export function brokerRefusalFields(error: unknown):
         retryable: true;
      }
    | undefined {
-   const seen = new Set<unknown>();
-   for (
-      let current: unknown = error;
-      current instanceof Error && !seen.has(current);
-      current = (current as { cause?: unknown }).cause
-   ) {
-      seen.add(current);
-      // The broker's refusal, with its account of the wait when it carries
-      // one (a check that timed out still queued carries none).
-      if (current instanceof ConnectionPoolExhaustedError) {
-         return {
-            code: "connection_pool_exhausted",
-            retryAfterSeconds: current.retryAfterSeconds,
-            ...(current.pool ? { pool: { ...current.pool } } : {}),
-            retryable: true,
-         };
-      }
-   }
-   return undefined;
+   // The broker's refusal, with its account of the wait when it carries
+   // one (a check that timed out still queued carries none).
+   const refusal = sessionBrokerRefusal(error);
+   if (!refusal) return undefined;
+   return {
+      code: "connection_pool_exhausted",
+      retryAfterSeconds: refusal.retryAfterSeconds,
+      ...(refusal.pool ? { pool: { ...refusal.pool } } : {}),
+      retryable: true,
+   };
 }

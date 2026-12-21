@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 import { getLlmSettings } from "../../config";
-import { loadedRetrievalConfig } from "../config";
+import { loadedRetrievalConfig } from "../../settings/retrieval_config";
 import { credentialStatus, type CredentialStatus } from "./credential_file";
 import { createChatModel } from "./registry";
-import type { ChatModel, LlmSettings } from "./types";
+import type { ChatModel } from "./types";
+import type { LlmSettings } from "../../settings/retrieval_config";
 
 const FAKE: LlmSettings = {
    provider: "openai-compatible",
