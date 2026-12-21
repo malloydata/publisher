@@ -244,6 +244,67 @@ describe("a rebind of the same manifest", () => {
       expect(reloads).toHaveBeenCalledTimes(2);
    });
 
+   it("commits a run manifest without recompiling when entries are unchanged or only freshness moved", async () => {
+      const [id] = Object.keys(manifest("x"));
+      const entries = (table: string, dataAsOf: string): FreshnessManifest => ({
+         [id]: { ...manifest(table)[id], dataAsOf },
+      });
+      const commitRun = (table: string, dataAsOf: string) =>
+         env.loadRunManifest({
+            packageName: "pkg",
+            database: entries(table, dataAsOf),
+            extracts: {},
+            commit: async () => {},
+         });
+      const boundEntry = () =>
+         pkg.materialization().boundTables().boundDatabaseEntries()?.[id];
+
+      // First run commit: one package compile and one served-copy compile.
+      expect(await commitRun("summary_a", "2026-11-01T00:00:00Z")).toEqual({
+         loaded: true,
+      });
+      await settled();
+      const model = pkg.getModel("m.malloy")!;
+      expect(reloads).toHaveBeenCalledTimes(1);
+      expect(copyCount()).toBe(1);
+      expect(boundEntry()?.tableName).toContain("summary_a");
+      expect(boundEntry()?.dataAsOf).toBe("2026-11-01T00:00:00Z");
+
+      // Identical entries: no recompile.
+      expect(await commitRun("summary_a", "2026-11-01T00:00:00Z")).toEqual({
+         loaded: true,
+      });
+      await settled();
+      expect(reloads).toHaveBeenCalledTimes(1);
+      expect(copyCount()).toBe(1);
+      expect(pkg.getModel("m.malloy")).toBe(model);
+
+      // Freshness-only change: rebound in place with no recompile.
+      expect(await commitRun("summary_a", "2026-11-02T00:00:00Z")).toEqual({
+         loaded: true,
+      });
+      await settled();
+      expect(reloads).toHaveBeenCalledTimes(1);
+      expect(copyCount()).toBe(1);
+      expect(pkg.getModel("m.malloy")).toBe(model);
+      expect(boundEntry()?.tableName).toContain("summary_a");
+      expect(boundEntry()?.dataAsOf).toBe("2026-11-02T00:00:00Z");
+
+      // A new table name: recompiles once and serves the new table.
+      expect(await commitRun("summary_b", "2026-11-03T00:00:00Z")).toEqual({
+         loaded: true,
+      });
+      await settled();
+      expect(reloads).toHaveBeenCalledTimes(2);
+      expect(copyCount()).toBe(2);
+      expect(boundEntry()?.tableName).toContain("summary_b");
+      expect(boundEntry()?.dataAsOf).toBe("2026-11-03T00:00:00Z");
+      const servedEntries = pkg
+         .materialization()
+         .binding.getBuildManifestEntries();
+      expect(JSON.stringify(servedEntries).match(/summary_b/g)).toHaveLength(2);
+   });
+
    it("recompiles a changed manifest, a reload since, and a bind since", async () => {
       await pkg.reloadAllModels(manifest("summary_a"), { ifChanged: true });
       let seen = reloads.mock.calls.length;
