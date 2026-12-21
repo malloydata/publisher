@@ -9,7 +9,11 @@
 # green run closes it, and a later red run reopens it. scripts/ci/red-run-issue.mjs decides, and its spec covers each case.
 #
 # Watched: every workflow with a schedule, and `build` (red-run-issue.spec.ts
-# fails when a scheduled workflow is missing from the list below). A pull
+# fails when a scheduled workflow is missing from the list below, or when one
+# without a schedule is on it). The release gates' suites (the hammer, the
+# macOS and Windows suites, warehouse conformance, the upgrade and
+# mixed-version tests) run on no schedule: a red one is a red gate, which blocks the release and is read
+# there. A pull
 # request's run belongs to its PR, and a release branch's run to the branch
 # watcher (docs/release-process.md), so neither opens an issue here. A
 # cancelled run says nothing; a run that fails at startup is
@@ -26,14 +30,10 @@ on:
   workflow_run:
     workflows:
       - build
-      - Cross Platform (macOS, Windows)
-      - hammer-nightly
       - Image Scan
-      - nightly
       - Release gates catch-up
       - Security Scan
       - Startup failure watch
-      - Warehouse Conformance
     types: [completed]
 
 permissions: {}

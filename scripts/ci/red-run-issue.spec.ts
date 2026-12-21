@@ -37,8 +37,8 @@ function run(n: number, conclusion: string, over: Partial<Run> = {}): Run {
     id: 1000 + n,
     run_number: n,
     run_attempt: 1,
-    name: "nightly",
-    path: ".github/workflows/nightly.yml",
+    name: "Security Scan",
+    path: ".github/workflows/security-scan.yml",
     workflow_id: 7,
     event: "schedule",
     head_branch: "main",
@@ -230,7 +230,7 @@ describe("report", () => {
     expect(gh.issues).toHaveLength(1);
     const [issue] = gh.issues;
     expect(issue.title).toBe(issueTitle(red.path));
-    expect(issue.title).toBe("CI: nightly.yml is red on main");
+    expect(issue.title).toBe("CI: security-scan.yml is red on main");
     expect(issue.labels.map((l) => l.name)).toEqual(LABELS);
     expect(LABELS).toContain("triage");
     expect(issue.body).toContain(
@@ -378,5 +378,18 @@ describe("red-run-issue.yml", () => {
     }
     const watched = yaml("red-run-issue.yml").on.workflow_run!.workflows!;
     expect([...watched].sort()).toEqual([...new Set(expected)].sort());
+  });
+
+  it("does not watch the release gates' suites, which run on no schedule", () => {
+    const watched = yaml("red-run-issue.yml").on.workflow_run!.workflows!;
+    for (const file of [
+      "hammer-nightly.yml",
+      "cross-platform-nightly.yml",
+      "warehouse-conformance.yml",
+      "upgrade-test.yml",
+      "mixed-version.yml",
+    ]) {
+      expect(watched).not.toContain(yaml(file).name);
+    }
   });
 });

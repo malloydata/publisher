@@ -28,7 +28,7 @@ At a glance:
    on the PR and no human approval. Branch CI is coalesced, so every merge is covered by a run, and
    a watcher bisects, fixes or reverts whatever turns it red. `main` is synced into it after each patch.
 3. **Release.** One human review of the whole minor, from a generated surface report, the release
-   notes and the upgrade guide, on a branch that is green at its tip, the nightly macOS and Windows
+   notes and the upgrade guide, on a branch that is green at its tip, the macOS and Windows
    suites included. The release branch then lands on `main` as one merge commit under
    `hold-release`; lifting the hold and dispatching the release by commit cuts it.
 4. **Roll out.** The release moves through the downstream deployment's stages, each checked against
@@ -58,7 +58,7 @@ marker void. `--dry-run` prints the decisions only.
 | Into `main`                                   | If a changed file matches a CODEOWNERS pattern: the code owner's approval, by a review on the commit or a PR comment whose first line is exactly `Maintainer review (YYYY-MM-DD): approved at head <first 10 characters of the sha>`                                                                                                                                                                                                                                                                                                                                                                                                                                       | a squash                    |
 | Into `release/<minor>`                        | `DCO` passed (no other CI on the PR); a write-access member's comment with the result block `<!-- review: pass @<sha> tier: <tier> checks: <each derived check>=pass -->`, the independent reviewer's verdict at the depth the diff needs ([Review depth](#review-depth)) and its clean run of the checks the diff derives ([section 2](#2-build-the-release-branch)); on a security path, also `<!-- security-review: pass @<sha> -->` (the agent security review). The newest marker naming the head decides, and one that is not exactly a pass reads as a fail. Held while the branch is red, unless labelled `branch-fix` ([the branch watcher](#the-branch-watcher)) | a squash                    |
 | `sync/<minor>-<sha10>` into `release/<minor>` | The same markers: a sync merge, never held by a red branch                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | a merge commit              |
-| `release/<minor>` into `main`                 | `main`'s required checks; every check on the branch's tip passed, the security scans and the nightly `Cross Platform Tests / Platform: (macOS, Windows)` among them; the landing approval ([section 3](#3-release))                                                                                                                                                                                                                                                                                                                                                                                                                                                        | a merge commit, the landing |
+| `release/<minor>` into `main`                 | `main`'s required checks; every check on the branch's tip passed, the security scans and the dispatched `Cross Platform Tests / Platform: (macOS, Windows)` among them; the landing approval ([section 3](#3-release))                                                                                                                                                                                                                                                                                                                                                                                                                                                     | a merge commit, the landing |
 
 ## Issues, labels and states
 
@@ -207,9 +207,8 @@ release (section 3).
    long as the branch is open ([the branch watcher](#the-branch-watcher)).
 7. **Run the heavy tier** on the release branch daily if it changed, after a PR touching processes,
    file paths, storage or locks merges, and once at release:
-   `gh workflow run release-gates.yml --ref release/<minor>` and
-   `gh workflow run hammer-nightly.yml --ref release/<minor>` (the hammer's scenario suite; the
-   gates' upgrade check runs only its upgrade scenario).
+   `gh workflow run release-gates.yml --ref release/<minor>`. The gates include the hammer's
+   scenario suite, the mixed-version test and warehouse conformance, so that one dispatch is the whole heavy tier.
 
 **The `release-branches` ruleset** (id 30069080, on `refs/heads/release/*`) requires the `DCO` check
 only. Its other required checks (`Lint and check formatting`, `npx test`, `Typecheck`,
@@ -298,25 +297,24 @@ describes, never on a release branch.
 
 ### What runs where
 
-| Tier     | What runs                                                           | When                                                                        | Rough cost                                           |
-| -------- | ------------------------------------------------------------------- | --------------------------------------------------------------------------- | ---------------------------------------------------- |
-| Quick    | Lint, typecheck, unit tests                                         | Each push to a draft PR                                                     | about 66 Linux minutes, about 24 minutes of waiting  |
-| PR       | Full Linux CI, path-filtered, and the security scans                | When a PR into `main` is ready, and each push after                         | about 237 Linux minutes                              |
-| Local    | Drift, typecheck, lint, targeted specs, by the independent reviewer | Each PR into a release branch, at the head it reviews                       | minutes on a dev box, no runner                      |
-| Branch   | Full Linux CI, Playwright and the security scans                    | Pushes to a release branch, coalesced: every merge covered, never cancelled | about 135 Linux minutes                              |
-| Nightly  | Windows and macOS                                                   | Nightly on each open release branch's tip, when it has no passing run       | about 150 Windows and macOS minutes                  |
-| Heavy    | Windows and macOS, the upgrade test, the hammer                     | Daily if changed, after a risky PR merges, at release                       | about 150 Windows and macOS minutes, plus the hammer |
-| Consumer | The consumer's load test and plan-diff against the release branch   | At the last heavy run before release                                        | about 20 minutes on a dev box                        |
-| Release  | The release gates on `main` after the landing                       | At release                                                                  | the gates' own run                                   |
+| Tier     | What runs                                                                                                                           | When                                                                        | Rough cost                                                                  |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| Quick    | Lint, typecheck, unit tests                                                                                                         | Each push to a draft PR                                                     | about 66 Linux minutes, about 24 minutes of waiting                         |
+| PR       | Full Linux CI, path-filtered, and the security scans                                                                                | When a PR into `main` is ready, and each push after                         | about 237 Linux minutes                                                     |
+| Local    | Drift, typecheck, lint, targeted specs, by the independent reviewer                                                                 | Each PR into a release branch, at the head it reviews                       | minutes on a dev box, no runner                                             |
+| Branch   | Full Linux CI, Playwright and the security scans                                                                                    | Pushes to a release branch, coalesced: every merge covered, never cancelled | about 135 Linux minutes                                                     |
+| Heavy    | The release gates: Windows and macOS, the main-thread check, the upgrade and mixed-version tests, the hammer, warehouse conformance | Daily if changed, after a risky PR merges, at release                       | about 150 Windows and macOS minutes, plus the hammer and the warehouse runs |
+| Consumer | The consumer's load test and plan-diff against the release branch                                                                   | At the last heavy run before release                                        | about 20 minutes on a dev box                                               |
+| Release  | The release gates on `main` after the landing                                                                                       | At release                                                                  | the gates' own run                                                          |
 
 `build.yml`, `app-playwright.yml` and the scans run nothing for a PR into `release/**`, and run on
 every push to `release/**`, coalesced: every merge is covered by a run, and a running run is never
 cancelled by a newer push (cancelling a superseded run is for PRs and `main` only). The `Release` title check and the path-filtered advisory
 suites (`store-migrations.yml`, `main-thread-regression.yml` and the like) still run on such a PR,
-and nothing waits on them. `cross-platform-nightly.yml` dispatches itself nightly on each open
-release branch's tip, once the repository variable `NIGHTLY_CROSS_PLATFORM` is `true`; it ships
-off while new nightly automation is paused, and until then the landing's platform run is
-dispatched by hand. `scripts/release/release-branch-ci.spec.ts` holds all of this. The
+and nothing waits on them. Nothing here runs on a schedule: the hammer, the macOS and Windows
+suites, warehouse conformance and the upgrade and mixed-version tests are release gates, not nightly runs
+([process-decisions.md](process-decisions.md), 2026-12-21), so the landing's platform run is
+dispatched by hand, with the heavy tier. `scripts/release/release-branch-ci.spec.ts` holds all of this. The
 consumer tier: before release, the downstream consumer runs its own checks against the release
 branch, so a consumer break is found while the PR that caused it can still be fixed there.
 
@@ -395,7 +393,7 @@ cut until it lands.
 - **The backstop: 3 hours.** A branch still red 3 hours after the earliest suspect merged
   (`RED_PAUSE_HOURS`) stops the watcher, which posts for the maintainer and exits 1; merges stay
   held.
-- **The landing needs green at the tip** (section 3), and that includes the nightly platform suites.
+- **The landing needs green at the tip** (section 3), and that includes the macOS and Windows suites.
   On the landing PR the newest run of each check name counts, and the PR's own runs share the
   tip's commit: they test the same tree once the last sync merge is in.
 
@@ -493,7 +491,7 @@ once, as the review of the PR that lands it on `main`.
    each PR that departed from the plan or touched public API, a removal, a security property or a
    consumer contract, so the review is spent there.
 4. **Scripted checks.** The branch is green at its tip: every check of the tip's push run, the
-   security scans, and the nightly `Cross Platform Tests / Platform: (macOS, Windows)` passed on
+   security scans, and the dispatched `Cross Platform Tests / Platform: (macOS, Windows)` passed on
    that commit (after the last sync merge, dispatch it:
    `gh workflow run cross-platform-nightly.yml --ref release/<minor>`). `merge-when-green.mjs`
    refuses the landing otherwise. The last heavy run is green on the branch's head. Every breaking

@@ -146,7 +146,7 @@ head <first 10 of the sha>`). It merges with `--squash --admin --match-head-comm
 refused. Into a release branch it waits on `DCO` only, needs the reviewer's
 result block from `review-tier.mjs --run`, `<!-- review: pass @<sha> tier: <tier> checks: <check>=pass,... -->` (the tier never below what the diff needs, the checks exactly the ones it derives at that sha) (and the security
 review's on a security path), and holds the PR while the branch is red unless it is labelled `branch-fix`; a
-landing needs the branch's tip green, nightly platform suites included
+landing needs the branch's tip green, the macOS and Windows suites included
 ([docs/release-process.md](../../../docs/release-process.md#2-build-the-release-branch)). It exits 1
 if any PR was held, a failed required check included: it never reruns one, so record a flake on its
 `ci:flake` issue first. It does nothing about labels or releases.

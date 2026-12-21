@@ -42,7 +42,7 @@ on:
       - Security Scan
       - Image Scan
       - skills
-      - hammer-nightly
+      - hammer
       # The release gates: a macOS job GitHub found no runner for. A trigger names a workflow by its
       # `name:` only; the job's `if:` and IS_GATE below hold it to the gate's path in this repository.
       - Release gates

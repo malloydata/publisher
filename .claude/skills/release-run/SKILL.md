@@ -236,8 +236,8 @@ job over those files and the open gaps list, then record it with `--record <area
   it a merge commit when the head has that shape. Its review covers the difference from a clean merge
   (`git merge-tree` of its parents): none carries no tier; any is tiered, security-reviewed on a
   security path, and held on a red branch unless labelled `branch-fix`.
-- Heavy runs: `gh workflow run release-gates.yml --ref release/<minor>` and
-  `gh workflow run hammer-nightly.yml --ref release/<minor>` daily if the branch changed,
+- Heavy runs: `gh workflow run release-gates.yml --ref release/<minor>` (the hammer and
+  warehouse conformance are among its gates) daily if the branch changed,
   after a PR touching processes, file paths, storage or locks merges, and once at release. On a
   failure, bisect the branch's first-parent squashes since the last green run (`git bisect
 start --first-parent <bad> <good>`) and revert the PR that broke it with a PR into the branch.

@@ -6,11 +6,10 @@
 # comparison (compare.ts), against this ref's build. The results directory,
 # report.md and m0.json included, is uploaded as an artifact.
 #
-# - workflow_dispatch, to run it by hand, and workflow_call, which is how
-#   nightly.yml's `load-test` and `soak` jobs run it. Neither of those runs on
-#   the nightly schedule yet: each waits on a decision about the runner it
-#   needs (#2903 step 3, #1897), and turning one on is its repository variable
-#   (see nightly.yml), not a change here.
+# - workflow_dispatch, to run it by hand (the regression profile is
+#   `scenarios: all`, `size: default`; the soak is `scenarios: churn`,
+#   `extra: --duration 3600`), and workflow_call, for a caller. It runs on no
+#   schedule (docs/process-decisions.md, 2026-12-21: nothing runs nightly).
 
 name: load-test
 
@@ -69,9 +68,9 @@ env:
 permissions:
   contents: read
 
-# Literal, not github.workflow: called from nightly.yml, that would be the
-# caller's name. Two calls in one run (load-test and soak) wait for each other
-# rather than share the runner's CPU.
+# Literal, not github.workflow: called from another workflow, that would be
+# the caller's name. Two calls in one run wait for each other rather than
+# share the runner's CPU.
 concurrency:
   group: load-test-${{ github.run_id }}
   cancel-in-progress: false

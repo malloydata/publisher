@@ -325,8 +325,9 @@ bun hammer/run.ts --tags orchestration
 ## In CI
 
 [`.github/workflows/hammer-nightly.yml`](../.github/workflows/hammer-nightly.yml)
-runs the whole suite every night and on demand (`workflow_dispatch`, which takes
-an optional `scenarios` filter). It is not a pull-request check. It uses
+runs the whole suite as a release gate (`release-gates.yml` calls it and marks
+`publisher/hammer`) and on demand (`workflow_dispatch`, which takes an optional
+`scenarios` filter). It runs on no schedule, and it is not a pull-request check. It uses
 the runner's own Docker for the Postgres container, builds the server in a step
 of its own (`build:server-only`), checks every scenario parses with `--list`,
 then runs with `--workers 4` (a hosted runner has 4 cores).

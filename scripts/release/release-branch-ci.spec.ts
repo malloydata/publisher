@@ -108,31 +108,19 @@ describe("release branch CI", () => {
     const script = jobs.os_sensitive.steps!.map((s) => s.run ?? "").join("\n");
     expect(script).toContain("scripts/ci/os-sensitive.mjs");
     // Coalesced runs: the diff starts at the last push run that was not dropped.
-    expect(script).toContain('select(.databaseId != $RUN_ID and .conclusion != \\"cancelled\\")');
+    expect(script).toContain(
+      'select(.databaseId != $RUN_ID and .conclusion != \\"cancelled\\")',
+    );
     expect(script).toContain('"${BASE:-$BEFORE}"');
     expect(jobs.cross_platform_test.if).toContain(
       "github.event_name == 'push' && needs.os_sensitive.outputs.sensitive == 'true'",
     );
   });
 
-  it("dispatches the nightly platform suites on each open release branch", () => {
-    expect(on("cross-platform-nightly.yml").schedule).toBeDefined();
+  it("runs on no schedule: a release branch's tip is gated by release-gates.yml", () => {
+    expect(on("cross-platform-nightly.yml").schedule).toBeUndefined();
     const jobs = doc("cross-platform-nightly.yml").jobs;
-    const script = jobs.release_branches
-      .steps!.map((s) => s.run ?? "")
-      .join("\n");
-    // Off until the repository variable turns it on.
-    expect(jobs.release_branches.if).toBe(
-      "github.event_name == 'schedule' && vars.NIGHTLY_CROSS_PLATFORM == 'true'",
-    );
-    expect(script).toContain("^release/[0-9]+[.][0-9]+$");
-    expect(script).toContain("gh workflow run cross-platform-nightly.yml");
-    // Only a tip with no platform run that ran since it changed: a cancelled,
-    // timed-out or never-started run is dispatched again.
-    expect(script).toContain(
-      '[.check_runs[] | select(.status != "completed" or .conclusion == "success" or .conclusion == "failure" or .conclusion == "neutral")] | length',
-    );
-    // The schedule never runs the suite itself (on main).
+    expect(jobs.release_branches).toBeUndefined();
     expect(jobs.cross_platform_test.if).not.toContain("schedule");
     expect(jobs.cross_platform_test.if).toContain(
       "github.event_name == 'workflow_dispatch'",

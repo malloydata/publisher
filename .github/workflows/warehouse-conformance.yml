@@ -42,7 +42,15 @@
 # step below whatever the outcome, and by the next run's sweep once it is a day
 # old; a BigQuery scratch dataset's tables also expire on their own after a day.
 #
-# Runs nightly, on demand, and on a same-repo pull request that touches
+# A release gate (docs/process-decisions.md, 2026-12-21): release-gates.yml
+# calls it on a release candidate (`ref`, with `gate: true`) and marks the
+# commit with its roll-up (publisher/warehouse-conformance). It runs on no
+# schedule. Under the gate a leg without its credentials fails rather than
+# skipping, and the `warehouse conformance` roll-up passes only when both
+# legs ran and passed; the BigQuery leg's deferral (below) is the one skip a
+# gate run allows, since a maintainer sets it.
+#
+# Also runs on demand, and on a same-repo pull request that touches
 # materialization (or this suite): when the `warehouse-conformance` label
 # (the conformance suite) or the `warehouse-crash-matrix` label (the crash
 # matrix's warehouse rows) is added, and on each push while it is on. Any
@@ -52,8 +60,30 @@
 name: Warehouse Conformance
 
 on:
-  schedule:
-    - cron: "23 8 * * *"
+  workflow_call:
+    inputs:
+      ref:
+        description: "The commit to check out; empty is the caller's github.sha. release-gates.yml passes the commit it gates."
+        type: string
+        required: false
+        default: ""
+      gate:
+        description: "Run as a release gate: a leg without credentials fails, and the roll-up job runs"
+        type: boolean
+        required: false
+        default: false
+      shapes:
+        type: string
+        required: false
+        default: ""
+      variants:
+        type: string
+        required: false
+        default: ""
+      suites:
+        type: string
+        required: false
+        default: ""
   workflow_dispatch:
     inputs:
       shapes:
@@ -124,7 +154,7 @@ jobs:
                       || contains(github.event.pull_request.labels.*.name, 'warehouse-crash-matrix')))))
     # The secrets are meant to live in a GitHub environment, not the
     # repository or the organization: `warehouse-conformance` deploying from
-    # main only (the schedule, and a dispatch from main), and
+    # main only (a dispatch or a release gate run from main), and
     # `warehouse-conformance-pr` needing a reviewer's approval before a
     # labelled pull request's run reads them. These protections exist only
     # once an admin creates both environments with those rules and moves the
@@ -158,6 +188,8 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
         with:
+          # Under release-gates.yml, the commit it gates (`ref`).
+          ref: ${{ inputs.ref || '' }}
           # The suite runs the checked-out code; it needs no token in .git.
           persist-credentials: false
 
@@ -296,14 +328,21 @@ jobs:
           rm -f "$raw" "$dir/decoded" "$dir/body"
           echo "SNOWFLAKE_PRIVATE_KEY_PATH=$dir/key.pem" >> "$GITHUB_ENV"
 
+      # A gate run without credentials fails: a release must not pass a gate
+      # that tested nothing. The BigQuery deferral (REASON) still skips.
       - name: Skip without credentials
         if: steps.bigquery.outputs.ready != 'true' && steps.snowflake.outputs.ready != 'true'
         env:
           REASON: ${{ steps.bigquery.outputs.reason }}
+          GATE: ${{ inputs.gate == true }}
         run: |
           echo "### Warehouse conformance: ${{ matrix.dialect }}" >> "$GITHUB_STEP_SUMMARY"
           if [ -n "$REASON" ]; then
             echo "$REASON" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$GATE" = "true" ]; then
+            echo "Failed: a release gate run has no ${{ matrix.dialect }} credentials." >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::The warehouse conformance gate has no ${{ matrix.dialect }} credentials (secrets not passed, or not available to this environment)"
+            exit 1
           else
             echo "Skipped: this run has no ${{ matrix.dialect }} credentials." >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -491,3 +530,22 @@ jobs:
             warehouse-conformance/*.md
           if-no-files-found: warn
           retention-days: 30
+
+  # The gate's roll-up: release-gates.yml marks publisher/warehouse-conformance
+  # from this job, which passes only when every leg ran and passed. Under the
+  # gate only, so a pull request's run, which skips unlabelled, shows no red.
+  rollup:
+    name: warehouse conformance
+    needs: conformance
+    if: ${{ !cancelled() && inputs.gate == true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULT: ${{ needs.conformance.result }}
+        run: |
+          echo "conformance: $RESULT"
+          if [ "$RESULT" != success ]; then
+            echo "::error::warehouse conformance legs did not pass: $RESULT"
+            exit 1
+          fi
