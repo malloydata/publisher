@@ -251,7 +251,7 @@
       "leaseUntil": "2026-12-21T20:22:00.078Z",
       "outputs": {
         "pr": 2807,
-        "head": "d649aa69313c48792060659677ff47a383d8efa3"
+        "head": "1c67bb90ada6faa90d0da984a72e7a95e9ff127b"
       },
       "evidence": [
         {
@@ -259,6 +259,9 @@
         },
         {
           "note": "blocked: draft #2807 rebased onto release/0.29 (60b586b5cd) at d649aa6931, migration renumbered 0034; awaiting coordinator review (high tier + security review) and one more rebase after sync #2989; plan row 9a Consumers/Rollout/Monitoring cells still TBD (digest)"
+        },
+        {
+          "note": "review fixes from rv2807 pushed at 1c67bb90ad (upgrade-guide rows, fence-table create inside swap try + spec, wording); awaiting re-review"
         }
       ]
     },
