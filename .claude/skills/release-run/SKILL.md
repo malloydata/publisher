@@ -1,6 +1,7 @@
 ---
 name: release-run
 description: Coordinate a Publisher minor or patch release from its plan and ledger - read the release-state ledger, claim the next ready step with a lease, do it, record outputs and evidence, then stop or continue. Use when asked to run, resume or check on a release run, a release branch, or a release-state ledger. Not for writing release notes or changesets (publisher-release) or for triaging issues (patch-triage).
+model: claude-sonnet-5-5
 ---
 
 <!--
@@ -17,9 +18,10 @@ You are the coordinator of a release run. The process is
 A minor builds on `release/<major>.<minor>` (`release/0.29` for 0.29.0); its ledger branch writes the
 version without dots, `release-state/0290`.
 
-**Model:** Opus 5.5. The watchers, gate checks and replay it relies on are scripts, with no model.
-Delegate CI-failure triage, docs conflicts and PR descriptions to Sonnet 5.5, and reviews to
-`pr-review`, which sets their tier.
+**Model:** Sonnet 5.5 (`claude-sonnet-5-5`), the coordinator's script loop, per [Models](../../../docs/release-process.md#models). The watchers
+and gate checks it relies on are scripts, with no model. Each agent you start runs on the model its
+work names there: code and every review on Opus 5.5, design review on Fable 5.2, mechanical work on
+Sonnet 5.5. Anything that needs code or design judgement goes to that tier, never to you.
 
 2026-12-20, optimization 11: from 0.29.0 the release loop is driven by scripts and the ledger (watchers, merge-when-green, landing-report, ledger claim and record) with a Sonnet 5.5 coordinator that claims the next ready step and dispatches the agent it names. Exceptions go to an Opus agent or the maintainer: a red run past its window, a verdict of 'Needs eyes on the code' or 'Do not merge', a flagged section, or any decision. It starts once #2912, #2909 and #2928 merge.
 
@@ -28,7 +30,10 @@ Delegate CI-failure triage, docs conflicts and PR descriptions to Sonnet 5.5, an
 1. **Read the ledger.** Fetch `release-state/<minor>` and read `ledger.json` and `SUMMARY.md`.
    Read the plan's Decisions and Autonomy parts.
 2. **Pick a step.** Take the first step whose dependencies are `done` and whose status is `pending`,
-   or `claimed` with an expired lease. A `blocked` step waits for its answer.
+   or `claimed` with an expired lease. A `blocked` step waits for its answer. A PR row's step
+   (`pr-<order>`) is claimed only while
+   `node scripts/release/plan-check.mjs docs/plans/<minor>-plan.md --row <order>` exits 0 (ready to
+   start); start every ready row in parallel, each with its tracking issue as the agent's brief.
 3. **Claim it.** Set `status: claimed`, your run id, and a lease expiry for the lease length the
    process doc's [ledger section](../../../docs/release-process.md#the-ledger) sets. Push it as
    [Every ledger write](#every-ledger-write) says. If the push is rejected, another run moved
@@ -207,6 +212,25 @@ review and the security paths changed since theirs (read every week). Run it as 
 job over those files and the open gaps list, then record it with `--record <area> <sha>` and
 `--record security <sha>` in the review's PR (docs/release-process.md, "Standing reviews").
 
+## Kickoff: generate the run
+
+When the plan PR merges (it merges once, at kickoff, on the maintainer's review):
+
+1. In a worktree `$L` of `release-state/<v>` (create the branch from an empty tree the first time),
+   run `node scripts/release/plan-check.mjs docs/plans/<minor>-plan.md --generate --ledger-dir "$L"`
+   and read the dry run: the steps it adds, the issues it would create and each brief.
+2. Run it again with `--apply`. It creates one tracking issue per PR row (the brief is its body),
+   writes one ledger step per row, `blocked` when the row is not ready to start, plus part 16's
+   steps, and prints the commit command; push as [Every ledger write](#every-ledger-write) says.
+   Exit 1 means it stopped part way: what it created is recorded, so run it again. Exit 2 means the
+   plan does not parse: fix it in a reviewed plan edit.
+3. After any later plan edit, run the same two commands: new rows are added, and a `blocked` row the
+   edit made ready becomes `pending`. Existing steps are never removed or reset.
+
+A row's PR merges into the release branch only once
+`plan-check.mjs docs/plans/<minor>-plan.md --row <order> --stage land` exits 0; until then the PR
+waits, reviewed, and its missing cells (Consumers, Rollout, Monitoring) go into the digest.
+
 ## Release branch steps
 
 - A ready PR into `release/<minor>` (it runs no CI): its independent review, with fixes until no
@@ -265,8 +289,7 @@ start --first-parent <bad> <good>`) and revert the PR that broke it with a PR in
 - Each PR: one full independent review, then delta reviews of its fixes, up to the cap in
   [Costs](../../../docs/release-process.md#costs). Past it, mark the step `blocked` for the
   maintainer.
-- Use the model tier [Costs](../../../docs/release-process.md#costs) gives your role and each agent
-  you spawn.
+- Set the model [Models](../../../docs/release-process.md#models) gives each agent you spawn; a review run on a lower tier does not count.
 - Request CodeRabbit once; never wait for it.
 - Add the `cross-platform` label only to platform-sensitive PRs.
 - Record CI minutes and tool calls in the ledger. At a cap, stop and ask.

@@ -97,53 +97,104 @@ no required human action.
 The plan decides how often the release stops to ask a person. The goal is a plan good enough that a
 minor completes with at most two rounds of questions.
 
-The plan is a file, `docs/plans/<minor>-plan.md`, opened as a PR so its review is on record. Plans
-live in `docs/plans/` in both this repository and the downstream service's. Copy
+The plan is a file, `docs/plans/<minor>-plan.md`, opened as a PR so its review is on record.
+Plans live in `docs/plans/` in both this repository and the downstream service's. Copy
 [the template](plans/TEMPLATE-plan.md). It has sixteen parts, from scope to the last production
 check, and a rubric. After kickoff it is the record every agent reads. One plan covers a minor
 across both Publisher and its downstream consumer, so it names consumer steps and PR numbers, but no
-deployment cells, customers or metric values.
+deployment cells, customers or metric values. `docs/plans/` is in
+[`.github/CODEOWNERS`](../.github/CODEOWNERS): a plan, and every later edit to one, merges on the
+maintainer's review.
 
-### The target design and the three design reviews
+**The unit of work is a PR row.** Part 4 lists one row per PR: its feature, the domain
+directories it changes, its likely size, its real code dependencies, and the cells that say what it
+needs. A row is split when it crosses more than one domain directory of
+[design/server-structure.md](design/server-structure.md#2-target-tree), or is likely over 100
+files, CodeRabbit's limit. Each row becomes one ledger step, one tracking issue and one agent brief
+when the plan merges.
 
-A review needs something to review against. The target design is the design the code base is
-aiming for, kept as files: `docs/design/architecture.md` (the components, what each owns, which may
-call which, what state each stores, and what happens when a dependency is down) and
-`docs/design/domain/<area>.md` (an area's concepts, the single owner of each fact, lifecycle states,
-invariants and glossary). Each holds a gaps ledger: where the code falls short today, each gap with
-an owner and a plan or a recorded decision to accept it. The API target is the API spec and its
-design docs, which stay where they are. Only an area's owner approves a change to its target file.
+**No dates.** A plan carries no target date and no effort or calendar estimate. Part 12 states the
+release trigger instead: the conditions that must hold to cut the release, with a default cap on
+scope (a row not landed when the rest of the trigger holds moves to the next minor). Caps on CI,
+tokens and agents default to the [Costs](#costs) rules unless the plan sets them.
 
-A plan that changes the design changes the target in the same PR: the plan PR carries the diff to
-the target files. A plan that changes no target file is saying it changes no design, and the
-reviewer checks that claim.
+**How features ship.** A feature that changes no surface the [patch gates](#limits) check ships as a
+patch, like a fix. A feature that adds or changes the API (an endpoint, a wire field, an MCP tool, a
+setting or its default, an error code, a reason value or a message text) waits for the next minor's
+plan, as a PR row. Triage routes it there.
 
-Every plan gets three design reviews before kickoff, each against the target and the plan's diff to
-it:
+### The design docs and the three design reviews
 
-| Review       | The reviewer asks                                                                                                                                                                                                            | Passes when                                                                                                      |
-| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| API          | What does each new or changed endpoint, wire field, reason value and error produce? Is it public? What can a consumer one version older still do? Read against the API spec and [consumer-contract.md](consumer-contract.md) | Every endpoint is placed by its resource, spec-first; every wire change has a Consumers row                      |
-| Architecture | Which component owns each new responsibility? What new call, dependency, background loop or stored state appears? What happens when each dependency is down, and when the two sides are one deploy apart?                    | No responsibility has two owners; every new dependency has a failure mode and a rollback; no boundary is crossed |
-| Domain model | Which concepts does the change add or alter? Where is each fact held, and is it held once? What are the lifecycle states and who moves them?                                                                                 | Every concept has one type and one owner; no fact is stored twice or inferred from another system's state        |
+A review needs something to review against. It is read against the design docs that exist:
+[architecture.md](architecture.md) (the components and what calls what),
+[publisher-v1.md](publisher-v1.md) (the API and storage of record) and
+[design/server-structure.md](design/server-structure.md) with
+[design/server-domain.md](design/server-domain.md) (the domain modules, their layers and owners).
+The API target is the API spec and its design docs. A plan that disagrees with one of them carries
+the edit to that doc in the plan PR, or a decision to accept the gap; part 2.1 lists each. A plan
+that lists none is saying it changes no design, and the reviewer checks that claim.
 
-The plan carries a short section for each, which an agent drafts from the code and the design docs.
-To keep the engineer's judgement ahead of the draft, the engineer first writes five lines: the
-resources, their owners, the invariants, and what must not change. The agent expands from those and
-lists where the code disagrees. One engineer may do all three for a small plan.
+Every plan gets three design reviews before kickoff:
+
+| Review       | The reviewer asks                                                                                                                                                                                                            | Passes when                                                                                                                      |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| API          | What does each new or changed endpoint, wire field, reason value and error produce? Is it public? What can a consumer one version older still do? Read against the API spec and [consumer-contract.md](consumer-contract.md) | Every endpoint is placed by its resource, spec-first; every wire change has a Consumers row; the maintainer signed the list once |
+| Architecture | Which component owns each new responsibility? What new call, dependency, background loop or stored state appears? What happens when each dependency is down, and when the two sides are one deploy apart?                    | No responsibility has two owners; every new dependency has a failure mode and a rollback; no boundary is crossed                 |
+| Domain model | Which concepts does the change add or alter? Where is each fact held, and is it held once? What are the lifecycle states and who moves them?                                                                                 | Every concept has one type and one owner; no fact is stored twice or inferred from another system's state                        |
+
+The plan carries a short section for each, which `design-drafter` drafts from the PR rows, the code
+and the design docs. A reviewing engineer other than the maintainer first writes five lines (the
+resources, their owners, the invariants, and what must not change), so their judgement comes ahead
+of the draft. When the maintainer is the only reviewer, the drafter does not wait for them: it takes
+them from the rows and the code, and lists each assumption it made in part 2.2 for the maintainer
+to correct. The API review (2.3) is the release's one list of API changes, which the maintainer
+signs once, on the plan PR, rather than change by change.
+
+The draft, the dry run and the three design reviews are design review, so they run on Fable
+([Models](#models)); one run on another model does not count and is run again.
 
 ### Review before kickoff
 
 1. **Engineer review.** A second engineer marks the rubric on the plan PR, including the three
    design reviews. The maintainer may review a plan they own alone and mark the rubric themselves,
-   with no second engineer. The
-   author revises until every row passes. The release branch opens only when every row passes. This is the
-   first of two human reviews; the second is the release review, when the release branch lands on
-   `main` (section 3).
-2. **Agent dry run.** A fresh agent reads the plan and the code it touches, and lists every question
-   it would have to ask. Each is answered in the plan, or added to Decisions with a default.
-3. **Kickoff.** The plan PR merges. A small PR adds `docs/upgrading-to-<minor>.md` with its empty
-   sections, so later PRs add rows instead of each creating the file.
+   with no second engineer. This is the first of two human reviews; the second is the release
+   review, when the release branch lands on `main` (section 3).
+2. **Agent dry run.** A fresh agent (`plan-dry-run`) reads the plan and the code it touches, and
+   lists every question it would have to ask. Each is answered in the plan, or added to Decisions
+   with a default and the rows it blocks.
+3. **Decisions, in one digest.** Planning decisions are collected on the open plan PR, never one at
+   a time in chat: one comment a day starting `<!-- plan-digest -->`, numbered, each item with its
+   options, a recommendation and the rows it blocks, ordered so the decisions that block the most
+   rows come first. The maintainer answers "all recommended" or by number, and the plan's author
+   writes each answer into the plan the same day. The 24-hour default applies only to reversible
+   process decisions ([Decisions](#decisions)).
+4. **Kickoff.** The plan PR merges once, at kickoff, on the maintainer's review, and never earlier
+   as a draft: a decision is folded into the open PR, not into a follow-up. A small PR adds
+   `docs/upgrading-to-<minor>.md` with its empty sections, so later PRs add rows instead of each
+   creating the file.
+5. **Generate the run.** On the merged plan, the coordinator runs
+   `node scripts/release/plan-check.mjs docs/plans/<minor>-plan.md --generate` to see the run, then
+   again with `--apply --ledger-dir <a worktree of release-state/<v>>`. That creates one tracking
+   issue per PR row, its body the row's agent brief, and writes one ledger step per row
+   (`pr-<order>`, depending only on the rows its "Depends on" cell names) plus part 16's steps,
+   validated by `ledger.mjs`. It prints the commit command; it never pushes.
+
+**Kickoff is gated per PR row, not per plan.** `plan-check.mjs` reports each row of part 4:
+
+- **ready to start:** its Feature, Design and Reservations cells are filled;
+- **ready to land:** it is ready to start, and its Consumers, Rollout and Monitoring cells are
+  filled.
+
+A row starts as soon as it is ready to start, whatever the rest of the plan's state; a row that is
+not is a `blocked` ledger step naming what it lacks, and a later reviewed plan edit plus another
+`--generate --apply` moves it to `pending`. A row's PR merges into the release branch only once
+the row is ready to land (`plan-check.mjs <plan> --row <order> --stage land` exits 0). A cell
+counts as filled when it says something, `none` included; empty, `TBD`, `unknown`, `unset`,
+`pending`, `to confirm` and a trailing `?` do not. The script warns on a row that names more than
+one domain or is likely over 100 files. Exit codes: `0` every row ready to land (with `--row`, that
+row ready for `--stage`); `1` the plan parsed and something is not ready; `2` the plan could not be
+parsed, so it fails closed: a plan missing part 4, its table or one of the template's columns, a row
+of the wrong width or an order listed twice is never read as "nothing to check".
 
 ## 2. Build: the release branch
 
@@ -662,8 +713,10 @@ once, labels the issue `needs-info`, and closes it after 14 days without a reply
   consumer's plan-diff against the patch is clean. A consumer may classify some failures by message
   text and forward only known reason values, so a change that looks harmless here can break it. A
   fix that fails a gate goes to the next minor. An automatic patch's scope is limited further, as
-  [Issues, labels and states](#issues-labels-and-states) says. A named exception needs the
-  maintainer's approval: it is additive and opt-in (such as an optional request field and one new
+  [Issues, labels and states](#issues-labels-and-states) says. A feature passes the same gates: one
+  that changes none of these surfaces ships in a patch, and one that adds or changes API waits for
+  the next minor's plan ([How features ship](#1-plan-the-release)). A named exception is for a fix
+  that needs an additive surface, never a feature; it needs the maintainer's approval: it is additive and opt-in (such as an optional request field and one new
   error code, off unless the host sends it), named in the plan, and carries a consumer row showing
   the consumer tolerates it.
 - At most one patch a day, and at most five user-visible fixes in one. Only a change a user can
@@ -743,7 +796,8 @@ security, public posts, cost and credentials; product direction; and the maintai
 
 **One daily digest.** Every pending decision goes into one digest a day, numbered, each with its
 options and a recommendation, answerable with "all recommended" or by number. The coordinator
-(`release-run`) posts it and applies the defaults.
+(`release-run`) posts it and applies the defaults. Before kickoff, planning decisions go into the
+plan PR's own daily digest instead ([Review before kickoff](#review-before-kickoff)).
 
 ### Standing reviews
 
@@ -848,11 +902,23 @@ Most of the cost was in waiting and in re-running work nobody needed.
   full review, then delta reviews of its fixes. After two delta reviews of a PR, a third goes to the
   maintainer instead of another agent round (`pr-review`). CodeRabbit is requested once and never
   waited for.
-- **Model tiers.** Opus 5.5 for full reviews of risky code (addressing, durability, locks, storage),
-  the release coordinator and the fix agents. Sonnet 5.5 for delta reviews, the daily triage,
-  CI-failure triage, docs conflicts and PR descriptions. Opus 5.5 for the security review. Scripts
-  with no model for watchers, gate checks and merges. Any other agent uses the tier its card gives. Each agent's card in
-  `.claude/skills/` carries its tier.
+- **Model tiers.** Each agent runs on the model its kind of work names in [Models](#models); scripts
+  with no model run the watchers, gate checks and merges.
+
+### Models
+
+The one rule for which model an agent runs on. Every agent's card in `.claude/skills/` points here
+rather than restating it.
+
+| Work                                                                                                                                                                                           | Model                            |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- |
+| **Mechanical:** watchers, rebases, ledger updates, doc moves, triage data gathering, cutting branches, the release coordinator's script loop, PR descriptions                                  | Sonnet 5.5 (`claude-sonnet-5-5`) |
+| **Code and code review:** writing code (fix, feature and fix-forward agents, conflict resolutions), and every code review: the independent review, delta reviews and the agent security review | Opus 5.5 (`claude-opus-5-5`)     |
+| **Design review:** `design-drafter`, `plan-dry-run`, and a plan's API, architecture and domain-model reviews                                                                                   | Fable 5.2 (`claude-fable-5-2`)   |
+
+A review run on a lower tier than its row does not count and is run again. When in doubt, use the
+higher tier. The coordinator dispatches each agent with its model set and hands anything that needs
+code or design judgement to the tier that row names.
 
 ### Agent identities
 
