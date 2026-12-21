@@ -332,8 +332,8 @@ describe("landing-report", () => {
       changed: ["packages/server/src/routes/role_guard.ts"],
       // Both PRs merged a later head than their reviews name.
       heads: {
-        101: "dddddddddd4444444444444444444444444444444",
-        102: "eeeeeeeeee5555555555555555555555555555555",
+        101: "dddddddddd444444444444444444444444444444",
+        102: "eeeeeeeeee555555555555555555555555555555",
       },
       runs: [
         {
@@ -347,10 +347,10 @@ describe("landing-report", () => {
     const r = run(["--patch", "0.29.3", "v0.29.2..abc1234"], w.io);
     expect(r.code).toBe(1);
     expect(r.err).toContain(
-      "#101: no passing review marker (<!-- review: pass @dddddddddd -->) for its merged head",
+      "#101: no passing review marker (<!-- review: pass @dddddddddd444444444444444444444444444444 -->) for its merged head",
     );
     expect(r.err).toContain(
-      "#102: changes a security path (packages/server/src/routes/role_guard.ts) and has no passing security-review marker (<!-- security-review: pass @eeeeeeeeee -->)",
+      "#102: changes a security path (packages/server/src/routes/role_guard.ts) and has no passing security-review marker (<!-- security-review: pass @eeeeeeeeee555555555555555555555555555555 -->)",
     );
     expect(r.err).toContain('c400000000 "chore: unsigned": no DCO');
     expect(r.err).not.toContain('"Merge main": no DCO');
@@ -366,7 +366,7 @@ describe("landing-report", () => {
   });
 
   const OWNER = { author: { login: "kylenesbit" }, authorAssociation: "OWNER" };
-  const SYNC_HEAD = "5555555555aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  const SYNC_HEAD = "5555555555aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
   const syncPr = (body: string, comments: unknown[] = []) => ({
     number: 106,
     title: "chore(release): merge main (0.29.3) into release/0.30",
@@ -404,14 +404,17 @@ describe("landing-report", () => {
         number: 104,
         title: 'Revert "feat: x (#99)"',
         url: "u",
-        headRefOid: "ffffffffff6666666666666666666666666666666",
+        headRefOid: "ffffffffff666666666666666666666666666666",
         mergeCommit: { oid: "r1000000000000" },
         files: [],
         labels: [],
         comments: [
           {
             ...OWNER,
-            body: formatMarker({ kind: "review", sha: "ffffffffff" }),
+            body: formatMarker({
+              kind: "review",
+              sha: "ffffffffff666666666666666666666666666666",
+            }),
           },
         ],
       },
@@ -469,7 +472,7 @@ describe("landing-report", () => {
     const review = [
       {
         ...OWNER,
-        body: `The resolution keeps both sides.\n\n${formatMarker({ kind: "review", sha: SYNC_HEAD.slice(0, 10) })}`,
+        body: `The resolution keeps both sides.\n\n${formatMarker({ kind: "review", sha: SYNC_HEAD })}`,
       },
     ];
     // The body claims a clean merge; git says it conflicted.
@@ -537,8 +540,8 @@ describe("landing-report", () => {
   });
 
   it("counts a review marker only from a member with write access, on a comment not hidden", () => {
-    const head = "aaaaaaaaaa1111111111111111111111111111111";
-    const marker = formatMarker({ kind: "review", sha: head.slice(0, 10) });
+    const head = "aaaaaaaaaa111111111111111111111111111111";
+    const marker = formatMarker({ kind: "review", sha: head });
     const report = (comments: unknown[], writers?: string[]) => {
       const w = io({
         commits: [squash(101, "c1")],
@@ -591,7 +594,7 @@ describe("landing-report", () => {
           body: formatMarker({
             kind: "review",
             verdict: "fail",
-            sha: head.slice(0, 10),
+            sha: head,
           }),
         },
       ]).err,
@@ -599,7 +602,10 @@ describe("landing-report", () => {
   });
 
   it("with the agent Apps on, trusts identities.mjs: a maintainer by user id or the reviewer App's bot", () => {
-    const marker = formatMarker({ kind: "review", sha: "aaaaaaaaaa" });
+    const marker = formatMarker({
+      kind: "review",
+      sha: "aaaaaaaaaa111111111111111111111111111111",
+    });
     const report = (author: unknown) =>
       run(
         ["--patch", "0.29.3", "v0.29.2..abc1234"],

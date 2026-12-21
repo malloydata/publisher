@@ -656,12 +656,12 @@ export function assess(data) {
   for (const pr of prs) {
     if (!pr.reviewed) {
       gaps.push(
-        `#${pr.number}: no passing review marker (${formatMarker({ kind: "review", sha: short(pr.head) })}) for its merged head${pr.review ? ` (the newest says ${pr.review.verdict})` : ""}`,
+        `#${pr.number}: no passing review marker (${formatMarker({ kind: "review", sha: pr.head })}) for its merged head${pr.review ? ` (the newest says ${pr.review.verdict})` : ""}`,
       );
     }
     if (pr.securityFiles.length > 0 && !pr.securityReviewed) {
       gaps.push(
-        `#${pr.number}: changes a security path (${pr.securityFiles.join(", ")}) and has no passing security-review marker (${formatMarker({ kind: "security-review", sha: short(pr.head) })})`,
+        `#${pr.number}: changes a security path (${pr.securityFiles.join(", ")}) and has no passing security-review marker (${formatMarker({ kind: "security-review", sha: pr.head })})`,
       );
     }
   }
@@ -674,7 +674,7 @@ export function assess(data) {
   for (const x of syncs) {
     if (!x.clean && !x.reviewed) {
       gaps.push(
-        `#${x.number}: a sync whose merge is not the clean merge of its parents (${x.conflicted ? "it conflicts" : "its tree differs"}${x.resolved.length ? `: ${x.resolved.join(", ")}` : ""}), with no passing review marker (${formatMarker({ kind: "review", sha: short(x.head) })}) of the resolution`,
+        `#${x.number}: a sync whose merge is not the clean merge of its parents (${x.conflicted ? "it conflicts" : "its tree differs"}${x.resolved.length ? `: ${x.resolved.join(", ")}` : ""}), with no passing review marker (${formatMarker({ kind: "review", sha: x.head })}) of the resolution`,
       );
     }
   }
