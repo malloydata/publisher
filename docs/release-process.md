@@ -26,7 +26,7 @@ At a glance:
 2. **Build.** PRs target the minor's release branch and squash-merge into it as they become ready,
    each after an independent agent review whose reviewer also ran the local checks clean, with no CI
    on the PR and no human approval. Branch CI is coalesced, so every merge is covered by a run, and
-   a watcher bisects, fixes or reverts whatever turns it red. `main` is merged forward into it after each patch.
+   a watcher bisects, fixes or reverts whatever turns it red. `main` is synced into it after each patch.
 3. **Release.** One human review of the whole minor, from a generated surface report, the release
    notes and the upgrade guide, on a branch that is green at its tip, the nightly macOS and Windows
    suites included. The release branch then lands on `main` as one merge commit under
@@ -190,9 +190,10 @@ release (section 3).
    commit into the release branch, resolving any conflicts, into `release/<minor>`, merged as a merge
    commit, never a squash, so `main`'s commits stay
    ancestors of the release branch and the landing does not conflict again. Its review covers only
-   the conflict resolutions; when it brings a security path from `main` (a workflow, the release
-   tooling, governance code), it also needs the security review's marker, which checks the
-   resolutions in those paths.
+   the difference from a clean merge (`git merge-tree` of its two parents against its head): a
+   head equal to the clean merge carries no tier; any difference (a conflict resolution, or a
+   change of its own) is tiered like any PR, needs the security review's marker when it touches a
+   security path, and is held while the branch is red unless the PR is labelled `branch-fix`.
 6. **Watch the branch.** The agent building the minor keeps `branch-watch.mjs` running on it for as
    long as the branch is open ([the branch watcher](#the-branch-watcher)).
 7. **Run the heavy tier** on the release branch daily if it changed, after a PR touching processes,
@@ -245,10 +246,12 @@ A deleted test (a spec removed, or fewer test cases in one, a tests-only diff in
 up one tier. The marker names the tier: `tier: low` is the result block alone, `tier: medium` the
 block in the review's summary, and `tier: high` the same beside a `security-review` marker.
 `merge-when-green.mjs` computes the tier again from the PR's diff and refuses a marker that claims a
-lower one. A sync merge carries no tier: its review covers the conflict resolutions only. The
-merge check confirms it is one: a `sync/<minor>-<sha10>` branch of this repository, into
+lower one. A sync merge's review covers the difference from a clean merge only, and a sync merge
+equal to the clean merge carries no tier; any difference is tiered as above. The merge check
+confirms it is one: a `sync/<minor>-<sha10>` branch of this repository, into
 `release/<minor>` of the same minor, whose head is a merge commit with exactly two parents, the
-first on the release branch and the second the `main` commit its name carries. Anything else,
+first on the release branch and the second the `main` commit its name carries, and it compares the
+head's tree with `git merge-tree --write-tree` of those parents. Anything else,
 whatever its name (an extra commit on top, another minor, `main` itself), is reviewed at its tier
 and squashed.
 
@@ -606,7 +609,7 @@ once, labels the issue `needs-info`, and closes it after 14 days without a reply
 3. **Merge.** The agent merges a fix PR to `main` only when its review passed (with red first
    confirmed), its CI is green, and
    its changeset is a patch. Patches merge one PR at a time. If a minor's release branch is open,
-   `main` is merged forward into it after the patch releases (section 2).
+   `main` is synced into it after the patch releases (section 2).
 4. **Announce, then release.** Once the gates pass on `main`, the agent records the gated commit's
    full sha in the ledger, as the `outputs.commit` of its `gates-on-main` step. A patch releases when
    its gates are green on the pinned commit, the maintainer read is recorded, and the release is
@@ -694,7 +697,7 @@ other only through issues and ledger steps.
 | Release coordinator | Kickoff                                     | Runs the release branch: merges PRs, sync merges, heavy runs, keeps the ledger (`release-run`)  |
 | Reviewer            | A draft PR is complete                      | One full independent review, then delta reviews of the fixes (`pr-review`)                      |
 | Security reviewer   | A release-branch PR touches a security path | The agent security review and its marker (`security-review`)                                    |
-| Fix and patch       | An issue is ready for an agent              | Test first, one PR per issue; merges and releases patches after the hold (`patch-triage`)       |
+| Fix and patch       | An issue is ready for an agent              | Test first, one PR per issue; merges and releases patches on green gates (`patch-triage`)       |
 | Rollout             | Each promotion downstream                   | Runs the stage's checks, opens regression issues, closes verified issues and tells the reporter |
 | Community usher     | A community PR is accepted                  | Adds what the process needs, keeps the author informed (`community-usher`)                      |
 

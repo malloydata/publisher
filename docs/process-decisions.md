@@ -62,7 +62,7 @@ larger ones.
 - 2026-12-20, improvement 14: the mechanical agents (watchers, rebases, ledger steps, doc moves)
   run on Sonnet 5.5; code, review and design stay on Opus.
 - 2026-12-20, improvement 5: `main` is merged into each open release branch after each patch; the
-  forward merge is reviewed only for its conflict resolutions.
+  sync merge is reviewed only for its difference from a clean merge.
 - 2026-12-20, improvement 4: the landing report is generated, with its flagged section first and
   exit 3 when anything is flagged.
 - 2026-12-20, improvement 3: a 30-minute fix-forward window on a red release branch, then an

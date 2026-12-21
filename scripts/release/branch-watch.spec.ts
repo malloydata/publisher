@@ -14,9 +14,12 @@ import {
   BISECT_TIMEOUT_MINUTES,
   branchApi,
   branchState,
+  defaultGh,
+  defaultGit,
   FIX_WINDOW_MINUTES,
   newMemo,
   nextBisect,
+  openRevert,
   parseArgs,
   prOf,
   RED_PAUSE_HOURS,
@@ -755,6 +758,53 @@ describe("the memo survives a restart", () => {
       w.calls.filter((c) => c[0] === "issue" && c[1] === "create"),
     ).toHaveLength(1);
     expect(JSON.parse(readFileSync(file, "utf8")).flakes.c1.checked).toBe(true);
+  });
+});
+
+describe("a rate limit or a git transport failure is an outage", () => {
+  const limited = [
+    "gh: You have exceeded a secondary rate limit. Please wait a few minutes before you try again. (HTTP 403)",
+    "HTTP 429: Too Many Requests",
+    "gh: API rate limit exceeded for installation ID 1. (HTTP 403)",
+    "HTTP 403: retry-after: 60",
+  ];
+  it("reads a rate-limited annotations call as an outage, never as no notes", () => {
+    for (const stderr of limited) {
+      const w = world({ annotations: "src/service/x/load_race.spec.ts:12 expected 1\n", flakes: [{ number: 77, title: "flake", body: "src/service/x/load_race.spec.ts" }] });
+      const memo = newMemo();
+      const gh = (args: string[]) =>
+        args[1]?.includes("/annotations") ? defaultGh(args, () => ({ status: 1, stdout: "", stderr })) : w.gh(args);
+      expect(() => actStep({ s: redState(FIX_WINDOW_MINUTES + 5), branch: "release/0.29", gh, git: w.git, api: w.api, memo, now: RED_AT }))
+        .toThrow(TransientError);
+      expect(memo.flakes.t?.checked).toBeUndefined();
+      expect(w.gits).toEqual([]);
+    }
+  });
+  it("still fails a plain 403", () => {
+    const run = () => ({ status: 1, stdout: "", stderr: "HTTP 403: Resource not accessible by integration" });
+    expect(() => defaultGh(["api", "x"], run)).toThrow(Error);
+    expect(() => defaultGh(["api", "x"], run)).not.toThrow(TransientError);
+  });
+  const culprit = { sha: "c0ffee1234567890", title: "x (#41)", pr: 41, failed: [] };
+  const gitFailing = (verb: string, stderr: string) =>
+    defaultGit("/nowhere", ((_: string, args: string[]) =>
+      args[2] === verb ? { status: 128, stdout: "", stderr } : { status: 0, stdout: "", stderr: "" }) as never);
+  it("waits when the revert's ls-remote, fetch or push cannot reach the remote", () => {
+    for (const verb of ["ls-remote", "fetch", "push"]) {
+      const git = gitFailing(verb, "fatal: unable to access 'https://github.com/x/y/': Could not resolve host: github.com");
+      expect(() => openRevert({ gh: () => "", git, branch: "release/0.29", culprit })).toThrow(TransientError);
+    }
+  });
+  it("fails a push the remote refused on its merits", () => {
+    const git = gitFailing("push", "! [rejected] revert/c0ffee1234 -> revert/c0ffee1234 (non-fast-forward)");
+    let err: unknown;
+    try {
+      openRevert({ gh: () => "", git, branch: "release/0.29", culprit });
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(Error);
+    expect(err).not.toBeInstanceOf(TransientError);
   });
 });
 

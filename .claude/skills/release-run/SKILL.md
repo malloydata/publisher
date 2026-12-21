@@ -233,7 +233,9 @@ job over those files and the open gaps list, then record it with `--record <area
 - A patch lands on `main`: sync `main` into each open release branch, as a PR from a
   `sync/<minor>-<first 10 of main's sha>` branch whose head merges that commit into the branch
   (conflicts resolved there), merged with `merge-when-green.mjs --base release/<minor>`, which makes
-  it a merge commit only when the head is that pure merge. Its review covers the conflict resolutions only.
+  it a merge commit when the head has that shape. Its review covers the difference from a clean merge
+  (`git merge-tree` of its parents): none carries no tier; any is tiered, security-reviewed on a
+  security path, and held on a red branch unless labelled `branch-fix`.
 - Heavy runs: `gh workflow run release-gates.yml --ref release/<minor>` and
   `gh workflow run hammer-nightly.yml --ref release/<minor>` daily if the branch changed,
   after a PR touching processes, file paths, storage or locks merges, and once at release. On a

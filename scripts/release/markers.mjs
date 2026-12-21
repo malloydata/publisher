@@ -33,7 +33,7 @@ export const RELEASE_BRANCH = /^release\/(\d+\.\d+(?:\.\d+)?)$/;
 /**
  * A sync of `main` into a release branch: `sync/<minor>-<first 10 of main's
  * sha>`, one branch per sync so two never collide. The name alone exempts
- * nothing: merge-when-green.mjs checks the head is a pure merge of that sha.
+ * nothing: merge-when-green.mjs checks the head merges that sha and compares it with a clean merge.
  */
 export const SYNC_BRANCH = /^sync\/(\d+\.\d+(?:\.\d+)?)-([0-9a-f]{10})$/;
 
@@ -90,12 +90,15 @@ export function formatMarker({ kind, verdict = "pass", sha, tier, checks }) {
 }
 
 /**
- * The newest marker of `kind` naming `head` (10 or more characters of it),
- * not hidden, by a trusted author (markerAuthorTrusted):
- * `{ verdict, tier?, checks, results }`, or null. Any marker of the kind
- * naming the head counts, whatever follows the sha; one that is not exactly
- * a pass (an unexpected word, a stray note, a bad check list) reads as a
- * fail, so a malformed fail never leaves an earlier pass standing.
+ * The newest marker of `kind` naming `head`, not hidden, by a trusted author
+ * (markerAuthorTrusted): `{ verdict, tier?, checks, results }`, or null.
+ * Anything that looks like a marker of the kind and names the head (7 or
+ * more characters of it) counts, whatever surrounds the sha; one that is not
+ * exactly a pass reads as a fail, so a malformed fail never leaves an earlier
+ * pass standing. That covers a near miss of the form too: a space before the
+ * colon, no `@`, a sha under 10 characters, no closing `-->`, a verdict like
+ * `pass-ish`. With the agent Apps on, an edited comment counts for nothing:
+ * the identity GitHub shows is the comment's first author, not its editor.
  */
 export function newestMarker({
   kind,
@@ -105,9 +108,12 @@ export function newestMarker({
   env = process.env,
 }) {
   if (!MARKER_KINDS.includes(kind)) throw new Error(`unknown marker kind ${kind}`);
-  const re = new RegExp(
-    `<!--\\s*${kind}:\\s*([a-z]+)\\s*@([0-9a-f]{10,40})(?![0-9a-f])([\\s\\S]*?)-->`,
+  const loose = new RegExp(
+    `<!--\\s*${kind}\\s*:?\\s*([^\\s@]*)\\s*@?\\s*([0-9a-f]{7,40})(?![0-9a-f])([\\s\\S]*?)(?:-->|$)`,
     "gi",
+  );
+  const strict = new RegExp(
+    `^<!--\\s*${kind}:\\s*(pass)\\s*@([0-9a-f]{10,40})(?![0-9a-f])([\\s\\S]*?)-->$`,
   );
   const item = "[^\\s,=]+=[a-z]+";
   const checksRe = new RegExp(
@@ -116,6 +122,7 @@ export function newestMarker({
   let found = null;
   for (const c of comments ?? []) {
     if (c.isMinimized) continue;
+    if (appsOn(env) && (c.lastEditedAt || c.editor)) continue;
     if (
       !markerAuthorTrusted({
         author: c.author,
@@ -125,10 +132,11 @@ export function newestMarker({
       })
     )
       continue;
-    for (const m of String(c.body ?? "").matchAll(re)) {
-      if (!head.startsWith(m[2].toLowerCase())) continue;
-      const rest = m[3].match(checksRe);
-      const verdict = m[1] === "pass" && rest ? "pass" : "fail";
+    for (const near of String(c.body ?? "").matchAll(loose)) {
+      if (!head.startsWith(near[2].toLowerCase())) continue;
+      const m = near[0].match(strict);
+      const rest = m?.[3].match(checksRe);
+      const verdict = m && rest ? "pass" : "fail";
       const results = Object.fromEntries(
         (rest?.[2] ?? "")
           .split(",")

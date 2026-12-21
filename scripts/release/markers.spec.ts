@@ -67,6 +67,40 @@ describe("gate markers", () => {
   it("refuses an unknown kind", () => {
     expect(() => newestMarker({ kind: "approve", head: HEAD, comments: [] })).toThrow("unknown marker kind");
   });
+  it("reads a near miss naming the head as a fail that supersedes an earlier pass", () => {
+    const pass = member(formatMarker({ kind: "review", sha: SHORT, tier: "low" }));
+    for (const near of [
+      `<!-- review : fail @${SHORT} -->`,
+      `<!-- review: fail ${SHORT} -->`,
+      `<!-- review: pass ${SHORT} tier: low -->`,
+      `<!-- review: fail @${HEAD.slice(0, 9)} -->`,
+      `<!-- review: pass @${HEAD.slice(0, 9)} tier: low -->`,
+      `<!-- review: fail @${SHORT}`,
+      `<!-- review: pass @${SHORT} tier: low`,
+      `<!-- review: fail-ish @${SHORT} -->`,
+      `<!-- review: pass-ish @${SHORT} -->`,
+      `<!-- review: PASS @${SHORT} -->`,
+    ]) {
+      const got = newestMarker({ kind: "review", head: HEAD, comments: [pass, member(near)], env: OFF });
+      expect([near, got?.verdict]).toEqual([near, "fail"]);
+    }
+    // A near miss naming another commit leaves the pass standing.
+    const other = member(`<!-- review : fail @0000000000 -->`);
+    expect(markerAtHead({ kind: "review", head: HEAD, comments: [pass, other], env: OFF })).toBe(true);
+    // A security-review near miss is not a review marker.
+    const sec = member(`<!-- security-review : fail @${SHORT} -->`);
+    expect(markerAtHead({ kind: "review", head: HEAD, comments: [pass, sec], env: OFF })).toBe(true);
+  });
+  it("with the Apps on, counts no edited comment, whoever edited it", () => {
+    const text = formatMarker({ kind: "review", sha: SHORT, tier: "low" });
+    const bot = { __typename: "Bot", login: "publisher-agent-reviewer" };
+    const fresh = member(text, { author: bot, authorAssociation: "NONE" });
+    expect(markerAtHead({ kind: "review", head: HEAD, comments: [fresh], env: APPS })).toBe(true);
+    for (const edited of [{ lastEditedAt: "2026-12-20T10:00:00Z" }, { editor: { login: "mallory" } }]) {
+      const c = member(text, { author: bot, authorAssociation: "NONE", ...edited });
+      expect(markerAtHead({ kind: "review", head: HEAD, comments: [c], env: APPS })).toBe(false);
+    }
+  });
 });
 
 describe("maintainer statements", () => {

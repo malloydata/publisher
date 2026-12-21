@@ -106,8 +106,7 @@ acceptance belongs to the community usher, a separate agent, not to you.
 
 4. **Merge.** You may merge a fix PR to `main` only when its review passed, its CI is green, and its
    changeset is a patch. This is the one exception to "never merge to `main`". Merge one PR at a
-   time. If a minor's release branch is open, `main` is merged forward into it after the patch
-   releases.
+   time. If a minor's release branch is open, `main` is synced into it after the patch releases.
 5. **Announce, then release.** A patch releases when its gates are green on the pinned commit, the
    maintainer read is recorded, and the release is announced on #2227. Then a repository admin
    dispatches `release.yml` with `task=release` and `commit=<that sha>`, with no waiting window.

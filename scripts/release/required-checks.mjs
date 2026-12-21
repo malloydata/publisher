@@ -27,14 +27,26 @@ const NETWORK =
   /ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ETIMEDOUT|error connecting to|could not resolve host|i\/o timeout|TLS handshake timeout|connection reset by peer/i;
 // The HTTP status gh prints on stderr for a failed API call.
 const SERVER_ERROR = /\bHTTP 5\d\d\b/;
+// A rate limit: 429, or a 403 for a primary or secondary limit, or a Retry-After.
+const RATE_LIMIT = /\bHTTP 429\b|rate limit|abuse detection|retry-after/i;
 
 /**
- * Whether a failed `gh` call failed because GitHub was unreachable or answered
- * 5xx. Only stderr is read: stdout is the payload, which may say anything.
+ * Whether a failed `gh` call failed because GitHub was unreachable, answered
+ * 5xx, or limited the rate. Only stderr is read: stdout is the payload, which
+ * may say anything.
  */
 export function isTransient(r) {
   const err = String(r.stderr ?? "");
-  return r.status !== 0 && (NETWORK.test(err) || SERVER_ERROR.test(err));
+  return r.status !== 0 && (NETWORK.test(err) || SERVER_ERROR.test(err) || RATE_LIMIT.test(err));
+}
+
+// A git transport failure, as git reports it on stderr.
+const GIT_NETWORK =
+  /could not resolve host|failed to connect|connection (?:timed out|refused|reset)|operation timed out|early EOF|remote end hung up unexpectedly|RPC failed|returned error: (?:429|5\d\d)|SSL_ERROR|gnutls|TLS/i;
+
+/** Whether a failed git command against a remote failed in transport (an outage), not on its merits. */
+export function isGitTransient(r) {
+  return r.status !== 0 && GIT_NETWORK.test(String(r.stderr ?? ""));
 }
 
 /**

@@ -46,8 +46,10 @@
 //        more characters of it), not hidden. The newest marker of a kind naming the head
 //        decides, so a later `fail` voids an earlier `pass`, and a marker that
 //        is not exactly a pass reads as a fail. And the branch is not red: a
-//        red branch (branch-watch.mjs) holds every PR but a sync merge or
-//        one labelled FIX_LABEL, until it is green again;
+//        red branch (branch-watch.mjs) holds every PR but a clean sync merge
+//        or one labelled FIX_LABEL, until it is green again. A sync merge is
+//        compared with a clean merge of its parents (syncMergeExtra): equal,
+//        it carries no tier; any difference is tiered and checked as above;
 //      - this repository's `release/<major>.<minor>` into `main`, the landing:
 //        main's required checks, every check on the branch's tip passed
 //        (its push run, the security scans and the nightly PLATFORM_CHECK
@@ -57,7 +59,7 @@
 //        approval at the head with the independent review marker;
 //   5. runs `gh pr merge <n> --<method> --admin --match-head-commit <sha>`:
 //      `--squash` for a PR, `--merge` for a sync merge (a `sync/<minor>-<sha10>`
-//      branch whose head is a pure merge of that main commit into
+//      branch whose head is a merge of that main commit into
 //      `release/<minor>`: isSyncMerge, realSyncMerge) and
 //      LANDING_METHOD for the landing.
 //
@@ -66,8 +68,8 @@
 //
 // A head that moved since pinning is refused, never merged, and a PR found
 // merged at another head than the pin is reported as a failure. A GitHub outage
-// (a DNS failure, a refused connection, a 5xx) is waited out with backoff, never
-// read as a decision. A required check that has not reported or stays pending,
+// (a DNS failure, a refused connection, a 5xx, a rate limit) is waited out with
+// backoff, never read as a decision, for no longer than `--wait-timeout`. A required check that has not reported or stays pending,
 // or a relevant run still queued, after `--wait-timeout` minutes (default 90) ends the run
 // with exit 2, naming what is still pending. `--dry-run` prints each decision once and merges nothing.
 // `--base` names the branch the PRs target (default `main`); a PR into another
@@ -332,20 +334,22 @@ export function isSyncMerge({ baseRefName, headRefName, isCrossRepository }) {
 }
 
 /**
- * Whether a sync PR (isSyncMerge) is a pure merge of main: its head is a
- * merge commit with exactly two parents, the first on the release branch and
- * the second the main commit its name carries, on `main`. An extra commit on
- * top, or any other shape, is reviewed at its tier like any PR and squashed.
+ * Whether a sync PR (isSyncMerge) has the shape of a merge of main: its head
+ * is a merge commit with exactly two parents, the first on the release branch
+ * and the second the main commit its name carries, on `main`. Returns
+ * `{ first, second }`, or null. An extra commit on top, or any other shape,
+ * is reviewed at its tier like any PR and squashed. The shape says nothing of
+ * the tree: decideIntoRelease compares it with a clean merge (syncMergeExtra).
  */
 export function realSyncMerge(gh, { baseRefName, headRefName, headRefOid }) {
   const sync = syncBranch(headRefName);
-  if (!sync) return false;
+  if (!sync) return null;
   const parents = ghCall(gh, [
     "api", `repos/{owner}/{repo}/commits/${headRefOid}`, "--jq", "[.parents[].sha] | join(\" \")",
   ]);
-  if (parents.status !== 0) return false;
+  if (parents.status !== 0) return null;
   const [first, second, ...more] = parents.stdout.trim().split(/\s+/).filter(Boolean);
-  if (!first || !second || more.length || !second.startsWith(sync.sha)) return false;
+  if (!first || !second || more.length || !second.startsWith(sync.sha)) return null;
   // `compare/<sha>...<branch>` is "ahead" or "identical" when the sha is on the branch.
   const on = (sha, branch) => {
     const r = ghCall(gh, [
@@ -353,7 +357,57 @@ export function realSyncMerge(gh, { baseRefName, headRefName, headRefOid }) {
     ]);
     return r.status === 0 && ["ahead", "identical"].includes(r.stdout.trim());
   };
-  return on(first, baseRefName) && on(second, "main");
+  return on(first, baseRefName) && on(second, "main") ? { first, second } : null;
+}
+
+/**
+ * What a sync merge's head changes beyond a clean merge of its two parents:
+ * `git merge-tree --write-tree first second` against the head's tree, as
+ * review-tier.mjs reads a diff (`{ file, status, patch, previous }`). Empty
+ * when the head is exactly the clean merge. A conflicted merge's tree holds
+ * the conflict markers, so its resolutions are the difference. `git` runs one
+ * git command and returns spawnSync's result.
+ */
+export function syncMergeExtra({ first, second, head, git }) {
+  const run = (args, ok = [0]) => {
+    const r = git(args);
+    if (!ok.includes(r.status)) {
+      throw new Error(`git ${args[0]} exited ${r.status}: ${(r.stderr ?? "").trim().split("\n").pop()}`);
+    }
+    return r.stdout ?? "";
+  };
+  // Exit 1 is a conflicted merge; its tree (the first line) still holds the markers.
+  const clean = run(["merge-tree", "--write-tree", "--no-messages", first, second], [0, 1]).split("\n")[0].trim();
+  const tree = run(["rev-parse", `${head}^{tree}`]).trim();
+  if (clean === tree) return [];
+  const STATUS = { A: "added", D: "removed", M: "modified", R: "renamed", T: "modified", C: "added" };
+  const fields = run(["diff", "--find-renames", "--name-status", "-z", clean, tree]).split("\0").filter((x) => x !== "");
+  const out = [];
+  for (let i = 0; i < fields.length; ) {
+    const code = fields[i++];
+    const renamed = /^[RC]/.test(code);
+    const previous = renamed ? fields[i++] : undefined;
+    const file = fields[i++];
+    const paths = previous ? [previous, file] : [file];
+    const text = run(["diff", "--find-renames", clean, tree, "--", ...paths]);
+    const at = text.indexOf("\n@@");
+    const patch = at < 0 ? null : text.slice(at + 1);
+    out.push({
+      file, status: STATUS[code[0]] ?? "modified", patch, previous,
+      ...(patch == null && code[0] !== "D" && !renamed ? { noPatch: true } : {}),
+    });
+  }
+  return out;
+}
+
+/** syncMergeExtra in the clone this runs in, the head fetched first (its parents come with it). */
+function defaultMergeExtra({ first, second, head }) {
+  const git = (args) => spawnSync("git", args, { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+  const f = git(["fetch", "-q", "origin", head]);
+  if (f.status !== 0) {
+    throw new Error(`could not fetch ${head.slice(0, 10)} (${(f.stderr ?? "").trim() || `git exited ${f.status}`})`);
+  }
+  return syncMergeExtra({ first, second, head, git });
 }
 
 /** The landing: this repository's `release/<minor>` into `main`. */
@@ -501,7 +555,7 @@ const names = (runs) => [...new Set(runs.map((r) => r.name))].join("; ");
 export function decide({
   gh, rules, pr, pinned, base = "main", required,
   since = Date.now(), now: clock = Date.now(), waitTimeout = 5400,
-  branchState = defaultBranchState(gh), repoAt = defaultRepoAt, env = process.env,
+  branchState = defaultBranchState(gh), repoAt = defaultRepoAt, env = process.env, mergeExtra = defaultMergeExtra,
 }) {
   const now = view(gh, pr, "state,headRefOid,baseRefName,headRefName,isCrossRepository");
   if (now.state === "MERGED" && now.baseRefName !== base) {
@@ -574,7 +628,7 @@ export function decide({
   const files = rows.flatMap((l) => l.split("\t")).filter(Boolean);
   // Into a release branch its rules require DCO only; the reviews are the reviewer's markers.
   if (isReleaseBranch(now.baseRefName)) {
-    return decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, repoAt, env });
+    return decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, repoAt, env, mergeExtra });
   }
   if (isLanding(now)) return decideLanding({ gh, rules, pr, pinned, now, env });
   const owned = ownedFiles(rules, files);
@@ -617,17 +671,33 @@ function defaultBranchState(gh) {
  * A PR into release/<minor>: DCO, the independent reviewer's marker with its
  * clean local run, and a branch that is not red. No human approval, no CI.
  */
-function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, repoAt, env }) {
+function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, repoAt, env, mergeExtra }) {
   const short = pinned.slice(0, 10);
   const comments = markerSource(gh, pr, env);
   const canWrite = writeAccess(gh);
   const missing = [];
-  const sync = isSyncMerge(now) && realSyncMerge(gh, now);
-  // The review depth the diff needs (review-tier.mjs). A sync merge's
-  // review covers its conflict resolutions only, so it carries no tier.
+  const shape = isSyncMerge(now) ? realSyncMerge(gh, now) : null;
+  // A sync merge keeps its second parent, so it merges as a merge commit. Its
+  // head is compared with a clean merge of its parents: equal, it carries no
+  // tier; any difference (a conflict resolution, or a change of its own) is
+  // tiered, security-reviewed and held on a red branch like any PR.
+  let extra = [];
+  if (shape) {
+    try {
+      extra = mergeExtra({ ...shape, head: pinned });
+    } catch (e) {
+      return { action: "skip", why: `could not compare the sync merge with a clean merge of its parents (${e.message}); refused` };
+    }
+  }
+  const sync = Boolean(shape);
+  const cleanSync = sync && !extra.length;
+  // The review depth the diff needs (review-tier.mjs).
   let tier = null;
   let wanted = LOCAL_CHECKS;
-  if (!sync) {
+  if (sync && !cleanSync) {
+    tier = computeTier(extra);
+    wanted = deriveChecks(extra, repoAt(pinned));
+  } else if (!sync) {
     const listed = ghCall(gh, [
       "api", "--paginate", `repos/{owner}/{repo}/pulls/${pr}/files`,
       "--jq", ".[] | {file: .filename, status, patch, previous: .previous_filename} | tojson",
@@ -667,7 +737,9 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
     ].filter(Boolean).join("; ");
     missing.push(`a result block matching the checks derived at this sha (the marker ${why}); the form is ${want}`);
   }
-  const secure = securityFiles(files);
+  // A sync merge's difference from a clean merge can undo a file to its base
+  // state, which the PR's own file list no longer shows.
+  const secure = securityFiles([...new Set([...files, ...extra.flatMap((f) => [f.file, f.previous].filter(Boolean))])]);
   const high = tier?.tier === "high" || (review?.tier === "high");
   if ((secure.length || high) && !markerAtHead({ kind: "security-review", head: pinned, comments, canWrite, env })) {
     const shown = secure.length
@@ -681,7 +753,7 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
       why: `into ${now.baseRefName}: needs ${missing.join(" and ")} from a member with write access; not merged`,
     };
   }
-  if (!sync) {
+  if (!cleanSync) {
     const b = branchState(now.baseRefName, clock);
     if (b.state === "red") {
       const { labels } = view(gh, pr, "labels");
@@ -691,7 +763,7 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
           why:
             `${now.baseRefName} is red since ${b.redAt ?? b.redSince} (broken by ` +
             `${b.culprit ? (b.culprit.pr ? `#${b.culprit.pr}` : String(b.culprit.sha).slice(0, 10)) : "a merge still being bisected"}): merges held until it is green, ` +
-            `except a sync merge or a PR labelled ${FIX_LABEL}`,
+            `except a clean sync merge or a PR labelled ${FIX_LABEL}`,
         };
       }
     }
@@ -699,7 +771,7 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
   return {
     action: "merge",
     method: sync ? "merge" : "squash",
-    why: `required checks (${DCO_CHECK}) pass; ${sync ? "sync merge " : `${tier.tier} tier, `}reviewed with a clean local run at this head` +
+    why: `required checks (${DCO_CHECK}) pass; ${cleanSync ? "clean sync merge, " : `${sync ? "sync merge, its difference from a clean merge at " : ""}${tier.tier} tier, `}reviewed with a clean local run at this head` +
       (secure.length ? "; security review passed" : ""),
   };
 }
@@ -864,18 +936,22 @@ export function parseArgs(argv) {
  * Retry `fn` while GitHub is unreachable, sleeping `interval` doubled each time
  * up to MAX_BACKOFF. Any other error is thrown.
  */
-async function untilReachable(fn, { log, sleep, interval, what }) {
+async function untilReachable(fn, { log, sleep, interval, what, expired = () => false }) {
   for (let outages = 0; ; outages++) {
     try {
       return fn();
     } catch (e) {
       if (!(e instanceof TransientError)) throw e;
+      if (expired()) throw new OutageTimeout(`${what}: GitHub unreachable past the wait timeout (${e.message})`);
       const wait = backoff(interval, outages + 1);
       log(`${what}: GitHub unreachable (${e.message}); retrying in ${wait}s`);
       await sleep(wait * 1000);
     }
   }
 }
+
+/** An outage that outlasted --wait-timeout. */
+class OutageTimeout extends Error {}
 
 const backoff = (interval, outages) =>
   outages ? Math.min(Math.max(interval, 1) * 2 ** outages, Math.max(MAX_BACKOFF, interval)) : interval;
@@ -889,28 +965,41 @@ export async function mergeWhenGreen({
   prs, dryRun = false, gh = ghRun, rules, log = console.log,
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)), interval = 120, base = "main",
   waitTimeout = 5400, now = Date.now,
-  branchState = defaultBranchState(gh), repoAt = defaultRepoAt, env = process.env,
+  branchState = defaultBranchState(gh), repoAt = defaultRepoAt, env = process.env, mergeExtra = defaultMergeExtra,
 }) {
-  const retry = { log, sleep, interval };
+  const since = now();
+  // An outage is waited out, but no longer than --wait-timeout.
+  const retry = { log, sleep, interval, expired: () => now() - since >= waitTimeout * 1000 };
   // Into release/* the rules require DCO only; the reviewer's markers do the rest.
   // Read on every round, so a check the rules start requiring during the wait is waited for, not merged past.
-  const readRequired = async () => {
-    const names = await untilReachable(() => requiredCheckNames(base, gh), { ...retry, what: `rules for ${base}` });
-    if (!names.length) throw new Error(`the rules on ${base} require no status checks; refusing to merge on none`);
-    return names;
-  };
+  const noneRequired = `the rules on ${base} require no status checks; refusing to merge on none`;
+  const readRequired = () => untilReachable(() => requiredCheckNames(base, gh), { ...retry, what: `rules for ${base}` });
   let required = await readRequired();
+  if (!required.length) throw new Error(noneRequired);
   const pinned = new Map();
   for (const pr of prs) {
     pinned.set(pr, await untilReachable(() => view(gh, pr, "headRefOid").headRefOid, { ...retry, what: `${pr} pin` }));
   }
   log(`pinned: ${prs.map((p) => `${p}=${pinned.get(p).slice(0, 10)}`).join(" ")}`);
   const result = { merged: [], held: [], timedOut: [] };
-  const since = now();
   let pending = [...prs];
   let outages = 0;
   for (let round = 0; pending.length; round++) {
-    if (round) required = await readRequired();
+    if (round) {
+      // A failed re-read stops the run, and keeps what it already merged.
+      let stop = null;
+      try {
+        required = await readRequired();
+        if (!required.length) stop = { why: noneRequired, into: result.held };
+      } catch (e) {
+        stop = { why: e.message, into: e instanceof OutageTimeout ? result.timedOut : result.held };
+      }
+      if (stop) {
+        for (const pr of pending) log(`${pr} ${stop.into === result.timedOut ? "timed out" : "skipped"}: ${stop.why}`);
+        stop.into.push(...pending);
+        break;
+      }
+    }
     const next = [];
     let unreachable = false;
     for (const pr of pending) {
@@ -918,6 +1007,7 @@ export async function mergeWhenGreen({
       try {
         d = decide({
           gh, rules, pr, pinned: pinned.get(pr), base, required, since, now: now(), waitTimeout, branchState, repoAt, env,
+          mergeExtra,
         });
       } catch (e) {
         if (e instanceof TransientError) {

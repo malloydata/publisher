@@ -346,7 +346,7 @@ fails.
 
 From 0.29.0 a minor is built on a release branch, `release/<major>.<minor>`: its PRs squash-merge
 into it with an agent review and the reviewer's clean local run (no CI on the PR; CI runs on each
-merge, watched by `scripts/release/branch-watch.mjs`), `main` is merged forward after each patch,
+merge, watched by `scripts/release/branch-watch.mjs`), `main` is synced into it after each patch,
 and the branch lands on `main` as one merge commit after a single release review.
 [docs/release-process.md](docs/release-process.md#2-build-the-release-branch) is the process;
 `scripts/release/merge-when-green.mjs` merges and `scripts/release/surface-report.mjs` writes the

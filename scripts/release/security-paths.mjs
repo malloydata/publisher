@@ -128,6 +128,9 @@ export const SECURITY_PATHS = [
   "/scripts/release/agent-identities.json", // the agent identities it reads
   "/scripts/release/app-token.mjs", // mints the agents' App tokens
   "/scripts/ci/flake.mjs", // records flakes and opens quarantines
+  "/scripts/ci/flake-security.mjs", // which flakes may not be quarantined unreviewed
+  "/scripts/ci/quarantine-review.mjs", // who may approve a quarantine
+  "/.claude/skills/security-review/", // the security reviewer's brief
 ];
 
 /**

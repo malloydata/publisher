@@ -76,7 +76,7 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { releaseMinor } from "./markers.mjs";
-import { ghRun, isTransient, TransientError } from "./required-checks.mjs";
+import { ghRun, isGitTransient, isTransient, TransientError } from "./required-checks.mjs";
 import { fromCheckRun, fromStatus, newestByName } from "./watch-ci.mjs";
 
 /** Minutes from the culprit being named in which a fix-forward PR may land, before the revert. */
@@ -131,8 +131,8 @@ function rethrowOutage(error) {
 }
 
 /** `gh` returning stdout; throws on a failure, a TransientError on a GitHub outage. */
-export function defaultGh(args) {
-  const r = ghRun(args);
+export function defaultGh(args, run = ghRun) {
+  const r = run(args);
   if (isTransient(r))
     throw new TransientError(`gh ${args.slice(0, 2).join(" ")}: ${r.stderr.trim().split("\n").pop()}`);
   if (r.status !== 0)
@@ -454,10 +454,12 @@ export function report(branch, s) {
 
 // ---- Acting ------------------------------------------------------------------
 
-/** `git` in a directory; throws on a failure. */
-export function defaultGit(dir) {
+/** `git` in a directory; throws on a failure, a TransientError when a remote could not be reached. */
+export function defaultGit(dir, spawn = spawnSync) {
   return (args) => {
-    const r = spawnSync("git", ["-C", dir, ...args], { encoding: "utf8" });
+    const r = spawn("git", ["-C", dir, ...args], { encoding: "utf8" });
+    if (isGitTransient(r))
+      throw new TransientError(`git ${args[0]}: ${(r.stderr ?? "").trim().split("\n").pop()}`);
     if (r.status !== 0)
       throw new Error(`git ${args.join(" ")}: ${(r.stderr ?? "").trim()}`);
     return r.stdout;
