@@ -59,15 +59,11 @@ store, so a kept change's number counts every run of the target.
 
 A hosted record is loaded by the host, so R's out folder holds this run's
 rows only: what this computer wrote, and the rows a resume fetched. A fact
-of a row a resume fetched (the run's own row, a step begun on another
-computer) is written again, in a batch of its own, when it changes. While a
-step is open, the facts that span runs wait, and the run's row says
-`facts_pending`. When a step ends, R reads the target's whole stored record
-through the history package where eval.toml's `[truth]` serves it (one query
-a stored table, by R itself, printing no row), fills every fact, and prints
-each changed row as a load, other runs' rows included. When the set names no
-`[truth]` server, or the record cannot be read, those facts stay pending and
-R says why.
+of this run's row that a resume fetched (the run's own row, a step begun on
+another computer) is written again, in a batch of its own, when it changes.
+R never writes a row of another run. So the facts that span runs stay
+pending, and the run's row says `facts_pending`. `fill_facts.py` over the
+whole record fills them.
 
 ## What is stored
 
