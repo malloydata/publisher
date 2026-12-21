@@ -272,14 +272,14 @@ async function createBigQuerySecret(
  * a string literal, so neither can end the statement, whatever validation the
  * name passed.
  *
- * `ALLOW_WITH_EXTERNAL_ACCESS_DISABLED` is the host's approval of this one
- * attachment (hafenkran/duckdb-bigquery#240): the DuckDB 2.0 build of the
- * extension refuses every BigQuery call while `enable_external_access` is
- * false, which the lockdown sets on every instance, unless the call goes
- * through an attachment approved this way before `lock_configuration`. The
- * approval needs an explicit SECRET, resolved at ATTACH, so the attachment
- * keeps the credentials it was approved with. A build of the extension
- * without the option accepts and ignores it.
+ * Made before the lockdown sets `enable_external_access` false, it keeps
+ * working after: the extension (v0.15.0 on, hafenkran/duckdb-bigquery#244)
+ * answers `bigquery_query`, `bigquery_execute`, `bigquery_jobs` and
+ * `bigquery_scan` through an attachment that bound its credentials at ATTACH,
+ * as Postgres and MySQL keep theirs. A new ATTACH, or a call that names a
+ * project rather than an attachment, is refused once external access is off.
+ * The credentials bound are the named SECRET's: a service account key, which
+ * the extension keeps (Application Default Credentials would not be).
  *
  * `readOnly: false` only for a build session's federation, whose labelled
  * read runs `bigquery_execute`, which the extension refuses on a read-only
@@ -299,8 +299,7 @@ export function bigQueryAttachSQL(
    const mode = readOnly ? ", READ_ONLY" : "";
    return (
       `ATTACH '${escapeSQL(`project=${projectId}`)}' AS ${quoteIdentifier(name, "duckdb")} ` +
-      `(TYPE bigquery${mode}, SECRET ${secretName}, ` +
-      `ALLOW_WITH_EXTERNAL_ACCESS_DISABLED true);`
+      `(TYPE bigquery${mode}, SECRET ${secretName});`
    );
 }
 
@@ -378,10 +377,10 @@ async function federateBigQuery(
    const key = parseBigQueryServiceAccount(config.name, bq);
    const { projectId } = key;
    const secretName = await createBigQuerySecret(connection, config.name, key);
-   // The source attached under an alias of its own, approved for the
-   // lockdown that follows (bigQueryAttachSQL): a call by bare project id
-   // is refused once external access is off, a call through this attachment
-   // is not. Read-write, because the labelled read runs bigquery_execute.
+   // The source attached under an alias of its own, before the lockdown
+   // that follows (bigQueryAttachSQL): a call by bare project id is refused
+   // once external access is off, a call through this attachment is not.
+   // Read-write, because the labelled read runs bigquery_execute.
    const alias = federatedSourceAlias();
    await connection.runSQL(
       bigQueryAttachSQL(alias, projectId, secretName, { readOnly: false }),

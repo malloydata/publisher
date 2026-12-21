@@ -5315,17 +5315,16 @@ describe("attached database ATTACH and SECRET SQL quotes the name", () => {
          ),
       ).toBe(
          `ATTACH 'project=my-project' AS "sales_bq" (TYPE bigquery, READ_ONLY, ` +
-            `SECRET secret_bigquery_sales_bq, ALLOW_WITH_EXTERNAL_ACCESS_DISABLED true);`,
+            `SECRET secret_bigquery_sales_bq);`,
       );
    });
 
-   // hafenkran/duckdb-bigquery#240: under the lockdown's
-   // enable_external_access=false, the DuckDB 2.0 extension answers only
-   // through an attachment approved with an explicit SECRET before the lock.
-   it("approves the BigQuery attachment for the lockdown, naming its secret", () => {
+   // Under the lockdown's enable_external_access=false, the extension
+   // answers only through an attachment made before the lock that bound its
+   // credentials at ATTACH (hafenkran/duckdb-bigquery#244): the named SECRET.
+   it("attaches BigQuery naming its secret, so the attachment keeps it under the lockdown", () => {
       const sql = bigQueryAttachSQL("sales_bq", "my-project", "secret_x");
       expect(sql).toContain("SECRET secret_x");
-      expect(sql).toContain("ALLOW_WITH_EXTERNAL_ACCESS_DISABLED true");
       expect(sql).toContain("READ_ONLY");
       // A build's federation runs bigquery_execute, refused on a read-only one.
       expect(

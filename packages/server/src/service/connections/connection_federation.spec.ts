@@ -91,7 +91,7 @@ afterEach(async () => {
 });
 
 describe("federateSourceForPassthrough", () => {
-   it("bigquery: creates a project-scoped SECRET, attaches the project approved for the lockdown, and returns the alias as handle", async () => {
+   it("bigquery: creates a project-scoped SECRET, attaches the project with it, and returns the alias as handle", async () => {
       const { conn, sql } = stubbedConnection();
       const result = await federateSourceForPassthrough(conn, "bigquery", {
          name: "src_bq",
@@ -109,13 +109,14 @@ describe("federateSourceForPassthrough", () => {
       expect(secret).toContain("TYPE BIGQUERY");
       expect(secret).toContain("SCOPE 'bq://sa-project'");
       expect(secret).toContain("SERVICE_ACCOUNT_JSON");
-      // The source attached under the alias, with its secret, approved for
-      // enable_external_access=false, and read-write (the labelled read runs
-      // bigquery_execute, refused on a read-only attachment).
+      // The source attached under the alias with its secret, which the
+      // attachment keeps once enable_external_access is false, and read-write
+      // (the labelled read runs bigquery_execute, refused on a read-only
+      // attachment).
       const attach = sql.find((s) => s.startsWith("ATTACH"));
       expect(attach).toBe(
          `ATTACH 'project=sa-project' AS "${result.handle}" (TYPE bigquery, ` +
-            `SECRET secret_bigquery_src_bq, ALLOW_WITH_EXTERNAL_ACCESS_DISABLED true);`,
+            `SECRET secret_bigquery_src_bq);`,
       );
    });
 

@@ -610,9 +610,8 @@ jobs:
 
       # A duckdb connection's attached BigQuery project, read under the
       # lockdown (enable_external_access=false, lock_configuration). The
-      # bigquery extension answers there only through an attachment approved
-      # with ALLOW_WITH_EXTERNAL_ACCESS_DISABLED before the lock. Same
-      # public-data SA as above.
+      # bigquery extension (v0.15.0 on) answers there only through an
+      # attachment made before the lock. Same public-data SA as above.
       - name: Run attached BigQuery lockdown test
         run: |
           cd packages/server

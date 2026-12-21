@@ -18,20 +18,16 @@ type ApiConnection = components["schemas"]["Connection"];
  * Publisher's lockdown against a REAL BigQuery project.
  *
  * The lockdown sets `enable_external_access=false` on every instance it
- * locks. The DuckDB 2.0 build of the `bigquery` extension refuses every
- * BigQuery call while that is false (hafenkran/duckdb-bigquery 5466b5f9),
- * unless the call goes through an attachment the host approved with
- * `ALLOW_WITH_EXTERNAL_ACCESS_DISABLED` before the lock
- * (hafenkran/duckdb-bigquery#240, #241). This spec fails on an extension
- * release without that option and passes on one with it, with no change
- * here: the attach approves itself, and a release without the option
- * ignores it.
+ * locks. The DuckDB 2.0 build of the `bigquery` extension refuses a BigQuery
+ * call while that is false (hafenkran/duckdb-bigquery 5466b5f9) unless it
+ * goes through an attachment made before the lock with its credentials bound
+ * at ATTACH, from v0.15.0 (hafenkran/duckdb-bigquery#244). This spec fails on
+ * v0.14.0 and passes on v0.15.0 and later.
  *
  * Locally, set `BIGQUERY_PUBLIC_DATA_CREDENTIALS` to a key file and
  * `BIGQUERY_PUBLIC_DATA_PROJECT_ID` to its project; the key needs
  * `bigquery.readsessions.create` (results stream over the Storage Read API).
- * Absent those this SKIPS. To try an unreleased extension build, see
- * `src/test_helpers/local_bigquery_extension.ts`.
+ * Absent those this SKIPS.
  */
 const hasPublicDataBigQueryCredentials = () =>
    !!(
