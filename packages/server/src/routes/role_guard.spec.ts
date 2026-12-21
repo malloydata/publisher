@@ -253,7 +253,10 @@ describe("build role guard", () => {
       ]);
       expect(wrote).toEqual([]);
       const bad = await request(app).patch(`${ENV}?dryRun=1`).send(body);
-      expect(bad.status).toBe(400);
+      const badPost = await request(app)
+         .post(`${API_PREFIX}/environments?dryRun=1`)
+         .send(body);
+      expect([bad.status, badPost.status]).toEqual([400, 400]);
       expect(wrote).toEqual([]);
    });
 

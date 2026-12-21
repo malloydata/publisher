@@ -141,6 +141,17 @@ export function assertNoEnvironmentReload(req: Pick<Request, "query">): void {
    );
 }
 
+/** Refuse `dryRun` on a legacy `/projects` write, which has no dry run: ignoring it would do the real write. `dryRun=false` asks for nothing and is accepted. */
+export function assertNoDryRun(
+   req: Pick<Request, "query" | "method" | "path">,
+): void {
+   if (req.query.dryRun === undefined || req.query.dryRun === "false") return;
+   throw new BadRequestError(
+      `dryRun is not supported on ${req.method} ${req.path}, which is the legacy /projects alias: ` +
+         "use POST or PATCH on /api/v0/environments.",
+   );
+}
+
 /**
  * Refuse `dropTables` on a materialization delete, in any value. A delete is
  * record-only: it never drops a table, and the caller drops the tables it

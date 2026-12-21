@@ -47,6 +47,7 @@ import {
    booleanParam,
    queryVersionRefOf,
    assertNoCollectionReload,
+   assertNoDryRun,
    assertNoEnvironmentReload,
    assertNoDropTables,
    limitParam,
@@ -131,6 +132,7 @@ export function registerLegacyRoutes(
    app.post(
       `${LEGACY_API_PREFIX}/projects`,
       apiRoute(async (req) => {
+         assertNoDryRun(req);
          // Redacted for the same reason as the `POST /environments` twin: the
          // body can carry connection and storage-destination configs.
          logger.info("Adding project", { body: redactSensitive(req.body) });
@@ -158,6 +160,7 @@ export function registerLegacyRoutes(
    app.patch(
       `${LEGACY_API_PREFIX}/projects/:projectName`,
       apiRoute(async (req) => {
+         assertNoDryRun(req);
          // As /api/v0: only the environment the URL names.
          const environment = await environmentStore.updateEnvironment(
             req.params.projectName,
