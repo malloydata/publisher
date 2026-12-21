@@ -66,12 +66,16 @@
 // without one the open issue that account opened with the row's
 // `<!-- plan-row: <release> <order> -->` marker, or a new one, writing the
 // ledger again after each. A row it unblocks becomes pending only once its
-// issue carries the new brief. It prints the commit command, and never
-// commits, pushes or labels. An existing ledger keeps every step it holds:
-// new steps are added, unstarted ones get their dependencies refreshed, a
-// blocked one the plan made ready becomes pending, and an unstarted one whose
-// row the plan has since deferred becomes `deferred`, and returns to blocked
-// or pending by readiness when the plan takes it out of deferral.
+// issue carries the new brief: an issue apply created (its body begins with
+// the marker) gets the brief as its whole body; any other keeps its body, and
+// the brief goes between `<!-- plan-brief: <release> <order> begin/end -->`
+// markers, appended once and replaced in place after that. It prints the
+// commit command, and never commits, pushes or labels. An existing ledger
+// keeps every step it holds: new steps are added, unstarted ones get their
+// dependencies refreshed, a blocked one the plan made ready becomes pending,
+// and an unstarted one whose row the plan has since deferred becomes
+// `deferred`, and returns to blocked or pending by readiness when the plan
+// takes it out of deferral.
 
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -871,6 +875,55 @@ function viewIssue(repo, n, order, runGh) {
   }
 }
 
+/** The markers around the brief apply keeps in an issue it did not create. */
+export const briefMarkers = (release, order) => [
+  `<!-- plan-brief: ${release} ${order} begin -->`,
+  `<!-- plan-brief: ${release} ${order} end -->`,
+];
+
+/**
+ * The body an existing issue gets for a row's brief (decision 2026-12-21:
+ * apply never overwrites what people wrote). An issue apply created begins
+ * with the row marker, and apply owns its whole body: the brief replaces it.
+ * Any other issue keeps its body; the brief lives between the row's
+ * begin/end markers, replaced in place when they are there and appended once
+ * when they are not, so a second apply updates rather than duplicates.
+ */
+export function briefBody(current, release, order, brief) {
+  const body = current ?? "";
+  if (body.startsWith(rowMarker(release, order))) return brief;
+  const [begin, end] = briefMarkers(release, order);
+  const section = `${begin}\n${brief}\n${end}`;
+  const b = body.indexOf(begin);
+  const e = b < 0 ? -1 : body.indexOf(end, b + begin.length);
+  if (b >= 0 && e >= 0) {
+    return body.slice(0, b) + section + body.slice(e + end.length);
+  }
+  if (b >= 0) {
+    throw new PlanError(
+      `row ${order}'s issue has the brief's begin marker but no end marker after it: fix the issue body by hand`,
+    );
+  }
+  return body.trim() ? `${body.replace(/\s+$/, "")}\n\n${section}` : section;
+}
+
+/** An issue's current body, read just before apply edits it. */
+function issueBody(repo, n, order, runGh) {
+  const out = gh(
+    runGh,
+    ["issue", "view", String(n), "--repo", repo, "--json", "body"],
+    `issue view #${n} for ${order}`,
+  );
+  let body;
+  try {
+    body = JSON.parse(out)?.body;
+  } catch {
+    body = undefined;
+  }
+  if (typeof body === "string") return body;
+  throw new PlanError(`gh issue view #${n} for ${order} gave no body`);
+}
+
 function ghCreate(repo, item, runGh) {
   const out = gh(
     runGh,
@@ -916,7 +969,8 @@ function writeLedger(dir, ledger) {
  * before anything and again after each issue, so a failure part way leaves
  * every issue made so far recorded. A row this run unblocked stays blocked
  * until its issue carries the new brief: a new issue does at once, an
- * existing one once its edit succeeds.
+ * existing one once its edit succeeds. An existing issue's body is never
+ * overwritten unless apply created it (briefBody).
  */
 export function applyRun(gen, dir, { repo, runGh = defaultGh } = {}) {
   const created = [];
@@ -964,19 +1018,15 @@ export function applyRun(gen, dir, { repo, runGh = defaultGh } = {}) {
       }
       if (!unblocked.includes(it)) continue;
       if (!fresh) {
-        gh(
-          runGh,
-          [
-            "issue",
-            "edit",
-            String(it.issue),
-            "--repo",
-            repo,
-            "--body",
-            it.body,
-          ],
-          `issue edit #${it.issue} for ${it.order}`,
-        );
+        const current = issueBody(repo, it.issue, it.order, runGh);
+        const body = briefBody(current, gen.release, it.order, it.body);
+        if (body !== current) {
+          gh(
+            runGh,
+            ["issue", "edit", String(it.issue), "--repo", repo, "--body", body],
+            `issue edit #${it.issue} for ${it.order}`,
+          );
+        }
         updated.push({ step: it.step, issue: it.issue });
       }
       stepOf(it.step).status = "pending";
