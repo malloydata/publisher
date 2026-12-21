@@ -9,9 +9,6 @@
  * fields)
  * restructure all of this; each test labelled "characterizes current
  * behaviour" pins what a named phase or point fix changes on purpose.
- *
- * A long-term golden, so it runs in the nightly suite, not on every pull
- * request (test_helpers/nightly.ts): `PUBLISHER_TEST_NIGHTLY=true` runs it.
  */
 
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
@@ -28,7 +25,6 @@ import { KeyedLock } from "../locks";
 import { TableClaims } from "../materialization/run/table_claims";
 import { withOwnedNameLock } from "../materialization/run/table_ownership";
 import { versionSpellingKey } from "../../semver";
-import { NIGHTLY } from "../../test_helpers/nightly";
 
 let server: DomainServer | undefined;
 afterEach(async () => {
@@ -70,7 +66,7 @@ function registryNodes(
    )[field].nodes;
 }
 
-describe.skipIf(!NIGHTLY)("the environment registry", () => {
+describe("the environment registry", () => {
    it("is keyed by the exact name: a case variant is not found", async () => {
       server = await bootDomainServer([{ name: "org", packages: ["anchor"] }]);
       await expect(
@@ -241,7 +237,7 @@ describe.skipIf(!NIGHTLY)("the environment registry", () => {
    });
 });
 
-describe.skipIf(!NIGHTLY)("the version rules' object", () => {
+describe("the version rules' object", () => {
    // SD-P2a (SD-Q6, Appendix F's rebindRow): one object for the
    // environment's whole life, rebound in place when the row id changes.
    it("is kept, and rebound in place, when the environment is bound to another row id", async () => {
@@ -306,7 +302,7 @@ describe.skipIf(!NIGHTLY)("the version rules' object", () => {
    });
 });
 
-describe.skipIf(!NIGHTLY)("a rebind's release of a copy a build holds", () => {
+describe("a rebind's release of a copy a build holds", () => {
    type Retiring = {
       retireConnectionGeneration: (
          label: string,
@@ -378,7 +374,7 @@ describe.skipIf(!NIGHTLY)("a rebind's release of a copy a build holds", () => {
    });
 });
 
-describe.skipIf(!NIGHTLY)("the package and version lock keys", () => {
+describe("the package and version lock keys", () => {
    // SD-F12 (0.26.1, #2632): the package part of SD-L2, SD-L3 and SD-L3' is folded:
    // the locks live on the package's node, keyed by the folded name (SD-A6).
    it("SD-L2 is keyed by the folded package name: Sales and sales serialize", async () => {
@@ -467,7 +463,7 @@ describe.skipIf(!NIGHTLY)("the package and version lock keys", () => {
    });
 });
 
-describe.skipIf(!NIGHTLY)("the locks' lifetimes", () => {
+describe("the locks' lifetimes", () => {
    // SD-P2a (SD-Q14): SD-L2 is a field of the package's node, so nothing
    // outlives what it locks: a name locked and never registered leaves no
    // node, and a deleted package's node dies.
