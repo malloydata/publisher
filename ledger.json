@@ -253,8 +253,16 @@
       "status": "pending",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "commit": "c417955a91e86c4af0dd29ba82bd9a6f6fe50fce",
+        "run": "50729647591"
+      },
+      "evidence": [
+        "publisher/upgrade=success",
+        "publisher/main-thread=success",
+        "macOS and Windows server shards=success",
+        "FAILED (Windows only): scripts/release/review-cases.spec.ts 'the repository's cases are all valid', job 'SDK, Console, skills, examples, scripts, CLI' — release tooling, not shipped. Waiver proposed (Kyle via coordinator, 2026-12-21) but NOT yet applied: auto mode blocked the skip_gates release; status stays pending. Decision recorded: 0.28.5 ships PRs 1-3; PRs 4-5 (#2916, #2919) move to 0.28.6."
+      ]
     },
     {
       "id": "announce",
