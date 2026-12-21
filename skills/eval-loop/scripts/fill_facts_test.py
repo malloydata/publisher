@@ -6,6 +6,7 @@ fixtures do."""
 import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
 
 import contextlib
+import csv
 import io
 import pathlib
 import tempfile
@@ -486,3 +487,75 @@ class PartOfTheRecord(unittest.TestCase):
                 record.local_load(store, sorted(out.glob(f"{record.PREFIX}*.csv"), key=record.name_order), out)
         got = {r["candidate_id"]: r["change_n"] for r in record.read_rows(store, "candidate")}
         self.assertEqual(got, {"w1_c1": "1", "w2_c1": "2"})
+
+    def test_a_hosted_run_reads_no_stored_record_when_its_step_ends(self):
+        """A hosted run fills its own rows only. With its step ended and a [truth] server named, R still reads no
+        stored record (that read copied other runs' rows, verdicts included, into the out folder and wrote them
+        back), and the facts that span runs stay pending (PR #2758 review)."""
+        import json
+        from unittest import mock
+        root = pathlib.Path(self.tmp.name)
+        out, sset = root / "out", root / "set"
+        FactsThatSpanRuns.kept(None, out, 2, "hosted")
+        (out / "state.json").write_text(json.dumps({"workflow": "w2", "target": T, "step": None}))
+        sset.mkdir()
+        (sset / "eval.toml").write_text('[truth]\nenvironment = "e"\npublisher = "http://127.0.0.1:9"\n')
+        queries: list[str] = []
+        with mock.patch.object(record.publisher_rest, "query", lambda *q, **k: queries.append(q) or []), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            record.write_facts(type("A", (), {"out": out, "set_dir": sset})())
+        self.assertEqual(queries, [])
+        (c,) = record.read_rows(out, "candidate")
+        self.assertEqual((c["kept"], c["change_n"]), ("true", ""))
+        self.assertEqual(record.read_rows(out, "workflow")[0]["facts_pending"], "true")
+
+    def test_a_resumed_run_writes_the_facts_of_the_rows_its_resume_fetched(self):
+        """A run resumed on a new computer holds the rows it stored before only as the rows its resume fetched.
+        Its row's facts change when its step ends there, so the row is written again (found 2026-12-18: the run
+        read back with no end, no checks and facts pending). The rows are fetched into the out folder
+        (`<out>/rows`, as a host's fetch puts them, as JSONL or as R's CSV batches) or into the folder
+        `R begin --resume --rows` named. A row of another run among them is never written: its run owns it."""
+        import json
+        import shutil
+        for layout in ("jsonl in out", "csv in out", "own folder"):
+            with self.subTest(fetched=layout):
+                root = pathlib.Path(self.tmp.name) / layout.replace(" ", "_")
+                before, out = root / "before", root / "out"
+                fetched = root / "rows" if layout == "own folder" else out / "rows"
+                started = {"workflow_run_id": "w1", "target": T, "seq": 1, "task": "measure-quality",
+                           "kind": "measure_quality", "command": False}
+                with contextlib.redirect_stdout(io.StringIO()):
+                    for wf in ("w0", "w1"):
+                        record.write(before, "workflow", wf, [{"workflow_run_id": wf, "target": T, "origin": "hosted",
+                                                               "started_at": "2026-03-01T10:00:00+00:00"}])
+                    record.write(before, "step", "w1_1_b", [{**started, "event": "started", "at": "2026-03-01T10:00:00+00:00"}])
+                fetched.mkdir(parents=True)
+                if layout == "csv in out":
+                    for f in before.glob(f"{record.PREFIX}*.csv"):
+                        shutil.copy2(f, fetched / f.name)
+                else:
+                    for t in ("workflow", "workflow_event"):
+                        (fetched / f"{t}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in record.stored_rows_of(before, t)))
+                out.mkdir(parents=True, exist_ok=True)
+                (out / "state.json").write_text(json.dumps({"workflow": "w1", "target": T, "rows_dir": str(fetched)}))
+                printed = io.StringIO()
+                with contextlib.redirect_stdout(printed):
+                    record.write(out, "step", "w1_1_e", [{**started, "event": "ended", "status": "done",
+                                                         "at": "2026-03-01T11:00:00+00:00"}])
+                    record.write_facts(type("A", (), {"out": out})())
+                w = {r["workflow_run_id"]: r for r in record.read_rows(out, "workflow")}["w1"]
+                self.assertEqual((w["ended_at"], w["workflows_done"], w["steps_running"], w["facts_pending"]),
+                                 ("2026-03-01T11:00:00+00:00", "1", "0", "true"))
+                # In a batch of its own, printed to load, holding this run's row and no other run's.
+                name = record.table_name("workflow", record.FACTS_BATCH + "1")
+                self.assertIn(name, printed.getvalue())
+                with (out / f"{name}.csv").open(newline="") as fh:
+                    self.assertEqual([r["workflow_run_id"] for r in csv.DictReader(fh)], ["w1"])
+                # It sorts before every other batch of its table: the run's next write of its row is read after it.
+                with contextlib.redirect_stdout(io.StringIO()):
+                    record.write(out, "workflow", "w1", [{"workflow_run_id": "w1", "target": T, "origin": "hosted",
+                                                          "started_at": "2026-03-01T10:00:00+00:00",
+                                                          "caveat": "written after the fill"}])
+                self.assertEqual(sorted(out.glob(f"{record.PREFIX}workflow__*.csv"), key=record.name_order)[0].stem, name)
+                w = {r["workflow_run_id"]: r for r in record.read_rows(out, "workflow")}["w1"]
+                self.assertEqual(w["caveat"], "written after the fill")
