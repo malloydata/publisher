@@ -1071,7 +1071,9 @@ Most of the cost was in waiting and in re-running work nobody needed.
 - **AI tokens.** Agents never wait on CI; a shell watcher resumes them on a failure. Each PR gets one
   full review, then delta reviews of its fixes. After two delta reviews of a PR, a third goes to the
   maintainer instead of another agent round (`pr-review`). CodeRabbit is requested once and never
-  waited for.
+  waited for. A factory PR into `main` whose reviews passed merges once CI is green and every
+  CodeRabbit thread is answered; when CodeRabbit did not review it, `@coderabbitai review` is posted
+  after the merge and any finding becomes a follow-up.
 - **Model tiers.** Each agent runs on the model its kind of work names in [Models](#models); scripts
   with no model run the watchers, gate checks and merges.
 

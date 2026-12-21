@@ -17,6 +17,10 @@ larger ones.
 
 - 2026-12-21: agents optimize for throughput and latency: parallel by default, start work when its
   inputs are ready (Kyle).
+- 2026-12-21: factory PRs (into `main`) no longer wait for CodeRabbit. One whose independent
+  review and delta reviews passed merges once CI is green and every CodeRabbit thread is answered.
+  When CodeRabbit did not review it (its quota), `@coderabbitai review` is posted after the merge
+  and any finding becomes a follow-up PR (retro, Kyle).
 - 2026-12-21, planning decision 8: design reviews run on Fable (`claude-fable-5-2`), and the whole
   model split is one table, [Models](release-process.md#models): Sonnet 5.5 for mechanical work
   (watchers, rebases, ledger updates, doc moves, triage data gathering, cutting branches, the
