@@ -545,7 +545,7 @@ reuse` and tests its own context in `if`; `gate-reuse.spec.ts` holds that to `GA
   `ci-evidence` environment (its `environment` is empty off `main`) and skips the App token, so a
   dispatch on a release branch (`gh workflow run release-gates.yml --ref release/<minor>`) is gated
   and recorded, and main's run reuses it when the landing's merge commit has the same tree, which it
-  does after a last forward merge of `main` (docs/release-process.md, section 3; the retired merge
+  does after a last sync of `main` (docs/release-process.md, section 3; the retired merge
   train's `train/<v>` worked the same way).
 
 - **`release.yml`** routes each event to its jobs (`route`):

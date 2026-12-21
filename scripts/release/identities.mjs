@@ -21,6 +21,7 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { isTransient, TransientError } from "./required-checks.mjs";
 
 export const IDENTITY_ENV = "PUBLISHER_AGENT_IDENTITY";
 const APP_TOKEN = fileURLToPath(new URL("./app-token.mjs", import.meta.url));
@@ -82,7 +83,7 @@ const PR_COMMENTS = `query($owner: String!, $repo: String!, $pr: Int!, $endCurso
     pullRequest(number: $pr) {
       comments(first: 100, after: $endCursor) {
         pageInfo { hasNextPage endCursor }
-        nodes { author { __typename login ... on User { databaseId } ... on Bot { databaseId } } authorAssociation body isMinimized createdAt }
+        nodes { author { __typename login ... on User { databaseId } ... on Bot { databaseId } } authorAssociation body isMinimized createdAt lastEditedAt editor { login } }
       }
     }
   }
@@ -110,6 +111,10 @@ export function prComments(gh, pr) {
     "--jq",
     ".data.repository.pullRequest.comments.nodes[]",
   ]);
+  if (isTransient(r))
+    throw new TransientError(
+      `gh api graphql (comments of #${pr}): ${String(r.stderr ?? "").trim().split("\n").pop()}`,
+    );
   if (r.status !== 0)
     throw new Error(
       `gh api graphql (comments of #${pr}) exited ${r.status}: ${String(r.stderr ?? "").trim()}`,

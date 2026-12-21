@@ -91,6 +91,10 @@ again at the pinned sha, so a block with a check missing, added or not passed ho
 touches a security path needs the `security-review` skill's marker as well, from a different agent
 ([Security paths](../../../docs/release-process.md#security-paths)).
 
+Never edit a comment that carries a marker to update it: post a new comment with the new block. The
+newest marker naming the head decides, and with the agent Apps on (`PUBLISHER_AGENT_IDENTITY=apps`)
+an edited comment counts for nothing, so an edited block is ignored, not updated.
+
 ## When a review misses
 
 A revert, an escaped defect, or a finding a person raised that this review did not is a **review
