@@ -51,11 +51,7 @@ const CANCEL_SUPERSEDED_MAIN = [
   "skills-npm.yml",
 ];
 /** Mark a commit for release, or release one: never cancelled by a newer run. */
-const NEVER_CANCELLED = [
-  "release-gates.yml",
-  "release-gates-catchup.yml",
-  "release.yml",
-];
+const NEVER_CANCELLED = ["release-gates.yml", "release.yml"];
 
 /** Whether a workflow runs on a push to main. */
 function pushesMain(w: Workflow): boolean {
@@ -92,9 +88,9 @@ function expectNoJobCancels(file: string) {
 describe("superseded runs on main", () => {
   it("classifies every workflow that runs on a push to main", () => {
     const pushing = FILES.filter((f) => pushesMain(wf(f))).sort();
-    // release-gates-catchup.yml runs on a schedule, not a push
+    // release-gates.yml runs only when dispatched on a release candidate
     const classified = [...CANCEL_SUPERSEDED_MAIN, ...NEVER_CANCELLED].filter(
-      (f) => f !== "release-gates-catchup.yml",
+      (f) => f !== "release-gates.yml",
     );
     expect(pushing).toEqual(classified.sort());
   });
@@ -331,6 +327,8 @@ const DRAFT_SKIPS: Record<string, string[]> = {
  * a suite a person asks for with a label.
  */
 const DRAFT_RUNS = [
+  "actionlint.yml", // seconds, on a workflow change
+  "pull-request-opened.yml", // a no-op that wakes label-community.yml
   "release-check.yml",
   "security-scan.yml",
   "cross-platform-nightly.yml", // the `cross-platform` label

@@ -19,9 +19,9 @@ a package loads (`service/package/`).
 
 ## Interface
 
-Declared public file (`MODULE_PUBLIC` in `packages/server/module_public.mjs`):
-[`package_skills.ts`](./package_skills.ts). The other files are reached
-today through allowlisted imports.
+**Public files:** `package_skills.ts`.
+
+The other files are reached today through allowlisted imports.
 
 - [`package_skills.ts`](./package_skills.ts): `BUNDLED_CATALOG`,
   `BUNDLED_SKILL_NAMES`, `resolveSkills`, and the API views of sets and skill

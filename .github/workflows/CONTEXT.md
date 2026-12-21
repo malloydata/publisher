@@ -44,7 +44,7 @@ integration and scaffolder e2e suites. Its callers pick one of two shapes with i
   and fails unless every one passed (a cancelled or skipped job fails it); `release-gates.yml`
   marks the commit from it alone, so resharding never touches the gate. In one job per OS the
   server suites alone took 40 (Windows) to 51 (macOS) minutes. Not run on PRs by default.
-  `release-gates.yml` runs it on `main` as it moves, as a release gate, and marks
+  `release-gates.yml` runs it on a release candidate, as a release gate, and marks
   each commit it tests with the result (see _Publishing_); `cross-platform-nightly.yml` runs it on a PR that
   carries the `cross-platform` label (when it is added and on every push while it stays), and on
   `workflow_dispatch` against any ref. None of the others is a required check, which is what lets
@@ -99,7 +99,11 @@ A test flakes when it fails and then passes on a rerun of the same commit. The s
 2. **Issue.** The script opens the test's `ci:flake` issue (`ci:flake: <spec> — <test>`), or finds
    the open one, and adds the sighting as a comment. Only sightings posted by the maintainer or an
    allowlisted agent account count, and the run link must be one of this repository's Actions
-   runs. The daily triage agent picks up every open
+   runs. The issue carries `agent-ok` from creation when the first sighting's run, read from
+   GitHub, is a push or a dispatch on `main` or a release branch of this repository, or a
+   scheduled run on `main`, and the named job (or an attempt of the run) failed; a later sighting never adds it
+   ([Issues, labels and states](../../docs/release-process.md#issues-labels-and-states)). The
+   daily triage agent picks up every open
    `ci:flake` issue before other work, reproduces it with a stress run and hands it to the patch
    agent with priority ([patch-triage](../../.claude/skills/patch-triage/SKILL.md)). Most flakes
    are fixed here, overnight.
@@ -159,9 +163,45 @@ Tests` job passes only when all of them passed (or all were skipped, on a fork P
 in exactly one job; a new Postgres-gated spec goes in the job whose step it
 fits, and a part that again nears 15 minutes is split the same way.
 
-A nightly failure is reported the way every scheduled run is today, by GitHub's own notification of
-the failed run. Slack reporting for the nightly workflows is tracked separately and will be a step of
-its own in each of them.
+**A red scheduled or `main` run opens an issue.** `red-run-issue.yml` runs on `workflow_run` when a
+watched workflow's run completes: every workflow with a schedule, and `build`. For a run on this
+repository's `main`, from its schedule or a push, `scripts/ci/red-run-issue.mjs` opens or updates
+one issue per workflow (`CI: <workflow file> is red on main`, labelled `ci:red-run` and `triage`,
+found by that title and label) naming the failing jobs, the first red run of the streak, how many in
+a row and the last green run, and closes it with a comment when the workflow's newest counted run is
+green. A later red run reopens the newest closed issue with that title and label, so a flaky
+workflow keeps one issue. It reads the workflow's run history (one page of 100 `main` runs) rather than trusting the
+run that woke it, so runs that finish out of order cannot close an issue a newer red opened. A
+`failure`, `timed_out` or `startup_failure` is red; a cancelled or skipped run says nothing. A run
+that fails at startup (an invalid workflow file, an event an Actions policy blocks) has no job and
+shows no check, and does not fire `workflow_run` (`red-run-issue.mjs` cites the run that showed it), and most workflows that fail
+that way are unwatched or run on a pull request event. So the workflow's second job,
+`startup_failures`, runs after `report` whenever a watched run completes on `main`
+(`red-run-issue.mjs --startup-failures`). It reads this repository's own runs only, never a fork's,
+per workflow and event: any pair with a `startup_failure` in the last seven days, on any branch, or
+with its startup issue open, is read, and one whose last 3 completed runs on that event all failed
+at startup gets one issue, `CI: <workflow file> fails at startup on <event>` (same labels; the body
+holds the file path and links, no run-supplied text), closed once its newest run on that event
+starts, or closed as not planned once the file on `main` no longer runs on that event (comments
+aside), since a retired trigger never runs again to close it. A sweep opens at most 5 and logs the rest. A broken workflow it reports cannot
+stop it, since it runs from this trigger. Pull request runs and release-branch runs
+are left to their PR and the branch watcher. `workflow_run` runs with main's token, which is safe because it checks out only
+`main`'s own tree and reads the run's fields as data. `red-run-issue.spec.ts` covers each decision
+and fails when a scheduled workflow is missing from the watched list.
+
+**Workflow files are linted.** `actionlint.yml` runs [actionlint](https://github.com/rhysd/actionlint),
+pinned by version and tarball SHA-256, with the runner's shellcheck, on every pull request that
+changes `.github/workflows/**`, and in the merge queue. A shellcheck finding it accepts gets a
+`# shellcheck disable=<code>` on the line before it, with the reason, never a file-wide ignore. It
+is not a required check.
+
+**Community pull requests are labelled in two steps.** GitHub blocks `pull_request_target` in public
+repositories by default (from 2026-12-02), so `pull-request-opened.yml` runs on `pull_request`
+into `main` (opened, reopened, and pushed to, since a pull request with a merge conflict gets no run
+until the push that resolves it) with no permissions and does nothing, and `label-community.yml` runs
+on its `workflow_run`, looks the pull request into `main` up by head, and labels it from the pull
+request's own record, once: a pull request already labelled gets no second review request.
+A fork's first-time contributor's run waits for approval, and the label with it.
 
 A release does not re-run the suites: it releases a commit already on `main`, whose PR passed them,
 and `stage-npm` builds and checks the packages from that commit (Publishing, below).
@@ -387,10 +427,9 @@ of them:
   newer commit, which holds everything the older one did, is tested. A red `main` is therefore found
   at the newest commit, not at each one: bisect when two merges landed close together. None of these
   posts a release mark, so a patch's ledger-named commit (its `gates-on-main` step) loses no
-  evidence: the three marks come from `release-gates.yml` alone, whose group never cancels a started run (a
-  waiting one is replaced by a newer push, the debounce in _Publishing_, so not every commit is
-  marked; a ledger names a commit only once its gates passed),
-  and the workflows it calls never cancel outside a pull request. `release.yml`'s release chain never
+  evidence: the three marks come from `release-gates.yml` alone, which runs only when dispatched on a
+  release candidate and never cancels a started run (a ledger names a commit only once its gates
+  passed), and the workflows it calls never cancel outside a pull request. `release.yml`'s release chain never
   cancels either. A train branch's `build.yml` runs still debounce without cancelling, since
   `train.mjs checkpoint` needs a finished run on the tip. `rerun-preempted.yml` reruns a push run only
   while it is its workflow's newest push run on the branch, since a rerun joins main's group and would
@@ -411,6 +450,10 @@ of them:
   (the `Release` check, the Trivy source scans, and the label-driven `cross-platform` and
   `warehouse-conformance` suites), so a new heavy workflow has to choose. A draft that needs the full
   run is marked ready, or takes the `cross-platform` label for macOS and Windows.
+
+These rules serve throughput, not only cost: agents run independent work in parallel and start a
+step when its inputs are ready, and use the scarce runners once, at a reviewed head
+([Throughput](../../docs/release-process.md#throughput-keep-work-moving)).
 
 ### Pinned driver resolutions
 
@@ -499,63 +542,77 @@ it is the merge base and not the tag.
   read only warns, since the release lists it under Other changes, as a patch.
 - **`release-gates.yml`** runs the gates: `cross-platform` calls `cross-platform-tests.yml` (macOS
   and Windows), `main-thread` calls `main-thread-regression.yml`, and `upgrade` calls
-  `upgrade-test.yml`, from npm's `latest`. Each checks out `github.sha`, the commit the run started
-  on, and **`mark`** marks that commit `publisher/cross-platform`, `publisher/main-thread` and
-  `publisher/upgrade` with the result. A cancelled gate leaves no mark, and so does a gate whose
+  `upgrade-test.yml`, from npm's `latest`. It runs only on `workflow_dispatch`, on a release
+  candidate, never on a push or a schedule (docs/process-decisions.md, 2026-12-21): a patch's
+  candidate (`gh workflow run release-gates.yml --ref main -f commit=<sha>`), a minor's
+  release-branch tip (`--ref release/<minor>`), and the landing merge commit
+  (`--ref main -f commit=<merge sha>`). `reuse` resolves the commit to test: the `commit` input, a full sha that
+  must be on the ref's history (`git merge-base --is-ancestor`, or the run fails and nothing is
+  marked), else `github.sha`. Each gate checks that commit out (the called workflows' `ref` input)
+  and runs it under the gate workflows of the ref's head, and **`mark`** marks that commit
+  `publisher/cross-platform`, `publisher/main-thread` and `publisher/upgrade` with the result. The
+  run's name, `Release gates on <sha>`, names the commit it tested, and its `concurrency` group
+  (`release-gates-<ref>-<sha>`, `cancel-in-progress: false`) is that commit's, so two dispatches of
+  one commit run one after the other (the second reuses the first) and dispatches of different
+  commits do not displace each other. A cancelled gate leaves no mark, and so does a gate whose
   every job that did not pass, beside the roll-up over them, was cancelled because GitHub found no
   runner for it ("The job was not acquired by Runner of type hosted"): none of them ran a test. A job
   cancelled any other way (a timeout, a person, `concurrency`), or one that failed, marks the gate
   failed. **`rerun-preempted.yml`** reruns a run whose every job that did not pass lost its runner,
   up to twice (one shortage on 2026-12-15 outlasted the first rerun), and only while no other gate
-  run on the branch is queued or running: that run tests a newer commit, and the rerun would wait in
-  the same group and could push it out. The rerun's `mark` then marks the commit. A run with any
-  other failure or cancellation in it is never rerun. It runs on a push to
-  `main` that ships something or changes a test it runs (its `paths-ignore` is
-  `scripts/release/paths.mjs`'s not-shipped list without the spec and `tests/` patterns, and with
-  `hammer/upgrade/` and `hammer/lib/`, which the upgrade gate runs, taken out of `hammer/`) and on
-  dispatch. Its workflow-level `concurrency` group (`release-gates-<ref>`,
-  `cancel-in-progress: false`) is the debounce: one run at a time, and GitHub keeps at most one pending run, a newer one replacing it, so after a run of
-  about 20 minutes the next one tests the newest commit. It does not cancel a run in progress: a
-  cancelled gate leaves no mark, and `main` often takes pushes closer together than a run lasts
-  (about 45% of first-parent gaps were under 20 minutes over the two weeks before the gates were
-  sharded), so cancelling would leave no commit marked until `main` went quiet. When a run on `main` ends, **`preview`**
-  rewrites the "Next release" issue from `main`'s head. It is `continue-on-error` and outside
-  `release.yml`'s `release-preview` group, so neither its failure nor a cancellation reads as the
-  gates'. A push starts no gate run when its head commit message says `[skip ci]` anywhere, and a
-  later `paths-ignore` push does not make up for it, so **`release-gates-catchup.yml`** checks hourly
-  and dispatches the gates on `main` when something they test changed since the newest commit marked
-  `publisher/cross-platform`, no gate run is queued or running, head has had none, and the Next
-  release issue does not carry `hold-release` (a release branch's landing, or a train replay's
-  intermediate commits, which skip CI on purpose).
+  run of the same commit (by run name) on the branch is queued or running. The rerun's `mark` then
+  marks the commit. A run with any other failure or cancellation in it is never rerun. When a run
+  on `main` ends, **`preview`** rewrites the "Next release" issue from `main`'s head. It is
+  `continue-on-error` and outside `release.yml`'s `release-preview` group, so neither its failure
+  nor a cancellation reads as the gates'. The hourly catch-up (`release-gates-catchup.yml`), which
+  dispatched the gates on a `main` head a skipped push had left untested, is retired with the push
+  trigger: no commit is gated unless someone names it. So `main` gets no macOS, Windows,
+  main-thread or upgrade run between candidates; a break that merges is found at the next
+  candidate, and a flagged patch PR runs macOS and Windows before merge (#2939, once merged).
+  Off `main`, `commit` must be the ref's head: the run's check runs land on that head, and a
+  landing reads them there. A gate `reuse` skipped still gets its roll-up check run
+  (`Gate (macOS, Windows) / Platform: (macOS, Windows)` and the like) posted on the commit by
+  `mark`, with the reused run's link, off `main` only, so a tip with an earlier run's tree does not
+  leave a landing waiting.
 
-  **`reuse`** runs first (`scripts/release/gate-reuse.mjs find`): it lists the completed runs of
-  this workflow from the last 14 days (one page of 100, at most 5 records read) whose head commit has
-  this commit's git tree, reads each one's `gate-marks` artifact, and for each context picks the
-  newest success whose record names the same tree and the same hash of `release-gates.yml` plus every
-  local workflow it calls. A gate job whose context it found is skipped (each gate job `needs:
-reuse` and tests its own context in `if`; `gate-reuse.spec.ts` holds that to `GATES`), and
-  `mark` marks the commit from the reused run: success, the reused run's link, and "(reused: same
-  tree)" after its description. `publisher/upgrade` also depends on npm's `latest`, which a release
-  moves, so it is reused only when its description names that baseline ("success from 0.27.3") and
-  it equals `@malloy-publisher/server`'s `latest` now; a description with no baseline is never
-  reused. Any lookup error reuses nothing and every gate runs. Equal trees mean the earlier run ran
-  this very workflow, so its record is as trustworthy as a run here would be.
-  Every run's `mark` records what it decided (`gate-reuse.mjs record`, the `gate-marks` artifact,
-  kept 14 days); only a run on `main` posts statuses. On another branch `mark` runs without the
-  `ci-evidence` environment (its `environment` is empty off `main`) and skips the App token, so a
-  dispatch on a release branch (`gh workflow run release-gates.yml --ref release/<minor>`) is gated
-  and recorded, and main's run reuses it when the landing's merge commit has the same tree, which it
-  does after a last sync of `main` (docs/release-process.md, section 3; the retired merge
-  train's `train/<v>` worked the same way).
+  **`reuse`** then looks for an earlier run to reuse (`scripts/release/gate-reuse.mjs find`): it
+  lists the completed runs of this workflow from the last 14 days (one page of 100, at most 5
+  records read) that tested a commit with this commit's git tree (the commit in the run's name, or
+  its head commit for a run from before the name carried one). It reads only runs of `main` or a
+  release branch (`release/<x.y>`), a cheap first filter, whose head commit is in the tested
+  commit's history (`git merge-base --is-ancestor`): the branch a run reports is whatever its
+  dispatcher named (a tag called `release/9.9`, a new `release/*` branch), and only history the
+  tested commit holds ran reviewed code. A landing's tip is a parent of its merge commit. For each such run it hashes `release-gates.yml`, every local workflow it calls, and the code
+  that writes and reads the record (`RECORD_CODE`: `gate-reuse.mjs`, `github.mjs`, `statuses.mjs`) at
+  the run's head commit, from git, never from the run's record, and skips the run unless that hash
+  and the record's both equal the hash of this run's own checkout (a head commit the clone cannot
+  read skips it too). Then it reads each one's `gate-marks` artifact and, for each context, picks
+  the newest success whose record names the same tree. A gate job whose context it found is skipped (each gate job `needs: reuse` and tests its own
+  context in `if`; `gate-reuse.spec.ts` holds that to `GATES`), and `mark` marks the commit from the
+  reused run: success, the reused run's link, and "(reused: same tree)" after its description.
+  `publisher/upgrade` also depends on npm's `latest`, which a release moves, so it is reused only
+  when its description names that baseline ("success from 0.27.3") and it equals
+  `@malloy-publisher/server`'s `latest` now, and the downgrade ran and passed (`; downgrade passed`;
+  a release branch's run under a rollback floor skips it, and `main` always runs it); a description
+  with no baseline is never reused. Any
+  lookup error reuses nothing and every gate runs. Equal trees and gate workflows hashed here mean the
+  earlier run tested these files with this code, so its record is as trustworthy as a run here
+  would be. Every run's `mark` records what it decided (`gate-reuse.mjs record`, the `gate-marks`
+  artifact, kept 14 days); only a run on `main` posts statuses. On another branch `mark` runs
+  without the `ci-evidence` environment (its `environment` is empty off `main`) and skips the App
+  token, so a dispatch on a release branch is gated and recorded, and the run on the landing's
+  merge commit reuses it, since the merge has the tip's tree after a last sync of `main`
+  (docs/release-process.md, section 3; `merge-when-green.mjs` refuses the landing until the tip
+  carries the three gates' roll-ups, `GATE_CHECKS`). The retired merge train's `train/<v>` worked
+  the same way.
 
 - **`release.yml`** routes each event to its jobs (`route`):
 
   | Event | Jobs |
   |---|---|
   | push to `main` | `push-comment` (the status comment on every PR in the push: queued, or ships nothing), `preview` (the "Next release" issue) |
-  | schedule (`21 7 * * *` today) | `plan`, then `deprecation-gate`, then `stage-npm`, `stage-docker` and `stage-draft`, then `tag`, then `publish-npm`, `publish-docker`, `github-release` and `mark-release`, from the marks `release-gates.yml` left |
   | `workflow_dispatch` with `task=canary` | `canary-plan`; then `canary-build` (no key), `canary-npm` (publishes, installs nothing) and `canary-image` (`docker-image.yml`); then `canary-image-tag` (moves the image's `canary` only when `canary-npm` gave npm's `canary` the same version), `canary-comment` and `mark-canary` (`publisher/canary`) |
-  | `workflow_dispatch` | `release` (the scheduled chain, now; with `skip_gates`, a repository admin releases `main`'s newest commit without its gate marks, and the notes say so; with `version`, a repository admin numbers the Publisher line by hand, checked by `overrideProblems` and recorded in the plan, the job summary and the tags' record; with `commit`, a repository admin releases that commit instead of the newest marked one, which `chooseCandidate` refuses unless it is on `main`'s first-parent line since the last release and carries every gate mark), `canary`, `abandon` (delete an unfinished release of which nothing shipped, so the next release moves past it), or `set-latest` (point the latest names at a finished release, and hold releases when that moves them back) |
+  | `workflow_dispatch` | `release` (`plan`, then `deprecation-gate`, then `stage-npm`, `stage-docker` and `stage-draft`, then `tag`, then `publish-npm`, `publish-docker`, `github-release` and `mark-release`, from the marks `release-gates.yml` left; nothing runs it on a schedule; with `skip_gates`, a repository admin releases `main`'s newest commit without its gate marks, and the notes say so; with `version`, a repository admin numbers the Publisher line by hand, checked by `overrideProblems` and recorded in the plan, the job summary and the tags' record; with `commit`, a repository admin releases that commit instead of the newest marked one, which `chooseCandidate` refuses unless it is on `main`'s first-parent line since the last release and carries every gate mark), `canary`, `abandon` (delete an unfinished release of which nothing shipped, so the next release moves past it), or `set-latest` (point the latest names at a finished release, and hold releases when that moves them back) |
 
 The release chain, in three phases: stage (nothing public), commit (the tags), publish (only what
 was staged).
@@ -627,11 +684,10 @@ from there, and a published release is immutable (the repository's release setti
 files can be removed afterwards. Publishing a resumed release that is already published is a no-op.
 
 The whole chain runs in one workflow-level `concurrency` group (`release-chain`), so
-a dispatched release waits for a scheduled one instead of racing it. The release's cadence is
-its cron alone: nothing in the chain assumes one run a day, so running it more often, or on each
-gate run's completion (`workflow_run` on `Release gates`), changes only the trigger. Canaries and
-the scheduled image job are outside it, and so are `main`'s gates, which run in
-`release-gates.yml`. `plan` relies on the group: it alone reads and changes the drafts and tags.
+a second dispatched release, an `abandon` or a `set-latest` waits for the one running instead of
+racing it. The release has no schedule: a repository admin dispatches it, by commit for a patch
+(docs/release-process.md, "The patch flow"), and nothing in the chain assumes a cadence. Canaries
+and pushes are outside the group, and so are `main`'s gates, which run in `release-gates.yml`. `plan` relies on the group: it alone reads and changes the drafts and tags.
 
 **A job that installs dependencies holds no key.** `canary-build` and `stage-npm` run `bun install`
 and the build, and only produce files: no App token, and no `id-token`, so no dependency can publish

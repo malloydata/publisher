@@ -20,7 +20,9 @@
 // a tag on a commit already on main. The workflow's GITHUB_TOKEN writes it.
 
 import { execFileSync } from "node:child_process";
+import process from "node:process";
 import { fileURLToPath } from "node:url";
+import { namedSha } from "./gate-reuse.mjs";
 import { commitsBetween, lastRelease } from "./git.mjs";
 import { hasToken, repo, request } from "./github.mjs";
 import { nextRelease, npmLatest, planWithAuthors } from "./next-release.mjs";
@@ -186,7 +188,7 @@ export function previewBody({
     ) {
       wait.push(
         "> [!TIP]",
-        `> No gate run is testing ${short(head)}, \`main\`'s head: a push that changes only docs or CI starts none. [Run Release gates](${repoUrl}/actions/workflows/${GATES_WORKFLOW}) on \`main\` to test it.`,
+        `> No gate run is testing ${short(head)}, \`main\`'s head: the gates run only on a release candidate, never on a push. To release it, dispatch [Release gates](${repoUrl}/actions/workflows/${GATES_WORKFLOW}) on it: \`gh workflow run release-gates.yml --ref main -f commit=${head}\`.`,
         "",
       );
     }
@@ -216,7 +218,8 @@ export function fittedBody(args) {
   }).slice(0, LIMIT);
 }
 
-/** The newest gate run started on each commit, by SHA. */
+/** The newest gate run of each commit it tested (the sha its name carries,
+ * else its head commit), by SHA. */
 async function gateRuns() {
   const { workflow_runs: runs } = await request(
     "GET",
@@ -224,8 +227,9 @@ async function gateRuns() {
   );
   const bySha = new Map();
   for (const run of runs) {
-    if (!bySha.has(run.head_sha)) {
-      bySha.set(run.head_sha, { status: run.status, url: run.html_url });
+    const sha = namedSha(run) ?? run.head_sha;
+    if (!bySha.has(sha)) {
+      bySha.set(sha, { status: run.status, url: run.html_url });
     }
   }
   return bySha;
@@ -255,6 +259,23 @@ async function findIssue() {
 }
 
 /**
+ * The commits a release could take after `base` up to `head`, newest first, as
+ * many as a release run looks back over. They are main's own first-parent
+ * commits: a release-branch landing is the landing commit, which the gates
+ * mark, not the branch's commits, which only the notes read.
+ */
+export function releaseCandidates(base, head, cwd = process.cwd()) {
+  return commitsBetween(base, head, cwd, { landings: false })
+    .reverse()
+    .slice(0, 200)
+    .map(({ sha, subject, files }) => ({
+      sha,
+      subject,
+      ships: files.some(isShipped),
+    }));
+}
+
+/**
  * The issue body for the checkout's HEAD, which is main's head, and the issue
  * it replaces (null when there is none yet).
  */
@@ -265,15 +286,7 @@ async function render(creator) {
   const publisher = LINES.find((line) => line.id === "publisher");
   const last = lastRelease(publisher, { ref: head });
   if (!last) throw new Error("preview: no Publisher release to count from");
-  // Newest first, as many as a release run looks back over.
-  const commits = commitsBetween(last.base, head)
-    .reverse()
-    .slice(0, 200)
-    .map(({ sha, subject, files }) => ({
-      sha,
-      subject,
-      ships: files.some(isShipped),
-    }));
+  const commits = releaseCandidates(last.base, head);
   const runs = await gateRuns();
   const states = await gateStates(
     commits,

@@ -203,7 +203,7 @@ for (const target of targets) {
                   if (setupError || !harness || !scratch) return;
                   run = await harness.run({
                      tag,
-                     files: renderWarehouseFiles(shape, variant, scratch, tag),
+                     files: renderWarehouseFiles(shape, scratch, tag),
                      queries: shape.queries.map((q) => ({
                         model: q.model ?? Object.keys(shape.files)[0],
                         malloy: q.malloy,

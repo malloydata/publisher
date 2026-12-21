@@ -89,16 +89,17 @@ describe("approvedAtHead", () => {
     }
   });
   it("takes a dated Maintainer review comment naming the head", () => {
-    const c = comment(`Maintainer review (2026-12-20): approved at head ${HEAD.slice(0, 10)}\n\nNotes follow.`);
+    const c = comment(`Maintainer review (2026-12-20): approved at head ${HEAD}\n\nNotes follow.`);
     expect(approvedAtHead({ owners, head: HEAD, reviews: [], comments: [c] })).toBe("comment");
   });
   it("refuses an undated or reworded comment", () => {
     for (const body of [
-      `Maintainer review: approved at head ${HEAD.slice(0, 10)}`,
-      `Maintainer review (Dec 20): approved at head ${HEAD.slice(0, 10)}`,
-      `Maintainer review (2026-12-20): approved at head ${HEAD.slice(0, 10)}.`,
+      `Maintainer review: approved at head ${HEAD}`,
+      `Maintainer review (Dec 20): approved at head ${HEAD}`,
+      `Maintainer review (2026-12-20): approved at head ${HEAD}.`,
       `Maintainer review (2026-12-20): approved at head ${HEAD.slice(0, 12)}`,
-      `Re: Maintainer review (2026-12-20): approved at head ${HEAD.slice(0, 10)}`,
+      `Maintainer review (2026-12-20): approved at head ${HEAD.slice(0, 10)}`,
+      `Re: Maintainer review (2026-12-20): approved at head ${HEAD}`,
     ]) {
       expect(approvedAtHead({ owners, head: HEAD, reviews: [], comments: [comment(body)] })).toBeNull();
     }
@@ -109,17 +110,17 @@ describe("approvedAtHead", () => {
   });
   it("refuses a negated comment", () => {
     for (const body of [
-      `Maintainer review: NOT approved at head ${HEAD.slice(0, 10)}`,
-      `Maintainer review: disapproved at head ${HEAD.slice(0, 10)}`,
+      `Maintainer review: NOT approved at head ${HEAD}`,
+      `Maintainer review: disapproved at head ${HEAD}`,
     ]) {
       expect(approvedAtHead({ owners, head: HEAD, reviews: [], comments: [comment(body)] })).toBeNull();
     }
   });
   it("refuses a comment at an old head, without the prefix, or by someone else", () => {
     const cs = [
-      comment(`Maintainer review (2026-12-20): approved at head ${OLD.slice(0, 10)}`),
-      comment(`LGTM, approved at head ${HEAD.slice(0, 10)}`),
-      comment(`Maintainer review (2026-12-20): approved at head ${HEAD.slice(0, 10)}`, "stranger"),
+      comment(`Maintainer review (2026-12-20): approved at head ${OLD}`),
+      comment(`LGTM, approved at head ${HEAD}`),
+      comment(`Maintainer review (2026-12-20): approved at head ${HEAD}`, "stranger"),
     ];
     for (const c of cs) expect(approvedAtHead({ owners, head: HEAD, reviews: [], comments: [c] })).toBeNull();
   });
@@ -320,7 +321,11 @@ const scansPass = [
   "CodeQL",
 ].map((n) => scan(n));
 const dco = scan("DCO");
-const platform = scan("Cross Platform Tests / Platform: (macOS, Windows)");
+const gates = [
+  "Gate (macOS, Windows) / Platform: (macOS, Windows)",
+  "Gate (main thread) / main-thread regression",
+  "Gate (upgrade) / upgrade test",
+].map((n) => scan(n));
 function fakeRepo(files: Record<string, string> = {}) {
   return {
     exists: (f: string) => f in files,
@@ -387,12 +392,12 @@ describe("mergeWhenGreen", () => {
     expect(r.result.merged).toEqual([7]);
   });
   it("merges an owned PR approved by a comment at the head", async () => {
-    const comments = [{ author: { login: "kylenesbit" }, body: `Maintainer review (2026-12-20): approved at head ${HEAD.slice(0, 10)}` }];
+    const comments = [{ author: { login: "kylenesbit" }, body: `Maintainer review (2026-12-20): approved at head ${HEAD}` }];
     const r = await run({ checks: pass, files: [".github/CODEOWNERS"], comments });
     expect(r.result.merged).toEqual([7]);
   });
   it("refuses a comment approval at an old head", async () => {
-    const comments = [{ author: { login: "kylenesbit" }, body: `Maintainer review (2026-12-20): approved at head ${OLD.slice(0, 10)}` }];
+    const comments = [{ author: { login: "kylenesbit" }, body: `Maintainer review (2026-12-20): approved at head ${OLD}` }];
     const r = await run({ checks: pass, files: [".github/CODEOWNERS"], comments });
     expect(r.merges).toEqual([]);
   });
@@ -406,7 +411,7 @@ describe("mergeWhenGreen", () => {
     expect(r.merges).toEqual([]);
   });
   it("needs an owner for each owned file", async () => {
-    const comments = [{ author: { login: "kylenesbit" }, body: `Maintainer review (2026-12-20): approved at head ${HEAD.slice(0, 10)}` }];
+    const comments = [{ author: { login: "kylenesbit" }, body: `Maintainer review (2026-12-20): approved at head ${HEAD}` }];
     const r = await run({ checks: pass, files: [".github/CODEOWNERS", "docs/authorize.md"], comments });
     expect(r.merges).toEqual([]);
     expect(r.lines).toContain("docs/authorize.md");
@@ -703,19 +708,19 @@ describe("--wait-timeout", () => {
 describe("5. annotation and API surface PRs", () => {
   const files = ["packages/server/src/mcp/tools/a.ts"];
   it("merges with the dated Maintainer review comment from the owner at the pinned head", async () => {
-    const comments = [{ author: { login: "kylenesbit" }, body: `Maintainer review (2026-12-20): approved at head ${HEAD.slice(0, 10)}` }];
+    const comments = [{ author: { login: "kylenesbit" }, body: `Maintainer review (2026-12-20): approved at head ${HEAD}` }];
     const r = await run({ checks: pass, files, comments });
     expect(r.result.merged).toEqual([7]);
   });
   it("holds without it, or with it from another account or at another head", async () => {
     for (const comments of [
       [],
-      [{ author: { login: "someone" }, body: `Maintainer review (2026-12-20): approved at head ${HEAD.slice(0, 10)}` }],
-      [{ author: { login: "kylenesbit" }, body: `Maintainer review (2026-12-20): approved at head ${OLD.slice(0, 10)}` }],
+      [{ author: { login: "someone" }, body: `Maintainer review (2026-12-20): approved at head ${HEAD}` }],
+      [{ author: { login: "kylenesbit" }, body: `Maintainer review (2026-12-20): approved at head ${OLD}` }],
     ]) {
       const r = await run({ checks: pass, files, comments });
       expect(r.merges).toEqual([]);
-      expect(r.lines).toContain(`approved at head ${HEAD.slice(0, 10)}`);
+      expect(r.lines).toContain(`approved at head ${HEAD}`);
     }
   });
 });
@@ -744,17 +749,16 @@ describe("--base", () => {
   });
 });
 
-const SHORT = HEAD.slice(0, 10);
 const member = (body: string, authorAssociation = "OWNER") => ({
   author: { login: "kylenesbit" }, authorAssociation, body,
 });
 const ALWAYS_PASS = "drift=pass,typecheck=pass,lint=pass";
-const reviewed = member(`Review done.\n<!-- review: pass @${SHORT} tier: medium checks: ${ALWAYS_PASS} -->`);
+const reviewed = member(`Review done.\n<!-- review: pass @${HEAD} tier: medium checks: ${ALWAYS_PASS} -->`);
 const reviewedAt = (tier: string, specs: string[] = []) =>
   member(
-    `<!-- review: pass @${SHORT} tier: ${tier} checks: ${[ALWAYS_PASS, ...specs.map((x) => `spec:${x}=pass`)].join(",")} -->`,
+    `<!-- review: pass @${HEAD} tier: ${tier} checks: ${[ALWAYS_PASS, ...specs.map((x) => `spec:${x}=pass`)].join(",")} -->`,
   );
-const secReviewed = member(`<!-- security-review: pass @${SHORT} -->`);
+const secReviewed = member(`<!-- security-review: pass @${HEAD} -->`);
 
 describe("markerAtHead", () => {
   it("takes a member's pass naming the head", () => {
@@ -762,10 +766,11 @@ describe("markerAtHead", () => {
   });
   it("refuses an old head, a short sha, a non-member, or another kind", () => {
     for (const c of [
-      member(`<!-- review: pass @${OLD.slice(0, 10)} -->`),
+      member(`<!-- review: pass @${OLD} -->`),
       member(`<!-- review: pass @${HEAD.slice(0, 7)} -->`),
-      member(`<!-- review: pass @${SHORT} -->`, "NONE"),
-      member(`<!-- review: pass @${SHORT} -->`, "CONTRIBUTOR"),
+      member(`<!-- review: pass @${HEAD.slice(0, 10)} -->`),
+      member(`<!-- review: pass @${HEAD} -->`, "NONE"),
+      member(`<!-- review: pass @${HEAD} -->`, "CONTRIBUTOR"),
     ]) {
       expect(markerAtHead({ kind: "review", head: HEAD, comments: [c] })).toBe(false);
     }
@@ -779,17 +784,17 @@ describe("markerAtHead", () => {
     });
     const partial = newestMarker({
       kind: "review", head: HEAD,
-      comments: [member(`<!-- review: pass @${SHORT} checks: drift=pass, lint=fail,\n spec:a/b.spec.ts=pass -->`)],
+      comments: [member(`<!-- review: pass @${HEAD} checks: drift=pass, lint=fail,\n spec:a/b.spec.ts=pass -->`)],
     });
     expect(checksDiff(partial, [...LOCAL_CHECKS, "spec:c/d.spec.ts"])).toEqual({
       missing: ["typecheck", "spec:c/d.spec.ts"], extra: ["spec:a/b.spec.ts"], failed: ["lint"],
     });
-    const bare = newestMarker({ kind: "review", head: HEAD, comments: [member(`<!-- review: pass @${SHORT} -->`)] });
+    const bare = newestMarker({ kind: "review", head: HEAD, comments: [member(`<!-- review: pass @${HEAD} -->`)] });
     expect(bare).toEqual({ verdict: "pass", checks: [], results: {} });
     expect(checksDiff(bare).missing).toEqual(LOCAL_CHECKS);
   });
   it("lets a later fail at the head void an earlier pass", () => {
-    const fail = member(`<!-- security-review: fail @${SHORT} -->`);
+    const fail = member(`<!-- security-review: fail @${HEAD} -->`);
     expect(markerAtHead({ kind: "security-review", head: HEAD, comments: [secReviewed, fail] })).toBe(false);
     expect(markerAtHead({ kind: "security-review", head: HEAD, comments: [fail, secReviewed] })).toBe(true);
   });
@@ -864,10 +869,11 @@ describe("landing helpers", () => {
     expect(securityChecksVerdict([...scansPass.slice(1), scan(scansPass[0].name, "fail")]).state).toBe("fail");
     expect(securityChecksVerdict(scansPass.filter((c) => !c.name.startsWith("Trivy image"))).state).toBe("pending");
   });
-  it("needs every check on a landing's tip, the scans and the platform roll-up among them", () => {
-    expect(tipVerdict([...pass, ...scansPass, platform]).state).toBe("pass");
-    expect(tipVerdict([...pass, platform]).state).toBe("pending");
-    expect(tipVerdict([...pass, ...scansPass, platform, scan("CodeRabbit", "fail")]).state).toBe("pass");
+  it("needs every check on a landing's tip, the scans and the release gates' roll-ups among them", () => {
+    expect(tipVerdict([...pass, ...scansPass, ...gates]).state).toBe("pass");
+    expect(tipVerdict([...pass, ...gates]).state).toBe("pending");
+    expect(tipVerdict([...pass, ...scansPass, ...gates.slice(1)]).state).toBe("pending");
+    expect(tipVerdict([...pass, ...scansPass, ...gates, scan("CodeRabbit", "fail")]).state).toBe("pass");
   });
   it("finds a PR only in the Exceptions log section", () => {
     const doc = "# Decisions\n\n#7 is mentioned here\n\n## Exceptions log\n\n| 2026-12-21 | #2950 | no other engineer |\n\n## Later\n#8\n";
@@ -895,20 +901,34 @@ describe("mergeWhenGreen into a release branch", () => {
   it("holds a PR with no review marker", async () => {
     const r = await run({ ...into, files: ["README.md"] });
     expect(r.merges).toEqual([]);
-    expect(r.lines).toContain(`<!-- review: pass @${SHORT} tier: low checks: ${ALWAYS_PASS} -->`);
+    expect(r.lines).toContain(`<!-- review: pass @${HEAD} tier: low checks: ${ALWAYS_PASS} -->`);
     expect(r.lines).toContain("no agent review");
   });
+  it("holds a marker naming a short sha, and says to post the full sha", async () => {
+    const short = await run({
+      ...into, files: ["README.md"], comments: [member(`<!-- review: pass @${HEAD.slice(0, 10)} tier: low checks: ${ALWAYS_PASS} -->`)],
+    });
+    expect(short.merges).toEqual([]);
+    expect(short.lines).toContain("marker names a short sha; post the full sha");
+    const files = ["packages/server/src/service/governance/given.ts"];
+    const sec = await run({
+      ...into, files, comments: [reviewedAt("high"), member(`<!-- security-review: pass @${HEAD.slice(0, 10)} -->`)],
+    });
+    expect(sec.merges).toEqual([]);
+    expect(sec.lines).toContain(`security-review: pass @${HEAD}`);
+    expect(sec.lines).toContain("marker names a short sha; post the full sha");
+  });
   it("holds a review marker that does not record the reviewer's clean local run", async () => {
-    const bare = await run({ ...into, files: ["README.md"], comments: [member(`<!-- review: pass @${SHORT} tier: low -->`)] });
+    const bare = await run({ ...into, files: ["README.md"], comments: [member(`<!-- review: pass @${HEAD} tier: low -->`)] });
     expect(bare.merges).toEqual([]);
     expect(bare.lines).toContain("lacks drift, typecheck, lint");
     const partial = await run({
-      ...into, files: ["README.md"], comments: [member(`<!-- review: pass @${SHORT} tier: low checks: drift=pass,typecheck=pass -->`)],
+      ...into, files: ["README.md"], comments: [member(`<!-- review: pass @${HEAD} tier: low checks: drift=pass,typecheck=pass -->`)],
     });
     expect(partial.merges).toEqual([]);
     expect(partial.lines).toContain("lacks lint");
     const failed = await run({
-      ...into, files: ["README.md"], comments: [reviewed, member(`<!-- review: fail @${SHORT} checks: ${ALWAYS_PASS} -->`)],
+      ...into, files: ["README.md"], comments: [reviewed, member(`<!-- review: fail @${HEAD} checks: ${ALWAYS_PASS} -->`)],
     });
     expect(failed.merges).toEqual([]);
   });
@@ -949,12 +969,12 @@ describe("mergeWhenGreen into a release branch", () => {
   });
   it("reads a malformed or differently written fail as a fail", () => {
     for (const body of [
-      `<!-- review: fail @${SHORT} majors: 2 -->`,
-      `<!-- review: fail @${SHORT} checks: drift (typecheck failed) -->`,
-      `<!-- review: FAIL @${SHORT} -->`,
-      `<!-- review: fail @${SHORT.toUpperCase()} -->`,
-      `<!-- review: pass @${SHORT} checks: drift=pass, typecheck=pass; lint=pass -->`,
-      `<!-- review: pass @${SHORT} local-checks: drift,typecheck,lint,targeted -->`,
+      `<!-- review: fail @${HEAD} majors: 2 -->`,
+      `<!-- review: fail @${HEAD} checks: drift (typecheck failed) -->`,
+      `<!-- review: FAIL @${HEAD} -->`,
+      `<!-- review: fail @${HEAD.toUpperCase()} -->`,
+      `<!-- review: pass @${HEAD} checks: drift=pass, typecheck=pass; lint=pass -->`,
+      `<!-- review: pass @${HEAD} local-checks: drift,typecheck,lint,targeted -->`,
     ]) {
       expect(markerAtHead({ kind: "review", head: HEAD, comments: [reviewed, member(body)] })).toBe(false);
     }
@@ -987,11 +1007,20 @@ describe("mergeWhenGreen into a release branch", () => {
     expect(extra.lines).toContain("which the diff does not derive");
     const failing = await run({
       ...fx,
-      comments: [member(`<!-- review: pass @${SHORT} tier: medium checks: ${ALWAYS_PASS},spec:${specs[0]}=pass,spec:${specs[1]}=fail -->`)],
+      comments: [member(`<!-- review: pass @${HEAD} tier: medium checks: ${ALWAYS_PASS},spec:${specs[0]}=pass,spec:${specs[1]}=fail -->`)],
     });
     expect(failing.lines).toContain("as not passed");
     const ok = await run({ ...fx, comments: [reviewedAt("medium", specs)] });
     expect(ok.result.merged).toEqual([7]);
+  });
+  it("derives the same checks as review-tier.mjs for a Playwright-only change: drift, typecheck and lint", async () => {
+    const spec = "packages/app/tests/playwright/a.spec.ts";
+    const fx = { ...into, files: [spec], repo: { [spec]: 'import { h } from "./helpers";' } };
+    const ok = await run({ ...fx, comments: [reviewedAt("low")] });
+    expect(ok.result.merged).toEqual([7]);
+    const listed = await run({ ...fx, comments: [reviewedAt("low", [spec])] });
+    expect(listed.merges).toEqual([]);
+    expect(listed.lines).toContain("which the diff does not derive");
   });
   it("needs a high-tier review and the security review for a migration or workflow", async () => {
     for (const file of ["packages/server/src/storage/migrations/0040_x.ts", ".github/workflows/build.yml"]) {
@@ -1045,24 +1074,24 @@ describe("mergeWhenGreen into a release branch", () => {
 });
 
 describe("mergeWhenGreen landing a release branch on main", () => {
-  const tipGreen = [...pass, ...scansPass, platform];
+  const tipGreen = [...pass, ...scansPass, ...gates];
   const landing = { base: "main", headRef: "release/0.29", checks: pass, allChecks: tipGreen, files: ["api-doc.yaml"] };
   const approve = (who: string, authorAssociation = "MEMBER") => ({
     author: { login: who }, state: "APPROVED", commit: { oid: HEAD }, authorAssociation,
   });
-  const maintainerOk = member(`Maintainer review (2026-12-21): approved at head ${SHORT}`);
+  const maintainerOk = member(`Maintainer review (2026-12-21): approved at head ${HEAD}`);
   it("lands with a merge commit when a non-author approves the head", async () => {
     const r = await run({ ...landing, commits: ["kylenesbit\tweb-flow"], reviews: [approve("ada")] });
     expect(LANDING_METHOD).toBe("merge");
     expect(r.merges).toEqual([["pr", "merge", "7", "--merge", "--admin", "--match-head-commit", HEAD]]);
   });
-  it("needs the branch green at its tip, the nightly platform suites included", async () => {
+  it("needs the branch green at its tip, the release gates included", async () => {
     const commits = ["kylenesbit\tweb-flow"];
-    const noNightly = await run(
+    const noGates = await run(
       { ...landing, commits, reviews: [approve("ada")], allChecks: [...pass, ...scansPass] }, { dryRun: true },
     );
-    expect(noNightly.lines).toContain("Platform: (macOS, Windows) (not reported)");
-    expect(noNightly.lines).toContain("gh workflow run cross-platform-nightly.yml --ref release/0.29");
+    expect(noGates.lines).toContain("Gate (macOS, Windows) / Platform: (macOS, Windows) (not reported)");
+    expect(noGates.lines).toContain("gh workflow run release-gates.yml --ref release/0.29");
     const red = await run({ ...landing, commits, reviews: [approve("ada")], allChecks: [...tipGreen, scan("npx test", "fail")] });
     expect(red.merges).toEqual([]);
     expect(red.lines).toContain("is not green");
@@ -1156,7 +1185,7 @@ describe("a release/* PR still requires DCO, re-read each round", () => {
 
 describe("sync merges are checked, not named", () => {
   const into = { base: "release/0.29", required: ["DCO"], checks: [dco], files: ["packages/server/src/service/query/q.ts"] };
-  const conflictsOnly = member(`<!-- review: pass @${SHORT} checks: ${ALWAYS_PASS} -->`);
+  const conflictsOnly = member(`<!-- review: pass @${HEAD} checks: ${ALWAYS_PASS} -->`);
   it("merges a pure merge of main as a merge, untiered, into release/0.29 and release/0.28.6", async () => {
     expect((await run({ ...into, ...pureSync(), comments: [conflictsOnly] })).merges[0][3]).toBe("--merge");
     const patchLine = {
@@ -1202,7 +1231,7 @@ describe("sync merges are checked, not named", () => {
 describe("review markers with the agent Apps on (PUBLISHER_AGENT_IDENTITY=apps)", () => {
   const into = { base: "release/0.29", required: ["DCO"], checks: [dco], files: ["packages/server/src/service/query/q.ts"] };
   const apps = { env: { PUBLISHER_AGENT_IDENTITY: "apps" } };
-  const body = `<!-- review: pass @${SHORT} tier: medium checks: ${ALWAYS_PASS} -->`;
+  const body = `<!-- review: pass @${HEAD} tier: medium checks: ${ALWAYS_PASS} -->`;
   const by = (author: Record<string, unknown>) => ({ author, authorAssociation: "NONE", body, isMinimized: false });
   it("takes the block from the reviewer App's bot or a maintainer by id", async () => {
     for (const author of [
@@ -1241,7 +1270,7 @@ describe("merge commits into main", () => {
   });
   it("a landing still merges as a merge commit; an ordinary PR into main as a squash", async () => {
     const landed = await run({
-      base: "main", headRef: "release/0.29", checks: pass, allChecks: [...pass, ...scansPass, scan("Cross Platform Tests / Platform: (macOS, Windows)")],
+      base: "main", headRef: "release/0.29", checks: pass, allChecks: [...pass, ...scansPass, ...gates],
       files: ["README.md"], commits: ["kylenesbit\tweb-flow"],
       reviews: [{ author: { login: "ada" }, state: "APPROVED", commit: { oid: HEAD }, authorAssociation: "MEMBER" }],
     });
@@ -1253,7 +1282,7 @@ describe("merge commits into main", () => {
 
 describe("a sync merge is compared with a clean merge of its parents", () => {
   const into = { base: "release/0.29", required: ["DCO"], checks: [dco], files: ["packages/server/src/service/query/q.ts"] };
-  const conflictsOnly = member(`<!-- review: pass @${SHORT} checks: ${ALWAYS_PASS} -->`);
+  const conflictsOnly = member(`<!-- review: pass @${HEAD} checks: ${ALWAYS_PASS} -->`);
   const evil = [{ file: "packages/server/src/service/query/q.ts", status: "modified", patch: "@@ -1 +1 @@\n-a\n+b" }];
   it("tiers an evil merge (right name and parents, a change of its own in the tree), and still merges it as a merge", async () => {
     const untiered = await run({ ...into, ...pureSync(), mergeExtra: evil, comments: [conflictsOnly] });

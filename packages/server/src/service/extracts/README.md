@@ -26,11 +26,12 @@ query checks**. It does not:
 
 ## Interface
 
-Declared public files in `MODULE_PUBLIC`
-([`module_public.mjs`](../../../module_public.mjs)): `extract_types`,
-`extract_binding` and `extract_scan`. Other outside imports are recorded
-ratchet entries (`MODULE_PUBLIC_ALLOWLIST`) or, for materialization,
-admitted by lint rule R12 (`MZ_MAY_IMPORT_EXTRACTS` in `eslint.config.mjs`).
+**Public files:** `extract_binding.ts`, `extract_scan.ts` and
+`extract_types.ts`.
+
+Other outside imports are recorded ratchet entries (`MODULE_PUBLIC_ALLOWLIST`)
+or, for materialization, admitted by lint rule R12 (`MZ_MAY_IMPORT_EXTRACTS` in
+`eslint.config.mjs`).
 
 - [`extract_scan.ts`](./extract_scan.ts): `scanExtracts`, `ExtractScan`,
   `ExtractDeclaration`. Used by `package/` (including the load pool and

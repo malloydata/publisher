@@ -23,6 +23,9 @@ manifest or the run store (the bind sites in
 
 ## Interface
 
+**Public files:** none; outside code enters through the parent module's public
+files.
+
 - [`binding_coordinator.ts`](./binding_coordinator.ts): `BindingCoordinator<C>`,
   constructed with its `BindingPorts`; `BindSkip`, `TierApply`, `ApplyOptions`.
 - [`binding_sources.ts`](./binding_sources.ts): `BindingSource`,
