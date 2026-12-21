@@ -67,6 +67,11 @@ node scripts/release/ledger.mjs claim <step> --by <run id> "$L"
 node scripts/release/ledger.mjs done <step> [--by <run id>] [--pr N] [--merge <sha>] [--commit <sha>] \
   [--evidence <text>]... "$L"
 node scripts/release/ledger.mjs route-out <issue> --to <version> --why <text> "$L"
+node scripts/release/ledger.mjs except "$L" --issue N --pr N --approved-by <login> --what <text> \
+  --consumer-row <text> --add <surface>:<id> [--add ...]
+node scripts/release/ledger.mjs run "$L" --pr N --kind <kind> --model <model id> [--step <step>] \
+  [--usage-from <transcript.jsonl>]
+node scripts/release/ledger.mjs cost "$L" [--prices <prices.json>]
 ```
 
 - `claim` takes a `pending` step, or one whose lease expired, and sets a two-hour lease; the
@@ -75,6 +80,14 @@ node scripts/release/ledger.mjs route-out <issue> --to <version> --why <text> "$
   `outputs.pr`, `outputs.mergeCommit` and `outputs.commit`, and appends each `--evidence` text.
   Use the hand-edit only for `blocked` and `failed`.
 - `route-out` appends to `routedOut`; it does not touch the fix's steps.
+- `except` records a named exception when the maintainer approves it, not at release: each
+  `--add` is a patch-gate id (`<surface>:<item>`, as `patch-gate.mjs` prints it), and an id
+  another exception already lists is refused.
+- `run` records one agent run in `runs`, tagged with the PR it worked on and its `kind`
+  (`implement`, `review`, `security`, `mechanical`, `plan` or `doc`). With `--usage-from` it sums
+  the token usage of that agent's Claude Code transcript; only the five totals are written, never
+  the transcript's content or path, with a hash that refuses the same transcript twice. `cost`
+  prints the runs' cost per PR and per kind at list prices.
 
 ## Agents you start
 
