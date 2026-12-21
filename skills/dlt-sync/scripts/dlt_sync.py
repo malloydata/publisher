@@ -3251,7 +3251,7 @@ def build_parser() -> argparse.ArgumentParser:
     check.add_argument("--type", action="append", default=[], help="<stream>.<column>=<type>; repeat for each column")
     check.add_argument("--network", choices=("public", "any"), default="public", help="the child's network: public (the default) reaches only public addresses, any reaches loopback and private ones too; link-local and cloud metadata addresses are refused under both")
     run = commands.add_parser("run")
-    run.add_argument("target", help="<file.py>:<source>")
+    run.add_argument("target", help="<file.py>:<source>, or builtin:<name>")
     run.add_argument("--sync", help="the sync's name; a file source's name by default, required for builtin:<name>")
     run.add_argument("--streams")
     run.add_argument("--start")

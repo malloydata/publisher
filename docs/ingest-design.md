@@ -509,7 +509,7 @@ what is dlt's own, and [`dlt-child-protocol.yaml`](dlt-child-protocol.yaml) is t
 - **Types.** The child stages a value only when it converts to the declared type without loss, and otherwise fails the
   stream `type-mismatch`.
 - **The child's environment** is an allowlist in every role, plus the variables holding its own sync's secrets.
-- **No message.** A dlt code carries no text; the host writes a fixed string per code. The one text that rides is a refusal in `finished.detail`: a source's manifest check, which every run makes (an undeclared key, a key sent on both sides, a missing or malformed setting or secret), or, for any source, two keys that name one variable. It names the key and never a value; the host redacts it and logs it for operators, and no event it forwards carries it ([the protocol](dlt-child-protocol.yaml)).
+- **No message.** A dlt code carries no text; the host writes a fixed string per code. The one text that rides is a refusal in `finished.detail`: a source's manifest check, which every run makes (an undeclared key, a key sent on both sides, two keys that name one variable, a missing or malformed setting, each `config-rejected`, or a missing required secret, `credential-rejected`). It names the key and never a value; the host redacts it and logs it for operators, and no event it forwards carries it ([the protocol](dlt-child-protocol.yaml)).
 - **What a killed child leaves** (Decision 2 there): nothing past the last commit; the host removes `staging.dir`.
 - **Write confinement** (Decision 4 there): the child holds no lake credential and writes only its `staging.dir`; the
   host checks and commits.
@@ -543,7 +543,7 @@ what is dlt's own, and [`dlt-child-protocol.yaml`](dlt-child-protocol.yaml) is t
 | a multi-range plan or a cursor stream with no key; sources over 50 MiB; a staged path outside staging | `ingest-plan-rejected`; `ingest-sources-too-large`; `ingest-path-outside-staging` | false |
 | the sync missing at run start | `ingest-sync-unknown` | false |
 | the run's version is not the package's latest | `ingest-version-not-latest` | false |
-| `sync.sourcesDir` unset, or no such source file in it | `ingest-source-unavailable` | false |
+| the runner cannot provide the sync's source (the child's `source-unavailable`: a name it lacks, a registry fault, a manifest it cannot derive, a module that will not import) | `ingest-source-unavailable`, since a later image may carry it | true |
 | another environment's mark on a table the builder would write | `ingest-table-owned-elsewhere` | false |
 | the sync's schema missing at build (defensive, since the load checks the landing) | `ingest-landing-missing`, cleared by a `syncs` change | false |
 | the sync's record could not be read | `ingest-sync-unreadable` | true |

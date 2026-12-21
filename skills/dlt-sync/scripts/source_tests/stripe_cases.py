@@ -54,11 +54,15 @@ class StripeSourceTests(Support):
         self.assertEqual(_stats(served)["by_path"]["/v1/charges"], 3)
 
     def test_no_start_sends_no_lower_bound_rather_than_created_zero(self):
-        served = self.stripe_at()
-        list(stripe_source.pages("Customer", "sk_test_placeholder", None, mock_stripe.END_TS + 1))
-        query = _stats(served)["last_query"]
-        self.assertNotIn("created[gte]", query)
-        self.assertNotIn("created", query)
+        # dlt's first run reads the incremental's initial value, 0, as the start.
+        for start in (None, 0):
+            with self.subTest(start=start):
+                served = self.stripe_at()
+                list(stripe_source.pages("Customer", "sk_test_placeholder", start, mock_stripe.END_TS + 1))
+                query = _stats(served)["last_query"]
+                self.assertNotIn("created[gte]", query)
+                self.assertNotIn("created", query)
+                self.assertEqual(query["created[lt]"], str(mock_stripe.END_TS + 1))
 
     def test_the_streams_are_charges_merged_by_id_on_created_and_charges_full_replaced_whole(self):
         monkeypatch = self.monkeypatch()

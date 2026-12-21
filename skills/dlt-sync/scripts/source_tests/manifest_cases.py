@@ -240,11 +240,13 @@ class ManifestTests(Support):
         self.assertTrue(re.fullmatch(repo, "my.repo_1") and not re.fullmatch(repo, ".."))
         url_setting = built["url"]["settings"]["url"]
         self.assertTrue(re.fullmatch(url_setting["pattern"], "https://example.test/data.csv"))
-        for good in ("https://example.test", "https://example.test:8443/data.csv", "https://example.test/users/@me", "https://example.test/x#frag"):
+        for good in ("https://example.test", "https://example.test:8443/data.csv", "https://example.test/users/@me"):
             self.assertTrue(re.fullmatch(url_setting["pattern"], good), good)
         for bad in (
             "http://example.test/x",
             "https://example.test/x?token=1",
+            "https://example.test/x#frag",
+            "https://example.test#frag",
             "https://exa mple.test/x",
             "https://user:pw@example.test/x",
             "https://user@example.test/x",
@@ -258,7 +260,7 @@ class ManifestTests(Support):
             built["url"]["settings"]["options"]["properties"],
             {
                 "header": {"type": "boolean"},
-                "delimiter": {"type": "string", "pattern": r"^[\x01-\x09\x0b\x0c\x0e-\x7f]$"},
+                "delimiter": {"type": "string", "pattern": r"^[\x01-\x09\x0b\x0c\x0e-\x21\x23-\x7f]$"},
                 "sheet": {"type": "string", "pattern": r"^[\s\S]+$"},
                 "skip": {"type": "integer", "minimum": 0},
             },

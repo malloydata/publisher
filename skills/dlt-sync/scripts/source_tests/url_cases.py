@@ -733,6 +733,12 @@ class UrlSourceTests(Support):
         self.assertEqual(table.column("id").to_pylist(), [1, 2, 3])
         self.assertEqual(table.column("v").to_pylist(), ["1", "two", None])
 
+    def test_a_boolean_in_a_mixed_json_column_is_written_as_json_writes_it(self):
+        tmp_path = self.tmp_path()
+        path = tmp_path / "f.json"
+        path.write_text(json.dumps([{"v": True}, {"v": "x"}, {"v": False}]))
+        self.assertEqual(_read(path, "json").column("v").to_pylist(), ["true", "x", "false"])
+
     @parametrize("text", ['[{"id": 1}, {"id": 2}]', '{"id": 1}\n{"id": 2}\n', '\n [{"id": 1}, {"id": 2}]'])
     def test_json_that_starts_with_a_utf8_byte_order_mark_is_read_as_what_it_is(self, text):
         tmp_path = self.tmp_path()

@@ -121,7 +121,7 @@
         },
         "url": {
           "maxLength": 2048,
-          "pattern": "^https://[^\\s\\x00-\\x1f\\x7f/?#@\\\\]+([/#][^\\s\\x00-\\x1f\\x7f?]*)?$",
+          "pattern": "^https://[^\\s\\x00-\\x1f\\x7f/?#@\\\\]+(/[^\\s\\x00-\\x1f\\x7f?#]*)?$",
           "required": false,
           "type": "string"
         }

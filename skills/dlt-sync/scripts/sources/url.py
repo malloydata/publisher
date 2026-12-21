@@ -1,6 +1,6 @@
 """A file at an https URL: downloaded under caps, then converted to arrow batches by pyarrow and openpyxl, as one replace stream `file`.
 
-    settings: url       the https address of the file, with no user or password and no query string in it
+    settings: url       the https address of the file, with no user or password and no query string or fragment in it
               format    csv, parquet, xlsx or json (a JSON array, or one object per line)
               options   optional: header (bool), delimiter (one ASCII character but NUL, CR, LF or the quote), sheet (str, not blank), skip (int, rows to skip first)
     secrets:  url       optional: the address when it needs a token in its query; the address is in this or in `settings.url`, and a sync that sends both is refused
@@ -89,8 +89,8 @@ XLSX_MAX_CELLS = 1 << 25
 SHARED_STRINGS_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"
 TIMEOUT = (10, 60)
 OPTION_TYPES = {"header": bool, "delimiter": str, "sheet": str, "skip": int}
-# A settings url: https, a host with no userinfo, backslash, control character or space, and no query (a url with a query is a secret).
-SETTINGS_URL_PATTERN = r"^https://[^\s\x00-\x1f\x7f/?#@\\]+([/#][^\s\x00-\x1f\x7f?]*)?$"
+# A settings url: https, a host with no userinfo, backslash, control character or space, and no query or fragment, either of which can carry a credential.
+SETTINGS_URL_PATTERN = r"^https://[^\s\x00-\x1f\x7f/?#@\\]+(/[^\s\x00-\x1f\x7f?#]*)?$"
 # pyarrow takes one ASCII character but NUL, CR and LF as the delimiter, and the csv module (the width probe) refuses the quote; a blank sheet names none.
 OPTION_RULES: dict[str, dict[str, Any]] = {"delimiter": {"pattern": r"^[\x01-\x09\x0b\x0c\x0e-\x21\x23-\x7f]$"}, "sheet": {"pattern": r"^[\s\S]+$"}, "skip": {"minimum": 0}}
 _JSON_TYPES = {bool: "boolean", str: "string", int: "integer"}
@@ -647,7 +647,7 @@ def _column(values: list[Any], kind: pa.DataType, name: str = "") -> pa.Array:
     if kind == pa.json_():
         return dlt_sync_support.json_text(values)
     if kind == pa.string():
-        return pa.array([None if v is None else str(v) for v in values], type=pa.string())
+        return pa.array([None if v is None else str(v).lower() if type(v) is bool else str(v) for v in values], type=pa.string())
     if kind == _TIMESTAMP:
         values = [datetime.combine(v, time()) if type(v) is date else v for v in values]
     if kind == _DURATION:

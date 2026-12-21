@@ -339,16 +339,24 @@ jobs:
         run: >-
           uv run --with-requirements ../requirements.lock.txt --with pydantic==2.14.4 --with pandas==3.1.2
           python -m unittest dlt_child_contract_test dlt_run_test dlt_builtin_sources_test dlt_check_test dlt_behavior_test dlt_sync_test dlt_lock_test
-      # A pull request may only grow the built-ins' manifest against the merge base's golden, as the address golden rule holds addresses; the first pull request has no base golden.
+      # A break in the built-ins' manifest against the merge base's golden fails the pull request unless its title carries `!`, as RELEASING.md calls a breaking change.
       - name: The manifest golden rule
         if: github.event_name == 'pull_request'
         working-directory: skills/dlt-sync/scripts
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
         run: |
           golden=skills/dlt-sync/scripts/source_tests/manifest_golden.json
-          base="$(git merge-base HEAD "origin/${{ github.base_ref }}")"
+          base="$(git merge-base HEAD "origin/$BASE_REF")"
           if git cat-file -e "$base:$golden" 2>/dev/null; then
             git show "$base:$golden" > "$RUNNER_TEMP/manifest_base.json"
-            uv run --with-requirements ../requirements.lock.txt --with pydantic==2.14.4 --with pandas==3.1.2 python dlt_sync.py manifest --against "$RUNNER_TEMP/manifest_base.json"
+            if ! uv run --with-requirements ../requirements.lock.txt --with pydantic==2.14.4 --with pandas==3.1.2 python dlt_sync.py manifest --against "$RUNNER_TEMP/manifest_base.json"; then
+              case "$PR_TITLE" in
+                *!:*) echo "The title carries '!': these breaks are declared." ;;
+                *) exit 1 ;;
+              esac
+            fi
           else
             echo "No manifest golden at the merge base: nothing to compare."
           fi
