@@ -12,18 +12,22 @@ import path from "node:path";
 import {
   cell,
   ciStats,
+  completeNode,
   computeMetrics,
   failureOf,
+  ghError,
   isRevert,
   parseArgs,
   prFromNode,
   quantile,
+  readKnownPrs,
   regressionPhrases,
   releaseIndex,
   releaseTime,
   renderMarkdown,
   summarize,
   weekOf,
+  withRetries,
 } from "./metrics.mjs";
 
 const FIXTURES = path.join(import.meta.dir, "fixtures", "metrics");
@@ -423,5 +427,138 @@ describe("parseArgs", () => {
   it("refuses a bad date and an unknown argument", () => {
     expect(() => parseArgs(["--since", "yesterday"], now)).toThrow();
     expect(() => parseArgs(["--weeks", "2"], now)).toThrow();
+  });
+
+  it("refuses an impossible date and a date with a time", () => {
+    expect(() => parseArgs(["--since", "2026-02-30"], now)).toThrow(
+      "YYYY-MM-DD",
+    );
+    expect(() => parseArgs(["--since", "2026-13-01"], now)).toThrow();
+    expect(() => parseArgs(["--since", "2026-11-20T05:00"], now)).toThrow();
+    expect(() => parseArgs(["--until", "2026-11-20Z"], now)).toThrow();
+  });
+
+  it("refuses a reversed or empty window", () => {
+    expect(() =>
+      parseArgs(["--since", "2026-12-01", "--until", "2026-11-01"], now),
+    ).toThrow("--since must be before --until");
+    expect(() =>
+      parseArgs(["--since", "2026-12-01", "--until", "2026-12-01"], now),
+    ).toThrow();
+    expect(() => parseArgs(["--since", "2026-12-21"], now)).toThrow();
+  });
+});
+
+describe("reading GitHub", () => {
+  it("reads every page of a PR's comments and reviews", async () => {
+    const node = {
+      ...search.data.search.nodes[2],
+      comments: {
+        pageInfo: { hasNextPage: true, endCursor: "c1" },
+        nodes: [{ createdAt: "2026-12-03T00:30:00Z", body: "first page" }],
+      },
+      reviews: {
+        pageInfo: { hasNextPage: true, endCursor: "r1" },
+        nodes: [],
+      },
+    };
+    const pages: Record<string, unknown> = {
+      "comments:c1": {
+        pageInfo: { hasNextPage: true, endCursor: "c2" },
+        nodes: [{ createdAt: "2026-12-03T00:40:00Z", body: "second page" }],
+      },
+      "comments:c2": {
+        pageInfo: { hasNextPage: false, endCursor: null },
+        nodes: [
+          {
+            createdAt: "2026-12-03T00:50:00Z",
+            body: "Independent review summary at 1: fine",
+          },
+        ],
+      },
+      "reviews:r1": {
+        pageInfo: { hasNextPage: false, endCursor: null },
+        nodes: [
+          {
+            submittedAt: "2026-12-03T00:45:00Z",
+            body: "Independent review summary at 0: earlier",
+          },
+        ],
+      },
+    };
+    const asked: string[] = [];
+    const complete = await completeNode(
+      node,
+      async (number: number, connection: string, cursor: string) => {
+        asked.push(`${number}:${connection}:${cursor}`);
+        return pages[`${connection}:${cursor}`];
+      },
+    );
+    expect(asked).toEqual([
+      "103:comments:c1",
+      "103:comments:c2",
+      "103:reviews:r1",
+    ]);
+    expect(complete.comments.nodes.length).toBe(3);
+    expect(prFromNode(complete).reviewedAt).toBe("2026-12-03T00:45:00Z");
+  });
+
+  it("asks for no page when the first was the last", async () => {
+    let calls = 0;
+    await completeNode(search.data.search.nodes[0], async () => {
+      calls += 1;
+      return { pageInfo: { hasNextPage: false }, nodes: [] };
+    });
+    expect(calls).toBe(0);
+  });
+
+  it("marks a 404 as not found", () => {
+    expect(ghError(["api", "x"], "gh: Not Found (HTTP 404)").notFound).toBe(
+      true,
+    );
+    expect(ghError(["api", "x"], "gh: Server Error (HTTP 502)").notFound).toBe(
+      false,
+    );
+  });
+
+  it("retries a failure but not a 404", async () => {
+    const waits: number[] = [];
+    const wait = async (ms: number) => {
+      waits.push(ms);
+    };
+    let calls = 0;
+    await expect(
+      withRetries(
+        async () => {
+          calls += 1;
+          throw ghError(["api", "x"], "gh: Not Found (HTTP 404)");
+        },
+        { wait },
+      ),
+    ).rejects.toThrow("404");
+    expect(calls).toBe(1);
+    calls = 0;
+    const answer = await withRetries(
+      async () => {
+        calls += 1;
+        if (calls < 3)
+          throw ghError(["api", "x"], "gh: Server Error (HTTP 502)");
+        return "ok";
+      },
+      { wait },
+    );
+    expect(answer).toBe("ok");
+    expect(waits).toEqual([2000, 4000]);
+  });
+
+  it("skips a number that is not a PR, and stops on any other failure", async () => {
+    const read = async (n: number) => {
+      if (n === 1) return { merge_commit_sha: "s1", merged_at: "2026-11-01" };
+      if (n === 2) return { merge_commit_sha: null, merged_at: null };
+      if (n === 3) throw ghError(["api", "x"], "gh: Not Found (HTTP 404)");
+      throw ghError(["api", "x"], "gh: API rate limit exceeded (HTTP 403)");
+    };
+    expect(await readKnownPrs([1, 2, 3], read)).toEqual(new Map([[1, "s1"]]));
+    await expect(readKnownPrs([1, 4], read)).rejects.toThrow("403");
   });
 });

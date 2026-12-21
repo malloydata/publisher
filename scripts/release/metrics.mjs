@@ -566,16 +566,34 @@ export function renderMarkdown(m) {
 
 // ------------------------------------------------------------ reading data
 
-/** A `gh` call, tried again (three tries in all) when GitHub fails it. */
-async function gh(args) {
+/**
+ * `call()`, tried again (`tries` in all) when it fails, except on a 404,
+ * which no retry changes.
+ */
+export async function withRetries(
+  call,
+  { tries = 3, wait = (ms) => new Promise((r) => setTimeout(r, ms)) } = {},
+) {
   for (let attempt = 1; ; attempt++) {
     try {
-      return await ghOnce(args);
+      return await call();
     } catch (error) {
-      if (attempt >= 3) throw error;
-      await new Promise((r) => setTimeout(r, 2000 * attempt));
+      if (error.notFound || attempt >= tries) throw error;
+      await wait(2000 * attempt);
     }
   }
+}
+
+/** A `gh` call, tried again when GitHub fails it. */
+function gh(args) {
+  return withRetries(() => ghOnce(args));
+}
+
+/** The error a failed `gh` call rejects with; `notFound` on an HTTP 404. */
+export function ghError(args, stderr) {
+  const error = new Error(`gh ${args.slice(0, 2).join(" ")}: ${stderr}`);
+  error.notFound = /\bHTTP 404\b/.test(stderr);
+  return error;
 }
 
 function ghOnce(args) {
@@ -588,10 +606,7 @@ function ghOnce(args) {
     child.on("error", reject);
     child.on("close", (code) => {
       if (code === 0) resolve(Buffer.concat(out).toString("utf8"));
-      else
-        reject(
-          new Error(`gh ${args.slice(0, 2).join(" ")}: ${Buffer.concat(err)}`),
-        );
+      else reject(ghError(args, Buffer.concat(err).toString("utf8")));
     });
   });
 }
@@ -618,12 +633,74 @@ query($q: String!, $cursor: String) {
         timelineItems(first: 1, itemTypes: [READY_FOR_REVIEW_EVENT]) {
           nodes { ... on ReadyForReviewEvent { createdAt } }
         }
-        comments(first: 100) { nodes { createdAt body } }
-        reviews(first: 50) { nodes { submittedAt body } }
+        comments(first: 100) {
+          pageInfo { hasNextPage endCursor }
+          nodes { createdAt body }
+        }
+        reviews(first: 50) {
+          pageInfo { hasNextPage endCursor }
+          nodes { submittedAt body }
+        }
       }
     }
   }
 }`;
+
+/** The next page of a PR's comments or reviews. */
+const MORE_QUERY = (connection, fields) => `
+query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      ${connection}(first: 100, after: $cursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes { ${fields} }
+      }
+    }
+  }
+}`;
+
+/**
+ * A search node with every comment and review, not only the first page of
+ * each. `fetchPage(number, connection, cursor)` answers the next page as
+ * `{ pageInfo, nodes }`.
+ */
+export async function completeNode(node, fetchPage) {
+  const out = { ...node };
+  for (const connection of ["comments", "reviews"]) {
+    const nodes = [...node[connection].nodes];
+    let info = node[connection].pageInfo;
+    while (info?.hasNextPage) {
+      const page = await fetchPage(node.number, connection, info.endCursor);
+      nodes.push(...page.nodes);
+      info = page.pageInfo;
+    }
+    out[connection] = { nodes };
+  }
+  return out;
+}
+
+async function fetchMore(number, connection, cursor) {
+  const [owner, name] = repo().split("/");
+  const fields =
+    connection === "comments" ? "createdAt body" : "submittedAt body";
+  const { data } = JSON.parse(
+    await gh([
+      "api",
+      "graphql",
+      "-f",
+      `query=${MORE_QUERY(connection, fields)}`,
+      "-f",
+      `owner=${owner}`,
+      "-f",
+      `name=${name}`,
+      "-F",
+      `number=${number}`,
+      "-f",
+      `cursor=${cursor}`,
+    ]),
+  );
+  return data.repository.pullRequest[connection];
+}
 
 /** One PR as `computeMetrics` takes it, from the search result's node. */
 export function prFromNode(node) {
@@ -674,7 +751,9 @@ async function readMergedPrs(since, until) {
       ];
       if (cursor) args.push("-f", `cursor=${cursor}`);
       const { data } = JSON.parse(await gh(args));
-      for (const node of data.search.nodes) prs.push(prFromNode(node));
+      for (const node of data.search.nodes) {
+        prs.push(prFromNode(await completeNode(node, fetchMore)));
+      }
       cursor = data.search.pageInfo.hasNextPage
         ? data.search.pageInfo.endCursor
         : null;
@@ -699,21 +778,33 @@ async function readRegressionIssues(since) {
   }));
 }
 
-/** The merge commit of each PR number, for PRs merged before the window. */
-async function readKnownPrs(numbers) {
+/**
+ * The merge commit of each PR number, for PRs merged before the window.
+ * `read(n)` answers `{ merge_commit_sha, merged_at }`. A 404 (an issue
+ * number, or no such PR) means nothing shipped it; any other failure stops
+ * the run, since a missing merge commit would understate the failures.
+ */
+export async function readKnownPrs(numbers, read = readPull) {
   const known = new Map();
   for (const n of numbers) {
+    let pr;
     try {
-      const [pr] = await ghLines(
-        `repos/${repo()}/pulls/${n}`,
-        "{merge_commit_sha, merged_at}",
-      );
-      if (pr.merged_at) known.set(n, pr.merge_commit_sha);
-    } catch {
-      // An issue number, or a PR that does not exist: nothing shipped it.
+      pr = await read(n);
+    } catch (error) {
+      if (error.notFound) continue;
+      throw error;
     }
+    if (pr.merged_at) known.set(n, pr.merge_commit_sha);
   }
   return known;
+}
+
+async function readPull(n) {
+  const [pr] = await ghLines(
+    `repos/${repo()}/pulls/${n}`,
+    "{merge_commit_sha, merged_at}",
+  );
+  return pr;
 }
 
 /** Each head's workflow runs, a few requests at a time. */
@@ -818,17 +909,26 @@ export function parseArgs(argv, now = new Date()) {
     if (a === "--json") opts.json = true;
     else if (a === "--since" || a === "--until") {
       const value = argv[++i];
+      // A calendar date, read as UTC midnight; one that does not round-trip
+      // (2026-02-30) is not a date.
+      const date = /^\d{4}-\d{2}-\d{2}$/.test(value ?? "")
+        ? new Date(`${value}T00:00:00Z`)
+        : null;
       if (
-        !/^\d{4}-\d{2}-\d{2}/.test(value ?? "") ||
-        Number.isNaN(Date.parse(value))
+        !date ||
+        Number.isNaN(date.getTime()) ||
+        date.toISOString().slice(0, 10) !== value
       ) {
         throw new Error(`${a} takes a date, YYYY-MM-DD`);
       }
-      opts[a.slice(2)] = new Date(value).toISOString();
+      opts[a.slice(2)] = date.toISOString();
     } else throw new Error(`unknown argument ${a}`);
   }
   opts.until ??= now.toISOString();
   opts.since ??= new Date(Date.parse(opts.until) - 28 * DAY).toISOString();
+  if (Date.parse(opts.since) >= Date.parse(opts.until)) {
+    throw new Error("--since must be before --until");
+  }
   return opts;
 }
 
