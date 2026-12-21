@@ -520,6 +520,9 @@ export function decide({
   branchState = defaultBranchState(gh), repoAt = defaultRepoAt,
 }) {
   const now = view(gh, pr, "state,headRefOid,baseRefName,headRefName,isCrossRepository");
+  if (now.state === "MERGED" && now.baseRefName !== base) {
+    return { action: "skip", why: `was merged into ${now.baseRefName}, not ${base}` };
+  }
   if (now.state === "MERGED") {
     if (now.headRefOid === pinned) return { action: "merged", why: `merged at ${pinned.slice(0, 10)}` };
     return {

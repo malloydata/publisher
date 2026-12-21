@@ -532,6 +532,11 @@ describe("a PR that reads as merged", () => {
     expect(r.result).toMatchObject({ merged: [], held: [7] });
     expect(r.lines).toContain(`was merged at ${OLD.slice(0, 10)}, not the pinned ${HEAD.slice(0, 10)}`);
   });
+  it("fails when it merged into another base", async () => {
+    const r = await run({ checks: pass, files: ["README.md"], state: "MERGED", base: "release/0.29" });
+    expect(r.result).toMatchObject({ merged: [], held: [7] });
+    expect(r.lines).toContain("was merged into release/0.29, not main");
+  });
   it("fails when a merge whose answer was lost landed at another head", async () => {
     const r = await run({ checks: pass, files: ["README.md"], mergeLost: true, mergedHead: OLD });
     expect(r.result).toMatchObject({ merged: [], held: [7] });
