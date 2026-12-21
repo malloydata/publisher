@@ -12,13 +12,7 @@
 import { enforceBuildGate } from "../../testing/build_gate";
 import type { ColumnContract } from "../domain/column_contract";
 import { captureDatabaseContract } from "./column_contract_capture";
-import {
-   castToDeclaredTypes,
-   isExactIntegerOverflow,
-   persistSourceDeclaredColumns,
-   wideIntegerColumns,
-} from "../stored_column_types";
-import { isDuckLakeTable } from "./database_column_read";
+import { persistSourceDeclaredColumns } from "../stored_column_types";
 import { BuildCancelledError } from "../domain/build_cancelled";
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import { logger } from "../../../logger";
@@ -27,10 +21,7 @@ import { errMessage } from "../../../utils";
 import { isTableNotFound } from "../../../relation_errors";
 import { TablePath } from "../../core/quoting";
 import { builtTableSchema } from "./database_schema_capture";
-import {
-   capturedNativeSchema,
-   NATIVE_SCHEMA_ROW_LIMIT,
-} from "./database_native_types";
+import { capturedNativeSchema } from "./database_native_types";
 import { ManifestEntry } from "../domain/types";
 import { isGeneration } from "../domain/generation";
 import { capabilitiesOf } from "../domain/dialect";
@@ -57,10 +48,10 @@ import {
    stagingNameOf,
    stagingNamesOf,
 } from "./build_table_names";
-import { dropStagingAfterFailure } from "./staging_table";
+import { createStagingTable, dropStagingAfterFailure } from "./staging_table";
 import { transactionalSwapSql } from "./warehouse_sql";
 import { runAsInternalStatement } from "../../duckdb/duckdb_lockdown";
-import { enterSessionScope, withCancelSignal } from "../../sessions/scope";
+import { enterSessionScope } from "../../sessions/scope";
 import { ContainerNotFoundError } from "../../../errors";
 import {
    containerOfTableName,
@@ -557,13 +548,9 @@ async function stagingContract(
 }
 
 /**
- * The staging CTAS, under the run's signal; its cost in bytes where the
- * backend reports one. Into a DuckLake catalog, each column the build SELECT
- * computes as a 128-bit integer (DuckDB's sum of BIGINTs) is stored as
- * DECIMAL(38,0), as an extract build stores it: DuckLake would write the
- * 128-bit type to Parquet as a DOUBLE, losing every digit past 2^53, and the
- * served copy would leave the column out. A value past 38 digits fails that
- * cast, and the CTAS runs again uncast, as before.
+ * The staging CTAS, under the run's signal, with DuckLake's exact integers
+ * ({@link createStagingTable}); its cost in bytes where the backend reports
+ * one.
  */
 async function createStaging(
    request: DatabaseBuildRequest,
@@ -578,76 +565,20 @@ async function createStaging(
    // A run cancelled before its read starts reads nothing; a driver
    // that honours the signal cancels the read in flight.
    if (signal?.aborted) throw new BuildCancelledError();
-   // On a dialect that commits them together, the stamp rides the CTAS.
-   const stamp = stampWithCreate(request, stagingTableName);
-   const ctas = (selectSQL: string) =>
-      withCancelSignal(signal, () =>
-         connection.runSQL(
-            `CREATE TABLE ${quotedStaging} AS (${selectSQL})${stamp}`,
-            signal ? { ...runOptions, abortSignal: signal } : runOptions,
-         ),
-      );
-   const exactIntegers = await ducklakeExactIntegers(request, stagingTableName);
-   let created: Awaited<ReturnType<typeof ctas>>;
-   if (exactIntegers.length === 0) {
-      created = await ctas(buildSQL);
-   } else {
-      try {
-         created = await ctas(
-            castToDeclaredTypes(buildSQL, [], { exactIntegers }),
-         );
-      } catch (err) {
-         if (!isExactIntegerOverflow(err) || signal?.aborted) throw err;
-         logger.warn(
-            "A computed 128-bit integer has more digits than DECIMAL(38,0) keeps; the table is built with the types the build computed",
-            { stagingTableName, code: errorCodeOf(err) },
-         );
-         await connection.runSQL(
-            `DROP TABLE IF EXISTS ${quotedStaging}`,
-            runOptions,
-         );
-         created = await ctas(buildSQL);
-      }
-   }
+   const created = await createStagingTable({
+      connection,
+      runOptions,
+      signal,
+      stagingTableName,
+      quotedStaging,
+      selectSQL: buildSQL,
+      // On a dialect that commits them together, the stamp rides the CTAS.
+      suffix: stampWithCreate(request, stagingTableName),
+   });
    // Cancelled while it read (a driver that ignores the signal): the
    // staging table is dropped and never swapped into place.
    if (signal?.aborted) throw new BuildCancelledError();
    return created?.runStats?.queryCostBytes;
-}
-
-/**
- * The columns of a DuckDB build into a DuckLake catalog that the build SELECT
- * computes as a 128-bit integer ({@link wideIntegerColumns}); none for any
- * other target. Read by describing the SELECT, which prepares it and runs
- * nothing. A describe that fails casts nothing: the CTAS reports the error.
- */
-async function ducklakeExactIntegers(
-   { connection, buildSQL, runOptions }: DatabaseBuildRequest,
-   stagingTableName: string,
-): Promise<string[]> {
-   // Only DuckDB's dialect names an attached catalog, so any other target
-   // answers false here without a read.
-   if (!(await isDuckLakeTable(connection, stagingTableName))) return [];
-   try {
-      // One row per column: bounded as a schema read is, never the
-      // driver's default of 10 rows.
-      const described = await connection.runSQL(`DESCRIBE (${buildSQL})`, {
-         ...runOptions,
-         rowLimit: NATIVE_SCHEMA_ROW_LIMIT,
-      });
-      return wideIntegerColumns(
-         (described.rows as Record<string, unknown>[]).map((r) => ({
-            name: String(r.column_name ?? ""),
-            type: String(r.column_type ?? ""),
-         })),
-      );
-   } catch (err) {
-      logger.warn(
-         "Could not describe a DuckLake build's computed columns; storing its integers as computed",
-         { stagingTableName, code: errorCodeOf(err) },
-      );
-      return [];
-   }
 }
 
 interface SwapArgs {

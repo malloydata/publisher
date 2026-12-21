@@ -22,7 +22,7 @@ import type { DatabaseBuildRequest } from "./tier";
 import { warehouseDeltaTarget } from "./incremental_apply";
 import { refreshOneSourceIncrementally } from "./incremental_build";
 import { stagingNameOf } from "./build_table_names";
-import { dropStagingAfterFailure } from "./staging_table";
+import { createStagingTable, dropStagingAfterFailure } from "./staging_table";
 import { BuildCancelledError } from "../domain/build_cancelled";
 
 /**
@@ -92,12 +92,16 @@ export async function buildDatabaseDelta(
                  try {
                     if (request.signal?.aborted)
                        throw new BuildCancelledError();
-                    await connection.runSQL(
-                       `CREATE TABLE ${quotedStaging} AS (${deltaSQL})`,
-                       request.signal
-                          ? { ...runOptions, abortSignal: request.signal }
-                          : runOptions,
-                    );
+                    // Through the full build's CTAS, so a DuckLake target
+                    // keeps a 128-bit sum's every digit here too.
+                    await createStagingTable({
+                       connection,
+                       runOptions,
+                       signal: request.signal,
+                       stagingTableName,
+                       quotedStaging,
+                       selectSQL: deltaSQL,
+                    });
                     if (request.signal?.aborted)
                        throw new BuildCancelledError();
                  } catch (err) {

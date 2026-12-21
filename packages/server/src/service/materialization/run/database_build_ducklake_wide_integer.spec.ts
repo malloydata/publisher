@@ -15,6 +15,8 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { logger } from "../../../logger";
 import { DatabaseTier } from "./database_build_strategy";
+import * as incrementalBuild from "./incremental_build";
+import { buildDatabaseDelta } from "./incremental_delta_strategy";
 import { IsolatedSessionConnection } from "./materialization_build_session";
 import type { DatabaseBuildRequest } from "./tier";
 
@@ -195,5 +197,63 @@ describe("a database build's computed 128-bit integer into DuckLake", () => {
       const after = await stored(conn);
       expect(after.types.s).toBe("HUGEINT");
       expect(after.s).toBe(BIG);
+   }, 120000);
+
+   it("keeps every digit of a gated delta's sum, staged as the full build stages", async () => {
+      const conn = await session(true);
+      await new DatabaseTier().build(request(conn, BUILD_SQL));
+      const deltaSQL = `SELECT k, count(*) AS n, sum(v) AS s FROM (VALUES
+         ('c', ${BIG}::BIGINT), ('c', 0::BIGINT)
+      ) AS w(k, v) GROUP BY k`;
+      let stagedTypes: Record<string, unknown> = {};
+      // The planner is replaced by a delta that stages its rows, gates them
+      // and appends them, as a merge's insert writes them.
+      const refresh = spyOn(
+         incrementalBuild,
+         "refreshOneSourceIncrementally",
+      ).mockImplementation(async ({ target }) => {
+         const staged = await target.stageDelta!(deltaSQL);
+         try {
+            const described = await conn.runSQL(
+               `DESCRIBE (${staged.rowsSQL})`,
+               { rowLimit: 1000 },
+            );
+            stagedTypes = Object.fromEntries(
+               (described.rows as Record<string, unknown>[]).map((r) => [
+                  r.column_name,
+                  r.column_type,
+               ]),
+            );
+            await target.beforeApply!(staged.rowsSQL);
+            await conn.runSQL(
+               `INSERT INTO lake.main.by_k SELECT * FROM (${staged.rowsSQL})`,
+            );
+         } finally {
+            await staged.drop();
+         }
+         return undefined;
+      });
+      try {
+         await buildDatabaseDelta({
+            ...request(conn, BUILD_SQL),
+            incrementalRefresh: { context: {}, lineage: {} },
+            testGate: [
+               {
+                  name: "by_k.k.not_null",
+                  column: "k",
+                  check: { kind: "not_null" },
+                  maxFailures: 0,
+               },
+            ],
+         } as unknown as DatabaseBuildRequest);
+         expect(refresh).toHaveBeenCalledTimes(1);
+      } finally {
+         refresh.mockRestore();
+      }
+      expect(stagedTypes.s).toBe("DECIMAL(38,0)");
+      const row = await conn.runSQL(
+         "SELECT s::VARCHAR AS s FROM lake.main.by_k WHERE k = 'c'",
+      );
+      expect((row.rows[0] as { s: string }).s).toBe(BIG);
    }, 120000);
 });
