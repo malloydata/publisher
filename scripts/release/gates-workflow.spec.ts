@@ -140,12 +140,24 @@ describe("the upgrade gate on a release branch", () => {
     Bun.YAML.parse(readFileSync(path.join(ROOT, file), "utf8")) as Wf;
   const upgrade = read(".github/workflows/upgrade-test.yml");
 
-  it("runs on every push to a minor's release branch, with no path filter", () => {
+  it("runs on a push to a minor's release branch, skipping what ships nothing", () => {
     expect(upgrade.on.push?.branches).toEqual(["release/[0-9]*"]);
-    // The gates have no push trigger left to share a filter with, so a
-    // release branch's upgrade run covers every push.
-    expect(upgrade.on.push?.["paths-ignore"]).toBeUndefined();
-    expect(upgrade.on.push).not.toHaveProperty("paths");
+    // The list release-gates.yml's push trigger had, before the gates moved
+    // to release candidates: all of hammer/ but upgrade/ and lib/, which the
+    // upgrade test runs.
+    expect(upgrade.on.push?.["paths-ignore"]).toEqual([
+      "e2e/**",
+      "hammer/*",
+      "hammer/mixed-version/**",
+      "hammer/scenarios/**",
+      "hammer/store/**",
+      ".github/**",
+      ".claude/**",
+      ".changeset/**",
+      "docs/**",
+      "changelog/**",
+      "*.md",
+    ]);
   });
 
   it("passes the branch's minor as --target, and nothing elsewhere", () => {

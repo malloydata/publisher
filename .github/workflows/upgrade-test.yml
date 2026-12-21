@@ -20,9 +20,8 @@
 # - push to a minor's release branch (release/<x.y>): the gate on the branch,
 #   from npm's `latest`, with `--target x.y.0`, so the downgrade reads every
 #   plan up to that minor. Nothing is marked (only main is), and nothing is
-#   reused. Every push runs it, with no path filter, as every push to a
-#   release branch runs build.yml. When branch CI moves into one workflow
-#   (#2912), this trigger becomes a job there calling this file.
+#   reused; its paths-ignore is the one release-gates.yml's push trigger had. When branch CI moves into
+#   one workflow (#2912), this trigger becomes a job there calling this file.
 #
 # store-migrations.yml runs the same test on a pull request that changes the
 # store.
@@ -57,6 +56,18 @@ on:
         default: ""
   push:
     branches: ["release/[0-9]*"]
+    paths-ignore:
+      - "e2e/**"
+      - "hammer/*"
+      - "hammer/mixed-version/**"
+      - "hammer/scenarios/**"
+      - "hammer/store/**"
+      - ".github/**"
+      - ".claude/**"
+      - ".changeset/**"
+      - "docs/**"
+      - "changelog/**"
+      - "*.md"
 
 env:
   BUN_VERSION: 1.4.4
