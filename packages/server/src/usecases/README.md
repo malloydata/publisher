@@ -33,7 +33,7 @@ domain's `QueryRequest` and `ModelQueryResults` from `service/package/model.ts`.
 - In the domain R1 and R4 hold (`isDomainFile` in `eslint.config.mjs`): it imports no adapter
   and nothing from `retrieval/`.
 - An adapter for R16: it reaches the environment through `service/server_root/environment_ports.ts`.
-- Both files are security paths (`scripts/release/security-paths.mjs`): they take givens.
+- `query.ts` and `run_model_query.ts` are security paths (`scripts/release/security-paths.mjs`): they take givens. `connections.ts` is not.
 
 ## Where to start reading
 

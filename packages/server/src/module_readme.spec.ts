@@ -11,8 +11,8 @@ import { MODULE_PUBLIC } from "../module_public.mjs";
  * domain modules, docs/design/server-structure.md), each other directory the
  * domain rules R1 and R4 recognise (`isDomainFile`: `usecases/`), and each
  * module `module_public.mjs` declares (`boot/`, `routes/`, `controller/`,
- * `mcp/`, `retrieval/`, `storage/`, `settings/`, `deprecations/`). It has in the shape of
- * the shape of docs/design/module-readme-template.md: the five sections Purpose,
+ * `mcp/`, `retrieval/`, `storage/`, `settings/`, `deprecations/`). It has the shape of
+ * docs/design/module-readme-template.md: the five sections Purpose,
  * Interface, Domain model, Architecture and Where to start reading, as its
  * only `##` headings, in that order. Its Interface section holds one
  * `**Public files:**` paragraph naming exactly the files outside code may
