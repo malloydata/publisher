@@ -360,6 +360,7 @@ Adding a reviewer App as a poster later is one reviewed decision that changes th
 gate's trusted-author check together. See
 [docs/agents/github-apps.md](../../../docs/agents/github-apps.md).
 
-Setting `PUBLISHER_AGENT_IDENTITY=apps` alone activates none of this. No release script calls the
-`identities.mjs` helpers yet: until the merge and landing scripts adopt them, the marker-author
-and reviewer-push checks are not running, so do not rely on them as a review gate.
+With `PUBLISHER_AGENT_IDENTITY=apps` set, `merge-when-green.mjs` and `landing-report.mjs` take a
+marker only from a maintainer by user id or, until a follow-up removes it, the reviewer App's bot
+(`trustedMarkerAuthor` in `identities.mjs`). The App posts none, so a marker from it is never part
+of the process.
