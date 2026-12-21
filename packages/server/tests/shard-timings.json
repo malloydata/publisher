@@ -353,7 +353,6 @@
     "src/service/core/build_plan_connection_refresh.spec.ts": 20100,
     "src/service/core/deadline.spec.ts": 11,
     "src/service/core/domain_lifecycle_status_characterize.spec.ts": 2249,
-    "src/service/core/domain_lock_trace_characterize.spec.ts": 1520,
     "src/service/core/event_loop_yield.spec.ts": 1589,
     "src/service/core/identity.spec.ts": 2,
     "src/service/core/load_error_paths.spec.ts": 11202,

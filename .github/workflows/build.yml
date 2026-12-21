@@ -187,7 +187,7 @@ jobs:
               if ! grep -Eq '^(skills/|examples/|manifests/|docs/dlt-child-protocol\.yaml|package\.json|packages/server/src/(constants\.ts|settings/registry/|service/package_sources/|service/ingest/|retrieval/|logs-package/)|\.github/workflows/build\.yml|\.github/actions/setup-workspace/)' <<<"$files"; then
                 skills_python=false
               fi
-              if ! grep -Ev '^packages/server/(tests/|.*\.spec\.ts$)' <<<"$files" | grep -Eq '^(skills/|packages/server/|bun\.lock|package\.json|packages/[^/]+/package\.json|scripts/duckdb-version\.js|\.github/workflows/build\.yml|\.github/actions/setup-workspace/)'; then
+              if ! grep -Ev '^packages/server/(tests/|.*\.spec\.ts$)' <<<"$files" | grep -E '^(skills/|packages/server/|bun\.lock|package\.json|packages/[^/]+/package\.json|scripts/duckdb-version\.js|\.github/workflows/build\.yml|\.github/actions/setup-workspace/)' >/dev/null; then
                 history=false
               fi
             fi

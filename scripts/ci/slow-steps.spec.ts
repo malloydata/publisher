@@ -51,7 +51,8 @@ function scope(
     const out = path.join(dir, "out");
     writeFileSync(out, "");
     const run = Bun.spawnSync({
-      cmd: ["bash", "-e", "-c", SCRIPT],
+      // The options GitHub runs a `shell: bash` step with.
+      cmd: ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", SCRIPT],
       env: {
         PATH: `${dir}:${process.env.PATH}`,
         GITHUB_EVENT_NAME: event,
@@ -160,6 +161,13 @@ describe("the slow steps' scope", () => {
     ]) {
       expect([f, scope(["docs/a.md", f]).history]).toEqual([f, "true"]);
     }
+    // A diff larger than a pipe's buffer, matched early: the filter is drained,
+    // so a closed pipe under pipefail does not read as no match.
+    const many = Array.from(
+      { length: 20000 },
+      (_, k) => `packages/server/src/service/f${k}.ts`,
+    );
+    expect(scope(many).history).toBe("true");
   });
 
   // The Python tests read files outside skills/ by a path from the repository

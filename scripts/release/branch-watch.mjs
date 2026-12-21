@@ -115,7 +115,8 @@ const isRed = (conclusion) =>
 /**
  * The workflows that run on a release branch's push but not on every merge:
  * each with `paths` or `paths-ignore` on that push, and cross-platform-nightly,
- * whose suite runs only on a path- or OS-sensitive merge. So the watcher reads
+ * whose suite runs only on a merge scripts/ci/cross-platform-rules.json
+ * matches. So the watcher reads
  * each one's verdict from its runs as well as from the commits
  * (stickyFailures). scripts/release/release-branch-ci.spec.ts derives the
  * path-filtered ones from the workflow files and fails on one missing here.
@@ -129,6 +130,13 @@ export const PATH_FILTERED_WORKFLOWS = [
   "store-migrations.yml",
   "upgrade-test.yml",
 ];
+
+/**
+ * The suite job of a watched workflow that runs it only on some pushes. A run
+ * that passed with that job skipped (cross-platform-nightly on a merge that is
+ * not sensitive) says nothing about the suite: no verdict.
+ */
+const SUITE_JOB = { "cross-platform-nightly.yml": "Cross Platform Tests" };
 
 /** Minutes merges stay held (`held`) before the watcher opens an issue. */
 export const HELD_POST_MINUTES = 60;
@@ -288,6 +296,16 @@ export function branchApi(gh = defaultGh) {
             ".conclusion",
           ]),
         ).trim();
+      // Whether a run's suite job (and the jobs it calls) all skipped.
+      const suiteSkipped = (r, job) =>
+        lines(
+          gh([
+            "api",
+            `repos/{owner}/{repo}/actions/runs/${r.run}/jobs?per_page=100`,
+            "--jq",
+            `.jobs[] | select(.name == ${JSON.stringify(job)} or (.name | startswith(${JSON.stringify(`${job} / `)}))) | .conclusion | tojson`,
+          ]),
+        ).every((c) => c === "skipped");
       for (const workflow of workflows) {
         let verdict = null;
         let full = true;
@@ -315,6 +333,8 @@ export function branchApi(gh = defaultGh) {
               continue;
             }
             if (NO_VERDICT.has(r.conclusion)) continue;
+            const job = SUITE_JOB[workflow];
+            if (job && !isRed(r.conclusion) && suiteSkipped(r, job)) continue;
             verdict = r;
             break;
           }
@@ -498,7 +518,8 @@ function settled(history) {
  * commit are copied, marked `carried`, onto every newer commit that has checks
  * of its own and no check of the same name, so a merge green on `build` alone
  * does not read as green while connection integration, say, is still red at
- * its tip. A newer report of the name ends the carry. Pure.
+ * its tip. A newer finished report of the name ends the carry; a pending one
+ * does not. Pure.
  */
 export function stickyFailures(history, sticky) {
   const runs = new Set(sticky.map((r) => String(r.run)));
@@ -515,7 +536,10 @@ export function stickyFailures(history, sticky) {
         .map((c) => ({ ...c, carried: true }));
       if (add.length) out[j] = { ...e, checks: [...(e.checks ?? []), ...add] };
     }
-    held = held.filter((c) => !names.has(c.name));
+    const done = new Set(
+      own.filter((c) => stateOfCheck(c) !== "pending").map((c) => c.name),
+    );
+    held = held.filter((c) => !done.has(c.name));
     held.push(
       ...own.filter(
         (c) => runs.has(runOf(c.url) ?? "") && stateOfCheck(c) === "fail",

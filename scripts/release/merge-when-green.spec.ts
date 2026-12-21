@@ -1015,6 +1015,24 @@ describe("mergeWhenGreen into a release branch", () => {
     });
     expect(reads.filter((r) => r === 0)).toHaveLength(1);
   });
+  it("reads the branch again after a merge into it", async () => {
+    const red = { state: "red", redAt: "2026-12-20T10:00:00Z", culprit: { sha: OLD, pr: 41 } };
+    const fx = { ...into, files: ["README.md"], comments: [reviewed] };
+    const { gh } = fakeGh(fx);
+    // Green for #7; red by the time #8 is decided, after #7 merged.
+    const states: object[] = [{ state: "green" }, red];
+    const lines: string[] = [];
+    await mergeWhenGreen({
+      prs: [7, 8], gh, rules, base: "release/0.29", log: (l: string) => lines.push(l), interval: 0,
+      sleep: async () => {},
+      branchState: () => states.shift() ?? { state: "green" },
+      repoAt: () => fakeRepo(),
+    });
+    expect(lines.findIndex((l) => l.startsWith("7 MERGED"))).toBeLessThan(
+      lines.findIndex((l) => l.startsWith("8 waiting")),
+    );
+    expect(lines.findIndex((l) => l.startsWith("7 MERGED"))).toBeGreaterThanOrEqual(0);
+  });
   it("merges a branch-fix PR or a sync merge into a red branch", async () => {
     const red = { state: "red", redAt: "2026-12-20T10:00:00Z", culprit: { sha: OLD, pr: 41 } };
     const fix = await run({ ...into, files: ["README.md"], comments: [reviewed], branch: red, labels: ["branch-fix"] });

@@ -291,6 +291,18 @@ describe("branchState", () => {
         [{ sha: "c1", run: "77" }],
       ).map((e: { checks: Check[] }) => e.checks.map((c) => c.state)),
     ).toEqual([[], ["pass"], ["fail"]]);
+    // A pending check of the name does not end the carry: the merge after it
+    // still carries the red until a finished report replaces it.
+    expect(
+      stickyFailures(
+        [
+          { sha: "c3", checks: [ok()] },
+          { sha: "c2", checks: [running(C)] },
+          { sha: "c1", checks: [conn("2026-12-20T19:00:00Z")] },
+        ],
+        [{ sha: "c1", run: "77" }],
+      ).map((e: { checks: Check[] }) => e.checks.map((c) => c.state)),
+    ).toEqual([["pass", "fail"], ["pending"], ["fail"]]);
   });
   it("reads each watched workflow's verdict from its own runs, page by page", () => {
     type Run = {
@@ -311,10 +323,14 @@ describe("branchState", () => {
     const read = (
       byWorkflow: Record<string, Run[]>,
       attempts: Record<string, string> = {},
+      jobs: Record<string, string[]> = {},
     ) => {
       const calls: string[] = [];
       const gh = (args: string[]) => {
         calls.push(args[1]);
+        const job = args[1].match(/runs\/(\d+)\/jobs/);
+        if (job)
+          return (jobs[job[1]] ?? []).map((c) => JSON.stringify(c)).join("\n");
         const att = args[1].match(/runs\/(\d+)\/attempts\/(\d+)/);
         if (att) return attempts[`${att[1]}/${att[2]}`] ?? "";
         const m = args[1].match(/workflows\/([^/]+)\/runs\?.*&page=(\d+)/)!;
@@ -396,6 +412,18 @@ describe("branchState", () => {
         { workflow: "a.yml", sha: "c1", run: "7", rerunning: true },
       ]);
     }
+    // A cross-platform run that passed with its suite skipped (a merge that is
+    // not sensitive) is no verdict: the older red stands. One whose suite ran
+    // is the verdict.
+    const X = "cross-platform-nightly.yml";
+    const platform = (newest: string[]) =>
+      read(
+        { [X]: [done("c2", 8, "success"), done("c1", 7, "failure")] },
+        {},
+        { "8": newest, "7": ["failure"] },
+      ).failed;
+    expect(platform(["skipped"])).toEqual([{ workflow: X, sha: "c1", run: "7" }]);
+    expect(platform(["success", "success"])).toEqual([]);
     // A fresh run in progress says nothing: the verdict before it stands.
     expect(
       read({

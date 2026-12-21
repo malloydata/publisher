@@ -1264,8 +1264,8 @@ export async function mergeWhenGreen({
     }
     const next = [];
     let unreachable = false;
-    // The branch's state is read once a round, not once per PR: each read walks
-    // the branch's commits and each watched suite's runs.
+    // The branch's state is read once a round, not once per PR, and again after
+    // a merge: each read walks the branch's commits and each watched suite's runs.
     const read = new Map();
     const roundState = (branch, clock) => {
       if (!read.has(branch)) read.set(branch, branchState(branch, clock));
@@ -1348,6 +1348,8 @@ export async function mergeWhenGreen({
         if (m.status === 0) {
           log(`${pr} MERGED at ${pinned.get(pr).slice(0, 10)}`);
           result.merged.push(pr);
+          // A merge moves its branch: the next PR this round reads it again.
+          read.clear();
         } else if (isTransient(m)) {
           // The merge may have landed; the next round reads the PR's state and checks its head against the pin.
           log(`${pr} merge unanswered, GitHub unreachable: ${m.stderr.trim().split("\n").pop()}`);
