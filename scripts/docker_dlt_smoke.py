@@ -33,24 +33,14 @@ VENV_IMAGE = os.environ["DLT_VENV_IMAGE"]
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = ROOT / "skills" / "dlt-sync" / "requirements.lock.txt"
 SUPERVISOR = ROOT / "docker" / "dlt" / "publisher-dlt-supervisor"
-# The operator's sources directory: one file source, mounted read-only where the pod template mounts the work directory's `sources`.
-SOURCES = Path(tempfile.mkdtemp(prefix="dlt-smoke-sources-"))
-atexit.register(shutil.rmtree, SOURCES, ignore_errors=True)
-SOURCES.chmod(0o755)
-(SOURCES / "shop.py").write_text(
-    "import dlt\n\n\n@dlt.source(name=\"shop\")\ndef shop():\n"
-    "    @dlt.resource(name=\"products\", write_disposition=\"replace\")\n"
-    "    def products():\n        yield {\"sku\": \"a\", \"price\": 1.5}\n\n    return products\n"
-)
-(SOURCES / "shop.py").chmod(0o644)
 # The host makes a run's `out/` and `dlt/` directories in staging before the child starts; the child refuses a staging directory without them.
 STAGING = Path(tempfile.mkdtemp(prefix="dlt-smoke-staging-"))
 atexit.register(shutil.rmtree, STAGING, ignore_errors=True)
 for directory in (STAGING, STAGING / "out", STAGING / "dlt"):
     directory.mkdir(exist_ok=True)
     directory.chmod(0o777)
-# The pod template's shape: a read-only root, a 1Gi emptyDir at /tmp, and the work directory's two subtrees the child mounts (sources read-only).
-DIRS = ["--read-only", "--tmpfs", "/tmp:size=1g", "--tmpfs", "/work/staging", "-v", f"{SOURCES}:/work/sources:ro"]
+# The pod template's shape: a read-only root, a 1Gi emptyDir at /tmp, and the work directory's staging subtree the child mounts.
+DIRS = ["--read-only", "--tmpfs", "/tmp:size=1g", "--tmpfs", "/work/staging"]
 RELAY_IMAGE = os.environ.get("DLT_RELAY_IMAGE", "oven/bun:1.4.4-slim")
 # The pod template gives the dlt-child container these two; the relay is the parent container's uid. The child is 10003.
 SOCKET_NAME = "@publisher-dlt-child"
@@ -60,21 +50,20 @@ CHILD_USER = "10003:2000"
 FORBIDDEN_ENV = ("PUBLISHER_", "AWS_", "CLOUDSDK_", "GOOGLE_APPLICATION_CREDENTIALS")
 RUN_INPUT = {
     "asOf": "2026-01-01T00:00:00Z",
-    "protocol": 2,
+    "protocol": 3,
     "network": "public",
     "planOnly": True,
-    "source": "shop.py:shop",
-    "settings": {},
+    "source": "builtin:url",
+    "settings": {"url": "https://example.com/data.csv", "format": "csv"},
     "secrets": {},
-    "sources": {"dir": "/work/sources"},
     "staging": {"dir": "/work/staging", "maxBytes": 1 << 30},
-    "streams": [{"name": "products", "type": [{"name": "sku", "type": "string"}, {"name": "price", "type": "number"}]}],
+    "streams": [{"name": "file", "type": [{"name": "sku", "type": "string"}, {"name": "price", "type": "number"}]}],
 }
 
 
 def pod_dirs(staging=None):
     """DIRS, with `staging` (a host directory the host has prepared) in place of the empty staging tmpfs."""
-    return list(DIRS) if staging is None else [*DIRS[:3], "-v", f"{staging}:/work/staging", *DIRS[5:]]
+    return list(DIRS) if staging is None else [*DIRS[:3], "-v", f"{staging}:/work/staging"]
 
 
 def daemon_timer(seconds, action):
@@ -208,7 +197,7 @@ def libc_ipc():
     libc.mq_open.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
     return libc
 
-emit(type="started", version=2)
+emit(type="started", version=3)
 line = sys.stdin.readline()
 rest = sys.stdin.read()
 mode = json.loads(line)["mode"]
@@ -1523,7 +1512,7 @@ class RelayIntegrationTest(unittest.TestCase):
                 relay = self.relay(supervisor)
                 relay.request(mode)
                 raw = relay.process.stdout.read()  # the partial line is not JSON, so the bytes
-                self.assertEqual((raw, relay.wait()), (b'{"type": "started", "version": 2}\n' + line, 0))
+                self.assertEqual((raw, relay.wait()), (b'{"type": "started", "version": 3}\n' + line, 0))
 
     def stalled_flood(self, supervisor):
         """Starts a flood with nobody reading the relay's stdout, and returns once it is clear the run has stalled: the child writes a FIFO after 16 MiB, which pipes, a socket and a paused relay cannot hold, so a read of it that times out means the relay is not taking the data."""
@@ -1556,7 +1545,7 @@ class RelayIntegrationTest(unittest.TestCase):
 
 class ChildTest(unittest.TestCase):
     def assert_plan_only(self, events, stderr):
-        self.assertEqual(events[0], {"type": "started", "version": 2})
+        self.assertEqual(events[0], {"type": "started", "version": 3})
         self.assertIn("planned", types(events))
         self.assertEqual(events[-1], {"type": "finished", "outcome": "done"})
         self.assertEqual(stderr, "")

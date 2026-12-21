@@ -542,7 +542,7 @@ covers only `:latest`. Publisher's transport to it is built, and no run of a syn
 image is the child an [ingest](ingest-design.md) runs in. It holds Python, the pinned `dlt` and `pyarrow` and the
 dependencies of the [`dlt-sync` skill](../skills/dlt-sync/SKILL.md)'s `dlt_sync.py` (a hashed lock in a read-only virtual
 environment, so nothing installs at run time), and that script. A source
-in the operator's `sync.sourcesDir` can import only what the lock holds. The image sets no `ENV`.
+of the operator's own is a package installed into an image built `FROM` this one, which registers it under the entry-point group `malloy_publisher.dlt_sources`; the lock holds what the image itself needs. The image sets no `ENV`.
 
 Its `CMD` is `/usr/local/bin/publisher-dlt-supervisor`, which listens on the abstract socket `@publisher-dlt-child` and runs
 one child per connection for a relay in another container (`dist/dlt_relay.mjs` in the plain image, set as `sync.command`).
@@ -560,7 +560,7 @@ event, and a child that ends without one fails its own run as `ingest-child-lost
 - A read-only root filesystem and an emptyDir at `/tmp`. Nothing writes into the image at run time.
 - `/dev/termination-log` is a channel the child can write and the pod's status shows. The supervisor truncates it at start and after every run, so it carries nothing from one run to the next, and never writes content there.
 - `seccompProfile: RuntimeDefault`: unconfined, a uid's kernel keyring would outlive a run, and a child could add a key to it.
-- `sync.workDir`'s `sources` (read-only) and `staging`, mounted at the same paths as in the `publisher` container. The child writes
+- `sync.workDir`'s `staging`, mounted at the same path as in the `publisher` container. The child writes
   `staging.dir` there, with its own files in `dlt/` and its staged objects in `out/`, which Publisher makes; Publisher copies each staged file from `out/` into `host/` on its own mount, because the child's files belong to another uid. `host/` and the rest of the
   work directory belong to the parent alone and are not mounted in the child container. The child's group is 2000, and
   the `publisher` container's user must also be in group 2000, so it can read and remove what the child stages.

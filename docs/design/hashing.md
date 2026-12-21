@@ -154,7 +154,6 @@ hash function, and is listed under [exceptions](#deliberate-exceptions).
 | Stored text address, `publisher-stored/1` (`address/stored_address.ts`)                                          | `digest`, over primitives 2 to 5                   |
 | Extract address, `publisher-extract/1` (`address/extract_name.ts`)                                               | `short(digest, 16)`, over primitives 2 and 4       |
 | Readable table name, `publisher-table/1` (`materialization/domain/table_name.ts`)                                | `short(digest, 8)`                                 |
-| Sync sources, `publisher-sync-sources/1` (`ingest/work_dir.ts` `copySources`)                                    | `digest`, over file entries                        |
 | Stored identity, `storedIdentity/1`                                                                              | `canonicalJson`                                    |
 | `sourceContentSha` (`package_revision.ts`)                                                                       | `sha256Stream`, own framing                        |
 | The skill catalog's per-file digests, the bundled skills' digests                                                | `sha256Hex(bytes)` with `sha256:`                  |

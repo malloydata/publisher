@@ -134,8 +134,7 @@ variant's adapters are in [dbt §2](dbt.md#2-the-dbt-child).
     Its claims of staged objects finish before the gate is released, and its run's staging is emptied before then too; a
     run directory made early is emptied of the child uid's entries at its own start (the supervisor's start wipe, which
     takes only the request's own staging directory and what a child made directly in the staging root, never the run
-    directory, its `dlt/` or its `out/`, which Publisher made); the early `sources/` copy of a run is readable by a
-    running child of another sync (a source's code and `config.toml`, never a credential).
+    directory, its `dlt/` or its `out/`, which Publisher made).
     So no child reaches another sync's unclaimed objects, across runs and packages alike. And a child can
     lower PID 1's resource limits (`prlimit`), so the supervisor records every resource limit at start, sets each child's back to that snapshot (a child
     does not start if it cannot), and exits, which ends the container, if any is lower after a run; it exits too if `accept` keeps failing.

@@ -8,7 +8,7 @@ SPDX-License-Identifier: MIT
 > **Status: partly shipped.** The `dlt-sync` skill ships (`check`, `run`, `reset`, #2685), with its child protocol
 > contract, `docs/dlt-child-protocol.yaml`. D2's admin fixes (#2459, 0.25.0) and D1's `role` setting (#2583, 0.26.3)
 > ship. The environment's `syncs` field ships in 0.27.3 (#2687): its record, its write rules and its schema.
-> Publisher's side of the hosted child ships as well: the `sync.command`, `sync.workDir`, `sync.sourcesDir` and `sync.stagingMaxBytes`
+> Publisher's side of the hosted child ships as well: the `sync.command`, `sync.workDir` and `sync.stagingMaxBytes`
 > settings, the child's transport and relay, and the `-dlt` image that carries it. Nothing builds a stream through the
 > child yet: dlt ingest itself, the `#(pipeline) dlt=` declaration and its build, is planned for 0.28.0 and is proposed
 > here. Routes, fields and codes of the proposed part are sketches until they are built, and a name in
@@ -263,8 +263,8 @@ unset, ingests fail `ingest-child-not-configured`. Every `sync.*` setting is an 
 flag only, never config, REST or a push. Behind a host, a build runner is that Publisher, started with `role: build`
 (`serve | build | admin`), the server-pieces PR's setting, shipped in 0.26.3 (#2583; D1).
 
-- **Whose code runs:** never a package's. A sync's `source` is `builtin:<name>`, in the `-dlt` image, or
-  `<name>.py:<fn>` inside `sync.sourcesDir`, a variable and a flag only; a path is refused when the sync is written, and a missing file fails the run, never the write.
+- **Whose code runs:** never a package's. A sync's `source` is `builtin:<name>`, a source the `-dlt` image provides
+  (one it ships, or one an installed package registers); any other form is refused when the sync is written, and a name the image lacks fails the run `ingest-source-unavailable`, never the write.
 - **Credentials:** the sync's write-only `secrets`, which reach the child as `DLT_SECRET_<n>` variables, named in
   the request.
 - **Behind a host,** the child's isolation is the build runner's
@@ -494,18 +494,17 @@ what is dlt's own, and [`dlt-child-protocol.yaml`](dlt-child-protocol.yaml) is t
 (`child_transport.ts`), whichever run or package asks. A child, the handling of each of its events (a staged object is
 claimed into `host/` inside `onEvent`, so no claim outlives the gate) and the emptying of its run's staging all finish
 before the next child starts. So no child reaches another sync's staged objects, across runs and packages alike; a run
-directory made early is emptied of the child uid's entries at its own start (the supervisor's start wipe covers only the request's own `staging.dir`), and its `sources/` copy is readable by a running child of another sync (code and `config.toml`, never a credential).
+directory made early is emptied of the child uid's entries at its own start (the supervisor's start wipe covers only the request's own `staging.dir`).
 A sync's `settings`, through the RunInput, are its one non-secret configuration; a source's own `.dlt/` is never read in child mode.
-The startup sweep empties `staging/` whole and removes only names of the shape a run makes (`<run>-<sync>-<id>`) from `sources/` and `host/`, and when `sync.sourcesDir`
-holds or lies in the work directory or the server root it removes nothing and refuses every child, as the leftovers stay. A cleanup that fails (a run directory that cannot be removed, a
-staging that cannot be emptied, a startup sweep that leaves something, an entry of another shape in `sources/` or `host/` included) refuses every later child in the process, `ingest-child-unavailable`, until it restarts. The gate's
+The startup sweep empties `staging/` whole and removes only names of the shape a run makes (`<run>-<sync>-<id>`) from `host/`. A cleanup that fails (a run directory that cannot be removed, a
+staging that cannot be emptied, a startup sweep that leaves something, an entry of another shape in `host/` included) refuses every later child in the process, `ingest-child-unavailable`, until it restarts. The gate's
 cost: a source that never returns holds it, so every other sync in the process waits until that run is cancelled, and
 no run has a time limit.
 
 | Request field | Meaning |
 |---|---|
 | `runId`, `asOf`, `protocol` | the host's run id; its clock at run start, after which no interval ends; the dlt contract's version |
-| `sources.dir`, `source`, `settings`, `secrets` | the per-run copy of `sync.sourcesDir` (no symlinks, at most 50 MiB), inside which `source` resolves, or a `builtin:`; its parameters; each secret named by its `DLT_SECRET_<n>` variable, never by value |
+| `source`, `settings`, `secrets` | the `builtin:<name>` the child's environment provides; its parameters; each secret named by its `DLT_SECRET_<n>` variable, never by value |
 | `staging` | `{dir, maxBytes}`, one per (run, sync), `maxBytes` from `sync.stagingMaxBytes` (default 20 GiB). Publisher makes `dir` and, exclusively, `dir/dlt` (dlt's own files: `DLT_DATA_DIR`, its pipelines and `TMPDIR`) and `dir/out` (what the child stages); the child's `HOME`, dlt's project directory and working directory are one fresh temporary directory it removes on exit, never staging. The host collects only from `out/`, and everything under `dir` counts against `maxBytes` |
 | `streams[]` | each stream's name, the type's top-level fields, its `boundary` (the table's `max(cursor)`, or null) and its cursor's type |
 | `network` | `public` under `role: build`, else `any` |
@@ -569,7 +568,7 @@ no run has a time limit.
 | a staged object is missing or malformed (`OBJECT_UNREADABLE`), the host's own staging fault | `ingest-staging-unreadable`; a rerun re-stages | true |
 | a NULL key (a load's `null_key`) | `ingest-merge-key-null` | false |
 | a keyed replace past its `maxDeletedRows` (`LOAD_DELETE_LIMIT_EXCEEDED`), or a keyless one past the net-shrink check | `ingest-row-drop-guard`, with the counts | false |
-| a multi-range plan or a cursor stream with no key; sources over 50 MiB; a staged path outside staging | `ingest-plan-rejected`; `ingest-sources-too-large`; `ingest-path-outside-staging` | false |
+| a multi-range plan or a cursor stream with no key; a staged path outside staging | `ingest-plan-rejected`; `ingest-path-outside-staging` | false |
 | the sync missing at run start | `ingest-sync-unknown` | false |
 | the run's version is not the package's latest | `ingest-version-not-latest` | false |
 | the runner cannot provide the sync's source (the child's `source-unavailable`: a name it lacks, a registry fault, a manifest it cannot derive, a module that will not import) | `ingest-source-unavailable`, since a later image may carry it | true |
@@ -701,6 +700,6 @@ Ingest-only behavior, each with its reason.
 `sources` field; the `-dlt` image; `DLT_SECRET_<n>`; the load record's `pipeline` member; the manifest entry's
 top-level `snapshot`; the `dlt` block's fields, `dlt.previousOwner` included; the `refusedSources` reason
 `owned_elsewhere`; the child's event types (`planned`, `range_complete`, `stream_failed`), its request fields
-(`sources.dir`, `staging`, `streams[]`, `network`) and its kebab-case codes; and every new `pipeline-*` code
+(`staging`, `streams[]`, `network`) and its kebab-case codes; and every new `pipeline-*` code
 (`pipeline-landing-invalid`, `pipeline-type-invalid`, `pipeline-sync-invalid`, `pipeline-owned-elsewhere`) and every
 `ingest-*` code, `ingest-table-owned-elsewhere` and `ingest-landing-missing` included.

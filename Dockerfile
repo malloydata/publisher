@@ -285,13 +285,17 @@ COPY --from=dlt-venv /opt/dlt/venv /opt/dlt/venv
 # and the child sets UV_OFFLINE and PIP_NO_INDEX for itself (dlt_sync.py). The image sets no ENV.
 # Root-owned and not writable, so an operator's source cannot change what runs; the venv is
 # locked down in its own stage so this one adds no second copy of it.
-COPY --chmod=0555 skills/dlt-sync/scripts/dlt_sync.py /opt/dlt/skill/dlt_sync.py
+COPY --chmod=0555 skills/dlt-sync/scripts/dlt_sync.py skills/dlt-sync/scripts/dlt_sync_support.py /opt/dlt/skill/
+COPY --chmod=0555 skills/dlt-sync/scripts/sources /opt/dlt/skill/sources
+COPY --chmod=0444 skills/dlt-sync/requirements.lock.txt /opt/dlt/requirements.lock.txt
 COPY --chmod=0755 docker/dlt/publisher-dlt-entrypoint docker/dlt/publisher-dlt-supervisor /usr/local/bin/
 RUN python3 -m pip uninstall -y pip && rm -rf /usr/local/lib/python3.13/ensurepip && \
     find /opt/dlt/skill -name __pycache__ -prune -exec rm -rf {} + && \
     /opt/dlt/venv/bin/python -m compileall -q /opt/dlt/skill && \
     chmod -R a-w,a+rX /opt/dlt/skill
 USER 10003:2000
+# The child's own check that the sources the image carries load and the registry is sound, as the user and interpreter a run has.
+RUN /opt/dlt/venv/bin/python -I /opt/dlt/skill/dlt_sync.py manifest > /dev/null
 ENTRYPOINT ["/usr/local/bin/publisher-dlt-entrypoint"]
 CMD ["/usr/local/bin/publisher-dlt-supervisor"]
 
