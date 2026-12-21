@@ -135,6 +135,11 @@ describe("decide", () => {
     expect(at(node({ mergeable: "UNKNOWN" })).action).toBe("wait");
     expect(decide({ pin: HEAD, node: null })).toMatchObject({ action: "stop", reason: "not found" });
   });
+  it("stops on a release branch's landing on main, which merge-when-green.mjs merges", () => {
+    const landing = at(node({ headRefName: "release/0.30", isCrossRepository: false }));
+    expect(landing).toMatchObject({ action: "stop", reason: expect.stringContaining("merge-when-green.mjs") });
+    expect(at(node({ headRefName: "fix/x", isCrossRepository: false })).action).toBe("merge");
+  });
 
   describe("(a) code-owned files", () => {
     const rules = parseCodeowners("/.github/CODEOWNERS @kylenesbit\n/docs/authorize.md @kylenesbit\n");
@@ -166,6 +171,11 @@ describe("decide", () => {
       expect(at(node({ comments: { nodes: [said(MOVED)] } }), { rules, files }).action).toBe("wait");
       expect(at(node({ comments: { nodes: [said(HEAD.slice(0, 10))] } }), { rules, files }).action).toBe("wait");
       expect(at(node({ comments: { nodes: [said(HEAD, { __typename: "User", login: "someone" }, "NONE")] } }), { rules, files }).action).toBe("wait");
+      // Edited by someone else, or with no editor recorded: not the owner's word.
+      const edited = (editor: string | null) => ({ ...said(HEAD), lastEditedAt: "2026-12-21T11:00:00Z", editor: editor ? { login: editor } : null });
+      expect(at(node({ comments: { nodes: [edited("someone")] } }), { rules, files }).action).toBe("wait");
+      expect(at(node({ comments: { nodes: [edited(null)] } }), { rules, files }).action).toBe("wait");
+      expect(at(node({ comments: { nodes: [edited("kylenesbit")] } }), { rules, files }).action).toBe("merge");
       const old = { state: "APPROVED", author: kyle, commit: { oid: MOVED } };
       expect(at(node({ reviews: { nodes: [old] } }), { rules, files }).action).toBe("wait");
     });
@@ -271,7 +281,7 @@ describe("one query per round", () => {
   it("names every watched PR in one query, by alias", () => {
     const q = roundQuery("o", "r", [1, 2, 3]);
     expect(q.match(/pullRequest\(number:/g)).toHaveLength(3);
-    for (const f of ["pr1:", "pr2:", "pr3:", "headRefOid", "isDraft", "statusCheckRollup", "reviewThreads", "isResolved",
+    for (const f of ["pr1:", "pr2:", "pr3:", "headRefOid", "headRefName", "isCrossRepository", "isDraft", "statusCheckRollup", "reviewThreads", "isResolved",
       "resolvedBy", "authorAssociation", "comments(last: 100)", "commit { oid }"]) {
       expect(q).toContain(f);
     }
@@ -290,7 +300,7 @@ describe("one query per round", () => {
   it("S1: reads main's required checks each round and does not merge while one is missing", async () => {
     const { gh, calls } = fakeGh([{ 7: node() }], { required: ["DCO", "npx test"] });
     expect(await mergeMainWhenReady({ pins: [pin(7)], gh, once: true, ...quiet })).toBe(EXIT.waiting);
-    expect(calls.some((a) => a[2]?.includes("/rules/branches/main"))).toBe(true);
+    expect(calls.some((a) => a[2] === "repos/o/r/rules/branches/main")).toBe(true);
     expect(calls.some((a) => a[1] === "merge")).toBe(false);
   });
   it("refuses to merge when main requires no checks (fail closed)", async () => {

@@ -17,7 +17,8 @@
 // rulesets require (required-checks.mjs) and, over REST, a green PR's changed
 // files and the permission of each thread replier, so a restart or a crash
 // loses nothing. Per PR, in order (decide()):
-//   - not found, or a base other than `main`: stop;
+//   - not found, a base other than `main`, or a release branch's landing on
+//     `main` (merge-when-green.mjs merges those): stop;
 //   - closed: done; merged at the pin: done; merged at any other head: stop.
 //     A PR CodeRabbit never reviewed merges without its review: factory PRs do
 //     not wait for CodeRabbit, and nothing asks it afterwards
@@ -35,7 +36,8 @@
 //     `.github/CODEOWNERS` pattern owns, without its owner's
 //     approval at the head (merge-when-green.mjs, approvedAtHead: an APPROVED
 //     review on the head, or a trusted "Maintainer review (YYYY-MM-DD):
-//     approved at head <full sha>" comment): hold, a wait;
+//     approved at head <full sha>" comment that no one but its author
+//     edited): hold, a wait;
 //   - an unanswered CodeRabbit thread: hold, a wait. A thread is answered when
 //     its last comment is a reply from a member (OWNER, MEMBER or COLLABORATOR,
 //     not a bot) whose repository permission is write or above, or CodeRabbit
@@ -62,7 +64,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { MEMBERS, watcherMarker, watcherSaid } from "./markers.mjs";
-import { approvedAtHead, ownedFiles, parseCodeowners } from "./merge-when-green.mjs";
+import { approvedAtHead, isLanding, ownedFiles, parseCodeowners } from "./merge-when-green.mjs";
 import {
   checksVerdict,
   ghRun,
@@ -123,7 +125,7 @@ const THREAD_FIELDS = `pageInfo { hasNextPage endCursor }
     last: comments(last: 1) { nodes { authorAssociation author { __typename login } } } }`;
 
 /** The fields read for each PR. */
-const PR_FIELDS = `number state isDraft baseRefName headRefOid mergeable
+const PR_FIELDS = `number state isDraft baseRefName headRefName isCrossRepository headRefOid mergeable
   reviews(last: 100) { nodes { state ${AUTHOR} commit { oid } } }
   reviewThreads(first: 100) { ${THREAD_FIELDS} }
   comments(last: 100) { nodes { body ${AUTHOR} authorAssociation isMinimized lastEditedAt editor { login } } }
@@ -303,6 +305,9 @@ export function decide({ pin, node, required = [], rules = [], files, canWrite =
   const stop = (reason) => ({ action: "stop", reason, head, note: say(reason) });
   const hold = (reason) => ({ action: "wait", reason, head, note: say(reason) });
   if (node.baseRefName !== BASE) return stop(`base is ${node.baseRefName}, not ${BASE}: not merging`);
+  // A release branch's landing on main takes a merge commit and its own
+  // checks: it is merge-when-green.mjs's, never squashed here.
+  if (isLanding(node)) return stop(`a release branch's landing: merge it with merge-when-green.mjs, not here`);
   if (node.state === "CLOSED") return { action: "done", reason: "closed without merging", head };
   if (node.state === "MERGED") {
     if (head !== pin) return { action: "stop", reason: `merged at ${head}, not at the pinned ${pin}`, head };
@@ -320,7 +325,11 @@ export function decide({ pin, node, required = [], rules = [], files, canWrite =
   if (!files) return { action: "files", reason: "reading the changed files", head };
   const owned = ownedFiles(rules, files);
   const reviews = node.reviews?.nodes ?? [];
-  const comments = node.comments?.nodes ?? [];
+  // A comment someone other than its author edited (or whose editor is not
+  // recorded) is not that author's approval.
+  const comments = (node.comments?.nodes ?? []).filter(
+    (c) => !c.lastEditedAt || (c.editor?.login && c.editor.login.toLowerCase() === c.author?.login?.toLowerCase()),
+  );
   const unapproved = owned.filter((o) => !approvedAtHead({ owners: o.owners, head, reviews, comments, env }));
   if (unapproved.length) {
     const shown = unapproved.slice(0, 3).map((o) => o.file).join(", ") + (unapproved.length > 3 ? ", ..." : "");
@@ -441,7 +450,8 @@ export async function mergeMainWhenReady({
     let nodes;
     let required;
     try {
-      required = requiredCheckNames(BASE, gh);
+      // The rules of the repository merged into, not gh's default repository.
+      required = requiredCheckNames(BASE, (args) => gh(args.map((a) => a.replace("{owner}/{repo}", repo))));
       if (!required.length) {
         throw new NoRequiredChecks(`${BASE}'s rulesets require no status checks; refusing to merge on none (fail closed)`);
       }

@@ -59,14 +59,15 @@ the pinned head, named by its full 40-character sha and compared for equality. `
 branch protection, so the script applies its rules itself. It holds no state: each round reads
 `main`'s required checks and every watched PR, in one GraphQL query, so a restart loses nothing.
 
-- **Stops** (exit 1): a draft, a moved head, a base other than `main`, a conflict, a PR merged at
+- **Stops** (exit 1): a draft, a moved head, a base other than `main`, a release branch's landing
+  on `main` (`merge-when-green.mjs` merges it), a conflict, a PR merged at
   another head, or a check whose newest run failed, errored, timed out, failed to start, needs
   action or was cancelled.
 - **Waits**: while a check is queued, running or stale, or a check `main` requires has not
   reported, or mergeability is not yet computed.
 - **Holds**, a wait with a note: until each code-owned file (a rename's old path included) has its
   owner's approval at the head (the same rule as above: an approving review on the commit, or the
-  trusted `Maintainer review` comment), and until every CodeRabbit thread is answered. A thread is answered by a reply from a
+  trusted `Maintainer review` comment, unless someone other than its author edited it), and until every CodeRabbit thread is answered. A thread is answered by a reply from a
   member with write permission (not a bot) after CodeRabbit's last comment, or by CodeRabbit resolving it;
   a thread anyone else resolved without that reply is not answered. Findings CodeRabbit leaves
   only in its review body (nitpicks, outside-diff comments) are not seen: answer them anyway.
