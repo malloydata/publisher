@@ -29,15 +29,15 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { logger } from "../../src/logger";
-import { withStatementGate } from "../../src/service/duckdb_statement_gate";
+import { withStatementGate } from "../../src/service/duckdb/duckdb_statement_gate";
 import { toMalloyConfig } from "../../src/service/model/model_runtime";
 import { prepareAndRun } from "../../src/service/query/query_execution";
 import {
    nativePoolSize,
    sessionQueueDepthForTests,
-} from "../../src/service/statement_timing";
+} from "../../src/service/duckdb/statement_timing";
 // Installs the statement gate, as the server does at startup.
-import "../../src/service/connection";
+import "../../src/service/connections/connection";
 
 setDefaultTimeout(120_000);
 

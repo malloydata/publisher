@@ -10,7 +10,7 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import { getSchemasForConnection } from "../db_utils";
+import { getSchemasForConnection } from "../connections/db_utils";
 import { capturedNativeSchema } from "../materialization/run/database_native_types";
 import { readTableColumns } from "../materialization/run/database_column_read";
 import { readUpstreamSchemas } from "../materialization/run/upstream_schema_read";

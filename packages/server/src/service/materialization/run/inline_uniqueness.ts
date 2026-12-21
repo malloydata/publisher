@@ -30,7 +30,7 @@ import {
 import { readTableCollations } from "./database_column_read";
 import { mixedKeyTypes } from "./key_type_probe";
 import { logger } from "../../../logger";
-import { runInternalSQL } from "../../duckdb_lockdown";
+import { runInternalSQL } from "../../duckdb/duckdb_lockdown";
 import { recordKeyCheck } from "./run_telemetry";
 import { isActiveRun } from "./run_status";
 import type { Connection as MalloyConnection } from "@malloydata/malloy";

@@ -38,8 +38,8 @@ import type { components } from "../../../../api";
 import { logger } from "../../../../logger";
 import { recordAttributionSkipped } from "../run_telemetry";
 import { BilledReadNotCapturedError } from "../billed_read_error";
-import { escapeSQL } from "../../../duckdb_session_setup";
-import type { QueryMetadata } from "../../../query_metadata";
+import { escapeSQL } from "../../../duckdb/duckdb_session_setup";
+import type { QueryMetadata } from "../../../connections/query_metadata";
 import {
    bigQueryReadCost,
    resultRows,

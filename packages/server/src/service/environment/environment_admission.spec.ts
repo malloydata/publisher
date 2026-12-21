@@ -11,7 +11,7 @@ import {
    startMetricsHarness,
    type MetricsHarness,
 } from "../../test_helpers/metrics_harness";
-import { buildEnvironmentMalloyConfig } from "../connection";
+import { buildEnvironmentMalloyConfig } from "../connections/connection";
 import { Environment, resetAdmissionTelemetryForTesting } from "./environment";
 import type { PackageMemoryGovernor } from "../package/package_memory_governor";
 import { parsePackageName } from "../core/identity";

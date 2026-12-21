@@ -15,11 +15,14 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { Client } from "pg";
 import { installSettings } from "../../test_helpers/settings_env";
-import { EnvironmentPooledPostgresConnection } from "../connection";
-import { federateSourceForPassthrough } from "../dialects";
-import { POSTGRES } from "../dialects/postgres";
+import { EnvironmentPooledPostgresConnection } from "../connections/connection";
+import { federateSourceForPassthrough } from "../connections/types";
+import { POSTGRES } from "../connections/types/postgres";
 import { releaseAttachReservations } from "./duckdb_attach";
-import { runInternalSQL, runInternalStatement } from "../duckdb_lockdown";
+import {
+   runInternalSQL,
+   runInternalStatement,
+} from "../duckdb/duckdb_lockdown";
 import {
    createIsolatedBuildSession,
    wrapPassthrough,

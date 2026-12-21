@@ -21,7 +21,7 @@ import {
    type ForwardedCollations,
    RELAYED_COLUMNS_CUT,
    TOO_MANY_FIELD_PATHS,
-} from "../../../dialects/types";
+} from "../../../connections/types/types";
 import { quoteIdentifier, TablePath } from "../../../core/quoting";
 import { BACKSLASH, stringLiteral } from "../../domain/sql_literal";
 import {

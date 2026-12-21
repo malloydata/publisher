@@ -12,7 +12,7 @@ import {
    assertSafeEnvironmentPath,
    safeJoinUnderRoot,
 } from "../../path_safety";
-import { extractErrorDataFromError } from "../db_utils";
+import { extractErrorDataFromError } from "../connections/db_utils";
 import {
    CloneProgressReporter,
    cloneProgressLabel,

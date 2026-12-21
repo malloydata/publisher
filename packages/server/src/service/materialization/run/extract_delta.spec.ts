@@ -17,7 +17,7 @@ import type { PlannedExtract } from "../domain/extract_generation";
 import { checkExtractInstructions } from "../domain/extract_instructions";
 import type { ManifestEntry } from "../domain/types";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import * as connection from "../../connection";
+import * as connection from "../../connections/connection";
 import { tagCommitSql } from "../domain/extract_snapshots";
 import { type ExtractBuildContext } from "./extract_build";
 import { buildExtracts } from "../../../test_helpers/extract_builds";

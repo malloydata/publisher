@@ -9,14 +9,14 @@ import {
    Runtime,
    SingleConnectionRuntime,
 } from "@malloydata/malloy";
-import { EnvironmentPooledPostgresConnection } from "../../connection";
+import { EnvironmentPooledPostgresConnection } from "../../connections/connection";
 import { testFileURL } from "../../../test_helpers/test_file_url";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { Client as PgClient } from "pg";
 import { sharedCatalogIO } from "./collation/catalog_io";
 import { inMetadataLane } from "../../sessions/scope";
 import { installSettings } from "../../../test_helpers/settings_env";
-import { recordExtractBoundConnection } from "../../connection_type";
+import { recordExtractBoundConnection } from "../../connections/connection_type";
 import {
    CapabilityReadRound,
    fieldKey,

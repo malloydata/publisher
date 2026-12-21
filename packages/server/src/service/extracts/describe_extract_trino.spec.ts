@@ -15,12 +15,15 @@ import { DuckDBInstance } from "@duckdb/node-api";
 import type { Connection } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { components } from "../../api";
-import { recordConnectionType } from "../connection_type";
+import { recordConnectionType } from "../connections/connection_type";
 import { describeExtractColumns } from "./describe_extract";
 import { trinoOriginRead } from "../materialization/run/trino_origin_read";
-import { trinoRowStream } from "./trino_row_stream";
-import { stagedSelect, stageRows } from "./staged_origin_read";
-import { trinoQuery, trinoSessionOf } from "./trino_session";
+import { trinoRowStream } from "../materialization/run/trino_row_stream";
+import {
+   stagedSelect,
+   stageRows,
+} from "../materialization/run/staged_origin_read";
+import { trinoQuery, trinoSessionOf } from "../connections/types/trino_session";
 import type { PlannedExtract } from "../materialization/domain/extract_generation";
 import * as fs from "fs";
 import * as os from "os";

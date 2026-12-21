@@ -28,7 +28,7 @@
  * Effects: none of its own beyond its collaborators'.
  */
 
-import { connectionConfigNamed } from "../connection_type";
+import { connectionConfigNamed } from "../connections/connection_type";
 import { UPSTREAM_CHECK_INCOMPLETE } from "./domain/omitted_sources";
 import { mkSourceID, parseSourceID } from "../core/source_identity";
 import type { SimulatedBuild } from "./simulated_build";

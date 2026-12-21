@@ -11,13 +11,13 @@
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { components } from "../../../api";
 import type { ExtractDescribedColumn } from "../../extracts/extract_types";
-import { DUCKDB } from "../../dialects/duckdb";
-import { MYSQL } from "../../dialects/mysql";
-import { POSTGRES } from "../../dialects/postgres";
-import { DATABRICKS } from "../../dialects/databricks";
-import { SNOWFLAKE } from "../../dialects/snowflake";
-import { SQLSERVER } from "../../dialects/sqlserver";
-import { TRINO } from "../../dialects/trino";
+import { DUCKDB } from "../../connections/types/duckdb";
+import { MYSQL } from "../../connections/types/mysql";
+import { POSTGRES } from "../../connections/types/postgres";
+import { DATABRICKS } from "../../connections/types/databricks";
+import { SNOWFLAKE } from "../../connections/types/snowflake";
+import { SQLSERVER } from "../../connections/types/sqlserver";
+import { TRINO } from "../../connections/types/trino";
 import { quoteIdentifier } from "../../core/quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import type {

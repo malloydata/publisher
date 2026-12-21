@@ -77,13 +77,13 @@ import {
    managedSchemasOf,
    recordConnectionType,
    remoteConnectionTypeOf,
-} from "../connection_type";
+} from "../connections/connection_type";
 import {
    managedScopeOf,
    recordManagedScope,
-} from "../dialects/ducklake_catalog";
-import { boundCatalogReadsInParse } from "../managed_catalog_scope";
-import { serializeSQL } from "../single_select";
+} from "../connections/types/ducklake_catalog";
+import { boundCatalogReadsInParse } from "../connections/managed_catalog_scope";
+import { serializeSQL } from "../duckdb/single_select";
 import { testFileURL } from "../../test_helpers/test_file_url";
 import {
    ExtractBinder,

@@ -154,8 +154,8 @@ describe("only the address module produces an address", () => {
       // Each entry only leaves: the flip deleted the SQL address, and with
       // it addressing.ts's entry.
       expect([...callsOf("makeDigest").keys()].sort()).toEqual([
-         "service/connection.ts",
-         "service/secret_free_digest.ts",
+         "service/connections/connection.ts",
+         "service/connections/secret_free_digest.ts",
       ]);
    });
 });

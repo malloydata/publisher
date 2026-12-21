@@ -8,7 +8,7 @@
  * before that, the boundary, authorize and routing, stays with the caller.
  */
 
-import { noteQueryDialect } from "../statement_cancel";
+import { noteQueryDialect } from "../connections/statement_cancel";
 import { withSpan } from "../../telemetry";
 import { isRuntimeGivenError } from "../governance/givens";
 import {
@@ -38,7 +38,7 @@ import {
    QueryResourcesExhaustedError,
 } from "../../errors";
 import { isDuckDBOutOfMemory, isMissingFile } from "../../driver_errors";
-import { isDuckDBSpillRefusal } from "../duckdb_spill";
+import { isDuckDBSpillRefusal } from "../duckdb/duckdb_spill";
 import { redactSecrets } from "../../redaction";
 import { settings } from "../../settings";
 import {
@@ -59,18 +59,18 @@ import {
    stringifyQueryResponse,
    type QueryRowLimitSource,
 } from "./model_limits";
-import { type QueryMetadata } from "../query_metadata";
+import { type QueryMetadata } from "../connections/query_metadata";
 import {
    meterStatement,
    type MeteredSource,
    type PendingStatementUsage,
-} from "../statement_usage";
-import { type StatementTiming } from "../statement_timing";
+} from "../connections/statement_usage";
+import { type StatementTiming } from "../duckdb/statement_timing";
 import {
    beginStorageRead,
    storageReadStatsEnabled,
    type StorageReadOutcome,
-} from "../storage_read";
+} from "../duckdb/storage_read";
 
 /**
  * How a run meters its statement: where a statement on a connection name is

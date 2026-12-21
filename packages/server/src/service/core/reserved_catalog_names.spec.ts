@@ -8,7 +8,10 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import type { components } from "../../api";
 import { installSettings } from "../../test_helpers/settings_env";
-import { attachDuckLakeReadOnly, attachDuckLakeReadWrite } from "../connection";
+import {
+   attachDuckLakeReadOnly,
+   attachDuckLakeReadWrite,
+} from "../connections/connection";
 import {
    createIsolatedBuildSession,
    type IsolatedSessionConnection,

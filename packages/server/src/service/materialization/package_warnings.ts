@@ -34,7 +34,7 @@ import type {
    CheckedMaterialization,
    FreshnessCheckFinding,
 } from "./plan/freshness_checks";
-import { DUCKLAKE_DATA_INLINING_ON } from "../dialects/ducklake_inlining";
+import { DUCKLAKE_DATA_INLINING_ON } from "../connections/types/ducklake_inlining";
 import { CronEvaluator } from "./run/cron_evaluator";
 import type { Binding } from "./domain/binding";
 import type { PlannedExtract } from "./domain/extract_generation";

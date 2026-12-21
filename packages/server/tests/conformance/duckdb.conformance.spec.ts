@@ -34,7 +34,7 @@ import {
    tableCommentSql,
    transactionalSwapSql,
 } from "../../src/service/materialization/run/warehouse_sql";
-import { sqlOf } from "../../src/service/dialects/sql";
+import { sqlOf } from "../../src/service/materialization/run/sql";
 
 import { readTargetContainer } from "../../src/service/materialization/run/target_container_read";
 

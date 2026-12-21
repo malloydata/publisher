@@ -2,9 +2,9 @@
 id: duckdb-lockdown
 paths:
   - "packages/server/src/service/duckdb_*.ts"
-  - "packages/server/src/service/dialects/**"
+  - "packages/server/src/service/connections/types/**"
   - "packages/server/src/service/admin/catalog_admin.ts"
-  - "packages/server/src/service/connection.ts"
+  - "packages/server/src/service/connections/connection.ts"
   - "packages/server/src/service/materialization/run/**"
 ---
 <!--

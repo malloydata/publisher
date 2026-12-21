@@ -19,7 +19,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { Client } from "pg";
 import type { components } from "../../api";
-import { DEFAULT_METADATA_SCHEMA } from "../dialects/ducklake";
+import { DEFAULT_METADATA_SCHEMA } from "../connections/types/ducklake";
 import { Environment } from "./environment";
 
 type ApiConnection = components["schemas"]["Connection"];

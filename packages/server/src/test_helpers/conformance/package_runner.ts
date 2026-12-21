@@ -40,7 +40,7 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    hardCloseOutcome,
    hardCloseWhenIdle,
-} from "../../service/duckdb_hard_close";
+} from "../../service/duckdb/duckdb_hard_close";
 import type { ColumnContract } from "../../service/materialization/domain/column_contract";
 import { type GivenValue } from "@malloydata/malloy";
 import * as fs from "fs";

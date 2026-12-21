@@ -49,7 +49,7 @@ import {
    snowflakeStateInMessage,
 } from "../../../driver_errors";
 import { errMessage } from "../../../utils";
-import { isDuckDBSpillRefusal } from "../../duckdb_spill";
+import { isDuckDBSpillRefusal } from "../../duckdb/duckdb_spill";
 import {
    HostSuppliedWrongTierError,
    strictMissSourceId,

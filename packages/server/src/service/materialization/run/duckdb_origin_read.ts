@@ -21,7 +21,7 @@
  */
 
 import type { components } from "../../../api";
-import { type DuckdbType, parseDuckdbType } from "../../extracts/duckdb_type";
+import { type DuckdbType, parseDuckdbType } from "../domain/duckdb_type";
 import {
    castHead,
    type ExtractDescribedColumn,

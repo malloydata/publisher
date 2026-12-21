@@ -51,34 +51,34 @@ import {
    isDatabaseStatementTimeout,
    runWithQueryTimeout,
 } from "../service/query/query_timeout";
-import { raceStatementAbort } from "../service/statement_cancel";
+import { raceStatementAbort } from "../service/connections/statement_cancel";
 import {
    type AccessIdentity,
    withAccessRecord,
 } from "../service/governance/access_record";
-import { testConnectionConfig } from "../service/connection";
+import { testConnectionConfig } from "../service/connections/connection";
 import {
    connectionDialectOf,
    registeredConnectionType,
-} from "../service/dialects";
+} from "../service/connections/types";
 import {
    toPublicConnection,
    toPublicConnections,
-} from "../service/connection_public_view";
+} from "../service/connections/connection_public_view";
 import {
    PACKAGE_SANDBOX_CONNECTION,
    validateConnectionSqlFields,
    validateDuckdbApiSurface,
    validateReservedAttachNames,
-} from "../service/connection_config";
-import { managedReadSchemas } from "../service/connection_type";
+} from "../service/connections/connection_config";
+import { managedReadSchemas } from "../service/connections/connection_type";
 import {
    managedCatalogMessage,
    managedCatalogRefusal,
    managedTablePathRefusal,
    withoutCatalogSuggestions,
-} from "../service/managed_catalog_scope";
-import { assertSingleSelect } from "../service/single_select";
+} from "../service/connections/managed_catalog_scope";
+import { assertSingleSelect } from "../service/duckdb/single_select";
 import {
    assertNotDeclaredTarget,
    MANAGED_DIALECT,
@@ -100,8 +100,8 @@ import {
    responseBytes,
    usageCatalog,
    type PendingStatementUsage,
-} from "../service/statement_usage";
-import { ConnectionService } from "../service/connection_service";
+} from "../service/connections/statement_usage";
+import { ConnectionService } from "../usecases/connections";
 import {
    type ColumnCollations,
    driverStatements,
@@ -110,7 +110,7 @@ import {
    readTableStats,
    statsCountRows,
 } from "../service/materialization";
-import type { ForwardedCollations } from "../service/dialects/types";
+import type { ForwardedCollations } from "../service/connections/types/types";
 import { duckdbTablePathLiteral, TablePath } from "../service/core/quoting";
 import {
    columnsOfSchema,
@@ -120,7 +120,7 @@ import {
    getSchemasForConnection,
    listTablesForSchema,
    validateAzureUrl,
-} from "../service/db_utils";
+} from "../service/connections/db_utils";
 import {
    mergeQueryMetadata,
    mintCorrelationId,
@@ -129,7 +129,7 @@ import {
    queryMetadataViolations,
    type QueryClass,
    type QueryMetadata,
-} from "../service/query_metadata";
+} from "../service/connections/query_metadata";
 import type { Environment } from "../service/environment/environment";
 import type { QuerySlotHandle } from "../service/query/query_concurrency";
 import type { ConnectionAdmin } from "../service/server_root/environment_ports";
@@ -143,7 +143,7 @@ import {
    parsePackageName,
    VersionRef,
 } from "../service/core/identity";
-import { withPackageSandboxUse } from "../service/package_sandbox_use";
+import { withPackageSandboxUse } from "../service/duckdb/package_sandbox_use";
 import { columnNamed } from "../service/materialization/domain/column_diff";
 
 type ApiConnection = components["schemas"]["Connection"];

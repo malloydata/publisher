@@ -66,7 +66,7 @@ import {
    QuerySlots,
 } from "../service/query/query_concurrency";
 import { RetrievalRegistry } from "../retrieval/registry";
-import { nativePoolSize } from "../service/statement_timing";
+import { nativePoolSize } from "../service/duckdb/statement_timing";
 import { RetrievalService } from "../retrieval/service";
 import { QueryUseCase } from "../usecases/query";
 import { getModelForQuery } from "../mcp/handler_utils";
@@ -85,16 +85,16 @@ import {
    observeDuckDBInstances,
    observeDuckDBMemory,
 } from "../duckdb_instance_metrics";
-import { readDuckDBMemory } from "../service/duckdb_instance_memory";
+import { readDuckDBMemory } from "../service/duckdb/duckdb_instance_memory";
 import {
    dbDuckDBInternalsMatch,
    openDuckDBInstancesByOwner,
-} from "../service/duckdb_instance_sharing";
-import { abandonedDuckDBInstanceCount } from "../service/duckdb_hard_close";
+} from "../service/duckdb/duckdb_instance_sharing";
+import { abandonedDuckDBInstanceCount } from "../service/duckdb/duckdb_hard_close";
 import {
    removeAbandonedInstanceDirectories,
    removeRetiredSharedSecretDirectory,
-} from "../service/duckdb_lockdown";
+} from "../service/duckdb/duckdb_lockdown";
 import { EnvironmentStore } from "../service/server_root/environment_store";
 import { assertSyncConfig } from "../service/ingest/child_transport";
 import { prepareWorkDir } from "../service/ingest/work_dir";
@@ -115,7 +115,7 @@ import {
    flushDuckDBAllocator,
    openSqueezeTargets,
    releaseDuckDBMemory,
-} from "../service/duckdb_memory_release";
+} from "../service/duckdb/duckdb_memory_release";
 import {
    backgroundWorkInFlight,
    trackBackgroundWork,

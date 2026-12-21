@@ -11,7 +11,7 @@ import {
    assertSafeEnvironmentPath,
    safeJoinUnderRoot,
 } from "../../path_safety";
-import { assertGoogleCredentialsIsNotADirectory } from "../google_credentials";
+import { assertGoogleCredentialsIsNotADirectory } from "../connections/google_credentials";
 import {
    asFetchFailure,
    folderKeyPrefix,

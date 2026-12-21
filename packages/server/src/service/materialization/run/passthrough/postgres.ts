@@ -39,7 +39,7 @@
 
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import { logger } from "../../../../logger";
-import { escapeSQL } from "../../../duckdb_session_setup";
+import { escapeSQL } from "../../../duckdb/duckdb_session_setup";
 import { quoteIdentifier } from "../../../core/quoting";
 import { STORAGE_DIALECT } from "../../domain/dialect";
 import { errorCodeOf } from "../../../../error_code";

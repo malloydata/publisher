@@ -49,7 +49,10 @@ import {
    type TextComparison,
    textCastFix,
 } from "./extract_types";
-import { type DatabricksType, parseDatabricksType } from "./databricks_type";
+import {
+   type DatabricksType,
+   parseDatabricksType,
+} from "../materialization/domain/databricks_type";
 
 /** `t` written back as Databricks writes it, for an origin type in a message. */
 function typeText(t: DatabricksType): string {

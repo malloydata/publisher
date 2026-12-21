@@ -57,7 +57,7 @@ import {
    stagingNamesOf,
 } from "./build_table_names";
 import { transactionalSwapSql } from "./warehouse_sql";
-import { runAsInternalStatement } from "../../duckdb_lockdown";
+import { runAsInternalStatement } from "../../duckdb/duckdb_lockdown";
 import { enterSessionScope, withCancelSignal } from "../../sessions/scope";
 import { ContainerNotFoundError } from "../../../errors";
 import {

@@ -118,7 +118,7 @@ import type {
    PlannedExtract,
 } from "../domain/extract_generation";
 import { checkExtractInstructions } from "../domain/extract_instructions";
-import { MAIN_ONLY, managedSchemasOf } from "../../connection_type";
+import { MAIN_ONLY, managedSchemasOf } from "../../connections/connection_type";
 import {
    indexBoundLedger,
    incrementalRunContext,
@@ -144,7 +144,7 @@ import {
 import { interruptedByShutdown, isActiveRun, outcomeFor } from "./run_status";
 import { packageRelativeRun, withPackageScope } from "./build_upstreams";
 import { recordSweptRuns, tallySources } from "./run_telemetry";
-import type { QueryContext } from "../../query_metadata";
+import type { QueryContext } from "../../connections/query_metadata";
 import { packageOwner } from "./table_mark_sql";
 import { Reclaimer, RENAMED_TABLES_KEY } from "./reclaimer";
 import { RunLifecycle } from "./run_lifecycle";

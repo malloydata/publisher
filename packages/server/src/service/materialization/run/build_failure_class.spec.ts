@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { MalloyError } from "@malloydata/malloy";
-import { markDuckDBSpillRefusal } from "../../duckdb_spill";
+import { markDuckDBSpillRefusal } from "../../duckdb/duckdb_spill";
 import { describe, expect, it } from "bun:test";
 import * as os from "os";
 import * as path from "path";

@@ -52,7 +52,7 @@ import {
    parseSuppliedQueryMetadata,
    type QueryClass,
    type QueryMetadata,
-} from "../service/query_metadata";
+} from "../service/connections/query_metadata";
 import type { VersionRef } from "../service/core/identity";
 import { resolveQueryModel, runModelQuery } from "./run_model_query";
 import { assertAnnotationsWithinLimits } from "../service/compile/annotation_size";

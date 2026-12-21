@@ -43,7 +43,7 @@ import {
    assertTimezoneReads,
    type ExtractQueryTarget,
 } from "../extracts/extract_query_checks";
-import { DUCKLAKE_CATALOG_UNAVAILABLE } from "../ducklake_catalog_unavailable";
+import { DUCKLAKE_CATALOG_UNAVAILABLE } from "../duckdb/ducklake_catalog_unavailable";
 import {
    EMPTY_BUILD_MANIFEST,
    type GivenValue,
@@ -170,9 +170,12 @@ import {
    type PreparedRun,
    type StatementUsageHook,
 } from "./query_execution";
-import { responseBytes } from "../statement_usage";
+import { responseBytes } from "../connections/statement_usage";
 import { type CallerRegion } from "../governance/caller_joins";
-import type { ModelQueryMetadataInput, QueryMetadata } from "../query_metadata";
+import type {
+   ModelQueryMetadataInput,
+   QueryMetadata,
+} from "../connections/query_metadata";
 import {
    BuildQueryCallerDependentError,
    type GovernRequest,

@@ -20,14 +20,14 @@ import {
    refused,
    typeTable,
 } from "../../test_helpers/conformance/dialect_describe";
-import { recordConnectionType } from "../connection_type";
+import { recordConnectionType } from "../connections/connection_type";
 import {
    describeExtractColumns,
    type ExtractDescription,
 } from "./describe_extract";
 import { extractQueryOf } from "../../test_helpers/extract_query";
 import { duckdbFileReadIn } from "./duckdb_describe";
-import { parseDuckdbType } from "./duckdb_type";
+import { parseDuckdbType } from "../materialization/domain/duckdb_type";
 
 describe("parseDuckdbType", () => {
    it("reads nested, parameterized and multi-word types", () => {

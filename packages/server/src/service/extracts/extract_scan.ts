@@ -75,7 +75,7 @@ import {
 } from "../materialization/domain/freshness";
 import type { ExtractPackageWindowMax } from "../materialization/domain/extract_generation";
 import { identifier, stringLiteral } from "../core/malloy_text";
-import type { QueryMetadata } from "../query_metadata";
+import type { QueryMetadata } from "../connections/query_metadata";
 import { readQueryMetadataGroup } from "../materialization/domain/query_metadata_group";
 import {
    type PackageManifestRead,

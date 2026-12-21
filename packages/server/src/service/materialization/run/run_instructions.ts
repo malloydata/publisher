@@ -25,7 +25,7 @@ import {
    contractKeyName,
    servableContract,
 } from "../domain/column_contract";
-import { PACKAGE_SANDBOX_CONNECTION } from "../../connection_config";
+import { PACKAGE_SANDBOX_CONNECTION } from "../../connections/connection_config";
 import { pastDeclaredWindow } from "./freshness_stamp";
 import type { PersistSource } from "@malloydata/malloy";
 import * as path from "path";

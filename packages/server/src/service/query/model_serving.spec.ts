@@ -39,7 +39,7 @@ import {
 } from "../inputs/binding_check";
 import { resetMaterializationTelemetryForTesting } from "../../materialization_metrics";
 import { startMetricsHarness } from "../../test_helpers/metrics_harness";
-import { DuckLakeCatalogUnavailableError } from "../ducklake_catalog_unavailable";
+import { DuckLakeCatalogUnavailableError } from "../duckdb/ducklake_catalog_unavailable";
 import {
    ModelServing,
    type ModelServingHost,

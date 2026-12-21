@@ -7,13 +7,13 @@ import * as path from "path";
 import {
    deadInstanceClosed,
    installDuckDBHardClose,
-} from "../service/duckdb_hard_close";
+} from "../service/duckdb/duckdb_hard_close";
 import {
    type DuckDBIsolationScope,
    installDuckDBInstanceSharing,
    withDuckDBIsolationScope,
-} from "../service/duckdb_instance_sharing";
-import { installDuckDBStatementGate } from "../service/duckdb_statement_gate";
+} from "../service/duckdb/duckdb_instance_sharing";
+import { installDuckDBStatementGate } from "../service/duckdb/duckdb_statement_gate";
 import { kill } from "./duckdb_fatal_fake";
 
 type Handle = {

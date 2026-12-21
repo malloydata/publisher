@@ -13,7 +13,7 @@ import {
 } from "../llm/embedding_provider";
 // Shared with the package index so a query is humanized the same way
 // whichever index answers it.
-import { isRecordColumnType } from "../../service/record_column_type";
+import { isRecordColumnType } from "../../service/connections/record_column_type";
 import { humanizeName } from "./embedding_index";
 import {
    PROVIDER_FAILURE_COOLDOWN_MS,

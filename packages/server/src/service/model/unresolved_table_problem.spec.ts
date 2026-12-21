@@ -23,7 +23,7 @@ import { installSettings } from "../../test_helpers/settings_env";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { testFileURL } from "../../test_helpers/test_file_url";
 import { MalloyError } from "@malloydata/malloy";
-import { buildEnvironmentMalloyConfig } from "../connection";
+import { buildEnvironmentMalloyConfig } from "../connections/connection";
 import { Environment } from "../environment/environment";
 import { explainUnresolvedTables } from "./unresolved_table_problem";
 

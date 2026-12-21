@@ -47,25 +47,25 @@ import { rawSQL } from "../../test_helpers/ducklake_fake";
 import { startMetricsHarness } from "../../test_helpers/metrics_harness";
 import { resetInstrumentsForTesting } from "../../telemetry";
 import { installSettings } from "../../test_helpers/settings_env";
-import { buildEnvironmentMalloyConfig } from "../connection";
-import { isDuckLakeCatalogUnavailable } from "../ducklake_catalog_unavailable";
-import * as hardClose from "../duckdb_hard_close";
-import * as lockdown from "../duckdb_lockdown";
+import { buildEnvironmentMalloyConfig } from "../connections/connection";
+import { isDuckLakeCatalogUnavailable } from "../duckdb/ducklake_catalog_unavailable";
+import * as hardClose from "../duckdb/duckdb_hard_close";
+import * as lockdown from "../duckdb/duckdb_lockdown";
 import {
    abandonedDuckDBInstanceCount,
    deadInstanceClosed,
    isInvalidatedDuckDBConnection,
    resetDuckDBDeathForTests,
-} from "../duckdb_hard_close";
-import * as sharing from "../duckdb_instance_sharing";
+} from "../duckdb/duckdb_hard_close";
+import * as sharing from "../duckdb/duckdb_instance_sharing";
 import {
    type DuckDBIsolationScope,
    setDuckDBLockedReopenWaitMsForTesting,
    withDuckDBIsolationScope,
    heldDownConnections,
    resetHeldDownConnectionsForTests,
-} from "../duckdb_instance_sharing";
-import * as sessionSetup from "../duckdb_session_setup";
+} from "../duckdb/duckdb_instance_sharing";
+import * as sessionSetup from "../duckdb/duckdb_session_setup";
 import { classifyBuildError } from "../materialization/run/build_failure_class";
 import { Package } from "../package/package";
 import { mapRunError } from "./query_execution";

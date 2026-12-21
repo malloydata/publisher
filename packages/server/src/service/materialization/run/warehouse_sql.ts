@@ -19,7 +19,7 @@
  * dialect, in `dialect_statements.golden.json`.
  */
 
-import { sqlOf } from "../../dialects/sql";
+import { sqlOf } from "./sql";
 import type {
    CatalogBatch,
    CatalogTable,
@@ -32,9 +32,9 @@ import type {
    StatsRead,
    SwapNames,
    SwapStatements,
-} from "../../dialects/sql/port";
-import { field } from "../../dialects/sql/port";
-import { snowflakeScriptingBlock } from "../../dialects/sql/snowflake";
+} from "./sql/port";
+import { field } from "./sql/port";
+import { snowflakeScriptingBlock } from "./sql/snowflake";
 import { fromSubselect, plainSubselect, type SqlSubselect } from "../subselect";
 import {
    deltaPredicate,
@@ -49,23 +49,20 @@ import {
 import { PG_COLLATION_IDENTITY } from "../domain/collation";
 import { capabilitiesOf } from "../domain/dialect";
 
-export { catalogInstant, catalogNumber, field } from "../../dialects/sql/port";
+export { catalogInstant, catalogNumber, field } from "./sql/port";
 export type {
    CatalogBatch,
    CatalogTable,
    NativeColumn,
    StatsNumbers,
-} from "../../dialects/sql/port";
-export { BIGQUERY_COST_COLUMNS } from "../../dialects/sql/bigquery";
-export {
-   duckdbNameMatch,
-   duckdbStorageEstimateRead,
-} from "../../dialects/sql/duckdb";
+} from "./sql/port";
+export { BIGQUERY_COST_COLUMNS } from "./sql/bigquery";
+export { duckdbNameMatch, duckdbStorageEstimateRead } from "./sql/duckdb";
 export {
    snowflakeCostSQL,
    snowflakeScriptingBlock,
    snowflakeSetQueryTagStatement,
-} from "../../dialects/sql/snowflake";
+} from "./sql/snowflake";
 
 // ---------------------------------------------------------------------------
 // String literals.

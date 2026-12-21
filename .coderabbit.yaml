@@ -232,9 +232,9 @@ knowledge_base:
       - files: "docs/migrations.md,docs/local-state.md"
         applyTo: "packages/server/src/storage/**,packages/server/src/service/package/load/**"
       - files: "docs/connections.md"
-        applyTo: "packages/server/src/service/connection*.ts,packages/server/src/service/dialects/**"
+        applyTo: "packages/server/src/service/connections/connection*.ts,packages/server/src/service/connections/types/**"
       - files: "docs/ducklake.md"
-        applyTo: "packages/server/src/service/dialects/ducklake*.ts"
+        applyTo: "packages/server/src/service/connections/types/ducklake*.ts"
       - files: "docs/extracts.md"
         applyTo: "packages/server/src/service/extracts/**"
       # Who may query, and which rows.

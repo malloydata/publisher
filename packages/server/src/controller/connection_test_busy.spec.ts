@@ -8,8 +8,8 @@ import {
    databaseBusyMarker,
    internalErrorToHttpError,
 } from "../errors";
-import { EnvironmentPooledPostgresConnection } from "../service/connection";
-import { EnvironmentSQLServerConnection } from "../service/sqlserver_connection";
+import { EnvironmentPooledPostgresConnection } from "../service/connections/connection";
+import { EnvironmentSQLServerConnection } from "../service/connections/sqlserver_connection";
 import type { ConnectionAdmin } from "../service/server_root/environment_ports";
 import { fakeOf } from "../test_helpers/store_fakes";
 import { ConnectionController } from "./connection.controller";

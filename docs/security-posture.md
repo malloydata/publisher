@@ -356,7 +356,7 @@ Concretely:
   functions other than `range`, `generate_series` and `unnest` are refused, as is a table name that is a
   path, glob or DuckDB catalog name however it is qualified; on a local data path its file allowlist
   is those schemas' files, as its secret is scoped elsewhere; and its schema listing
-  shows only `main` and the listed schemas (`packages/server/src/service/managed_catalog_scope.ts`). DuckDB and DuckLake
+  shows only `main` and the listed schemas (`packages/server/src/service/connections/managed_catalog_scope.ts`). DuckDB and DuckLake
   offer no attach option that hides a schema, the metadata, file statistics or inlined rows from a
   read-only attach, so this check is the control. A storage destination's own session still reads
   every schema.
@@ -634,7 +634,7 @@ specific environment, and none returns the whole set.
 Caller SQL reaches DuckDB (a raw `sqlQuery`, on the package sandbox too), and so does model text
 (`duckdb.sql(...)`, `duckdb.table(...)`). Every DuckDB instance Publisher creates now runs under one
 of two policies, chosen by what the instance legitimately needs
-(`packages/server/src/service/duckdb_lockdown.ts`):
+(`packages/server/src/service/duckdb/duckdb_lockdown.ts`):
 
 | Instance                                                                  | Policy                                                                                                                       |
 | ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
