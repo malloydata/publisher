@@ -288,8 +288,10 @@ export function hasDltImage(sha, cwd = process.cwd()) {
     throw new Error(`${sha} is not a commit in this checkout`);
   }
   return (
-    git(["ls-tree", "--name-only", sha, "--", DLT_IMAGE_FILE], cwd).trim() !==
-    ""
+    git(
+      ["ls-tree", "--full-tree", "--name-only", sha, "--", DLT_IMAGE_FILE],
+      cwd,
+    ).trim() !== ""
   );
 }
 

@@ -358,6 +358,8 @@ describe("hasDltImage", () => {
     });
     expect(hasDltImage(before, dir)).toBe(false);
     expect(hasDltImage(after, dir)).toBe(true);
+    // A path given to ls-tree is read from the working directory unless the whole tree is listed.
+    expect(hasDltImage(after, path.join(dir, "packages"))).toBe(true);
   });
 
   it("throws for a sha that is not a commit here, so it cannot read as no image", () => {

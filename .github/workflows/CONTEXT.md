@@ -639,9 +639,10 @@ was staged).
   Docker Hub page, and required: `stage-draft` waits on it, so a failed build leaves no draft or
   tag. `publish-docker` tags it `<version>-dlt`, from this job's digest on a fresh release and from
   the tag's record (`image-dlt`) on a resume, verifying both images before any tag moves; no
-  floating tag names it. It runs only when the plan's `dlt_image` is true: for a fresh plan, a fact
+  floating tag names it. It runs only on a fresh release whose plan has `dlt_image` true, a fact
   about the commit (it has `docker/dlt/publisher-dlt-supervisor`, and an older commit has no target
-  to build); for a resume, whether the record names a -dlt image. `record.mjs tag` refuses a missing
+  to build); on a resume, `dlt_image` says whether the record names a -dlt image, which is what
+  `publish-docker` reads. `record.mjs tag` refuses a missing
   -dlt digest unless the plan says the commit predates the image.
 - **`stage-draft`** creates the draft GitHub Release with the tarballs, the plan and the notes as
   assets, and outputs its id.
