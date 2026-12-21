@@ -37,10 +37,10 @@
 //        refused) or a person added the PLATFORM_LABEL, PLATFORM_CHECK passed AT
 //        THE PINNED HEAD. The label is display only: one the workflow failed to
 //        write, or a person removed, skips nothing. The suite runs once per
-//        flagged PR, on its reviewed head: this is run once the head is
-//        reviewed, and with no run at the pinned head it dispatches
+//        flagged PR, on its reviewed head: with the review marker for the pinned
+//        head present (newestMarker, full sha) and no run there, it dispatches
 //        PLATFORM_WORKFLOW on the PR's branch at the pin, beside the head's
-//        Linux CI, and waits, timed out `--wait-timeout` after the dispatch if
+//        Linux CI (without the marker, once the merge needs it), and waits, timed out `--wait-timeout` after the dispatch if
 //        no run starts. A push voids the review and so the run; a pass at an
 //        older head counts for nothing;
 //      - into `release/<minor>`: no human approval. The independent reviewer's
@@ -719,21 +719,36 @@ function platformReason({ gh, pr, platformMatch }) {
 
 /**
  * The platform run to dispatch at the pin, or null: a flagged PR into main
- * still open at the pinned head with no run there. merge-when-green.mjs is run
- * once the head is reviewed, so the suite starts then, beside the head's Linux
- * CI, rather than after it. Anything unreadable here is left to decide(),
- * which refuses on it.
+ * still open at the pinned head, reviewed there, with no run there. The
+ * review is the independent reviewer's marker: the newest `review` marker
+ * naming the head passes, and one names the full sha. So the suite starts
+ * once the head is reviewed, beside its Linux CI, and never spends a macOS
+ * slot on an unreviewed head. Anything unreadable here is left to decide(),
+ * which refuses on it; without a marker the run is dispatched when the merge
+ * needs it, after Linux.
  */
-function platformAtPin({ gh, pr, pinned, base, platformMatch }) {
+function platformAtPin({ gh, pr, pinned, base, platformMatch, env }) {
   try {
     const now = view(gh, pr, "state,headRefOid,baseRefName,headRefName,isCrossRepository");
     if (now.state !== "OPEN" || now.headRefOid !== pinned || now.baseRefName !== base) return null;
     if (isReleaseBranch(now.baseRefName) || isLanding(now)) return null;
     const why = platformReason({ gh, pr, platformMatch });
-    return why ? (platformDecision({ gh, pinned, now, why })?.dispatch ?? null) : null;
+    if (!why || !reviewedAt({ gh, pr, pinned, env })) return null;
+    return platformDecision({ gh, pinned, now, why })?.dispatch ?? null;
   } catch {
     return null;
   }
+}
+
+/** Whether the independent reviewer's newest `review` marker naming `pinned` passes, one naming it in full. */
+function reviewedAt({ gh, pr, pinned, env }) {
+  const comments = markerSource(gh, pr, env);
+  const canWrite = writeAccess(gh);
+  const passes = (list) => newestMarker({ kind: "review", head: pinned, comments: list, canWrite, env })?.verdict === "pass";
+  // The full sha, as markers name it (#2959): a pass among the comments that
+  // name it in full, and nothing newer voiding it.
+  const full = (comments ?? []).filter((c) => String(c.body ?? "").includes(`@${pinned}`));
+  return passes(comments) && passes(full);
 }
 
 /**
@@ -1194,7 +1209,7 @@ export async function mergeWhenGreen({
   const dispatched = new Map();
   // A flagged PR's platform run starts at the pin, beside its Linux CI.
   for (const pr of dryRun ? [] : prs) {
-    const d = platformAtPin({ gh, pr, pinned: pinned.get(pr), base, platformMatch });
+    const d = platformAtPin({ gh, pr, pinned: pinned.get(pr), base, platformMatch, env });
     if (!d) continue;
     const w = gh(["workflow", "run", d.workflow, "--ref", d.ref]);
     if (w.status === 0) {

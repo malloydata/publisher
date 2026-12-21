@@ -49,10 +49,10 @@ integration and scaffolder e2e suites. Its callers pick one of two shapes with i
   `workflow_dispatch` against any ref, on a push to `release/**` whose coalesced diff (from the last
   push run's commit) the shared rule matches. On a PR into `main` it never runs on a push: its
   `select` job labels a ready PR whose diff the rule matches `cross-platform`, for display only, and
-  the suite runs once per flagged PR, on its reviewed head. `merge-when-green.mjs`, run once the
-  head is reviewed, runs the same rule on the diff at the pinned head and, with no run of
-  `Platform: (macOS, Windows)` on that commit, dispatches the workflow on the PR's branch at the
-  pin, beside that head's Linux CI. It refuses the merge unless the check passes there (a pass at an
+  the suite runs once per flagged PR, on its reviewed head. `merge-when-green.mjs` runs the same
+  rule on the diff at the pinned head and, with no run of `Platform: (macOS, Windows)` on that
+  commit, dispatches the workflow on the PR's branch: at the pin, beside that head's Linux CI, when
+  the review marker names the full pinned sha, otherwise once Linux passes. It refuses the merge unless the check passes there (a pass at an
   older head counts for nothing; a diff the rule cannot read is refused). The rule is data, `scripts/ci/cross-platform-rules.json`:
   path globs, and patterns matched against the changed lines of code files (paths as text, file
   URLs, links, processes and signals, permissions, renames and syncs, DuckDB `ATTACH`, wall-clock

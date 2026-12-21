@@ -11,10 +11,10 @@
 # - A pull request into main: the `select` job runs the rule over a ready
 #   PR's diff and labels a match `cross-platform`, for display only. The
 #   suite does NOT run on the PR's pushes: it runs once per flagged PR, on its
-#   reviewed head. merge-when-green.mjs, run once the head is reviewed, runs
-#   the same rule on the diff at its pinned head and, with no run of `Cross
-#   Platform Tests / Platform: (macOS, Windows)` there, dispatches this
-#   workflow on the PR's branch at once, beside that head's Linux CI; it
+#   reviewed head. merge-when-green.mjs runs the same rule on the diff at its
+#   pinned head and, with no run of `Cross Platform Tests / Platform: (macOS,
+#   Windows)` there, dispatches this workflow on the PR's branch: at the pin,
+#   beside that head's Linux CI, once the review marker names the head; it
 #   refuses the merge until that check passes on that commit. Removing the
 #   label opts nothing out. A draft is not labelled. No job here needs a
 #   write credential beyond the label: the dispatch comes from

@@ -529,11 +529,12 @@ DuckDB `ATTACH`, wall-clock limits; each rule names the release-gate failures it
 - **A PR into `main`.** The workflow's `select` job labels a ready PR whose diff the rule matches
   `cross-platform`, for display only: removing the label opts nothing out, and a person may add it
   to ask for the run. The macOS and Windows suite does not run on the PR's pushes. It runs once per
-  flagged PR, on its reviewed head: `merge-when-green.mjs`, run once the head is reviewed, pins it,
-  runs the same rule on the PR's diff (refusing the merge when it cannot), and for a match or a
-  label finds `Cross Platform Tests / Platform: (macOS, Windows)` on that commit. With none, it
-  dispatches `cross-platform-nightly.yml` on the PR's branch at the pin, beside that head's Linux
-  CI, and waits, timing out `--wait-timeout` after the dispatch if no run starts. A push voids the
+  flagged PR, on its reviewed head: `merge-when-green.mjs` pins the head, runs the same rule on the
+  PR's diff (refusing the merge when it cannot), and for a match or a label finds
+  `Cross Platform Tests / Platform: (macOS, Windows)` on that commit. With none, it dispatches
+  `cross-platform-nightly.yml` on the PR's branch: at the pin, beside that head's Linux CI, when the
+  independent reviewer's `review` pass marker names the full pinned sha, and otherwise once Linux
+  passes, so an unreviewed head never takes a macOS slot early. It then waits, timing out `--wait-timeout` after the dispatch if no run starts. A push voids the
   review, and so the run; it merges only on a pass at the pinned head, refuses on a failure (a
   cancelled run included), and a pass at an older head counts for nothing. The label, the check's name and its verdict on one commit are `markers.mjs`'s
   (`PLATFORM_LABEL`, `PLATFORM_CHECK`, `platformAtHead`, through the shared `checksVerdict`). A

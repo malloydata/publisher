@@ -1548,9 +1548,10 @@ describe("a PR into main labelled cross-platform", () => {
     expect(r.result.merged).toEqual([7]);
   });
 
-  it("dispatches at the pin, beside the head's Linux CI, not after it", async () => {
+  it("dispatches at the pin, beside the head's Linux CI, not after it, once the head is reviewed", async () => {
     let rounds = 0;
-    const r = await run({ ...labelled, checks: [{ name: "ci", bucket: "pending" }] }, {
+    const comments = [member(`<!-- review: pass @${HEAD} tier: medium checks: drift=pass -->`)];
+    const r = await run({ ...labelled, comments, checks: [{ name: "ci", bucket: "pending" }] }, {
       afterSleep: (fx) => {
         rounds++;
         if (rounds === 2) fx.platform = { [HEAD]: [["5", "in_progress", ""]] };
@@ -1562,6 +1563,29 @@ describe("a PR into main labelled cross-platform", () => {
     expect(r.lines).toContain("7: dispatched cross-platform-nightly.yml on fix/x at the pin");
     expect(r.lines.indexOf("at the pin")).toBeLessThan(r.lines.indexOf("required checks pending"));
     expect(r.result.merged).toEqual([7]);
+  });
+
+  it("dispatches nothing at the pin without a passing review marker naming the full head", async () => {
+    for (const comments of [
+      [],
+      [member(`<!-- review: pass @${HEAD.slice(0, 10)} -->`)],
+      [member(`<!-- review: pass @${OLD} -->`)],
+      [member(`<!-- review: pass @${HEAD} -->`), member(`<!-- review: fail @${HEAD} -->`)],
+    ]) {
+      let rounds = 0;
+      const r = await run({ ...labelled, comments, checks: [{ name: "ci", bucket: "pending" }] }, {
+        afterSleep: (fx) => {
+          rounds++;
+          if (rounds === 2) fx.checks = pass;
+          if (rounds === 4) fx.platform = { [HEAD]: [passed] };
+        },
+      });
+      expect(r.lines).not.toContain("at the pin");
+      // The merge still needs the run: dispatched once Linux passed.
+      expect(r.dispatches).toHaveLength(1);
+      expect(r.lines.indexOf("dispatched")).toBeGreaterThan(r.lines.indexOf("required checks pending"));
+      expect(r.result.merged).toEqual([7]);
+    }
   });
 
   it("dispatches nothing at the pin when a run is already at the head, or the diff is unflagged", async () => {
