@@ -34,12 +34,13 @@ larger ones.
   and any finding becomes a follow-up PR (retro, Kyle).
 - 2026-12-21: one cross-platform matcher (rules file) for both lanes; suite runs once per flagged PR
   on its final reviewed head (Kyle).
-- 2026-12-21: `plan-check.mjs --generate --apply` never overwrites an existing issue's body. An
-  issue apply created (its body begins with the row marker) still owns its whole body; any other
-  issue a plan row names keeps its body, and the row's brief lives in a section between
-  `<!-- plan-brief: <release> <order> begin/end -->` markers, appended once and replaced in place
-  on later applies. A marked section rather than a marked comment, because every reader already
-  takes the brief from the issue body (Kyle).
+- 2026-12-21: `plan-check.mjs --generate --apply` never overwrites an issue body. In every issue,
+  the ones it created included, apply owns only the row's brief section between
+  `<!-- plan-brief: <release> <order> begin/end -->` markers: a new issue starts as that section,
+  an existing one gets it appended once and replaced in place on later applies, and text outside
+  the markers is kept byte for byte. Any other arrangement of markers is refused, not guessed. A
+  marked section rather than a marked comment, because every reader already takes the brief from
+  the issue body (Kyle).
 - 2026-12-21, planning decision 8: design reviews run on Fable (`claude-fable-5-2`), and the whole
   model split is one table, [Models](release-process.md#models): Sonnet 5.5 for mechanical work
   (watchers, rebases, ledger updates, doc moves, triage data gathering, cutting branches, the

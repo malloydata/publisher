@@ -9,6 +9,7 @@ import path from "node:path";
 import { validate } from "./ledger.mjs";
 import {
   applyRun,
+  BriefMarkersRefused,
   briefBody,
   briefMarkers,
   checkPlan,
@@ -692,28 +693,30 @@ describe("--generate", () => {
     expect(edit[edit.length - 1]).toContain("**Ready to start:** yes");
   });
 
-  it("keeps a body people wrote, and a second apply updates its brief in place", () => {
+  it("keeps a body people wrote byte for byte, and a second apply updates its brief in place", () => {
     const first = generate(text, PLAN).ledger;
     first.steps.find((s: { id: string }) => s.id === "pr-3").inputs.issue = 42;
     const fixed = text.replace(/\| to confirm( *)\|/, "| D7         $1|");
-    const dir = mkdtempSync(path.join(tmpdir(), "plan-check-"));
     const fake = fakeGh();
-    const human = "## What we saw\n\nNotes people wrote.\n";
+    // Trailing whitespace and no final newline: kept exactly as written.
+    const human = "## What we saw\n\nNotes people wrote.  \n\n\t";
     fake.bodies[42] = human;
-    const res = applyRun(generate(fixed, PLAN, first), dir, {
+    const tmp = () => mkdtempSync(path.join(tmpdir(), "plan-check-"));
+    const res = applyRun(generate(fixed, PLAN, first), tmp(), {
       repo: "o/r",
       runGh: fake.run,
     });
     expect(res.failure).toBe(null);
     const [begin, end] = briefMarkers("0.99.0", "3");
     const once = fake.bodies[42];
-    expect(once.startsWith(human.trimEnd())).toBe(true);
-    expect(once).toContain(begin);
+    expect(once.startsWith(human)).toBe(true);
+    expect(once.slice(human.length).startsWith(`\n\n${begin}\n`)).toBe(true);
     expect(once).toContain("**Ready to start:** yes");
-    expect(once.trimEnd().endsWith(end)).toBe(true);
+    expect(once.endsWith(`\n${end}`)).toBe(true);
 
-    // People add more below the brief; the next apply rewrites only the brief.
-    fake.bodies[42] = `${once}\n\nA later comment in the body.`;
+    // People add text after the brief; the next apply rewrites only the brief.
+    const after = "\n\nA later note in the body.\n";
+    fake.bodies[42] = `${once}${after}`;
     const brief = generate(fixed, PLAN, first).items.find(
       (i: { step: string }) => i.step === "pr-3",
     )!.body;
@@ -722,44 +725,88 @@ describe("--generate", () => {
       "**Ready to start:** again",
     );
     const twice = briefBody(fake.bodies[42], "0.99.0", "3", changed);
+    const outside = (body: string) => [
+      body.slice(0, body.indexOf(begin)),
+      body.slice(body.indexOf(end) + end.length),
+    ];
+    expect(outside(twice)).toEqual(outside(fake.bodies[42]));
+    expect(outside(twice)[1]).toBe(after);
     expect(twice.split(begin)).toHaveLength(2);
-    expect(twice.startsWith(human.trimEnd())).toBe(true);
     expect(twice).toContain("**Ready to start:** again");
     expect(twice).not.toContain("**Ready to start:** yes");
-    expect(twice.endsWith("A later comment in the body.")).toBe(true);
 
     // A second apply with the same brief leaves the body as it is.
     fake.bodies[42] = once;
     const edits = fake.calls.filter((c) => c[1] === "edit").length;
-    const again = applyRun(
-      generate(fixed, PLAN, first),
-      mkdtempSync(path.join(tmpdir(), "plan-check-")),
-      { repo: "o/r", runGh: fake.run },
-    );
+    const again = applyRun(generate(fixed, PLAN, first), tmp(), {
+      repo: "o/r",
+      runGh: fake.run,
+    });
     expect(again.updated).toEqual([{ step: "pr-3", issue: 42 }]);
     expect(fake.calls.filter((c) => c[1] === "edit").length).toBe(edits);
     expect(fake.bodies[42]).toBe(once);
   });
 
-  it("refuses a brief section with no end marker rather than guessing", () => {
-    const [begin] = briefMarkers("0.99.0", "3");
-    expect(() =>
-      briefBody(`notes\n${begin}\nhalf`, "0.99.0", "3", "brief"),
-    ).toThrow(/no end marker/);
+  it("refuses, editing nothing, any brief markers that are not one begin before one end", () => {
+    const [begin, end] = briefMarkers("0.99.0", "3");
+    const cases: [string, string][] = [
+      ["a begin with no end", `notes\n${begin}\nhalf`],
+      ["an end with no begin", `notes\n${end}\n`],
+      ["a doubled begin", `a\n${begin}\nx\n${begin}\ny\n${end}\nz`],
+      ["a second pair", `${begin}\nx\n${end}\nmid\n${begin}\ny\n${end}`],
+      ["an end before its begin", `${end}\nx\n${begin}`],
+    ];
+    for (const [what, body] of cases) {
+      expect(() => briefBody(body, "0.99.0", "3", "brief"), what).toThrow(
+        BriefMarkersRefused,
+      );
+      const first = generate(text, PLAN).ledger;
+      first.steps.find((s: { id: string }) => s.id === "pr-3").inputs.issue =
+        42;
+      const fixed = text.replace(/\| to confirm( *)\|/, "| D7         $1|");
+      const dir = mkdtempSync(path.join(tmpdir(), "plan-check-"));
+      const fake = fakeGh();
+      fake.bodies[42] = body;
+      const res = applyRun(generate(fixed, PLAN, first), dir, {
+        repo: "o/r",
+        runGh: fake.run,
+      });
+      expect(res.failure, what).toContain("row 3's issue");
+      expect(
+        fake.calls.filter((c) => c[1] === "edit"),
+        what,
+      ).toEqual([]);
+      expect(fake.bodies[42], what).toBe(body);
+      const pr3 = readLedger(dir).steps.find(
+        (s: { id: string }) => s.id === "pr-3",
+      );
+      expect(pr3.status, what).toBe("blocked");
+    }
   });
 
-  it("still gives an issue apply created the whole brief as its body", () => {
-    const first = generate(text, PLAN).ledger;
-    first.steps.find((s: { id: string }) => s.id === "pr-3").inputs.issue = 42;
-    const fixed = text.replace(/\| to confirm( *)\|/, "| D7         $1|");
+  it("starts an issue it creates as the marked section alone, and edits only that section later", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "plan-check-"));
     const fake = fakeGh();
-    fake.bodies[42] = `${rowMarker("0.99.0", "3")}\nthe old brief`;
-    const gen = generate(fixed, PLAN, first);
+    const gen = generate(text, PLAN);
     applyRun(gen, dir, { repo: "o/r", runGh: fake.run });
-    const brief = gen.items.find((i: { step: string }) => i.step === "pr-3")!;
-    expect(fake.bodies[42]).toBe(brief.body);
-    expect(fake.bodies[42]).not.toContain("plan-brief");
+    const create = fake.creates()[0];
+    const item = gen.items.find((i: { issue: number }) => i.issue === 5001)!;
+    const [begin, end] = briefMarkers("0.99.0", item.order);
+    const body = create[create.length - 1];
+    expect(body).toBe(`${begin}\n${item.body}\n${end}`);
+    // Text people add to it later is kept on the next edit.
+    const added = `${body}\n\nNotes.`;
+    expect(briefBody(added, "0.99.0", item.order, "new brief")).toBe(
+      `${begin}\nnew brief\n${end}\n\nNotes.`,
+    );
+  });
+
+  it("appends rather than replaces on an old apply-created issue whose body is the bare brief", () => {
+    const old = `${rowMarker("0.99.0", "3")}\nthe old brief`;
+    const [begin, end] = briefMarkers("0.99.0", "3");
+    expect(briefBody(old, "0.99.0", "3", "brief")).toBe(
+      `${old}\n\n${begin}\nbrief\n${end}`,
+    );
   });
 
   it("defers an unstarted step whose row the plan has since deferred", () => {

@@ -66,10 +66,12 @@
 // without one the open issue that account opened with the row's
 // `<!-- plan-row: <release> <order> -->` marker, or a new one, writing the
 // ledger again after each. A row it unblocks becomes pending only once its
-// issue carries the new brief: an issue apply created (its body begins with
-// the marker) gets the brief as its whole body; any other keeps its body, and
-// the brief goes between `<!-- plan-brief: <release> <order> begin/end -->`
-// markers, appended once and replaced in place after that. It prints the
+// issue carries the new brief. Apply owns only the section between the row's
+// `<!-- plan-brief: <release> <order> begin/end -->` markers, in every issue:
+// a new issue starts as that section alone, an existing one gets it appended
+// once and replaced in place after that, and every byte outside it is kept.
+// A body whose markers are not one begin before one end is refused, not
+// edited (the run stops with exit 1). It prints the
 // commit command, and never commits, pushes or labels. An existing ledger
 // keeps every step it holds: new steps are added, unstarted ones get their
 // dependencies refreshed, a blocked one the plan made ready becomes pending,
@@ -770,7 +772,7 @@ export function generate(text, file, existing = undefined) {
   return { release, ledger, items, added, unblocked, deferred, restored };
 }
 
-/** The marker that names a row's tracking issue, first line of its body. */
+/** The marker that names a row's tracking issue, first line of its brief. */
 export const rowMarker = (release, order) =>
   `<!-- plan-row: ${release} ${order} -->`;
 
@@ -881,30 +883,40 @@ export const briefMarkers = (release, order) => [
   `<!-- plan-brief: ${release} ${order} end -->`,
 ];
 
+/** A brief section whose markers are not one begin before one end. */
+export class BriefMarkersRefused extends PlanError {}
+
+const occurrences = (body, s) => body.split(s).length - 1;
+
 /**
- * The body an existing issue gets for a row's brief (decision 2026-12-21:
- * apply never overwrites what people wrote). An issue apply created begins
- * with the row marker, and apply owns its whole body: the brief replaces it.
- * Any other issue keeps its body; the brief lives between the row's
- * begin/end markers, replaced in place when they are there and appended once
- * when they are not, so a second apply updates rather than duplicates.
+ * The body an issue gets for a row's brief (decision 2026-12-21: apply never
+ * overwrites what people wrote). Apply owns only the section between the
+ * row's begin and end markers, in every issue, the ones it created included:
+ * a body with neither marker gets the section appended, and a body with one
+ * begin before one end gets the text between them replaced. Every byte
+ * outside the markers is kept as it is. Any other arrangement (a doubled
+ * begin, a second pair, an end alone, a begin alone, an end before its begin)
+ * is refused, and the issue is left as it is, never guessed at.
  */
 export function briefBody(current, release, order, brief) {
   const body = current ?? "";
-  if (body.startsWith(rowMarker(release, order))) return brief;
   const [begin, end] = briefMarkers(release, order);
   const section = `${begin}\n${brief}\n${end}`;
+  const nb = occurrences(body, begin);
+  const ne = occurrences(body, end);
+  if (nb === 0 && ne === 0) {
+    return body === "" ? section : `${body}\n\n${section}`;
+  }
   const b = body.indexOf(begin);
-  const e = b < 0 ? -1 : body.indexOf(end, b + begin.length);
-  if (b >= 0 && e >= 0) {
+  const e = body.indexOf(end);
+  if (nb === 1 && ne === 1 && b < e) {
     return body.slice(0, b) + section + body.slice(e + end.length);
   }
-  if (b >= 0) {
-    throw new PlanError(
-      `row ${order}'s issue has the brief's begin marker but no end marker after it: fix the issue body by hand`,
-    );
-  }
-  return body.trim() ? `${body.replace(/\s+$/, "")}\n\n${section}` : section;
+  throw new BriefMarkersRefused(
+    `row ${order}'s issue has ${nb} brief begin and ${ne} end marker(s)` +
+      (nb === 1 && ne === 1 ? ", the end before the begin" : "") +
+      `: not edited; leave exactly one \`${begin}\` before one \`${end}\` (or neither) by hand, then re-run`,
+  );
 }
 
 /** An issue's current body, read just before apply edits it. */
@@ -924,7 +936,7 @@ function issueBody(repo, n, order, runGh) {
   throw new PlanError(`gh issue view #${n} for ${order} gave no body`);
 }
 
-function ghCreate(repo, item, runGh) {
+function ghCreate(repo, release, item, runGh) {
   const out = gh(
     runGh,
     [
@@ -935,7 +947,7 @@ function ghCreate(repo, item, runGh) {
       "--title",
       item.title,
       "--body",
-      item.body,
+      briefBody("", release, item.order, item.body),
     ],
     `issue create for ${item.order}`,
   );
@@ -969,8 +981,8 @@ function writeLedger(dir, ledger) {
  * before anything and again after each issue, so a failure part way leaves
  * every issue made so far recorded. A row this run unblocked stays blocked
  * until its issue carries the new brief: a new issue does at once, an
- * existing one once its edit succeeds. An existing issue's body is never
- * overwritten unless apply created it (briefBody).
+ * existing one once its edit succeeds. Apply edits only the brief's marked
+ * section of an issue body (briefBody), never the text outside it.
  */
 export function applyRun(gen, dir, { repo, runGh = defaultGh } = {}) {
   const created = [];
@@ -1009,7 +1021,7 @@ export function applyRun(gen, dir, { repo, runGh = defaultGh } = {}) {
           it.issue = have;
           reused.push({ step: it.step, issue: have });
         } else {
-          it.issue = ghCreate(repo, it, runGh);
+          it.issue = ghCreate(repo, gen.release, it, runGh);
           created.push({ step: it.step, issue: it.issue });
           fresh = true;
         }
@@ -1074,7 +1086,7 @@ function formatDryRun(gen, repo) {
     else {
       out.push(
         "```bash",
-        `gh issue create --repo ${repo} --title ${shellQuote(it.title)} --body-file <brief below>`,
+        `gh issue create --repo ${repo} --title ${shellQuote(it.title)} --body-file <brief below, between its plan-brief markers>`,
         "```",
         "",
       );
