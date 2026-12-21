@@ -64,7 +64,7 @@ import { ALL_SECURITY_PATHS as SECURITY_PATHS } from "./security-paths.mjs";
 export const TIERS = ["low", "medium", "high"];
 
 /** The contract surfaces the patch gate reads (patch-gate.mjs PATHS); "/" ends a directory. */
-const SURFACES = [
+export const SURFACES = [
   "api-doc.yaml",
   "api-doc.v1.yaml",
   "packages/server/src/testdata/errors_mapping.golden.json",
@@ -72,8 +72,8 @@ const SURFACES = [
   "packages/server/src/settings/registry/",
   "packages/server/src/deprecations/registry.ts",
 ];
-const MIGRATIONS = "packages/server/src/storage/migrations/";
-const WORKFLOWS = ".github/workflows/";
+export const MIGRATIONS = "packages/server/src/storage/migrations/";
+export const WORKFLOWS = ".github/workflows/";
 
 /** Documentation, never a security path: REVIEW.md and the review briefs are the gate's own rules. */
 export const isDoc = (f) =>

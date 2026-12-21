@@ -334,7 +334,7 @@ const isRootLeaf = (m) => !m.includes("/") && !SD_ROOT_ENTRY_POINTS.has(m);
 const DOMAIN_ROOT_FILES = new Set(["duckdb_fatal.ts", "http_retry.ts"]);
 const isDomainFile = (f) =>
    /^(service|usecases)\//.test(f) || DOMAIN_ROOT_FILES.has(f);
-const IMPORT_DIRECTION_RULES = [
+export const IMPORT_DIRECTION_RULES = [
    // R21: a module's internals are its own (module_public.mjs).
    MODULE_PUBLIC_RULE,
    {
