@@ -8,7 +8,7 @@ Plan: docs/plans/0.29.0-plan.md.
 |---|---|---|---|
 | s0-tracking-issue | — | done | tracking issue open in milestone 0.29.0 and its number recorded in this step's outputs |
 | plan-part4-template | — | claimed | plan edit merged to main; plan-check.mjs docs/plans/0.29.0-plan.md exits 0 or 1 (parses); --generate dry run reviewed; then --generate --apply run by the coordinator |
-| sync-main-543fbbf689 | — | claimed | sync PR from sync/0.29-<main sha 10> merged into release/0.29 as a merge commit (merge-when-green.mjs --base release/0.29) |
+| sync-main-543fbbf689 | — | done | sync PR from sync/0.29-<main sha 10> merged into release/0.29 as a merge commit (merge-when-green.mjs --base release/0.29) |
 | pr-1 | — | done | The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs) |
 | pr-3 | — | blocked | The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs) |
 | pr-4 | — | deferred | The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs) |

@@ -51,11 +51,16 @@
         "text": "merge main (27 commits ahead, incl. v0.28.4, v0.28.5 and the release tooling) into release/0.29 with sync-release-branch.mjs; git merge-tree reports a clean merge"
       },
       "doneCheck": "sync PR from sync/0.29-<main sha 10> merged into release/0.29 as a merge commit (merge-when-green.mjs --base release/0.29)",
-      "status": "claimed",
-      "claimedBy": "agent-0290-sync-main-543fbbf689",
-      "leaseUntil": "2026-12-21T19:35:45.860Z",
-      "outputs": {},
-      "evidence": []
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 2989,
+        "commit": "9467dfd140cd83746ac24d271c534c6240b9290a"
+      },
+      "evidence": [
+        "https://github.com/malloydata/publisher/pull/2989 opened, clean merge of main 543fbbf689 (0.28.5); NOT yet merged, merge-when-green pending"
+      ]
     },
     {
       "id": "pr-1",
