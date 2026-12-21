@@ -33,7 +33,8 @@
 // PR's. A head that does not contain the base tip gets a warning on stderr:
 // its checks run on a tree other than the one that lands, and
 // merge-when-green.mjs refuses it into a release branch when what it lacks
-// overlaps it (behindRefusal there).
+// overlaps it (behindRefusal there). After a clean rebase the reviewer's
+// marker at the earlier head carries (carriedReview there).
 //
 // --run runs those checks in the current directory (a scratch worktree at the
 // head) and prints the result block, the marker the reviewer posts:
@@ -234,7 +235,7 @@ export function deriveChecks(files, repo) {
   return [...ALWAYS, ...[...specs].sort().map((x) => `spec:${x}`)];
 }
 
-/** The tree at `rev`, through git: the shape deriveChecks reads. */
+/** The tree at `rev`, through git: the shape deriveChecks reads, and `list()`, every file in it. */
 export function gitRepo(rev, git = defaultGit) {
   return {
     exists: (f) => {
@@ -246,6 +247,10 @@ export function gitRepo(rev, git = defaultGit) {
       }
     },
     read: (f) => git(["show", `${rev}:${f}`]),
+    list: () =>
+      git(["ls-tree", "-r", "--name-only", rev])
+        .split(/\r?\n/)
+        .filter(Boolean),
     grep: (word) => {
       try {
         return git([
@@ -292,8 +297,20 @@ export function resultBlock({ sha, tier, results }) {
   });
 }
 
-/** Runs each check; `{ check, result }` each, `pass` or `fail`. */
-export function runChecks(checks, run = defaultRun) {
+/**
+ * Runs each check; `{ check, result }` each, `pass` or `fail`. With `head`,
+ * refuses first unless the working tree's HEAD is that full sha and the tree
+ * is clean (`git status --porcelain` empty), so a block never names a commit
+ * other than the one tested.
+ */
+export function runChecks(checks, run = defaultRun, { head, git = defaultGit } = {}) {
+  // The block names `head`, so the tree it tests must be that commit.
+  if (head) {
+    const at = git(["rev-parse", "HEAD"]).trim();
+    if (at !== head) throw new Error(`the working tree is at ${at}, not ${head}: check out ${head} and run again`);
+    const dirty = git(["status", "--porcelain"]).trim();
+    if (dirty) throw new Error(`the working tree has changes ${head} does not hold (${dirty.split("\n")[0].trim()}): run on a clean checkout`);
+  }
   return checks.map((check) => ({
     check,
     result: run(...commandOf(check)) === 0 ? "pass" : "fail",
@@ -366,7 +383,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2);
   const range = args.find((a) => a.includes(".."));
   if (!range) {
-    console.error("usage: review-tier.mjs <base>..<head> [--json] [--run]");
+    console.error("usage: review-tier.mjs <base>..<head> [--json] [--run [--always]]");
     process.exit(2);
   }
   const parsed = parseRange(range);
@@ -374,7 +391,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.error(
       `warning: ${parsed.head} does not contain the tip of ${parsed.base}: the tier and checks read its own changes since their merge base, ` +
         `and run on a tree other than the one that lands. merge-when-green.mjs refuses it into a release branch when the commits it lacks ` +
-        "touch its files or package, a lockfile or a security path, or it is high tier; rebase it onto " +
+        "touch its files or package, a spec its checks run, a lockfile, scripts/, examples/, a root file or a security path, " +
+        "or when it is high tier; rebase it onto " +
         `${parsed.base} and run again if so.`,
     );
   }
@@ -385,8 +403,12 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     checks: deriveChecks(files, gitRepo(head)),
   };
   if (args.includes("--run")) {
-    const results = runChecks(r.checks);
-    console.log(resultBlock({ sha: head, tier: r.tier, results }));
+    // --always: only drift, typecheck and lint, in a block with no tier. It is
+    // the rerun merge-when-green.mjs needs to carry a review across a rebase
+    // whose base moved by more than documentation (carriedReview).
+    const always = args.includes("--always");
+    const results = runChecks(always ? ALWAYS : r.checks, undefined, { head });
+    console.log(resultBlock({ sha: head, tier: always ? undefined : r.tier, results }));
     process.exit(results.every((x) => x.result === "pass") ? 0 : 1);
   }
   console.log(

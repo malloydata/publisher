@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   annotations,
+  GITHUB_ANNOTATION_LIMIT,
+  MAX_SPEC_ANNOTATIONS,
   collect,
   parseJunit,
   summarize,
@@ -78,5 +80,29 @@ describe("collect and summarize", () => {
     expect(first).toBe(
       "::error title=unit%3A failed spec,file=src/a.spec.ts,line=3::bad & one: AssertionError expect(received).toBe(expected)",
     );
+  });
+
+  it("emits the no-report lines first, so GitHub's per-step limit never drops them", () => {
+    const lines = annotations(collect(dir, ["unit", "component"]));
+    expect(lines[0]).toBe(
+      "::error title=no JUnit report::component: the bun-test process wrote no report (a load failure, a crash, or a hang until the job timed out)",
+    );
+    expect(annotations(collect(dir, ["unit"])).some((l) => l.includes("no JUnit report"))).toBe(false);
+  });
+
+  it("caps the spec lines at MAX_SPEC_ANNOTATIONS, the truncation line before them, within GitHub's limit", () => {
+    const many = {
+      layers: [{ layer: "unit", tests: 30, failures: Array.from({ length: 12 }, (_, i) => ({ file: `src/s${i}.spec.ts`, line: "1", name: `t${i}`, type: "E", message: "m" })) }],
+      missing: ["component", "integration"],
+    };
+    const lines = annotations(many);
+    expect(lines.length).toBeLessThanOrEqual(GITHUB_ANNOTATION_LIMIT);
+    expect(lines.slice(0, 3).map((l) => l.split("::")[1])).toEqual([
+      "error title=no JUnit report", "error title=no JUnit report", "error title=more failed specs",
+    ]);
+    expect(lines.filter((l) => l.includes("failed spec,")).length).toBeLessThanOrEqual(MAX_SPEC_ANNOTATIONS);
+    const eight = { layers: [{ ...many.layers[0], failures: many.layers[0].failures.slice(0, 8) }], missing: [] };
+    expect(annotations(eight).some((l) => l.includes("more failed specs"))).toBe(false);
+    expect(annotations({ ...eight, layers: [{ ...many.layers[0], failures: many.layers[0].failures.slice(0, 9) }] })[0]).toContain("more failed specs");
   });
 });

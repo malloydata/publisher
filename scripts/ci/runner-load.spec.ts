@@ -50,11 +50,12 @@ const CANCEL_SUPERSEDED_MAIN = [
   "security-scan.yml",
   "skills-npm.yml",
 ];
-/** Mark a commit for release, or release one: never cancelled by a newer run. */
+/** Mark a commit for release, release one, or sync main into the release branches: never cancelled by a newer run. */
 const NEVER_CANCELLED = [
   "release-gates.yml",
   "release-gates-catchup.yml",
   "release.yml",
+  "sync-release-branches.yml",
 ];
 
 /** Whether a workflow runs on a push to main. */

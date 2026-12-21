@@ -4,7 +4,9 @@
 
 // Names the failed specs of a test job in a form that survives a truncated
 // log: a markdown list for $GITHUB_STEP_SUMMARY, and one `::error` annotation
-// per failure, which GitHub keeps on the check run (watch-ci.mjs prints them).
+// per failure, which GitHub keeps on the check run (watch-ci.mjs prints them;
+// merge-when-green.mjs reads them to scope a red branch's hold), and one per
+// layer that wrote no report.
 //
 //   node scripts/ci/junit-failures.mjs <dir> [--expect a,b] [--summary <file>]
 //
@@ -20,8 +22,10 @@ import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const MAX_LISTED = 50;
-// GitHub shows at most 10 error annotations per step.
-const MAX_ANNOTATED = 10;
+/** GitHub keeps at most this many error annotations per step. */
+export const GITHUB_ANNOTATION_LIMIT = 10;
+/** The most failed specs annotated; a job with this many is read as not all named (branch-watch.mjs). */
+export const MAX_SPEC_ANNOTATIONS = 8;
 
 const unescape = (s) =>
   s
@@ -109,21 +113,37 @@ export function summarize(found) {
   return `${out.join("\n")}\n`;
 }
 
-/** One `::error` workflow command per failure (GitHub keeps them on the check run). */
+/**
+ * The `::error` workflow commands for a job (GitHub keeps them on the check
+ * run): first one per layer that wrote no report and, when the failures do not
+ * all fit, a "more failed specs" line; then one per failure, at most
+ * MAX_SPEC_ANNOTATIONS and never past GitHub's GITHUB_ANNOTATION_LIMIT for
+ * the step. The lines that say "not every failure is named" come first, so
+ * GitHub's limit can only drop spec lines, never them.
+ */
 export function annotations(found) {
   const esc = (s) =>
     s.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
   const prop = (s) => esc(s).replace(/:/g, "%3A").replace(/,/g, "%2C");
   const all = flat(found);
-  const lines = all
-    .slice(0, MAX_ANNOTATED)
-    .map(
-      (f) =>
-        `::error title=${prop(`${f.layer}: failed spec`)}${f.file ? `,file=${prop(f.file)}` : ""}${f.line ? `,line=${f.line}` : ""}::${esc(`${f.name}: ${f.type} ${f.message}`.trim())}`,
-    );
-  if (all.length > MAX_ANNOTATED) {
+  const lines = [];
+  // A layer that wrote no report failed in a way no spec names: the merge
+  // check (merge-when-green.mjs) reads this title as "not every failure is
+  // named", and holds every PR while the branch is red.
+  for (const layer of found.missing ?? []) {
     lines.push(
-      `::error title=more failed specs::and ${all.length - MAX_ANNOTATED} more; see the job summary and the JUnit artifact`,
+      `::error title=no JUnit report::${esc(`${layer}: the bun-test process wrote no report (a load failure, a crash, or a hang until the job timed out)`)}`,
+    );
+  }
+  const room = Math.max(0, Math.min(MAX_SPEC_ANNOTATIONS, GITHUB_ANNOTATION_LIMIT - lines.length - 1));
+  if (all.length > room) {
+    lines.push(
+      `::error title=more failed specs::and ${all.length - room} more; see the job summary and the JUnit artifact`,
+    );
+  }
+  for (const f of all.slice(0, room)) {
+    lines.push(
+      `::error title=${prop(`${f.layer}: failed spec`)}${f.file ? `,file=${prop(f.file)}` : ""}${f.line ? `,line=${f.line}` : ""}::${esc(`${f.name}: ${f.type} ${f.message}`.trim())}`,
     );
   }
   return lines;

@@ -118,6 +118,8 @@ export const SECURITY_PATHS = [
   "/scripts/release/review-tier.mjs", // sets the review depth and the checks
   "/scripts/release/security-paths.mjs", // this list
   "/scripts/release/branch-watch.mjs", // holds, bisects and reverts
+  "/scripts/release/auto-sync.mjs", // opens the sync PRs that merge themselves
+  "/scripts/release/carry.mjs", // decides when a review counts at a later head
   "/scripts/release/ledger.mjs", // the release run's record
   "/REVIEW.md", // the review checklist
   "/.claude/skills/pr-review/", // the independent reviewer's brief
@@ -131,6 +133,8 @@ export const SECURITY_PATHS = [
   "/scripts/ci/flake.mjs", // records flakes and opens quarantines
   "/scripts/ci/flake-security.mjs", // which flakes may not be quarantined unreviewed
   "/scripts/ci/quarantine-review.mjs", // who may approve a quarantine
+  "/scripts/ci/junit-failures.mjs", // names the failed specs a red branch's hold is scoped by
+  "/scripts/ci/os-sensitive.mjs", // which PRs an OS-only red holds
   "/.claude/skills/security-review/", // the security reviewer's brief
 ];
 

@@ -17,6 +17,7 @@ import {
   maintainerStatement,
   markerAtHead,
   newestMarker,
+  passMarkerShas,
   quarantineReviewerTrusted,
   releaseMinor,
   syncBranch,
@@ -51,7 +52,7 @@ describe("gate markers", () => {
     const text = formatMarker({ kind: "review", sha: SHORT, tier: "low", checks: ["drift", "lint=fail"] });
     expect(text).toBe(`<!-- review: pass @${SHORT} tier: low checks: drift=pass,lint=fail -->`);
     expect(newestMarker({ kind: "review", head: HEAD, comments: [member(text)], env: OFF })).toEqual({
-      verdict: "pass", tier: "low", checks: ["drift", "lint"], results: { drift: "pass", lint: "fail" },
+      verdict: "pass", tier: "low", checks: ["drift", "lint"], results: { drift: "pass", lint: "fail" }, named: SHORT,
     });
   });
   it("with the Apps off, takes a member with write access; on, only the reviewer App or a maintainer by id", () => {
@@ -182,6 +183,29 @@ export function ownDefinitions(text: string): string[] {
   if (/["']sync\/|`sync\/\$\{|sync\\\/|["']forward\/|`forward\/\$\{|forward\\\//.test(text)) found.push("a sync-branch prefix");
   return found;
 }
+
+describe("passMarkerShas", () => {
+  it("names each full sha a pass marker of the kind names, newest first, once; never a prefix, nor a hidden comment", () => {
+    const OTHER = "0123456789abcdef0123456789abcdef01234567";
+    const comments = [
+      { body: `<!-- review: pass @${HEAD} tier: low -->` },
+      { body: `<!-- review: fail @${OTHER} --> <!-- security-review: pass @${OTHER} -->` },
+      { body: `<!-- review: pass @${OTHER.slice(0, 10)} -->`, isMinimized: true },
+      { body: `<!-- review: pass @${SHORT} --> and <!-- review: pass @${HEAD} -->` },
+    ];
+    expect(passMarkerShas({ kind: "review", comments })).toEqual([HEAD]);
+    expect(passMarkerShas({ kind: "security-review", comments })).toEqual([OTHER]);
+    expect(() => passMarkerShas({ kind: "x", comments })).toThrow("unknown marker kind");
+  });
+});
+
+describe("newestMarker's named sha", () => {
+  it("returns the sha as the marker wrote it, so a caller can insist on the full head", () => {
+    const by = (body: string) => [{ body, authorAssociation: "MEMBER", author: { login: "m" } }];
+    expect(newestMarker({ kind: "review", head: HEAD, comments: by(`<!-- review: pass @${HEAD} -->`), env: OFF })?.named).toBe(HEAD);
+    expect(newestMarker({ kind: "review", head: HEAD, comments: by(`<!-- review: pass @${SHORT} -->`), env: OFF })?.named).toBe(SHORT);
+  });
+});
 
 describe("one definition (drift)", () => {
   it("catches each kind of copy", () => {

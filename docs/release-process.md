@@ -26,7 +26,7 @@ At a glance:
 2. **Build.** PRs target the minor's release branch and squash-merge into it as they become ready,
    each after an independent agent review whose reviewer also ran the local checks clean, with no CI
    on the PR and no human approval. Branch CI is coalesced, so every merge is covered by a run, and
-   a watcher bisects, fixes or reverts whatever turns it red. `main` is synced into it after each patch.
+   a watcher bisects, fixes or reverts whatever turns it red. `main` is synced into it on every push.
 3. **Release.** One human review of the whole minor, from a generated surface report, the release
    notes and the upgrade guide, on a branch that is green at its tip, the nightly macOS and Windows
    suites included. The release branch then lands on `main` as one merge commit under
@@ -51,12 +51,13 @@ required check holds the PR and exits 1 naming it, with no rerun: a flake gets i
 first. A GitHub outage is retried with backoff. A required check that never reports or stays
 pending, or a run queued longer than `--wait-timeout` minutes (default 90), exits 2 naming it. A PR
 found merged at a head other than the pin exits 1. A new push makes every earlier approval and
-marker void. `--dry-run` prints the decisions only.
+marker void, except a release-branch review carried across a clean rebase (section 2, step 3).
+`--dry-run` prints the decisions only.
 
 | PR                                            | Needs at the pinned head                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Merged as                   |
 | --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
 | Into `main`                                   | If a changed file matches a CODEOWNERS pattern: the code owner's approval, by a review on the commit or a PR comment whose first line is exactly `Maintainer review (YYYY-MM-DD): approved at head <first 10 characters of the sha>`                                                                                                                                                                                                                                                                                                                                                                                                                                       | a squash                    |
-| Into `release/<minor>`                        | `DCO` passed (no other CI on the PR); a write-access member's comment with the result block `<!-- review: pass @<sha> tier: <tier> checks: <each derived check>=pass -->`, the independent reviewer's verdict at the depth the diff needs ([Review depth](#review-depth)) and its clean run of the checks the diff derives ([section 2](#2-build-the-release-branch)); on a security path, also `<!-- security-review: pass @<sha> -->` (the agent security review). The newest marker naming the head decides, and one that is not exactly a pass reads as a fail. Held while the branch is red, unless labelled `branch-fix` ([the branch watcher](#the-branch-watcher)) | a squash                    |
+| Into `release/<minor>`                        | `DCO` passed (no other CI on the PR); a write-access member's comment with the result block `<!-- review: pass @<sha> tier: <tier> checks: <each derived check>=pass -->`, the independent reviewer's verdict at the depth the diff needs ([Review depth](#review-depth)) and its clean run of the checks the diff derives ([section 2](#2-build-the-release-branch)); on a security path, also `<!-- security-review: pass @<sha> -->` (the agent security review). The newest marker naming the head decides, and one that is not exactly a pass reads as a fail. Held while the branch is red if the red can involve it, unless labelled `branch-fix` ([the branch watcher](#the-branch-watcher)) | a squash                    |
 | `sync/<minor>-<sha10>` into `release/<minor>` | The same markers: a sync merge, never held by a red branch                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | a merge commit              |
 | `release/<minor>` into `main`                 | `main`'s required checks; every check on the branch's tip passed, the security scans and the nightly `Cross Platform Tests / Platform: (macOS, Windows)` among them; the landing approval ([section 3](#3-release))                                                                                                                                                                                                                                                                                                                                                                                                                                                        | a merge commit, the landing |
 
@@ -181,28 +182,83 @@ release (section 3).
    ruleset requires `DCO` only and no approving review. A PR whose head is behind the branch merges
    behind, and branch CI and the watcher catch the combination, unless the commits it lacks could
    change what its marker's checks ran on. The merge check then refuses it ("rebase onto
-   release/<minor>", naming the reason) when those commits touch a file it touches or a file in the
-   same unit (its `packages/<name>/`, or `scripts/`, `.github/` or `docs/`), a lockfile (`bun.lock`,
-   `package-lock.json`, any `package.json`) or a security path, or when the PR is high tier; a
-   compare it cannot read is a refusal too. A sync merge must sit on the branch's tip. Conflicts are
-   resolved on the PR, while the change is fresh. Retargeting a PR to a release branch means rebasing
-   it onto that branch; its marker is run after the rebase. `review-tier.mjs` reads a PR's changes
+   release/<minor>", naming the reason) when those commits touch a file it touches, a file in the
+   same unit (its `packages/<name>/`, or `scripts/`, `.github/` or `docs/`), a spec among its
+   derived checks, a lockfile or dependency manifest (`bun.lock`, `package-lock.json`, any
+   `package.json`, `uv.lock`, `pyproject.toml` and the like), an input of every spec (`scripts/`,
+   `examples/`, a root file that is not documentation) or a security path, or when the PR is high
+   tier; a compare it cannot read is a refusal too. A sync merge must sit on the branch's tip.
+   Conflicts are resolved on the PR, while the change is fresh.
+   - **A review carries across a clean rebase.** With no marker at its head, the merge check takes
+     the passing marker of an earlier head (one the PR's markers name, newest first) when all of
+     these hold:
+     - (a) the rebase is clean: the PR's diff from its merge base with the branch is the same patch
+       at both heads (`git patch-id --verbatim`, which keeps whitespace and ignores line offsets,
+       as `git range-diff` shows `=`);
+     - (b) the base commits gained between the two merge bases touch none of the PR's files, its
+       unit, a spec among its derived checks or an input of every spec (`scripts/`, `examples/`,
+       any `package.json`, a root file that is not documentation), and the checks derived at the
+       new head are the marker's own;
+     - (c) among them, no lockfile or dependency manifest;
+     - (d) a PR on a security path, or high tier, also has a passing security-review marker that
+       names the full sha of that same earlier head or of its new head, and the carried marker's
+       tier is not below the tier the diff needs;
+     - (e) when the base gained anything but documentation, a security path included, drift,
+       typecheck and lint ran again on the new head: a write-access member posts the tier-less block
+       of `review-tier.mjs <base>..<head> --run --always`, which refuses to run unless the working
+       tree is clean and at that head
+       (`<!-- review: pass @<sha> checks: drift=pass,typecheck=pass,lint=pass -->`). Those three
+       read the whole repository, so nothing short of a rerun says the gained commits left them
+       passing; the slower derived specs carry on (b).
+   - **High tier follows the same rule.**
+   - **The carry is derived, never recorded.** Only a marker that names a full sha is a
+     candidate, and only a rerun block that names the full new head counts for (e). Anything that
+     reads a merged PR, such as the landing report, derives the carry again from git and the
+     markers with `verifiedCarry` (`scripts/release/carry.mjs`): the trusted marker at the earlier
+     head, the same `patch-id`, the base-change rule and the rerun block at the merged head. After
+     the merge, the merge check comments "review carried from <sha> across a clean rebase" for
+     people. No gate or report reads that comment as evidence, and a forged one changes nothing. A
+     marker at the new head, pass or fail, decides before any carry.
+   - Retargeting a PR to a release branch means rebasing it onto that branch, and the same rule
+     decides whether its marker carries. `review-tier.mjs` reads a PR's changes
    from its merge base with the branch, and warns when the head lacks the branch's tip. While the
-   branch is red, only a
-   `branch-fix` PR or a clean sync merge merges ([the branch watcher](#the-branch-watcher)).
+   branch is red, a PR the red can involve waits, and a `branch-fix` PR, a clean sync merge or a PR
+   the red cannot involve merges ([the branch watcher](#the-branch-watcher)).
 4. **Fix later problems the same way.** A fix to a merged PR is a new PR into the release branch,
    with its own review. A CI break the branch watcher reports is fixed forward, or its squash is
    reverted, the same way.
-5. **Stay in step with `main`.** After each patch release, or any merge to `main`, an agent syncs
-   `main` into every open release branch: a PR from a `sync/<minor>-<first 10 of main's sha>` branch
-   (one per sync, so two never collide; `markers.mjs` defines the name) whose head merges that `main`
-   commit into the release branch, resolving any conflicts, into `release/<minor>`, merged as a merge
-   commit, never a squash, so `main`'s commits stay
+5. **Stay in step with `main`.** Every push to `main` syncs it into every open release branch:
+   a PR from a `sync/<minor>-<first 10 of main's sha>` branch (one per sync, so two never collide;
+   `markers.mjs` defines the name) whose head merges that `main` commit into the release branch,
+   into `release/<minor>`, merged as a merge commit, never a squash, so `main`'s commits stay
    ancestors of the release branch and the landing does not conflict again. Its review covers only
    the difference from a clean merge (`git merge-tree` of its two parents against its head): a
    head equal to the clean merge carries no tier; any difference (a conflict resolution, or a
    change of its own) is tiered like any PR, needs the security review's marker when it touches a
    security path, and is held while the branch is red unless the PR is labelled `branch-fix`.
+   - **The sync is automatic.** `sync-release-branches.yml` runs `scripts/release/auto-sync.mjs` on
+     each push to `main`. A branch is skipped when `main` is already in it, and once it has landed:
+     its landing PR into `main` is open or merged, its tag `v<version>` exists, or its ledger
+     (`ledger.json` on `release-state/<version without dots>`) has every step done.
+   - **A clean merge opens its own PR.** The workflow merges `main` into the branch's tip locally and
+     runs the install, the builds, drift, typecheck and lint on the merged tree, one job per branch
+     that can write nothing. A job that installs nothing makes each merge again and takes the
+     verdict from each check job's conclusion, reading a job a re-run left out from the earlier
+     attempt that ran it; a job no attempt ran fails the branch. The release App then makes the
+     same merge on GitHub (the merges API) and opens the PR, refusing a head whose tree is not the
+     one checked. The workflow does nothing until both Apps are configured. A newer sync PR closes an older one
+     into the same branch.
+   - **It merges itself.** The CI evidence App posts `publisher/sync-checks` on the head, and the
+     workflow runs `merge-when-green.mjs`. For a clean sync merge with no review marker, that status
+     stands in for the reviewer's block, and a clean sync merge is never held on a red branch, so a
+     fix on `main` reaches a red branch without anyone, except when the sync brings a security path:
+     that sync waits for the security-review marker at its head, as any change to a security path
+     does. A marker on the PR, pass or fail, still decides.
+   - **A conflict pushes nothing.** Nor does a failed check (two changes that each pass can still
+     disagree once merged, such as two migrations with one number). The workflow opens one issue for
+     the branch, or updates the one open, and stops. An agent then syncs by hand as above, resolving
+     the conflict; its difference from a clean merge is reviewed at its tier. The next clean sync
+     closes the issue.
 6. **Watch the branch.** The agent building the minor keeps `branch-watch.mjs` running on it for as
    long as the branch is open ([the branch watcher](#the-branch-watcher)).
 7. **Run the heavy tier** on the release branch daily if it changed, after a PR touching processes,
@@ -218,8 +274,8 @@ only. Its other required checks (`Lint and check formatting`, `npx test`, `Typec
 non-fast-forward stay blocked, and no approving review is required.
 
 A PR that opened against `main` before its minor's release branch existed is retargeted with
-`gh pr edit <n> --base release/<minor>`; its review markers must then name its head again after the
-rebase, if any. A patch-sized fix found while building a minor goes to `main` as a patch and arrives
+`gh pr edit <n> --base release/<minor>`; after the rebase its review markers must name its head
+again, unless the review carries across a clean rebase (step 3). A patch-sized fix found while building a minor goes to `main` as a patch and arrives
 on the release branch by the next sync merge, never the other way round.
 
 **Red first, for a fix.** A `fix:` PR, into a release branch or into `main` as a patch, shows its
@@ -371,9 +427,28 @@ cut until it lands.
   Windows run never ran those suites, there is no passing run to bisect from: the watcher reverts
   nothing, opens a `branch-fix` issue for a person, and stops. The same holds for any red with no
   passing run within reach.
-- **Merges into a red branch are held.** `merge-when-green.mjs` reads the same state and holds every
-  PR into the branch (it waits, and merges once the branch is green again) except a sync merge
-  or a PR labelled `branch-fix`. The red state is the hold: there is no label to set or clear.
+- **A red branch holds the merges it can involve.** `merge-when-green.mjs` reads the same state and
+  scopes the red from the failed checks' annotations, which name every failed spec
+  (`scripts/ci/junit-failures.mjs`; `classifyRed` in `branch-watch.mjs`). A held PR waits, and merges
+  once the branch is green again. The red state is the hold: there is no label to set or clear.
+  - **It holds every PR** while the red cannot be scoped: a failed check that names no failed spec (a
+    build, typecheck, lint, setup or infrastructure failure, a crash), a list of failures cut short
+    or missing a layer's report, a job naming eight failed specs or more (the most it annotates) or
+    carrying ten error annotations or more (the most GitHub keeps for a step), only a roll-up check
+    failing, or a failing spec the PR's tree does not hold.
+  - **It holds a high-tier PR** on any red.
+  - **Otherwise it holds a PR that shares something with the failing specs:** one of their files, their
+    unit (`packages/<name>/`, `scripts/`, `.github/`, `docs/`, or the top directory), a derived check
+    that runs one of them, or a root file that is not documentation.
+  - **An OS-only red** (only macOS or Windows jobs failed) holds a PR that edits a failing spec, and
+    any other such PR only when it also touches a path- or OS-sensitive file, by the rules the
+    branch's push run uses to pick its platform suites (`scripts/ci/os-sensitive.mjs`).
+  - **Never held:** a PR labelled `branch-fix` and a clean sync merge.
+  - **Every decision says why.** A held PR's line names what it shares with the red; a merge on a red
+    branch names why the PR cannot involve it.
+  - **The bisect, the 30-minute fix window and the revert do not change.** A PR let through lands on
+    a red tip, so the bisect may have one more suspect; it is disjoint from the failing specs, and
+    the bisect starts with the merge that touched them.
 - **A fix agent gets 30 minutes** (`FIX_WINDOW_MINUTES`, at the top of the script) from the moment
   the culprit is named, to land a fix-forward PR into the branch, labelled `branch-fix` and reviewed
   like any other. If a push run on a later commit is still going at minute 30, the revert waits for
@@ -632,7 +707,7 @@ once, labels the issue `needs-info`, and closes it after 14 days without a reply
 3. **Merge.** The agent merges a fix PR to `main` only when its review passed (with red first
    confirmed), its CI is green, and
    its changeset is a patch. Patches merge one PR at a time. If a minor's release branch is open,
-   `main` is synced into it after the patch releases (section 2).
+   `main` is synced into it on every push to `main` (section 2).
 4. **Announce, then release.** Once the gates pass on `main`, the agent records the gated commit's
    full sha in the ledger, as the `outputs.commit` of its `gates-on-main` step. A patch releases when
    its gates are green on the pinned commit, the maintainer read is recorded, and the release is
