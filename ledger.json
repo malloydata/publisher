@@ -359,17 +359,21 @@
         "note": "draft PR opened against main before release/0.29 existed: retarget with gh pr edit --base release/0.29 and rebase onto release/0.29 after the main sync"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
-      "status": "claimed",
-      "claimedBy": "agent-0290-pr-13",
-      "leaseUntil": "2026-12-21T20:22:00.078Z",
+      "status": "blocked",
       "outputs": {
-        "pr": 2819
+        "pr": 2819,
+        "head": "7c55c401deaa89e9cb1451d969caacb64c7b4b76"
       },
       "evidence": [
         {
           "note": "manual claim, apply deferred (Kyle 2026-12-21); brief coord029/briefs/pr-13.md"
+        },
+        {
+          "note": "2026-12-21 agent-0290-pr-13: retargeted #2819 to release/0.29, rebased clean onto 60b586b5cd, upgrade-guide row filled; red first 19 fail at base / 19 pass at head; targeted specs 1275 pass 0 fail. Blocked: draft awaiting independent review and CodeRabbit; consumer row (message text) has no named confirmer; one more rebase after #2989 merges."
         }
-      ]
+      ],
+      "claimedBy": null,
+      "leaseUntil": null
     },
     {
       "id": "pr-14",
