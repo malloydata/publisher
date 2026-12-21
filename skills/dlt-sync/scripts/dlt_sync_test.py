@@ -1183,7 +1183,7 @@ class ChildCodeSourceTests(unittest.TestCase):
             child_code = "stream-too-large"
 
         class Theirs(Exception):
-            child_code = "ingest-sources-too-large"
+            child_code = "ingest-plan-rejected"
 
         self.assertEqual(dlt_sync.child_code(Mine()), "stream-too-large")
         self.assertEqual(dlt_sync.child_code(Theirs()), "source-error")
@@ -1700,13 +1700,12 @@ def run_input(tmp, **over):
     base = {
         "runId": "run-1",
         "asOf": "2026-06-01T12:00:00Z",
-        "protocol": 2,
+        "protocol": 3,
         "network": "any",
         "planOnly": False,
-        "source": "shop.py:shop",
+        "source": "builtin:shop",
         "settings": {},
         "secrets": {"token": "DLT_SECRET_0"},
-        "sources": {"dir": os.path.join(tmp, "sources")},
         "staging": {"dir": os.path.join(tmp, "staging"), "maxBytes": 1_000_000},
         "streams": [stream_input()],
     }
@@ -1722,7 +1721,7 @@ class ParseRunInputTests(unittest.TestCase):
         self.assertEqual((run.plan_only, run.network, run.as_of), (True, "public", datetime(2026, 6, 1, 12, tzinfo=UTC)))
         self.assertEqual(run.streams[0].columns, {"id": "number", "updated_at": "timestamptz"})
         self.assertEqual((run.streams[0].cursor_type, run.streams[0].boundary), ("timestamp", "2026-05-01T00:00:00Z"))
-        self.assertEqual((run.sources_dir, run.staging_dir, run.max_bytes), ("/work/sources", "/work/staging", 1_000_000))
+        self.assertEqual((run.source, run.staging_dir, run.max_bytes), ("builtin:shop", "/work/staging", 1_000_000))
 
     def test_a_secret_is_read_from_the_variable_the_request_names_and_never_from_the_request(self):
         self.assertEqual(self.parse().secrets, {"token": "SEKRET-VALUE"})
@@ -1736,7 +1735,6 @@ class ParseRunInputTests(unittest.TestCase):
             {"secrets": {"token": "PATH"}},
             {"network": "anywhere"},
             {"planOnly": "no"},
-            {"sources": {"dir": "relative"}},
             {"staging": {"dir": "/work/staging", "maxBytes": 0}},
             {"staging": {"dir": "/work/staging", "maxBytes": True}},
             {"streams": [stream_input(cursorType="string")]},
@@ -1752,6 +1750,24 @@ class ParseRunInputTests(unittest.TestCase):
                 self.parse(**over)
         with self.assertRaises(Refusal):
             dlt_sync.parse_run_input([])
+
+    def test_a_request_that_still_carries_sources_is_refused_as_a_protocol_mismatch_is(self):
+        for sources in ({"dir": "/work/sources"}, {"dir": "relative"}, {}, None):
+            with self.assertRaises(Refusal, msg=repr(sources)) as refused:
+                self.parse(sources=sources)
+            self.assertIn("RunInput.sources", str(refused.exception))
+            self.assertEqual(refused.exception.code, dlt_sync.Refusal("x").code)
+        with self.assertRaises(Refusal) as mismatch:
+            self.parse(protocol=2)
+        self.assertEqual(mismatch.exception.code, "source-error")
+
+    def test_a_source_that_is_not_a_builtin_is_config_rejected_naming_the_key(self):
+        for source in ("shop.py:shop", "../shop.py:shop", "/etc/passwd:x", "shop", "", "BUILTIN:shop", " builtin:shop"):
+            with self.assertRaises(Refusal, msg=source) as refused:
+                self.parse(source=source)
+            self.assertEqual(refused.exception.code, "config-rejected", source)
+            self.assertIn("RunInput.source", str(refused.exception))
+        self.assertEqual(self.parse(source="builtin:acme_billing").source, "builtin:acme_billing")
 
     def test_unknown_fields_are_ignored(self):
         self.assertEqual(self.parse(somethingNew=1, streams=[stream_input(extra=True)]).streams[0].name, "orders")
@@ -1821,7 +1837,7 @@ class CancelTests(unittest.TestCase):
         "import sys, dlt_sync\n"
         "dlt_sync.die_with_parent()\n"
         "wire = dlt_sync.Wire(sys.stdout)\n"
-        "wire.emit('started', version=2)\n"
+        "wire.emit('started', version=3)\n"
         "dlt_sync.watch_cancel(wire, lambda: print('cleaned', file=sys.stderr))\n"
         "while True:\n"
         "    wire.emit('planned', stream='orders', mode='replace', cursor=None, key=None, ranges=[])\n"
@@ -1831,7 +1847,7 @@ class CancelTests(unittest.TestCase):
         # bufsize=0: a buffered reader would swallow what the child wrote before the cancel into the first readline.
         child = subprocess.Popen([sys.executable, "-c", self.FLOOD], cwd=SCRIPTS, bufsize=0, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.addCleanup(child.kill)
-        self.assertEqual(json.loads(child.stdout.readline()), {"type": "started", "version": 2})
+        self.assertEqual(json.loads(child.stdout.readline()), {"type": "started", "version": 3})
         self.assertEqual(json.loads(child.stdout.readline())["type"], "planned")  # the loop is running
         return child
 
@@ -1995,7 +2011,7 @@ class CancelTests(unittest.TestCase):
             "import sys, time, dlt_sync\n"
             "wire = dlt_sync.Wire(sys.stdout)\n"
             "dlt_sync.watch_reader(wire, lambda: print('cleaned', file=sys.stderr))\n"
-            "wire.emit('started', version=2)\n"
+            "wire.emit('started', version=3)\n"
             "time.sleep(60)\n"
         )
         child = subprocess.Popen([sys.executable, "-c", code], cwd=SCRIPTS, bufsize=0, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -2039,7 +2055,6 @@ class FakeSource:
         self.pulls = []
         os.makedirs(os.path.join(tmp, "staging", "out"), exist_ok=True)
         os.makedirs(os.path.join(tmp, "staging", "dlt"), exist_ok=True)
-        os.makedirs(os.path.join(tmp, "sources"), exist_ok=True)
 
     @staticmethod
     def found(mode="merge", key=("id",), cursor="updated_at", lag=None, check=None, stream="orders"):
@@ -2134,7 +2149,7 @@ class ChildMainTests(unittest.TestCase):
 
     def test_the_first_line_is_the_protocol_and_no_input_ends_quietly(self):
         events, _, code = self.drive(None, {}, stdin=io.BytesIO(b""))
-        self.assertEqual((events, code), ([{"type": "started", "version": 2}], 0))
+        self.assertEqual((events, code), ([{"type": "started", "version": 3}], 0))
 
     def test_plan_only_plans_every_stream_and_pulls_nothing(self):
         run = run_input(self.root, planOnly=True, streams=[stream_input(), stream_input("ghost")])
@@ -2404,7 +2419,7 @@ class ChildMainTests(unittest.TestCase):
 
     def test_input_that_breaks_the_contract_fails_the_run_after_the_protocol_line(self):
         events, err, code = self.drive(run_input(self.root, protocol=7), {})
-        self.assertEqual(events, [{"type": "started", "version": 2}, {"type": "finished", "outcome": "failed", "code": "source-error"}])
+        self.assertEqual(events, [{"type": "started", "version": 3}, {"type": "finished", "outcome": "failed", "code": "source-error"}])
         self.assertEqual(code, 1)
         events, _, _ = self.drive(None, {}, stdin=io.BytesIO(b"{not json\n"))
         self.assertEqual((events[1]["type"], events[1]["outcome"]), ("finished", "failed"))
@@ -2419,19 +2434,6 @@ class ChildMainTests(unittest.TestCase):
         self.assertEqual(events[-1], {"type": "finished", "outcome": "failed", "code": "credential-rejected"})
         self.assertNotIn("SEKRET-VALUE", err)
         self.assertEqual(code, 1)
-
-    def test_a_source_outside_the_sources_directory_is_never_opened(self):
-        run = run_input(self.root, source="../shop.py:shop")
-        out, err = io.StringIO(), io.StringIO()
-        os.environ.update(SECRET_ENV)
-        with unittest.mock.patch.object(dlt_sync, "versions", return_value=("1.33.0", "26.0.1")):
-            with unittest.mock.patch.object(dlt_sync, "snake_case", return_value=snake):
-                with unittest.mock.patch.object(dlt_sync, "load_module") as load:
-                    with contextlib.redirect_stderr(err):
-                        dlt_sync.child_main(io.BytesIO(json.dumps(run).encode() + b"\n"), out)
-        load.assert_not_called()
-        self.assertEqual(json.loads(out.getvalue().splitlines()[-1])["outcome"], "failed")
-        self.assertIn("outside the sources directory", err.getvalue())
 
     def test_every_network_installs_the_guard_and_only_public_drops_the_proxy_variables(self):
         os.environ["HTTPS_PROXY"] = "http://10.0.0.5:3128"

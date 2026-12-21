@@ -16,6 +16,7 @@ import unittest
 from pathlib import Path
 
 import dlt_sync
+from source_mocks.installed import install
 from source_mocks.served import Served
 
 try:
@@ -383,13 +384,12 @@ class CheckTests(unittest.TestCase):
         run = {
             "runId": "run-1",
             "asOf": "2026-12-01T00:00:00Z",
-            "protocol": 2,
+            "protocol": 3,
             "network": "any",
             "planOnly": False,
-            "source": "example_source.py:shop",
+            "source": "builtin:shop",
             "settings": {},
             "secrets": {},
-            "sources": {"dir": str(Path(EXAMPLE.rpartition(":")[0]).parent)},
             "staging": {"dir": str(staging), "maxBytes": 1 << 30},
             "streams": [
                 {
@@ -400,7 +400,10 @@ class CheckTests(unittest.TestCase):
                 }
             ],
         }
-        child = subprocess.Popen([sys.executable, str(SCRIPT), "sync"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        site = self.root / "site"
+        install(site, "shop_dlt", "1", {"shop": "shop_mod:shop"}, {"shop_mod": Path(EXAMPLE.rpartition(":")[0]).read_text()})
+        env = {**os.environ, "PYTHONPATH": str(site)}  # the child finds an operator's source as an installed package
+        child = subprocess.Popen([sys.executable, str(SCRIPT), "sync"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         try:
             stdout, _ = child.communicate(json.dumps(run) + "\n", timeout=120)
         except subprocess.TimeoutExpired:

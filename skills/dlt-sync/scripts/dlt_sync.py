@@ -281,7 +281,7 @@ def explain_failure(chain: Sequence[tuple[str, str]]) -> Refusal:
 
 # ---------------------------------------------------------------------------- the child protocol's pure rules
 
-CHILD_PROTOCOL = 2
+CHILD_PROTOCOL = 3
 SECRET_VARIABLE = re.compile(r"DLT_SECRET_[0-9]+")  # where the host sets a secret's value; the request names it, never carries it
 CURSOR_TYPES = ("number", "date", "timestamp", "timestamptz")
 CHILD_RANGES = 8
@@ -1238,7 +1238,7 @@ class ChildRun:
     source: str
     settings: Mapping[str, Any]
     secrets: Mapping[str, str]
-    sources_dir: str
+    sources_dir: str  # where `check` and `run` read a `<file>:<source>` from; empty for `sync`, which runs built-ins only
     staging_dir: str
     max_bytes: int
     streams: tuple[ChildStream, ...]
@@ -1277,11 +1277,16 @@ def parse_run_input(raw: Any, environ: Mapping[str, str] = os.environ) -> ChildR
     network = _field(raw, "network", str)
     if network not in ("public", "any"):
         raise Refusal("RunInput.network is neither public nor any")
-    sources, staging = _field(raw, "sources", dict), _field(raw, "staging", dict)
-    sources_dir, staging_dir = _field(sources, "dir", str), _field(staging, "dir", str)
+    if "sources" in raw:
+        raise Refusal("RunInput.sources is not part of protocol 3", "send the source as builtin:<name>, which the child finds in its own environment")
+    source = _field(raw, "source", str)
+    if not source.startswith(BUILTIN_PREFIX):
+        raise Refusal("RunInput.source is not builtin:<name>", "a hosted sync runs only a source the child's environment provides", "config-rejected")
+    staging = _field(raw, "staging", dict)
+    staging_dir = _field(staging, "dir", str)
     max_bytes = _field(staging, "maxBytes", int)
-    if not (os.path.isabs(sources_dir) and os.path.isabs(staging_dir)) or max_bytes < 1:
-        raise Refusal("RunInput.sources.dir and staging.dir must be absolute, and staging.maxBytes at least 1")
+    if not os.path.isabs(staging_dir) or max_bytes < 1:
+        raise Refusal("RunInput.staging.dir must be absolute, and staging.maxBytes at least 1")
     streams: list[ChildStream] = []
     for entry in _field(raw, "streams", list):
         if not isinstance(entry, dict):
@@ -1302,10 +1307,10 @@ def parse_run_input(raw: Any, environ: Mapping[str, str] = os.environ) -> ChildR
         parse_bound(_field(raw, "asOf", str)).replace(microsecond=0),
         network,
         _field(raw, "planOnly", bool),
-        _field(raw, "source", str),
+        source,
         _field(raw, "settings", dict),
         secret_values(raw.get("secrets"), environ),
-        sources_dir,
+        "",
         staging_dir,
         max_bytes,
         tuple(streams),
@@ -1962,7 +1967,7 @@ class Pullable:
     spec: Spec
     facts: Facts
     check: Callable[[], None] | None = None  # the source's check of its settings, made once for the run, or None when it has none
-    code_version: str | None = None  # the built-in's `codeVersion`, which `planned` carries; None for a file source
+    code_version: str | None = None  # the built-in's `codeVersion`, which `planned` carries; None for the file source of `check` and `run`
 
 
 # By declared stream name: what the source gave for it, or why it could not be read; a stream the source lacks is absent.
@@ -1977,7 +1982,7 @@ def say(message: str, run: ChildRun | None) -> None:
 
 
 def read_source(run: ChildRun, on_module: Callable[[Any, str], None] | None = None, origin: Origin | None = None) -> tuple[Any, Callable[[], None] | None]:
-    """The run's source, a built-in (`origin`, when the caller has already resolved it) or imported from inside `sources.dir`, and its check of the run's settings (None when the source defines none).
+    """The run's source, a built-in (`origin`, when the caller has already resolved it) or, for `check` and `run`, a file imported from `run.sources_dir`, and its check of the run's settings (None when the source defines none).
 
     `on_module` hears the module and its source function's name first, before the function is called."""
     if run.source.startswith(BUILTIN_PREFIX):
@@ -2020,8 +2025,8 @@ def check_run_manifest(module: Any, attribute: str, run: ChildRun) -> None:
 
 def open_source(run: ChildRun, normalize: Callable[[str], str]) -> Opened:
     """The run's source, and each declared stream's resource planned from its hints."""
-    origin = resolve_builtin(run.source) if run.source.startswith(BUILTIN_PREFIX) else None
-    version = code_version(origin) if origin else None
+    origin = resolve_builtin(run.source)
+    version = code_version(origin)
     source, check = read_source(run, lambda module, attribute: check_run_manifest(module, attribute, run), origin)
     resources = select_streams(source, None, normalize)
     opened: dict[str, Pullable | BaseException] = {}
@@ -3189,8 +3194,7 @@ def child_main(stdin: BinaryIO, stdout: TextIO) -> int:
         os.environ.update(UV_OFFLINE="1", PIP_NO_INDEX="1")  # the child installs nothing, and neither may a source it runs
         apply_network(run.network)
         os.environ.update(settings_env(run.settings, run.secrets))
-        if run.source.startswith(BUILTIN_PREFIX):
-            environment_digest()  # before dlt and pyarrow import, as `manifest` takes it; a file source never reads the registry
+        environment_digest()  # before dlt and pyarrow import, as `manifest` takes it
         for message in check_pins(*versions()):
             warn(message)
         budget = Budget(run.max_bytes, scratch=workdir)
