@@ -673,6 +673,22 @@ function defaultBranchState(gh) {
  */
 function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, repoAt, env, mergeExtra }) {
   const short = pinned.slice(0, 10);
+  // The reviewer's checks ran on the head's tree; a squash onto a base tip the
+  // head lacks lands another tree. `behind_by` counts the base's commits the head lacks.
+  const behind = ghCall(gh, [
+    "api", `repos/{owner}/{repo}/compare/${encodeURIComponent(now.baseRefName)}...${pinned}`, "--jq", ".behind_by",
+  ]);
+  if (behind.status !== 0) {
+    return { action: "skip", why: `could not compare the head with ${now.baseRefName} (gh exited ${behind.status}); refused` };
+  }
+  const lacking = Number(behind.stdout.trim());
+  if (!Number.isInteger(lacking) || lacking > 0) {
+    return {
+      action: "skip",
+      why: `rebase onto ${now.baseRefName}: the head lacks ${Number.isInteger(lacking) ? lacking : "some"} of its commits, ` +
+        "so the marker's checks ran on a tree other than the one that would land; review the rebased head",
+    };
+  }
   const comments = markerSource(gh, pr, env);
   const canWrite = writeAccess(gh);
   const missing = [];

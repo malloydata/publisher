@@ -197,6 +197,8 @@ type Fixture = {
   gqlComments?: unknown[];
   /** A sync merge head's difference from a clean merge of its parents (syncMergeExtra); default none. */
   mergeExtra?: { file: string; status: string; patch: string | null; previous?: string }[];
+  /** How many of the base's commits the head lacks (the compare API's behind_by); default 0. */
+  behindBy?: number;
 };
 
 /** A fake gh answering from recorded JSON; records every call and the merge calls. */
@@ -248,6 +250,9 @@ function fakeGh(fx: Fixture, headSequence?: string[]) {
     }
     if (args[0] === "api" && /\/commits\/[0-9a-f]{40}$/.test(args[1] ?? "")) {
       return { status: 0, stdout: `${(fx.parents ?? [OLD]).join(" ")}\n`, stderr: "" };
+    }
+    if (args[0] === "api" && (args[1] ?? "").includes("/compare/") && args.includes(".behind_by")) {
+      return { status: 0, stdout: `${fx.behindBy ?? 0}\n`, stderr: "" };
     }
     if (args[0] === "api" && (args[1] ?? "").includes("/compare/")) {
       const [sha, branch] = args[1].split("/compare/")[1].split("...");
@@ -1284,5 +1289,25 @@ describe("syncMergeExtra, on a real repository", () => {
     const extra = syncMergeExtra({ first, second, head, git });
     expect(extra.map((f: { file: string }) => f.file)).toEqual(["b.txt"]);
     expect(extra[0].patch).toContain("-b on main");
+  });
+});
+
+describe("a PR into release/* must contain the branch's tip", () => {
+  const into = { base: "release/0.29", required: ["DCO"], checks: [dco], files: ["README.md"], comments: [reviewed] };
+  it("refuses a head that lacks the tip: rebase onto the release branch", async () => {
+    const r = await run({ ...into, behindBy: 3 });
+    expect(r.merges).toEqual([]);
+    expect(r.result.held).toEqual([7]);
+    expect(r.lines).toContain("rebase onto release/0.29: the head lacks 3 of its commits");
+    const compare = r.calls.find((c) => c.includes(".behind_by"));
+    expect(compare?.[1]).toBe(`repos/{owner}/{repo}/compare/release%2F0.29...${HEAD}`);
+  });
+  it("merges a head that contains it", async () => {
+    expect((await run({ ...into, behindBy: 0 })).result.merged).toEqual([7]);
+  });
+  it("refuses a sync merge whose first parent is no longer the tip", async () => {
+    const r = await run({ ...into, ...pureSync(), behindBy: 1 });
+    expect(r.merges).toEqual([]);
+    expect(r.lines).toContain("rebase onto release/0.29");
   });
 });
