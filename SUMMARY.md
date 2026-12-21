@@ -27,7 +27,7 @@ Plan: docs/plans/0.29.0-plan.md.
 | pr-15 | — | blocked | The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs) |
 | pr-16 | — | deferred | The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs) |
 | pr-17 | — | done | The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs) |
-| pr-18 | pr-17 | claimed | The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs) |
+| pr-18 | pr-17 | blocked | The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs) |
 | pr-19 | pr-18 | blocked | The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs) |
 | pr-20 | — | blocked | The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs) |
 | pr-21 | pr-18 | blocked | The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs) |
