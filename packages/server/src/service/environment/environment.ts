@@ -9792,7 +9792,7 @@ export class Environment {
                pkg,
                site,
                BindingSources.run(params.database, params.extracts),
-               { at },
+               { ifChanged: true, at },
             );
          } catch (err) {
             return {
