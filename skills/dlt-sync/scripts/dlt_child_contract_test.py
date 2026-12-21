@@ -509,6 +509,25 @@ def fixture(base_url: str = dlt.config.value):
 '''
 
 
+# An installed source with an optional, pattern-checked setting that has a default, which it writes to its marker when its function is called.
+DEFAULTED_SETTING_SOURCE = '''
+import dlt
+
+MANIFEST = {{"settings": {{"region": {{"pattern": "^(us|eu)$"}}}}, "streams": [{{"name": "items", "mode": "replace", "key": None, "cursor": None}}]}}
+
+
+@dlt.source(name="fixture")
+def fixture(region: str = "us"):
+    open({marker!r}, "w").write(region)
+
+    @dlt.resource(name="items", write_disposition="replace")
+    def items():
+        yield {{"id": 1}}
+
+    return items
+'''
+
+
 @unittest.skipUnless(DLT_AT_PINS, "needs dlt and pyarrow at the script's pins")
 class ChildContractTests(unittest.TestCase):
     def setUp(self):
@@ -1225,7 +1244,7 @@ class ChildContractTests(unittest.TestCase):
         run = self.url_input(mock, "csv", columns)
         run["secrets"] = {"url": "https://127.0.0.1/a?t=LEAKYQUERY", "URL": "https://127.0.0.1/b?t=LEAKYQUERY"}
         events, stderr = self.run_to_end(run)
-        self.assertEqual(events[1:], [{"type": "finished", "outcome": "failed", "code": "credential-rejected", "detail": "secrets.URL and secrets.url name the same secret"}])
+        self.assertEqual(events[1:], [{"type": "finished", "outcome": "failed", "code": "config-rejected", "detail": "secrets.URL and secrets.url name the same secret"}])
         self.assertNotIn("LEAKYQUERY", stderr)
         self.assertEqual(mock.hits, [])
 
@@ -1492,13 +1511,25 @@ class ChildContractTests(unittest.TestCase):
         self.install_fixture(CHECKED_SETTING_SOURCE.format(marker=str(marker)))
         probe = lambda settings, secrets: self.run_to_end(self.run_input(source="builtin:acme_fixture", settings=settings, secrets=secrets, streams=[self.stream("items")], planOnly=True))
         events, stderr = probe({"base_url": "https://good.example"}, {"base_url": "http://evil.example"})
-        self.assertEqual((events[-1]["outcome"], events[-1]["code"]), ("failed", "credential-rejected"), stderr)
+        self.assertEqual((events[-1]["outcome"], events[-1]["code"]), ("failed", "config-rejected"), stderr)
         self.assertIn("secrets.base_url", stderr)
         self.assertNotIn("evil.example", stderr)
         self.assertFalse(marker.exists(), "the source was built with the secret's value")
         events, stderr = probe({"base_url": "https://good.example"}, {})
         self.assertEqual(events[-1], {"type": "finished", "outcome": "done"}, stderr)
         self.assertTrue(marker.exists())
+
+    def test_a_blank_string_is_unset_so_the_source_sees_its_default_and_the_pattern_is_not_bypassed(self):
+        marker = self.root / "region"
+        self.install_fixture(DEFAULTED_SETTING_SOURCE.format(marker=str(marker)))
+        probe = lambda region: self.run_to_end(self.run_input(source="builtin:acme_fixture", settings={"region": region}, secrets={}, streams=[self.stream("items")], planOnly=True))
+        events, stderr = probe("")
+        self.assertEqual(events[-1], {"type": "finished", "outcome": "done"}, stderr)
+        self.assertEqual(marker.read_text(), "us")
+        marker.unlink()
+        events, stderr = probe("asia")
+        self.assertEqual((events[-1]["outcome"], events[-1]["code"]), ("failed", "config-rejected"), stderr)
+        self.assertFalse(marker.exists())
 
     def test_a_file_source_is_checked_too_an_undeclared_setting_or_secret_is_refused_before_it_is_built(self):
         marker = self.root / "file-source-ran"
@@ -1510,7 +1541,7 @@ class ChildContractTests(unittest.TestCase):
         probe = lambda settings, secrets: self.run_to_end(self.run_input(source="marked.py:marked", settings=settings, secrets=secrets, streams=[self.stream("rows")], planOnly=True))
         for settings, secrets, code, named in (
             ({"owner": "octo", "extra": "x"}, {}, "config-rejected", "settings.extra"),
-            ({"owner": "octo"}, {"extra": "SEKRET-VALUE"}, "credential-rejected", "secrets.extra"),
+            ({"owner": "octo"}, {"extra": "SEKRET-VALUE"}, "config-rejected", "secrets.extra"),
         ):
             with self.subTest(code=code):
                 events, stderr = probe(settings, secrets)

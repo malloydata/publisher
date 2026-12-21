@@ -913,47 +913,48 @@ def env_name(key: str) -> str:
     return re.sub(r"[^A-Za-z0-9]+", "_", key).upper()
 
 
-def by_env_name(values: Mapping[str, Any], scope: str, code: str) -> dict[str, tuple[str, Any]]:
-    """The set values by the name the source reads each under, each with the key as sent, so a check sees what the source will: two keys that name one are refused, naming both and no value."""
+def by_env_name(values: Mapping[str, Any], scope: str) -> dict[str, tuple[str, Any]]:
+    """The set values by the name the source reads each under, each with the key as sent, so a check sees what the source will: two keys that name one are refused, naming both and no value.
+
+    A null and a blank string are unset, here and so for the check and the environment alike."""
     named: dict[str, tuple[str, Any]] = {}
     for key, value in values.items():
-        if value is None:
+        if value is None or value == "":
             continue
         name = env_name(key)
         if name in named:
             first, second = sorted((named[name][0], key))  # the keys' order on the wire is the host's, not the sync's
-            raise ManifestRefusal(f"{scope}.{first} and {scope}.{second} name the same {scope[:-1]}", f"keep one of them in the sync's {scope}", code)
+            raise ManifestRefusal(f"{scope}.{first} and {scope}.{second} name the same {scope[:-1]}", f"keep one of them in the sync's {scope}", "config-rejected")
         named[name] = (key, value)
     return named
 
 
 def check_manifest(manifest: Mapping[str, Any], settings: Mapping[str, Any], secrets: Mapping[str, Any]) -> None:
-    """Refuses a run whose settings or secrets do not fit its source's manifest: a key the manifest does not declare on the side it was sent on (`config-rejected`, `credential-rejected` for a secret), a key declared on both sides sent on both (`config-rejected`), a missing required secret (`credential-rejected`), a missing or malformed setting (`config-rejected`).
+    """Refuses a run whose settings or secrets do not fit its source's manifest: a key the manifest does not declare on the side it was sent on, a key declared on both sides sent on both, two keys that name one variable, a missing or malformed setting (each `config-rejected`), a missing required secret (`credential-rejected`).
 
     The server does not validate settings against the manifest, so this is the only check of them. A message names the side and key, never a value.
     A key is looked up by the name the source reads it under. A name sent on both sides is refused here, since a secret's value would reach the source without the setting's rules, which a secret does not carry."""
-    sent = {"settings": by_env_name(settings, "settings", "config-rejected"), "secrets": by_env_name(secrets, "secrets", "credential-rejected")}
+    sent = {"settings": by_env_name(settings, "settings"), "secrets": by_env_name(secrets, "secrets")}
     declared = {side: {env_name(key) for key in manifest.get(side, {})} for side in sent}
     for name in sorted(declared["settings"] & declared["secrets"] & sent["settings"].keys() & sent["secrets"].keys()):
         raise ManifestRefusal(f"settings.{sent['settings'][name][0]} and secrets.{sent['secrets'][name][0]} name the same key, which the source reads from either side", "send it on one side only", "config-rejected")
-    for side, code in (("secrets", "credential-rejected"), ("settings", "config-rejected")):
+    for side in ("secrets", "settings"):
         for name, (key, _) in sent[side].items():
             if name not in declared[side]:
-                raise ManifestRefusal(f"{side}.{key} is not a {side[:-1]} the source declares", "send only the keys the source's manifest declares, each on its declared side", code)
+                raise ManifestRefusal(f"{side}.{key} is not a {side[:-1]} the source declares", "send only the keys the source's manifest declares, each on its declared side", "config-rejected")
     settings, secrets = ({name: value for name, (_, value) in sent[side].items()} for side in sent)
     for key, rule in manifest.get("secrets", {}).items():
-        if rule.get("required") and not secrets.get(env_name(key)):
+        if rule.get("required") and env_name(key) not in secrets:
             raise ManifestRefusal(f"secrets.{key} is missing", "give the sync that secret", "credential-rejected")
     for key, rule in manifest.get("settings", {}).items():
-        value = settings.get(env_name(key))
-        if value is None or (value == "" and rule.get("type") == "string"):  # a blank string is unset, as `atLeastOne` reads it; a blank of another type breaks its type
+        if (name := env_name(key)) not in settings:
             fault = f"settings.{key} is missing" if rule.get("required") else None
         else:
-            fault = rule_breach(rule, value, f"settings.{key}")
+            fault = rule_breach(rule, settings[name], f"settings.{key}")
         if fault:
             raise ManifestRefusal(fault, "fix the sync's settings", "config-rejected")
     for group in manifest.get("atLeastOne", ()):
-        if not any((settings if scope == "settings" else secrets).get(env_name(key)) for scope, _, key in (name.partition(".") for name in group)):
+        if not any(env_name(key) in (settings if scope == "settings" else secrets) for scope, _, key in (name.partition(".") for name in group)):
             raise ManifestRefusal(f"one of {', '.join(group)} is needed", "fix the sync's settings", "config-rejected")
 
 
@@ -1048,7 +1049,7 @@ def settings_env(settings: Mapping[str, Any], secrets: Mapping[str, str]) -> dic
     """The source's settings and secrets as dlt's environment provider reads them: `SOURCES__<NAME>`.
 
     The merge lets a secret replace a setting of the same name, so `check_manifest` refuses a name on both sides before the source is built."""
-    values = {**by_env_name(settings, "settings", "config-rejected"), **by_env_name(secrets, "secrets", "credential-rejected")}
+    values = {**by_env_name(settings, "settings"), **by_env_name(secrets, "secrets")}
     return {"SOURCES__" + name: v if isinstance(v, str) else json.dumps(v) for name, (_, v) in values.items()}
 
 
@@ -1482,9 +1483,12 @@ def import_installed(origin: Origin) -> tuple[Any, str]:
 
 
 def load_origin(origin: Origin) -> tuple[Any, str]:
-    """A built-in's module and its source's name. One that will not import is `source-unavailable`."""
+    """A built-in's module and its source's name. One that will not import, or names no callable, is `source-unavailable`."""
     try:
-        return import_file(origin.path, origin.name) if origin.path else import_installed(origin)
+        module, attribute = import_file(origin.path, origin.name) if origin.path else import_installed(origin)
+        if not callable(getattr(module, attribute)):
+            raise Refusal(f"{origin.describe()} names no @dlt.source function: {attribute!r} is not callable", "name the decorated function, not a source made from it", UNAVAILABLE)
+        return module, attribute
     except Refusal as error:
         if error.code == UNAVAILABLE:
             raise

@@ -1553,13 +1553,16 @@ class SettingsEnvTests(unittest.TestCase):
             self.assertEqual(str(refused.exception), f"settings.{first} and settings.{second} name the same setting")
             self.assertNotIn("LEAKY", str(refused.exception) + str(refused.exception.fix))
 
-    def test_two_secrets_that_name_one_variable_are_refused_credential_rejected_naming_both_keys_and_no_value(self):
+    def test_two_secrets_that_name_one_variable_are_refused_config_rejected_naming_both_keys_and_no_value(self):
         with self.assertRaises(dlt_sync.ManifestRefusal) as refused:
             dlt_sync.settings_env({}, {"api-key": "LEAKYONE", "API_KEY": "LEAKYTWO"})
-        self.assertEqual((refused.exception.code, str(refused.exception)), ("credential-rejected", "secrets.API_KEY and secrets.api-key name the same secret"))
+        self.assertEqual((refused.exception.code, str(refused.exception)), ("config-rejected", "secrets.API_KEY and secrets.api-key name the same secret"))
 
     def test_a_null_setting_is_unset_so_it_collides_with_nothing(self):
         self.assertEqual(dlt_sync.settings_env({"url": None, "URL": "x"}, {}), {"SOURCES__URL": "x"})
+
+    def test_a_blank_string_is_unset_in_the_environment_as_a_null_is(self):
+        self.assertEqual(dlt_sync.settings_env({"region": "", "url": "x", "URL": ""}, {"key": ""}), {"SOURCES__URL": "x"})
 
     def test_scrub_removes_every_secret_longest_first(self):
         # secret_leaves pops the last first, so the shorter secret comes out first and only the sort puts the longer one ahead.
@@ -1625,14 +1628,14 @@ class ManifestCheckTests(unittest.TestCase):
         self.assertEqual((error.code, str(error)), ("config-rejected", "settings.OWNER and settings.owner name the same setting"))
         self.assertNotIn("LEAKY", str(error) + str(error.fix))
         error = self.refused(secrets={"key": "k", "KEY": "LEAKY"})
-        self.assertEqual((error.code, str(error)), ("credential-rejected", "secrets.KEY and secrets.key name the same secret"))
+        self.assertEqual((error.code, str(error)), ("config-rejected", "secrets.KEY and secrets.key name the same secret"))
 
     def test_a_key_the_manifest_does_not_declare_is_refused_on_the_side_it_was_sent_on(self):
         for settings, secrets, code, text in (
             ({"owner": "octo", "format": "csv", "extra": "LEAKY"}, {}, "config-rejected", "settings.extra is not a setting the source declares"),
-            ({}, {"key": "k", "EXTRA": "LEAKY"}, "credential-rejected", "secrets.EXTRA is not a secret the source declares"),
+            ({}, {"key": "k", "EXTRA": "LEAKY"}, "config-rejected", "secrets.EXTRA is not a secret the source declares"),
             ({"key": "LEAKY"}, {}, "config-rejected", "settings.key is not a setting the source declares"),
-            ({}, {"owner": "LEAKY"}, "credential-rejected", "secrets.owner is not a secret the source declares"),
+            ({}, {"owner": "LEAKY"}, "config-rejected", "secrets.owner is not a secret the source declares"),
         ):
             with self.subTest(settings=settings, secrets=secrets):
                 error = self.refused(settings={"owner": "octo", "format": "csv", **settings}, secrets={"key": "k", **secrets})
@@ -1652,12 +1655,24 @@ class ManifestCheckTests(unittest.TestCase):
     def test_a_missing_secret_is_named_before_a_malformed_setting(self):
         self.assertEqual(self.refused(settings={"owner": "Octo"}, secrets={}).code, "credential-rejected")
 
-    def test_a_blank_setting_is_unset_as_a_null_is(self):
+    def test_a_blank_string_is_unset_as_a_null_is_whatever_the_type_wanted(self):
         dlt_sync.check_manifest(self.MANIFEST, {"owner": "octo", "format": ""}, {"key": "SEKRET-KEY", "token": "t"})
         dlt_sync.check_manifest(self.MANIFEST, {"owner": "octo", "format": "", "options": None}, {"key": "SEKRET-KEY", "token": "t"})
+        dlt_sync.check_manifest(self.MANIFEST, {"owner": "octo", "format": "csv", "options": ""}, {"key": "SEKRET-KEY"})
         self.assertEqual(str(self.refused(settings={"owner": ""})), "settings.owner is missing")
         self.assertEqual(str(self.refused(settings={"owner": "octo", "format": ""})), "one of settings.format, secrets.token is needed")
-        self.assertEqual(str(self.refused(settings={"owner": "octo", "format": "csv", "options": ""})), "settings.options must be of type object")
+        self.assertEqual(str(self.refused(secrets={"key": "", "token": "t"})), "secrets.key is missing")
+
+    def test_a_group_member_that_is_zero_or_false_counts_as_given(self):
+        manifest = {"settings": {"flag": {"type": "boolean", "required": False}, "count": {"type": "integer", "required": False}}, "atLeastOne": [["settings.flag", "settings.count"]]}
+        for settings in ({"flag": False}, {"count": 0}):
+            dlt_sync.check_manifest(manifest, settings, {})
+        with self.assertRaises(dlt_sync.ManifestRefusal):
+            dlt_sync.check_manifest(manifest, {}, {})
+
+    def test_a_blank_url_beside_a_secret_url_does_not_name_the_same_key(self):
+        manifest = {"settings": {"url": {"type": "string", "required": False}}, "secrets": {"url": {"required": False}}, "atLeastOne": [["settings.url", "secrets.url"]]}
+        dlt_sync.check_manifest(manifest, {"url": ""}, {"url": "b"})
 
     def test_the_refusal_is_the_manifest_checks_own_class_and_the_others_are_not(self):
         self.assertIsInstance(self.refused(secrets={}), dlt_sync.ManifestRefusal)

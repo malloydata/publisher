@@ -185,7 +185,7 @@ class ManifestTests(Support):
         self.assertEqual((refused.exception.code, str(refused.exception)), ("config-rejected", "settings.branch is not a setting the source declares"))
         with self.assertRaises(dlt_sync.ManifestRefusal) as refused:
             dlt_sync.check_manifest(built["stripe"], {}, {"key": "k", "api_key": "LEAKY"})
-        self.assertEqual(refused.exception.code, "credential-rejected")
+        self.assertEqual(refused.exception.code, "config-rejected")
         self.assertNotIn("LEAKY", str(refused.exception))
 
     def test_url_on_both_sides_is_refused_and_on_either_side_alone_passes(self):

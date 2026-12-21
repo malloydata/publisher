@@ -203,6 +203,19 @@ class RegistryTests(Support):
         file.write_text("X = 1\n")
         self.refused(lambda: dlt_sync.load_origin(dlt_sync.Origin("nofunc", path=file)))  # a skill file whose function is missing
 
+    def test_a_built_in_whose_name_is_not_a_function_is_unavailable_and_a_file_source_keeps_a_ready_made_source(self):
+        ready = "import dlt\n\n@dlt.source(name='ready')\ndef make(a: str = 'x'):\n    return dlt.resource([{'id': 1}], name='rows')\n\nready = make()\n"
+        self.site(("acme_dlt", "1", {"ready": "ready_mod:ready", "number": "number_mod:fixture"}, {"ready_mod": ready, "number_mod": "fixture = 5"}))
+        for name in ("ready", "number"):
+            self.addCleanup(sys.modules.pop, f"{name}_mod", None)
+            self.assertIn("names no @dlt.source function", self.refused(lambda: dlt_sync.load_module(f"builtin:{name}")))
+            self.assertIn("names no @dlt.source function", self.refused(dlt_sync.manifest_text))
+        file = self.tmp_path() / "readyfile.py"
+        file.write_text(ready.replace("ready = make()", "readyfile = make()"))
+        self.refused(lambda: dlt_sync.load_origin(dlt_sync.Origin("readyfile", path=file)))
+        module, attribute = dlt_sync.load_module(f"{file}:readyfile")
+        self.assertEqual(dlt_sync.source_of(module, attribute, "readyfile").name, "ready")
+
     def test_a_malformed_entry_points_file_in_an_unrelated_distribution_is_refused_naming_where_it_is(self):
         root = self.site(("bad_dlt", "1", {}, {}, {"entry_text": "[console_scripts]\nno_equals_sign\n"}), ("acme_dlt", "1", {"acme_fixture": "acme_mod:fixture"}, {"acme_mod": SOURCE}))
         message = self.refused(dlt_sync.builtin_registry)

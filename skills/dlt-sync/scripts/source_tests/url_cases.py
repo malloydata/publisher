@@ -418,12 +418,20 @@ class UrlSourceTests(Support):
             url.download("https://example.test/a", tmp_path / "f", 1000, session)
         self.assertEqual(raised.exception.code, "SOURCE_UNREADABLE")
 
-    @parametrize(("status", "code"), [(404, "SOURCE_UNREADABLE"), (403, "SOURCE_UNREADABLE"), (429, "TRANSIENT_UPSTREAM"), (503, "TRANSIENT_UPSTREAM")])
+    @parametrize(("status", "code"), [(401, "CREDENTIAL_REJECTED"), (404, "SOURCE_UNREADABLE"), (403, "SOURCE_UNREADABLE"), (429, "TRANSIENT_UPSTREAM"), (503, "TRANSIENT_UPSTREAM")])
     def test_a_status_maps_to_a_code(self, status, code):
         tmp_path = self.tmp_path()
         with self.assertRaises(StreamFailure) as raised:
             url.download("https://example.test/a", tmp_path / "f", 1000, _Session(_Reply(status)))
         self.assertEqual(raised.exception.code, code)
+
+    @parametrize(("status", "child_code"), [(401, "credential-rejected"), (403, "source-error"), (404, "source-error"), (503, "source-error")])
+    def test_a_401_from_the_server_is_the_childs_credential_rejected_and_the_other_failures_are_source_errors(self, status, child_code):
+        import dlt_sync
+
+        with self.assertRaises(StreamFailure) as raised:
+            url.download("https://example.test/a", self.tmp_path() / "f", 1000, _Session(_Reply(status)))
+        self.assertEqual(dlt_sync.child_code(raised.exception), child_code)
 
     def test_a_failed_status_with_a_body_that_never_ends_fails_at_once_and_is_not_retried_or_drained(self):
         held = Held({"/busy": (503, {})})

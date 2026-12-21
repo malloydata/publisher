@@ -120,8 +120,8 @@ EXACT_CHARS = 15
 # at most 15 significant digits, which a double always keeps, so only a count at or past it is tested one value at a time.
 _EXACT_TICKS = 10**15
 _EXPONENT = {"s": 0, "ms": 3, "us": 6, "ns": 9}
-# What the child reports for each reason: a size, and a width past the column cap, park; an unreadable or unreachable file backs off as source-error.
-CHILD_CODES = {"stream-too-large": "stream-too-large"}
+# What the child reports for each reason: a size, and a width past the column cap, park, and a 401 is a rejected token; an unreadable or unreachable file backs off as source-error.
+CHILD_CODES = {"stream-too-large": "stream-too-large", "CREDENTIAL_REJECTED": "credential-rejected"}
 
 
 class StreamFailure(Exception):
@@ -224,6 +224,8 @@ def download(url: str, dest: Path, max_bytes: int, session: Any = None) -> None:
                     requests.cookies.extract_cookies_to_jar(session.cookies, prepared, response.raw)
                     current = urljoin(current, location)
                     continue
+                if response.status_code == 401:
+                    raise StreamFailure("CREDENTIAL_REJECTED")
                 if response.status_code == 429 or response.status_code >= 500:
                     raise StreamFailure("TRANSIENT_UPSTREAM")
                 # A 206 or any other success that is not a 200 is not the whole file.
