@@ -56,7 +56,7 @@ marker void. `--dry-run` prints the decisions only.
 | PR                                            | Needs at the pinned head                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Merged as                   |
 | --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
 | Into `main`                                   | If a changed file matches a CODEOWNERS pattern: the code owner's approval, by a review on the commit or a PR comment whose first line is exactly `Maintainer review (YYYY-MM-DD): approved at head <first 10 characters of the sha>`                                                                                                                                                                                                                                                                                                                                                                                                                                       | a squash                    |
-| Into `release/<minor>`                        | `DCO` passed (no other CI on the PR); a write-access member's comment with the result block `<!-- review: pass @<sha> tier: <tier> checks: <each derived check>=pass -->`, the independent reviewer's verdict at the depth the diff needs ([Review depth](#review-depth)) and its clean run of the checks the diff derives ([section 2](#2-build-the-release-branch)); on a security path, also `<!-- security-review: pass @<sha> -->` (the agent security review). The newest marker naming the head decides, and one that is not exactly a pass reads as a fail. Held while the branch is red, unless labelled `branch-fix` ([the branch watcher](#the-branch-watcher)) | a squash                    |
+| Into `release/<minor>`                        | `DCO` passed (no other CI on the PR); a write-access member's comment with the result block `<!-- review: pass @<sha> tier: <tier> checks: <each derived check>=pass -->`, the independent reviewer's verdict at the depth the diff needs ([Review depth](#review-depth)) and its clean run of the checks the diff derives ([section 2](#2-build-the-release-branch)); on a security path, also `<!-- security-review: pass @<sha> -->` (the agent security review). The newest marker naming the head decides, and one that is not exactly a pass reads as a fail. Held while the branch is red if the red can involve it, unless labelled `branch-fix` ([the branch watcher](#the-branch-watcher)) | a squash                    |
 | `sync/<minor>-<sha10>` into `release/<minor>` | The same markers: a sync merge, never held by a red branch                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | a merge commit              |
 | `release/<minor>` into `main`                 | `main`'s required checks; every check on the branch's tip passed, the security scans and the nightly `Cross Platform Tests / Platform: (macOS, Windows)` among them; the landing approval ([section 3](#3-release))                                                                                                                                                                                                                                                                                                                                                                                                                                                        | a merge commit, the landing |
 
@@ -188,8 +188,8 @@ release (section 3).
    resolved on the PR, while the change is fresh. Retargeting a PR to a release branch means rebasing
    it onto that branch; its marker is run after the rebase. `review-tier.mjs` reads a PR's changes
    from its merge base with the branch, and warns when the head lacks the branch's tip. While the
-   branch is red, only a
-   `branch-fix` PR or a clean sync merge merges ([the branch watcher](#the-branch-watcher)).
+   branch is red, a PR the red can involve waits, and a `branch-fix` PR, a clean sync merge or a PR
+   the red cannot involve merges ([the branch watcher](#the-branch-watcher)).
 4. **Fix later problems the same way.** A fix to a merged PR is a new PR into the release branch,
    with its own review. A CI break the branch watcher reports is fixed forward, or its squash is
    reverted, the same way.
@@ -371,9 +371,26 @@ cut until it lands.
   Windows run never ran those suites, there is no passing run to bisect from: the watcher reverts
   nothing, opens a `branch-fix` issue for a person, and stops. The same holds for any red with no
   passing run within reach.
-- **Merges into a red branch are held.** `merge-when-green.mjs` reads the same state and holds every
-  PR into the branch (it waits, and merges once the branch is green again) except a sync merge
-  or a PR labelled `branch-fix`. The red state is the hold: there is no label to set or clear.
+- **A red branch holds the merges it can involve.** `merge-when-green.mjs` reads the same state and
+  scopes the red from the failed checks' annotations, which name every failed spec
+  (`scripts/ci/junit-failures.mjs`; `classifyRed` in `branch-watch.mjs`). A held PR waits, and merges
+  once the branch is green again. The red state is the hold: there is no label to set or clear.
+  - **It holds every PR** while the red cannot be scoped: a failed check that names no failed spec (a
+    build, setup or infrastructure failure, a crash), a list of failures cut short or missing a
+    layer's report, only a roll-up check failing, or a failing spec the PR's tree does not hold.
+  - **It holds a high-tier PR** on any red.
+  - **Otherwise it holds a PR that shares something with the failing specs:** one of their files, their
+    unit (`packages/<name>/`, `scripts/`, `.github/`, `docs/`, or the top directory), a derived check
+    that runs one of them, or a root file that is not documentation.
+  - **An OS-only red** (only macOS or Windows jobs failed) holds such a PR only when it also touches
+    a path- or OS-sensitive file, by the rules the branch's push run uses to pick its platform suites
+    (`scripts/ci/os-sensitive.mjs`).
+  - **Never held:** a PR labelled `branch-fix` and a clean sync merge.
+  - **Every decision says why.** A held PR's line names what it shares with the red; a merge on a red
+    branch names why the PR cannot involve it.
+  - **The bisect, the 30-minute fix window and the revert do not change.** A PR let through lands on
+    a red tip, so the bisect may have one more suspect; it is disjoint from the failing specs, and
+    the bisect starts with the merge that touched them.
 - **A fix agent gets 30 minutes** (`FIX_WINDOW_MINUTES`, at the top of the script) from the moment
   the culprit is named, to land a fix-forward PR into the branch, labelled `branch-fix` and reviewed
   like any other. If a push run on a later commit is still going at minute 30, the revert waits for

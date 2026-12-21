@@ -14,6 +14,8 @@ import {
   BISECT_TIMEOUT_MINUTES,
   branchApi,
   branchState,
+  annotationsOf,
+  classifyRed,
   defaultGh,
   defaultGit,
   FIX_WINDOW_MINUTES,
@@ -887,5 +889,68 @@ describe("a GitHub outage waits, never acts", () => {
     });
     expect(s.state).toBe("red");
     expect(lines.filter((l) => l.includes("GitHub unreachable"))).toHaveLength(5);
+  });
+});
+
+describe("classifyRed: what a red run's failure is", () => {
+  const spec = (layer: string, file: string, message = "boom") => ({ title: `${layer}: failed spec`, message, path: file });
+  const job = (name: string, id = 1) => ({ name, id, url: "" });
+  const win = "Cross Platform Tests / Platform: (windows-latest) SDK, Console, skills, examples, scripts, CLI";
+  const mac = "Cross Platform Tests / Platform: (macos-latest) server (1/3)";
+  const rollup = "Cross Platform Tests / Platform: (macOS, Windows)";
+  const linux = "Cross Platform Tests / Linux: server unit (1/2)";
+
+  it("names every failed spec, and reads a macOS or Windows red as OS-only, its roll-up ignored", () => {
+    const notes: Record<number, unknown[]> = {
+      1: [spec("scripts", "scripts/release/review-cases.spec.ts"), { title: "", message: "Process completed with exit code 1.", path: ".github" }],
+      2: [spec("unit", "src/service/a.spec.ts")],
+    };
+    const r = classifyRed({ failed: [job(win, 1), job(mac, 2), job(rollup, 3)], notesOf: (f: { id: number }) => notes[f.id] ?? [] });
+    expect(r).toEqual({
+      classified: true,
+      specs: ["scripts/release/review-cases.spec.ts", "src/service/a.spec.ts"],
+      osOnly: true,
+      checks: [win, mac],
+    });
+  });
+  it("names seven failed specs of one job, under the cap", () => {
+    const r = classifyRed({ failed: [job(linux)], notesOf: () => Array.from({ length: 7 }, (_, i) => spec("unit", `src/s${i}.spec.ts`)) });
+    expect(r.classified).toBe(true);
+  });
+  it("is not OS-only once a Linux job failed too", () => {
+    const r = classifyRed({ failed: [job(win, 1), job(linux, 2)], notesOf: () => [spec("unit", "src/a.spec.ts")] });
+    expect(r.classified && r.osOnly).toBe(false);
+  });
+  it("reads the spec from the message when the annotation has no file", () => {
+    const r = classifyRed({ failed: [job(linux)], notesOf: () => [spec("unit", "", "tests/unit/b.spec.ts:3 expected 1")] });
+    expect(r.specs).toEqual(["tests/unit/b.spec.ts"]);
+  });
+  it("cannot classify anything that does not name every failed spec", () => {
+    const cases: [unknown[], (f: unknown) => unknown[], string][] = [
+      [[], () => [], "no failed check is named"],
+      [[job(rollup)], () => [], "only roll-up checks failed"],
+      [[{ name: linux }], () => [], "has no check run"],
+      [[job("Typecheck")], () => [{ title: "", message: "Process completed with exit code 2.", path: ".github" }], "names no failed spec"],
+      [[job(linux)], () => [spec("unit", "src/a.spec.ts"), { title: "more failed specs", message: "and 4 more", path: "" }], "does not name every failure"],
+      [[job(linux)], () => [spec("unit", "src/a.spec.ts"), { title: "no JUnit report", message: "component: ...", path: "" }], "does not name every failure"],
+      [[job(linux)], () => [spec("unit", "", "hang: TimeoutError")], "has a failure with no spec file"],
+      [[job(linux)], () => Array.from({ length: 8 }, (_, i) => spec("unit", `src/s${i}.spec.ts`)), "may not name every failure"],
+      [[job(linux)], () => [spec("unit", "src/a.spec.ts"), ...Array.from({ length: 9 }, () => ({ title: "", message: "x", path: ".github", level: "failure" }))], "may not name every failure"],
+      [[job("Lint and check formatting")], () => [{ title: "", message: "Process completed with exit code 1.", path: ".github", level: "failure" }], "names no failed spec"],
+    ];
+    for (const [failed, notesOf, why] of cases) {
+      const r = classifyRed({ failed, notesOf });
+      expect(r.classified).toBe(false);
+      expect(r.why).toContain(why);
+    }
+  });
+  it("reads each annotation's title, message and path", () => {
+    const seen: string[][] = [];
+    const gh = (args: string[]) => {
+      seen.push(args);
+      return `${JSON.stringify({ title: "unit: failed spec", message: "m", path: "src/a.spec.ts", level: "failure" })}\n`;
+    };
+    expect(annotationsOf({ gh, id: 42 })).toEqual([{ title: "unit: failed spec", message: "m", path: "src/a.spec.ts", level: "failure" }]);
+    expect(seen[0][1]).toBe("repos/{owner}/{repo}/check-runs/42/annotations?per_page=100");
   });
 });

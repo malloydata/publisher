@@ -131,6 +131,8 @@ export const SECURITY_PATHS = [
   "/scripts/ci/flake.mjs", // records flakes and opens quarantines
   "/scripts/ci/flake-security.mjs", // which flakes may not be quarantined unreviewed
   "/scripts/ci/quarantine-review.mjs", // who may approve a quarantine
+  "/scripts/ci/junit-failures.mjs", // names the failed specs a red branch's hold is scoped by
+  "/scripts/ci/os-sensitive.mjs", // which PRs an OS-only red holds
   "/.claude/skills/security-review/", // the security reviewer's brief
 ];
 

@@ -197,6 +197,8 @@ type Fixture = {
   gqlComments?: unknown[];
   /** A sync merge head's difference from a clean merge of its parents (syncMergeExtra); default none. */
   mergeExtra?: { file: string; status: string; patch: string | null; previous?: string }[];
+  /** classifyRed's answer for a red branch; default unclassified. */
+  scope?: Record<string, unknown>;
   /** How many of the base's commits the head lacks (the compare API's behind_by); default 0. */
   behindBy?: number;
   /** The files the base's commits the head lacks touch (compare head...base); null: the read fails. */
@@ -325,6 +327,7 @@ function fakeRepo(files: Record<string, string> = {}) {
   return {
     exists: (f: string) => f in files,
     read: (f: string) => files[f] ?? "",
+    list: () => Object.keys(files),
     grep: (word: string) => Object.keys(files).filter((f) => files[f].includes(word)),
   };
 }
@@ -335,6 +338,7 @@ async function run(
     dryRun?: boolean; heads?: string[]; base?: string; afterSleep?: (fx: Fixture) => void; waitTimeout?: number;
     env?: Record<string, string>;
     mergeExtra?: () => unknown;
+    redScope?: () => unknown;
   } = {},
 ) {
   const { gh, merges, calls } = fakeGh(fx, opts.heads);
@@ -356,6 +360,7 @@ async function run(
     branchState: () => fx.branch ?? { state: "green" },
     repoAt: () => fakeRepo(fx.repo),
     mergeExtra: opts.mergeExtra ?? (() => fx.mergeExtra ?? []),
+    redScope: opts.redScope ?? (() => fx.scope ?? { classified: false, why: "no failed check is named" }),
     env: opts.env ?? {},
   });
   return { result, merges, calls, sleeps, lines: lines.join("\n") };
@@ -1422,5 +1427,97 @@ describe("a sync merge into release/* must sit on the branch's tip", () => {
   });
   it("merges a sync merge at the tip", async () => {
     expect((await run({ ...into, ...pureSync(), behindBy: 0 })).merges[0][3]).toBe("--merge");
+  });
+});
+
+describe("a red branch holds only the PRs it can involve", () => {
+  const red = { state: "red", redAt: "2026-12-21T05:53:00Z", culprit: { sha: OLD, pr: 41 } };
+  const into = { base: "release/0.29", required: ["DCO"], checks: [dco], branch: red };
+  const server = { classified: true, specs: ["src/service/query/q.spec.ts"], osOnly: false, checks: ["Linux: server unit (1/2)"] };
+  const tree = {
+    "packages/server/src/service/query/q.spec.ts": 'import { q } from "./q";',
+    "packages/sdk/src/a.spec.ts": 'import { a } from "./a";',
+    "scripts/release/review-cases.spec.ts": "x",
+  };
+  const sdk = { files: ["packages/sdk/src/a.ts"], repo: tree, comments: [reviewedAt("medium", ["packages/sdk/src/a.spec.ts"])] };
+  const heldBy = async (fx: Partial<Fixture>, why: string) => {
+    const r = await run({ ...into, ...fx }, { dryRun: true });
+    expect(r.merges).toEqual([]);
+    expect(r.lines).toContain("would wait");
+    expect(r.lines).toContain("merges held until it is green");
+    expect(r.lines).toContain(`Held: ${why}`);
+    return r;
+  };
+  it("holds every PR while the red cannot be scoped: no failed spec named, a build or infrastructure failure", async () => {
+    await heldBy({ ...sdk, scope: { classified: false, why: "Typecheck names no failed spec" } }, "the red cannot be scoped: Typecheck names no failed spec");
+  });
+  it("merges a PR in another unit, and says why it was let through", async () => {
+    const r = await run({ ...into, ...sdk, scope: server });
+    expect(r.result.merged).toEqual([7]);
+    expect(r.lines).toContain("release/0.29 is red since 2026-12-21T05:53:00Z (broken by #41), but this PR cannot involve it: it shares no file, unit or derived check with the failing specs (packages/server/src/service/query/q.spec.ts)");
+  });
+  it("resolves a spec path the test runner gave relative to its package", async () => {
+    await heldBy(
+      { files: ["packages/server/src/service/other.ts"], repo: tree, comments: [reviewed], scope: server },
+      "it touches the failing specs' unit (packages/server/src/service/other.ts)",
+    );
+  });
+  it("holds a PR that touches a failing spec, or whose derived checks run one", async () => {
+    await heldBy(
+      { files: ["packages/server/src/service/query/q.spec.ts"], repo: tree, comments: [reviewedAt("low", ["packages/server/src/service/query/q.spec.ts"])], scope: server },
+      "it touches a failing spec (packages/server/src/service/query/q.spec.ts)",
+    );
+    const scripts = { ...server, specs: ["scripts/x.spec.ts"] };
+    const crossing = { ...tree, "scripts/x.spec.ts": 'import { a } from "../packages/sdk/src/a";' };
+    await heldBy(
+      { files: ["packages/sdk/src/a.ts"], repo: crossing, comments: [reviewedAt("medium", ["packages/sdk/src/a.spec.ts", "scripts/x.spec.ts"])], scope: scripts },
+      "its derived checks run a failing spec (scripts/x.spec.ts)",
+    );
+  });
+  it("holds a PR that touches a root file every suite reads, but not a root doc", async () => {
+    await heldBy({ files: ["tsconfig.json"], repo: tree, comments: [reviewed], scope: server }, "it touches a root file every suite reads (tsconfig.json)");
+    const doc = await run({ ...into, files: ["README.md"], repo: tree, comments: [reviewed], scope: server });
+    expect(doc.result.merged).toEqual([7]);
+  });
+  it("holds a high-tier PR on any red, even one it cannot involve", async () => {
+    await heldBy(
+      { files: [".github/workflows/x.yml"], repo: tree, comments: [reviewedAt("high"), secReviewed], scope: server },
+      "the PR is high tier, and a high-tier PR is held on any red",
+    );
+  });
+  it("holds every PR when a failing spec is not in its tree", async () => {
+    await heldBy({ ...sdk, scope: { ...server, specs: ["src/gone.spec.ts"] } }, "the red names src/gone.spec.ts, which the PR's tree does not hold");
+  });
+  it("lets an OS-only red hold only a PR that touches a path- or OS-sensitive file", async () => {
+    const windows = {
+      classified: true, specs: ["src/service/query/q.spec.ts"], osOnly: true,
+      checks: ["Cross Platform Tests / Platform: (windows-latest) server (2/4)"],
+    };
+    const plain = { ...tree, "packages/server/src/service/query/r.ts": "export const r = 1;" };
+    const quiet = await run({ ...into, files: ["packages/server/src/service/query/r.ts"], repo: plain, comments: [reviewed], scope: windows });
+    expect(quiet.result.merged).toEqual([7]);
+    expect(quiet.lines).toContain("the red is macOS or Windows only (Cross Platform Tests / Platform: (windows-latest) server (2/4)), and the PR touches no path- or OS-sensitive file");
+    const pathy = { ...tree, "packages/server/src/service/query/r.ts": 'import path from "node:path";\nexport const r = path.join("a", "b");' };
+    await heldBy(
+      { files: ["packages/server/src/service/query/r.ts"], repo: pathy, comments: [reviewed], scope: windows },
+      "the red is macOS or Windows only (Cross Platform Tests / Platform: (windows-latest) server (2/4)), the PR touches OS-sensitive files (packages/server/src/service/query/r.ts), and it touches the failing specs' unit",
+    );
+  });
+  it("lets the 0.28.6 Windows-only scripts red through to a server PR", async () => {
+    const crlf = {
+      classified: true, specs: ["scripts/release/review-cases.spec.ts"], osOnly: true,
+      checks: ["Cross Platform Tests / Platform: (windows-latest) SDK, Console, skills, examples, scripts, CLI"],
+    };
+    const pathy = { ...tree, "packages/server/src/service/query/r.ts": 'import fs from "node:fs";' };
+    const r = await run({ ...into, files: ["packages/server/src/service/query/r.ts"], repo: pathy, comments: [reviewed], scope: crlf });
+    expect(r.result.merged).toEqual([7]);
+    expect(r.lines).toContain("none shares a file, unit or derived check with the failing specs (scripts/release/review-cases.spec.ts)");
+    await heldBy({ files: ["scripts/release/other.mjs"], repo: tree, comments: [reviewed], scope: crlf }, "the red is macOS or Windows only");
+  });
+  it("still merges a branch-fix PR or a clean sync merge on an unscoped red", async () => {
+    const fix = await run({ ...into, ...sdk, labels: ["branch-fix"] });
+    expect(fix.result.merged).toEqual([7]);
+    const sync = await run({ ...into, ...pureSync(), files: ["README.md"], comments: [reviewed] });
+    expect(sync.merges[0][3]).toBe("--merge");
   });
 });

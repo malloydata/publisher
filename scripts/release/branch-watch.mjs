@@ -32,9 +32,11 @@
 //              reverted; it posts for a person and stops.
 //   pending  no commit in reach has finished checks yet.
 //
-// While the branch is red, merge-when-green.mjs holds every PR into it except
-// a sync merge or one labelled FIX_LABEL (that state is the hold; there is
-// no label to set or clear).
+// While the branch is red, merge-when-green.mjs holds the PRs into it the red
+// can involve (classifyRed: the failing specs' files and units, an OS-only red
+// only an OS-sensitive PR), and every PR when the red names no failed spec or
+// the PR is high tier; a clean sync merge and a PR labelled FIX_LABEL are
+// never held (that state is the hold; there is no label to set or clear).
 //
 // With --act it also acts, in a loop:
 //
@@ -78,6 +80,7 @@ import { fileURLToPath } from "node:url";
 import { releaseMinor } from "./markers.mjs";
 import { ghRun, isGitTransient, isTransient, TransientError } from "./required-checks.mjs";
 import { fromCheckRun, fromStatus, newestByName } from "./watch-ci.mjs";
+import { GITHUB_ANNOTATION_LIMIT, MAX_SPEC_ANNOTATIONS } from "../ci/junit-failures.mjs";
 
 /** Minutes from the culprit being named in which a fix-forward PR may land, before the revert. */
 export const FIX_WINDOW_MINUTES = 30;
@@ -423,7 +426,7 @@ export function report(branch, s) {
     return `${branch} ${short(s.tip)}: pending (no finished run within reach)`;
   const c = s.culprit;
   const head =
-    `${branch} ${short(s.tip)}: RED at ${short(s.failingAt)} since ${s.redAt}; merges held except sync merges and PRs labelled ${FIX_LABEL}` +
+    `${branch} ${short(s.tip)}: RED at ${short(s.failingAt)} since ${s.redAt}; merges it can involve held (all of them when it names no failed spec), except clean sync merges and PRs labelled ${FIX_LABEL}` +
     (s.paused ? `; red over ${RED_PAUSE_HOURS}h: the maintainer's` : "");
   const failed = s.failed.map((f) => `  ${f.name} ${f.url}`.trimEnd());
   if (!s.bounded) {
@@ -662,6 +665,92 @@ export function failingSpecPaths({ gh, failed }) {
     specs.push(...failingSpecs(notes));
   }
   return [...new Set(specs)];
+}
+
+// ---- What a red can involve ---------------------------------------------------
+
+/**
+ * Checks that only roll up other jobs' results, so they name no spec of their
+ * own: the macOS and Windows gate and the Linux one (cross-platform-tests.yml).
+ */
+export const ROLLUPS = [/(?:^|\/ )Platform: \((?:macOS, Windows|ubuntu-latest)\)$/];
+
+/** A macOS or Windows job, or their roll-up. A red of these alone is OS-only. */
+export const OS_JOB = /(?:^|\/ )Platform: \((?:macos-latest|windows-latest|macOS, Windows)\)/;
+
+/** The annotation titles scripts/ci/junit-failures.mjs writes. */
+const FAILED_SPEC = /: failed spec$/;
+const NOT_ALL_NAMED = /^(?:more failed specs|no JUnit report)$/;
+
+/** A failed check's annotations, `{ title, message, path, level }` each. */
+export function annotationsOf({ gh, id }) {
+  return lines(
+    gh([
+      "api",
+      `repos/{owner}/{repo}/check-runs/${id}/annotations?per_page=100`,
+      "--jq",
+      '.[] | {title: (.title // ""), message: (.message // ""), path: (.path // ""), level: (.annotation_level // "")} | tojson',
+    ]),
+  );
+}
+
+/**
+ * What a red run's failure is, from its failed checks (`{ name, id }`, as
+ * assess returns them) and each one's annotations, which
+ * scripts/ci/junit-failures.mjs writes for every failed spec:
+ *
+ *   { classified: true, specs, osOnly, checks }   every failed job named the
+ *     specs that failed (as its test runner gave the path, often relative to
+ *     the package); osOnly when only macOS or Windows jobs failed;
+ *   { classified: false, why }   anything else: a failed check that names no
+ *     failed spec (a build, setup, typecheck, lint or infrastructure failure, a
+ *     crash), one whose list was cut short or lacks a layer's report, one that
+ *     names MAX_SPEC_ANNOTATIONS specs or more (junit-failures.mjs's cap, so
+ *     there may be more), one with GitHub's limit of error annotations or more
+ *     (GitHub may have dropped some), one with no check run to read, or only
+ *     roll-ups failing.
+ *
+ * merge-when-green.mjs holds every PR while a red is unclassified, and only
+ * the PRs a classified red can involve otherwise.
+ */
+export function classifyRed({ failed, notesOf }) {
+  const no = (why) => ({ classified: false, why });
+  if (!failed?.length) return no("no failed check is named");
+  const own = failed.filter((f) => !ROLLUPS.some((re) => re.test(f.name)));
+  if (!own.length) {
+    return no(
+      `only roll-up checks failed (${failed.map((f) => f.name).join(", ")}), and none of the jobs behind them is named`,
+    );
+  }
+  const specs = new Set();
+  for (const f of own) {
+    if (!f.id) return no(`${f.name} has no check run to read its failed specs from`);
+    const notes = notesOf(f);
+    const cut = notes.find((n) => NOT_ALL_NAMED.test(n.title));
+    if (cut) return no(`${f.name} does not name every failure ("${cut.title}")`);
+    const failures = notes.filter((n) => FAILED_SPEC.test(n.title));
+    const errors = notes.filter((n) => !n.level || n.level === "failure");
+    if (failures.length >= MAX_SPEC_ANNOTATIONS || errors.length >= GITHUB_ANNOTATION_LIMIT) {
+      return no(`${f.name} may not name every failure (${failures.length} failed specs, ${errors.length} error annotations: at the cap)`);
+    }
+    if (!failures.length) {
+      return no(
+        `${f.name} names no failed spec: a build, setup or infrastructure failure, or a crash`,
+      );
+    }
+    for (const n of failures) {
+      const named = failingSpecs([n.path, n.message]);
+      if (!named.length)
+        return no(`${f.name} has a failure with no spec file ("${String(n.message).slice(0, 80)}")`);
+      for (const s of named) specs.add(s);
+    }
+  }
+  return {
+    classified: true,
+    specs: [...specs].sort(),
+    osOnly: own.every((f) => OS_JOB.test(f.name)),
+    checks: own.map((f) => f.name),
+  };
 }
 
 /**

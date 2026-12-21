@@ -234,7 +234,7 @@ export function deriveChecks(files, repo) {
   return [...ALWAYS, ...[...specs].sort().map((x) => `spec:${x}`)];
 }
 
-/** The tree at `rev`, through git: the shape deriveChecks reads. */
+/** The tree at `rev`, through git: the shape deriveChecks reads, and `list()`, every file in it. */
 export function gitRepo(rev, git = defaultGit) {
   return {
     exists: (f) => {
@@ -246,6 +246,10 @@ export function gitRepo(rev, git = defaultGit) {
       }
     },
     read: (f) => git(["show", `${rev}:${f}`]),
+    list: () =>
+      git(["ls-tree", "-r", "--name-only", rev])
+        .split(/\r?\n/)
+        .filter(Boolean),
     grep: (word) => {
       try {
         return git([
