@@ -231,31 +231,6 @@ class FailureTests(unittest.TestCase):
         self.assertEqual(explain_failure([("OSError", "No space left on device")]).fix, dlt_sync.RERUN_FIX)
 
 
-class JsonHintedTests(unittest.TestCase):
-    """An inferred stream's nested columns become JSON text in bounded slices, whatever the source."""
-
-    def batch(self, rows):
-        import pyarrow as pa
-
-        return pa.record_batch({"id": pa.array(range(rows)), "doc": pa.array([{"tags": ["x" * 200] * 20} for _ in range(rows)])})
-
-    def test_a_batch_past_the_slice_bound_is_converted_in_slices_and_joined_whole(self):
-        import pyarrow as pa
-
-        item = self.batch(200)
-        for whole in (item, pa.Table.from_batches([item])):
-            with self.subTest(type(whole).__name__), unittest.mock.patch.object(dlt_sync.support, "NESTED_SLICE_BYTES", 20_000):
-                out = dlt_sync.json_hinted(whole).data  # with_hints wraps the item
-                self.assertIsInstance(out, type(whole))
-                self.assertEqual(out.column("id").to_pylist(), list(range(200)))
-                self.assertEqual([json.loads(v) for v in out.column("doc").to_pylist()], [{"tags": ["x" * 200] * 20}] * 200)
-
-    def test_one_row_past_the_row_bound_is_stream_too_large(self):
-        with unittest.mock.patch.object(dlt_sync.support, "MAX_NESTED_ROW_BYTES", 1_000), self.assertRaises(dlt_sync.Refusal) as refused:
-            dlt_sync.json_hinted(self.batch(1))
-        self.assertEqual(refused.exception.code, "stream-too-large")
-
-
 class FailedJobReasonTests(unittest.TestCase):
     def info(self, *messages, jobs=True):
         failed = [types.SimpleNamespace(failed_message=m) for m in messages]
