@@ -199,6 +199,33 @@ describe("main", () => {
     }
   });
 
+  it("refuses a --repo with no value or an empty one, and mints nothing", async () => {
+    for (const argv of [
+      ["author", "--repo"],
+      ["author", "--repo", ""],
+      ["author", "--repo="],
+    ]) {
+      const gh = github();
+      const out = sink();
+      const err = sink();
+      expect(
+        await main(argv, {
+          stdout: out,
+          stderr: err,
+          fetch: gh.fetch,
+          now: () => NOW,
+          env: {},
+          security: keychain({
+            [keychainService("author")]: { acct: "5", pem: PEM },
+          }),
+        }),
+      ).toBe(2);
+      expect(out.text).toBe("");
+      expect(err.text).toContain("--repo needs owner/name");
+      expect(gh.calls).toHaveLength(0);
+    }
+  });
+
   it("never writes the token to stderr, even when GitHub's error echoes it", async () => {
     const err = sink();
     const out = sink();
