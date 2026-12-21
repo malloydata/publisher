@@ -49,6 +49,7 @@ import {
 import { BIGQUERY_COST_COLUMNS } from "../warehouse_sql";
 import { runSQLBounded } from "../../../core/bounded_sql";
 import { quoteIdentifier } from "../../../core/quoting";
+import { STORAGE_DIALECT } from "../../domain/dialect";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -582,7 +583,7 @@ export async function detachBigQuerySource(
    handle: string,
 ): Promise<void> {
    await session.runSQL(
-      `DETACH DATABASE IF EXISTS ${quoteIdentifier(handle, "duckdb")}`,
+      `DETACH DATABASE IF EXISTS ${quoteIdentifier(handle, STORAGE_DIALECT)}`,
    );
 }
 
