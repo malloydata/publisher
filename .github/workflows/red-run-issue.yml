@@ -4,9 +4,9 @@
 # Gives every red scheduled or `main` run an owner. When a watched workflow's
 # run completes on `main`, from its schedule or a push, this opens or updates
 # ONE issue for that workflow, titled "CI: <workflow file> is red on main" and
-# labelled `ci:red-run` and `triage`, naming the failing jobs, the first red
-# run, how many in a row, and the last green run; the next green run closes
-# it. scripts/ci/red-run-issue.mjs decides, and its spec covers each case.
+# labelled `ci:red-run`, `triage`, `internal` and `area:ci`, naming the failing
+# jobs, the first red run, how many in a row, and the last green run; the next
+# green run closes it, and a later red run reopens it. scripts/ci/red-run-issue.mjs decides, and its spec covers each case.
 #
 # Watched: every workflow with a schedule, and `build` (red-run-issue.spec.ts
 # fails when a scheduled workflow is missing from the list below). A pull

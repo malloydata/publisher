@@ -44,8 +44,8 @@ Run over issues and PRs opened or updated since the last run.
 
 **`ci:red-run` issues next.** `red-run-issue.yml` opens one per workflow whose scheduled or
 `main` run is red (`CI: <workflow file> is red on main`, labelled `triage`), naming the failing
-jobs, the first red run and the last green run, and closes it itself when the workflow is green
-again; never close one by hand while the workflow is red. Find the cause from the failing jobs'
+jobs, the first red run and the last green run, closes it itself when the workflow is green
+again, and reopens it on the next red run (a reopened issue is a flaky workflow); never close one by hand while the workflow is red. Find the cause from the failing jobs'
 logs, say it on the issue with the evidence, and route it as any other finding (below): a flake
 gets its `ci:flake` sighting, a code fault goes to the patch agent, and fixture or infrastructure
 drift gets the owner's area label. Keep `ci:red-run` on it.

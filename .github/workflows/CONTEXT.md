@@ -165,7 +165,8 @@ repository's `main`, from its schedule or a push, `scripts/ci/red-run-issue.mjs`
 one issue per workflow (`CI: <workflow file> is red on main`, labelled `ci:red-run` and `triage`,
 found by that title and label) naming the failing jobs, the first red run of the streak, how many in
 a row and the last green run, and closes it with a comment when the workflow's newest counted run is
-green. It reads the workflow's run history (one page of 100 `main` runs) rather than trusting the
+green. A later red run reopens the newest closed issue with that title and label, so a flaky
+workflow keeps one issue. It reads the workflow's run history (one page of 100 `main` runs) rather than trusting the
 run that woke it, so runs that finish out of order cannot close an issue a newer red opened. A
 `failure` or `timed_out` is red; a cancelled, skipped or `startup_failure` run says nothing (the last
 is `startup-failure-watch.yml`'s). Pull request runs and release-branch runs are left to their PR and

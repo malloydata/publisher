@@ -91,7 +91,8 @@ export function summarize(runs, repository) {
 }
 
 /**
- * What to do with the issue: `open`, `update`, `close`, or `none`. `existing`
+ * What to do with the issue: `open` (or reopen the newest closed one),
+ * `update`, `close`, or `none`. `existing`
  * is the open issue for the workflow, or null.
  */
 export function decide(summary, existing) {
@@ -139,14 +140,17 @@ export function issueBody(workflow, summary, failingJobs) {
   return `${lines.join("\n")}\n`;
 }
 
-/** The open issue carrying the label and the workflow's title, or null. */
-async function findIssue(title) {
+/**
+ * The issue carrying the label and the workflow's title in `state` (`open` or
+ * `closed`), newest first, or null.
+ */
+async function findIssue(title, state = "open") {
   const R = repo();
   // Listed by label, not searched: search lags, and a lag would duplicate.
   for (let page = 1; ; page++) {
     const issues = await request(
       "GET",
-      `/repos/${R}/issues?state=open&labels=${encodeURIComponent(LABEL)}&per_page=100&page=${page}`,
+      `/repos/${R}/issues?state=${state}&labels=${encodeURIComponent(LABEL)}&sort=created&direction=desc&per_page=100&page=${page}`,
     );
     const hit = issues.find((i) => !i.pull_request && i.title === title);
     if (hit) return hit;
@@ -218,6 +222,19 @@ export async function report(run) {
       await request("PATCH", `/repos/${R}/issues/${existing.number}`, { body });
     }
     return { action, issue: existing.number };
+  }
+  // A workflow that goes red again reopens its newest closed issue, so a
+  // flaky workflow keeps one issue and its history, not one per red streak.
+  const closed = await findIssue(title, "closed");
+  if (closed) {
+    await request("PATCH", `/repos/${R}/issues/${closed.number}`, {
+      state: "open",
+      body,
+    });
+    await request("POST", `/repos/${R}/issues/${closed.number}/comments`, {
+      body: `Red again: ${link(summary.newest)}, ${day(summary.newest.created_at)}, commit \`${summary.newest.head_sha.slice(0, 10)}\`. Reopened by \`${WORKFLOW_FILE}\`.`,
+    });
+    return { action: "reopen", issue: closed.number };
   }
   await ensureLabel();
   const created = await request("POST", `/repos/${R}/issues`, {

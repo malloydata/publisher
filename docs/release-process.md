@@ -337,7 +337,8 @@ A release branch's red run belongs to its branch watcher (below), and a pull req
 Every other red run, a scheduled workflow's or `build`'s on a push to `main`, opens or updates one
 issue for its workflow, titled `CI: <workflow file> is red on main` and labelled `ci:red-run` and
 `triage`, so the triage agent owns it. The issue names the failing jobs with their links, the first
-red run and how many in a row, and the last green run; the workflow's next green run closes it. A
+red run and how many in a row, and the last green run; the workflow's next green run closes it,
+and a later red run reopens it. A
 cancelled run says nothing, and a run that fails at startup is
 [`startup-failure-watch.yml`](../.github/workflows/startup-failure-watch.yml)'s.
 [`red-run-issue.yml`](../.github/workflows/red-run-issue.yml) runs

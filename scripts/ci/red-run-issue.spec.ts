@@ -79,7 +79,9 @@ function fakeGitHub(history: Run[], jobs: Record<number, object[]> = {}) {
       const label = u.searchParams.get("labels");
       return json(
         issues.filter(
-          (i) => i.state === "open" && i.labels.some((l) => l.name === label),
+          (i) =>
+            i.state === (u.searchParams.get("state") ?? "open") &&
+            i.labels.some((l) => l.name === label),
         ),
       );
     }
@@ -277,6 +279,40 @@ describe("report", () => {
     });
     expect(gh.issues[0].state).toBe("closed");
     expect(gh.issues[0].comments[0]).toContain("Green again: [#5](");
+  });
+
+  it("reopens the same issue when a flaky workflow goes red, green, red", async () => {
+    useGitHub([run(4, "failure"), run(3, "success")]);
+    const opened = await report(run(4, "failure"));
+    useGitHubKeeping([run(5, "success"), run(4, "failure")]);
+    await report(run(5, "success"));
+    expect(gh.issues[0].state).toBe("closed");
+    useGitHubKeeping([run(6, "failure"), run(5, "success"), run(4, "failure")]);
+    expect(await report(run(6, "failure"))).toEqual({
+      action: "reopen",
+      issue: opened.issue,
+    });
+    expect(gh.issues).toHaveLength(1);
+    expect(gh.issues[0].state).toBe("open");
+    expect(gh.issues[0].body).toContain("**Last green run:** [#5](");
+    expect(gh.issues[0].comments.at(-1)).toContain("Red again: [#6](");
+    expect(
+      gh.calls.some((c) => c.method === "POST" && c.path === "/issues"),
+    ).toBe(false);
+  });
+
+  it("opens a new issue rather than reopen a closed one without the label", async () => {
+    useGitHub([run(4, "failure")]);
+    gh.issues.push({
+      number: 50,
+      title: issueTitle(run(4, "failure").path),
+      body: "",
+      state: "closed",
+      labels: [{ name: "bug" }],
+      comments: [],
+    });
+    expect((await report(run(4, "failure"))).action).toBe("open");
+    expect(gh.issues.find((i) => i.number === 50)!.state).toBe("closed");
   });
 
   it("does not close for a green run older than the newest red one", async () => {
