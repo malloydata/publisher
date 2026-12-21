@@ -15,7 +15,7 @@ import {
    SourceChangedError,
    type MeasuredFile,
 } from "../core/bounded_file_copy";
-import { processAlive } from "../core/process_alive";
+import { ownerAlive } from "../core/pid_owner";
 import { SYNC_NAME } from "../syncs/sync_names";
 
 // Sticky, so a group member cannot rename or delete a run directory the host owns.
@@ -472,9 +472,7 @@ async function copyStagedObject(
    }
 }
 
-/**
- * Whether another running server is using the run directory `child`: Publisher's own, named for a live process. One named for this process's pid is that process's only if it is newer than the process, since a restarted container reuses its pids.
- */
+/** Whether another running server is using the run directory `child`: Publisher's own, named for a process {@link ownerAlive} says still holds it. */
 async function inUseByLiveProcess(
    name: string,
    child: string,
@@ -484,9 +482,7 @@ async function inUseByLiveProcess(
    if (owner === undefined) return false;
    const stat = await fs.lstat(child).catch(() => undefined);
    if (!stat?.isDirectory() || stat.uid !== process.getuid?.()) return false;
-   return Number(owner) === process.pid
-      ? stat.mtimeMs >= startedAtMs
-      : processAlive(Number(owner));
+   return ownerAlive(Number(owner), stat.mtimeMs, startedAtMs);
 }
 
 /** Whether `child` in the sticky staging root belongs to another user, whose removal Publisher cannot do: the supervisor wipes what the child made there before the next one runs. */

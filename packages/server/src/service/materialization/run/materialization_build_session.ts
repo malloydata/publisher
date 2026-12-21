@@ -20,7 +20,7 @@
 import { ExtractBuildRefusedError } from "./extract_build_errors";
 import { BuildCancelledError } from "../domain/build_cancelled";
 import { assertAttachableCatalogName } from "../../core/reserved_catalog_names";
-import { processAlive } from "../../core/process_alive";
+import { ownerAlive } from "../../core/pid_owner";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { type QueryRecord, type RunSQLOptions } from "@malloydata/malloy";
 import {
@@ -243,11 +243,7 @@ export function removeStaleBuildDirs(
          if (owner === undefined) continue;
          const pid = Number(owner);
          try {
-            if (
-               pid !== ownPid
-                  ? processAlive(pid)
-                  : statSync(dir).mtimeMs >= startedAtMs
-            ) {
+            if (ownerAlive(pid, statSync(dir).mtimeMs, startedAtMs, ownPid)) {
                continue;
             }
             rmSync(dir, { recursive: true, force: true });

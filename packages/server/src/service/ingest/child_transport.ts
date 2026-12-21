@@ -261,7 +261,11 @@ async function converse(
 ): Promise<ChildOutcome> {
    const { env, names } = secretVariables(secrets);
    const secretValues = Object.values(secrets).filter((v) => v !== "");
-   const input: RunInput = { ...request, secrets: names };
+   const input: RunInput = {
+      ...request,
+      secrets: names,
+      staging: { ...request.staging, dir: dirs.staging },
+   };
    const command = settings.get("sync.command") ?? [];
    if (command.length === 0) {
       logger.warn("A sync ran with no sync.command set");

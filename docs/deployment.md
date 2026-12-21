@@ -578,6 +578,14 @@ staging directory, and leaves another sync's alone; after every run it has kille
 `/dev/shm` and `/dev/mqueue` entries and its SysV shared memory, semaphores and message queues, and leaves other uids' entries,
 which the parent shares. On a pod stop it kills and reaps the same way and exits 143. It exits 70, which ends the container, if a run lowered any of its resource limits or `accept` keeps failing.
 
+**When PID 1 dies with the child.** An abrupt end of the supervisor (an OOM kill under cgroup v2 kills the container's
+whole group) skips its after-run step, so a directory the child made 0700 under its staging `dlt/` or `out/` stays, and
+nothing the supervisor does at its restart reaches it. Publisher cannot remove that directory: its cleanup of the run fails,
+the work directory closes (every sync of that Publisher then fails `ingest-child-unavailable`, and the log says the staging could not be emptied),
+and the startup sweep closes it again after a restart. To recover, open what the child's uid owns in staging from the
+`-dlt` container, which runs as that uid, then restart Publisher, whose startup sweep empties staging:
+`kubectl exec <pod> -c <dlt container> -- find <sync.workDir>/staging -mindepth 1 -user 10003 -type d -exec chmod 2770 {} +`.
+
 The supervisor must be PID 1, which it needs in order to reap and signal every process in the container, and
 refuses to serve otherwise. Do not run the pod with `shareProcessNamespace: true`, and do not add `--init`: either puts
 another process at PID 1 and the supervisor exits at start. Outside a container, `sync.command` runs the child directly: a virtual

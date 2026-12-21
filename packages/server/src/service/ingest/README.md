@@ -75,7 +75,7 @@ shared state.
 
 **Dependencies in:** `error_code`, `logger`, `redaction`, `settings`,
 `test_seam`, `service/core/bounded_file_copy.ts`,
-`service/core/process_alive.ts`, `service/locks/`,
+`service/core/pid_owner.ts`, `service/locks/`,
 `service/syncs/sync_names.ts`.
 
 ## Where to start reading

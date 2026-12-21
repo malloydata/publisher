@@ -631,7 +631,7 @@ def main(argv=None):
     signal.signal(signal.SIGINT, signal.SIG_DFL)  # Python's KeyboardInterrupt handler would let a child stop PID 1
     os.umask(0o002)  # the child's files are group-writable: the host removes staging as the child's group
     STATE.limits = read_limits()
-    clean_leftovers()  # a container restarted after an OOM kill, which skipped every teardown, starts clean; staging is wiped at each child's start
+    clean_leftovers()  # a container restarted after an OOM kill skipped every teardown: /tmp and IPC start clean, but a dead child's 0700 directory in staging stays (deployment.md)
     server = listen(name)
     status = 0
     try:

@@ -100,7 +100,7 @@ function inputFor(overrides: Partial<RunRequest> = {}): RunRequest {
       source: "builtin:charges",
       settings: {},
       secrets: { api_key: "SEKRET-VALUE" },
-      staging: { dir: path.join(scratch, "staging"), maxBytes: 1 << 30 },
+      staging: { maxBytes: 1 << 30 },
       streams: [
          {
             name: "orders",

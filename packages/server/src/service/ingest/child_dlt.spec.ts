@@ -148,7 +148,7 @@ function inputFor(overrides: Partial<RunRequest> = {}): RunRequest {
       source: "builtin:shop",
       settings: {},
       secrets: {},
-      staging: { dir: "", maxBytes: 1 << 30 },
+      staging: { maxBytes: 1 << 30 },
       streams: [orders(), products()],
       ...overrides,
    };
@@ -182,24 +182,20 @@ async function run(
    const [dirs] = await createRunDirs("run-1", ["shop"]);
    const events: RunEvent[] = [];
    const staged: Staged[] = [];
-   const outcome = await runChild(
-      { ...input, staging: { ...input.staging, dir: dirs.staging } },
-      dirs,
-      {
-         signal: new AbortController().signal,
-         onEvent: async (event) => {
-            events.push(event);
-            if (event.type !== "range_complete") return;
-            for (const object of event.objects) {
-               staged.push({
-                  path: object.path,
-                  bytes: fs.statSync(object.path).size,
-                  dir: dirs.out,
-               });
-            }
-         },
+   const outcome = await runChild(input, dirs, {
+      signal: new AbortController().signal,
+      onEvent: async (event) => {
+         events.push(event);
+         if (event.type !== "range_complete") return;
+         for (const object of event.objects) {
+            staged.push({
+               path: object.path,
+               bytes: fs.statSync(object.path).size,
+               dir: dirs.out,
+            });
+         }
       },
-   );
+   });
    return { outcome, events, staged };
 }
 

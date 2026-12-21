@@ -129,8 +129,9 @@ variant's adapters are in [dbt §2](dbt.md#2-the-dbt-child).
 
     Three things are load-bearing and stated here so no change loses them. A connection queued behind a run dies with
     the listener, and no impostor outlives the namespace's teardown when PID 1 goes: the kernel kills every process of
-    the namespace when its init exits, so an abrupt death of PID 1 is covered by that, and obligation 4 covers the
-    supervisor's own exits. One child runs at a time per Publisher process, by the gate in `runChild`, so no relay is queued while a child runs.
+    the namespace when its init exits, so an abrupt death of PID 1 leaves no process behind, and obligation 4 covers the
+    supervisor's own exits. It can leave files: obligation 5's after-run step does not run, so a directory the child
+    made 0700 in its staging stays until an operator opens it ([deployment.md](deployment.md#the-dlt-child-image)). One child runs at a time per Publisher process, by the gate in `runChild`, so no relay is queued while a child runs.
     Its claims of staged objects finish before the gate is released, and its run's staging is emptied before then too; a
     run directory made early is emptied of the child uid's entries at its own start (the supervisor's start wipe, which
     takes only the request's own staging directory and what a child made directly in the staging root, never the run

@@ -40,6 +40,7 @@ export async function copyBoundedFile(
       throw new SourceChangedError();
    }
    const out = await fs.promises.open(target, flags, mode);
+   let closed = false;
    try {
       const buffer = Buffer.alloc(1 << 20);
       for (let position = 0; ; ) {
@@ -65,9 +66,12 @@ export async function copyBoundedFile(
          }
       }
    } catch (error) {
+      // Closed first: Windows cannot delete a file that is still open.
+      closed = true;
+      await out.close().catch(() => undefined);
       await fs.promises.unlink(target).catch(() => undefined);
       throw error;
    } finally {
-      await out.close();
+      if (!closed) await out.close();
    }
 }

@@ -63,9 +63,10 @@ export interface RunInput {
    streams: RunInputStream[];
 }
 
-/** A run as the host holds it: `secrets` are values, which go in the child's environment and never on the wire ({@link secretVariables}). */
-export type RunRequest = Omit<RunInput, "secrets"> & {
+/** A run as the host holds it: `secrets` are values, which go in the child's environment and never on the wire ({@link secretVariables}); `staging.dir` is the run's own, which `runChild` sets. */
+export type RunRequest = Omit<RunInput, "secrets" | "staging"> & {
    secrets: Record<string, string>;
+   staging: Omit<RunInput["staging"], "dir">;
 };
 
 /** The environment each secret's value is set in, and the names the request carries in their place; numbered by secret name, so a run's request is stable. */
