@@ -415,6 +415,7 @@ describe("flake.mjs agent-ok at creation", () => {
     html_url: run(id),
     repository: { full_name: R },
     name: "build",
+    path: ".github/workflows/build.yml",
     event: "push",
     head_branch: "main",
     head_repository: { full_name: R },
@@ -482,6 +483,15 @@ describe("flake.mjs agent-ok at creation", () => {
     gh.state.runs[1] = ghRun(1);
     gh.state.jobs[9] = { id: 9, run_id: 1, conclusion: "success" };
     await sight(1, { runUrl: `${run(1)}/job/9` });
+    expect(labels()).toEqual(["ci:flake"]);
+  });
+
+  it("does not label it for a scan workflow's run, whatever its name", async () => {
+    gh.state.runs[1] = ghRun(1, {
+      event: "schedule",
+      path: ".github/workflows/security-scan.yml",
+    });
+    await sight(1);
     expect(labels()).toEqual(["ci:flake"]);
   });
 

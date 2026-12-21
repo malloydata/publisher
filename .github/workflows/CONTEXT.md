@@ -100,8 +100,8 @@ A test flakes when it fails and then passes on a rerun of the same commit. The s
    the open one, and adds the sighting as a comment. Only sightings posted by the maintainer or an
    allowlisted agent account count, and the run link must be one of this repository's Actions
    runs. The issue carries `agent-ok` from creation when the first sighting's run, read from
-   GitHub, is a push, a dispatch or a scheduled run on `main` or a release branch of this
-   repository, and the named job (or an attempt of the run) failed; a later sighting never adds it
+   GitHub, is a push or a dispatch on `main` or a release branch of this repository, or a
+   scheduled run on `main`, and the named job (or an attempt of the run) failed; a later sighting never adds it
    ([Issues, labels and states](../../docs/release-process.md#issues-labels-and-states)). The
    daily triage agent picks up every open
    `ci:flake` issue before other work, reproduces it with a stress run and hands it to the patch

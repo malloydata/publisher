@@ -36,7 +36,7 @@
 // A red-run issue it creates carries `agent-ok` too when the newest red run,
 // scheduled or a push, on this repository's `main`, ran and failed
 // (admitsAgent), so the fix agent may claim it without waiting for a person.
-// Security Scan and Image Scan, a startup failure (a workflow-file fault,
+// Security Scan and Image Scan (by workflow file), a startup failure (a workflow-file fault,
 // which an automatic patch may not fix) and every startup-sweep issue open
 // without it. Only creation adds the
 // label; a reopen or an update leaves the labels as they are.
@@ -72,10 +72,19 @@ export const AGENT_OK = "agent-ok";
  */
 export const AGENT_OK_EVENTS = ["push", "workflow_dispatch", "schedule"];
 /**
- * Workflows never admitted, by name: a scan finding's fix is a dependency or
- * an accepted risk, both outside what an automatic patch may change.
+ * Workflows never admitted, by file: a scan finding's fix is a dependency or
+ * an accepted risk, both outside what an automatic patch may change. Matched
+ * on the run's `path`, which names the workflow file, not on its name, which
+ * a `run-name:` can change.
  */
-export const AGENT_OK_EXCLUDED_WORKFLOWS = ["Security Scan", "Image Scan"];
+export const AGENT_OK_EXCLUDED_WORKFLOWS = [
+  ".github/workflows/security-scan.yml",
+  ".github/workflows/image-scan.yml",
+];
+
+/** A run's workflow file, without the `@<ref>` GitHub may append. */
+const workflowFile = (run) =>
+  typeof run.path === "string" ? run.path.replace(/@.*$/, "") : null;
 /** The conclusions of a run that ran and failed. */
 const AGENT_OK_CONCLUSIONS = ["failure", "timed_out"];
 /** `main`, or a release branch: `release/<x.y>` or `release/<x.y.z>`. */
@@ -123,7 +132,8 @@ export function admitsAgent(run, repository) {
   return (
     AGENT_OK_EVENTS.includes(run?.event) &&
     AGENT_OK_CONCLUSIONS.includes(run.conclusion) &&
-    !AGENT_OK_EXCLUDED_WORKFLOWS.includes(run.name) &&
+    workflowFile(run) !== null &&
+    !AGENT_OK_EXCLUDED_WORKFLOWS.includes(workflowFile(run)) &&
     typeof run.head_branch === "string" &&
     AGENT_OK_BRANCH.test(run.head_branch) &&
     run.head_repository?.full_name === repository

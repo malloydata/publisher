@@ -721,8 +721,8 @@ describe("agent-ok at creation", () => {
       { event: "workflow_dispatch", ...fork },
       { event: "schedule", ...fork },
       { event: "schedule", head_branch: "feature" },
-      { event: "schedule", name: "Security Scan" },
-      { event: "schedule", name: "Image Scan" },
+      { event: "schedule", path: ".github/workflows/security-scan.yml" },
+      { event: "schedule", path: ".github/workflows/image-scan.yml" },
       { event: "schedule", conclusion: "startup_failure" },
       { event: "push", head_branch: "feature" },
       { event: "push", head_branch: "release/0.29-hotfix" },
@@ -731,8 +731,14 @@ describe("agent-ok at creation", () => {
       { event: "push", conclusion: "startup_failure" },
       { event: "push", conclusion: "success" },
       { event: "push", conclusion: "cancelled" },
-      { event: "push", name: "Security Scan" },
-      { event: "workflow_dispatch", name: "Image Scan" },
+      { event: "push", path: ".github/workflows/security-scan.yml" },
+      {
+        event: "schedule",
+        name: "nightly",
+        path: ".github/workflows/security-scan.yml@refs/heads/main",
+      },
+      { event: "push", path: undefined },
+      { event: "workflow_dispatch", path: ".github/workflows/image-scan.yml" },
     ]) {
       const r = run(5, "failure");
       expect(admitsAgent({ ...r, ...over }, R)).toBe(false);
@@ -761,14 +767,21 @@ describe("agent-ok at creation", () => {
     ]);
   });
 
-  for (const name of ["Security Scan", "Image Scan"]) {
-    it(`does not label the issue a failed scheduled ${name} run opens`, async () => {
-      const red = run(5, "failure", { name });
-      useGitHub([red, run(4, "success", { name })]);
+  for (const file of ["security-scan.yml", "image-scan.yml"]) {
+    it(`does not label the issue a failed scheduled ${file} run opens, whatever its name`, async () => {
+      const scan = { path: `.github/workflows/${file}`, name: "nightly" };
+      const red = run(5, "failure", scan);
+      useGitHub([red, run(4, "success", scan)]);
       expect((await report(red)).action).toBe("open");
       expect(gh.issues[0].labels.map((l) => l.name)).toEqual(LABELS);
     });
   }
+
+  it("labels a run named like a scan whose file is not one", async () => {
+    expect(admitsAgent(run(5, "failure", { name: "Security Scan" }), R)).toBe(
+      true,
+    );
+  });
 
   it("a later failed run does not add the label to an issue opened without it", async () => {
     const startup = run(4, "startup_failure", { event: "push" });
