@@ -1365,8 +1365,8 @@ const PERSIST_KEY_TYPES: Readonly<Record<string, KeySpec>> = {
 const DBMETA_KEY_TYPES: Readonly<Record<string, KeySpec>> = {
    description: {
       value: "string",
-      unchecked: true,
-      note: "the database's description of the table or column; a key under it is `dbmeta-unknown-key`",
+      required: true,
+      note: "the database's description of the table or column, quoted text that does not read the environment; anything else is `dbmeta-bad-value`; a key under it is `dbmeta-unknown-key`",
    },
 };
 

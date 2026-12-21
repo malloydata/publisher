@@ -162,7 +162,7 @@ Deprecated: any note on it where it attaches is `deprecated-agent-hidden`, which
 - **Attaches to:** A source, a named query, a dimension, a measure, a view or a join. Anywhere else: `dbmeta-invalid`, which fails the load.
 - **Payload:** MOTLY tag properties. A connection with `dbmeta` on writes it.
 - **Keys:** `description`. Closed: any other key is `dbmeta-unknown-key`, which fails the load.
-  - `description=`: a quoted string (not checked); the database's description of the table or column; a key under it is `dbmeta-unknown-key`.
+  - `description=`: a quoted string; required; the database's description of the table or column, quoted text that does not read the environment; anything else is `dbmeta-bad-value`; a key under it is `dbmeta-unknown-key`.
 - **Does not parse:** `dbmeta-unparseable`, which fails the load.
 - **No description:** a note with no `description=`, one that is not quoted text, or one that reads the environment is `dbmeta-bad-value`, which fails the load.
 - **A second route on the line** (`#(dbmeta) … #(doc) "x"`): `dbmeta-bad-value`, which fails the load: MOTLY reads it as a comment.
