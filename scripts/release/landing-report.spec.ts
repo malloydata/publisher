@@ -37,6 +37,8 @@ interface World {
   statuses?: unknown[];
   parentsOf?: Record<string, string[]>;
   onMain?: string[];
+  /** The tip is off main (a release branch's); otherwise it is on main. */
+  tipOffMain?: boolean;
   env?: Record<string, string>;
   /** The sync's recomputed merge: conflicted, and the files its tree differs in. */
   syncMerge?: { conflict?: boolean; differs?: string[] };
@@ -84,6 +86,7 @@ function io(world: World) {
           return `${args[1] === "v0.29.2" ? "base000000" : "tip0000000"}aaaa\n`;
         if (cmd === "merge-base" && args[1] === "--is-ancestor") {
           if (world.onMain?.includes(args[2])) return "";
+          if (args[2] === "tip0000000aaaa" && !world.tipOffMain) return "";
           throw new Error("not an ancestor");
         }
         if (cmd === "merge-base") return "base000000aaaa\n";
@@ -509,6 +512,42 @@ describe("landing-report", () => {
     const o = run(["0.28.6"], other.io);
     expect(o.code).toBe(1);
     expect(o.out).not.toContain("- Main merged in by [#106]");
+  });
+
+  it("a --patch whose tip is a release branch cut from a tag lands like a branch: main's commits a sync brought in are not its own", () => {
+    // release/0.28.6 cut from v0.28.5; main's squashes #2912 and #2931 (no
+    // markers on this branch's terms) reached it only through the sync.
+    const sync = {
+      ...syncPr("**clean merge.**"),
+      title: "chore(release): merge main into release/0.28.6",
+      headRefName: "sync/0.28.6-abcdef0123",
+    };
+    const world = release(sync, {
+      base: "release/0.28.6",
+      tipOffMain: true,
+      onMain: ["abcdef0123000", "a2912000000000000", "a2931000000000000"],
+    });
+    world.commits = [
+      world.commits[0],
+      { ...world.commits[1], parents: ["a2912000000000000", SYNC_HEAD] },
+      world.commits[2],
+      squash(2912, "a2912"),
+      squash(2931, "a2931"),
+    ];
+    const w = io(world);
+    const r = run(
+      ["--patch", "0.28.6", "v0.28.5..origin/release/0.28.6"],
+      w.io,
+    );
+    expect(r.err).toBe("nothing flagged");
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("`release/0.28.6` → `main`");
+    expect(r.out).toContain("- Main merged in by [#106]");
+    expect(r.out).not.toContain("#2912");
+    expect(r.out).not.toContain("#2931");
+    expect(w.calls).not.toContainEqual(expect.arrayContaining(["2912"]));
+    // Its gate marks are the gate run's record, as for any release branch.
+    expect(w.calls.some((c) => c[0] === "gateRecord")).toBe(true);
   });
 
   it("decides a sync is clean from git, never its body: a conflict or a changed tree needs a review of the resolution", () => {

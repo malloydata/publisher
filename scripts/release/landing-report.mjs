@@ -16,7 +16,8 @@
 //   --ledger <ledger.json>   flag the ledger's `waivers` as named exceptions
 //
 // `<minor>` (`0.30`, or a patch line such as `0.28.6`) reports `release/<minor>` against its merge base with
-// `origin/main`; `--patch` reports the range on `main`. The Markdown is the
+// `origin/main`; `--patch` reports the range on `main`, or, when its tip is
+// off main, lands `release/<version>` the same way. The Markdown is the
 // landing PR's body (or the patch's announcement), and is public: it never
 // holds the consumer rows, which go only to `--private-out`.
 //
@@ -269,21 +270,6 @@ export function collect(opts, io) {
           }
         }, n)
       : (viewed ?? []);
-  const branch = opts.patch ? "main" : `release/${opts.minor}`;
-  const tip = io
-    .git(["rev-parse", opts.patch ? opts.to : `origin/${branch}`])
-    .trim();
-  const base = opts.patch
-    ? io.git(["rev-parse", opts.from]).trim()
-    : io.git(["merge-base", "origin/main", tip]).trim();
-  const fmt = `--format=%H${SEP}%P${SEP}%s${SEP}%b${END}`;
-  const commits = parseLog(io.git(["log", fmt, `${base}..${tip}`]));
-  const firstParent = parseLog(
-    io.git(["log", "--first-parent", fmt, `${base}..${tip}`]),
-  );
-
-  const view = (n, fields) =>
-    json(io, ["pr", "view", String(n), "--repo", fullRepo, "--json", fields]);
   const onMain = (sha) => {
     try {
       io.git(["merge-base", "--is-ancestor", sha, "origin/main"]);
@@ -292,6 +278,26 @@ export function collect(opts, io) {
       return false;
     }
   };
+  const tip = io
+    .git(["rev-parse", opts.patch ? opts.to : `origin/release/${opts.minor}`])
+    .trim();
+  // A patch whose tip is off main is a patch line's release branch,
+  // `release/<version>`, landing like a minor's: what it carries is what is
+  // not on main, so main's commits a sync brought in are not its own.
+  const branch =
+    opts.patch && onMain(tip) ? "main" : `release/${opts.patch ?? opts.minor}`;
+  const base =
+    branch === "main"
+      ? io.git(["rev-parse", opts.from]).trim()
+      : io.git(["merge-base", "origin/main", tip]).trim();
+  const fmt = `--format=%H${SEP}%P${SEP}%s${SEP}%b${END}`;
+  const commits = parseLog(io.git(["log", fmt, `${base}..${tip}`]));
+  const firstParent = parseLog(
+    io.git(["log", "--first-parent", fmt, `${base}..${tip}`]),
+  );
+
+  const view = (n, fields) =>
+    json(io, ["pr", "view", String(n), "--repo", fullRepo, "--json", fields]);
   // Whether a login may post a gate marker with the Apps off: write access
   // to the report's repository, as merge-when-green.mjs reads it.
   const permission = new Map();
@@ -322,6 +328,9 @@ export function collect(opts, io) {
   const named = new Map();
   const gapsFound = [];
   for (const c of firstParent) {
+    // Already on main: not a landing commit (a release branch cut from a tag
+    // has main's commits after the tag below its sync).
+    if (branch !== "main" && onMain(c.sha)) continue;
     const squash = /\(#(\d+)\)\s*$/.exec(c.subject);
     if (c.parents.length === 1 && squash) {
       const n = Number(squash[1]);
@@ -435,10 +444,10 @@ export function collect(opts, io) {
       comments: commentsOf(p.number, p.comments),
     });
   }
-  // In patch mode every first-parent commit in the range must be some PR's
+  // On main every first-parent commit in the range must be some PR's
   // squash by its merge commit (else it is unattributed), which is the same
   // cross-check: a PR merged into main in the range is named, or a gap.
-  if (!opts.patch) {
+  if (branch !== "main") {
     const listed = json(io, [
       "pr",
       "list",
@@ -523,12 +532,13 @@ export function collect(opts, io) {
   // them only), so a release branch reads the record of the newest completed
   // gate run on the tip (gate-reuse.mjs's `gate-marks` artifact), trusted
   // only when it names the tip's tree; anything else leaves every mark missing.
-  const statuses = opts.patch
-    ? json(io, [
-        "api",
-        `repos/${fullRepo}/commits/${tip}/statuses?per_page=100`,
-      ])
-    : gateRecordMarks(io, runs, tip);
+  const statuses =
+    branch === "main"
+      ? json(io, [
+          "api",
+          `repos/${fullRepo}/commits/${tip}/statuses?per_page=100`,
+        ])
+      : gateRecordMarks(io, runs, tip);
 
   let waivers = [];
   if (opts.ledger) {
@@ -761,7 +771,7 @@ export function renderMarkdown(r) {
     ? "**flagged for the maintainer**"
     : "**nothing flagged**";
   const title =
-    r.mode === "patch"
+    r.mode === "patch" && r.branch === "main"
       ? `# Landing report: patch ${r.version} (\`${short(r.base)}..${short(r.tip)}\`)`
       : `# Landing report: \`${r.branch}\` → \`main\` at \`${short(r.tip)}\``;
   const security = new Set(r.prs.filter((p) => p.securityFiles.length));
