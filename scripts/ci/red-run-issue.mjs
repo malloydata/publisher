@@ -27,7 +27,9 @@
 // SWEEP_DAYS days, on any branch, or with its startup issue open, is read; one
 // whose last STARTUP_RUNS completed runs on that event all failed at startup
 // gets one issue, `CI: <file> fails at startup on <event>`, labelled as above,
-// closed once its newest run on that event starts. At most MAX_STARTUP_OPENS
+// closed once its newest run on that event starts, and closed as not planned
+// once the workflow file on main no longer runs on that event (a retired
+// trigger has no newer run to close it). At most MAX_STARTUP_OPENS
 // issues open per sweep. red-run-issue.yml runs the sweep whenever a watched
 // workflow completes on `main`.
 //
@@ -38,6 +40,8 @@
 // GitHub calls go through scripts/release/github.mjs with GH_TOKEN (or
 // GITHUB_TOKEN).
 
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { repo, request } from "../release/github.mjs";
 
@@ -360,13 +364,42 @@ export function startupBody(key, runs) {
 }
 
 /**
+ * Whether a workflow file's text still names an event, so that the workflow
+ * can run on it. Comments are stripped first: a file may say in a comment which
+ * trigger it moved off of. `null` (no such file) names none.
+ */
+export function stillTriggers(text, event) {
+  if (text === null) return false;
+  const code = text.replace(/(^|\s)#.*$/gm, "$1");
+  return new RegExp(`(^|[^A-Za-z0-9_-])${event}([^A-Za-z0-9_-]|$)`).test(code);
+}
+
+const ROOT = fileURLToPath(new URL("../..", import.meta.url));
+
+/** Whether main's copy of a workflow, as checked out here, runs on an event. */
+function triggersOnMain(path, event) {
+  let text = null;
+  try {
+    text = readFileSync(join(ROOT, path), "utf8");
+  } catch {
+    // Deleted: it runs on nothing.
+  }
+  return stillTriggers(text, event);
+}
+
+/**
  * Check every workflow and event with a startup failure of this repository's
  * own in the last SWEEP_DAYS days, on any branch, and every one with a startup
  * issue open, and open, update, reopen or close its startup issue. At most
  * MAX_STARTUP_OPENS issues are opened or reopened per sweep; the rest are
- * logged and wait for the next. `now` is for the spec.
+ * logged and wait for the next. A pair whose workflow file on main no longer
+ * runs on its event is retired: no issue opens for it, and its open issue is
+ * closed as not planned. `now` and `triggers` are for the spec.
  */
-export async function sweepStartupFailures(now = new Date()) {
+export async function sweepStartupFailures(
+  now = new Date(),
+  triggers = triggersOnMain,
+) {
   const R = repo();
   const since = new Date(now.getTime() - SWEEP_DAYS * 86_400_000);
   const keys = new Map();
@@ -402,13 +435,31 @@ export async function sweepStartupFailures(now = new Date()) {
   const results = [];
   let opened = 0;
   for (const key of keys.values()) {
+    const title = startupTitle(key.path, key.event);
+    const existing = open.find((i) => i.title === title) ?? null;
+    if (!triggers(key.path, key.event)) {
+      const result = {
+        workflow: key.path,
+        event: key.event,
+        action: existing ? "retire" : "none",
+      };
+      results.push(result);
+      if (!existing) continue;
+      await request("POST", `/repos/${R}/issues/${existing.number}/comments`, {
+        body: `\`${key.path}\` no longer runs on \`${key.event}\` on main, so no later run can start there. Closed by \`${WORKFLOW_FILE}\`.`,
+      });
+      await request("PATCH", `/repos/${R}/issues/${existing.number}`, {
+        state: "closed",
+        state_reason: "not_planned",
+      });
+      result.issue = existing.number;
+      continue;
+    }
     const { workflow_runs: some } = await request(
       "GET",
       `/repos/${R}/actions/workflows/${key.id}/runs?status=completed&event=${key.event}&per_page=${STARTUP_HISTORY}`,
     );
     const runs = ownRuns(some, R);
-    const title = startupTitle(key.path, key.event);
-    const existing = open.find((i) => i.title === title) ?? null;
     const action = decideStartup(runs, existing);
     const result = { workflow: key.path, event: key.event, action };
     results.push(result);

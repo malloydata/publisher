@@ -178,7 +178,8 @@ per workflow and event: any pair with a `startup_failure` in the last seven days
 with its startup issue open, is read, and one whose last 3 completed runs on that event all failed
 at startup gets one issue, `CI: <workflow file> fails at startup on <event>` (same labels; the body
 holds the file path and links, no run-supplied text), closed once its newest run on that event
-starts. A sweep opens at most 5 and logs the rest. A broken workflow it reports cannot
+starts, or closed as not planned once the file on `main` no longer runs on that event (comments
+aside), since a retired trigger never runs again to close it. A sweep opens at most 5 and logs the rest. A broken workflow it reports cannot
 stop it, since it runs from this trigger. Pull request runs and release-branch runs
 are left to their PR and the branch watcher. `workflow_run` runs with main's token, which is safe because it checks out only
 `main`'s own tree and reads the run's fields as data. `red-run-issue.spec.ts` covers each decision
@@ -192,8 +193,10 @@ is not a required check.
 
 **Community pull requests are labelled in two steps.** GitHub blocks `pull_request_target` in public
 repositories by default (from 2026-12-02), so `pull-request-opened.yml` runs on `pull_request`
-(opened, reopened) with no permissions and does nothing, and `label-community.yml` runs on its
-`workflow_run`, looks the pull request up by head, and labels it from the pull request's own record.
+into `main` (opened, reopened, and pushed to, since a pull request with a merge conflict gets no run
+until the push that resolves it) with no permissions and does nothing, and `label-community.yml` runs
+on its `workflow_run`, looks the pull request into `main` up by head, and labels it from the pull
+request's own record, once: a pull request already labelled gets no second review request.
 A fork's first-time contributor's run waits for approval, and the label with it.
 
 A release does not re-run the suites: it releases a commit already on `main`, whose PR passed them,

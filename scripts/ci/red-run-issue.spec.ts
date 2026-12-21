@@ -15,6 +15,7 @@ import {
   ownRuns,
   startupTitle,
   startupWorkflow,
+  stillTriggers,
   report,
   summarize,
   sweepStartupFailures,
@@ -289,12 +290,15 @@ describe("sweepStartupFailures", () => {
   const sf = (n: number, event = "pull_request_target", over = {}) =>
     run(n, "startup_failure", { ...label, event, ...over });
   const fork = { head_repository: { full_name: "someone/publisher" } };
+  // Every trigger still on main unless a case says otherwise.
+  const sweep = (now = NOW, triggers = () => true) =>
+    sweepStartupFailures(now, triggers);
 
   it("reports a workflow failing at startup on a pull request event, not only main", async () => {
     useGitHub([], {}, [sf(9)], {
       "9/pull_request_target": [sf(9), sf(8), sf(7)],
     });
-    expect(await sweepStartupFailures(NOW)).toEqual([
+    expect(await sweep()).toEqual([
       {
         workflow: label.path,
         event: "pull_request_target",
@@ -321,7 +325,7 @@ describe("sweepStartupFailures", () => {
     useGitHub([], {}, [sf(9)], {
       "9/pull_request_target": [sf(9), sf(8), sf(7)],
     });
-    await sweepStartupFailures(NOW);
+    await sweep();
     const [issue] = gh.issues;
     expect(issue.body).not.toContain("@");
     expect(issue.body).not.toContain("injected");
@@ -334,7 +338,7 @@ describe("sweepStartupFailures", () => {
     useGitHub([], {}, [sf(20, "pull_request", fork)], {
       "9/pull_request": [sf(20, "pull_request", fork)],
     });
-    expect(await sweepStartupFailures(NOW)).toEqual([]);
+    expect(await sweep()).toEqual([]);
     useGitHub([], {}, [sf(9)], {
       "9/pull_request_target": [
         sf(12, "pull_request_target", fork),
@@ -343,7 +347,7 @@ describe("sweepStartupFailures", () => {
         run(8, "success", label),
       ],
     });
-    expect(await sweepStartupFailures(NOW)).toEqual([
+    expect(await sweep()).toEqual([
       { workflow: label.path, event: "pull_request_target", action: "none" },
     ]);
     expect(gh.issues).toHaveLength(0);
@@ -357,7 +361,7 @@ describe("sweepStartupFailures", () => {
         sf(5, "push"),
       ],
     });
-    expect(await sweepStartupFailures(NOW)).toEqual([
+    expect(await sweep()).toEqual([
       {
         workflow: label.path,
         event: "pull_request_target",
@@ -381,7 +385,7 @@ describe("sweepStartupFailures", () => {
       ]),
     );
     useGitHub([], {}, listing, histories);
-    const results = await sweepStartupFailures(NOW);
+    const results = await sweep();
     expect(gh.issues).toHaveLength(MAX_STARTUP_OPENS);
     expect(results.filter((r) => r.action === "capped")).toHaveLength(2);
   });
@@ -390,7 +394,7 @@ describe("sweepStartupFailures", () => {
     useGitHub([], {}, [sf(9)], {
       "9/pull_request_target": [sf(9), run(8, "success", label), sf(7)],
     });
-    expect(await sweepStartupFailures(NOW)).toEqual([
+    expect(await sweep()).toEqual([
       { workflow: label.path, event: "pull_request_target", action: "none" },
     ]);
     expect(gh.issues).toHaveLength(0);
@@ -400,14 +404,14 @@ describe("sweepStartupFailures", () => {
     useGitHub([], {}, [sf(9)], {
       "9/pull_request_target": [sf(9), sf(8), sf(7)],
     });
-    await sweepStartupFailures(NOW);
+    await sweep();
     const { issues } = gh;
     // No startup failure in the window: the open issue alone names the workflow.
     useGitHub([], {}, [], {
       "9/pull_request_target": [run(10, "success", label), sf(9), sf(8)],
     });
     gh.issues.push(...issues);
-    expect(await sweepStartupFailures(NOW)).toEqual([
+    expect(await sweep()).toEqual([
       {
         workflow: label.path,
         event: "pull_request_target",
@@ -423,14 +427,14 @@ describe("sweepStartupFailures", () => {
     useGitHub([], {}, [sf(9)], {
       "9/pull_request_target": [sf(9), sf(8), sf(7)],
     });
-    await sweepStartupFailures(NOW);
+    await sweep();
     gh.issues[0].state = "closed";
     const { issues } = gh;
     useGitHub([], {}, [sf(12)], {
       "9/pull_request_target": [sf(12), sf(11), sf(10)],
     });
     gh.issues.push(...issues);
-    expect(await sweepStartupFailures(NOW)).toEqual([
+    expect(await sweep()).toEqual([
       {
         workflow: label.path,
         event: "pull_request_target",
@@ -444,7 +448,82 @@ describe("sweepStartupFailures", () => {
 
   it("does nothing when no workflow failed at startup and no issue is open", async () => {
     useGitHub([], {}, []);
-    expect(await sweepStartupFailures()).toEqual([]);
+    expect(await sweep(new Date())).toEqual([]);
+  });
+
+  it("closes the issue of a trigger the workflow on main no longer has, as not planned", async () => {
+    useGitHub([], {}, [sf(9)], {
+      "9/pull_request_target": [sf(9), sf(8), sf(7)],
+    });
+    await sweep();
+    const { issues } = gh;
+    // Still in the window, history still all startup failures: only the file says it is retired.
+    useGitHub([], {}, [sf(9)], {
+      "9/pull_request_target": [sf(9), sf(8), sf(7)],
+    });
+    gh.issues.push(...issues);
+    expect(
+      await sweep(NOW, (path, event) => event !== "pull_request_target"),
+    ).toEqual([
+      {
+        workflow: label.path,
+        event: "pull_request_target",
+        action: "retire",
+        issue: 1,
+      },
+    ]);
+    expect(gh.issues[0].state).toBe("closed");
+    expect(
+      (gh.issues[0] as Issue & { state_reason?: string }).state_reason,
+    ).toBe("not_planned");
+    expect(gh.issues[0].comments[0]).toContain("no longer runs on");
+    expect(gh.calls.some((c) => c.path.startsWith("/actions/workflows/"))).toBe(
+      false,
+    );
+  });
+
+  it("opens no issue for a retired trigger", async () => {
+    useGitHub([], {}, [sf(9)], {
+      "9/pull_request_target": [sf(9), sf(8), sf(7)],
+    });
+    expect(await sweep(NOW, () => false)).toEqual([
+      { workflow: label.path, event: "pull_request_target", action: "none" },
+    ]);
+    expect(gh.issues).toHaveLength(0);
+  });
+
+  it("reads main's workflow file by default: label-community.yml no longer runs on pull_request_target", async () => {
+    useGitHub([], {}, [sf(9)], {
+      "9/pull_request_target": [sf(9), sf(8), sf(7)],
+    });
+    expect(await sweepStartupFailures(NOW)).toEqual([
+      { workflow: label.path, event: "pull_request_target", action: "none" },
+    ]);
+  });
+});
+
+describe("stillTriggers", () => {
+  const read = (name: string) => readFileSync(join(WORKFLOWS, name), "utf8");
+
+  it("reads the trigger, not a comment that names an old one", () => {
+    const text = read("label-community.yml");
+    expect(text).toContain("pull_request_target");
+    expect(stillTriggers(text, "pull_request_target")).toBe(false);
+    expect(stillTriggers(text, "workflow_run")).toBe(true);
+  });
+
+  it("matches whole event names only", () => {
+    const text = "on:\n  pull_request_target:\n    types: [opened]\n";
+    expect(stillTriggers(text, "pull_request_target")).toBe(true);
+    expect(stillTriggers(text, "pull_request")).toBe(false);
+    expect(stillTriggers("on: [push, pull_request]\n", "push")).toBe(true);
+    expect(stillTriggers("on:\n  workflow-dispatch-ish:\n", "workflow")).toBe(
+      false,
+    );
+  });
+
+  it("a deleted workflow runs on nothing", () => {
+    expect(stillTriggers(null, "push")).toBe(false);
   });
 });
 
@@ -662,10 +741,26 @@ describe("red-run-issue.yml", () => {
     }
   });
 
-  it("label-community.yml finds the pull request by head owner and branch, not commit", () => {
+  it("label-community.yml finds the pull request into main by head owner and branch, not commit", () => {
     const text = readFileSync(join(WORKFLOWS, "label-community.yml"), "utf8");
-    expect(text).toContain('-f head="$HEAD_OWNER:$HEAD_BRANCH"');
+    expect(text).toContain('-f head="$HEAD_OWNER:$HEAD_BRANCH" -f base=main');
+    // Labelled on an earlier run (a push re-runs it): no second review request.
+    expect(text).toContain('[ "$labelled" = true ] && community=false');
     expect(text).not.toContain(".head.sha");
     expect(text).not.toContain("pull_request_target:");
+  });
+
+  it("pull-request-opened.yml runs on pull requests into main, including the push that resolves a conflict", () => {
+    const doc = Bun.YAML.parse(
+      readFileSync(join(WORKFLOWS, "pull-request-opened.yml"), "utf8"),
+    ) as {
+      on: { pull_request: { branches: string[]; types: string[] } };
+    };
+    expect(doc.on.pull_request.branches).toEqual(["main"]);
+    expect(doc.on.pull_request.types).toEqual([
+      "opened",
+      "reopened",
+      "synchronize",
+    ]);
   });
 });
