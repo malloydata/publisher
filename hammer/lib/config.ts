@@ -37,6 +37,13 @@ export type ConnectionConfig =
               };
            }[];
         };
+     }
+   | {
+        /** A DuckLake connection, managed or not (the extract destination's catalog). */
+        name: string;
+        type: "ducklake";
+        managed?: boolean;
+        ducklakeConnection: Record<string, unknown>;
      };
 
 export interface PackageRef {
@@ -106,6 +113,8 @@ export interface EnvSpec {
    name: string;
    connections: ConnectionConfig[];
    packages: PackageRef[];
+   /** Storage destinations (an extract's DuckLake), passed through as written. */
+   storageDestinations?: Record<string, unknown>[];
 }
 
 export async function writeConfig(opts: {
@@ -121,6 +130,9 @@ export async function writeConfig(opts: {
             location: path.resolve(p.location),
          })),
          connections: e.connections,
+         ...(e.storageDestinations
+            ? { storageDestinations: e.storageDestinations }
+            : {}),
       })),
    };
    await Bun.write(opts.configPath, JSON.stringify(config, null, 2));

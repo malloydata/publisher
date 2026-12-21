@@ -157,6 +157,10 @@ oldest release that can still serve what this release wrote, and the test that p
 
 Rollback floor:
 
+<!-- One line, `Rollback floor: vX.Y.Z`: the upgrade gate on this minor's release branch reads it
+and skips its downgrade step when the last release is below it (docs/release-process.md,
+"Roll out"). -->
+
 Proven by (test):
 
 ## 10. Decisions
