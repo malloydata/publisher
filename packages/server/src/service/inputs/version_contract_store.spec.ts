@@ -2747,6 +2747,9 @@ describe("what a version's binding check reports", () => {
       expect(hasTimer(env)).toBe(true);
       await env.getVersionService()!.deleteVersion(PKG, "1.0.0");
       expect(hasTimer(env)).toBe(false);
+      // The delete awaits its lock and its row, so a sweep may fire before
+      // it unloads the version: only a re-check after it counts.
+      recheck.mockClear();
       await new Promise((resolve) => setTimeout(resolve, 1_000));
       expect(recheck).not.toHaveBeenCalled();
    }, 60_000);
