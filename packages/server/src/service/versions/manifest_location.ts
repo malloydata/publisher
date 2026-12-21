@@ -5,7 +5,10 @@ import * as path from "path";
 import { fileURLToPath } from "url";
 import { BadRequestError } from "../../errors";
 import { redactLocation } from "../../redaction";
-import { isAzureBlobObject, isAzureIdentityURL } from "../azure_blob";
+import {
+   isAzureBlobObject,
+   isAzureIdentityURL,
+} from "../package_sources/azure_blob";
 import { fetchManifestEntries, type ManifestPreread } from "../materialization";
 
 /** What a `manifestLocation` that is refused is told it may be. */

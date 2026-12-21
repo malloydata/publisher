@@ -11,7 +11,7 @@ import { fakeOf } from "../test_helpers/store_fakes";
 import type {
    ConfigFreezeReader,
    PackageLookup,
-} from "../service/environment_ports";
+} from "../service/server_root/environment_ports";
 
 /**
  * The two report read routes, against a stubbed package: each serves what the

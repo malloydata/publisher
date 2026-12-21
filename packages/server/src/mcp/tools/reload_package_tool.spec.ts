@@ -6,7 +6,7 @@ import {
    registerReloadPackageTool,
    VERSION_RELOAD_UNCHANGED,
 } from "./reload_package_tool";
-import type { EnvironmentStore } from "../../service/environment_store";
+import type { EnvironmentStore } from "../../service/server_root/environment_store";
 import {
    EnvironmentNotFoundError,
    PackageNotFoundError,

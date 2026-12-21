@@ -14,10 +14,10 @@ import type { ThemeController } from "../controller/theme.controller";
 import type { VersionController } from "../controller/version.controller";
 import type { WatchModeController } from "../controller/watch-mode.controller";
 import type { RetrievalService } from "../retrieval/service";
-import type { EnvironmentStore } from "../service/environment_store";
-import type { ThemeStore } from "../service/theme_store";
+import type { EnvironmentStore } from "../service/server_root/environment_store";
+import type { ThemeStore } from "../service/server_root/theme_store";
 import type { QueryUseCase } from "../usecases/query";
-import type { QuerySlots } from "../query_concurrency";
+import type { QuerySlots } from "../service/query/query_concurrency";
 
 /**
  * The application services the composition root (main_server.ts) builds once

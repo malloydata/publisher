@@ -8,7 +8,7 @@
  * package that failed to load or serves a stale model, 200 when everything
  * loaded, while plain `/health/readiness` stays 200 once the server is ready
  * in every case. The probe's own rules are unit-tested in
- * `src/health.spec.ts`; this pins what the store feeds it.
+ * `src/service/server_root/health.spec.ts`; this pins what the store feeds it.
  */
 
 import {

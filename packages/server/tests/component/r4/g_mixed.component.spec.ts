@@ -45,9 +45,9 @@ import {
    loadFixture,
    type Outcome,
 } from "../../../src/test_helpers/conformance/package_runner";
-import { unrecordedAudit } from "../../../src/service/access_record";
-import { QueryPrivileges } from "../../../src/service/model_query_request";
-import type { Package } from "../../../src/service/package";
+import { unrecordedAudit } from "../../../src/service/governance/access_record";
+import { QueryPrivileges } from "../../../src/service/query/model_query_request";
+import type { Package } from "../../../src/service/package/package";
 import { rowDifference, type Row } from "./harness";
 
 type Givens = Record<string, GivenValue>;

@@ -11,8 +11,8 @@ import type { Explore, Field } from "@malloydata/malloy";
 import { Annotations, Runtime, InMemoryURLReader } from "@malloydata/malloy";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { makeDimIndexLookupKey } from "./dim_index_discovery";
-import { compileEntryModel } from "./test_support";
-import type { GateExpr } from "./access_gates";
+import { compileEntryModel } from "../../test_helpers/entities_support";
+import type { GateExpr } from "../governance/access_gates";
 import type { DimIndexFingerprintInputs } from "./dim_index_entity_id";
 import type { Given as ApiGiven } from "./internal_types";
 import {

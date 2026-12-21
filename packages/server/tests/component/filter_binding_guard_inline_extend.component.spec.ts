@@ -17,7 +17,7 @@ import {
    type SourceDef,
 } from "@malloydata/malloy";
 import { afterAll, describe, expect, it } from "bun:test";
-import { assertInheritedSourceFiltersBind } from "../../src/service/filter_binding_guard";
+import { assertInheritedSourceFiltersBind } from "../../src/service/governance/filter_binding_guard";
 import {
    readPreparedQuery,
    resolveStructRef,

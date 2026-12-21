@@ -19,7 +19,7 @@ import {
 } from "../../errors";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { testImportOf } from "../../test_helpers/test_file_url";
-import { Environment } from "../environment";
+import { Environment } from "../environment/environment";
 import { snapshotsChangingTables } from "../materialization/run/extract_catalog";
 import { createModelRuntime, makeHydrationRuntime } from "../model_runtime";
 import { ExtractBinder } from "./extract_binding";

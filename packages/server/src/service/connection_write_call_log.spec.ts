@@ -15,8 +15,8 @@ import type { ResourceRepository } from "../storage/DatabaseInterface";
 import { fakeOf } from "../test_helpers/store_fakes";
 import { buildEnvironmentMalloyConfig } from "./connection";
 import { ConnectionService } from "./connection_service";
-import { Environment } from "./environment";
-import type { ConnectionAdmin } from "./environment_ports";
+import { Environment } from "./environment/environment";
+import type { ConnectionAdmin } from "./server_root/environment_ports";
 
 type ApiConnection = components["schemas"]["Connection"];
 

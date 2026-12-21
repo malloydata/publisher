@@ -266,11 +266,11 @@ describe("R4: a persisted view on a gated source", () => {
          fixture.setBindings(fixture.bindings);
          const result = await fixture.model.runQuery(
             (
-               await import("../../../src/service/access_record")
+               await import("../../../src/service/governance/access_record")
             ).unrecordedAudit(),
             { query: malloy, filterParams: {}, givens: { TENANT: tenant } },
             (
-               await import("../../../src/service/model_query_request")
+               await import("../../../src/service/query/model_query_request")
             ).QueryPrivileges.of({ bypassFilters: true }),
          );
          const view = result.path?.considered.find((c) => c.kind === "view");
@@ -413,11 +413,11 @@ describe("R4: a persisted view reading a gated join", () => {
          fixture.setBindings(fixture.bindings);
          const result = await fixture.model.runQuery(
             (
-               await import("../../../src/service/access_record")
+               await import("../../../src/service/governance/access_record")
             ).unrecordedAudit(),
             { query: malloy, filterParams: {}, givens: { TENANT: tenant } },
             (
-               await import("../../../src/service/model_query_request")
+               await import("../../../src/service/query/model_query_request")
             ).QueryPrivileges.of({ bypassFilters: true }),
          );
          expect(result.path?.servedBy.kind).toBe("view");

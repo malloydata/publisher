@@ -16,24 +16,24 @@ import * as Malloy from "@malloydata/malloy-interfaces";
 import {
    recordAuthorizeAdmitAllGate,
    recordRowLevelGateRejected,
-} from "../authorize_metrics";
+} from "./governance/authorize_metrics";
 import {
    assertNoLegacyStringGate,
    assertNoMisplacedAuthorizeAnnotations,
    findLegacyStringGates,
    validateAuthorizeProbes,
-} from "./authorize";
-import { type FilterDefinition } from "./filter";
+} from "./governance/authorize";
+import { type FilterDefinition } from "./governance/filter";
 import {
    assertAuthorizeGrammarValid,
    assertNoRetiredRouteMarkers,
    collectRetiredRouteMarkers,
    computeGivenDeclaredTypes,
-} from "./gate_classification";
+} from "./governance/gate_classification";
 import {
    validateSourceLineGateGivenUsage,
    type ExpandableRefSummary,
-} from "./gate_dimension";
+} from "./governance/gate_dimension";
 import {
    attachSuggestGivenNames,
    gateGivenSource,
@@ -41,8 +41,8 @@ import {
    suggestGivenLookup,
    type MalloyGiven,
    type MalloyGivenApi,
-} from "./given";
-import { assertNoSqlEmbedsOfGatedSources } from "./sql_embed_gates";
+} from "./governance/given";
+import { assertNoSqlEmbedsOfGatedSources } from "./governance/sql_embed_gates";
 import {
    collectSourceInfos,
    extractQueriesFromModelDef,

@@ -19,7 +19,7 @@
  * exist, so "resolved, then could not connect" is the observable proof that a name
  * IS in a namespace.
  */
-import { unrecordedAudit } from "./access_record";
+import { unrecordedAudit } from "./governance/access_record";
 import {
    afterAll,
    afterEach,
@@ -37,15 +37,15 @@ import { components } from "../api";
 import {
    PackageLoadPool,
    __setPackageLoadPoolForTests,
-} from "../package_load/package_load_pool";
+} from "./package/load/package_load_pool";
 import {
    startClosingListener,
    type ClosingListener,
 } from "../test_helpers/closing_listener";
 import { installSettings } from "../test_helpers/settings_env";
 import { buildEnvironmentMalloyConfig } from "./connection";
-import { Environment } from "./environment";
-import { Package } from "./package";
+import { Environment } from "./environment/environment";
+import { Package } from "./package/package";
 import { writeTempPackage } from "../test_helpers/temp_package";
 
 type ApiConnection = components["schemas"]["Connection"];

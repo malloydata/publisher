@@ -21,7 +21,7 @@
  *    `child` names child_id 1 'north', 2 'south'.
  */
 
-import { unrecordedAudit } from "../service/access_record";
+import { unrecordedAudit } from "../service/governance/access_record";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
@@ -39,8 +39,11 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { AccessDeniedError } from "../errors";
-import { malloyGivenToApi, type MalloyGiven } from "../service/given";
-import { Model, ModelPolicy, QueryPrivileges } from "../service/model";
+import {
+   malloyGivenToApi,
+   type MalloyGiven,
+} from "../service/governance/given";
+import { Model, ModelPolicy, QueryPrivileges } from "../service/package/model";
 import { seededDuckdb as seededTempDuckdb } from "./temp_package";
 import { governorOf } from "./governor";
 

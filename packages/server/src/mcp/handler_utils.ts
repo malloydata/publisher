@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import type { PackageLookup } from "../service/environment_ports";
+import type { PackageLookup } from "../service/server_root/environment_ports";
 import {
    countDuckDBRefusal,
    EnvironmentNotFoundError,
@@ -21,9 +21,9 @@ import {
    getMalloyErrorDetails,
    type ErrorDetails,
 } from "./error_messages";
-import type { Model } from "../service/model";
-import type { Environment } from "../service/environment";
-import type { Package } from "../service/package";
+import type { Model } from "../service/package/model";
+import type { Environment } from "../service/environment/environment";
+import type { Package } from "../service/package/package";
 import {
    resolveCommandModel,
    resolveQueryTarget,

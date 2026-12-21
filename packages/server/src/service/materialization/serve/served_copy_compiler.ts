@@ -11,8 +11,8 @@
  * package_load/served_copy_compile.ts.
  */
 
-import { proveReroot } from "../../filter_binding_guard";
-import type { GraftRuntime } from "../../gate_classification";
+import { proveReroot } from "../../governance/filter_binding_guard";
+import type { GraftRuntime } from "../../governance/gate_classification";
 import { joinedDefinitionOf } from "../../governance/ir/source_graph";
 import type { Binding } from "../domain/binding";
 import { givenReadingFilterTerms } from "../plan/persist_dynamic_terms";

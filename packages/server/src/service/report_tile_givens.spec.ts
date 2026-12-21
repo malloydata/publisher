@@ -15,7 +15,7 @@ import type { ModelDef } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 
 import { testFileURL } from "../test_helpers/test_file_url";
-import { suggestGivenLookup } from "./given";
+import { suggestGivenLookup } from "./governance/given";
 import {
    buildReportManifest,
    compileTileGivens,

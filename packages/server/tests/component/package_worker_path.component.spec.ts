@@ -23,7 +23,7 @@
  * loaded concurrently into multiple worker isolates of the same Bun
  * process. Production uses one pool; this matches.
  */
-import { unrecordedAudit } from "../../src/service/access_record";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
@@ -33,8 +33,8 @@ import * as materializationMetrics from "../../src/materialization_metrics";
 import {
    PackageLoadPool,
    __setPackageLoadPoolForTests,
-} from "../../src/package_load/package_load_pool";
-import { Package } from "../../src/service/package";
+} from "../../src/service/package/load/package_load_pool";
+import { Package } from "../../src/service/package/package";
 import {
    duckdbMalloyConfig,
    usePackageLoadPool,
@@ -594,7 +594,7 @@ run: mid_ungated -> { aggregate: c }`,
 }`,
       );
 
-      const { Model } = await import("../../src/service/model");
+      const { Model } = await import("../../src/service/package/model");
       const prepareSpy = spyOn(
          Model.prototype as unknown as {
             prepareRenderTagTargets: () => Promise<unknown[]>;
@@ -648,7 +648,7 @@ run: mid_ungated -> { aggregate: c }`,
             };
          },
       );
-      const { Model } = await import("../../src/service/model");
+      const { Model } = await import("../../src/service/package/model");
       const prepareSpy = spyOn(
          Model.prototype as unknown as {
             prepareRenderTagTargets: (
@@ -750,7 +750,7 @@ run: mid_ungated -> { aggregate: c }`,
          path.join(tempDir, "many.malloy"),
          `source: nums is duckdb.sql("select 1 as a, 2 as b") extend {\n  measure: total is a.sum()\n${views}\n}\n`,
       );
-      const { Model } = await import("../../src/service/model");
+      const { Model } = await import("../../src/service/package/model");
       const factsSpy = spyOn(
          Model.prototype as unknown as { getReportModelFacts: () => unknown },
          "getReportModelFacts",

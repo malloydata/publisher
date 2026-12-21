@@ -12,7 +12,7 @@
  * materialization/reads, which may not import this module back.
  */
 
-import { referencedGivenNames } from "../authorize";
+import { referencedGivenNames } from "./authorize";
 
 /** One gate body and what it reads. */
 export interface Gate {

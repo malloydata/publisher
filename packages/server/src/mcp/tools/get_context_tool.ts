@@ -7,14 +7,14 @@ import {
 } from "../../retrieval/search/declared_inputs";
 import { McpServer } from "@modelcontextprotocol/server";
 import { registerTool } from "../register_tool";
-import type { EnvironmentCatalog } from "../../service/environment_ports";
+import type { EnvironmentCatalog } from "../../service/server_root/environment_ports";
 import { InvalidArgumentError } from "../../errors";
 import { compareNamesIgnoringCase, compareText } from "../../compare_text";
 import { buildMalloyUri, classifyToolError } from "../handler_utils";
 import {
    type AccessIdentity,
    accessIdentityOf,
-} from "../../service/access_record";
+} from "../../service/governance/access_record";
 import type { RequestExtra } from "../request_extra";
 import { jsonResource, jsonToolError } from "../tool_response";
 import { logger } from "../../logger";
@@ -43,7 +43,7 @@ import type {
    SearchResult,
 } from "../../retrieval/model/types";
 import { sourceContextKey } from "../../retrieval/model/package_entities";
-import { lockedForCaller } from "../../service/discovery_lock";
+import { lockedForCaller } from "../../service/governance/discovery_lock";
 import {
    packageInfoOf,
    resolveLevel,

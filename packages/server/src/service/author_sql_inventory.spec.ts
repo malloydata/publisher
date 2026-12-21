@@ -21,7 +21,7 @@ import { loadPackageCopy, loadTempPackage } from "../test_helpers/temp_package";
 import * as inventoryModule from "./author_sql_inventory";
 import { authorSqlInventory } from "./author_sql_inventory";
 import { authorSqlRefusals } from "./duckdb_lockdown";
-import type { Model } from "./model";
+import type { Model } from "./package/model";
 
 const REPO = path.resolve(__dirname, "../../../..");
 const AUTHOR_SQL = /\.sql\(|sql_(number|string|boolean|date|timestamp)\(/;

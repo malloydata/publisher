@@ -36,7 +36,7 @@ import {
 import { capabilitiesOf } from "../domain/dialect";
 import { MaterializationEligibilityError } from "../../../errors";
 import type { AnnotationNote } from "../../annotations";
-import { parseAuthorizeAnnotation } from "../../authorize";
+import { parseAuthorizeAnnotation } from "../../governance/authorize";
 import {
    declaresEmptyStorage,
    deriveAnnotationFields,

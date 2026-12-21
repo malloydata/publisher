@@ -43,7 +43,7 @@ import {
    _clearEmbeddingProviderForTests,
    _setEmbeddingProviderForTests,
 } from "../../retrieval/llm/embedding_provider";
-import type { EnvironmentStore } from "../../service/environment_store";
+import type { EnvironmentStore } from "../../service/server_root/environment_store";
 import { compileFcjFixture } from "../../test_helpers/fcj_fixture";
 import { fcjValueFetcher } from "../../test_helpers/fcj_index_fixture";
 import {

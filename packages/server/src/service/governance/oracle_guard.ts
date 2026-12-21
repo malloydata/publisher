@@ -18,9 +18,9 @@
  */
 
 import type { GivenValue } from "@malloydata/malloy";
-import { hasCallerAuthorizeAnnotation } from "../authorize";
-import type { CallerRegion } from "../caller_joins";
-import type { GraftScope } from "../gate_classification";
+import { hasCallerAuthorizeAnnotation } from "./authorize";
+import type { CallerRegion } from "./caller_joins";
+import type { GraftScope } from "./gate_classification";
 import {
    buildDerivationBaseMap,
    extractRunTargetSourceName,

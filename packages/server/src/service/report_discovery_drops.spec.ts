@@ -16,9 +16,9 @@ import path from "path";
 import { logger } from "../logger";
 import type { components } from "../api";
 import * as reportManifest from "./report_manifest";
-import { Environment } from "./environment";
-import { Model } from "./model";
-import { Package } from "./package";
+import { Environment } from "./environment/environment";
+import { Model } from "./package/model";
+import { Package } from "./package/package";
 import { parsePackageName } from "./identity";
 
 type ApiPackageWarning = NonNullable<

@@ -20,7 +20,7 @@ import * as os from "os";
 import * as path from "path";
 import { MalloyConfig } from "@malloydata/malloy";
 import { logger } from "../../../src/logger";
-import { Package } from "../../../src/service/package";
+import { Package } from "../../../src/service/package/package";
 import { startRestE2E } from "../../harness/rest_e2e";
 import { bootMainServer } from "../../harness/main_server";
 import { parseEnvironmentName } from "../../../src/service/identity";

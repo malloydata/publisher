@@ -1,8 +1,8 @@
 ---
 id: shutdown-and-leases
 paths:
-  - "packages/server/src/health.ts"
-  - "packages/server/src/query_concurrency.ts"
+  - "packages/server/src/service/server_root/health.ts"
+  - "packages/server/src/service/query/query_concurrency.ts"
   - "packages/server/src/storage/duckdb/run_lease.ts"
   - "packages/server/src/liveness.ts"
 ---

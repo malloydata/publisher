@@ -26,7 +26,7 @@ import {
    requireDuckLakeConfig,
 } from "./materialization_build_session";
 import { cleanupStorageFiles, listStorageTables } from "./storage_admin";
-import { loadStorageTable } from "./storage_table_load";
+import { loadStorageTable } from "../../admin/storage_table_load";
 
 /**
  * A storage destination's handling by its connection type: whether it is

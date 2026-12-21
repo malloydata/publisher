@@ -19,8 +19,8 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { unrecordedAudit } from "../../../src/service/access_record";
-import { QueryPrivileges } from "../../../src/service/model_query_request";
+import { unrecordedAudit } from "../../../src/service/governance/access_record";
+import { QueryPrivileges } from "../../../src/service/query/model_query_request";
 import { installSettings } from "../../../src/test_helpers/settings_env";
 import { startMetricsHarness } from "../../../src/test_helpers/metrics_harness";
 import { resetMaterializationTelemetryForTesting } from "../../../src/materialization_metrics";

@@ -20,7 +20,7 @@ import { afterAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import type { SerializedModel } from "../package_load/protocol";
+import type { SerializedModel } from "./package/load/protocol";
 import {
    duckdbMalloyConfig,
    usePackageLoadPool,
@@ -29,7 +29,7 @@ import {
 import { testFileURL } from "../test_helpers/test_file_url";
 import { annotationNearMisses, authoredNotes } from "./annotation_near_miss";
 import type { AnnotationFinding } from "./annotation_reader";
-import { Model } from "./model";
+import { Model } from "./package/model";
 import {
    annotationFindingsCacheStats,
    atFileLine,
@@ -37,7 +37,7 @@ import {
    type FindingCell,
 } from "./model_annotation_findings";
 import { ModelPolicy } from "./model_policy";
-import { Package } from "./package";
+import { Package } from "./package/package";
 
 const EXAMPLES = path.resolve(__dirname, "../../../../examples");
 

@@ -19,8 +19,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Client } from "pg";
 import * as path from "path";
-import { __setPackageLoadPoolForTests } from "../../src/package_load/package_load_pool";
-import { Environment } from "../../src/service/environment";
+import { __setPackageLoadPoolForTests } from "../../src/service/package/load/package_load_pool";
+import { Environment } from "../../src/service/environment/environment";
 import type { MaterializationService } from "../../src/service/materialization/run/materialization_service";
 import type {
    Materialization,

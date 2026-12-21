@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { redactSecrets } from "../redaction";
-import type { EnvironmentCatalog } from "../service/environment_ports";
+import type { EnvironmentCatalog } from "../service/server_root/environment_ports";
 import { logger } from "../logger";
 import { parseEnvironmentName } from "../service/identity";
 

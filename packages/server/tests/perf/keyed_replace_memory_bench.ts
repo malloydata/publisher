@@ -44,7 +44,7 @@ import {
    applyLoadSessionSettings,
    createIsolatedBuildSession,
 } from "../../src/service/materialization/run/materialization_build_session";
-import { mergeIntoTable } from "../../src/service/materialization/run/storage_table_load";
+import { mergeIntoTable } from "../../src/service/admin/storage_table_load";
 
 const { values } = parseArgs({
    options: {

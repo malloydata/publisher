@@ -12,7 +12,7 @@ import { describe, expect, it } from "bun:test";
 import { Mutex } from "async-mutex";
 import { components } from "../api";
 import { ConnectionService } from "./connection_service";
-import type { ConnectionAdmin } from "./environment_ports";
+import type { ConnectionAdmin } from "./server_root/environment_ports";
 import { fakeOf } from "../test_helpers/store_fakes";
 
 type ApiConnection = components["schemas"]["Connection"];

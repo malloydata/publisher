@@ -33,13 +33,13 @@ import {
 } from "../errors";
 import { logger } from "../logger";
 import { registerExecuteQueryTool } from "../mcp/tools/execute_query_tool";
-import { QuerySlots } from "../query_concurrency";
-import type { AccessRecord } from "../service/access_record";
+import { QuerySlots } from "../service/query/query_concurrency";
+import type { AccessRecord } from "../service/governance/access_record";
 import type {
    McpExposureReader,
    PackageLookup,
-} from "../service/environment_ports";
-import type { QueryRequest } from "../service/model_query_request";
+} from "../service/server_root/environment_ports";
+import type { QueryRequest } from "../service/query/model_query_request";
 import { buildRouteApp } from "../test_helpers/route_app";
 import { installSettings } from "../test_helpers/settings_env";
 import { fakeOf } from "../test_helpers/store_fakes";

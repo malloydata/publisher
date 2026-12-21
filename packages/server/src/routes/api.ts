@@ -26,7 +26,7 @@ import type { GivenValue } from "@malloydata/malloy";
 import type express from "express";
 import { readBypassAuthorize } from "./authorize_bypass_header";
 import type { AppServices } from "./app_services";
-import { accessIdentityOf } from "../service/access_record";
+import { accessIdentityOf } from "../service/governance/access_record";
 import {
    loadFindingsAnswer,
    setPackagePatchDeprecationHeaders,
@@ -39,7 +39,7 @@ import {
 import { setFilterDeprecationHeaders } from "../deprecations/filter_deprecation";
 import { logger, redactSensitive } from "../logger";
 import { normalizeQueryArray } from "../query_param_utils";
-import { timeReportRead } from "../report_metrics";
+import { timeReportRead } from "../service/reports/report_metrics";
 import {
    includeParam,
    assertListingTakesNoVersionId,
@@ -71,7 +71,7 @@ import {
    parsePackageRef,
    VersionRef,
 } from "../service/identity";
-import { requestTimeoutMs } from "../query_request_timeout";
+import { requestTimeoutMs } from "../service/query/query_request_timeout";
 import { isRestIncludeHiddenFilesAndSources } from "../config";
 import { assertTestSeam } from "../test_seam";
 

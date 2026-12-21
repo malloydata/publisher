@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { recordAuthorizeBypassPreviousSecret } from "../authorize_metrics";
+import { recordAuthorizeBypassPreviousSecret } from "../service/governance/authorize_metrics";
 import { settings } from "../settings";
 import { timingSafeEqual } from "node:crypto";
 import { sha256Bytes } from "../service/address/digest";

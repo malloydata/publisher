@@ -12,7 +12,7 @@ import {
    type DomainServer,
 } from "../../test_helpers/domain_harness";
 import { versionSlotOf } from "../../test_helpers/version_slot_state";
-import type { Environment } from "../environment";
+import type { Environment } from "../environment/environment";
 import { LEGACY_HOST } from "./version_owner";
 
 let server: DomainServer | undefined;

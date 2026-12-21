@@ -223,15 +223,15 @@ describe("import cycles", () => {
 
    it("reads the graph it judges", () => {
       // A parser that found no edges would pass every check below.
-      expect(runtime.get("service/package.ts")).toContain(
-         "service/package_load_gates.ts",
+      expect(runtime.get("service/package/package.ts")).toContain(
+         "service/package/package_load_gates.ts",
       );
       expect(
          edges.some(
             (e) =>
                e.type &&
-               e.from === "service/package_load_gates.ts" &&
-               e.to === "package_load/package_load_pool.ts",
+               e.from === "service/package/package_load_gates.ts" &&
+               e.to === "service/package/load/package_load_pool.ts",
          ),
       ).toBe(true);
    });

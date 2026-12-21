@@ -9,7 +9,7 @@ import sinon from "sinon";
 import type {
    MaterializationScheduleReader,
    PackageAdmin,
-} from "../service/environment_ports";
+} from "../service/server_root/environment_ports";
 import { fakeOf } from "../test_helpers/store_fakes";
 import { testRetrieval } from "../test_helpers/test_retrieval";
 import { PackageController } from "./package.controller";

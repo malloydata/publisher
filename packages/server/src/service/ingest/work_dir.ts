@@ -12,7 +12,7 @@ import { logger } from "../../logger";
 import { stepsOutside } from "../../path_safety";
 import { settings } from "../../settings";
 import { digest, type FileEntry, sha256Hex } from "../address/digest";
-import { SYNC_NAME, SYNC_SOURCE_FILE } from "../sync_names";
+import { SYNC_NAME, SYNC_SOURCE_FILE } from "../syncs/sync_names";
 import { SOURCE_UNAVAILABLE_MESSAGES } from "./child_protocol";
 
 const SOURCES_MODE = 0o2750;

@@ -124,9 +124,9 @@ import {
 } from "./errors";
 import { logger } from "./logger";
 import { classifyToolError, getModelForQuery } from "./mcp/handler_utils";
-import { AuthorizeGrammarError } from "./service/authorize_grammar";
+import { AuthorizeGrammarError } from "./service/governance/authorize_grammar";
 import { fakeOf } from "./test_helpers/store_fakes";
-import type { PackageLookup } from "./service/environment_ports";
+import type { PackageLookup } from "./service/server_root/environment_ports";
 
 /**
  * Pins how every error the server throws reaches a caller, on both transports:

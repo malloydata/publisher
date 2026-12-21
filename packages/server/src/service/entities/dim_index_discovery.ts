@@ -22,7 +22,7 @@ import {
    resolveGates,
    type GateExpr,
    type GateStructDef,
-} from "./access_gates";
+} from "../governance/access_gates";
 import { sourceFilters } from "./filters";
 import { isIndexNote } from "../annotation_reader";
 import {

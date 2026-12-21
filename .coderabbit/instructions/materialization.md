@@ -2,7 +2,7 @@
 id: materialization
 paths:
   - "packages/server/src/service/materialization/**"
-  - "packages/server/src/service/model_serving.ts"
+  - "packages/server/src/service/query/model_serving.ts"
 ---
 <!--
 Copyright (c) Credible Data Inc.

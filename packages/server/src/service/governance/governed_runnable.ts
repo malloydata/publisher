@@ -12,12 +12,12 @@
  *   holds the explicit bypass branch). The value IS the `QueryMaterializer`
  *   governance returned: for a row-level gate, the recompiled runnable
  *   carrying the graft, where the reassignment IS the enforcement. Turned
- *   into rows or SQL only by `../query_execution.ts`.
+ *   into rows or SQL only by `../query/query_execution.ts`.
  * - {@link BuildRunnable}: the SQL that fills a table for every caller, from
- *   an author's declaration (`declaredBuild`, `../build_statement.ts`) or a
+ *   an author's declaration (`declaredBuild`, `./build_statement.ts`) or a
  *   query routed over stored tables (`QueryGovernor.governBuild()`, which
  *   fails closed on anything caller-dependent). Turned into SQL only by
- *   `../build_statement.ts`, for a build writer or a declaration's describe;
+ *   `./build_statement.ts`, for a build writer or a declaration's describe;
  *   every read of the table it fills is itself a CallerRunnable.
  *
  * Both are type brands over the Malloy object, not wrappers, so nothing about
@@ -80,7 +80,7 @@ export interface PreparedBuildSource {
  * (`QueryGovernor.check()`, `/compile`): its gates were decided, and a
  * decidable row filter admitted WITHOUT its graft, so its rows are never a
  * caller's answer. Turned into SQL text only by `compiledSQL`
- * (`../query_execution.ts`), never run: `prepareAndRun` and `preparedSQL`
+ * (`../query/query_execution.ts`), never run: `prepareAndRun` and `preparedSQL`
  * take only a {@link CallerRunnable}, and the two brands are not assignable
  * to each other.
  */
@@ -95,7 +95,7 @@ export function mintCheckedRunnable(
    return runnable as unknown as CheckedRunnable;
 }
 
-/** The runnable behind a check brand. Called only by `../query_execution.ts`. */
+/** The runnable behind a check brand. Called only by `../query/query_execution.ts`. */
 export function checkedMaterializer(
    checked: CheckedRunnable,
 ): QueryMaterializer {
@@ -123,7 +123,7 @@ export function mintCallerRunnable(
 
 /**
  * The runnable behind a caller brand, with its SQL methods back. Called only
- * by `../query_execution.ts` and by the governor, which reads the runnable it
+ * by `../query/query_execution.ts` and by the governor, which reads the runnable it
  * decided; the audit spec pins both.
  */
 export function callerMaterializer(
@@ -134,7 +134,7 @@ export function callerMaterializer(
 
 /**
  * Brand `source` as a build's. Called only by `QueryGovernor.decideBuild`
- * and by `declaredBuild` (`../build_statement.ts`); the audit spec pins both.
+ * and by `declaredBuild` (`./build_statement.ts`); the audit spec pins both.
  */
 export function mintBuildRunnable<S extends BuildSource>(
    source: S,
@@ -142,7 +142,7 @@ export function mintBuildRunnable<S extends BuildSource>(
    return source as unknown as BuildRunnable<S>;
 }
 
-/** The source behind a build brand. Called only by `../build_statement.ts`. */
+/** The source behind a build brand. Called only by `./build_statement.ts`. */
 export function buildSourceOf<S extends BuildSource>(
    build: BuildRunnable<S>,
 ): S {

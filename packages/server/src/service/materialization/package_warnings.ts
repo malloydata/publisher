@@ -17,8 +17,8 @@ import { rollupLabel } from "./domain/rollup_measures";
 import { SQL_EMBED_FIX } from "./domain/source_decline";
 import { components } from "../../api";
 import { PACKAGE_MANIFEST_NAME } from "../../constants";
-import { CLASSIFICATION_COVERAGE } from "../classification";
-import type { Model } from "../model";
+import { CLASSIFICATION_COVERAGE } from "../governance/classification";
+import type { Model } from "../package/model";
 import type {
    PackagePlan,
    RefusalNotices,

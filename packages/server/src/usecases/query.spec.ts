@@ -26,9 +26,9 @@ import {
    ModelNotFoundError,
 } from "../errors";
 import { logger } from "../logger";
-import { QuerySlots } from "../query_concurrency";
-import type { AccessRecord } from "../service/access_record";
-import { Model } from "../service/model";
+import { QuerySlots } from "../service/query/query_concurrency";
+import type { AccessRecord } from "../service/governance/access_record";
+import { Model } from "../service/package/model";
 import { ModelPolicy } from "../service/model_policy";
 import { startMetricsHarness } from "../test_helpers/metrics_harness";
 import { internalErrorToHttpError } from "../errors";
@@ -47,7 +47,7 @@ import {
    resolveQueryTarget,
 } from "./query";
 import { fakeOf } from "../test_helpers/store_fakes";
-import type { PackageLookup } from "../service/environment_ports";
+import type { PackageLookup } from "../service/server_root/environment_ports";
 
 let temp: LoadedTempPackage;
 let model: Model;

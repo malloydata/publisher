@@ -56,7 +56,7 @@ import {
    pendingDuckDBReleases,
    resetDuckDBDeathForTests,
 } from "./duckdb_hard_close";
-import { Environment } from "./environment";
+import { Environment } from "./environment/environment";
 import { availableCpus, cgroupCpuLimit } from "../settings/registry/storage";
 import {
    INTERNAL_ERROR,
@@ -1031,7 +1031,7 @@ describe("package-load workers", () => {
    it("never import db-duckdb, so they never open a DuckDB file", () => {
       const root = path.resolve(
          __dirname,
-         "../package_load/package_load_worker.ts",
+         "./package/load/package_load_worker.ts",
       );
       const seen = new Set<string>();
       const bare = new Set<string>();

@@ -5,7 +5,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import type {
    EnvironmentCatalog,
    StatusReader,
-} from "../../service/environment_ports";
+} from "../../service/server_root/environment_ports";
 import { scopedEnvironmentServed, scopedPackageKnown } from "./get_status_tool";
 import { compareNamesIgnoringCase } from "../../compare_text";
 import {

@@ -15,7 +15,10 @@ import { createProxyMiddleware } from "http-proxy-middleware";
 import * as path from "path";
 import { MAX_OVERLAY_BYTES } from "../constants";
 import { frameAncestorsMiddleware } from "./frame_ancestors";
-import { drainingGuard, registerHealthEndpoints } from "../health";
+import {
+   drainingGuard,
+   registerHealthEndpoints,
+} from "../service/server_root/health";
 import { httpMetricsMiddleware } from "../boot/instrumentation";
 import {
    legacyPackageNameBodyMiddleware,
@@ -25,7 +28,7 @@ import { loggerMiddleware } from "../logger";
 import { rateLimitMiddleware } from "./rate_limit";
 import type { SettingValue } from "../settings";
 import { registerLegacyRoutes } from "./server-old";
-import { isOverlayRoute } from "../service/request_overlay";
+import { isOverlayRoute } from "../service/compile/request_overlay";
 import type { AppServices } from "./app_services";
 import { registerApiRoutes } from "./api";
 import {

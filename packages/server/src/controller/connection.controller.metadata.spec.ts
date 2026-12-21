@@ -14,7 +14,7 @@ import type { components } from "../api";
 import { BadRequestError, TableNotFoundError } from "../errors";
 import { logger } from "../logger";
 import { buildEnvironmentMalloyConfig } from "../service/connection";
-import type { ConnectionAdmin } from "../service/environment_ports";
+import type { ConnectionAdmin } from "../service/server_root/environment_ports";
 import { installSettings } from "../test_helpers/settings_env";
 import { fakeOf } from "../test_helpers/store_fakes";
 import { ConnectionController } from "./connection.controller";

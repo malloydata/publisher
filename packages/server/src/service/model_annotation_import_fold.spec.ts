@@ -13,7 +13,7 @@ import {
 } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { annotationTexts, modelAnnotations } from "./annotations";
-import { collectRetiredRouteMarkers } from "./gate_classification";
+import { collectRetiredRouteMarkers } from "./governance/gate_classification";
 import { extractSourcesFromModelDef } from "./source_extraction";
 import { testFileURL } from "../test_helpers/test_file_url";
 

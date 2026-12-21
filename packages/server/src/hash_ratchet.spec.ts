@@ -60,7 +60,7 @@ const HASH_CALLS: Record<string, Allowed> = {
 
 /** Files with a canonical-JSON encoder of their own. */
 const CANONICAL_ENCODERS: Record<string, Allowed> = {
-   "service/filter_binding_guard.ts": {
+   "service/governance/filter_binding_guard.ts": {
       count: 1,
       reason:
          "scrubs a filter's IR for comparison, sorting only a record literal's argument names; not hashed",
@@ -77,7 +77,7 @@ const LIVE_SPELLINGS: Record<string, Allowed> = {};
 
 /** Files whose hashes keep a preimage framed by hand. */
 const OWN_FRAMING: Record<string, Allowed> = {
-   "package_load/package_load_worker.ts": {
+   "service/package/load/package_load_worker.ts": {
       count: 1,
       reason:
          "render-tag results as Malloy returns them, compared within one load",
@@ -104,11 +104,11 @@ const OWN_FRAMING: Record<string, Allowed> = {
       reason:
          "a stored value read's key: its replacer scrubs what moves on every compile",
    },
-   "service/catalog_admin.ts": {
+   "service/admin/catalog_admin.ts": {
       count: 1,
       reason: "a Postgres advisory-lock tag (arrive:<key>:<digest>)",
    },
-   "service/configured_publish_retry.ts": {
+   "service/package/configured_publish_retry.ts": {
       count: 1,
       reason: "a stat fingerprint, not an identity",
    },
@@ -144,7 +144,7 @@ const OWN_FRAMING: Record<string, Allowed> = {
       count: 1,
       reason: "the CA bundle's own text, naming its temp file",
    },
-   "service/workload_shape.ts": {
+   "service/governance/workload_shape.ts": {
       count: 1,
       reason:
          "the workload log groups by it, its JSON in the order it is built",

@@ -25,9 +25,9 @@ import { createMocks } from "../test_helpers/materialization_service_harness";
 import { buildRouteApp } from "../test_helpers/route_app";
 import { installSettings } from "../test_helpers/settings_env";
 import { startedStore } from "../test_helpers/started_store";
-import { CatalogAdmin } from "./catalog_admin";
+import { CatalogAdmin } from "./admin/catalog_admin";
 import { validateStorageDestinations } from "./connection_config";
-import { EnvironmentStore } from "./environment_store";
+import { EnvironmentStore } from "./server_root/environment_store";
 import type { MaterializationEnvironment } from "./materialization/host";
 import {
    cleanupStorageFiles,

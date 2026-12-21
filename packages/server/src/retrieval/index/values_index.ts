@@ -56,7 +56,7 @@ import type { GivenValue } from "@malloydata/malloy";
 import { readDueAt, type ValueRefresh } from "./value_refresh";
 import { QueryTimeoutError, ServiceUnavailableError } from "../../errors";
 import { logger } from "../../logger";
-import type { PackageLookup } from "../../service/environment_ports";
+import type { PackageLookup } from "../../service/server_root/environment_ports";
 import { parseEnvironmentName } from "../../service/identity";
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import {

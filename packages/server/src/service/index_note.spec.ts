@@ -14,7 +14,7 @@ import * as path from "path";
 import { BadRequestError } from "../errors";
 import { writePackageFiles } from "../test_helpers/temp_package";
 import { annotationNearMisses } from "./annotation_near_miss";
-import { Environment } from "./environment";
+import { Environment } from "./environment/environment";
 import { parsePackageName } from "./identity";
 import { isIndexFamilyNote } from "./annotation_reader";
 import { indexNoteFindings } from "./index_note";

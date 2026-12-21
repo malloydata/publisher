@@ -16,7 +16,7 @@
  *    {@link ModelPolicy.fixed} policy, by name.
  */
 
-import type { SiblingModelDefResolver } from "./filter_binding_guard";
+import type { SiblingModelDefResolver } from "./governance/filter_binding_guard";
 import type { MaterializedTableCatalog } from "./materialization/serve/query_path";
 import type { Snapshot } from "./materialization/domain/binding";
 import type { ReportLayout } from "./report";

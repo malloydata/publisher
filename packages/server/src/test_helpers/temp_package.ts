@@ -22,9 +22,9 @@ import path from "path";
 import {
    PackageLoadPool,
    __setPackageLoadPoolForTests,
-} from "../package_load/package_load_pool";
-import { Model } from "../service/model";
-import { Package } from "../service/package";
+} from "../service/package/load/package_load_pool";
+import { Model } from "../service/package/model";
+import { Package } from "../service/package/package";
 
 /**
  * An in-memory DuckDB named `duckdb`, with `seedSql` (`;`-separated

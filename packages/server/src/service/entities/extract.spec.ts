@@ -15,7 +15,7 @@ import {
    UNCURATED_QUERY_ROUTE,
    type Workspace,
    writeWorkspace,
-} from "./test_support";
+} from "../../test_helpers/entities_support";
 import { restoredSpies } from "../../test_helpers/restored_spies";
 
 const spied = restoredSpies();

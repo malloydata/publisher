@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "bun:test";
 import validatorManifest from "@malloydata/render-validator/package.json";
-import type { RenderTagWarning } from "./model";
+import type { RenderTagWarning } from "./package/model";
 import {
    RENDER_VALIDATOR_VERSION,
    RenderTagFindingsCache,

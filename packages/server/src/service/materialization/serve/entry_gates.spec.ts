@@ -8,7 +8,7 @@
  */
 
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
-import * as gateClassification from "../../gate_classification";
+import * as gateClassification from "../../governance/gate_classification";
 import { isDeclineOf } from "../domain/leg_decline";
 import { namedEntryOf } from "./admission_lookup";
 import { entryGates, entryPointGateExprs } from "../reads/gate_reads";

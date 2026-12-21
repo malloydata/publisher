@@ -5,7 +5,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { getDialect } from "@malloydata/malloy";
 import { z } from "zod/v3";
 import type { ConnectionController } from "../../controller/connection.controller";
-import type { EnvironmentCatalog } from "../../service/environment_ports";
+import type { EnvironmentCatalog } from "../../service/server_root/environment_ports";
 import { schemaEmbeddingEnabled } from "../../config";
 import { getEmbeddingProvider } from "../../retrieval/llm/embedding_provider";
 import { buildMalloyUri } from "../handler_utils";
@@ -25,7 +25,10 @@ import {
    isRaisedRefusal,
    TableNotFoundError,
 } from "../../errors";
-import type { QuerySlotHandle, QuerySlots } from "../../query_concurrency";
+import type {
+   QuerySlotHandle,
+   QuerySlots,
+} from "../../service/query/query_concurrency";
 import { withoutCatalogSuggestions } from "../../service/managed_catalog_scope";
 import type { components } from "../../api";
 

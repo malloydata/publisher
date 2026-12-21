@@ -14,7 +14,7 @@ import {
    ExtractDescribeOriginRefusedError,
    internalErrorToHttpError,
 } from "../errors";
-import type { ConnectionAdmin } from "../service/environment_ports";
+import type { ConnectionAdmin } from "../service/server_root/environment_ports";
 import { ConnectionController } from "./connection.controller";
 
 function controllerOver(type: string): {

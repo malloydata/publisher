@@ -71,7 +71,7 @@ import {
    type ClosingListener,
 } from "../test_helpers/closing_listener";
 import { installSettings } from "../test_helpers/settings_env";
-import { EnvironmentStore } from "./environment_store";
+import { EnvironmentStore } from "./server_root/environment_store";
 import { parseEnvironmentName, parsePackageName } from "./identity";
 import { startedStore } from "../test_helpers/started_store";
 import { sessionBroker } from "./sessions/instance";

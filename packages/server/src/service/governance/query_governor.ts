@@ -8,7 +8,7 @@
  * that mints a {@link CallerRunnable}.
  *
  * It reads the model it governs through {@link GovernorHost}, never by
- * importing `../model.ts` (lint rule R3); gate classification goes through
+ * importing `../package/model.ts` (lint rule R3); gate classification goes through
  * {@link GateClassificationDeps}.
  */
 
@@ -17,7 +17,7 @@ import {
    currentSurfaceRule,
    type SurfaceRule,
    withHeldSources,
-} from "../surface_view";
+} from "./surface_view";
 import type { QueryBoundaryPolicy } from "../model_policy";
 import {
    GivenValue,
@@ -41,8 +41,8 @@ import {
    summarizeQueryAccess,
    type EnforcedGates,
    type QueryAudit,
-} from "../access_record";
-import { ceilingRefusal, modelDeclaresCarries } from "../classification";
+} from "./access_record";
+import { ceilingRefusal, modelDeclaresCarries } from "./classification";
 import {
    annotationTexts,
    ownLevelNotes,
@@ -51,11 +51,11 @@ import {
 import {
    containsAuthorizeAnnotationTag,
    type RowLevelGateRejectionCause,
-} from "../authorize";
+} from "./authorize";
 import { gateGivens } from "./gate";
-import { ACCESS_FILTER_ROUTE, AUTHORIZE_ROUTE } from "../authorize_routes";
+import { ACCESS_FILTER_ROUTE, AUTHORIZE_ROUTE } from "./authorize_routes";
 import { OracleGuard } from "./oracle_guard";
-import { parseFilterAnnotation, type FilterDefinition } from "../filter";
+import { parseFilterAnnotation, type FilterDefinition } from "./filter";
 import {
    buildDerivationBaseMap,
    buildJoinBaseMap,
@@ -80,7 +80,7 @@ import {
    type CallerRegion,
    type CallerSource,
    type PreparedQueryIr,
-} from "../caller_joins";
+} from "./caller_joins";
 import {
    type IrQueryLike,
    preparedQueryView,
@@ -117,7 +117,7 @@ import {
    type DocumentLocationLike,
    type SiblingModelDefResolver,
    type StageLike,
-} from "../filter_binding_guard";
+} from "./filter_binding_guard";
 // Aliased with an `Impl` suffix because `QueryGovernor` declares private wrapper
 // methods of the same names; without the alias, converting one of them to an
 // arrow-function property would recurse instead of delegating.
@@ -132,7 +132,7 @@ import {
    type GateEntry,
    type GraftScope,
    type RowLevelGraftEntry,
-} from "../gate_classification";
+} from "./gate_classification";
 import {
    recordAuthorizeBypass,
    recordLockDecision,
@@ -141,8 +141,8 @@ import {
    recordInheritedFilterUnverified,
    type AuthorizeBypassEntryPoint,
    type AuthorizeGateSite,
-} from "../../authorize_metrics";
-import { decideLock, type LockOutcome } from "../authorize_lock";
+} from "./authorize_metrics";
+import { decideLock, type LockOutcome } from "./authorize_lock";
 import { type HydrationRuntime } from "../model_runtime";
 
 /** One caller join the live query reaches, and what it resolves to. */
@@ -971,7 +971,7 @@ export class QueryGovernor {
     * reads a given or cannot say which, is refused with
     * {@link BuildQueryCallerDependentError}. Otherwise the routed runnable
     * comes back as is, branded a `BuildRunnable`, which only
-    * `../build_statement.ts` turns into SQL. The planner's
+    * `./build_statement.ts` turns into SQL. The planner's
     * own refusal of such a query (`extract-caller-dependent`) is the early
     * one; this is the backstop that holds whatever the planner missed.
     */

@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { hostname } from "node:os";
 import { logger } from "../logger";
 import { installSettings } from "../test_helpers/settings_env";
-import { prepareAndRun } from "./query_execution";
+import { prepareAndRun } from "./query/query_execution";
 import { buildQueryMetadataInput } from "./query_metadata";
 import {
    emitStatementUsage,

@@ -50,7 +50,7 @@ import {
    installDuckDBInstanceSharing,
 } from "./duckdb_instance_sharing";
 import { installDuckDBStatementGate } from "./duckdb_statement_gate";
-import { unrecoverableEntries } from "./environment_store";
+import { unrecoverableEntries } from "./server_root/environment_store";
 
 installDuckDBInstanceSharing();
 // As connection.ts installs them: the gate's stream body drains a result cut short.

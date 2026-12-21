@@ -8,7 +8,10 @@ import { logger } from "../../logger";
 import type { CompileController } from "../../controller/compile.controller";
 import { buildMalloyUri } from "../handler_utils";
 import { registerGuardedTool } from "../register_tool";
-import type { QuerySlotHandle, QuerySlots } from "../../query_concurrency";
+import type {
+   QuerySlotHandle,
+   QuerySlots,
+} from "../../service/query/query_concurrency";
 import { jsonResource } from "../tool_response";
 
 const compileShape = {

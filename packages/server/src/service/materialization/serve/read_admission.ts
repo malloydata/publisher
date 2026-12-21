@@ -25,7 +25,7 @@ import {
    sqlTargetRef,
 } from "../../governance/ir/prepared_query";
 import { readsAGiven } from "../../governance/ir/compiled_model";
-import { rowFilterOnComposite } from "../../composite_row_filter";
+import { rowFilterOnComposite } from "../../governance/composite_row_filter";
 import { extractRunQueryCall, extractRunViewCall } from "../../query_text";
 import {
    type AdmissionDecline,

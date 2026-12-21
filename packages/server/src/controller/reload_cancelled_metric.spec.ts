@@ -11,8 +11,8 @@ import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
 import { PackageLoadTimeoutError } from "../errors";
-import { Environment } from "../service/environment";
-import { Package } from "../service/package";
+import { Environment } from "../service/environment/environment";
+import { Package } from "../service/package/package";
 import {
    packageLoadSignal,
    withPackageLoadDeadline,

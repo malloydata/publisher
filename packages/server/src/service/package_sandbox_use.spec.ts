@@ -8,10 +8,10 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { ConnectionController } from "../controller/connection.controller";
-import { PackageLoadPool } from "../package_load/package_load_pool";
-import { QuerySlots } from "../query_concurrency";
+import { PackageLoadPool } from "./package/load/package_load_pool";
+import { QuerySlots } from "./query/query_concurrency";
 import { indexValueFetcherFor } from "../retrieval/index/values_index";
-import type { ConnectionMetadataRequest } from "../package_load/protocol";
+import type { ConnectionMetadataRequest } from "./package/load/protocol";
 import { resetInstrumentsForTesting } from "../telemetry";
 import {
    type MetricsHarness,
@@ -20,11 +20,11 @@ import {
 import "./connection";
 import { closeMalloyConfig } from "./duckdb_hard_close";
 import { openDuckDBInstances } from "./duckdb_instance_sharing";
-import type { EnvironmentStore } from "./environment_store";
-import { Package } from "./package";
+import type { EnvironmentStore } from "./server_root/environment_store";
+import { Package } from "./package/package";
 import { writePackageFiles } from "../test_helpers/temp_package";
 import { duckDBInstanceUse } from "./duckdb_hard_close";
-import { Environment } from "./environment";
+import { Environment } from "./environment/environment";
 import { parsePackageName } from "./identity";
 import {
    inPackageSandboxUpkeep,

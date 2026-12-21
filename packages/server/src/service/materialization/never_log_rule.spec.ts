@@ -120,14 +120,14 @@ function loggerCalls(text: string): { text: string; line: number }[] {
 
 /** Every module the rule covers, relative to materialization/. */
 function modules(): string[] {
-   const packageLoad = path.join(__dirname, "../../package_load");
+   const packageLoad = path.join(__dirname, "../package/load");
    return [
       ...fs.readdirSync(__dirname, { recursive: true, encoding: "utf8" }),
       ...fs
          .readdirSync(packageLoad, { recursive: true, encoding: "utf8" })
-         .map((f) => path.join("../../package_load", f)),
-      "../model_serving.ts",
-      "../query_serving.ts",
+         .map((f) => path.join("../package/load", f)),
+      "../query/model_serving.ts",
+      "../query/query_serving.ts",
       "../../storage/StorageManager.ts",
    ]
       .filter((f) => f.endsWith(".ts") && !f.endsWith(".spec.ts"))

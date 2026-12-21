@@ -117,7 +117,7 @@ other nest; nothing of it runs in production. The Postgres advisory locks (`admi
 
 | Directory                                         | Holds                                                                 |
 | ------------------------------------------------- | --------------------------------------------------------------------- |
-| [`binding/`](./binding/README.md)                 | the one writer of what a loaded copy serves, and its bind policy      |
+| [`binding/`](./environment/binding/README.md)                 | the one writer of what a loaded copy serves, and its bind policy      |
 | [`deprecated/`](./deprecated/README.md)           | retired formats still read (`.malloynb`, `explores`)                  |
 | [`dialects/`](./dialects/README.md)               | the connection-type registry, one module per type                     |
 | [`entities/`](./entities/README.md)               | what a compiled model file exposes, for discovery                     |

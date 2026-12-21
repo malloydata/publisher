@@ -1,16 +1,16 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { recordPackageReload } from "../package_state_metrics";
+import { recordPackageReload } from "../service/server_root/package_state_metrics";
 import chokidar, { FSWatcher } from "chokidar";
 import { EventEmitter } from "events";
 import path from "path";
 import { EnvironmentNotFoundError } from "../errors";
 import { logger } from "../logger";
 import { assertSafePackageName } from "../path_safety";
-import type { PackageLookup } from "../service/environment_ports";
-import { EnvironmentStore } from "../service/environment_store";
-import type { Environment } from "../service/environment";
+import type { PackageLookup } from "../service/server_root/environment_ports";
+import { EnvironmentStore } from "../service/server_root/environment_store";
+import type { Environment } from "../service/environment/environment";
 import { parseEnvironmentName, parsePackageName } from "../service/identity";
 import {
    workflowFileServed,

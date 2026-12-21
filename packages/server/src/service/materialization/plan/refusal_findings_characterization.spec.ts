@@ -17,10 +17,10 @@ import { pathToFileURL } from "url";
 import {
    PackageLoadPool,
    __setPackageLoadPoolForTests,
-} from "../../../package_load/package_load_pool";
+} from "../../package/load/package_load_pool";
 import { installSettings } from "../../../test_helpers/settings_env";
 import { writeTempPackage } from "../../../test_helpers/temp_package";
-import { Package } from "../../package";
+import { Package } from "../../package/package";
 import { materializeRefusal } from "./materialize_plan";
 import { queryRefusal, viewRefusal } from "./persisted_view";
 import { refusalFinding } from "./refusal";

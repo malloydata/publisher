@@ -65,7 +65,7 @@ import {
    suggestGivenLookup,
    suggestGivenNames,
    type SuggestGivenLookup,
-} from "./given";
+} from "./governance/given";
 import {
    docCommentText,
    docCommentTitleAndDescription,

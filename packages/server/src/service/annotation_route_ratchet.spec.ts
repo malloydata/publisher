@@ -115,7 +115,7 @@ const KEPT: Record<string, number> = {
    // of a gate, `#(classification)` and `#(carries)`, so a caller's query
    // that declares one is refused (fail closed); it is wider than the
    // registry on purpose and decides no route of an author's note.
-   "service/authorize.ts": 4,
+   "service/governance/authorize.ts": 4,
    "service/index_note.ts": 7,
    // The retired-preaggregate scan: a glued, spaced or cased spelling
    // fails the load, so it reads wider than the registry.
@@ -124,7 +124,7 @@ const KEPT: Record<string, number> = {
    "service/annotation_reader.ts": 12,
    // The annotation size bound's fallback without Malloy's lexer: any block
    // opener, so it over-measures and decides no route.
-   "service/annotation_size.ts": 1,
+   "service/compile/annotation_size.ts": 1,
    // The extract prefilter, and the spans of notes for text surgery.
    "service/extracts/extract_scan.ts": 4,
    "service/malloy_lexer_core.ts": 3,
@@ -132,9 +132,9 @@ const KEPT: Record<string, number> = {
    "service/materialization/text/field_notes.ts": 1,
    "service/materialization/text/persist_blanking.ts": 1,
    // Report detection and lint over uncompiled text, and the MOTLY route test.
-   "service/model.ts": 1,
    "service/notebook.ts": 1,
    "service/notebook_lint.ts": 6,
+   "service/package/model.ts": 1,
    // The given-annotation field kept deliberately narrow for a client.
    "service/report_manifest.ts": 1,
    // Test helpers that rewrite fixture text.
@@ -262,14 +262,14 @@ const KEPT_PARSES: Record<string, number> = {
    // The `#` route read with the bare-filter-literal rescue (`motlyTag`),
    // its groups read through `routeGroup`.
    "service/entities/field_helpers.ts": 1,
-   "service/given.ts": 1,
-   "service/model.ts": 3,
+   "service/governance/given.ts": 1,
    "service/notebook_lint.ts": 3,
+   "service/package/model.ts": 3,
    "service/report.ts": 1,
    "service/report_manifest.ts": 9,
    // The frozen `#(filter)` reader, byte-identical by decision.
-   "service/filter.ts": 1,
-   "service/filter_binding_guard.ts": 1,
+   "service/governance/filter.ts": 1,
+   "service/governance/filter_binding_guard.ts": 1,
 };
 
 describe("the route ratchet", () => {

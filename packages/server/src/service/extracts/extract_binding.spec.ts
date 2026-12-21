@@ -48,7 +48,7 @@ import { pathToFileURL } from "url";
 import { parse as parseYaml } from "yaml";
 import { logger } from "../../logger";
 import { classifyToolError } from "../../mcp/handler_utils";
-import { classificationFindingsBySource } from "../classification_findings";
+import { classificationFindingsBySource } from "../governance/classification_findings";
 import { isTransientDatabaseError } from "../../transient_database_errors";
 import { createModelRuntime } from "../model_runtime";
 import { describeExtractColumns } from "./describe_extract";
