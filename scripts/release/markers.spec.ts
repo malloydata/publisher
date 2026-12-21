@@ -19,6 +19,7 @@ import {
   newestMarker,
   quarantineReviewerTrusted,
   releaseMinor,
+  SHORT_SHA,
   syncBranch,
   syncBranchName,
 } from "./markers.mjs";
@@ -48,14 +49,14 @@ describe("gate markers", () => {
     author: { login: "ada" }, authorAssociation: "MEMBER", body, ...extra,
   });
   it("writes what it reads", () => {
-    const text = formatMarker({ kind: "review", sha: SHORT, tier: "low", checks: ["drift", "lint=fail"] });
-    expect(text).toBe(`<!-- review: pass @${SHORT} tier: low checks: drift=pass,lint=fail -->`);
+    const text = formatMarker({ kind: "review", sha: HEAD, tier: "low", checks: ["drift", "lint=fail"] });
+    expect(text).toBe(`<!-- review: pass @${HEAD} tier: low checks: drift=pass,lint=fail -->`);
     expect(newestMarker({ kind: "review", head: HEAD, comments: [member(text)], env: OFF })).toEqual({
       verdict: "pass", tier: "low", checks: ["drift", "lint"], results: { drift: "pass", lint: "fail" },
     });
   });
   it("with the Apps off, takes a member with write access; on, only the reviewer App or a maintainer by id", () => {
-    const text = formatMarker({ kind: "security-review", sha: SHORT });
+    const text = formatMarker({ kind: "security-review", sha: HEAD });
     expect(markerAtHead({ kind: "security-review", head: HEAD, comments: [member(text)], env: OFF })).toBe(true);
     expect(markerAtHead({ kind: "security-review", head: HEAD, comments: [member(text)], env: OFF, canWrite: () => false })).toBe(false);
     expect(markerAtHead({ kind: "security-review", head: HEAD, comments: [member(text)], env: APPS })).toBe(false);
@@ -67,19 +68,40 @@ describe("gate markers", () => {
   it("refuses an unknown kind", () => {
     expect(() => newestMarker({ kind: "approve", head: HEAD, comments: [] })).toThrow("unknown marker kind");
   });
+  it("passes a marker naming the full head sha", () => {
+    const text = formatMarker({ kind: "review", sha: HEAD, tier: "low" });
+    expect(text).toBe(`<!-- review: pass @${HEAD} tier: low -->`);
+    expect(markerAtHead({ kind: "review", head: HEAD, comments: [member(text)], env: OFF })).toBe(true);
+  });
+  it("fails a marker naming a 10-character prefix of the head, and says to post the full sha", () => {
+    for (const kind of ["review", "security-review"]) {
+      const got = newestMarker({ kind, head: HEAD, comments: [member(`<!-- ${kind}: pass @${SHORT} -->`)], env: OFF });
+      expect(got).toEqual({ verdict: "fail", checks: [], results: {}, why: SHORT_SHA });
+      expect(SHORT_SHA).toBe("marker names a short sha; post the full sha");
+    }
+  });
+  it("fails a marker for another commit that shares the head's first 10 characters", () => {
+    const twin = `${SHORT}${"0".repeat(30)}`;
+    expect(twin).not.toBe(HEAD);
+    const text = formatMarker({ kind: "review", sha: twin, tier: "low" });
+    expect(newestMarker({ kind: "review", head: HEAD, comments: [member(text)], env: OFF })).toBeNull();
+    expect(markerAtHead({ kind: "review", head: twin, comments: [member(text)], env: OFF })).toBe(true);
+  });
   it("reads a near miss naming the head as a fail that supersedes an earlier pass", () => {
-    const pass = member(formatMarker({ kind: "review", sha: SHORT, tier: "low" }));
+    const pass = member(formatMarker({ kind: "review", sha: HEAD, tier: "low" }));
     for (const near of [
-      `<!-- review : fail @${SHORT} -->`,
-      `<!-- review: fail ${SHORT} -->`,
-      `<!-- review: pass ${SHORT} tier: low -->`,
+      `<!-- review : fail @${HEAD} -->`,
+      `<!-- review: fail ${HEAD} -->`,
+      `<!-- review: pass ${HEAD} tier: low -->`,
       `<!-- review: fail @${HEAD.slice(0, 9)} -->`,
       `<!-- review: pass @${HEAD.slice(0, 9)} tier: low -->`,
-      `<!-- review: fail @${SHORT}`,
-      `<!-- review: pass @${SHORT} tier: low`,
-      `<!-- review: fail-ish @${SHORT} -->`,
-      `<!-- review: pass-ish @${SHORT} -->`,
-      `<!-- review: PASS @${SHORT} -->`,
+      `<!-- review: pass @${SHORT} tier: low -->`,
+      `<!-- review: pass @${HEAD.slice(0, 39)} tier: low -->`,
+      `<!-- review: fail @${HEAD}`,
+      `<!-- review: pass @${HEAD} tier: low`,
+      `<!-- review: fail-ish @${HEAD} -->`,
+      `<!-- review: pass-ish @${HEAD} -->`,
+      `<!-- review: PASS @${HEAD} -->`,
     ]) {
       const got = newestMarker({ kind: "review", head: HEAD, comments: [pass, member(near)], env: OFF });
       expect([near, got?.verdict]).toEqual([near, "fail"]);
@@ -88,11 +110,11 @@ describe("gate markers", () => {
     const other = member(`<!-- review : fail @0000000000 -->`);
     expect(markerAtHead({ kind: "review", head: HEAD, comments: [pass, other], env: OFF })).toBe(true);
     // A security-review near miss is not a review marker.
-    const sec = member(`<!-- security-review : fail @${SHORT} -->`);
+    const sec = member(`<!-- security-review : fail @${HEAD} -->`);
     expect(markerAtHead({ kind: "review", head: HEAD, comments: [pass, sec], env: OFF })).toBe(true);
   });
   it("with the Apps on, counts no edited comment, whoever edited it", () => {
-    const text = formatMarker({ kind: "review", sha: SHORT, tier: "low" });
+    const text = formatMarker({ kind: "review", sha: HEAD, tier: "low" });
     const bot = { __typename: "Bot", login: "publisher-agent-reviewer" };
     const fresh = member(text, { author: bot, authorAssociation: "NONE" });
     expect(markerAtHead({ kind: "review", head: HEAD, comments: [fresh], env: APPS })).toBe(true);
@@ -105,16 +127,17 @@ describe("gate markers", () => {
 
 describe("maintainer statements", () => {
   it("is one grammar with two verbs", () => {
-    expect(maintainerLine("review", "2026-12-21", HEAD)).toBe(`Maintainer review (2026-12-21): approved at head ${SHORT}`);
-    expect(maintainerLine("read", "2026-12-21", HEAD)).toBe(`Maintainer read (2026-12-21): read at head ${SHORT}`);
-    expect(maintainerStatement(`Maintainer read (2026-12-21): read at head ${SHORT}\nnotes`)).toEqual({
-      kind: "read", date: "2026-12-21", sha: SHORT,
+    expect(maintainerLine("review", "2026-12-21", HEAD)).toBe(`Maintainer review (2026-12-21): approved at head ${HEAD}`);
+    expect(maintainerLine("read", "2026-12-21", HEAD)).toBe(`Maintainer read (2026-12-21): read at head ${HEAD}`);
+    expect(maintainerStatement(`Maintainer read (2026-12-21): read at head ${HEAD}\nnotes`)).toEqual({
+      kind: "read", date: "2026-12-21", sha: HEAD,
     });
     for (const bad of [
-      `Maintainer review (2026-12-21): read at head ${SHORT}`,
-      `Maintainer read (2026-12-21): approved at head ${SHORT}`,
-      `Maintainer review: approved at head ${SHORT}`,
-      `Maintainer review (2026-12-21): approved at head ${SHORT}.`,
+      `Maintainer review (2026-12-21): read at head ${HEAD}`,
+      `Maintainer read (2026-12-21): approved at head ${HEAD}`,
+      `Maintainer review: approved at head ${HEAD}`,
+      `Maintainer review (2026-12-21): approved at head ${HEAD}.`,
+      `Maintainer review (2026-12-21): approved at head ${SHORT}`,
     ]) {
       expect(maintainerStatement(bad)).toBeNull();
     }

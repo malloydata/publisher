@@ -77,10 +77,11 @@ and line. The verdict is `pass` only with no blocking finding. Whoever started y
 PR as a comment ending in the marker, exactly:
 
 ```
-<!-- security-review: pass @<first 10 or more characters of the head sha> -->
+<!-- security-review: pass @<the full 40-character head sha> -->
 ```
 
-or `fail` in place of `pass`. The newest marker naming the head decides; a new push needs a new
+or `fail` in place of `pass`. The marker names the head by its full 40-character sha: a shorter
+prefix reads as a fail. The newest marker naming the head decides; a new push needs a new
 review (a delta review: only the commits since the head you passed). After two delta reviews a
 third goes to the maintainer, as `pr-review` says.
 

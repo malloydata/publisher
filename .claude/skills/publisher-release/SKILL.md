@@ -142,9 +142,9 @@ then for every check the base branch's rules require (passed or skipped), retrie
 outages, exits 2 naming what is still pending after `--wait-timeout` minutes (default 90), and refuses a PR that touches a
 `.github/CODEOWNERS` path until the code owner approved the pinned head (an approving review on that
 commit, or an owner comment whose first line is exactly `Maintainer review (YYYY-MM-DD): approved at
-head <first 10 of the sha>`). It merges with `--squash --admin --match-head-commit`, so a push after pinning is
+head <the full 40-character sha>`). It merges with `--squash --admin --match-head-commit`, so a push after pinning is
 refused. Into a release branch it waits on `DCO` only, needs the reviewer's
-result block from `review-tier.mjs --run`, `<!-- review: pass @<sha> tier: <tier> checks: <check>=pass,... -->` (the tier never below what the diff needs, the checks exactly the ones it derives at that sha) (and the security
+result block from `review-tier.mjs --run`, `<!-- review: pass @<full head sha> tier: <tier> checks: <check>=pass,... -->` (the tier never below what the diff needs, the checks exactly the ones it derives at that sha) (and the security
 review's on a security path), and holds the PR while the branch is red unless it is labelled `branch-fix`; a
 landing needs the branch's tip green, nightly platform suites included
 ([docs/release-process.md](../../../docs/release-process.md#2-build-the-release-branch)). It exits 1
