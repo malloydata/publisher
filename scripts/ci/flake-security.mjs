@@ -26,108 +26,14 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
+import { SECURITY_PATHS as CONFIRMED_SECURITY_PATHS } from "../release/security-paths.mjs";
 
-// TODO(#2912): import security-paths.mjs (scripts/release/security-paths.mjs)
-// once #2912 lands it, and delete this copy. Copied verbatim from the list the
-// maintainer confirmed on 2026-12-20; one path per line, `#` starts a comment.
-export const SECURITY_PATHS_TEXT = `
-# Confirmed by the maintainer 2026-12-20 (all entries, uncertain ones included).
-# Access control
-packages/server/src/service/governance/  # gates, givens, carries, access record
-packages/server/src/service/query/query_execution.ts  # only place a caller query becomes SQL
-packages/server/src/service/query/model_serving.ts  # pinned SQL site for served queries
-packages/server/src/service/compile/compile_source.ts  # SQL site; applies the published surface
-packages/server/src/service/compile/request_overlay.ts  # merges caller text into the model
-packages/server/src/service/package/model.ts  # builds the QueryGovernor
-packages/server/src/service/package/join_bypass.ts  # join gate bypass
-packages/server/src/service/model/ir/  # the one compiled-IR reader that gates depend on
-packages/server/src/service/materialization/serve/read_admission.ts  # stored-table read admission
-packages/server/src/service/materialization/serve/rollup_gates.ts  # gates on rollup serving
-packages/server/src/service/materialization/plan/access_closure.ts  # gate closure when building tables
-packages/server/src/retrieval/search/authorize.ts  # filters what discovery shows
-packages/server/src/usecases/query.ts  # query use case that takes givens
-packages/server/src/usecases/run_model_query.ts  # model query use case that takes givens
-# Givens from requests
-packages/server/src/routes/role_guard.ts  # role guard
-packages/server/src/routes/host_origin_guard.ts  # host and origin check
-packages/server/src/routes/authorize_bypass_header.ts  # audited authorize bypass header
-packages/server/src/routes/api.ts  # givensParam and body givens
-packages/server/src/mcp/tools/execute_query_tool.ts  # MCP givens input
-packages/server/src/mcp/register_tool.ts  # masks given values (VALUE_BEARING_KEYS)
-packages/server/src/routes/admin.ts  # admin API with its own host check
-# Redaction
-packages/server/src/redaction.ts  # secret and location redaction
-packages/server/src/logger.ts  # maskedForLog and redactSensitive
-packages/server/src/telemetry.ts  # withSpan records exception messages
-packages/server/src/otel_url_redaction.ts  # URL redaction in span attributes
-packages/server/src/boot/instrumentation.ts  # sets up tracing
-packages/server/src/errors.ts  # whether internal error text leaks
-# Secrets
-packages/server/src/settings/  # settings and external.ts referencedVariable
-packages/server/src/config.ts  # expands \${VAR}; holds frozenConfig
-packages/server/src/storage/secrets.ts  # secret ciphertext store
-packages/server/src/service/connections/connection_public_view.ts  # strips credentials from responses
-packages/server/src/service/connections/secret_free_digest.ts  # digest without secrets
-packages/server/src/service/connections/cloud_storage_secret.ts  # cloud storage credentials
-packages/server/src/service/connections/google_credentials.ts  # Google credentials
-packages/server/src/service/connections/gcp_impersonation.ts  # GCP impersonation credentials
-packages/server/src/service/connections/types/  # per-driver credentials
-packages/server/src/retrieval/llm/credential_file.ts  # LLM API keys
-# Path traversal and sandbox
-packages/server/src/path_safety.ts  # central path containment
-packages/server/src/routes/data_apps.ts  # serves package public/
-packages/server/src/routes/spa.ts  # static file serving
-packages/server/src/routes/spa_fallback.ts  # static file serving
-packages/server/src/service/duckdb/duckdb_lockdown.ts  # sandbox options and statement lockdown
-packages/server/src/service/package_sources/  # fetch, unzip, SSRF boundary
-packages/server/src/controller/package.controller.ts  # publish or patch a location
-packages/server/src/service/versions/version_service.ts  # package versions and their files
-# Report write
-packages/server/src/routes/report_write.ts  # PUT models route
-packages/server/src/controller/report.controller.ts  # expectedHash check and frozenConfig
-packages/server/src/service/environment/environment.ts  # keeps model writes in the package
-# CI and release
-.github/workflows/  # whole directory is the boundary
-.github/actions/  # composite actions used by workflows
-.github/CODEOWNERS  # owner-approval rules
-scripts/release/merge-when-green.mjs  # merges PRs
-scripts/release/train.mjs  # merge train
-scripts/release/statuses.mjs  # requires marks from a named creator
-scripts/release/gate-reuse.mjs  # marks a commit from an earlier gate run
-scripts/release/check.mjs  # the Release check
-scripts/release/release-candidate.mjs  # has --skip-gates
-scripts/release/publish-npm.mjs  # npm publish
-scripts/release/canary.mjs  # canary npm and Docker publish
-scripts/release/tag-image.sh  # points tags at a signed image
-scripts/release/verify-image.sh  # verifies the image signature
-scripts/release/set-latest.mjs  # moves the latest names
-scripts/release/forward.mjs  # whether floating tags may move
-scripts/release/github.mjs  # token-bearing GitHub calls
-scripts/ci/docs-only.mjs  # can skip tests
-scripts/ci/test-gate.mjs  # test gate
-scripts/ci/quarantine.mjs  # flake quarantine
-Dockerfile  # release image
-.trivyignore.yaml  # accepted scan findings
-SECURITY.md  # security policy
-docs/security-posture.md  # security posture
-docker/Dockerfile.ci  # CI image
-# Migrations
-packages/server/src/storage/migrations/  # schema, checksums, 0028 secrets
-# Other boundaries
-packages/server/src/mcp/package_scope.ts  # MCP package scope
-packages/server/src/routes/mcp.ts  # MCP CORS and package-scope URL
-packages/server/src/routes/main_app.ts  # CORS and middleware order
-packages/server/src/routes/rate_limit.ts  # rate limits
-packages/server/src/routes/frame_ancestors.ts  # clickjacking policy
-packages/server/src/boot/main_server.ts  # bind hosts for main, MCP, admin
-packages/server/src/boot/mcp_config.ts  # MCP host resolution
-packages/server/src/boot/admin_server.ts  # admin listener
-`;
-
-/** The security paths, parsed from SECURITY_PATHS_TEXT. */
-export const SECURITY_PATHS = SECURITY_PATHS_TEXT.split("\n")
-  .map((line) => line.replace(/#.*$/, "").trim())
-  .filter(Boolean);
+/**
+ * The security paths: the one list, scripts/release/security-paths.mjs
+ * (confirmed paths only), from the repository root without its leading
+ * slash, a trailing slash marking a directory.
+ */
+export const SECURITY_PATHS = CONFIRMED_SECURITY_PATHS.map((p) => p.replace(/^\//, ""));
 
 /** The server's security test suites, which are never quarantined. */
 export const SECURITY_TEST_PATHS = [

@@ -27,6 +27,14 @@
 //
 //   node scripts/release/review-tier.mjs <base>..<head> [--json] [--run]
 //
+// The diff is the head's own changes since it left the base (`git diff
+// <base>...<head>`, from their merge base), whether the range is written with
+// two dots or three, so commits the base gained since are never read as the
+// PR's. A head that does not contain the base tip gets a warning on stderr:
+// its checks run on a tree other than the one that lands, and
+// merge-when-green.mjs refuses it into a release branch when what it lacks
+// overlaps it (behindRefusal there).
+//
 // --run runs those checks in the current directory (a scratch worktree at the
 // head) and prints the result block, the marker the reviewer posts:
 //
@@ -47,6 +55,7 @@ import {
   parseCodeowners,
   patternToRegex,
 } from "./merge-when-green.mjs";
+import { formatMarker } from "./markers.mjs";
 import { ALL_SECURITY_PATHS as SECURITY_PATHS } from "./security-paths.mjs";
 
 export const TIERS = ["low", "medium", "high"];
@@ -274,7 +283,13 @@ export function commandOf(check) {
 /** The result block: the marker the reviewer posts. */
 export function resultBlock({ sha, tier, results }) {
   const pass = results.every((r) => r.result === "pass");
-  return `<!-- review: ${pass ? "pass" : "fail"} @${sha} tier: ${tier} checks: ${results.map((r) => `${r.check}=${r.result}`).join(",")} -->`;
+  return formatMarker({
+    kind: "review",
+    verdict: pass ? "pass" : "fail",
+    sha,
+    tier,
+    checks: results.map((r) => `${r.check}=${r.result}`),
+  });
 }
 
 /** Runs each check; `{ check, result }` each, `pass` or `fail`. */
@@ -294,8 +309,28 @@ function defaultRun(cwd, cmd, args, env) {
   return r.status ?? 1;
 }
 
-/** The files of `base..head`, read with git, in computeTier's shape. */
+/** `{ base, head }` of a `base..head` or `base...head` range; head defaults to HEAD. */
+export function parseRange(range) {
+  const m = String(range).match(/^(.*?)\.\.\.?(.*)$/);
+  if (!m || !m[1]) throw new Error(`not a range: ${range}`);
+  return { base: m[1], head: m[2] || "HEAD" };
+}
+
+/** Whether `head` contains `base`'s tip (git merge-base --is-ancestor). `run` returns spawnSync's result. */
+export function containsBase({ base, head }, run = (args) => spawnSync("git", args, { encoding: "utf8" })) {
+  const r = run(["merge-base", "--is-ancestor", base, head]);
+  if (r.status === 0) return true;
+  if (r.status === 1) return false;
+  throw new Error((r.stderr ?? "").trim() || `git merge-base exited ${r.status}`);
+}
+
+/**
+ * The files the head changed since its merge base with the base (`base...head`),
+ * read with git, in computeTier's shape. A two-dot range is read as three.
+ */
 export function filesFromGit(range, git = defaultGit) {
+  const { base, head } = parseRange(range);
+  range = `${base}...${head}`;
   const status = { A: "added", C: "added", D: "removed", R: "renamed" };
   const out = [];
   for (const row of git(["diff", "--name-status", "-M", range])
@@ -334,11 +369,17 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.error("usage: review-tier.mjs <base>..<head> [--json] [--run]");
     process.exit(2);
   }
+  const parsed = parseRange(range);
+  if (!containsBase(parsed)) {
+    console.error(
+      `warning: ${parsed.head} does not contain the tip of ${parsed.base}: the tier and checks read its own changes since their merge base, ` +
+        `and run on a tree other than the one that lands. merge-when-green.mjs refuses it into a release branch when the commits it lacks ` +
+        "touch its files or package, a lockfile or a security path, or it is high tier; rebase it onto " +
+        `${parsed.base} and run again if so.`,
+    );
+  }
   const files = filesFromGit(range);
-  const head = defaultGit([
-    "rev-parse",
-    range.split(/\.\.\.?/)[1] || "HEAD",
-  ]).trim();
+  const head = defaultGit(["rev-parse", parsed.head]).trim();
   const r = {
     ...computeTier(files),
     checks: deriveChecks(files, gitRepo(head)),

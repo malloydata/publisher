@@ -12,7 +12,7 @@
 // normally `origin/release/<minor>`.
 //
 // 1. Security-path changes, first, commit by commit on the branch's
-//    first-parent history: each PR's squash (and each forward merge of main)
+//    first-parent history: each PR's squash (and each sync merge of main)
 //    that touches a SECURITY_PATHS file, with the files and their line counts.
 //    The maintainer reads these PR by PR; there was no per-PR human review.
 // 2. Every consumer-contract surface the patch gate reads (patch-gate.mjs:

@@ -8,10 +8,12 @@ import {
   below,
   computeTier,
   deriveChecks,
+  containsBase,
   filesFromGit,
   imports,
   importsOf,
   isDoc,
+  parseRange,
   resultBlock,
   runChecks,
 } from "./review-tier.mjs";
@@ -176,6 +178,40 @@ describe("review tiers", () => {
       ["packages/sdk/src/b.spec.ts", "removed", undefined],
       ["new.ts", "renamed", "old.ts"],
     ]);
+  });
+  it("reads a range from the merge base, so commits the base gained are not the PR's", () => {
+    const { mkdtempSync, writeFileSync } = require("node:fs") as typeof import("node:fs");
+    const { join } = require("node:path") as typeof import("node:path");
+    const { tmpdir } = require("node:os") as typeof import("node:os");
+    const { spawnSync } = require("node:child_process") as typeof import("node:child_process");
+    const dir = mkdtempSync(join(tmpdir(), "tier-range-"));
+    const env = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
+    const raw = (args: string[]) => spawnSync("git", ["-C", dir, ...args], { encoding: "utf8", env });
+    const git = (args: string[]) => {
+      const r = raw(args);
+      if (r.status !== 0) throw new Error(r.stderr);
+      return r.stdout;
+    };
+    git(["init", "-q", "-b", "release"]);
+    writeFileSync(join(dir, "README.md"), "x\n");
+    git(["add", "."]);
+    git(["commit", "-qm", "base"]);
+    git(["checkout", "-qb", "pr"]);
+    writeFileSync(join(dir, "README.md"), "pr\n");
+    git(["commit", "-qam", "pr"]);
+    git(["checkout", "-q", "release"]);
+    writeFileSync(join(dir, ".github-workflow.yml"), "on: push\n");
+    git(["add", "."]);
+    git(["commit", "-qm", "the base moves on"]);
+    for (const range of ["release..pr", "release...pr"]) {
+      expect(filesFromGit(range, git).map((f) => f.file)).toEqual(["README.md"]);
+    }
+    expect(parseRange("release..pr")).toEqual({ base: "release", head: "pr" });
+    expect(parseRange("release..")).toEqual({ base: "release", head: "HEAD" });
+    expect(containsBase({ base: "release", head: "pr" }, raw)).toBe(false);
+    git(["checkout", "-q", "pr"]);
+    git(["rebase", "-q", "release"]);
+    expect(containsBase({ base: "release", head: "pr" }, raw)).toBe(true);
   });
 });
 

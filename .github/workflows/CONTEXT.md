@@ -159,9 +159,45 @@ Tests` job passes only when all of them passed (or all were skipped, on a fork P
 in exactly one job; a new Postgres-gated spec goes in the job whose step it
 fits, and a part that again nears 15 minutes is split the same way.
 
-A nightly failure is reported the way every scheduled run is today, by GitHub's own notification of
-the failed run. Slack reporting for the nightly workflows is tracked separately and will be a step of
-its own in each of them.
+**A red scheduled or `main` run opens an issue.** `red-run-issue.yml` runs on `workflow_run` when a
+watched workflow's run completes: every workflow with a schedule, and `build`. For a run on this
+repository's `main`, from its schedule or a push, `scripts/ci/red-run-issue.mjs` opens or updates
+one issue per workflow (`CI: <workflow file> is red on main`, labelled `ci:red-run` and `triage`,
+found by that title and label) naming the failing jobs, the first red run of the streak, how many in
+a row and the last green run, and closes it with a comment when the workflow's newest counted run is
+green. A later red run reopens the newest closed issue with that title and label, so a flaky
+workflow keeps one issue. It reads the workflow's run history (one page of 100 `main` runs) rather than trusting the
+run that woke it, so runs that finish out of order cannot close an issue a newer red opened. A
+`failure`, `timed_out` or `startup_failure` is red; a cancelled or skipped run says nothing. A run
+that fails at startup (an invalid workflow file, an event an Actions policy blocks) has no job and
+shows no check, and does not fire `workflow_run` (`red-run-issue.mjs` cites the run that showed it), and most workflows that fail
+that way are unwatched or run on a pull request event. So the workflow's second job,
+`startup_failures`, runs after `report` whenever a watched run completes on `main`
+(`red-run-issue.mjs --startup-failures`). It reads this repository's own runs only, never a fork's,
+per workflow and event: any pair with a `startup_failure` in the last seven days, on any branch, or
+with its startup issue open, is read, and one whose last 3 completed runs on that event all failed
+at startup gets one issue, `CI: <workflow file> fails at startup on <event>` (same labels; the body
+holds the file path and links, no run-supplied text), closed once its newest run on that event
+starts, or closed as not planned once the file on `main` no longer runs on that event (comments
+aside), since a retired trigger never runs again to close it. A sweep opens at most 5 and logs the rest. A broken workflow it reports cannot
+stop it, since it runs from this trigger. Pull request runs and release-branch runs
+are left to their PR and the branch watcher. `workflow_run` runs with main's token, which is safe because it checks out only
+`main`'s own tree and reads the run's fields as data. `red-run-issue.spec.ts` covers each decision
+and fails when a scheduled workflow is missing from the watched list.
+
+**Workflow files are linted.** `actionlint.yml` runs [actionlint](https://github.com/rhysd/actionlint),
+pinned by version and tarball SHA-256, with the runner's shellcheck, on every pull request that
+changes `.github/workflows/**`, and in the merge queue. A shellcheck finding it accepts gets a
+`# shellcheck disable=<code>` on the line before it, with the reason, never a file-wide ignore. It
+is not a required check.
+
+**Community pull requests are labelled in two steps.** GitHub blocks `pull_request_target` in public
+repositories by default (from 2026-12-02), so `pull-request-opened.yml` runs on `pull_request`
+into `main` (opened, reopened, and pushed to, since a pull request with a merge conflict gets no run
+until the push that resolves it) with no permissions and does nothing, and `label-community.yml` runs
+on its `workflow_run`, looks the pull request into `main` up by head, and labels it from the pull
+request's own record, once: a pull request already labelled gets no second review request.
+A fork's first-time contributor's run waits for approval, and the label with it.
 
 A release does not re-run the suites: it releases a commit already on `main`, whose PR passed them,
 and `stage-npm` builds and checks the packages from that commit (Publishing, below).
@@ -545,7 +581,7 @@ reuse` and tests its own context in `if`; `gate-reuse.spec.ts` holds that to `GA
   `ci-evidence` environment (its `environment` is empty off `main`) and skips the App token, so a
   dispatch on a release branch (`gh workflow run release-gates.yml --ref release/<minor>`) is gated
   and recorded, and main's run reuses it when the landing's merge commit has the same tree, which it
-  does after a last forward merge of `main` (docs/release-process.md, section 3; the retired merge
+  does after a last sync of `main` (docs/release-process.md, section 3; the retired merge
   train's `train/<v>` worked the same way).
 
 - **`release.yml`** routes each event to its jobs (`route`):
@@ -553,9 +589,8 @@ reuse` and tests its own context in `if`; `gate-reuse.spec.ts` holds that to `GA
   | Event | Jobs |
   |---|---|
   | push to `main` | `push-comment` (the status comment on every PR in the push: queued, or ships nothing), `preview` (the "Next release" issue) |
-  | schedule (`21 7 * * *` today) | `plan`, then `deprecation-gate`, then `stage-npm`, `stage-docker` and `stage-draft`, then `tag`, then `publish-npm`, `publish-docker`, `github-release` and `mark-release`, from the marks `release-gates.yml` left |
   | `workflow_dispatch` with `task=canary` | `canary-plan`; then `canary-build` (no key), `canary-npm` (publishes, installs nothing) and `canary-image` (`docker-image.yml`); then `canary-image-tag` (moves the image's `canary` only when `canary-npm` gave npm's `canary` the same version), `canary-comment` and `mark-canary` (`publisher/canary`) |
-  | `workflow_dispatch` | `release` (the scheduled chain, now; with `skip_gates`, a repository admin releases `main`'s newest commit without its gate marks, and the notes say so; with `version`, a repository admin numbers the Publisher line by hand, checked by `overrideProblems` and recorded in the plan, the job summary and the tags' record; with `commit`, a repository admin releases that commit instead of the newest marked one, which `chooseCandidate` refuses unless it is on `main`'s first-parent line since the last release and carries every gate mark), `canary`, `abandon` (delete an unfinished release of which nothing shipped, so the next release moves past it), or `set-latest` (point the latest names at a finished release, and hold releases when that moves them back) |
+  | `workflow_dispatch` | `release` (`plan`, then `deprecation-gate`, then `stage-npm`, `stage-docker` and `stage-draft`, then `tag`, then `publish-npm`, `publish-docker`, `github-release` and `mark-release`, from the marks `release-gates.yml` left; nothing runs it on a schedule; with `skip_gates`, a repository admin releases `main`'s newest commit without its gate marks, and the notes say so; with `version`, a repository admin numbers the Publisher line by hand, checked by `overrideProblems` and recorded in the plan, the job summary and the tags' record; with `commit`, a repository admin releases that commit instead of the newest marked one, which `chooseCandidate` refuses unless it is on `main`'s first-parent line since the last release and carries every gate mark), `canary`, `abandon` (delete an unfinished release of which nothing shipped, so the next release moves past it), or `set-latest` (point the latest names at a finished release, and hold releases when that moves them back) |
 
 The release chain, in three phases: stage (nothing public), commit (the tags), publish (only what
 was staged).
@@ -627,11 +662,10 @@ from there, and a published release is immutable (the repository's release setti
 files can be removed afterwards. Publishing a resumed release that is already published is a no-op.
 
 The whole chain runs in one workflow-level `concurrency` group (`release-chain`), so
-a dispatched release waits for a scheduled one instead of racing it. The release's cadence is
-its cron alone: nothing in the chain assumes one run a day, so running it more often, or on each
-gate run's completion (`workflow_run` on `Release gates`), changes only the trigger. Canaries and
-the scheduled image job are outside it, and so are `main`'s gates, which run in
-`release-gates.yml`. `plan` relies on the group: it alone reads and changes the drafts and tags.
+a second dispatched release, an `abandon` or a `set-latest` waits for the one running instead of
+racing it. The release has no schedule: a repository admin dispatches it, by commit for a patch
+(docs/release-process.md, "The patch flow"), and nothing in the chain assumes a cadence. Canaries
+and pushes are outside the group, and so are `main`'s gates, which run in `release-gates.yml`. `plan` relies on the group: it alone reads and changes the drafts and tags.
 
 **A job that installs dependencies holds no key.** `canary-build` and `stage-npm` run `bun install`
 and the build, and only produce files: no App token, and no `id-token`, so no dependency can publish

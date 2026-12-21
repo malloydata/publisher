@@ -14,6 +14,7 @@ import {
   prComments,
   trustedMarkerAuthor,
 } from "./identities.mjs";
+import { TransientError } from "./required-checks.mjs";
 
 const ids = {
   authorApp: "pa-author",
@@ -83,6 +84,20 @@ describe("prComments", () => {
     ]);
     expect(seen).toContain("pr=12");
     expect(seen.join(" ")).toContain("__typename");
+    expect(seen.join(" ")).toContain("lastEditedAt editor");
+  });
+  it("throws TransientError on an outage or a rate limit, Error on anything else", () => {
+    for (const stderr of ["HTTP 502: Bad Gateway", "dial tcp: lookup api.github.com: ENOTFOUND", "HTTP 403: secondary rate limit"]) {
+      expect(() => prComments(() => ({ status: 1, stdout: "", stderr }), 12)).toThrow(TransientError);
+    }
+    let err: unknown;
+    try {
+      prComments(() => ({ status: 1, stdout: "", stderr: "HTTP 404: Not Found" }), 12);
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(Error);
+    expect(err).not.toBeInstanceOf(TransientError);
   });
 });
 

@@ -413,8 +413,8 @@ jobs:
             echo "$BIGQUERY_PUBLIC_DATA_SA" > /tmp/bq-public-data-credentials.json
           fi
           jq . /tmp/bq-public-data-credentials.json > /dev/null
-          echo "BIGQUERY_PUBLIC_DATA_CREDENTIALS=/tmp/bq-public-data-credentials.json" >> $GITHUB_ENV
-          echo "BIGQUERY_PUBLIC_DATA_PROJECT_ID=$(jq -r '.project_id' /tmp/bq-public-data-credentials.json)" >> $GITHUB_ENV
+          echo "BIGQUERY_PUBLIC_DATA_CREDENTIALS=/tmp/bq-public-data-credentials.json" >> "$GITHUB_ENV"
+          echo "BIGQUERY_PUBLIC_DATA_PROJECT_ID=$(jq -r '.project_id' /tmp/bq-public-data-credentials.json)" >> "$GITHUB_ENV"
           echo "BigQuery public-data credentials file written to /tmp/bq-public-data-credentials.json"
 
       - name: Run connection integration tests

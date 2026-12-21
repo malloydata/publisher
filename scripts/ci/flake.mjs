@@ -29,6 +29,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { repo, request } from "../release/github.mjs";
+import { SECURITY_REVIEW_LINE } from "../release/markers.mjs";
 import { backstopReason, securityReason } from "./flake-security.mjs";
 import {
   existsExactly,
@@ -53,8 +54,8 @@ export const QUARANTINE_REPO_PATH = "packages/server/tests/quarantine.json";
 // it. Until then: the repository's maintainer and the workflow bot.
 /** The accounts whose sighting comments count. */
 export const SIGHTERS = ["kylenesbit", "github-actions[bot]"];
-/** The line a security reviewer comments to approve a backstop quarantine. */
-export const SECURITY_REVIEW_LINE = "Security-review: approved";
+/** The line a security reviewer comments to approve a backstop quarantine (markers.mjs). */
+export { SECURITY_REVIEW_LINE };
 // TODO(#2933): read the security reviewer accounts from identities.mjs.
 /** The accounts whose `Security-review: approved` counts. */
 export const SECURITY_REVIEWERS = ["kylenesbit"];

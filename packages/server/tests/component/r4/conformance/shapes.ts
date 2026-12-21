@@ -665,7 +665,7 @@ source: nested is orders_raw -> {
             gaps: {
                // The local Postgres stand-in. Snowflake serves this query
                // from the table: it leaves the nest out per query.
-               "postgres:materialize_database": POSTGRES_NEST,
+               "postgres:*": POSTGRES_NEST,
             },
          },
          {

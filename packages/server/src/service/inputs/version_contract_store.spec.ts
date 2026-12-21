@@ -2727,6 +2727,9 @@ describe("what a version's binding check reports", () => {
       expect(scheduled.has(key)).toBe(true);
       env.getVersionService()!.cache.evict(PKG, "1.0.0");
       expect(scheduled.has(key)).toBe(false);
+      // Only a re-check after the unload counts: on a loaded runner the load
+      // can outlast one sweep period, so a sweep may run before it.
+      recheck.mockClear();
       await new Promise((resolve) => setTimeout(resolve, 1_000));
       expect(recheck).not.toHaveBeenCalled();
    }, 60_000);
@@ -2747,6 +2750,9 @@ describe("what a version's binding check reports", () => {
       expect(hasTimer(env)).toBe(true);
       await env.getVersionService()!.deleteVersion(PKG, "1.0.0");
       expect(hasTimer(env)).toBe(false);
+      // Only a re-check after the delete counts: on a loaded runner the load
+      // and the delete can outlast one sweep period, so a sweep may run first.
+      recheck.mockClear();
       await new Promise((resolve) => setTimeout(resolve, 1_000));
       expect(recheck).not.toHaveBeenCalled();
    }, 60_000);
@@ -2760,6 +2766,9 @@ describe("what a version's binding check reports", () => {
       expect(hasTimer(env)).toBe(true);
       await env.closeAllConnections();
       expect(hasTimer(env)).toBe(false);
+      // Only a re-check after the close counts: on a loaded runner the load
+      // and the close can outlast one sweep period, so a sweep may run first.
+      recheck.mockClear();
       await new Promise((resolve) => setTimeout(resolve, 1_000));
       expect(recheck).not.toHaveBeenCalled();
    }, 60_000);
