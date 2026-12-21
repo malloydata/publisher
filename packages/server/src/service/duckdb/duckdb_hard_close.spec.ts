@@ -2725,7 +2725,49 @@ describe("a death is DuckDB's verdict", () => {
       });
    });
 
-   it("a stream its reader drops unfinished stops holding the instance once its closed wrapper is collected", async () => {
+   const droppedStreamTest =
+      "a stream its reader drops unfinished stops holding the instance once its closed wrapper is collected";
+   it(droppedStreamTest, async () => {
+      // What this asserts waits on a collection, and in a process that has
+      // run other suites JSC's conservative stack scan can keep the wrapper
+      // reachable past any deadline (seen only on the x86_64 Linux CI
+      // runners). So it runs in a process of its own: this file again,
+      // filtered to this test, with the same imports and preloads.
+      if (process.env.HARD_CLOSE_DROPPED_STREAM_CHILD !== "1") {
+         const child = Bun.spawn(
+            [
+               process.execPath,
+               "test",
+               "--timeout",
+               "60000",
+               import.meta.path,
+               "-t",
+               droppedStreamTest,
+            ],
+            {
+               cwd: path.join(import.meta.dir, "../../.."),
+               env: { ...process.env, HARD_CLOSE_DROPPED_STREAM_CHILD: "1" },
+               stdout: "pipe",
+               stderr: "pipe",
+               timeout: 120_000,
+            },
+         );
+         const [stdout, stderr, exitCode] = await Promise.all([
+            new Response(child.stdout).text(),
+            new Response(child.stderr).text(),
+            child.exited,
+         ]);
+         // bun test reports to stderr.
+         const report = `${stdout}${stderr}`;
+         expect(
+            { exitCode, passed: /\b1 pass\b/.test(report) },
+            report,
+         ).toEqual({
+            exitCode: 0,
+            passed: true,
+         });
+         return;
+      }
       await inTempDir(async (dir) => {
          // Dropped from a task of its own, so no frame of this test's stack
          // (which JSC scans conservatively) still points at the wrapper.
