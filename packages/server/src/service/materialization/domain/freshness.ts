@@ -292,7 +292,7 @@ export const MAX_DURATION_SECONDS = 24_855 * 86_400;
 
 /** A duration's count and unit as written, before any bound. */
 function writtenDurationSeconds(text: string): number | undefined {
-   const match = /^\s*(\d+)([smhdw])\s*$/.exec(text);
+   const match = /^\s*(\d+)\s*([smhdw])\s*$/.exec(text);
    if (!match) return undefined;
    const count = Number(match[1]);
    if (!Number.isSafeInteger(count) || count <= 0) return undefined;

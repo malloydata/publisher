@@ -422,13 +422,10 @@ describe("D1: one route per line", () => {
    }
 });
 
-describe("D1: freshness durations", () => {
-   it('freshness.window="24 h"', async () => {
-      await expectRefused(
+describe("D1 leaves freshness durations as 0.28 read them", () => {
+   it('still loads freshness.window="24 h"', async () => {
+      await expectLoads(
          `${HEADER}#(materialize) freshness.window="24 h"\nsource: s is raw\n`,
-         "materialize-invalid",
-         3,
-         "freshness.window",
       );
    });
 });
