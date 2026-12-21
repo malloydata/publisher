@@ -37,6 +37,8 @@ interface World {
   statuses?: unknown[];
   parentsOf?: Record<string, string[]>;
   onMain?: string[];
+  /** The tip is off main (a release branch's); otherwise it is on main. */
+  tipOffMain?: boolean;
   env?: Record<string, string>;
   /** The sync's recomputed merge: conflicted, and the files its tree differs in. */
   syncMerge?: { conflict?: boolean; differs?: string[] };
@@ -84,6 +86,7 @@ function io(world: World) {
           return `${args[1] === "v0.29.2" ? "base000000" : "tip0000000"}aaaa\n`;
         if (cmd === "merge-base" && args[1] === "--is-ancestor") {
           if (world.onMain?.includes(args[2])) return "";
+          if (args[2] === "tip0000000aaaa" && !world.tipOffMain) return "";
           throw new Error("not an ancestor");
         }
         if (cmd === "merge-base") return "base000000aaaa\n";
@@ -332,8 +335,8 @@ describe("landing-report", () => {
       changed: ["packages/server/src/routes/role_guard.ts"],
       // Both PRs merged a later head than their reviews name.
       heads: {
-        101: "dddddddddd4444444444444444444444444444444",
-        102: "eeeeeeeeee5555555555555555555555555555555",
+        101: "dddddddddd444444444444444444444444444444",
+        102: "eeeeeeeeee555555555555555555555555555555",
       },
       runs: [
         {
@@ -347,10 +350,10 @@ describe("landing-report", () => {
     const r = run(["--patch", "0.29.3", "v0.29.2..abc1234"], w.io);
     expect(r.code).toBe(1);
     expect(r.err).toContain(
-      "#101: no passing review marker (<!-- review: pass @dddddddddd -->) for its merged head",
+      "#101: no passing review marker (<!-- review: pass @dddddddddd444444444444444444444444444444 -->) for its merged head",
     );
     expect(r.err).toContain(
-      "#102: changes a security path (packages/server/src/routes/role_guard.ts) and has no passing security-review marker (<!-- security-review: pass @eeeeeeeeee -->)",
+      "#102: changes a security path (packages/server/src/routes/role_guard.ts) and has no passing security-review marker (<!-- security-review: pass @eeeeeeeeee555555555555555555555555555555 -->)",
     );
     expect(r.err).toContain('c400000000 "chore: unsigned": no DCO');
     expect(r.err).not.toContain('"Merge main": no DCO');
@@ -366,7 +369,7 @@ describe("landing-report", () => {
   });
 
   const OWNER = { author: { login: "kylenesbit" }, authorAssociation: "OWNER" };
-  const SYNC_HEAD = "5555555555aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  const SYNC_HEAD = "5555555555aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
   const syncPr = (body: string, comments: unknown[] = []) => ({
     number: 106,
     title: "chore(release): merge main (0.29.3) into release/0.30",
@@ -404,14 +407,17 @@ describe("landing-report", () => {
         number: 104,
         title: 'Revert "feat: x (#99)"',
         url: "u",
-        headRefOid: "ffffffffff6666666666666666666666666666666",
+        headRefOid: "ffffffffff666666666666666666666666666666",
         mergeCommit: { oid: "r1000000000000" },
         files: [],
         labels: [],
         comments: [
           {
             ...OWNER,
-            body: formatMarker({ kind: "review", sha: "ffffffffff" }),
+            body: formatMarker({
+              kind: "review",
+              sha: "ffffffffff666666666666666666666666666666",
+            }),
           },
         ],
       },
@@ -465,11 +471,90 @@ describe("landing-report", () => {
     expect(asJson.out).not.toContain("SECRET-CONSUMER-ROW");
   });
 
+  it("reports a patch line's release branch, release/<x.y.z>, with its syncs and its minor's upgrade guide", () => {
+    const world = release(
+      {
+        ...syncPr("**clean merge, no review needed.**"),
+        title: "chore(release): merge main into release/0.28.6",
+        headRefName: "sync/0.28.6-abcdef0123",
+      },
+      { base: "release/0.28.6" },
+    );
+    const w = io(world);
+    const r = run(["0.28.6"], w.io);
+    expect(r.err).toBe("nothing flagged");
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("`release/0.28.6` → `main`");
+    expect(r.out).toContain(
+      "- Main merged in by [#106](https://github.com/owner/repo/pull/106) at `m100000000` (main `abcdef0123`): clean",
+    );
+    expect(w.calls).toContainEqual([
+      "git",
+      "rev-parse",
+      "origin/release/0.28.6",
+    ]);
+    // The upgrade rows come from the minor's guide, not one for the patch line.
+    const guide = w.calls.find(
+      (c) => c[1] === "diff" && c[2] !== "--name-only" && c.at(-2) === "--",
+    );
+    expect(guide?.at(-1)).toMatch(/\/upgrading-to-0\.28\.md$/);
+    expect(JSON.parse(run(["0.28.6", "--json"], w.io).out).version).toBe(
+      "0.28.6",
+    );
+
+    // A sync named for another line is not this branch's sync.
+    const other = io(
+      release(
+        { ...syncPr("**clean merge.**"), headRefName: "sync/0.28-abcdef0123" },
+        { base: "release/0.28.6" },
+      ),
+    );
+    const o = run(["0.28.6"], other.io);
+    expect(o.code).toBe(1);
+    expect(o.out).not.toContain("- Main merged in by [#106]");
+  });
+
+  it("a --patch whose tip is a release branch cut from a tag lands like a branch: main's commits a sync brought in are not its own", () => {
+    // release/0.28.6 cut from v0.28.5; main's squashes #2912 and #2931 (no
+    // markers on this branch's terms) reached it only through the sync.
+    const sync = {
+      ...syncPr("**clean merge.**"),
+      title: "chore(release): merge main into release/0.28.6",
+      headRefName: "sync/0.28.6-abcdef0123",
+    };
+    const world = release(sync, {
+      base: "release/0.28.6",
+      tipOffMain: true,
+      onMain: ["abcdef0123000", "a2912000000000000", "a2931000000000000"],
+    });
+    world.commits = [
+      world.commits[0],
+      { ...world.commits[1], parents: ["a2912000000000000", SYNC_HEAD] },
+      world.commits[2],
+      squash(2912, "a2912"),
+      squash(2931, "a2931"),
+    ];
+    const w = io(world);
+    const r = run(
+      ["--patch", "0.28.6", "v0.28.5..origin/release/0.28.6"],
+      w.io,
+    );
+    expect(r.err).toBe("nothing flagged");
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("`release/0.28.6` → `main`");
+    expect(r.out).toContain("- Main merged in by [#106]");
+    expect(r.out).not.toContain("#2912");
+    expect(r.out).not.toContain("#2931");
+    expect(w.calls).not.toContainEqual(expect.arrayContaining(["2912"]));
+    // Its gate marks are the gate run's record, as for any release branch.
+    expect(w.calls.some((c) => c[0] === "gateRecord")).toBe(true);
+  });
+
   it("decides a sync is clean from git, never its body: a conflict or a changed tree needs a review of the resolution", () => {
     const review = [
       {
         ...OWNER,
-        body: `The resolution keeps both sides.\n\n${formatMarker({ kind: "review", sha: SYNC_HEAD.slice(0, 10) })}`,
+        body: `The resolution keeps both sides.\n\n${formatMarker({ kind: "review", sha: SYNC_HEAD })}`,
       },
     ];
     // The body claims a clean merge; git says it conflicted.
@@ -537,8 +622,8 @@ describe("landing-report", () => {
   });
 
   it("counts a review marker only from a member with write access, on a comment not hidden", () => {
-    const head = "aaaaaaaaaa1111111111111111111111111111111";
-    const marker = formatMarker({ kind: "review", sha: head.slice(0, 10) });
+    const head = "aaaaaaaaaa111111111111111111111111111111";
+    const marker = formatMarker({ kind: "review", sha: head });
     const report = (comments: unknown[], writers?: string[]) => {
       const w = io({
         commits: [squash(101, "c1")],
@@ -591,7 +676,7 @@ describe("landing-report", () => {
           body: formatMarker({
             kind: "review",
             verdict: "fail",
-            sha: head.slice(0, 10),
+            sha: head,
           }),
         },
       ]).err,
@@ -599,7 +684,10 @@ describe("landing-report", () => {
   });
 
   it("with the agent Apps on, trusts identities.mjs: a maintainer by user id or the reviewer App's bot", () => {
-    const marker = formatMarker({ kind: "review", sha: "aaaaaaaaaa" });
+    const marker = formatMarker({
+      kind: "review",
+      sha: "aaaaaaaaaa111111111111111111111111111111",
+    });
     const report = (author: unknown) =>
       run(
         ["--patch", "0.29.3", "v0.29.2..abc1234"],
@@ -876,5 +964,8 @@ describe("landing-report", () => {
     expect(run([], w.io).code).toBe(2);
     expect(run(["--patch", "0.29", "a..b"], w.io).code).toBe(2);
     expect(run(["--patch", "0.29.3", "a"], w.io).code).toBe(2);
+    expect(run(["0.30.1.2"], w.io).code).toBe(2);
+    expect(run(["release/0.30"], w.io).code).toBe(2);
+    expect(run(["0.30", "0.31"], w.io).code).toBe(2);
   });
 });
