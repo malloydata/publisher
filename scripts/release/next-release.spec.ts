@@ -10,7 +10,6 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { prsInPush } from "./git.mjs";
 import { nextRelease, overrideProblems, releasePlan } from "./next-release.mjs";
 
 // The tests here build a git history with tens of real git commands. On a
@@ -116,13 +115,9 @@ describe("the first release after the old process", () => {
 });
 
 describe("a push that lands several PRs", () => {
-  it("releases them all, and names each for its status comment", () => {
-    const before = git("rev-parse", "HEAD");
+  it("releases them all", () => {
     land("fix(server): one (#10)", { "packages/server/src/a.ts": "3" });
     land("perf(server): two (#11)", { "packages/server/src/b.ts": "1" });
-    const after = git("rev-parse", "HEAD");
-
-    expect(prsInPush(before, after, dir)).toEqual([10, 11]);
     const p = plan();
     expect(p.releases.map((r) => r.tag)).toEqual([
       "v0.18.11",

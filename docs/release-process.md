@@ -635,6 +635,15 @@ The rules that keep this safe:
 - Conflicts with `main` are resolved in sync merges, while the change is fresh, so the landing
   itself has none.
 - No merges to `main` while a release runs: a merge during the run can abort it.
+- A release refuses a landing it cannot verify. The release readers (`scripts/release/git.mjs`)
+  read a merge that names `release/<minor>` as the branch's PRs only when it comes from
+  `malloydata`'s branch, its second parent is on `origin/release/<minor>`'s first-parent line and
+  not already on `main`, and its tree is the clean merge of its parents, as
+  `git merge-tree --write-tree` computes it (git 2.38 or newer). A landing that fails any check, a
+  merge with a conflict resolution or a change of its own among them, fails the release's planning
+  step and the gates' preview, naming the commit and the check. To recover, redo the landing as a
+  clean merge of the release branch, or fix the problem on the branch (a PR, or a sync merge for a
+  conflict) and land again.
 
 **The repository settings the landing needs.** The repository allows merge commits
 (`allow_merge_commit` is `true`), because sync merges and the landing are merge commits. `main`'s

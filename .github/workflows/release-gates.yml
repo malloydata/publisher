@@ -282,6 +282,9 @@ jobs:
       actions: read
     env:
       EVIDENCE_BOT: "malloy-publisher-ci-evidence[bot]"
+      # A merge that names a release branch but is not its landing fails the
+      # step (scripts/release/git.mjs).
+      RELEASE_LANDINGS: strict
     steps:
       # main's head, not the commit this run tested: the issue is of main now.
       - uses: actions/checkout@v4
