@@ -1186,14 +1186,24 @@ export function runGate({
 }) {
   // Allow files are named relative to where the command runs.
   allowFiles = allowFiles.map((file) => path.resolve(cwd, file));
-  const prevSha = resolveCommit(prev, cwd);
-  const headSha = resolveCommit(head, cwd);
   const allow = { entries: [], warnings: [] };
   for (const file of allowFiles) {
     const parsed = parseAllow(readFileSync(file, "utf8"), file);
     allow.entries.push(...parsed.entries);
     allow.warnings.push(...parsed.warnings);
   }
+  const { prevSha, headSha, before, after } = snapshotsAt({ prev, head, cwd });
+  return { prev, head, prevSha, headSha, ...compare(before, after, allow) };
+}
+
+/**
+ * Every surface at two revisions: `{ prevSha, headSha, before, after }`. The
+ * patch gate compares them against its rules; the release's surface report
+ * (surface-report.mjs) lists every difference across a minor.
+ */
+export function snapshotsAt({ prev, head = "HEAD", cwd = process.cwd() }) {
+  const prevSha = resolveCommit(prev, cwd);
+  const headSha = resolveCommit(head, cwd);
   const trees = [prevSha, headSha].map((sha) => readTree(sha, cwd));
   for (const [i, files] of trees.entries()) {
     // A floor: a tree with no API spec means the gate is reading the wrong
@@ -1205,7 +1215,7 @@ export function runGate({
     }
   }
   const [before, after] = trees.map(snapshot);
-  return { prev, head, prevSha, headSha, ...compare(before, after, allow) };
+  return { prevSha, headSha, before, after };
 }
 
 function usage() {

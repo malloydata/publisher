@@ -40,12 +40,12 @@ The short version:
 
 ## What gets published
 
-| Package | Registry | Version line |
-|---|---|---|
-| `@malloy-publisher/sdk`, `@malloy-publisher/app`, `@malloy-publisher/server`, `@malloy-publisher/cli` | npm | One shared version: a change to any of them releases all four at the same number. "The Publisher version" means this one. |
-| `ms2data/malloy-publisher` | Docker Hub | The Publisher version. |
-| `@malloy-publisher/skills` | npm | Its own line, released when a merge changes it. |
-| `@malloy-publisher/create-malloy-package` | npm | Its own line, released with every Publisher release and when a merge changes it: the workspaces it scaffolds pin the Publisher version released beside it. |
+| Package                                                                                               | Registry   | Version line                                                                                                                                               |
+| ----------------------------------------------------------------------------------------------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@malloy-publisher/sdk`, `@malloy-publisher/app`, `@malloy-publisher/server`, `@malloy-publisher/cli` | npm        | One shared version: a change to any of them releases all four at the same number. "The Publisher version" means this one.                                  |
+| `ms2data/malloy-publisher`                                                                            | Docker Hub | The Publisher version.                                                                                                                                     |
+| `@malloy-publisher/skills`                                                                            | npm        | Its own line, released when a merge changes it.                                                                                                            |
+| `@malloy-publisher/create-malloy-package`                                                             | npm        | Its own line, released with every Publisher release and when a merge changes it: the workspaces it scaffolds pin the Publisher version released beside it. |
 
 The sdk, app, server and CLI share a version because they are tested and run together. Each version
 line has its own tags: `v0.19.4` for the Publisher version, and `@malloy-publisher/skills@0.2.3` and
@@ -114,12 +114,12 @@ The repository squash-merges, so a PR's title becomes the commit on `main`, and 
 [conventional](https://www.conventionalcommits.org) type decides two things: whether the change is
 breaking, and where its entry goes in the notes.
 
-| PR title | Level | In the notes | Examples |
-|---|---|---|---|
-| `feat: …` | patch | Features | A new connection type, endpoint, MCP tool, response field, config key, or opt-in behavior; a deprecation |
-| `fix: …`, `perf: …` | patch | Fixes | A wrong status code corrected to match the docs; a faster query path |
-| `refactor: …`, `chore: …`, or any other type | patch | Other changes | A dependency bump; an internal restructuring |
-| Any type with `!`, such as `feat!: …` | minor, breaking | Breaking changes, first | Defined [below](#what-counts-as-breaking) |
+| PR title                                     | Level           | In the notes            | Examples                                                                                                 |
+| -------------------------------------------- | --------------- | ----------------------- | -------------------------------------------------------------------------------------------------------- |
+| `feat: …`                                    | patch           | Features                | A new connection type, endpoint, MCP tool, response field, config key, or opt-in behavior; a deprecation |
+| `fix: …`, `perf: …`                          | patch           | Fixes                   | A wrong status code corrected to match the docs; a faster query path                                     |
+| `refactor: …`, `chore: …`, or any other type | patch           | Other changes           | A dependency bump; an internal restructuring                                                             |
+| Any type with `!`, such as `feat!: …`        | minor, breaking | Breaking changes, first | Defined [below](#what-counts-as-breaking)                                                                |
 
 The level only applies when the PR changes shipped code; a PR that touches only tests releases
 nothing. Choose the type by what users experience, not by how much code moved: a large refactor
@@ -132,11 +132,11 @@ The level belongs to a PR; the version belongs to a release. A release bumps the
 the highest level among the PRs that changed shipped code since the last release. Starting from
 `0.19.4`:
 
-| Merged since `0.19.4` | Next release |
-|---|---|
-| `fix:`, `feat:`, `chore(deps):` | `0.19.5`: one patch, however many PRs |
-| A `!` PR, plus anything else | `0.20.0` |
-| Only tests, CI or repository docs | No release |
+| Merged since `0.19.4`             | Next release                          |
+| --------------------------------- | ------------------------------------- |
+| `fix:`, `feat:`, `chore(deps):`   | `0.19.5`: one patch, however many PRs |
+| A `!` PR, plus anything else      | `0.20.0`                              |
+| Only tests, CI or repository docs | No release                            |
 
 A release held for three days becomes one release.
 
@@ -163,7 +163,7 @@ sdk, app, server and cli packages, their tag, the Docker image and the bundled e
 unless it is a plain `X.Y.Z`, above npm's `latest` of every Publisher package and above every
 Publisher tag, finished or not, and not already a tag, a GitHub Release or a version on npm. Anyone
 but an admin is refused, a re-run included. The notes are unchanged: a breaking change is still
-listed under *Breaking changes*, and each package's `CHANGELOG.md` is stamped with the chosen
+listed under _Breaking changes_, and each package's `CHANGELOG.md` is stamped with the chosen
 version. The plan (`plan.json`'s `override`), the job summary and the tags' record all name the
 computed version and the chosen one.
 
@@ -344,7 +344,20 @@ Signing is verified when the image is staged, and again before a tag names it. A
 a moment to serve a new signature, so verifying retries for about two and a half minutes before it
 fails.
 
+## Minor releases: release branches
+
+From 0.29.0 a minor is built on a release branch, `release/<major>.<minor>`: its PRs squash-merge
+into it with an agent review and the reviewer's clean local run (no CI on the PR; CI runs on each
+merge, watched by `scripts/release/branch-watch.mjs`), `main` is merged forward after each patch,
+and the branch lands on `main` as one merge commit after a single release review.
+[docs/release-process.md](docs/release-process.md#2-build-the-release-branch) is the process;
+`scripts/release/merge-when-green.mjs` merges and `scripts/release/surface-report.mjs` writes the
+review's surface report.
+
 ## Minor releases: the merge train
+
+> **Retired** for every minor from 0.29.0, replaced by release branches (above). This section and
+> `scripts/release/train.mjs` stay until 0.28's train branch is gone.
 
 A minor release lands many PRs that were built and reviewed apart. Merging them one by one through
 the queue runs every PR's CI again on each rebase and the gates again on every push. The merge train
@@ -367,7 +380,7 @@ person or an agent.
    `gh workflow run release-gates.yml --ref train/0.28.0`. That run is every release gate for
    the release (`GATES` in `scripts/release/statuses.mjs`); off `main` it posts no marks, it
    records them. Run the hammer on it once too (`gh workflow run hammer-nightly.yml --ref
-   train/0.28.0`).
+train/0.28.0`).
 4. **Fix and rebuild.** A failure is fixed on the PR it belongs to, then the train is rebuilt
    (`build` again). A rebuild runs Linux CI only; dispatch the gates again only on the final train.
 5. **Merge.** `train.mjs verify` reports any PR whose head moved since the build (rebuild if one
@@ -541,10 +554,10 @@ A push to `main` can publish, and a release tag decides what is published. Each 
 ruleset. Repository admins can bypass `main`'s; the tags' lets the release App create a tag and
 nobody move or delete one:
 
-| Ref | Who creates it | How it changes | Who deletes it |
-|---|---|---|---|
-| `main` | — | Squash-merged PRs through the merge queue only, with an approving review and every required check green on the PR and in the queue, including `Release`; no force push | Nobody |
-| Tags `v*` and `@malloy-publisher/*@*` | The release GitHub App | Never | Never |
+| Ref                                   | Who creates it         | How it changes                                                                                                                                                         | Who deletes it |
+| ------------------------------------- | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
+| `main`                                | —                      | Squash-merged PRs through the merge queue only, with an approving review and every required check green on the PR and in the queue, including `Release`; no force push | Nobody         |
+| Tags `v*` and `@malloy-publisher/*@*` | The release GitHub App | Never                                                                                                                                                                  | Never          |
 
 - **Every PR needs one approving review.** A maintainer or a reviewing agent can give it; the
   reviewer is never the identity that opened the PR.

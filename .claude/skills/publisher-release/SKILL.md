@@ -2,18 +2,19 @@
 name: publisher-release
 description: Work with Malloy Publisher's release process - write a changeset or a PR title that releases correctly, see what the next release holds, ship a release now or hold one, land a breaking change, or recover a failed publish. Use when asked to release, cut a release, ship a version, publish Publisher to npm/Docker, write release notes, or decide whether a change is breaking.
 ---
+
 <!--
 Copyright (c) Credible Data Inc.
 SPDX-License-Identifier: MIT
 -->
 
-> For how a minor is planned and built on a merge train, and how agents ship patch fixes, see
+> For how a minor is planned and built on a release branch, and how agents ship patch fixes, see
 > [docs/release-process.md](../../../docs/release-process.md). This skill covers the release machinery.
 
 # Releasing Publisher
 
 Releases are automatic; [RELEASING.md](../../../RELEASING.md) is the authority, and
-`.github/workflows/CONTEXT.md` (*Publishing*) says what the workflows do. Read RELEASING.md before
+`.github/workflows/CONTEXT.md` (_Publishing_) says what the workflows do. Read RELEASING.md before
 acting. This skill is the short list of what an agent is asked to do and how.
 
 ## The model in five lines
@@ -37,7 +38,7 @@ The squash commit is the PR title, and the release reads it. Conventional, alway
 - `feat(scope): …` for something new, `fix(scope): …` for a fix, `perf:`, `refactor:`, `chore:`,
   `docs:`, `test:`, `ci:`, `build:`, `style:`, `revert:` for the rest.
 - `!` before the colon only for a breaking change, always with a changeset.
-- Judge "breaking" by RELEASING.md's *What counts as breaking*: something that worked fails or
+- Judge "breaking" by RELEASING.md's _What counts as breaking_: something that worked fails or
   behaves differently without the user changing anything. Read what the change does, not how big the
   diff is.
 
@@ -133,15 +134,20 @@ a failure.
 
 ## Merge a PR
 
-Merge with `node scripts/release/merge-when-green.mjs [--dry-run] <pr>...`, not `gh pr merge` by hand.
+Merge with `node scripts/release/merge-when-green.mjs [--dry-run] [--base release/<minor>] <pr>...`, not `gh pr merge` by hand.
 It pins the head, waits for any queued or running run of a workflow that reports a required check,
 then for every check the base branch's rules require (passed or skipped), retries through GitHub
 outages, exits 2 naming what is still pending after `--wait-timeout` minutes (default 90), and refuses a PR that touches a
 `.github/CODEOWNERS` path until the code owner approved the pinned head (an approving review on that
 commit, or an owner comment whose first line is exactly `Maintainer review (YYYY-MM-DD): approved at
 head <first 10 of the sha>`). It merges with `--squash --admin --match-head-commit`, so a push after pinning is
-refused. It exits 1 if any PR was held, a failed required check included: it never reruns one, so
-record a flake on its `ci:flake` issue first. It does nothing about labels or releases.
+refused. Into a release branch it waits on `DCO` only, needs the reviewer's
+result block from `review-tier.mjs --run`, `<!-- review: pass @<sha> tier: <tier> checks: <check>=pass,... -->` (the tier never below what the diff needs, the checks exactly the ones it derives at that sha) (and the security
+review's on a security path), and holds the PR while the branch is red unless it is labelled `branch-fix`; a
+landing needs the branch's tip green, nightly platform suites included
+([docs/release-process.md](../../../docs/release-process.md#2-build-the-release-branch)). It exits 1
+if any PR was held, a failed required check included: it never reruns one, so record a flake on its
+`ci:flake` issue first. It does nothing about labels or releases.
 
 ## Check your work
 

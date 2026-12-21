@@ -19,6 +19,18 @@ have seen, so do not hold anything back for later. Before posting, go through th
 more and confirm each item was applied to each changed file. A point that already has an open
 thread on this pull request is not raised again.
 
+**On a PR into a release branch, the diff sets the depth.** `scripts/release/review-tier.mjs`
+gives the tier: low (docs and tests only: the scripted checks, no agent review), medium (code: a
+medium-effort review), high (a security path, an annotation or API surface, a contract surface, a
+migration or a workflow: a high-effort review plus the agent security review). A deleted test, a new
+skip or suppression, or an edited workflow moves it up one. The same script derives the local
+checks (drift, typecheck and lint, the specs the diff touches, each changed module's own spec, and
+the specs importing a changed module, one hop out), and `--run` runs them and prints the result
+block the review marker carries (`tier: <tier> checks: <check>=pass,...`). The merge check
+recomputes both at the pinned sha, and refuses a lower tier, a different check list, or a check
+that did not pass; a low-tier PR merges on the block alone
+([docs/release-process.md](docs/release-process.md#review-depth)).
+
 **Before a finding is posted**, check it: find the code that produces the input or state it needs,
 and read the guard, `catch` or transaction around the line. A client of a public surface (REST,
 MCP, SDK, CLI, a package an author writes) counts as a producer of anything that surface accepts.
@@ -127,6 +139,12 @@ mode runs at.
    - The store, a persisted file or a wire format changes → both directions hold: the previous
      release reading what this one wrote (a rollback, `compatibleWithPrior`), this release
      reading what the previous one wrote, and a worker under an older or newer control plane.
+   - **Rollback safety.** Stored state changes: anything Publisher writes and a later process
+     reads (`publisher.db` tables, columns, and enum or status strings; materialization and
+     extract state; manifests; files under `publisher_data`; stored codes) → can the previous
+     release read what this one writes? If not, the change is staged as add, move over, remove
+     across releases, the release plan states its rollback floor, and the PR says so. A change
+     that breaks rollback without all three is a blocker.
    - The `@malloydata/*` version changes → compare the two versions in malloydata/malloy
      (releases and `CHANGELOG.md` between the `vX.Y.Z` tags; breaking entries are marked `*`)
      and give a heads-up, as a Follow-up, for new syntax or reserved words, compiler or SQL
@@ -147,6 +165,11 @@ mode runs at.
      that cannot fail, passes for the wrong reason, asserts only that an error is absent, is
      flaky (timing, ordering, shared state, real network), uses a stub or fixture that makes
      the dangerous case impossible, or pins a known defect as the expected behavior.
+   - A `fix:` pull request → **red first**: its body has a "Red first" section showing the new or
+     changed test failing at the base commit, with the command and the failing output, and the
+     test passes at the head. The independent reviewer runs that test again in its own scratch
+     worktree, at the base, where it must fail, and at the head, where it must pass, and records
+     both in its summary. Exempt: documentation only, a refactor, and a feature with no bug.
    - Where DuckDB or a warehouse defines the right answer → the conformance and integration
      suites test against the real engine.
 8. **Main thread and the load path.**

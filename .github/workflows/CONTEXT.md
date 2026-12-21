@@ -10,9 +10,12 @@ workflow owns what, and the publishing rules that bite.
 
 ## CI
 
-`build.yml` is the entry point (pushes and PRs, and a release train's tip: a push to `train/**`,
-or a dispatch whose `checkpoint` input also starts `release-gates.yml` and `hammer-nightly.yml` on
-the train; docs/release-process.md). It does not run the test suites itself: it holds
+`build.yml` is the entry point (pushes and PRs, a push to a release branch, `release/**`, as for
+`main` but coalesced, one group per branch and never cancelled, so every merge is covered by a run,
+while a PR into a release branch runs nothing here,
+and the retired merge train's tip: a push to `train/**`, or a
+dispatch whose `checkpoint` input also starts `release-gates.yml` and `hammer-nightly.yml` on the
+train; docs/release-process.md). It does not run the test suites itself: it holds
 `lint` (typecheck), `lint_format` (prettier, eslint, and the DuckDB/pg version-consistency guards),
 `runtime_test` (starts the built server bin under both `npx` with the Node shebang and a direct
 `bun run` on the bundle), `docker_smoke_test`, and `cross_platform_test`, which calls
@@ -42,14 +45,14 @@ integration and scaffolder e2e suites. Its callers pick one of two shapes with i
   marks the commit from it alone, so resharding never touches the gate. In one job per OS the
   server suites alone took 40 (Windows) to 51 (macOS) minutes. Not run on PRs by default.
   `release-gates.yml` runs it on `main` as it moves, as a release gate, and marks
-  each commit it tests with the result (see *Publishing*); `cross-platform-nightly.yml` runs it on a PR that
+  each commit it tests with the result (see _Publishing_); `cross-platform-nightly.yml` runs it on a PR that
   carries the `cross-platform` label (when it is added and on every push while it stays), and on
   `workflow_dispatch` against any ref. None of the others is a required check, which is what lets
   an unlabelled PR merge without them. The free plan runs at most five macOS jobs at a time
   across the organization and GitHub's macOS capacity is the scarcer (a macOS job that waits
   too long for a runner is cancelled: "The job was not acquired by Runner of type hosted"), so
   macOS gets two jobs to Windows' five. In a gate run that cancellation is retried, never passed:
-  `rerun-preempted.yml` reruns it (see *Publishing*). The Windows shards are the long pole; the unit and
+  `rerun-preempted.yml` reruns it (see _Publishing_). The Windows shards are the long pole; the unit and
   component shards are balanced by Linux's `shard-timings.json`, so refreshing it (below) is
   how to rebalance these too.
 
@@ -189,8 +192,8 @@ package can come from its own file rather than from `build.yml`.** Know which jo
   `packages/skills/**`, `packages/server/src/service/skills/skill_files.ts`,
   `packages/server/src/compare_text.ts` (both loaded by path by the skills build), or the
   workflow file. It only builds and tests the package; publishing is `release.yml`'s (see
-  *Publishing*).
-- `release-check.yml` (`Release`) runs on every PR and queue entry; see *Publishing*.
+  _Publishing_).
+- `release-check.yml` (`Release`) runs on every PR and queue entry; see _Publishing_.
 
 `hammer-nightly.yml` runs the hammer scenario suite (`hammer/README.md`) against a real server,
 a throwaway Postgres in the runner's Docker and a local DuckLake, nightly and on
@@ -202,7 +205,7 @@ package's materializations, then the commit's build must serve them unchanged fr
 root and data, and then the released server, started again on what the commit's build wrote, must
 still read it (on a release branch, skipped below a plan's `Rollback floor:`,
 `hammer/lib/rollback_floor.ts`; on `main`, always).
-`release-gates.yml` calls it as a release gate (see *Publishing*). It also runs on a push to a
+`release-gates.yml` calls it as a release gate (see _Publishing_). It also runs on a push to a
 minor's release branch (`release/<x.y>`, with `--target x.y.0`, marking nothing), and by hand on
 `workflow_dispatch`, from npm's `latest` or a given release.
 
@@ -265,7 +268,7 @@ the repository and organization secrets as before.
 
 Every workflow a pull request triggers shares one `concurrency:` rule: runs for a PR are grouped by
 its number and a new push cancels the one in flight. A push to `main` is grouped by its ref in the
-workflows that run on it and mark nothing (see *Runner load*), so a newer push cancels the older
+workflows that run on it and mark nothing (see _Runner load_), so a newer push cancels the older
 one; every other event (`workflow_run`, schedule, dispatch, the queue) is grouped by its own run id,
 so it is never cancelled or replaced. `app-playwright.yml` keeps a draft's runs apart from a
 ready PR's, so marking a draft ready does not cancel the draft run on the same commit, and
@@ -385,7 +388,7 @@ of them:
   at the newest commit, not at each one: bisect when two merges landed close together. None of these
   posts a release mark, so a patch's ledger-named commit (its `gates-on-main` step) loses no
   evidence: the three marks come from `release-gates.yml` alone, whose group never cancels a started run (a
-  waiting one is replaced by a newer push, the debounce in *Publishing*, so not every commit is
+  waiting one is replaced by a newer push, the debounce in _Publishing_, so not every commit is
   marked; a ledger names a commit only once its gates passed),
   and the workflows it calls never cancel outside a pull request. `release.yml`'s release chain never
   cancels either. A train branch's `build.yml` runs still debounce without cancelling, since
@@ -473,12 +476,12 @@ A new install step should use the script too.
 files do and the rules that bite. Everything that publishes is in `release.yml`, driven by the
 scripts in `scripts/release/`, whose specs run on every PR (`bun run test:scripts`, in `build.yml`).
 
-| Packages | Registry | Version | Tag |
-|---|---|---|---|
-| `@malloy-publisher/sdk`, `app`, `server`, `cli` | npm | One version | `v0.19.4` |
-| `@malloy-publisher/skills` | npm | Its own line, bumped when a merge changes it | `@malloy-publisher/skills@0.2.3` |
-| `@malloy-publisher/create-malloy-package` | npm | Its own line, bumped with every Publisher release, since it pins the server | `@malloy-publisher/create-malloy-package@0.0.85` |
-| `ms2data/malloy-publisher` | Docker Hub | The Publisher version | — |
+| Packages                                        | Registry   | Version                                                                     | Tag                                              |
+| ----------------------------------------------- | ---------- | --------------------------------------------------------------------------- | ------------------------------------------------ |
+| `@malloy-publisher/sdk`, `app`, `server`, `cli` | npm        | One version                                                                 | `v0.19.4`                                        |
+| `@malloy-publisher/skills`                      | npm        | Its own line, bumped when a merge changes it                                | `@malloy-publisher/skills@0.2.3`                 |
+| `@malloy-publisher/create-malloy-package`       | npm        | Its own line, bumped with every Publisher release, since it pins the server | `@malloy-publisher/create-malloy-package@0.0.85` |
+| `ms2data/malloy-publisher`                      | Docker Hub | The Publisher version                                                       | —                                                |
 
 A release is tags on a commit. Every `package.json` in the repository reads `0.0.0-dev`; a build
 writes the versions it publishes with `scripts/set-version.mjs`, every package's (published or not,
@@ -522,15 +525,15 @@ it is the merge base and not the tag.
   later `paths-ignore` push does not make up for it, so **`release-gates-catchup.yml`** checks hourly
   and dispatches the gates on `main` when something they test changed since the newest commit marked
   `publisher/cross-platform`, no gate run is queued or running, head has had none, and the Next
-  release issue does not carry `hold-release` (a train replay's intermediate commits skip CI on
-  purpose).
+  release issue does not carry `hold-release` (a release branch's landing, or a train replay's
+  intermediate commits, which skip CI on purpose).
 
   **`reuse`** runs first (`scripts/release/gate-reuse.mjs find`): it lists the completed runs of
   this workflow from the last 14 days (one page of 100, at most 5 records read) whose head commit has
   this commit's git tree, reads each one's `gate-marks` artifact, and for each context picks the
   newest success whose record names the same tree and the same hash of `release-gates.yml` plus every
   local workflow it calls. A gate job whose context it found is skipped (each gate job `needs:
-  reuse` and tests its own context in `if`; `gate-reuse.spec.ts` holds that to `GATES`), and
+reuse` and tests its own context in `if`; `gate-reuse.spec.ts` holds that to `GATES`), and
   `mark` marks the commit from the reused run: success, the reused run's link, and "(reused: same
   tree)" after its description. `publisher/upgrade` also depends on npm's `latest`, which a release
   moves, so it is reused only when its description names that baseline ("success from 0.27.3") and
@@ -540,9 +543,11 @@ it is the merge base and not the tag.
   Every run's `mark` records what it decided (`gate-reuse.mjs record`, the `gate-marks` artifact,
   kept 14 days); only a run on `main` posts statuses. On another branch `mark` runs without the
   `ci-evidence` environment (its `environment` is empty off `main`) and skips the App token, so a
-  dispatch on a merge-train branch (`gh workflow run release-gates.yml --ref train/<v>`) is gated
-  and recorded, and main's run reuses it once the train's last PR lands (RELEASING.md, "Minor
-  releases: the merge train").
+  dispatch on a release branch (`gh workflow run release-gates.yml --ref release/<minor>`) is gated
+  and recorded, and main's run reuses it when the landing's merge commit has the same tree, which it
+  does after a last forward merge of `main` (docs/release-process.md, section 3; the retired merge
+  train's `train/<v>` worked the same way).
+
 - **`release.yml`** routes each event to its jobs (`route`):
 
   | Event | Jobs |
@@ -582,7 +587,7 @@ was staged).
   contents sees drafts, so this job holds the release App's token; it installs nothing.
 - **`deprecation-gate`** runs before both stage jobs, which need it: it checks out the planned
   commit and runs `PUBLISHER_RELEASE_VERSION=<version> bun test
-  ./packages/server/src/deprecations/expiry.spec.ts`, which fails while a register entry is at or past
+./packages/server/src/deprecations/expiry.spec.ts`, which fails while a register entry is at or past
   its `removeIn`. A failure stages no package and no image; the fix is the removal or a dated slip
   (`docs/deprecations.md`). A resume skips it with the stage jobs, and a release with no Publisher
   version passes it. It installs nothing and holds no key.
@@ -654,15 +659,15 @@ it. Any other cancellation marks the gate failed.
 A gate `reuse` found (see `release-gates.yml` above) is marked from the earlier run of the same tree:
 its target URL is that run, so a mark's link says which run tested the files.
 
-| Context | Posted by | Means |
-|---|---|---|
-| `publisher/cross-platform` | `release-gates.yml` | The macOS and Windows suite passed (or failed) on this commit |
-| `publisher/main-thread` | `release-gates.yml` | The main-thread check passed (or failed) on this commit |
-| `publisher/upgrade` | `release-gates.yml` | The upgrade test, from npm's `latest` to this commit, passed (or failed); its description names that baseline (`success from 0.27.3`), since the result holds only for it; `reuse` reads it, and reuses an upgrade result only when that baseline is npm's `latest` of now |
-| `publisher/canary` | `mark-canary` | This commit's npm canary published, and its version |
-| `publisher/npm` | `mark-release` | This commit was published to npm, and its tags |
-| `publisher/docker` | `mark-release` | This commit's release image was pushed |
-| `publisher/release` | `mark-release` | This commit is the release named, with its GitHub Release |
+| Context                    | Posted by           | Means                                                                                                                                                                                                                                                                      |
+| -------------------------- | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `publisher/cross-platform` | `release-gates.yml` | The macOS and Windows suite passed (or failed) on this commit                                                                                                                                                                                                              |
+| `publisher/main-thread`    | `release-gates.yml` | The main-thread check passed (or failed) on this commit                                                                                                                                                                                                                    |
+| `publisher/upgrade`        | `release-gates.yml` | The upgrade test, from npm's `latest` to this commit, passed (or failed); its description names that baseline (`success from 0.27.3`), since the result holds only for it; `reuse` reads it, and reuses an upgrade result only when that baseline is npm's `latest` of now |
+| `publisher/canary`         | `mark-canary`       | This commit's npm canary published, and its version                                                                                                                                                                                                                        |
+| `publisher/npm`            | `mark-release`      | This commit was published to npm, and its tags                                                                                                                                                                                                                             |
+| `publisher/docker`         | `mark-release`      | This commit's release image was pushed                                                                                                                                                                                                                                     |
+| `publisher/release`        | `mark-release`      | This commit is the release named, with its GitHub Release                                                                                                                                                                                                                  |
 
 No branch ruleset requires a mark, so a gate never holds up a merge.
 

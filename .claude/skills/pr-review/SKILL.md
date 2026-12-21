@@ -41,14 +41,30 @@ labels, no CI reruns.
 
 ## The reviews
 
-1. **The full review** reads the whole change, walks every item of REVIEW.md's checklist for every
+**Depth, for a PR into a release branch.** Run `node scripts/release/review-tier.mjs <base>..<head>`
+first. `low` needs no agent review, only the result block of `--run`; `medium` is a medium-effort review;
+`high` is a high-effort review, and the PR also needs the `security-review` marker from a different
+agent. Name the tier in the marker (`tier: <tier>`); the merge check refuses a lower one than the
+diff needs ([Review depth](../../../docs/release-process.md#review-depth)).
+
+1. **Red first, for a `fix:` PR** (not documentation only, a refactor or a feature with no bug):
+   read its "Red first" section, then run that test yourself in a scratch worktree, at the base
+   commit, where it must fail, and at the head, where it must pass. Record both runs (command and
+   result) in your report; a fix with no "Red first" section, or whose test passes at the base, is a
+   blocking finding.
+2. **The full review** reads the whole change, walks every item of REVIEW.md's checklist for every
    changed file, and raises every finding in that one review. Also check what the process asks of
    a PR: the upgrade-guide row and changeset for anything user-visible, the plan's Consumers row
    for a wire, reason-value, message or default change, the `cross-platform` label for processes,
    signals, file paths, links or locks ([For PR authors](../../../docs/release-process.md#for-pr-authors)).
-2. **A delta review** reads only the commits since the head you last reviewed. It checks each
+   For any change to stored state (`publisher.db` tables, columns, enum or status strings;
+   materialization and extract state; manifests; files under `publisher_data`; stored codes), ask
+   whether the previous release can read what this one writes; if not, the change must be staged
+   (add, move over, remove), the plan must state its rollback floor, and the PR must say so
+   (REVIEW.md item 5, "Rollback safety").
+3. **A delta review** reads only the commits since the head you last reviewed. It checks each
    earlier finding against the code now, and comments only on changed lines, with no nits.
-3. **The cap.** A PR gets at most two delta reviews. If fixes need a third, stop and hand the PR to
+4. **The cap.** A PR gets at most two delta reviews. If fixes need a third, stop and hand the PR to
    the maintainer with the open findings: a third round means the change or the review went wrong,
    which a person decides.
 
@@ -58,6 +74,22 @@ To whoever started you (the author agent or the coordinator), who records it in 
 evidence when there is one: the head SHA you reviewed, the verdict line from REVIEW.md's summary format, and
 each finding with its label, file and line. The verdict holds only for that SHA. You do not write
 the ledger; whoever started you records your report.
+
+For a PR into a `release/<minor>` branch, which runs no CI, you also run the local checks yourself,
+never taking the author's word for them (every agent pushes as the maintainer, so an author's run is
+self-reported): in a scratch worktree of the head you reviewed (`git worktree add <dir> <sha>` under your scratchpad, then
+`bun install`), run `bun run test:drift`, the typecheck, lint and prettier on the
+touched files, and the specs for what changed (not the full suites, which run on the branch). Run
+them as `node scripts/release/review-tier.mjs <base>..<head> --run` in that worktree: it derives the
+list from the diff (drift, typecheck and lint; the specs the diff touches; each changed module's
+own spec; the specs importing a changed module, one hop out) and prints the result block,
+`<!-- review: pass @<head sha> tier: <tier> checks: drift=pass,typecheck=pass,lint=pass,spec:<path>=pass -->`.
+The block is your run, never the author's claim: do not accept one the author pasted. Put the block in your report, as printed, with `fail` in place of `pass` while a major finding
+remains. Whoever started you posts it on the PR as the end of your verdict's comment: the one marker
+`merge-when-green.mjs` needs to merge it, with no human approval. The merge check derives the list
+again at the pinned sha, so a block with a check missing, added or not passed holds the PR. A PR that
+touches a security path needs the `security-review` skill's marker as well, from a different agent
+([Security paths](../../../docs/release-process.md#security-paths)).
 
 ## When a review misses
 

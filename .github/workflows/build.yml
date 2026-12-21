@@ -4,16 +4,23 @@
 name: build
 
 on:
-  # A release train's tip (docs/release-process.md, "What runs where") gets the
-  # same Linux run as a ready PR: the train tier. A boarding's commit carries
-  # `[skip ci]`, so GitHub starts no run for it; the coordinator pushes a tip
-  # without it, or dispatches this workflow on the train, once boardings settle.
+  # A push to a release branch (release/<minor>: each PR's squash and each
+  # forward merge of main) runs everything, as a push to main does. Runs are
+  # coalesced, never cancelled (concurrency, below): every merge is covered by
+  # a run, and the branch watcher bisects the merges a red run covers to find
+  # the one that caused it (docs/release-process.md, "The branch watcher"). A PR into a release branch runs nothing here: its independent
+  # reviewer's clean local run stands in, and the branch's push run tests it
+  # once merged. A PR stacked on another PR's branch still runs. train/** is the retired
+  # merge train's tier, kept until 0.28's train is gone: a boarding's commit
+  # carries `[skip ci]`, so GitHub starts no run for it; the coordinator pushes
+  # a tip without it, or dispatches this workflow on the train.
   push:
-    branches: [main, "train/**"]
+    branches: [main, "release/**", "train/**"]
   # `ready_for_review`: a draft runs the quick tier only (below), so marking it
   # ready must start the full run.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+    branches-ignore: ["release/**"]
   # The merge queue: its required checks run here on the queue's own commit
   # (main, the PRs queued ahead, and this one), not on the PR branch.
   merge_group:
@@ -43,7 +50,14 @@ permissions:
 # One run per pull request, and one per push to main: a new push to a PR
 # cancels that PR's run still in flight, since only its newest commit can
 # merge, and a new push to main cancels main's run still in flight or waiting,
-# since the newer commit holds everything the older one did. No release mark
+# since the newer commit holds everything the older one did. A push to a
+# release/** branch is coalesced, never cancelled: its runs share one group per
+# branch with cancel-in-progress off, so a running run finishes, and of the
+# pushes that land meanwhile only the newest waits (GitHub keeps one pending
+# run per group and drops the older). Every merge is covered by a run: the
+# next run tests a tip that holds it, and the branch watcher bisects the
+# merges one red run covers (docs/release-process.md, "The branch watcher").
+# No release mark
 # comes from this workflow (the marks are release-gates.yml's alone), so a
 # cancelled main run leaves no patch or release without its evidence. Every
 # other event (merge queue, workflow_dispatch) gets a group of its own keyed
@@ -60,6 +74,7 @@ concurrency:
       github.event.pull_request.number
       || (startsWith(github.ref, 'refs/heads/train/') && !inputs.checkpoint && github.ref)
       || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref)
+      || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/') && github.ref)
       || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
