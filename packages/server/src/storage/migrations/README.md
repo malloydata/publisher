@@ -43,7 +43,7 @@ not set aside a store it refuses; that is
   `tableColumns`, `primaryKey`, `hasRows`) for `run` steps that depend on what
   a store already holds. Frozen: its text is part of the checksums of the
   migrations that import it.
-- `duckdb/schema.ts` also imports four retrieval migrations (0011, 0012, 0014, 0017) to build those tables in specs.
+- `duckdb/schema.ts` also imports three retrieval migrations (0012, 0014, 0017) to build those tables in specs.
 
 ## Domain model
 
