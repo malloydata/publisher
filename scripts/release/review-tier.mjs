@@ -36,7 +36,10 @@
 // overlaps it (behindRefusal there).
 //
 // --run runs those checks in the current directory (a scratch worktree at the
-// head) and prints the result block, the marker the reviewer posts:
+// head; typecheck needs the SDK built, `scripts/dev/worktree-bootstrap.sh
+// --build`, and --run refuses up front without it) and prints the result
+// block, the marker the reviewer posts. Each spec runs with the timeout CI
+// gives its suite, read from its package's scripts:
 //
 //   <!-- review: pass @<full head sha> tier: <tier> checks: drift=pass,typecheck=pass,lint=pass,spec:<path>=pass -->
 //
@@ -46,7 +49,7 @@
 // block alone, with no agent review.
 
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -204,6 +207,18 @@ export function imports(spec, text, module) {
 }
 
 /**
+ * Playwright's specs: they run in a browser under `playwright test`, never
+ * `bun test`, so none is a local check (a Playwright-only change runs
+ * ALWAYS). packages/app/tests/playwright/** runs in app-playwright.yml behind
+ * the required `playwright` gate. A `*.playwright.spec.*` (e2e/tests/) runs
+ * only by hand, `bun run test:e2e` in e2e/ (`bunx playwright test`); no CI
+ * workflow runs it.
+ */
+const PLAYWRIGHT = "packages/app/tests/playwright/";
+const isPlaywright = (f) =>
+  f.startsWith(PLAYWRIGHT) || /\.playwright\.spec\.[cm]?[jt]sx?$/.test(f);
+
+/**
  * The local checks a change needs, in a stable order: ALWAYS, then
  * `spec:<path>` for each spec it touches, each changed module's own spec, and
  * each spec importing a changed module (one hop). `repo` reads the tree at
@@ -215,7 +230,7 @@ export function deriveChecks(files, repo) {
   for (const f of files) {
     if (f.status === "removed") continue;
     if (isSpec(f.file)) {
-      specs.add(f.file);
+      if (!isPlaywright(f.file)) specs.add(f.file);
       continue;
     }
     if (!MODULE.test(f.file) || isDoc(f.file)) continue;
@@ -227,7 +242,11 @@ export function deriveChecks(files, repo) {
     for (const spec of repo.grep(
       word === "index" ? path.posix.basename(path.posix.dirname(bare)) : word,
     )) {
-      if (isSpec(spec) && imports(spec, repo.read(spec), module))
+      if (
+        isSpec(spec) &&
+        !isPlaywright(spec) &&
+        imports(spec, repo.read(spec), module)
+      )
         specs.add(spec);
     }
   }
@@ -268,16 +287,74 @@ export function gitRepo(rev, git = defaultGit) {
   };
 }
 
+/**
+ * The `--timeout` CI gives a spec: from the `bun test` script in its package
+ * (`dir`, "." for the root) whose path holds it most specifically, else 200000
+ * for a component, conformance or integration spec and 100000 for the rest,
+ * as packages/server's scripts set. Bun's own default, 5 s, fails slow specs
+ * CI passes.
+ */
+export function timeoutOf(dir, rel, scripts = scriptsOf) {
+  let best = null;
+  for (const script of Object.values(scripts(dir) ?? {})) {
+    for (const run of String(script).split(/&&|\|\||;/)) {
+      if (!/\bbun\s+test\b/.test(run)) continue;
+      const timeout = run.match(/--timeout[\s=]+(\d+)/)?.[1];
+      for (const p of run.matchAll(/(?:^|\s)\.\/(\S+)/g)) {
+        const at = p[1].replace(/\/$/, "");
+        if (
+          (rel === at || rel.startsWith(`${at}/`)) &&
+          (!best || at.length > best.at.length)
+        )
+          best = { at, timeout };
+      }
+    }
+  }
+  if (best?.timeout) return best.timeout;
+  return /^tests\/(component|conformance|integration)\//.test(rel)
+    ? "200000"
+    : "100000";
+}
+
+/** A package's scripts, read from the tree the checks run in. */
+function scriptsOf(dir) {
+  try {
+    return JSON.parse(readFileSync(path.join(dir, "package.json"), "utf8"))
+      .scripts;
+  } catch {
+    return null;
+  }
+}
+
 /** How a check runs: `[cwd, command, args, env]`. */
-export function commandOf(check) {
+export function commandOf(check, scripts = scriptsOf) {
   if (check === "drift") return [".", "bun", ["run", "test:drift"], {}];
   if (check === "typecheck") return [".", "bun", ["run", "typecheck"], {}];
   if (check === "lint") return [".", "bun", ["run", "lint"], {}];
   const spec = check.replace(/^spec:/, "");
   const pkg = spec.match(/^(packages\/[^/]+)\/(.+)$/);
-  return pkg
-    ? [pkg[1], "bun", ["test", `./${pkg[2]}`], { NODE_ENV: "test" }]
-    : [".", "bun", ["test", `./${spec}`], {}];
+  const [dir, rel, env] = pkg
+    ? [pkg[1], pkg[2], { NODE_ENV: "test" }]
+    : [".", spec, {}];
+  return [
+    dir,
+    "bun",
+    ["test", "--timeout", timeoutOf(dir, rel, scripts), `./${rel}`],
+    env,
+  ];
+}
+
+/**
+ * Why --run cannot typecheck this tree, or null: the SDK's build
+ * (packages/sdk/dist), which the app and the server's specs import as
+ * `@malloy-publisher/sdk`, is missing, and typecheck would fail with TS2307.
+ */
+export function missingBuild(exists = existsSync) {
+  if (exists(path.join("packages", "sdk", "dist", "index.d.ts"))) return null;
+  return (
+    "review-tier --run: @malloy-publisher/sdk is not built here (packages/sdk/dist/index.d.ts is missing), " +
+    "so typecheck would fail with TS2307. Run scripts/dev/worktree-bootstrap.sh --build in this worktree, then run again."
+  );
 }
 
 /** The result block: the marker the reviewer posts. */
@@ -368,6 +445,13 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (!range) {
     console.error("usage: review-tier.mjs <base>..<head> [--json] [--run]");
     process.exit(2);
+  }
+  if (args.includes("--run")) {
+    const why = missingBuild();
+    if (why) {
+      console.error(why);
+      process.exit(2);
+    }
   }
   const parsed = parseRange(range);
   if (!containsBase(parsed)) {

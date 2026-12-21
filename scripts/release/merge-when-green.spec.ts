@@ -1008,6 +1008,15 @@ describe("mergeWhenGreen into a release branch", () => {
     const ok = await run({ ...fx, comments: [reviewedAt("medium", specs)] });
     expect(ok.result.merged).toEqual([7]);
   });
+  it("derives the same checks as review-tier.mjs for a Playwright-only change: drift, typecheck and lint", async () => {
+    const spec = "packages/app/tests/playwright/a.spec.ts";
+    const fx = { ...into, files: [spec], repo: { [spec]: 'import { h } from "./helpers";' } };
+    const ok = await run({ ...fx, comments: [reviewedAt("low")] });
+    expect(ok.result.merged).toEqual([7]);
+    const listed = await run({ ...fx, comments: [reviewedAt("low", [spec])] });
+    expect(listed.merges).toEqual([]);
+    expect(listed.lines).toContain("which the diff does not derive");
+  });
   it("needs a high-tier review and the security review for a migration or workflow", async () => {
     for (const file of ["packages/server/src/storage/migrations/0040_x.ts", ".github/workflows/build.yml"]) {
       const medium = await run({ ...into, files: [file], comments: [reviewed, secReviewed] });
