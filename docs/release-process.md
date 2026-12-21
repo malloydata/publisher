@@ -64,17 +64,18 @@ branch protection, so the script applies its rules itself. It holds no state: ea
   action or was cancelled.
 - **Waits**: while a check is queued, running or stale, or a check `main` requires has not
   reported, or mergeability is not yet computed.
-- **Holds**, a wait with a note: until each code-owned file has its owner's approval at the head
-  (the same rule as above: an approving review on the commit, or the trusted `Maintainer review`
-  comment), and until every CodeRabbit thread is answered. A thread is answered by a reply from a
-  write-access author (not a bot) after CodeRabbit's last comment, or by CodeRabbit resolving it;
+- **Holds**, a wait with a note: until each code-owned file (a rename's old path included) has its
+  owner's approval at the head (the same rule as above: an approving review on the commit, or the
+  trusted `Maintainer review` comment), and until every CodeRabbit thread is answered. A thread is answered by a reply from a
+  member with write permission (not a bot) after CodeRabbit's last comment, or by CodeRabbit resolving it;
   a thread anyone else resolved without that reply is not answered. Findings CodeRabbit leaves
   only in its review body (nitpicks, outside-diff comments) are not seen: answer them anyway.
 
 A PR CodeRabbit never reviewed merges and gets an `@coderabbitai review` comment after the merge.
 Each stop, hold and merge posts one short comment on the PR, never repeated (a hidden marker from
 `markers.mjs`). Exit codes: 0 every PR merged or closed, 1 any stopped, 2 `--once` left one waiting
-or holding, 3 a usage error, 4 an unexpected error. An outage or a rate limit is waited out,
+or holding, 3 a usage error, 4 an unexpected error, 5 `main`'s rulesets require no checks, so
+nothing merges (fail closed). An outage or a rate limit is waited out,
 honouring `retry-after`.
 
 | PR                                            | Needs at the pinned head                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Merged as                   |

@@ -14,8 +14,9 @@
 //
 // Stateless: each round reads everything it decides on from GitHub, in one
 // GraphQL query for every watched PR, plus the names of the checks `main`'s
-// rulesets require (required-checks.mjs), so a restart or a crash loses
-// nothing. Per PR, in order (decide()):
+// rulesets require (required-checks.mjs) and, over REST, a green PR's changed
+// files and the permission of each thread replier, so a restart or a crash
+// loses nothing. Per PR, in order (decide()):
 //   - not found, or a base other than `main`: stop;
 //   - closed: done; merged at the pin: done, and if CodeRabbit never reviewed
 //     it, an `@coderabbitai review` comment asks for one after the fact
@@ -30,13 +31,15 @@
 //     to start, needs action or was cancelled: stop, naming them. One queued,
 //     running or stale, none reported yet, or a check `main` requires that has
 //     not reported: wait;
-//   - a changed file a `.github/CODEOWNERS` pattern owns, without its owner's
+//   - a changed file (a rename's old path included, read over REST) that a
+//     `.github/CODEOWNERS` pattern owns, without its owner's
 //     approval at the head (merge-when-green.mjs, approvedAtHead: an APPROVED
 //     review on the head, or a trusted "Maintainer review (YYYY-MM-DD):
 //     approved at head <full sha>" comment): hold, a wait;
 //   - an unanswered CodeRabbit thread: hold, a wait. A thread is answered when
-//     its last comment is a reply from a write-access author (OWNER, MEMBER or
-//     COLLABORATOR, not a bot), or CodeRabbit resolved it. A thread someone
+//     its last comment is a reply from a member (OWNER, MEMBER or COLLABORATOR,
+//     not a bot) whose repository permission is write or above, or CodeRabbit
+//     resolved it. A thread someone
 //     else resolved with no such reply is not answered;
 //   - otherwise `gh pr merge <n> --squash --admin --match-head-commit <head>`.
 //
@@ -47,7 +50,8 @@
 //
 // Exit codes: 0 every PR merged or closed; 1 any stopped (a failure, a draft,
 // a moved head); 2 `--once` left a PR waiting or holding; 3 a usage error; 4
-// an unexpected error. A GitHub outage or rate limit is waited out with
+// an unexpected error; 5 `main`'s rulesets require no checks, so nothing is
+// merged (fail closed). A GitHub outage or rate limit is waited out with
 // backoff, honouring `retry-after` and the rate-limit reset, never read as a
 // decision.
 //
@@ -75,7 +79,7 @@ const CODERABBIT_LOGINS = new Set(["coderabbitai", CODERABBIT]);
 /** The longest wait between rounds while GitHub is unreachable, in seconds. */
 const MAX_BACKOFF = 900;
 
-export const EXIT = { done: 0, stopped: 1, waiting: 2, usage: 3, crash: 4 };
+export const EXIT = { done: 0, stopped: 1, waiting: 2, usage: 3, crash: 4, noRequired: 5 };
 
 // ---- Arguments ---------------------------------------------------------------
 
@@ -113,7 +117,6 @@ const CONTEXT_FIELDS = `pageInfo { hasNextPage endCursor }
   nodes { __typename
     ... on CheckRun { name status conclusion startedAt checkSuite { workflowRun { workflow { name } } } }
     ... on StatusContext { context state createdAt } }`;
-const FILE_FIELDS = `pageInfo { hasNextPage endCursor } nodes { path }`;
 const THREAD_FIELDS = `pageInfo { hasNextPage endCursor }
   nodes { isResolved resolvedBy { login }
     comments(first: 1) { totalCount nodes { author { login } } }
@@ -124,7 +127,6 @@ const PR_FIELDS = `number state isDraft baseRefName headRefOid mergeable
   crReviews: reviews(first: 1, author: "${CODERABBIT}") { totalCount }
   reviews(last: 100) { nodes { state ${AUTHOR} commit { oid } } }
   reviewThreads(first: 100) { ${THREAD_FIELDS} }
-  files(first: 100) { ${FILE_FIELDS} }
   comments(last: 100) { nodes { body ${AUTHOR} authorAssociation isMinimized lastEditedAt editor { login } } }
   commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { ${CONTEXT_FIELDS} } } } } }`;
 
@@ -134,12 +136,11 @@ export function roundQuery(owner, name, prs) {
   return `query { repository(owner: "${owner}", name: "${name}") {\n${each}\n} }`;
 }
 
-/** A follow-up page of one PR's contexts, threads or files; needed only past 100 of one. */
+/** A follow-up page of one PR's contexts or threads; needed only past 100 of either. */
 function pageQuery(owner, name, pr, kind, after) {
   const body = {
     contexts: `commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100, after: "${after}") { ${CONTEXT_FIELDS} } } } } }`,
     threads: `reviewThreads(first: 100, after: "${after}") { ${THREAD_FIELDS} }`,
-    files: `files(first: 100, after: "${after}") { ${FILE_FIELDS} }`,
   }[kind];
   return `query { repository(owner: "${owner}", name: "${name}") { pr: pullRequest(number: ${pr}) { ${body} } } }`;
 }
@@ -193,7 +194,7 @@ export function graphql(gh, query) {
 
 /**
  * Read every watched PR: one query, plus a follow-up page only for a PR with
- * more than 100 check contexts, review threads or files. Returns `Map<pr, node|null>`.
+ * more than 100 check contexts or review threads. Returns `Map<pr, node|null>`.
  */
 export function readRound(gh, owner, name, prs) {
   const repo = graphql(gh, roundQuery(owner, name, prs)).repository ?? {};
@@ -213,12 +214,6 @@ export function readRound(gh, owner, name, prs) {
       while (page?.hasNextPage) {
         const more = graphql(gh, pageQuery(owner, name, pr, "threads", page.endCursor)).repository.pr.reviewThreads;
         node.reviewThreads.nodes.push(...more.nodes);
-        page = more.pageInfo;
-      }
-      page = node.files?.pageInfo;
-      while (page?.hasNextPage) {
-        const more = graphql(gh, pageQuery(owner, name, pr, "files", page.endCursor)).repository.pr.files;
-        node.files.nodes.push(...more.nodes);
         page = more.pageInfo;
       }
     }
@@ -273,32 +268,37 @@ export function checksState(contexts, required = []) {
   return { state: "pass", names: [] };
 }
 
-/** Whether a comment's author may answer a CodeRabbit thread: write access, not a bot. */
-const trustedReply = (c) =>
+/**
+ * Whether a comment's author may answer a CodeRabbit thread: a member by
+ * association, not a bot, whose repository permission is write or above
+ * (`canWrite`; an association alone does not prove write access).
+ */
+const trustedReply = (c, canWrite) =>
   Boolean(c) && MEMBERS.has(c.authorAssociation) && c.author?.__typename !== "Bot" &&
-  !CODERABBIT_LOGINS.has(c.author?.login);
+  !CODERABBIT_LOGINS.has(c.author?.login) && canWrite(c.author?.login);
 
 /**
  * CodeRabbit threads not answered: a thread CodeRabbit opened whose last
  * comment is not a reply from a write-access author, unless CodeRabbit
  * resolved it.
  */
-export function unansweredThreads(threads) {
+export function unansweredThreads(threads, canWrite = () => false) {
   return (threads ?? []).filter((t) => {
     if (!CODERABBIT_LOGINS.has(t.comments?.nodes?.[0]?.author?.login)) return false;
     if (t.isResolved && CODERABBIT_LOGINS.has(t.resolvedBy?.login)) return false;
-    return !((t.comments?.totalCount ?? 1) > 1 && trustedReply(t.last?.nodes?.[0]));
+    return !((t.comments?.totalCount ?? 1) > 1 && trustedReply(t.last?.nodes?.[0], canWrite));
   }).length;
 }
 
 /**
  * What to do with one PR this round, from its GraphQL node, the checks `main`
- * requires and the CODEOWNERS rules alone:
- * `{ action: "wait" | "merge" | "stop" | "done", reason, head, note?, askReview? }`.
+ * requires, the CODEOWNERS rules, its changed files and a write-access check:
+ * `{ action: "wait" | "merge" | "stop" | "done" | "files", reason, head, note?, askReview? }`.
+ * "files" asks for `files` (changedFiles) and a second call.
  * `note` is the comment to post (once); `askReview` asks CodeRabbit for a
  * review after a merge it never reviewed.
  */
-export function decide({ pin, node, required = [], rules = [], env = process.env }) {
+export function decide({ pin, node, required = [], rules = [], files, canWrite = () => false, env = process.env }) {
   if (!node) return { action: "stop", reason: "not found", head: null };
   const head = node.headRefOid;
   const askReview = (node.crReviews?.totalCount ?? 0) === 0;
@@ -318,7 +318,10 @@ export function decide({ pin, node, required = [], rules = [], env = process.env
   const checks = checksState(node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts?.nodes, required);
   if (checks.state === "fail") return stop(`failed: ${checks.names.join(", ")}`);
   if (checks.state === "pending") return { action: "wait", reason: `pending: ${checks.names.join(", ")}`, head };
-  const owned = ownedFiles(rules, (node.files?.nodes ?? []).map((f) => f.path));
+  // The changed files, a rename's old path included, are read over REST
+  // only for a PR that got this far (changedFiles).
+  if (!files) return { action: "files", reason: "reading the changed files", head };
+  const owned = ownedFiles(rules, files);
   const reviews = node.reviews?.nodes ?? [];
   const comments = node.comments?.nodes ?? [];
   const unapproved = owned.filter((o) => !approvedAtHead({ owners: o.owners, head, reviews, comments, env }));
@@ -326,7 +329,7 @@ export function decide({ pin, node, required = [], rules = [], env = process.env
     const shown = unapproved.slice(0, 3).map((o) => o.file).join(", ") + (unapproved.length > 3 ? ", ..." : "");
     return hold(`holding: code-owned files (${shown}) need the owner's approval at ${head}`);
   }
-  const open = unansweredThreads(node.reviewThreads?.nodes);
+  const open = unansweredThreads(node.reviewThreads?.nodes, canWrite);
   if (open) return hold(`holding: ${open} unanswered CodeRabbit thread${open === 1 ? "" : "s"}`);
   return { action: "merge", reason: "checks green, CodeRabbit threads answered", head, askReview };
 }
@@ -356,6 +359,52 @@ export function postOnce(gh, { repo, pr, head, text, bodies, log }) {
   bodies.push(`${text}\n\n${watcherMarker(key)}`);
   return "posted";
 }
+
+// ---- REST reads ------------------------------------------------------------------
+
+/** GitHub lists at most this many files of a pull request. */
+const PR_FILE_LIMIT = 3000;
+
+/** Repository permissions that count as write access. */
+const WRITERS = new Set(["admin", "maintain", "write"]);
+
+function ghCall(gh, args) {
+  const r = gh(args);
+  if (isTransient(r)) throw new TransientError(`gh ${args.slice(0, 2).join(" ")}: ${String(r.stderr).trim().split("\n").pop()}`);
+  return r;
+}
+
+/**
+ * Every path a PR changes, and a rename's old path too, so moving a file out
+ * of an owned path is caught (GraphQL's `files` names only the new path):
+ * `{ files }`, or `{ error }` when the list cannot be read whole.
+ */
+export function changedFiles(gh, repo, pr) {
+  const r = ghCall(gh, [
+    "api", "--paginate", `repos/${repo}/pulls/${pr}/files`,
+    "--jq", '.[] | [.filename, (.previous_filename // "")] | @tsv',
+  ]);
+  if (r.status !== 0 || !r.stdout.trim()) return { error: `could not list changed files (gh exited ${r.status})` };
+  const rows = r.stdout.split("\n").filter(Boolean);
+  if (rows.length >= PR_FILE_LIMIT) return { error: `${rows.length} changed files, at GitHub's listing limit` };
+  return { files: [...new Set(rows.flatMap((l) => l.split("\t")).filter(Boolean))] };
+}
+
+/** A check, cached for one round, that a login has write access to `repo`. */
+export function writeAccess(gh, repo) {
+  const cache = new Map();
+  return (who) => {
+    if (!who) return false;
+    if (!cache.has(who)) {
+      const r = ghCall(gh, ["api", `repos/${repo}/collaborators/${who}/permission`, "--jq", ".permission"]);
+      cache.set(who, r.status === 0 && WRITERS.has(r.stdout.trim()));
+    }
+    return cache.get(who);
+  };
+}
+
+/** `main`'s rulesets name no required check: refuse rather than merge on nothing. */
+export class NoRequiredChecks extends Error {}
 
 // ---- The loop --------------------------------------------------------------------
 
@@ -398,6 +447,9 @@ export async function mergeMainWhenReady({
     let required;
     try {
       required = requiredCheckNames(BASE, gh);
+      if (!required.length) {
+        throw new NoRequiredChecks(`${BASE}'s rulesets require no status checks; refusing to merge on none (fail closed)`);
+      }
       nodes = readRound(gh, owner, name, active);
       outages = 0;
     } catch (error) {
@@ -410,10 +462,26 @@ export async function mergeMainWhenReady({
       continue;
     }
     const next = [];
+    const canWrite = writeAccess(gh, repo);
     for (const pr of active) {
       const node = nodes.get(pr);
       const bodies = (node?.comments?.nodes ?? []).map((c) => c.body);
-      let d = decide({ pin: pinOf.get(pr), node, required, rules, env });
+      let d;
+      try {
+        const args = { pin: pinOf.get(pr), node, required, rules, canWrite, env };
+        d = decide(args);
+        if (d.action === "files") {
+          const listed = changedFiles(gh, repo, pr);
+          d = listed.error
+            ? { action: "stop", reason: `${listed.error}: not merging`, head: d.head, note: `merge-main-when-ready: ${listed.error}: not merging` }
+            : decide({ ...args, files: listed.files });
+        }
+      } catch (error) {
+        if (!(error instanceof TransientError)) throw error;
+        log(`#${pr} wait: GitHub unreachable or rate-limited (${error.message})`);
+        next.push(pr);
+        continue;
+      }
       if (d.action === "merge") {
         const r = gh(["pr", "merge", String(pr), "--repo", repo, "--squash", "--admin", "--match-head-commit", d.head]);
         if (r.status === 0) {
@@ -448,8 +516,16 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     code = await mergeMainWhenReady(parseArgs(process.argv.slice(2)));
   } catch (error) {
-    console.error(error instanceof UsageError ? error.message : `merge-main-when-ready: ${error.stack ?? error}`);
-    code = error instanceof UsageError ? EXIT.usage : EXIT.crash;
+    if (error instanceof UsageError) {
+      console.error(error.message);
+      code = EXIT.usage;
+    } else if (error instanceof NoRequiredChecks) {
+      console.error(`merge-main-when-ready: ${error.message}`);
+      code = EXIT.noRequired;
+    } else {
+      console.error(`merge-main-when-ready: ${error.stack ?? error}`);
+      code = EXIT.crash;
+    }
   }
   process.exit(code);
 }

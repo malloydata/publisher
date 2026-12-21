@@ -12,12 +12,14 @@ import { TransientError } from "./required-checks.mjs";
 import {
   ASK_REVIEW,
   backoff,
+  changedFiles,
   checksState,
   decide,
   EXIT,
   graphql,
   mergeMainWhenReady,
   noteKey,
+  NoRequiredChecks,
   parseArgs,
   roundQuery,
   unansweredThreads,
@@ -64,7 +66,11 @@ function node(over: Record<string, unknown> = {}, contexts: unknown[] = green) {
     ...over,
   };
 }
-const at = (n: ReturnType<typeof node>, extra: Record<string, unknown> = {}) => decide({ pin: HEAD, node: n, env: OFF, ...extra });
+/** Every login but these has write access. */
+const READ_ONLY = new Set(["readonly-member"]);
+const canWrite = (who: string) => !READ_ONLY.has(who);
+const at = (n: ReturnType<typeof node>, extra: Record<string, unknown> = {}) =>
+  decide({ pin: HEAD, node: n, env: OFF, files: ["scripts/release/x.mjs"], canWrite, ...extra });
 
 describe("parseArgs", () => {
   it("reads full-sha pins, the interval and --once", () => {
@@ -134,25 +140,36 @@ describe("decide", () => {
 
   describe("(a) code-owned files", () => {
     const rules = parseCodeowners("/.github/CODEOWNERS @kylenesbit\n/docs/authorize.md @kylenesbit\n");
-    const files = { nodes: ["a.ts", "docs/authorize.md", ".github/CODEOWNERS"].map((path) => ({ path })) };
+    const files = ["a.ts", "docs/authorize.md", ".github/CODEOWNERS"];
     const said = (sha: string, author = kyle, authorAssociation = "OWNER") => ({
       body: `Maintainer review (2026-12-21): approved at head ${sha}`, author, authorAssociation,
     });
     it("holds, as a wait, until the owner approves the head", () => {
-      const d = at(node({ files }), { rules });
+      const d = at(node(), { rules, files });
       expect(d).toMatchObject({ action: "wait", note: `merge-main-when-ready: holding: code-owned files (docs/authorize.md, .github/CODEOWNERS) need the owner's approval at ${HEAD}` });
     });
     it("merges with the maintainer's recorded approval at the full head", () => {
-      expect(at(node({ files, comments: { nodes: [said(HEAD)] } }), { rules }).action).toBe("merge");
+      expect(at(node({ comments: { nodes: [said(HEAD)] } }), { rules, files }).action).toBe("merge");
       const review = { state: "APPROVED", author: kyle, commit: { oid: HEAD } };
-      expect(at(node({ files, reviews: { nodes: [review] } }), { rules }).action).toBe("merge");
+      expect(at(node({ reviews: { nodes: [review] } }), { rules, files }).action).toBe("merge");
+    });
+    it("reads a rename's old path: moving .github/CODEOWNERS away still needs the owner", () => {
+      const gh = (args: string[]) => ({ status: 0, stdout: "docs/owners.txt\t.github/CODEOWNERS\nb.ts\t\n", stderr: "" });
+      const listed = changedFiles(gh, "o/r", 7);
+      expect(listed).toEqual({ files: ["docs/owners.txt", ".github/CODEOWNERS", "b.ts"] });
+      expect(at(node(), { rules, files: listed.files })).toMatchObject({ action: "wait", reason: expect.stringContaining(".github/CODEOWNERS") });
+      expect(changedFiles(() => ({ status: 1, stdout: "", stderr: "HTTP 404" }), "o/r", 7)).toHaveProperty("error");
+    });
+    it("asks for the changed files only of a PR that reached the owner check", () => {
+      expect(decide({ pin: HEAD, node: node(), env: OFF, canWrite }).action).toBe("files");
+      expect(decide({ pin: HEAD, node: node({}, [run("t", "QUEUED", null)]), env: OFF, canWrite }).action).toBe("wait");
     });
     it("does not count an approval at an older head, a short sha or another author", () => {
-      expect(at(node({ files, comments: { nodes: [said(MOVED)] } }), { rules }).action).toBe("wait");
-      expect(at(node({ files, comments: { nodes: [said(HEAD.slice(0, 10))] } }), { rules }).action).toBe("wait");
-      expect(at(node({ files, comments: { nodes: [said(HEAD, { __typename: "User", login: "someone" }, "NONE")] } }), { rules }).action).toBe("wait");
+      expect(at(node({ comments: { nodes: [said(MOVED)] } }), { rules, files }).action).toBe("wait");
+      expect(at(node({ comments: { nodes: [said(HEAD.slice(0, 10))] } }), { rules, files }).action).toBe("wait");
+      expect(at(node({ comments: { nodes: [said(HEAD, { __typename: "User", login: "someone" }, "NONE")] } }), { rules, files }).action).toBe("wait");
       const old = { state: "APPROVED", author: kyle, commit: { oid: MOVED } };
-      expect(at(node({ files, reviews: { nodes: [old] } }), { rules }).action).toBe("wait");
+      expect(at(node({ reviews: { nodes: [old] } }), { rules, files }).action).toBe("wait");
     });
   });
 
@@ -168,14 +185,18 @@ describe("decide", () => {
       // CodeRabbit pushed back last: not settled.
       [crThread({ author: crBot, authorAssociation: "NONE" }), 1],
     ];
-    for (const [t, n] of cases) expect([t, unansweredThreads([t])]).toEqual([t, n]);
+    for (const [t, n] of cases) expect([t, unansweredThreads([t], canWrite)]).toEqual([t, n]);
+    // A member by association whose permission is read only does not answer.
+    const readOnly = crThread({ author: { __typename: "User", login: "readonly-member" }, authorAssociation: "MEMBER" });
+    expect(unansweredThreads([readOnly], canWrite)).toBe(1);
+    expect(at(node({ reviewThreads: { nodes: [readOnly] } })).action).toBe("wait");
     // A thread someone else opened is not CodeRabbit's.
     expect(unansweredThreads([{ isResolved: false, comments: { totalCount: 1, nodes: [{ author: { login: "someone" } }] }, last: { nodes: [] } }])).toBe(0);
   });
   it("(b) a resolved thread counts only when CodeRabbit resolved it, or it has a trusted reply", () => {
-    expect(unansweredThreads([crThread(null, "coderabbitai")])).toBe(0);
-    expect(unansweredThreads([crThread(null, "kylenesbit")])).toBe(1);
-    expect(unansweredThreads([crThread({ author: kyle, authorAssociation: "OWNER" }, "kylenesbit")])).toBe(0);
+    expect(unansweredThreads([crThread(null, "coderabbitai")], canWrite)).toBe(0);
+    expect(unansweredThreads([crThread(null, "kylenesbit")], canWrite)).toBe(1);
+    expect(unansweredThreads([crThread({ author: kyle, authorAssociation: "OWNER" }, "kylenesbit")], canWrite)).toBe(0);
   });
   it("F3: holds on unanswered CodeRabbit threads as a wait, once green, and says how many", () => {
     const threads = { nodes: [crThread(null), crThread(null), answered] };
@@ -206,7 +227,7 @@ describe("decide", () => {
 /** A fake gh: answers the round query from `rounds` (by PR), the required checks, and records every call. */
 function fakeGh(
   rounds: Record<number, unknown>[],
-  opts: { mergeStatus?: number; mergeStderr?: string; outage?: number; required?: string[] } = {},
+  opts: { mergeStatus?: number; mergeStderr?: string; outage?: number; required?: string[]; files?: string[] } = {},
 ) {
   const calls: string[][] = [];
   const queries: string[] = [];
@@ -230,6 +251,11 @@ function fakeGh(
       for (const m of q.matchAll(/pr(\d+): pullRequest/g)) repository[`pr${m[1]}`] = data[Number(m[1])] ?? null;
       return { status: 0, stdout: `HTTP/2.0 200 OK\r\nX-Ratelimit-Remaining: 4000\r\n\r\n${JSON.stringify({ data: { repository } })}`, stderr: "" };
     }
+    if (args[0] === "api" && args[1] === "--paginate" && /pulls\/\d+\/files$/.test(args[2])) {
+      return { status: 0, stdout: (opts.files ?? ["scripts/release/x.mjs\t"]).join("\n"), stderr: "" };
+    }
+    const perm = /collaborators\/([^/]+)\/permission$/.exec(args[1] ?? "");
+    if (args[0] === "api" && perm) return { status: 0, stdout: READ_ONLY.has(perm[1]) ? "read" : "write", stderr: "" };
     if (args[0] === "pr" && args[1] === "merge") return { status: opts.mergeStatus ?? 0, stdout: "", stderr: opts.mergeStderr ?? "" };
     if (args[0] === "api" && /issues\/\d+\/comments$/.test(args[1])) {
       posted.push({ pr: Number(args[1].match(/issues\/(\d+)/)![1]), body: args[3].slice("body=".length) });
@@ -248,7 +274,7 @@ describe("one query per round", () => {
     const q = roundQuery("o", "r", [1, 2, 3]);
     expect(q.match(/pullRequest\(number:/g)).toHaveLength(3);
     for (const f of ["pr1:", "pr2:", "pr3:", "headRefOid", "isDraft", "statusCheckRollup", "reviewThreads", "isResolved",
-      "resolvedBy", "authorAssociation", "files(first: 100)", 'author: "coderabbitai[bot]"', "comments(last: 100)", "commit { oid }"]) {
+      "resolvedBy", "authorAssociation", 'author: "coderabbitai[bot]"', "comments(last: 100)", "commit { oid }"]) {
       expect(q).toContain(f);
     }
   });
@@ -267,6 +293,25 @@ describe("one query per round", () => {
     const { gh, calls } = fakeGh([{ 7: node() }], { required: ["DCO", "npx test"] });
     expect(await mergeMainWhenReady({ pins: [pin(7)], gh, once: true, ...quiet })).toBe(EXIT.waiting);
     expect(calls.some((a) => a[2]?.includes("/rules/branches/main"))).toBe(true);
+    expect(calls.some((a) => a[1] === "merge")).toBe(false);
+  });
+  it("refuses to merge when main requires no checks (fail closed)", async () => {
+    const { gh, calls } = fakeGh([{ 7: node() }], { required: [] });
+    await expect(mergeMainWhenReady({ pins: [pin(7)], gh, ...quiet })).rejects.toBeInstanceOf(NoRequiredChecks);
+    expect(calls.some((a) => a[1] === "merge")).toBe(false);
+    expect(EXIT.noRequired).toBe(5);
+  });
+  it("(a) holds a PR that renames a code-owned file away, reading the old path over REST", async () => {
+    const rules = parseCodeowners("/.github/CODEOWNERS @kylenesbit\n");
+    const { gh, calls } = fakeGh([{ 7: node() }], { files: ["docs/owners.txt\t.github/CODEOWNERS"] });
+    expect(await mergeMainWhenReady({ pins: [pin(7)], gh, once: true, ...quiet, rules })).toBe(EXIT.waiting);
+    expect(calls.some((a) => a[1] === "merge")).toBe(false);
+  });
+  it("F1: a read-only member's reply does not release a held PR", async () => {
+    const readOnly = crThread({ author: { __typename: "User", login: "readonly-member" }, authorAssociation: "MEMBER" });
+    const { gh, calls } = fakeGh([{ 7: node({ reviewThreads: { nodes: [readOnly] } }) }]);
+    expect(await mergeMainWhenReady({ pins: [pin(7)], gh, once: true, ...quiet })).toBe(EXIT.waiting);
+    expect(calls.some((a) => a[1]?.includes("collaborators/readonly-member/permission"))).toBe(true);
     expect(calls.some((a) => a[1] === "merge")).toBe(false);
   });
   it("merges at the head with --admin --match-head-commit, then notes it", async () => {
@@ -300,7 +345,7 @@ describe("one query per round", () => {
         ? { status: 1, stdout: "HTTP/2.0 200 OK\r\n\r\n{\"errors\":[{\"type\":\"INTERNAL\",\"message\":\"boom\"}]}", stderr: "" }
         : { status: 0, stdout: "DCO", stderr: "" };
     await expect(mergeMainWhenReady({ pins: [pin(7)], gh, ...quiet })).rejects.toThrow("boom");
-    expect(EXIT).toEqual({ done: 0, stopped: 1, waiting: 2, usage: 3, crash: 4 });
+    expect(EXIT).toEqual({ done: 0, stopped: 1, waiting: 2, usage: 3, crash: 4, noRequired: 5 });
   });
   it("stops with the reason when the merge is refused", async () => {
     const { gh, posted } = fakeGh([{ 7: node() }], { mergeStatus: 1, mergeStderr: "GraphQL: Head branch was modified" });
