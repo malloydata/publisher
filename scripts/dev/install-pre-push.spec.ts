@@ -122,6 +122,39 @@ describe.skipIf(process.platform === "win32")("install-pre-push.sh", () => {
     );
   });
 
+  it("turns extensions.worktreeConfig on only when off, and off again on the last --uninstall", () => {
+    const dir = repo();
+    const wt = path.join(dir, "..", `${path.basename(dir)}-wt2`);
+    run("git", ["worktree", "add", "-q", "-b", "side2", wt], dir);
+    const ext = () =>
+      run(
+        "git",
+        ["config", "--get", "extensions.worktreeConfig"],
+        dir,
+      ).out.trim();
+    run("bash", [INSTALL], dir);
+    run("bash", [INSTALL], wt);
+    expect(ext()).toBe("true");
+    // One worktree still opted in: the extension stays.
+    run("bash", [INSTALL, "--uninstall"], dir);
+    expect(ext()).toBe("true");
+    run("bash", [INSTALL, "--uninstall"], wt);
+    expect(ext()).toBe("");
+
+    // Set by someone else: never turned off.
+    const other = repo();
+    git(other, "config", "extensions.worktreeConfig", "true");
+    run("bash", [INSTALL], other);
+    run("bash", [INSTALL, "--uninstall"], other);
+    expect(
+      run(
+        "git",
+        ["config", "--get", "extensions.worktreeConfig"],
+        other,
+      ).out.trim(),
+    ).toBe("true");
+  });
+
   it("--uninstall opts out, and removes an older shared shim but no other hook", () => {
     const dir = repo();
     run("bash", [INSTALL], dir);

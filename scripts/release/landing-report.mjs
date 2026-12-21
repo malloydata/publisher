@@ -180,10 +180,19 @@ function parseLog(text) {
  * span or emphasis, no line break.
  */
 export function mdText(s) {
-  const entity = { "<": "&lt;", ">": "&gt;", "&": "&amp;" };
+  const entity = { "<": "&lt;", ">": "&gt;", "&": "&amp;", "@": "&#64;" };
   return String(s ?? "")
-    .replace(/[\\`*_[\]<>&|]/g, (ch) => entity[ch] ?? `\\${ch}`)
+    .replace(/[\\`*_[\]<>&|@]/g, (ch) => entity[ch] ?? `\\${ch}`)
     .replace(/\s*[\r\n]+\s*/g, " ");
+}
+
+/**
+ * A file path or other name from git, as a code span: inert (no HTML, no
+ * mention) unless it could close the span, when it is escaped text instead.
+ */
+export function code(s) {
+  const text = String(s ?? "");
+  return /^[^`\r\n]*$/.test(text) && text ? `\`${text}\`` : mdText(text);
 }
 
 function json(io, args) {
@@ -385,11 +394,20 @@ export function collect(opts, io) {
         n,
         view(
           n,
-          "number,title,url,headRefOid,files,labels,comments,mergeCommit",
+          "number,title,url,baseRefName,headRefOid,files,labels,comments,mergeCommit",
         ),
       );
     }
     const p = viewed.get(n);
+    if (p.baseRefName !== branch) {
+      // Merged into another base (main, say) and pushed here by hand:
+      // GitHub's merge commit may match, but the review was for that base.
+      unattributed.push({
+        ...commit,
+        why: `names #${n}, which merged into ${p.baseRefName || "no branch"}, not ${branch}`,
+      });
+      continue;
+    }
     if (p.mergeCommit?.oid !== commit.sha) {
       unattributed.push({
         ...commit,
@@ -708,12 +726,12 @@ export function renderMarkdown(r) {
   );
   const other = r.prs.filter((p) => !security.has(p) && !surface.has(p));
   const flaggedLines = [
-    ...r.flagged.security.map((f) => `- Security path: \`${f}\``),
+    ...r.flagged.security.map((f) => `- Security path: ${code(f)}`),
     ...r.flagged.surface.map(
-      (f) => `- Annotation or API surface (CODEOWNERS): \`${f}\``,
+      (f) => `- Annotation or API surface (CODEOWNERS): ${code(f)}`,
     ),
-    ...r.flagged.migrations.map((m) => `- Migration: \`${m}\``),
-    ...r.flagged.infra.map((f) => `- Infrastructure: \`${f}\``),
+    ...r.flagged.migrations.map((m) => `- Migration: ${code(m)}`),
+    ...r.flagged.infra.map((f) => `- Infrastructure: ${code(f)}`),
     ...r.flagged.exceptions.map((e) => `- Named exception: ${mdText(e)}`),
   ];
   const out = [
@@ -735,7 +753,7 @@ export function renderMarkdown(r) {
     list(
       [...security].map(
         (p) =>
-          `${prLine(p)}\n  - Paths: ${p.securityFiles.map((f) => `\`${f}\``).join(", ")}\n  - Security review: ${p.securityReviewed ? `pass at \`${short(p.head)}\`` : "missing"}\n  - Review: ${reviewLine(p)}`,
+          `${prLine(p)}\n  - Paths: ${p.securityFiles.map((f) => `${code(f)}`).join(", ")}\n  - Security review: ${p.securityReviewed ? `pass at \`${short(p.head)}\`` : "missing"}\n  - Review: ${reviewLine(p)}`,
       ),
     ),
     "",
@@ -744,7 +762,7 @@ export function renderMarkdown(r) {
     list(
       [...surface].map(
         (p) =>
-          `${prLine(p)}\n  - Paths: ${p.surfaceFiles.map((f) => `\`${f}\``).join(", ")}\n  - Review: ${reviewLine(p)}`,
+          `${prLine(p)}\n  - Paths: ${p.surfaceFiles.map((f) => `${code(f)}`).join(", ")}\n  - Review: ${reviewLine(p)}`,
       ),
     ),
     "",
@@ -767,7 +785,7 @@ export function renderMarkdown(r) {
         (x) =>
           `- Main merged in by [#${x.number}](${x.url}) at \`${short(x.mergeSha)}\` (main \`${short(x.mainSha)}\`): ${
             !x.clean
-              ? `${x.conflicted ? "conflicted" : "not the clean merge"}, resolved in ${x.resolved.map((f) => `\`${f}\``).join(", ") || "(unknown)"}; review ${x.reviewed ? "done" : "missing"}`
+              ? `${x.conflicted ? "conflicted" : "not the clean merge"}, resolved in ${x.resolved.map((f) => `${code(f)}`).join(", ") || "(unknown)"}; review ${x.reviewed ? "done" : "missing"}`
               : "clean"
           }`,
       ),
@@ -775,18 +793,18 @@ export function renderMarkdown(r) {
     "",
     "## 5. Migrations added",
     "",
-    list(r.migrations.map((m) => `- \`${m}\``)),
+    list(r.migrations.map((m) => `- ${code(m)}`)),
     "",
     "## 6. Changesets and upgrade rows",
     "",
     list(
       r.changesets.map(
-        (c) => `- \`${c.file}\` (${c.level}): ${mdText(c.note)}`,
+        (c) => `- ${code(c.file)} (${c.level}): ${mdText(c.note)}`,
       ),
       "- No changesets.",
     ),
     "",
-    `Rows added to \`${r.upgradeDoc}\`:`,
+    `Rows added to ${code(r.upgradeDoc)}:`,
     "",
     list(
       r.upgradeRows.map((l) => `    ${l}`),

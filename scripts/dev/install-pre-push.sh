@@ -12,9 +12,12 @@
 # Per worktree, never the clone: the hook goes in a directory under this
 # worktree's own git dir (`git rev-parse --absolute-git-dir`/publisher-hooks),
 # and `core.hooksPath` points at it in this worktree's config only (`git config
-# --worktree`, which needs `extensions.worktreeConfig`; the script turns that
-# on). The shared `.git/hooks` is never written, so other worktrees and the
-# maintainer's checkout are untouched. A worktree that already sets its own
+# --worktree`, which needs `extensions.worktreeConfig`). That extension is
+# the one shared setting it touches: it turns it on only when it is off, records
+# that it did (publisher-hooks-worktree-config in the common git dir), and
+# --uninstall turns it off again when it did and no worktree's config.worktree
+# still holds a setting. The shared `.git/hooks` is never written, so other
+# worktrees and the maintainer's checkout run no hook. A worktree that already sets its own
 # core.hooksPath, or a clone with a shared one, is left alone and reported.
 #
 # --uninstall also removes a shim an older version of this script wrote into
@@ -39,6 +42,12 @@ done
 
 dir="$(git rev-parse --absolute-git-dir)/publisher-hooks"
 hook="$dir/pre-push"
+common="$(git rev-parse --git-common-dir)"
+case "$common" in
+  /*) ;;
+  *) common="$PWD/$common" ;;
+esac
+we_set="$common/publisher-hooks-worktree-config"
 
 worktree_path() {
   # Only this worktree's own setting; empty when unset or when the extension is off.
@@ -56,13 +65,22 @@ if [ "$uninstall" = 1 ]; then
     rm -f "$hook"
     rmdir "$dir" 2> /dev/null || true
   fi
+  # Turn the extension off again if this script turned it on and no worktree
+  # still has a setting of its own.
+  if [ -f "$we_set" ]; then
+    in_use=0
+    for f in "$common/config.worktree" "$common"/worktrees/*/config.worktree; do
+      if [ -f "$f" ] && [ -n "$(git config -f "$f" --list 2> /dev/null)" ]; then
+        in_use=1
+      fi
+    done
+    if [ "$in_use" = 0 ]; then
+      git config --unset extensions.worktreeConfig || true
+      rm -f "$we_set"
+    fi
+  fi
   # A shim an older version installed into the shared hooks directory.
-  shared="$(git rev-parse --git-common-dir)"
-  case "$shared" in
-    /*) ;;
-    *) shared="$PWD/$shared" ;;
-  esac
-  legacy="$shared/hooks/pre-push"
+  legacy="$common/hooks/pre-push"
   if [ -f "$legacy" ] && grep -qxF "$MARKER" "$legacy"; then
     rm -f "$legacy"
     echo "install-pre-push: removed the shared $legacy an older version installed"
@@ -97,6 +115,9 @@ if [ -f "$hook" ] && cmp -s "$tmp" "$hook" && [ "$current" = "$dir" ]; then
   exit 0
 fi
 mv "$tmp" "$hook"
-git config extensions.worktreeConfig true
+if [ "$(git config --bool --get extensions.worktreeConfig || true)" != "true" ]; then
+  git config extensions.worktreeConfig true
+  : > "$we_set"
+fi
 git config --worktree core.hooksPath "$dir"
 echo "install-pre-push: this worktree runs $hook before a push (SKIP_PREPUSH=1 skips it for one push)"

@@ -23,7 +23,8 @@
     ],
     "mergeCommit": {
       "oid": "c1000000000000"
-    }
+    },
+    "baseRefName": "main"
   },
   "102": {
     "number": 102,
@@ -58,7 +59,8 @@
     ],
     "mergeCommit": {
       "oid": "c2000000000000"
-    }
+    },
+    "baseRefName": "main"
   },
   "103": {
     "number": 103,
@@ -84,6 +86,7 @@
     ],
     "mergeCommit": {
       "oid": "c3000000000000"
-    }
+    },
+    "baseRefName": "main"
   }
 }

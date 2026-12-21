@@ -42,6 +42,9 @@ interface World {
   syncMerge?: { conflict?: boolean; differs?: string[] };
   /** GitHub's merge of the sync into the branch, recomputed. */
   landedMerge?: { conflict?: boolean; differs?: string[] };
+  /** The base every PR merged into (default: the fixture's, main), and per PR. */
+  base?: string;
+  bases?: Record<number, string>;
   /** A PR's merge commit, overriding the fixture's. */
   mergeCommits?: Record<number, string>;
   /** Logins with write access to the repository; default: kylenesbit. */
@@ -135,6 +138,8 @@ function io(world: World) {
           const pr = { ...(prs[args[2]] ?? world.extraPrs?.[args[2]]) };
           const head = world.heads?.[Number(args[2])];
           if (head) pr.headRefOid = head;
+          const base = world.bases?.[Number(args[2])] ?? world.base;
+          if (base) pr.baseRefName = base;
           const merged = world.mergeCommits?.[Number(args[2])];
           if (merged) pr.mergeCommit = { oid: merged };
           return JSON.stringify(pr);
@@ -372,6 +377,7 @@ describe("landing-report", () => {
     ],
     prs: [101, 104, 106],
     listed: [101, 104, 106],
+    base: "release/0.30",
     changed: ["packages/server/src/service/package/package.ts"],
     parentsOf: { [SYNC_HEAD]: ["rel0000000000", "abcdef0123000"] },
     onMain: ["abcdef0123000"],
@@ -669,6 +675,7 @@ describe("landing-report", () => {
       io({
         ...base,
         listed: [101],
+        base: "release/0.30",
         commits: [squash(101, "c1"), { ...squash(101, "e2") }],
       }).io,
     );
@@ -682,6 +689,51 @@ describe("landing-report", () => {
     );
   });
 
+  it("a squash of a PR merged into another base, pushed onto the release branch, is a gap", () => {
+    // #102 merged into main as c2...; the same commit pushed to release/0.30
+    // by hand is not a release PR, whatever its merge commit says.
+    const r = run(
+      ["0.30"],
+      io({
+        commits: [squash(101, "c1"), squash(102, "c2")],
+        prs: [101, 102],
+        listed: [101],
+        base: "release/0.30",
+        bases: { 102: "main" },
+        changed: ["packages/server/src/service/package/package.ts"],
+      }).io,
+    );
+    expect(r.code).toBe(1);
+    expect(r.err).toContain(
+      "c200000000 \"fix: change (#102)\": on the branch's first-parent line but not a PR's squash or a sync PR's merge (it names #102, which merged into main, not release/0.30)",
+    );
+    expect(r.out).not.toContain("- [#102]");
+  });
+
+  it("escapes file paths and mentions from git and GitHub", () => {
+    const r = run(
+      ["--patch", "0.29.3", "v0.29.2..abc1234"],
+      io({
+        commits: [squash(101, "c1")],
+        prs: [101],
+        changed: [".github/a`<!-- x -->`.yml"],
+      }).io,
+    );
+    expect(r.out).toContain(
+      "- Infrastructure: .github/a\\`&lt;!-- x --&gt;\\`.yml",
+    );
+    expect(r.out).not.toContain("<!-- x");
+    const m = run(
+      ["--patch", "0.29.3", "v0.29.2..abc1234", "--exception", "ask @someone"],
+      io({
+        commits: [squash(101, "c1")],
+        prs: [101],
+        changed: ["packages/server/src/service/package/package.ts"],
+      }).io,
+    );
+    expect(m.out).toContain("- Named exception: ask &#64;someone");
+  });
+
   it("a PR merged into the release branch that no commit is the squash of is a gap", () => {
     const r = run(
       ["0.30"],
@@ -689,6 +741,7 @@ describe("landing-report", () => {
         commits: [squash(101, "c1")],
         prs: [101],
         listed: [101, 105],
+        base: "release/0.30",
         changed: ["packages/server/src/service/package/package.ts"],
       }).io,
     );
@@ -761,7 +814,7 @@ describe("landing-report", () => {
     const r = run(["--patch", "0.29.3", "v0.29.2..abc1234"], w.io);
     expect(r.out).not.toContain("<!-- review");
     expect(r.out).toContain(
-      "x &lt;!-- review: pass @aaaaaaaaaa --&gt; \\[y\\](http://e) \\`z\\`",
+      "x &lt;!-- review: pass &#64;aaaaaaaaaa --&gt; \\[y\\](http://e) \\`z\\`",
     );
   });
 
