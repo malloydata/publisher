@@ -644,8 +644,10 @@ rather than every diff. Then come the PRs (security-path, then surface, then the
 review marker's verdict, tier and checks), reverts, fix-forwards and sync merges, migrations with
 their final numbers, changesets and upgrade rows, and the CI runs and gate marks on the tip (a
 patch reads the commit statuses the gates post on `main`; off `main` the gates post none, so a
-release branch reads the `gate-marks` record of the newest gate run on its tip, trusted only when
-it names the tip's tree). It reads
+release branch reads the `gate-marks` record of the newest completed run of `release-gates.yml`,
+listed by that file and not by its name, on its tip, trusted only when it names the tip's tree. That
+run settles the marks even when it failed or was cancelled, and the report says so; an older
+passing run never stands in for it, so re-run the gates). It reads
 the merge guard's markers (`markers.mjs`), from the same authors: a PR needs a passing
 `<!-- review: … -->` marker naming its merged head, and a security-path PR a passing
 `<!-- security-review: … -->` one. A sync merge is recognised by its `sync/<minor>-<main sha10>` name
@@ -822,10 +824,15 @@ merge main (<patch version>) into release/<minor>`. The body says what the gates
    (`git diff <merge-tree> HEAD`). On a conflict the script stops (exit 4) and leaves the
    conflicted merge in the working tree; the agent resolves and stages it and runs the script again
    with `--finish`, which refuses unless `MERGE_HEAD` is still the main commit the sync started
-   from, and that PR also lists the conflicted files. The script keeps its state until the PR is
+   from (or the merge was already committed outside the script, with that commit as its second
+   parent), and that PR also lists the conflicted files. A refusal names the branch and the state
+   file to delete before starting again. The script keeps its state until the PR is
    open, so a failure at any later step (the renumber, the commit, a check, the push, the PR) is
    resumed with `--finish`; a new start is refused while one is in progress, and a start for a main
-   commit whose sync PR is open reports that PR. The
+   commit whose sync PR is open reports that PR. A start is refused while the sync branch is left
+   locally, or on `origin` from a sync PR closed unmerged, and the refusal names the command that
+   deletes it. If a renumber stops part way, it names the files it created, which `git restore`
+   leaves behind, to delete after the restore. The
    step is done with the PR's number (`ledger.mjs done sync-release-branch --pr <n>`). The script
    refuses to start while the repository's `allow_merge_commit` setting is off, and its branch has
    no upstream. A fix to a sync goes in the merge commit itself, amended before the first push

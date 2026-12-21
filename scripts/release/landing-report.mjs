@@ -81,8 +81,11 @@ import { GATES } from "./statuses.mjs";
 export const MIGRATIONS_PATH = "packages/server/src/storage/migrations";
 const MIGRATION_FILE = /^\d{4}_[a-z0-9_]+\.ts$/;
 
-/** release-gates.yml's `name:`, as `gh run list` reports it. */
-const GATE_WORKFLOW_NAME = "Release gates";
+/**
+ * The gates' workflow file. A gate run is listed by this file, never by its
+ * `name:`, which another workflow in the tip's tree could also carry.
+ */
+const GATE_WORKFLOW_FILE = "release-gates.yml";
 
 /** Repository permissions whose holders may post a gate marker (Apps off). */
 const WRITERS = new Set(["admin", "maintain", "write"]);
@@ -532,13 +535,33 @@ export function collect(opts, io) {
   // them only), so a release branch reads the record of the newest completed
   // gate run on the tip (gate-reuse.mjs's `gate-marks` artifact), trusted
   // only when it names the tip's tree; anything else leaves every mark missing.
-  const statuses =
-    branch === "main"
-      ? json(io, [
-          "api",
-          `repos/${fullRepo}/commits/${tip}/statuses?per_page=100`,
-        ])
-      : gateRecordMarks(io, runs, tip);
+  // The newest run settles it whatever its conclusion: a failed run's marks
+  // say what failed, a cancelled one has none, and an older passing run never
+  // stands in for it (gate-reuse.mjs's rule). Re-run the gates instead.
+  let gateRun = null;
+  let statuses;
+  if (branch === "main") {
+    statuses = json(io, [
+      "api",
+      `repos/${fullRepo}/commits/${tip}/statuses?per_page=100`,
+    ]);
+  } else {
+    const gateRuns = json(io, [
+      "run",
+      "list",
+      "--repo",
+      fullRepo,
+      "--workflow",
+      GATE_WORKFLOW_FILE,
+      "--commit",
+      tip,
+      "--limit",
+      "100",
+      "--json",
+      "databaseId,event,status,conclusion,url,createdAt",
+    ]);
+    ({ run: gateRun, marks: statuses } = gateRecordMarks(io, gateRuns, tip));
+  }
 
   let waivers = [];
   if (opts.ledger) {
@@ -569,34 +592,41 @@ export function collect(opts, io) {
     upgradeRows,
     surfacePatterns: codeownersPatterns(codeowners),
     runs,
+    gateRun,
     statuses,
     exceptions: [...opts.exceptions, ...waivers],
   };
 }
 
-/** The gate marks a release branch's tip earned, from its newest gate run's record. */
-function gateRecordMarks(io, runs, tip) {
-  const run = [...runs]
-    .filter(
-      (r) =>
-        r.workflowName === GATE_WORKFLOW_NAME &&
-        r.status === "completed" &&
-        (r.event === "push" || r.event === "workflow_dispatch"),
-    )
-    .sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""))[0];
-  if (!run) return [];
+/**
+ * The gate marks a release branch's tip earned, from the record of the newest
+ * completed run of the gates' workflow file on it, and that run.
+ */
+function gateRecordMarks(io, gateRuns, tip) {
+  const run =
+    [...gateRuns]
+      .filter(
+        (r) =>
+          r.status === "completed" &&
+          (r.event === "push" || r.event === "workflow_dispatch"),
+      )
+      .sort((a, b) =>
+        (b.createdAt ?? "").localeCompare(a.createdAt ?? ""),
+      )[0] ?? null;
+  if (!run) return { run, marks: [] };
   try {
     const record = io.gateRecord(run.databaseId);
     const tree = io.git(["rev-parse", `${tip}^{tree}`]).trim();
-    if (record?.tree !== tree) return [];
-    return (record.marks ?? []).map((m) => ({
+    if (record?.tree !== tree) return { run, marks: [] };
+    const marks = (record.marks ?? []).map((m) => ({
       context: m.context,
       state: m.state,
       description: m.description,
       target_url: m.url,
     }));
+    return { run, marks };
   } catch {
-    return [];
+    return { run, marks: [] };
   }
 }
 
@@ -723,6 +753,12 @@ export function assess(data) {
             .filter((r) => r.conclusion !== "success")
             .map((r) => `${r.workflowName}: ${r.conclusion || r.status}`)
             .join(", ")})`,
+    );
+  }
+  const gateRun = data.gateRun;
+  if (gateRun && gateRun.conclusion !== "success") {
+    gaps.push(
+      `${short(data.tip)}: the newest gate run on the tip concluded ${gateRun.conclusion || gateRun.status}${gateRun.url ? ` (${gateRun.url})` : ""}; it settles the marks, an older passing run does not, so re-run the gates`,
     );
   }
   const marks = gateMarks(data.statuses);
@@ -875,6 +911,12 @@ export function renderMarkdown(r) {
       "- No CI run on the tip.",
     ),
     "",
+    ...(r.gateRun
+      ? [
+          `Gate marks from the newest gate run on the tip: ${r.gateRun.conclusion || r.gateRun.status}${r.gateRun.url ? ` ([run](${r.gateRun.url}))` : ""}.`,
+          "",
+        ]
+      : []),
     list(Object.entries(r.marks).map(([g, s]) => `- \`${g}\`: ${s}`)),
     "",
   );
