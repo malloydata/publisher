@@ -391,15 +391,19 @@
         "note": "draft PR opened against main before release/0.29 existed: retarget with gh pr edit --base release/0.29 and rebase onto release/0.29 after the main sync"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
-      "status": "claimed",
-      "claimedBy": "agent-0290-pr-14",
-      "leaseUntil": "2026-12-21T20:35:32.830Z",
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
       "outputs": {
-        "pr": 2885
+        "pr": 2885,
+        "commit": "0877f45aaef864594869d25aa6c2c6c492f1f9be"
       },
       "evidence": [
         {
           "note": "manual claim, apply deferred (Kyle 2026-12-21); brief coord029/briefs/pr-14.md"
+        },
+        {
+          "note": "2026-12-21 agent-0290-pr-14: draft #2885 retargeted to release/0.29, rebased, migration renamed 0035_empty_retrieval_copies (reserved); 1319 targeted specs pass stacked on #2807 d649aa6. Draft (not marked ready per coordinator); awaiting review; merges after 9a (#2807), then rebase + renumber --check. CI red on release/0.29 alone by design (0034 absent)."
         }
       ]
     },
