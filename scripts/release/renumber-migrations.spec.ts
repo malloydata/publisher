@@ -50,6 +50,8 @@ function repository() {
   git("config", "user.email", "t@example.test");
   git("config", "user.name", "T");
   git("config", "commit.gpgsign", "false");
+  // As on a Windows runner: a checkout or merge writes the files CRLF.
+  git("config", "core.autocrlf", "true");
   writeFileSync(
     path.join(dir, "migration.ts"),
     "export interface Migration { id: number; name: string }\n",
