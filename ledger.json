@@ -197,7 +197,7 @@
       "evidence": [
         "publisher/upgrade=success",
         "publisher/main-thread=success",
-        "publisher/cross-platform=success (macOS and Windows green) \u2014 run 50700575476; no waiver needed"
+        "publisher/cross-platform=success (macOS and Windows green) — run 50700575476; no waiver needed"
       ]
     },
     {
@@ -228,11 +228,15 @@
       ],
       "inputs": {},
       "doneCheck": "window passed with no objection; hold lifted; 0.28.4 on npm and Docker; hold set again if another patch is queued",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "commit": "915dbeb8b1eb62e793f619b97b182fff4a34fb6b"
+      },
+      "evidence": [
+        "No comment from anyone but the announcing account after the announcement. Run 50717760630 success (gates green, no skip_gates). npm latest=0.28.4; Docker 0.28.4 present; GitHub Release v0.28.4 at 03:06Z. hold-release set again on #2227."
+      ]
     },
     {
       "id": "confirm",
