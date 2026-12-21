@@ -3012,7 +3012,8 @@ def child_main(stdin: BinaryIO, stdout: TextIO) -> int:
         os.environ.update(UV_OFFLINE="1", PIP_NO_INDEX="1")  # the child installs nothing, and neither may a source it runs
         apply_network(run.network)
         os.environ.update(settings_env(run.settings, run.secrets))
-        environment_digest()  # before dlt and pyarrow import, as `manifest` takes it
+        if run.source.startswith(BUILTIN_PREFIX):
+            environment_digest()  # before dlt and pyarrow import, as `manifest` takes it; a file source never reads the registry
         for message in check_pins(*versions()):
             warn(message)
         budget = Budget(run.max_bytes, scratch=workdir)

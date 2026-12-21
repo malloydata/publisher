@@ -1454,6 +1454,11 @@ class ChildContractTests(unittest.TestCase):
         self.assertEqual((done.returncode, done.stdout), (1, ""))
         self.assertIn(str(site / "bad_dlt-1.dist-info"), done.stderr)
 
+    def test_a_file_source_runs_though_an_installed_distribution_is_broken(self):
+        self.install_fixture(named=False)
+        events, stderr = self.run_to_end(self.run_input(source="shop.py:shop", planOnly=True))
+        self.assertEqual(events[-1], {"type": "finished", "outcome": "done"}, stderr)
+
     def test_dlts_own_plugins_are_not_loaded_by_a_run(self):
         site = self.install_fixture()
         marker = self.root / "plugin-imported"
