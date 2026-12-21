@@ -173,8 +173,8 @@ is `startup-failure-watch.yml`'s). Pull request runs and release-branch runs are
 the branch watcher. `workflow_run` runs with main's token, which is safe because it checks out only
 `main`'s own tree and reads the run's fields as data. `red-run-issue.spec.ts` covers each decision
 and fails when a scheduled workflow is missing from the watched list or an unscheduled one is on it.
-The release gates' suites (the hammer, macOS and Windows, warehouse conformance, the upgrade test)
-run on no schedule, so they are not watched: a red one is a red gate, read where the release reads
+The release gates' suites (the hammer, macOS and Windows, warehouse conformance, the upgrade and
+mixed-version tests) run on no schedule, so they are not watched: a red one is a red gate, read where the release reads
 it.
 
 A release does not re-run the suites: it releases a commit already on `main`, whose PR passed them,
@@ -225,13 +225,14 @@ still read it (on a release branch, skipped below a plan's `Rollback floor:`,
 minor's release branch (`release/<x.y>`, with `--target x.y.0`, marking nothing), and by hand on
 `workflow_dispatch`, from npm's `latest` or a given release.
 
-`nightly.yml` holds the nightly checks of issue #1897 other than the hammer and the upgrade test, which
-are release gates, on a schedule (06:41 UTC) and `workflow_dispatch`. Its `mixed-version` job runs
-`hammer/mixed-version/run.ts`, the rolling-deploy direction: `main`'s build writes a manifest and the
-latest released server, bound to it, must serve every stored table from it (its in-process
-counterpart, a frozen copy of the release's manifest loader, runs on every pull request in
-`test:component`). None of `upgrade-test.yml`, `nightly.yml` and `hammer-nightly.yml` holds a
-secret or is a pull-request check. Each job writes its job summary from a JSON report (`hammer-report.json`, `upgrade-report.json`,
+`mixed-version.yml` runs `hammer/mixed-version/run.ts`, the rolling-deploy direction: the commit's
+build writes a manifest and the latest released server, bound to it, must serve every stored table
+from it (its in-process counterpart, a frozen copy of the release's manifest loader, runs on every
+pull request in `test:component`). `release-gates.yml` calls it as a release gate (`ref`, marking
+`publisher/mixed-version` from its one job, `mixed version`), and it runs by hand on
+`workflow_dispatch`. Nothing in this repository runs nightly: `nightly.yml`, the suite of #1897, is
+gone, and its checks are release gates or run by hand (docs/process-decisions.md, 2026-12-21). None
+of `upgrade-test.yml`, `mixed-version.yml` and `hammer-nightly.yml` holds a secret or is a pull-request check. Each job writes its job summary from a JSON report (`hammer-report.json`, `upgrade-report.json`,
 `mixed-version-report.json`) that is uploaded with the logs (the hammer's on every run, the others'
 when they fail); post a result from that report, never from raw logs.
 
@@ -259,16 +260,12 @@ that. It path-filters, which is only safe because it is not required (see below)
 
 `load-test.yml` runs the fleet load test (`docs/load-test.md`): the `tenants`, `scale` and `churn`
 scenarios, or the old-versus-new comparison, with the catalog on a throwaway Postgres so it can count
-catalog statements per request. It runs by hand (`workflow_dispatch`) or from `nightly.yml`
-(`workflow_call`). It holds no secret and runs on GitHub-hosted `ubuntu-latest`.
+catalog statements per request. It runs by hand (`workflow_dispatch`, the regression profile being
+`scenarios: all` at `size: default` and the soak `scenarios: churn` with `extra: --duration 3600`)
+or from another workflow (`workflow_call`), never on a schedule. It holds no secret and runs on GitHub-hosted `ubuntu-latest`.
 
-`nightly.yml` is the one nightly suite (#1897). On its schedule only `mixed-version` runs today. Its
-other jobs are hooks, each off on the schedule until its repository variable is `'true'`:
-`load-test` (`NIGHTLY_LOAD_TEST`, the load test's regression profile, #2903), `soak`
-(`NIGHTLY_SOAK`, an hour of churn after an hour's baseline), `goldens` (`NIGHTLY_GOLDENS`, the characterization goldens, which skip unless `PUBLISHER_TEST_NIGHTLY=true` once #2919 lands) and `released-smoke` (`NIGHTLY_RELEASED_SMOKE`, a placeholder until it is
-written). A dispatch can run any of them. Turning one on is setting its variable, with no change to
-the file. Two more hooks run on dispatch only, never on the schedule, because both are release
-gates: `hammer` (calls `hammer-nightly.yml`) and `upgrade` (calls `upgrade-test.yml`).
+The characterization goldens (lifecycle status, registries) run in the server suite; the
+`released-smoke` check of #1897 item 3 is not written yet. Neither has a scheduled home.
 
 Two workflows hold real warehouse credentials, and each should be treated as such when edited:
 `connection-integration-tests.yml` (the full connection matrix) and `warehouse-conformance.yml`
@@ -517,11 +514,12 @@ it is the merge base and not the tag.
   read only warns, since the release lists it under Other changes, as a patch.
 - **`release-gates.yml`** runs the gates: `cross-platform` calls `cross-platform-tests.yml` (macOS
   and Windows), `main-thread` calls `main-thread-regression.yml`, `upgrade` calls
-  `upgrade-test.yml`, from npm's `latest`, `hammer` calls `hammer-nightly.yml`, and
+  `upgrade-test.yml`, from npm's `latest`, `mixed-version` calls `mixed-version.yml`, `hammer` calls
+  `hammer-nightly.yml`, and
   `warehouse-conformance` calls `warehouse-conformance.yml` (`secrets: inherit`, `gate: true`).
   Each checks out `github.sha`, the commit the run started on, and **`mark`** marks that commit
-  `publisher/cross-platform`, `publisher/main-thread`, `publisher/upgrade`, `publisher/hammer` and
-  `publisher/warehouse-conformance` with the result. A cancelled gate leaves no mark, and so does a gate whose
+  `publisher/cross-platform`, `publisher/main-thread`, `publisher/upgrade`, `publisher/mixed-version`,
+  `publisher/hammer` and `publisher/warehouse-conformance` with the result. A cancelled gate leaves no mark, and so does a gate whose
   every job that did not pass, beside the roll-up over them, was cancelled because GitHub found no
   runner for it ("The job was not acquired by Runner of type hosted"): none of them ran a test. A job
   cancelled any other way (a timeout, a person, `concurrency`), or one that failed, marks the gate

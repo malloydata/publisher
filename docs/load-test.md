@@ -179,12 +179,10 @@ comparison read the same kind of store. The search index and other derived table
 `publisher.db` either way, so what it counts is the catalog of record.
 
 **In CI.** [`load-test.yml`](../.github/workflows/load-test.yml) runs any scenario at any size,
-with the Postgres catalog (except in a comparison), by hand or from
-[`nightly.yml`](../.github/workflows/nightly.yml), the one nightly suite
-([#1897](https://github.com/malloydata/publisher/issues/1897)). There its `load-test` job (the
-regression profile: all three scenarios at `default`) and its `soak` job (an hour of `churn` after an hour's baseline) are
-off on the schedule until the repository variables `NIGHTLY_LOAD_TEST` and `NIGHTLY_SOAK` are
-`'true'`. That waits on a decision about the runner they need; turning them on changes no file.
+with the Postgres catalog (except in a comparison), by hand (`workflow_dispatch`) or from another
+workflow (`workflow_call`). The regression profile is all three scenarios at `default`; the soak is
+`churn` with `--duration 3600` in `extra`. Neither runs on a schedule: nothing runs nightly
+([process-decisions.md](process-decisions.md), 2026-12-21).
 
 ## Not measured yet
 

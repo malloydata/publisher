@@ -18,6 +18,7 @@ const marks = (cross: string, main: string) =>
     ],
     ["publisher/main-thread", { state: main, target_url: "https://runs/mt" }],
     ["publisher/upgrade", { state: main, target_url: "https://runs/up" }],
+    ["publisher/mixed-version", { state: main, target_url: "https://runs/mv" }],
     ["publisher/hammer", { state: main, target_url: "https://runs/hm" }],
     [
       "publisher/warehouse-conformance",

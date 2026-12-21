@@ -208,7 +208,7 @@ release (section 3).
 7. **Run the heavy tier** on the release branch daily if it changed, after a PR touching processes,
    file paths, storage or locks merges, and once at release:
    `gh workflow run release-gates.yml --ref release/<minor>`. The gates include the hammer's
-   scenario suite and warehouse conformance, so that one dispatch is the whole heavy tier.
+   scenario suite, the mixed-version test and warehouse conformance, so that one dispatch is the whole heavy tier.
 
 **The `release-branches` ruleset** (id 30069080, on `refs/heads/release/*`) requires the `DCO` check
 only. Its other required checks (`Lint and check formatting`, `npx test`, `Typecheck`,
@@ -297,22 +297,22 @@ describes, never on a release branch.
 
 ### What runs where
 
-| Tier     | What runs                                                                                                        | When                                                                        | Rough cost                                                                  |
-| -------- | ---------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| Quick    | Lint, typecheck, unit tests                                                                                      | Each push to a draft PR                                                     | about 66 Linux minutes, about 24 minutes of waiting                         |
-| PR       | Full Linux CI, path-filtered, and the security scans                                                             | When a PR into `main` is ready, and each push after                         | about 237 Linux minutes                                                     |
-| Local    | Drift, typecheck, lint, targeted specs, by the independent reviewer                                              | Each PR into a release branch, at the head it reviews                       | minutes on a dev box, no runner                                             |
-| Branch   | Full Linux CI, Playwright and the security scans                                                                 | Pushes to a release branch, coalesced: every merge covered, never cancelled | about 135 Linux minutes                                                     |
-| Heavy    | The release gates: Windows and macOS, the main-thread check, the upgrade test, the hammer, warehouse conformance | Daily if changed, after a risky PR merges, at release                       | about 150 Windows and macOS minutes, plus the hammer and the warehouse runs |
-| Consumer | The consumer's load test and plan-diff against the release branch                                                | At the last heavy run before release                                        | about 20 minutes on a dev box                                               |
-| Release  | The release gates on `main` after the landing                                                                    | At release                                                                  | the gates' own run                                                          |
+| Tier     | What runs                                                                                                                           | When                                                                        | Rough cost                                                                  |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| Quick    | Lint, typecheck, unit tests                                                                                                         | Each push to a draft PR                                                     | about 66 Linux minutes, about 24 minutes of waiting                         |
+| PR       | Full Linux CI, path-filtered, and the security scans                                                                                | When a PR into `main` is ready, and each push after                         | about 237 Linux minutes                                                     |
+| Local    | Drift, typecheck, lint, targeted specs, by the independent reviewer                                                                 | Each PR into a release branch, at the head it reviews                       | minutes on a dev box, no runner                                             |
+| Branch   | Full Linux CI, Playwright and the security scans                                                                                    | Pushes to a release branch, coalesced: every merge covered, never cancelled | about 135 Linux minutes                                                     |
+| Heavy    | The release gates: Windows and macOS, the main-thread check, the upgrade and mixed-version tests, the hammer, warehouse conformance | Daily if changed, after a risky PR merges, at release                       | about 150 Windows and macOS minutes, plus the hammer and the warehouse runs |
+| Consumer | The consumer's load test and plan-diff against the release branch                                                                   | At the last heavy run before release                                        | about 20 minutes on a dev box                                               |
+| Release  | The release gates on `main` after the landing                                                                                       | At release                                                                  | the gates' own run                                                          |
 
 `build.yml`, `app-playwright.yml` and the scans run nothing for a PR into `release/**`, and run on
 every push to `release/**`, coalesced: every merge is covered by a run, and a running run is never
 cancelled by a newer push (cancelling a superseded run is for PRs and `main` only). The `Release` title check and the path-filtered advisory
 suites (`store-migrations.yml`, `main-thread-regression.yml` and the like) still run on such a PR,
 and nothing waits on them. Nothing here runs on a schedule: the hammer, the macOS and Windows
-suites and warehouse conformance are release gates, not nightly runs
+suites, warehouse conformance and the upgrade and mixed-version tests are release gates, not nightly runs
 ([process-decisions.md](process-decisions.md), 2026-12-21), so the landing's platform run is
 dispatched by hand, with the heavy tier. `scripts/release/release-branch-ci.spec.ts` holds all of this. The
 consumer tier: before release, the downstream consumer runs its own checks against the release

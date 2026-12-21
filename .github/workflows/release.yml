@@ -10,11 +10,12 @@
 #   push to main      a status comment on every PR the push carries (the next
 #                     release has it), and the "Next release" issue rewritten.
 #                     The gates (macOS and Windows,
-#                     the main-thread check, the upgrade test, the hammer,
-#                     warehouse conformance) run on main as it moves, from
-#                     release-gates.yml, and mark each commit they test
-#                     (publisher/cross-platform, publisher/main-thread,
-#                     publisher/upgrade, publisher/hammer,
+#                     the main-thread check, the upgrade and mixed-version
+#                     tests, the hammer, warehouse conformance) run on main
+#                     as it moves, from release-gates.yml, and mark each
+#                     commit they test (publisher/cross-platform,
+#                     publisher/main-thread, publisher/upgrade,
+#                     publisher/mixed-version, publisher/hammer,
 #                     publisher/warehouse-conformance)
 #   on dispatch       the release (task=release, run by a repository admin,
 #                     usually with `commit`): that commit, or the newest one

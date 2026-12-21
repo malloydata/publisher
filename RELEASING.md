@@ -25,7 +25,7 @@ The short version:
 - **A changeset is optional.** It is a small file in `.changeset/` that gives a change a narrative
   release note. Without one, the change is listed by its PR title.
 - **The release gates run on `main` as it moves** (the whole suite on macOS and Windows, the
-  main-thread check, the upgrade test, the hammer and warehouse conformance), one run at a time on the newest commit, and mark each commit they test with
+  main-thread check, the upgrade and mixed-version tests, the hammer and warehouse conformance), one run at a time on the newest commit, and mark each commit they test with
   the result. A commit that fails a gate is never released; nothing on the merge path waits for a gate.
 - **A patch releases when its gates are green on the pinned commit, the maintainer read is recorded, and the release is announced on #2227.** Then a repository admin lifts `hold-release` and dispatches `release.yml` with `task=release` and `commit=<that sha>`, with no waiting window; the hold goes back on as soon as the release is confirmed. `release.yml` has no schedule, so nothing releases without that dispatch, and a dispatch naming a commit fails while the hold is on.
   The release tags that commit and publishes `latest`, the Docker image and the GitHub Release from it.
@@ -241,6 +241,7 @@ changes nothing about what ships.
                                  └──▶ gates, one run at a time ──▶ mark publisher/cross-platform,
                                       on the newest commit         publisher/main-thread,
                                                                    publisher/upgrade,
+                                                                   publisher/mixed-version,
                                                                    publisher/hammer,
                                                                    publisher/warehouse-conformance
                                          │
@@ -271,19 +272,21 @@ PRs reach `main` through a merge queue, which may land several PRs in one push. 
    commit's build must keep serving them from the same server root (`hammer/upgrade/run.ts`), and
    then the last release, started again on what the commit's build wrote, must still read it,
    always on `main`, and on a release branch unless its plan declares a rollback floor above it
-   ([release-process.md](docs/release-process.md#roll-out)). Two more gates run beside them: the
-   hammer's scenario suite (`hammer-nightly.yml`), and warehouse conformance on BigQuery and
-   Snowflake (`warehouse-conformance.yml`, with the repository's warehouse secrets; a leg without
-   its credentials fails the gate). Neither runs on a schedule any more
+   ([release-process.md](docs/release-process.md#roll-out)). Three more gates run beside them: the
+   mixed-version test, the reverse of the upgrade test, in which the commit builds and the last
+   release serves its manifest (`mixed-version.yml`); the hammer's scenario suite
+   (`hammer-nightly.yml`); and warehouse conformance on BigQuery and Snowflake
+   (`warehouse-conformance.yml`, with the repository's warehouse secrets; a leg without its
+   credentials fails the gate). Nothing runs on a schedule any more but the security scans
    ([docs/process-decisions.md](docs/process-decisions.md), 2026-12-21).
    Each marks the commit it tested with a commit status, `publisher/cross-platform`,
-   `publisher/main-thread`, `publisher/upgrade`, `publisher/hammer` and
+   `publisher/main-thread`, `publisher/upgrade`, `publisher/mixed-version`, `publisher/hammer` and
    `publisher/warehouse-conformance`, success or failure. A gate passes only when its own jobs ran and passed:
    macOS and Windows both, not just a green run. A run takes about 20 minutes, so only one runs at a
    time: a push that arrives meanwhile waits, a newer push takes its place, and when the run ends
    the next one tests the newest commit, which holds every change since. A push that ships nothing
    starts no run, and `main` never waits for one.
-3. **The release takes the pinned commit, which must carry all five marks as successes.** A patch releases when its gates are green on the pinned commit, the maintainer read is recorded, and the release is announced on #2227. Then a repository admin lifts `hold-release` and dispatches `release.yml` with `task=release` and `commit=<that sha>`, with no waiting window; the hold goes back on as soon as the release is confirmed. Nothing releases on a schedule: `release.yml` has no cron ([docs/process-decisions.md](docs/process-decisions.md), 2026-12-21), and a dispatch naming a commit fails while the hold is on.
+3. **The release takes the pinned commit, which must carry all six marks as successes.** A patch releases when its gates are green on the pinned commit, the maintainer read is recorded, and the release is announced on #2227. Then a repository admin lifts `hold-release` and dispatches `release.yml` with `task=release` and `commit=<that sha>`, with no waiting window; the hold goes back on as soon as the release is confirmed. Nothing releases on a schedule: `release.yml` has no cron ([docs/process-decisions.md](docs/process-decisions.md), 2026-12-21), and a dispatch naming a commit fails while the hold is on.
    It lists every
    PR between the last published release and that commit. A PR with a changeset is described by it; a
    PR without one is listed by its title, at the level its title implies, for the packages its paths
@@ -419,8 +422,8 @@ The cost rules:
 
 - Step commits, the commits pushed to PR branches and every squash merge but the last carry
   `[skip ci]`, so landing N PRs starts CI once, not N times.
-- Rebuilds run Linux CI only. The gates (macOS, Windows, the main-thread check, the upgrade test,
-  the hammer, warehouse conformance) run once, on the full train, through the `release-gates.yml`
+- Rebuilds run Linux CI only. The gates (macOS, Windows, the main-thread check, the upgrade and
+  mixed-version tests, the hammer, warehouse conformance) run once, on the full train, through the `release-gates.yml`
   dispatch.
 - When the last PR lands, `main`'s head has the train's tree, so its gate run reuses the train's run
   (`gate-reuse.mjs`) and marks `main` without running the suites again. The upgrade gate is reused
@@ -667,15 +670,12 @@ before the gates pass releases the newest earlier commit that passed, without th
 cannot pass for reasons that are not the code, an admin can skip them ("A gate keeps failing", below). If the workflow itself is what is broken, fix it with a PR the same way: there is no path around it, since
 a version published by hand carries no tag or record, and the next release would choose it again.
 
-**What about the nightly mixed-version test?**
-It runs on `main` every night (`nightly.yml`), and a red run opens a `ci:red-run` issue for the
-triage agent (`.github/workflows/red-run-issue.yml`), but it gates no release: a release takes the
-newest commit that passed the release gates (macOS and Windows, the main-thread check, the upgrade
-test, the hammer and warehouse conformance). The upgrade test used to run nightly too; it is a gate
-since [#2223](https://github.com/malloydata/publisher/issues/2223), and a commit marked before then
-lacks `publisher/upgrade`, so it cannot release. The hammer, the macOS and Windows suites and
-warehouse conformance ran nightly until 2026-12-21; they are gates now and run on no schedule, and a
-commit marked before then lacks `publisher/hammer` and `publisher/warehouse-conformance`. Neither the main-thread check nor the upgrade test has a skip switch of its own, on purpose: while
+**What about the nightly tests?**
+There are none. The hammer, the macOS and Windows suites, warehouse conformance, the upgrade test and
+the mixed-version test ran nightly once; they are release gates now
+([docs/process-decisions.md](docs/process-decisions.md), 2026-12-21), and a commit marked before
+each became one lacks its mark, so it cannot release. The upgrade test has been a gate since
+[#2223](https://github.com/malloydata/publisher/issues/2223). Neither the main-thread check nor the upgrade test has a skip switch of its own, on purpose: while
 one fails, the release takes the newest commit that passed it (an admin's `skip_gates` skips every
 gate at once; see "A gate keeps failing", below).
 
@@ -693,9 +693,10 @@ Docker Hub under its own number, and the image's tag for a bad minor line (`0.20
 of what shipped.
 
 **A gate keeps failing for reasons that are not the code.**
-Re-run the gate run; the newest mark on a commit wins. A run takes sixteen hosted runners (twelve test jobs:
-seven macOS and Windows jobs, the main-thread check, the upgrade test, the hammer and the two
-warehouse conformance legs; and four small Linux jobs, the conformance roll-up among them), two of them macOS, whose capacity is the scarcer: a macOS job that waits too long for one is cancelled ("The job
+Re-run the gate run; the newest mark on a commit wins. A run takes seventeen hosted runners (thirteen test jobs:
+seven macOS and Windows jobs, the main-thread check, the upgrade and mixed-version tests, the hammer
+and the two warehouse conformance legs; and four small Linux jobs, the conformance roll-up among
+them), two of them macOS, whose capacity is the scarcer: a macOS job that waits too long for one is cancelled ("The job
 was not acquired by Runner of type hosted"), which fails the run. A runner outage on macOS or Windows
 holds releases until it ends. If a fix cannot wait, a repository admin can release past the gates: run the
 `Release` workflow with the task `release` and `skip_gates` checked. It releases `main`'s newest

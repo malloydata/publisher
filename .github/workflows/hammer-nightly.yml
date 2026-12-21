@@ -18,7 +18,7 @@ on:
         description: "Scenario ids to run (substring, comma-separated); empty runs all"
         required: false
         default: ""
-  # release-gates.yml's gate, and nightly.yml's `hammer` hook (dispatch only).
+  # release-gates.yml's gate.
   workflow_call:
     inputs:
       scenarios:

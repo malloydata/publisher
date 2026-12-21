@@ -21,8 +21,8 @@
  * Every entry binds, its projection is exactly that of the same entry with
  * the new fields taken out, and each database projection names a table the
  * warehouse reads, holding the rows the stored table holds. The real old
- * worker serving such a manifest is `hammer/mixed-version/run.ts`, run
- * nightly (nightly.yml, job `mixed-version`).
+ * worker serving such a manifest is `hammer/mixed-version/run.ts`, run as a
+ * release gate (mixed-version.yml, called from release-gates.yml).
  */
 
 import { PostgresConnection } from "@malloydata/db-postgres";

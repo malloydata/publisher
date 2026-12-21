@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { GATES } from "./statuses.mjs";
 
@@ -197,20 +197,29 @@ describe("the suites the gates run", () => {
     ) as Wf;
   const gates = read("release-gates.yml");
 
-  it("runs none of them, nor nightly's hammer and upgrade hooks, on a schedule", () => {
+  it("runs none of them on a schedule, and nothing runs nightly", () => {
     for (const file of [
       "hammer-nightly.yml",
       "cross-platform-nightly.yml",
       "warehouse-conformance.yml",
       "upgrade-test.yml",
+      "mixed-version.yml",
     ]) {
       expect(Object.keys(read(file).on)).not.toContain("schedule");
     }
-    const nightly = read("nightly.yml");
-    for (const hook of ["hammer", "upgrade"]) {
-      expect(nightly.jobs[hook].if).not.toContain("schedule");
-      expect(nightly.jobs[hook].if).not.toContain("vars.");
-    }
+    expect(existsSync(path.join(ROOT, ".github/workflows/nightly.yml"))).toBe(
+      false,
+    );
+  });
+
+  it("calls the mixed-version test as a gate, taking a ref", () => {
+    expect(gates.jobs["mixed-version"].uses).toBe(
+      "./.github/workflows/mixed-version.yml",
+    );
+    const call = read("mixed-version.yml").on.workflow_call as {
+      inputs: Record<string, unknown>;
+    };
+    expect(Object.keys(call.inputs)).toContain("ref");
   });
 
   it("calls the hammer and warehouse conformance as gates, each taking a ref", () => {
