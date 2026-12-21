@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
+import { newestMarker } from "./markers.mjs";
+import { isAlwaysRerun } from "./merge-when-green.mjs";
 import {
   ALWAYS,
   areaOf,
@@ -15,6 +17,7 @@ import {
   isDoc,
   parseRange,
   resultBlock,
+  ALWAYS,
   runChecks,
 } from "./review-tier.mjs";
 
@@ -294,5 +297,23 @@ describe("the local checks a diff derives", () => {
     expect(resultBlock({ sha: "abc", tier: "low", results })).toBe(
       "<!-- review: fail @abc tier: low checks: drift=pass,typecheck=pass,lint=fail,spec:packages/server/src/a.spec.ts=pass,spec:scripts/x.spec.ts=pass -->",
     );
+  });
+  it("runs nothing unless the working tree is clean and at the full head the block will name", () => {
+    const H = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+    const ran: string[] = [];
+    const run = (_cwd: string, cmd: string) => (ran.push(cmd), 0);
+    const git = (head: string, status = "") => (args: string[]) => (args[0] === "rev-parse" ? `${head}\n` : status);
+    expect(() => runChecks(ALWAYS, run, { head: H, git: git("0".repeat(40)) })).toThrow(`not ${H}`);
+    expect(() => runChecks(ALWAYS, run, { head: H, git: git(H, " M packages/server/src/a.ts\n") })).toThrow("has changes");
+    expect(() => runChecks(ALWAYS, run, { head: H, git: git(H, "?? scratch.txt\n") })).toThrow("has changes");
+    expect(ran).toEqual([]);
+    expect(runChecks(ALWAYS, run, { head: H, git: git(H) }).every((r) => r.result === "pass")).toBe(true);
+  });
+  it("writes the always-checks rerun (--run --always) as a block with no tier, which merge-when-green reads as a rerun", () => {
+    const block = resultBlock({ sha: "abc", tier: undefined, results: ALWAYS.map((check) => ({ check, result: "pass" })) });
+    expect(block).toBe("<!-- review: pass @abc checks: drift=pass,typecheck=pass,lint=pass -->");
+    const marker = newestMarker({ kind: "review", head: "abc0000000", comments: [{ body: block.replace("abc", "abc0000000"), author: { login: "m" }, authorAssociation: "MEMBER" }], env: {} });
+    expect(isAlwaysRerun(marker)).toBe(true);
+    expect(isAlwaysRerun({ ...marker, tier: "low" })).toBe(false);
   });
 });

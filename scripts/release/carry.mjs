@@ -17,17 +17,19 @@
 //       (git patch-id --verbatim);
 //   (b) the base commits gained touch nothing its derived specs read
 //       (baseChangeReasons), and the checks derived at the new head are the
-//       marker's own (merge-when-green.mjs checksDiff);
+//       marker's own, each passed, and the marker's tier is not below the
+//       diff's (carriedGates);
 //   (c) none of them is a lockfile or dependency manifest;
-//   (d) a security-path or high-tier PR has the security review at that same
-//       earlier head (merge-when-green.mjs);
+//   (d) a security-path or high-tier PR has a passing security review naming
+//       the full new head or the full earlier head (carriedGates);
 //   (e) when the base gained anything but documentation, drift, typecheck and
 //       lint passed again at the new head: a tier-less block naming the full
 //       head (review-tier.mjs --run --always; alwaysRerunAt).
 
 import { spawnSync } from "node:child_process";
 import { newestMarker, passMarkerShas } from "./markers.mjs";
-import { ALWAYS, deriveChecks, filesFromGit, gitRepo, isDoc } from "./review-tier.mjs";
+import { securityFiles } from "./merge-when-green.mjs";
+import { ALWAYS, below, computeTier, deriveChecks, filesFromGit, gitRepo, isDoc } from "./review-tier.mjs";
 
 const listed = (list) => `${list.slice(0, 3).join(", ")}${list.length > 3 ? ", ..." : ""}`;
 
@@ -152,16 +154,49 @@ export function carryRefusal({ samePatch, gained, files, wanted, rerun = false }
   ];
 }
 
+/** Whether a passing security-review marker from a trusted author names all of `head`. */
+export function securityReviewAt({ head, comments, canWrite, env }) {
+  const m = newestMarker({ kind: "security-review", head, comments, canWrite, env });
+  return m?.verdict === "pass" && m.named === head;
+}
+
+/**
+ * Why the passing review marker `review` at the earlier head `from` may not
+ * stand for `pinned`, each a reason, or none: its checks are not exactly
+ * `wanted`, each passed; it has no tier, or one below `tier` (computeTier at
+ * `pinned`); or (d) the PR is high tier or touches a security path (`secure`)
+ * and no passing security review names the full `pinned` or the full `from`.
+ */
+export function carriedGates({ review, from, pinned, wanted, tier, secure = [], comments, canWrite, env }) {
+  const reasons = [];
+  const have = review.checks ?? [];
+  const differ = [...wanted.filter((c) => !have.includes(c)), ...have.filter((c) => !wanted.includes(c))];
+  const failed = have.filter((c) => review.results?.[c] !== "pass");
+  if (differ.length) reasons.push(`the checks derived at the head differ from the marker's (${listed(differ)})`);
+  if (failed.length) reasons.push(`the marker records ${listed(failed)} as not passed`);
+  if (tier && !review.tier) reasons.push(`the marker has no tier (the diff needs ${tier.tier})`);
+  else if (tier && below(review.tier, tier.tier)) reasons.push(`the marker claims ${review.tier}, the diff needs ${tier.tier}`);
+  const high = tier?.tier === "high" || review.tier === "high";
+  if ((secure.length || high) && !securityReviewAt({ head: pinned, comments, canWrite, env }) && !securityReviewAt({ head: from, comments, canWrite, env })) {
+    reasons.push(
+      `no security review names ${pinned} or ${from} (${secure.length ? `security paths: ${listed(secure)}` : "a high-tier change"})`,
+    );
+  }
+  return reasons;
+}
+
 /**
  * The review marker of an earlier head of this PR, carried to `pinned`
- * (`{ review, from }`), or `{ why }` saying why none was. Candidates are the
- * full shas the PR's review markers name, newest first, three at most; each
- * must have a passing marker from a trusted author naming all of it
- * (newestMarker), and carryRefusal must find nothing, with the always-checks
- * rerun read at `pinned` itself (alwaysRerunAt). `files` and `wanted` are the
- * PR's paths and the checks derived at `pinned`.
+ * (`{ review, from, rerun }`), or `{ why }` saying why none was. Candidates
+ * are the full shas the PR's review markers name, newest first, three at
+ * most; each must have a passing marker from a trusted author naming all of
+ * it (newestMarker), and neither carryRefusal nor carriedGates may find
+ * anything, with the always-checks rerun read at `pinned` itself
+ * (alwaysRerunAt). `files`, `wanted`, `tier` and `secure` are the PR's paths,
+ * the checks derived at `pinned`, its computeTier, and the security paths it
+ * touches. merge-when-green.mjs and verifiedCarry both decide through here.
  */
-export function carriedReview({ comments, canWrite, env, pinned, base, files, wanted, rebaseCheck: check }) {
+export function carriedReview({ comments, canWrite, env, pinned, base, files, wanted, tier = null, secure = [], rebaseCheck: check }) {
   const rerun = alwaysRerunAt({ head: pinned, comments, canWrite, env });
   const candidates = passMarkerShas({ kind: "review", comments }).filter((s) => s !== pinned).slice(0, 3);
   let why = "";
@@ -175,7 +210,10 @@ export function carriedReview({ comments, canWrite, env, pinned, base, files, wa
       why ||= `${from.slice(0, 10)}: ${e.message}`;
       continue;
     }
-    const reasons = carryRefusal({ ...found, files, wanted, rerun });
+    const reasons = [
+      ...carryRefusal({ ...found, files, wanted, rerun }),
+      ...carriedGates({ review, from, pinned, wanted, tier, secure, comments, canWrite, env }),
+    ];
     if (!reasons.length) return { review, from, rerun };
     why ||= `${from.slice(0, 10)}: ${reasons.join("; ")}`;
   }
@@ -184,14 +222,15 @@ export function carriedReview({ comments, canWrite, env, pinned, base, files, wa
 
 /**
  * Whether the review of the merged PR head `head` into `base` is carried from
- * an earlier head, read from git and the PR's markers alone: `{ review, from }`
- * or `{ why }`. For a report over merged PRs, such as the landing report: it
- * reruns the patch-id comparison and the base-change rule, reads the
- * always-checks rerun at `head`, and derives the PR's files and checks at
- * `head` from its diff against its merge base. A comment saying a review was
- * carried is never read. `comments` are the PR's; `canWrite` and `env` decide
- * whose markers count, as for newestMarker; `git(args, input)` returns
- * spawnSync's result and defaults to the git on PATH.
+ * an earlier head, read from git and the PR's markers alone: `{ review, from,
+ * rerun }` or `{ why }`. For a report over merged PRs, such as the landing
+ * report. It derives the PR's files, checks, tier and security paths at
+ * `head` from its diff against its merge base with `base`, then decides
+ * through carriedReview, the function merge-when-green.mjs uses, so the two
+ * cannot disagree. A comment saying a review was carried is never read.
+ * `comments` are the PR's; `canWrite` and `env` decide whose markers count,
+ * as for newestMarker; `git(args, input)` returns spawnSync's result and
+ * defaults to the git on PATH.
  */
 export function verifiedCarry({ head, base, comments, canWrite, env, git = defaultGit }) {
   const text = (args) => {
@@ -199,35 +238,25 @@ export function verifiedCarry({ head, base, comments, canWrite, env, git = defau
     if (r.status !== 0) throw new Error(`git ${args[0]} exited ${r.status}`);
     return r.stdout ?? "";
   };
-  // The PR's files and derived checks at the head, from its diff against its
-  // merge base (the same for every candidate).
-  let atHead = null;
-  const facts = (newBase) => {
-    if (!atHead) {
-      const files = filesFromGit(`${newBase}...${head}`, text);
-      atHead = { files: files.map((f) => f.file), wanted: deriveChecks(files, gitRepo(head, text)) };
-    }
-    return atHead;
-  };
-  const rerun = alwaysRerunAt({ head, comments, canWrite, env });
-  const candidates = passMarkerShas({ kind: "review", comments }).filter((s) => s !== head).slice(0, 3);
-  let why = "";
-  for (const from of candidates) {
-    const review = newestMarker({ kind: "review", head: from, comments, canWrite, env });
-    if (review?.verdict !== "pass" || review.named !== from) continue;
-    try {
-      const found = rebaseCheck({ from, head, base, git });
-      const { files, wanted } = facts(found.newBase);
-      const reasons = carryRefusal({ ...found, files, wanted, rerun });
-      const differ = [...wanted.filter((c) => !review.checks.includes(c)), ...review.checks.filter((c) => !wanted.includes(c))];
-      if (differ.length) reasons.push(`the checks derived at the head differ from the marker's (${listed(differ)})`);
-      if (!reasons.length) return { review, from, rerun };
-      why ||= `${from.slice(0, 10)}: ${reasons.join("; ")}`;
-    } catch (e) {
-      why ||= `${from.slice(0, 10)}: ${e.message}`;
-    }
+  let facts;
+  try {
+    text(["fetch", "-q", "origin", head, `+refs/heads/${base}:refs/remotes/origin/${base}`]);
+    const newBase = text(["merge-base", head, `refs/remotes/origin/${base}`]).trim();
+    const parsed = filesFromGit(`${newBase}...${head}`, text);
+    const files = parsed.map((f) => f.file);
+    facts = {
+      files,
+      wanted: deriveChecks(parsed, gitRepo(head, text)),
+      tier: computeTier(parsed),
+      secure: securityFiles([...new Set(parsed.flatMap((f) => [f.file, f.previous].filter(Boolean)))]),
+    };
+  } catch (e) {
+    return { why: `the head's diff could not be read: ${e.message}` };
   }
-  return { why: why || "no earlier head has a passing review marker naming its full sha" };
+  const r = carriedReview({
+    comments, canWrite, env, pinned: head, base, ...facts, rebaseCheck: (o) => rebaseCheck({ ...o, git }),
+  });
+  return r.review ? r : { why: r.why || "no earlier head has a passing review marker naming its full sha" };
 }
 
 function defaultGit(args, input) {

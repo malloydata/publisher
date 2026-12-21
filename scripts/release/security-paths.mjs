@@ -119,6 +119,7 @@ export const SECURITY_PATHS = [
   "/scripts/release/security-paths.mjs", // this list
   "/scripts/release/branch-watch.mjs", // holds, bisects and reverts
   "/scripts/release/auto-sync.mjs", // opens the sync PRs that merge themselves
+  "/scripts/release/carry.mjs", // decides when a review counts at a later head
   "/scripts/release/ledger.mjs", // the release run's record
   "/REVIEW.md", // the review checklist
   "/.claude/skills/pr-review/", // the independent reviewer's brief

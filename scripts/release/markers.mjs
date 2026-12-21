@@ -10,6 +10,7 @@
 //   RELEASE_BRANCH, releaseMinor(ref)      release/<minor>, minor x.y or x.y.z
 //   SYNC_BRANCH, syncBranch(ref)           sync/<minor>-<main sha10>, a sync of main into release/<minor>
 //   newestMarker, markerAtHead             <!-- review|security-review: pass|fail @<sha>[ tier: t][ checks: a=pass,...] -->
+//   passMarkerShas                         the full shas a PR's pass markers name (a review carried across a rebase)
 //   formatMarker                           the same, written
 //   maintainerStatement, maintainerLine    Maintainer review (YYYY-MM-DD): approved at head <sha10>
 //                                          Maintainer read (YYYY-MM-DD): read at head <sha10>
@@ -91,7 +92,8 @@ export function formatMarker({ kind, verdict = "pass", sha, tier, checks }) {
 
 /**
  * The newest marker of `kind` naming `head`, not hidden, by a trusted author
- * (markerAuthorTrusted): `{ verdict, tier?, checks, results }`, or null.
+ * (markerAuthorTrusted): `{ verdict, tier?, checks, results, named }` (named:
+ * the sha as the marker wrote it), or null.
  * Anything that looks like a marker of the kind and names the head (7 or
  * more characters of it) counts, whatever surrounds the sha; one that is not
  * exactly a pass reads as a fail, so a malformed fail never leaves an earlier
@@ -152,10 +154,28 @@ export function newestMarker({
         ...(rest?.[1] ? { tier: rest[1] } : {}),
         checks: Object.keys(results),
         results,
+        // The sha as written, so a caller can insist on the full head.
+        named: near[2].toLowerCase(),
       };
     }
   }
   return found;
+}
+
+/**
+ * The full shas the pass markers of `kind` in `comments` name, newest first,
+ * each once; a marker naming a prefix names none. Who posted them is not
+ * checked here: newestMarker decides each one.
+ */
+export function passMarkerShas({ kind, comments }) {
+  if (!MARKER_KINDS.includes(kind)) throw new Error(`unknown marker kind ${kind}`);
+  const re = new RegExp(`<!--\\s*${kind}:\\s*pass\\s*@([0-9a-f]{40})(?![0-9a-f])`, "gi");
+  const named = [];
+  for (const c of comments ?? []) {
+    if (c.isMinimized) continue;
+    for (const m of String(c.body ?? "").matchAll(re)) named.push(m[1].toLowerCase());
+  }
+  return [...new Set(named.reverse())];
 }
 
 /** Whether the newest marker of `kind` naming `head` says pass. */

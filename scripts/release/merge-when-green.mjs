@@ -43,19 +43,25 @@
 //        file is on the SECURITY_PATHS list (security-paths.mjs) an agent
 //        security review marker, `<!-- security-review: pass @<sha> -->`, each
 //        in a comment by a member with write access naming the head (10 or
-//        more characters of it), not hidden. The newest marker of a kind naming the head
+//        more characters of it), not hidden; or, with no marker at the head,
+//        the markers of an earlier head carried across a clean rebase
+//        (carriedReview: the same patch, no base change to what its specs
+//        read, no lockfile, the always-checks rerun at the head when the base
+//        moved by more than documentation, the security review from that
+//        same head). The newest marker of a kind naming the head
 //        decides, so a later `fail` voids an earlier `pass`, and a marker that
 //        is not exactly a pass reads as a fail. And a red branch
 //        (branch-watch.mjs) does not hold it: a red holds the PRs it can
 //        involve (redHold: a file, unit or derived check shared with the
-//        failing specs; for an OS-only red, only a PR touching an OS-sensitive
-//        file), and every PR when it names no failed spec (classifyRed) or the
-//        PR is high tier, until it is green again; a clean sync merge and a PR
-//        labelled FIX_LABEL are never held. A sync merge is
-//        compared with a clean merge of its parents (syncMergeExtra): equal,
-//        it carries no tier, and with no review marker at all its checks may
-//        be the CI evidence App's SYNC_CONTEXT status on the head
-//        (auto-sync.mjs, which opens one on each push to main); any
+//        failing specs; for an OS-only red, a PR editing a failing spec or
+//        touching an OS-sensitive file), and every PR when it cannot be scoped
+//        (classifyRed) or the PR is high tier, until it is green again; a
+//        clean sync merge and a PR labelled FIX_LABEL are never held. A sync
+//        merge is compared with a clean merge of its parents (syncMergeExtra):
+//        equal, it carries no tier, and with no review marker at all its
+//        checks may be the CI evidence App's SYNC_CONTEXT status on the head
+//        (auto-sync.mjs, which opens one on each push to main); one that
+//        brings a security path still needs the security review marker; any
 //        difference is tiered and checked as above;
 //      - this repository's `release/<major>.<minor>` into `main`, the landing:
 //        main's required checks, every check on the branch's tip passed
@@ -93,7 +99,6 @@ import {
   FIX_LABEL,
   IGNORED,
 } from "./branch-watch.mjs";
-import { reasons as osSensitive } from "../ci/os-sensitive.mjs";
 import {
   checksVerdict,
   ghRun,
@@ -119,8 +124,30 @@ import {
   syncBranch,
 } from "./markers.mjs";
 import { ALL_SECURITY_PATHS as SECURITY_PATHS } from "./security-paths.mjs";
+import {
+  alwaysRerunAt,
+  baseChangeReasons,
+  carriedGates,
+  carriedReview,
+  carryRefusal,
+  gitRebaseCheck,
+  isAlwaysRerun,
+  isLockfile,
+  isSpecInput,
+  rebaseCheck,
+  securityReviewAt,
+  unitOf,
+} from "./carry.mjs";
+
+// The carry's rules live in carry.mjs; re-exported for this file's callers and specs.
+export { alwaysRerunAt, baseChangeReasons, carriedGates, carriedReview, securityReviewAt, carryRefusal, isAlwaysRerun, isLockfile, isSpecInput, rebaseCheck, unitOf };
 import { EVIDENCE_BOT, SYNC_CONTEXT } from "./auto-sync.mjs";
 import { latestByContext } from "./statuses.mjs";
+// The one place the platform matcher is read: an OS-only red holds a PR only
+// when this calls one of its files path- or OS-sensitive. When the
+// cross-platform matcher replaces os-sensitive.mjs, only these two lines change.
+import { reasons as osReasons } from "../ci/os-sensitive.mjs";
+const osSensitive = (file, text) => osReasons(file, text).length > 0;
 
 export { checksVerdict, ghRun, isTransient, requiredCheckNames, TransientError };
 
@@ -575,7 +602,7 @@ export function decide({
   gh, rules, pr, pinned, base = "main", required,
   since = Date.now(), now: clock = Date.now(), waitTimeout = 5400,
   branchState = defaultBranchState(gh), repoAt = defaultRepoAt, env = process.env, mergeExtra = defaultMergeExtra,
-  redScope = defaultRedScope(gh),
+  redScope = defaultRedScope(gh), rebaseCheck = gitRebaseCheck,
 }) {
   const now = view(gh, pr, "state,headRefOid,baseRefName,headRefName,isCrossRepository");
   if (now.state === "MERGED" && now.baseRefName !== base) {
@@ -648,7 +675,7 @@ export function decide({
   const files = rows.flatMap((l) => l.split("\t")).filter(Boolean);
   // Into a release branch its rules require DCO only; the reviews are the reviewer's markers.
   if (isReleaseBranch(now.baseRefName)) {
-    return decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, repoAt, env, mergeExtra, redScope });
+    return decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, repoAt, env, mergeExtra, redScope, rebaseCheck });
   }
   if (isLanding(now)) return decideLanding({ gh, rules, pr, pinned, now, env });
   const owned = ownedFiles(rules, files);
@@ -729,9 +756,9 @@ const listed = (list) => `${list.slice(0, 3).join(", ")}${list.length > 3 ? ", .
  * Otherwise held when the PR shares a file, a unit (unitOf, or the top
  * directory) or a derived spec with the failing specs, or touches a root file
  * that is not documentation. An OS-only red (macOS or Windows jobs alone)
- * holds only a PR that also touches a path- or OS-sensitive file, read with
- * the same rules the branch's push run uses to pick its platform suites
- * (scripts/ci/os-sensitive.mjs).
+ * holds only a PR that edits a failing spec, or that also touches a path- or
+ * OS-sensitive file, read with the same rules the branch's push run uses to
+ * pick its platform suites (osSensitive).
  */
 export function redHold({ scope, files, wanted = [], tier, repo }) {
   if (!scope?.classified) return { held: true, why: `the red cannot be scoped: ${scope?.why ?? "no scope"}` };
@@ -768,8 +795,10 @@ export function redHold({ scope, files, wanted = [], tier, repo }) {
         return null; // removed at the head
       }
     };
-    const sensitive = files.filter((f) => osSensitive(f, read(f)).length);
+    const sensitive = files.filter((f) => osSensitive(f, read(f)));
     const os = `the red is macOS or Windows only (${scope.checks.join(", ")})`;
+    // A PR that edits a failing spec is involved whatever the matcher says.
+    if (same.length) return { held: true, why: `${os}, and ${reasons[0]}` };
     if (!sensitive.length) {
       return { held: false, why: `${os}, and the PR touches no path- or OS-sensitive file (scripts/ci/os-sensitive.mjs)` };
     }
@@ -786,7 +815,7 @@ export function redHold({ scope, files, wanted = [], tier, repo }) {
  * A PR into release/<minor>: DCO, the independent reviewer's marker with its
  * clean local run, and a branch that is not red. No human approval, no CI.
  */
-function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, repoAt, env, mergeExtra, redScope }) {
+function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, repoAt, env, mergeExtra, redScope, rebaseCheck }) {
   const short = pinned.slice(0, 10);
   // The reviewer's checks ran on the head's tree; a squash onto a base tip the
   // head lacks lands another tree. `behind_by` counts the base's commits the
@@ -849,11 +878,32 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
     wanted = deriveChecks(parsed, repoAt(pinned));
   }
   if (lacking > 0) {
-    const why = behindRefusal({ gh, pinned, base: now.baseRefName, files, tier: tier?.tier });
+    const why = behindRefusal({ gh, pinned, base: now.baseRefName, files, wanted, tier: tier?.tier });
     if (why) return rebase(why);
   }
   // With the agent Apps on, the block counts only from the reviewer identity (markerSource).
-  const review = newestMarker({ kind: "review", head: pinned, comments, canWrite, env });
+  let review = newestMarker({ kind: "review", head: pinned, comments, canWrite, env });
+  // A tier-less block of the always-checks alone at this head is their rerun
+  // on the rebased tree (`review-tier.mjs --run --always`), not a review;
+  // carriedReview counts it only when it names the full head (alwaysRerunAt).
+  if (!cleanSync && isAlwaysRerun(review)) review = null;
+  let rerun = false;
+  // No review at this head: one at an earlier head counts across a clean
+  // rebase that changed nothing its specs read, with the always-checks rerun
+  // here when the base moved by more than documentation (carriedReview).
+  let carried = null;
+  let notCarried = "";
+  // A sync merge's difference from a clean merge can undo a file to its base
+  // state, which the PR's own file list no longer shows.
+  const secure = securityFiles([...new Set([...files, ...extra.flatMap((f) => [f.file, f.previous].filter(Boolean))])]);
+  if (!review && !cleanSync) {
+    const c = carriedReview({ comments, canWrite, env, pinned, base: now.baseRefName, files, wanted, tier, secure, rebaseCheck });
+    if (c.review) {
+      review = c.review;
+      carried = c.from;
+      rerun = c.rerun;
+    } else if (c.why) notCarried = ` (no review carried: ${c.why})`;
+  }
   // A clean sync merge with no marker at all may carry its checks as the CI
   // evidence App's status instead: sync-release-branches.yml ran them on its
   // tree. A marker, pass or fail, still decides when there is one.
@@ -865,7 +915,7 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
   if (attested) {
     // The evidence App's status stands in for the block; nothing else to compare.
   } else if (review?.verdict !== "pass") {
-    missing.push(`the marker ${want}${cleanSync ? `, or ${SYNC_CONTEXT} passed from ${EVIDENCE_BOT}` : ""}`);
+    missing.push(`the marker ${want}${cleanSync ? `, or ${SYNC_CONTEXT} passed from ${EVIDENCE_BOT}` : ""}${notCarried}`);
   } else if (tier && !review.tier) {
     missing.push(`a tier in the review marker (${tier.tier}: ${tier.reasons.slice(0, 3).join("; ")}); the form is ${want}`);
   } else if (tier && below(review.tier, tier.tier)) {
@@ -880,15 +930,18 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
     ].filter(Boolean).join("; ");
     missing.push(`a result block matching the checks derived at this sha (the marker ${why}); the form is ${want}`);
   }
-  // A sync merge's difference from a clean merge can undo a file to its base
-  // state, which the PR's own file list no longer shows.
-  const secure = securityFiles([...new Set([...files, ...extra.flatMap((f) => [f.file, f.previous].filter(Boolean))])]);
   const high = tier?.tier === "high" || (review?.tier === "high");
-  if ((secure.length || high) && !markerAtHead({ kind: "security-review", head: pinned, comments, canWrite, env })) {
+  // A carried review carries the security review only from the same earlier
+  // head, named by its full sha (carriedGates decided it; checked again here).
+  const securityReviewed = (head) => markerAtHead({ kind: "security-review", head, comments, canWrite, env });
+  if ((secure.length || high) && !securityReviewed(pinned) && !(carried && securityReviewAt({ head: carried, comments, canWrite, env }))) {
     const shown = secure.length
       ? `security paths: ${secure.slice(0, 3).join(", ")}${secure.length > 3 ? ", ..." : ""}`
       : "a high-tier change";
-    missing.push(`an agent security review marker "<!-- security-review: pass @${short} -->" (${shown})`);
+    missing.push(
+      `an agent security review marker "<!-- security-review: pass @${short} -->" (${shown})` +
+        (carried ? `, or one at ${carried}, the head the review is carried from` : ""),
+    );
   }
   if (missing.length) {
     return {
@@ -923,8 +976,13 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
   return {
     action: "merge",
     method: sync ? "merge" : "squash",
+    ...(carried ? { carried } : {}),
     why: `required checks (${DCO_CHECK}) pass; ${cleanSync ? "clean sync merge, " : `${sync ? "sync merge, its difference from a clean merge at " : ""}${tier.tier} tier, `}` +
-      (attested ? `its checks passed on its tree (${SYNC_CONTEXT} from ${EVIDENCE_BOT})` : "reviewed with a clean local run at this head") +
+      (attested
+        ? `its checks passed on its tree (${SYNC_CONTEXT} from ${EVIDENCE_BOT})`
+        : carried
+          ? `review carried from ${carried.slice(0, 10)} across a clean rebase (the same diff; the base commits gained change nothing its specs read${rerun ? "; drift, typecheck and lint rerun at this head" : ""})`
+          : "reviewed with a clean local run at this head") +
       (secure.length ? "; security review passed" : "") + onRed,
   };
 }
@@ -943,47 +1001,27 @@ export function syncAttested(gh, sha) {
   return latestByContext(rows, EVIDENCE_BOT).get(SYNC_CONTEXT)?.state === "success";
 }
 
-/** The unit a file shares with its neighbours: its workspace package, or scripts/, .github/ or docs/; else none. */
-export function unitOf(file) {
-  const pkg = String(file).match(/^packages\/[^/]+\//);
-  if (pkg) return pkg[0];
-  const top = String(file).match(/^(scripts|\.github|docs)\//);
-  return top ? top[0] : null;
-}
-
-const isLockfile = (f) => /(?:^|\/)(?:bun\.lock|package-lock\.json|package\.json)$/.test(f);
-
 /**
  * Why a PR whose head is behind its release branch may not merge behind, or
  * null when it may (branch CI and the watcher catch the combination): the
- * commits it lacks (`compare/<head>...<base>`) touch a file it touches or a
- * file in the same unit (unitOf), a lockfile or a security path, or the PR
- * is high tier. A compare that cannot be read, or that lists GitHub's
- * maximum of 300 files, is a refusal.
+ * commits it lacks (`compare/<head>...<base>`) change what its specs read
+ * (baseChangeReasons) or touch a security path, or the PR is high tier. A
+ * compare that cannot be read, or that lists GitHub's maximum of 300 files,
+ * is a refusal. A refused PR rebases; its review may then carry
+ * (carriedReview).
  */
-export function behindRefusal({ gh, pinned, base, files, tier }) {
-  const reasons = [];
-  if (tier === "high") reasons.push("the PR is high tier");
+export function behindRefusal({ gh, pinned, base, files, wanted = [], tier }) {
+  const reasons = tier === "high" ? ["the PR is high tier"] : [];
   const r = ghCall(gh, [
     "api", `repos/{owner}/{repo}/compare/${pinned}...${encodeURIComponent(base)}`,
     "--jq", "(.files | length | tostring), (.files[] | .filename, (.previous_filename // empty))",
   ]);
   if (r.status !== 0) return [...reasons, `the files it lacks could not be read (gh exited ${r.status})`].join("; ");
   const [count, ...lacked] = r.stdout.split("\n").map((l) => l.trim()).filter(Boolean);
-  if (!/^\d+$/.test(count ?? "") || Number(count) >= 300) {
-    return [...reasons, "the files it lacks could not all be read"].join("; ");
-  }
-  const mine = new Set(files);
-  const units = new Set(files.map(unitOf).filter(Boolean));
-  const same = lacked.filter((f) => mine.has(f));
-  const near = lacked.filter((f) => !mine.has(f) && units.has(unitOf(f)));
-  const name = (list) => `${list.slice(0, 3).join(", ")}${list.length > 3 ? ", ..." : ""}`;
-  if (same.length) reasons.push(`those commits touch files it touches (${name(same)})`);
-  if (near.length) reasons.push(`those commits touch its package (${name(near)})`);
-  const locks = lacked.filter(isLockfile);
-  if (locks.length) reasons.push(`those commits touch a lockfile (${name(locks)})`);
+  if (!/^\d+$/.test(count ?? "") || Number(count) >= 300) return [...reasons, "the files it lacks could not all be read"].join("; ");
+  reasons.push(...baseChangeReasons({ changed: lacked, files, wanted }));
   const secure = securityFiles(lacked);
-  if (secure.length) reasons.push(`those commits touch a security path (${name(secure)})`);
+  if (secure.length) reasons.push(`those commits touch a security path (${listed(secure)})`);
   return reasons.length ? reasons.join("; ") : null;
 }
 
@@ -1177,7 +1215,7 @@ export async function mergeWhenGreen({
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)), interval = 120, base = "main",
   waitTimeout = 5400, now = Date.now,
   branchState = defaultBranchState(gh), repoAt = defaultRepoAt, env = process.env, mergeExtra = defaultMergeExtra,
-  redScope = defaultRedScope(gh),
+  redScope = defaultRedScope(gh), rebaseCheck = gitRebaseCheck,
 }) {
   const since = now();
   // An outage is waited out, but no longer than --wait-timeout.
@@ -1219,7 +1257,7 @@ export async function mergeWhenGreen({
       try {
         d = decide({
           gh, rules, pr, pinned: pinned.get(pr), base, required, since, now: now(), waitTimeout, branchState, repoAt, env,
-          mergeExtra, redScope,
+          mergeExtra, redScope, rebaseCheck,
         });
       } catch (e) {
         if (e instanceof TransientError) {
@@ -1261,6 +1299,16 @@ export async function mergeWhenGreen({
         ]);
         if (m.status === 0) {
           log(`${pr} MERGED at ${pinned.get(pr).slice(0, 10)}: ${d.why}`);
+          // A note for people only: no gate or report reads it as evidence;
+          // the carry is derived from git and the markers (carry.mjs
+          // verifiedCarry).
+          if (d.carried) {
+            gh([
+              "pr", "comment", String(pr), "--body",
+              `Merged at ${pinned.get(pr)}: review carried from ${d.carried} across a clean rebase. ${d.why}. ` +
+                "This note is not evidence: the carry is derived again from git and the review markers.",
+            ]);
+          }
           result.merged.push(pr);
         } else if (isTransient(m)) {
           // The merge may have landed; the next round reads the PR's state and checks its head against the pin.

@@ -20,6 +20,7 @@ import {
   mergeWhenGreen,
   checksDiff,
   newestMarker,
+  rebaseCheck,
   nonAuthorApprovers,
   ownersOf,
   parseArgs,
@@ -226,6 +227,7 @@ function fakeGh(fx: Fixture, headSequence?: string[]) {
       return { status: 1, stdout: "", stderr: "error connecting to api.github.com: dial tcp: lookup api.github.com: ENOTFOUND" };
     }
     const tsv = (rows: string[][]) => ({ status: 0, stdout: rows.map((r) => r.join("\t")).join("\n"), stderr: "" });
+    if (args[0] === "pr" && args[1] === "comment") return { status: 0, stdout: "", stderr: "" };
     if (args[0] === "pr" && args[1] === "merge") {
       merges.push(args);
       if (fx.mergeLost) {
@@ -344,6 +346,7 @@ async function run(
     env?: Record<string, string>;
     mergeExtra?: () => unknown;
     redScope?: () => unknown;
+    rebaseCheck?: (o: { from: string; head: string; base: string }) => unknown;
   } = {},
 ) {
   const { gh, merges, calls } = fakeGh(fx, opts.heads);
@@ -366,6 +369,7 @@ async function run(
     repoAt: () => fakeRepo(fx.repo),
     mergeExtra: opts.mergeExtra ?? (() => fx.mergeExtra ?? []),
     redScope: opts.redScope ?? (() => fx.scope ?? { classified: false, why: "no failed check is named" }),
+    rebaseCheck: opts.rebaseCheck ?? (() => { throw new Error("no rebase check in this spec"); }),
     env: opts.env ?? {},
   });
   return { result, merges, calls, sleeps, lines: lines.join("\n") };
@@ -785,7 +789,7 @@ describe("markerAtHead", () => {
   it("reads the result block a review marker carries", () => {
     expect(newestMarker({ kind: "review", head: HEAD, comments: [reviewed] })).toEqual({
       verdict: "pass", tier: "medium", checks: LOCAL_CHECKS,
-      results: { drift: "pass", typecheck: "pass", lint: "pass" },
+      results: { drift: "pass", typecheck: "pass", lint: "pass" }, named: SHORT,
     });
     const partial = newestMarker({
       kind: "review", head: HEAD,
@@ -795,7 +799,7 @@ describe("markerAtHead", () => {
       missing: ["typecheck", "spec:c/d.spec.ts"], extra: ["spec:a/b.spec.ts"], failed: ["lint"],
     });
     const bare = newestMarker({ kind: "review", head: HEAD, comments: [member(`<!-- review: pass @${SHORT} -->`)] });
-    expect(bare).toEqual({ verdict: "pass", checks: [], results: {} });
+    expect(bare).toEqual({ verdict: "pass", checks: [], results: {}, named: SHORT });
     expect(checksDiff(bare).missing).toEqual(LOCAL_CHECKS);
   });
   it("lets a later fail at the head void an earlier pass", () => {
@@ -1184,7 +1188,7 @@ describe("sync merges are checked, not named", () => {
     ]) {
       const held = await run({ ...into, ...pureSync(), comments: [conflictsOnly], ...shape });
       expect(held.merges).toEqual([]);
-      expect(held.lines).toContain("a tier in the review marker");
+      expect(held.lines).toContain(`needs the marker "<!-- review: pass @${SHORT} tier: `);
       const tiered = await run({ ...into, ...pureSync(), comments: [reviewed], ...shape });
       expect(tiered.merges[0][3]).toBe("--squash");
     }
@@ -1192,7 +1196,7 @@ describe("sync merges are checked, not named", () => {
   it("tiers a sync/ branch of another minor", async () => {
     const r = await run({ ...into, base: "release/0.30", ...pureSync("release/0.30"), comments: [conflictsOnly] });
     expect(r.merges).toEqual([]);
-    expect(r.lines).toContain("a tier in the review marker");
+    expect(r.lines).toContain(`needs the marker "<!-- review: pass @${SHORT} tier: `);
   });
   it("squashes and gates a sync/ PR into main like any PR", async () => {
     const r = await run({ base: "main", ...pureSync("main"), checks: pass, files: [".github/CODEOWNERS"] }, { base: "main" });
@@ -1268,7 +1272,7 @@ describe("a sync merge is compared with a clean merge of its parents", () => {
   it("tiers an evil merge (right name and parents, a change of its own in the tree), and still merges it as a merge", async () => {
     const untiered = await run({ ...into, ...pureSync(), mergeExtra: evil, comments: [conflictsOnly] });
     expect(untiered.merges).toEqual([]);
-    expect(untiered.lines).toContain("a tier in the review marker");
+    expect(untiered.lines).toContain(`needs the marker "<!-- review: pass @${SHORT} tier: `);
     const tiered = await run({ ...into, ...pureSync(), mergeExtra: evil, comments: [reviewed] });
     expect(tiered.merges[0][3]).toBe("--merge");
     const dry = await run({ ...into, ...pureSync(), mergeExtra: evil, comments: [reviewed] }, { dryRun: true });
@@ -1409,9 +1413,27 @@ describe("a PR into release/* behind its branch", () => {
     }
   });
   it("refuses when those commits touch a security path", async () => {
-    await held({ lackedFiles: ["Dockerfile"] }, "touch a security path (Dockerfile)");
+    await held({ lackedFiles: ["packages/server/src/redaction.ts"] }, "touch a security path (packages/server/src/redaction.ts)");
   });
-  it("refuses a high-tier PR behind its branch, whatever it lacks", async () => {
+  it("refuses when those commits touch an input of every spec: scripts/, examples/, a package.json, the root config", async () => {
+    for (const f of ["scripts/ci/x.mjs", "examples/storefront/a.malloy", "tsconfig.json"]) {
+      await held({ lackedFiles: [f] }, `touch an input of every spec (${f})`);
+    }
+    await held({ lackedFiles: ["packages/app/package.json"] }, "touch a lockfile (packages/app/package.json)");
+  });
+  it("refuses when those commits touch a spec its derived checks run", async () => {
+    const repo = { "packages/app/a.spec.ts": 'import { a } from "../sdk/src/a";' };
+    await held(
+      { repo, lackedFiles: ["packages/app/a.spec.ts"], comments: [reviewedAt("medium", ["packages/app/a.spec.ts"])] },
+      "touch a spec its checks run (packages/app/a.spec.ts)",
+    );
+  });
+  it("refuses when those commits touch any dependency manifest", async () => {
+    for (const lock of ["uv.lock", "packages/skills/pyproject.toml", "bun.lockb"]) {
+      await held({ lackedFiles: [lock] }, `touch a lockfile (${lock})`);
+    }
+  });
+  it("refuses a high-tier PR behind its branch, whatever it lacks: it rebases, and its review may carry", async () => {
     await held({ lackedFiles: ["README.md"], comments: [reviewedAt("high"), secReviewed], noPatch: files }, "the PR is high tier");
   });
   it("refuses when the files it lacks cannot be read", async () => {
@@ -1508,6 +1530,16 @@ describe("a red branch holds only the PRs it can involve", () => {
       "the red is macOS or Windows only (Cross Platform Tests / Platform: (windows-latest) server (2/4)), the PR touches OS-sensitive files (packages/server/src/service/query/r.ts), and it touches the failing specs' unit",
     );
   });
+  it("holds a PR that edits a failing spec on an OS-only red, whatever the matcher says", async () => {
+    const windows = {
+      classified: true, specs: ["src/service/query/q.spec.ts"], osOnly: true,
+      checks: ["Cross Platform Tests / Platform: (windows-latest) server (2/4)"],
+    };
+    await heldBy(
+      { files: ["packages/server/src/service/query/q.spec.ts"], repo: tree, comments: [reviewedAt("low", ["packages/server/src/service/query/q.spec.ts"])], scope: windows },
+      "the red is macOS or Windows only (Cross Platform Tests / Platform: (windows-latest) server (2/4)), and it touches a failing spec (packages/server/src/service/query/q.spec.ts)",
+    );
+  });
   it("lets the 0.28.6 Windows-only scripts red through to a server PR", async () => {
     const crlf = {
       classified: true, specs: ["scripts/release/review-cases.spec.ts"], osOnly: true,
@@ -1549,6 +1581,14 @@ describe("a clean sync merge the workflow checked merges with no marker", () => 
       expect(r.lines).toContain("or publisher/sync-checks passed from malloy-publisher-ci-evidence[bot]");
     }
   });
+  it("still needs the security review when the sync brings a security path, attested or not", async () => {
+    const secure = { ...into, ...pureSync(), files: ["README.md", "packages/server/src/redaction.ts"], statuses: [evidence()] };
+    const held = await run(secure);
+    expect(held.merges).toEqual([]);
+    expect(held.lines).toContain(`an agent security review marker "<!-- security-review: pass @${SHORT} -->" (security paths: packages/server/src/redaction.ts)`);
+    const reviewed = await run({ ...secure, comments: [member(`<!-- security-review: pass @${SHORT} -->`)] });
+    expect(reviewed.merges[0][3]).toBe("--merge");
+  });
   it("lets a marker decide when there is one: a fail at the head is not outvoted by the status", async () => {
     const r = await run({ ...into, ...pureSync(), statuses: [evidence()], comments: [member(`<!-- review: fail @${SHORT} -->`)] });
     expect(r.merges).toEqual([]);
@@ -1561,5 +1601,171 @@ describe("a clean sync merge the workflow checked merges with no marker", () => 
     expect(evil.merges).toEqual([]);
     const plain = await run({ ...into, statuses: [evidence()] });
     expect(plain.merges).toEqual([]);
+  });
+});
+
+describe("a review carried across a clean rebase", () => {
+  // The PR was reviewed at OLD, then rebased onto release/0.29 to HEAD.
+  const OLD_SHORT = OLD.slice(0, 10);
+  const at = (sha: string, body: string) => member(body.replaceAll(SHORT, sha));
+  const reviewedOld = at(OLD, `<!-- review: pass @${SHORT} tier: medium checks: ${ALWAYS_PASS} -->`);
+  const rerun = member(`<!-- review: pass @${HEAD} checks: ${ALWAYS_PASS} -->`);
+  const into = { base: "release/0.29", required: ["DCO"], checks: [dco], files: ["packages/sdk/src/a.ts"], comments: [reviewedOld, rerun] };
+  const clean = { samePatch: true, gained: ["packages/server/src/x.ts", "packages/server/src/redaction.ts", "README.md"] };
+  const asked: unknown[] = [];
+  const rebaseCheck = (r: unknown) => (o: unknown) => {
+    asked.push(o);
+    return r;
+  };
+  const heldWith = async (fx: Partial<Fixture>, r: unknown, why: string) => {
+    const out = await run({ ...into, ...fx }, { rebaseCheck: rebaseCheck(r) });
+    expect(out.merges).toEqual([]);
+    expect(out.lines).toContain(why);
+    return out;
+  };
+  it("merges on the earlier head's marker with the always-checks rerun here, and records it on the PR", async () => {
+    asked.length = 0;
+    const r = await run(into, { rebaseCheck: rebaseCheck(clean) });
+    expect(r.result.merged).toEqual([7]);
+    expect(asked).toEqual([{ from: OLD, head: HEAD, base: "release/0.29" }]);
+    expect(r.lines).toContain(`review carried from ${OLD_SHORT} across a clean rebase`);
+    expect(r.lines).toContain("drift, typecheck and lint rerun at this head");
+    const note = r.calls.find((c) => c[0] === "pr" && c[1] === "comment");
+    expect(note?.join(" ")).toContain(`Merged at ${HEAD}: review carried from ${OLD} across a clean rebase.`);
+    expect(note?.join(" ")).toContain("This note is not evidence");
+  });
+  it("reads nothing from a comment that says a review was carried: a forged one changes no decision", async () => {
+    const forged = member(`<!-- carried: review @${HEAD} from @${OLD} -->\nMerged at ${HEAD}: review carried from ${OLD} across a clean rebase.`);
+    for (const [comments, r] of [
+      [[forged, reviewedOld, rerun], { ...clean, samePatch: false }],
+      [[forged, rerun], clean],
+      [[forged, reviewedOld], clean],
+    ] as const) {
+      const out = await run({ ...into, comments: [...comments] }, { rebaseCheck: rebaseCheck(r) });
+      expect(out.merges).toEqual([]);
+      const without = await run({ ...into, comments: comments.filter((c) => c !== forged) }, { rebaseCheck: rebaseCheck(r) });
+      expect(out.lines.replace(/\s+/g, " ")).toBe(without.lines.replace(/\s+/g, " "));
+    }
+  });
+  it("counts the always-checks rerun only when it names the full head", async () => {
+    const shortRerun = member(`<!-- review: pass @${SHORT} checks: ${ALWAYS_PASS} -->`);
+    const out = await run({ ...into, comments: [reviewedOld, shortRerun] }, { rebaseCheck: rebaseCheck(clean) });
+    expect(out.merges).toEqual([]);
+    expect(out.lines).toContain("so drift, typecheck and lint must run again on this head");
+  });
+  it("needs the always-checks rerun at this head when the base moved by more than documentation, a security path included", async () => {
+    await heldWith({ comments: [reviewedOld] }, clean, "the base moved (packages/server/src/x.ts, packages/server/src/redaction.ts), so drift, typecheck and lint must run again on this head");
+    const docs = await run({ ...into, comments: [reviewedOld] }, { rebaseCheck: rebaseCheck({ samePatch: true, gained: ["docs/a.md", "README.md"] }) });
+    expect(docs.result.merged).toEqual([7]);
+    const failed = await heldWith(
+      { comments: [reviewedOld, member(`<!-- review: pass @${HEAD} checks: drift=pass,typecheck=fail,lint=pass -->`)] }, clean, "needs a tier in the review marker",
+    );
+    expect(failed.lines).not.toContain("carried from");
+  });
+  it("(a) refuses a rebase that changed the PR's own diff", async () => {
+    await heldWith({}, { ...clean, samePatch: false }, `no review carried: ${OLD_SHORT}: the rebase changed the PR's own diff`);
+  });
+  it("(b) refuses when the base gained a change to its files, its unit, a spec its checks run or an input of every spec", async () => {
+    await heldWith({}, { ...clean, gained: ["packages/sdk/src/a.ts"] }, "those commits touch files it touches");
+    await heldWith({}, { ...clean, gained: ["packages/sdk/src/b.ts"] }, "those commits touch its package (packages/sdk/src/b.ts)");
+    for (const f of ["tsconfig.json", "scripts/release/forward.mjs", "examples/storefront/x.malloy"]) {
+      await heldWith({}, { ...clean, gained: [f] }, `those commits touch an input of every spec (${f})`);
+    }
+    const repo = { "packages/app/a.spec.ts": 'import { a } from "../sdk/src/a";' };
+    const marker = at(OLD, `<!-- review: pass @${SHORT} tier: medium checks: ${ALWAYS_PASS},spec:packages/app/a.spec.ts=pass -->`);
+    await heldWith({ repo, comments: [marker, rerun] }, { ...clean, gained: ["packages/app/a.spec.ts"] }, "those commits touch a spec its checks run");
+  });
+  it("(b) refuses when the derived check list at the new head differs from the marker's", async () => {
+    const repo = { "packages/sdk/src/a.spec.ts": 'import { a } from "./a";' };
+    await heldWith({ repo }, clean, "the checks derived at the head differ from the marker's (spec:packages/sdk/src/a.spec.ts)");
+  });
+  it("(c) refuses when the base gained a lockfile or dependency manifest", async () => {
+    await heldWith({}, { ...clean, gained: ["bun.lock"] }, "those commits touch a lockfile (bun.lock)");
+  });
+  it("(d) carries a high-tier review only with the security review of the same earlier head", async () => {
+    const files = ["packages/server/src/service/governance/given.ts"];
+    const high = at(OLD, `<!-- review: pass @${SHORT} tier: high checks: ${ALWAYS_PASS} -->`);
+    const sec = at(OLD, `<!-- security-review: pass @${SHORT} -->`);
+    const elsewhere = { samePatch: true, gained: ["packages/sdk/src/b.ts", "packages/sdk/src/c.ts"] };
+    const ok = await run({ ...into, files, comments: [high, sec, rerun] }, { rebaseCheck: rebaseCheck(elsewhere) });
+    expect(ok.result.merged).toEqual([7]);
+    const noSec = await heldWith({ files, comments: [high, rerun] }, elsewhere, `no security review names ${HEAD} or ${OLD}`);
+    expect(noSec.lines).toContain("security-review: pass");
+    const atNew = await run({ ...into, files, comments: [high, rerun, member(`<!-- security-review: pass @${HEAD} -->`)] }, { rebaseCheck: rebaseCheck(elsewhere) });
+    expect(atNew.result.merged).toEqual([7]);
+    const prefix = await heldWith({ files, comments: [high, rerun, member(`<!-- security-review: pass @${OLD_SHORT} -->`)] }, elsewhere, `no security review names ${HEAD} or ${OLD}`);
+    expect(prefix.merges).toEqual([]);
+    const otherSec = await heldWith({ files, comments: [high, rerun, member(`<!-- security-review: pass @${P1} -->`)] }, elsewhere, "security-review: pass");
+    expect(otherSec.merges).toEqual([]);
+  });
+  it("refuses a carried marker whose tier is below the diff's, or that has none", async () => {
+    const files = ["packages/server/src/service/governance/given.ts"];
+    const elsewhere = { samePatch: true, gained: ["packages/sdk/src/b.ts"] };
+    const sec = at(OLD, `<!-- security-review: pass @${SHORT} -->`);
+    const low = at(OLD, `<!-- review: pass @${SHORT} tier: low checks: ${ALWAYS_PASS} -->`);
+    await heldWith({ files, comments: [low, sec, rerun] }, elsewhere, "the marker claims low, the diff needs high");
+  });
+  it("carries nothing from a head whose newest marker failed, or when the rebase cannot be read", async () => {
+    await heldWith({ comments: [reviewedOld, at(OLD, `<!-- review: fail @${SHORT} -->`), rerun] }, clean, `the marker "<!-- review: pass @${SHORT}`);
+    const out = await run(into, { rebaseCheck: () => { throw new Error("could not fetch it"); } });
+    expect(out.merges).toEqual([]);
+    expect(out.lines).toContain(`no review carried: ${OLD_SHORT}: could not fetch it`);
+  });
+  it("carries only from a marker naming a full sha, never a prefix", async () => {
+    asked.length = 0;
+    const out = await run({ ...into, comments: [member(`<!-- review: pass @${OLD_SHORT} tier: medium checks: ${ALWAYS_PASS} -->`), rerun] }, { rebaseCheck: rebaseCheck(clean) });
+    expect(out.merges).toEqual([]);
+    expect(asked).toEqual([]);
+  });
+  it("lets a review marker at the head decide, pass or fail, before any carry", async () => {
+    const failed = await run({ ...into, comments: [reviewedOld, member(`<!-- review: fail @${SHORT} -->`)] }, { rebaseCheck: rebaseCheck(clean) });
+    expect(failed.merges).toEqual([]);
+    expect(failed.lines).not.toContain("carried");
+  });
+});
+
+describe("rebaseCheck, on a real repository", () => {
+  const { mkdtempSync, writeFileSync } = require("node:fs") as typeof import("node:fs");
+  const { join } = require("node:path") as typeof import("node:path");
+  const { tmpdir } = require("node:os") as typeof import("node:os");
+  const { spawnSync } = require("node:child_process") as typeof import("node:child_process");
+  const origin = mkdtempSync(join(tmpdir(), "carry-origin-"));
+  const env = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
+  const sh = (dir: string, args: string[]) => {
+    const r = spawnSync("git", ["-C", dir, ...args], { encoding: "utf8", env });
+    if (r.status !== 0) throw new Error(r.stderr);
+    return r.stdout.trim();
+  };
+  const put = (f: string, text: string) => writeFileSync(join(origin, f), text);
+  sh(origin, ["init", "-q", "-b", "release/0.29"]);
+  sh(origin, ["config", "uploadpack.allowAnySHA1InWant", "true"]);
+  put("a.txt", "one\ntwo\nthree\n");
+  put("b.txt", "b\n");
+  sh(origin, ["add", "."]);
+  sh(origin, ["commit", "-qm", "base"]);
+  sh(origin, ["checkout", "-qb", "pr"]);
+  put("a.txt", "one\ntwo changed\nthree\n");
+  sh(origin, ["commit", "-qam", "pr"]);
+  const from = sh(origin, ["rev-parse", "HEAD"]);
+  sh(origin, ["checkout", "-q", "release/0.29"]);
+  put("b.txt", "b gained\n");
+  sh(origin, ["commit", "-qam", "gained"]);
+  sh(origin, ["checkout", "-q", "pr"]);
+  sh(origin, ["rebase", "-q", "release/0.29"]);
+  const head = sh(origin, ["rev-parse", "HEAD"]);
+  sh(origin, ["commit", "-q", "--amend", "-m", "pr", "--allow-empty"]);
+  put("a.txt", "one\ntwo  changed\nthree\n");
+  sh(origin, ["commit", "-qam", "whitespace only"]);
+  const spaced = sh(origin, ["rev-parse", "HEAD"]);
+  sh(origin, ["checkout", "-q", "release/0.29"]);
+  const clone = mkdtempSync(join(tmpdir(), "carry-clone-"));
+  sh(clone, ["init", "-q"]);
+  sh(clone, ["remote", "add", "origin", origin]);
+  const git = (args: string[], input?: string) => spawnSync("git", ["-C", clone, ...args], { encoding: "utf8", input, env });
+  it("reads a clean rebase as the same patch, and names what the base gained", () => {
+    expect(rebaseCheck({ from, head, base: "release/0.29", git })).toMatchObject({ samePatch: true, gained: ["b.txt"] });
+  });
+  it("reads a whitespace change as another patch", () => {
+    expect(rebaseCheck({ from, head: spaced, base: "release/0.29", git }).samePatch).toBe(false);
   });
 });
