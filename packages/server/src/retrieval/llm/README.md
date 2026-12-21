@@ -6,7 +6,7 @@ The provider layer: one interface for chat models (`ChatModel`) and one for embe
 
 It also holds what every call shares: retries and cooldown, JSON parsing of replies, credential files, the call budgets and concurrency pool, the index-time LLM cache, and vendor telemetry.
 
-It does not decide what to ask; the callers in [`../index/`](../index/README.md) and [`../search/`](../search/README.md) do, and the default instructions are in [`prompts/`](prompts/README.md). It does not resolve settings from the environment: `getLlmSettings` and `getEmbeddingSettings` in `src/config.ts` do, and [`../config.ts`](../config.ts) validates the `retrieval` block. The provider list itself is `settings/registry/provider_names.ts`. Operator docs: [docs/configuration.md, "Providers and the retrieval settings"](../../../../../docs/configuration.md#providers-and-the-retrieval-settings) and ["Credentials from a file"](../../../../../docs/configuration.md#credentials-from-a-file).
+It does not decide what to ask; the callers in [`../index/`](../index/README.md) and [`../search/`](../search/README.md) do, and the default instructions are in [`prompts/`](prompts/README.md). It does not resolve settings from the environment: `getLlmSettings` and `getEmbeddingSettings` in `src/config.ts` do,. The provider list itself is `settings/registry/provider_names.ts`. Operator docs: [docs/configuration.md, "Providers and the retrieval settings"](../../../../../docs/configuration.md#providers-and-the-retrieval-settings) and ["Credentials from a file"](../../../../../docs/configuration.md#credentials-from-a-file).
 
 ## Interface
 
@@ -40,7 +40,7 @@ Caching: [`chat_model_slot.ts`](chat_model_slot.ts) and `getEmbeddingProvider` c
 
 Concurrency and spend: `runPooled` bounds calls in flight to `retrieval.llm.concurrency`. `SyncRequestBudget` caps calls per index build (`maxCallsPerSync`); `LlmMeter` caps calls per `get_context` request (`maxCallsPerRequest`). [`llm_metrics.ts`](llm_metrics.ts) records calls, retries, tokens and JSON repairs with bounded labels.
 
-Dependencies in: `src/config.ts`, [`../config.ts`](../config.ts), `http_retry`, `telemetry`, `settings/registry/`, `storage/duckdb`. Dependencies out: [`../index/`](../index/README.md), [`../search/`](../search/README.md), [`../registry.ts`](../registry.ts), `src/config.ts`, `mcp/tools/search_database_schema_tool.ts`, `test_helpers/`.
+Dependencies in: `src/config.ts`, `http_retry`, `telemetry`, `settings/registry/`, `storage/duckdb`. Dependencies out: [`../index/`](../index/README.md), [`../search/`](../search/README.md), [`../registry.ts`](../registry.ts), `src/config.ts`, `mcp/tools/search_database_schema_tool.ts`, `test_helpers/`.
 
 ## Where to start reading
 

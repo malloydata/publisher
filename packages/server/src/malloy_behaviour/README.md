@@ -22,9 +22,6 @@ The findings cover:
   wrapping, `malloyToQuery`, `isIntrinsic` (`q4`, `q5`, `q6`, `q16`, `q18`).
 - Persistence: `#@ persist` ignored on a table-shaped source (`f3`).
 
-[`pending_advisories.spec.ts`](pending_advisories.spec.ts) holds `it.todo`
-placeholders for findings whose reproductions are not public yet.
-
 It does not hold the workarounds themselves; each header names where its
 workaround lives (for example `service/core/` annotation readers,
 `service/model/ir/`, `service/entities/`).
@@ -54,4 +51,3 @@ helper from `test_helpers/`. ESLint counts the directory as an adapter
 
 1. [`a14_motly_value_faults.spec.ts`](a14_motly_value_faults.spec.ts): a typical finding with an upstream issue.
 2. [`q4_prepared_query_givens.spec.ts`](q4_prepared_query_givens.spec.ts): a finding that names Publisher code to delete.
-3. [`pending_advisories.spec.ts`](pending_advisories.spec.ts): what is not public yet.
