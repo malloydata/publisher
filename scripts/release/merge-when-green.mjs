@@ -52,7 +52,7 @@
 //        it carries no tier; any difference is tiered and checked as above;
 //      - this repository's `release/<major>.<minor>` into `main`, the landing:
 //        main's required checks, every check on the branch's tip passed
-//        (its push run, the security scans and the nightly PLATFORM_CHECK
+//        (its push run, the security scans and the release gates' GATE_CHECKS
 //        among them), and an APPROVED review at the head by a member with write access who
 //        wrote, or co-authored, no commit on the branch, or, logged as an
 //        exception in docs/process-decisions.md on main, the maintainer's
@@ -144,8 +144,20 @@ export const LOCAL_CHECKS = ["drift", "typecheck", "lint"];
 /** The one CI check a PR into a release branch needs: the DCO App's. */
 export const DCO_CHECK = "DCO";
 
-/** The nightly macOS and Windows roll-up a landing needs on the branch's tip. */
+/** The nightly macOS and Windows roll-up (cross-platform-nightly.yml). A
+ * landing no longer needs it (GATE_CHECKS); kept for the callers that name it. */
 export const PLATFORM_CHECK = "Cross Platform Tests / Platform: (macOS, Windows)";
+
+/**
+ * The release gates' roll-ups a landing needs on the branch's tip: a dispatch
+ * of release-gates.yml on the branch, whose run the gates on the landing merge
+ * commit reuse, since it has the tip's tree (gate-reuse.mjs).
+ */
+export const GATE_CHECKS = [
+  "Gate (macOS, Windows) / Platform: (macOS, Windows)",
+  "Gate (main thread) / main-thread regression",
+  "Gate (upgrade) / upgrade test",
+];
 
 /**
  * The security scans. They run on each push to a release branch, not on its
@@ -846,16 +858,16 @@ export function behindRefusal({ gh, pinned, base, files, tier }) {
 
 /**
  * Every check on a landing's head, the release branch's tip, passed, and the
- * nightly macOS and Windows roll-up is among them. Checks the branch watcher
- * ignores are left out.
+ * release gates' roll-ups (GATE_CHECKS) are among them. Checks the branch
+ * watcher ignores are left out.
  */
 export function tipVerdict(checks) {
   const kept = (checks ?? []).filter((c) => !IGNORED.some((re) => re.test(c.name)));
   const v = checksVerdict(kept);
   if (v.state === "fail") return v;
   const scans = securityChecksVerdict(kept);
-  const platform = kept.some((c) => c.name === PLATFORM_CHECK) ? [] : [`${PLATFORM_CHECK} (not reported)`];
-  const missing = [...platform, ...(scans.state === "pending" ? scans.names : [])];
+  const gates = GATE_CHECKS.filter((n) => !kept.some((c) => c.name === n)).map((n) => `${n} (not reported)`);
+  const missing = [...gates, ...(scans.state === "pending" ? scans.names : [])];
   if (v.state === "pending" || missing.length) return { state: "pending", names: [...missing, ...v.names] };
   return v;
 }
@@ -878,8 +890,8 @@ function decideLanding({ gh, rules, pr, pinned, now, env }) {
     return {
       action: "wait",
       why: `${now.headRefName} at ${short} waits on ${tip.names.join("; ")}` +
-        (tip.names.some((n) => n.startsWith(PLATFORM_CHECK))
-          ? ` (dispatch it: gh workflow run cross-platform-nightly.yml --ref ${now.headRefName})`
+        (tip.names.some((n) => GATE_CHECKS.some((g) => n.startsWith(g)))
+          ? ` (dispatch them: gh workflow run release-gates.yml --ref ${now.headRefName})`
           : ""),
     };
   }

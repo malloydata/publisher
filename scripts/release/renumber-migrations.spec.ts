@@ -287,5 +287,13 @@ describe("renumber-migrations", () => {
     expect(text).toContain("checksums.ts does not name 0003_b");
     expect(text).toContain(".renumber-0002_c.tmp is left from a renumber");
     expect(text).toContain("git restore --");
+    // git restore leaves the untracked files the stopped run created: named.
+    expect(text).toContain(
+      "delete the files the renumber created (.renumber-0002_c.tmp, 0003_b.ts)",
+    );
+    // A hand edit in progress is told how to finish it instead.
+    expect(check.err.join("\n")).toContain(
+      "If you are adding or renaming a migration by hand",
+    );
   });
 });

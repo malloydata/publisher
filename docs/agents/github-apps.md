@@ -4,7 +4,10 @@ Agents that run the release process act through two GitHub Apps of their own, so
 maintainer's account means only the maintainer:
 
 - the **author App** pushes branches and opens pull requests;
-- the **reviewer App** posts review markers and comments, and merges into `release/*`, never `main`.
+- the **reviewer App** posts review comments and merges into `release/*`, never `main`. It posts no
+  review marker and no approval: only the maintainer's main session does (decision of 2026-12-21).
+  Adding the reviewer App as a poster is one reviewed decision that changes these docs and the
+  gate's trusted-author check together.
 
 Both are installed on `malloydata/publisher` and on the service repository. The release scripts use
 them only when `PUBLISHER_AGENT_IDENTITY=apps` is set in the agent's environment; unset, nothing
@@ -43,9 +46,11 @@ If you choose other names, put their slugs in
 Repository permissions only; every organization and account permission stays at **No access**.
 GitHub has no permission that allows commenting but not approving, or approving but not merging:
 `Pull requests: write` carries all three, and merging needs `Contents: write` as well. So the split
-between the two Apps is enforced by the rulesets (section 4) and by the scripts, which accept review
-markers only from the reviewer App (section 5); the permissions below are the least each App's work
-needs.
+between the two Apps is enforced by the rulesets (section 4) and by the scripts (section 5); the
+permissions below are the least each App's work needs. Only the maintainer's main session posts a
+review marker. With `PUBLISHER_AGENT_IDENTITY=apps` on, the gate (`trustedMarkerAuthor` in
+`identities.mjs`) still also trusts a marker from the reviewer App's bot, until a follow-up removes
+it; the App posts none.
 
 **Author App**
 
@@ -63,7 +68,7 @@ needs.
 | Permission      | Access         | Why                                                                                                                                                                                 |
 | --------------- | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Contents        | Read and write | Required to merge a pull request: GitHub has no merge-only permission. The rulesets confine it: it bypasses only `release-branches`, and only for pull requests, so it cannot push. |
-| Pull requests   | Read and write | Post review markers and review comments; merge into `release/*`.                                                                                                                    |
+| Pull requests   | Read and write | Post review comments (no markers); merge into `release/*`.                                                                                                                          |
 | Issues          | Read and write | Comment on issues (flake issues, the release tracking issue's digest) and set labels.                                                                                               |
 | Commit statuses | Read-only      | Read the required checks at the head before merging.                                                                                                                                |
 | Checks          | Read-only      | Read the check runs at the head, `DCO` among them.                                                                                                                                  |
@@ -211,10 +216,10 @@ In **Settings → Rules → Rulesets** of each repository:
   **If step 1 succeeds,** the role bypass covered the App, and this ruleset cannot confine it. Do
   not turn the switch on. Remove the reviewer App's bypass from `release-branches` and use the
   merge-queue design instead: the reviewer App drops to `Contents: read`, so it cannot push or merge
-  at all, and its only power is the review marker. `release/*` gets a merge queue and a required
-  `Review marker` check. Like `merge-queue-dco.yml`, a workflow on `merge_group` passes that check
-  only when the queued pull request's head carries a pass marker from the reviewer App or a
-  maintainer naming that head. The author App or the maintainer adds pull requests to the queue,
+  at all. `release/*` gets a merge queue and a required `Review marker` check. Like
+  `merge-queue-dco.yml`, a workflow on `merge_group` passes that check only when the queued pull
+  request's head carries a pass marker naming that head from the maintainer, who alone posts
+  markers. The author App or the maintainer adds pull requests to the queue,
   and GitHub merges them. That needs the new workflow and a `merge-when-green.mjs` that enqueues
   instead of merging; neither is built yet.
 
@@ -243,7 +248,8 @@ then registered by someone else); all of it public anyway, and never an App id. 
 in an agent's environment, [`identities.mjs`](../../scripts/release/identities.mjs) gives the scripts:
 
 - **Review markers** count only from the reviewer App's bot or a listed maintainer, matched by id
-  (`trustedMarkerAuthor`). REST names the bot `<slug>[bot]`, which no person can register; GraphQL
+  (`trustedMarkerAuthor`). Only the maintainer's main session posts one; the App posts none, and a
+  follow-up removes its bot from this check. REST names the bot `<slug>[bot]`, which no person can register; GraphQL
   and `gh pr view --json` name it `<slug>`, which a person can register, so that form counts only
   when the author is a `Bot`. `prComments(gh, pr)` reads a pull request's comments with that type and each author's id.
   The App's comments carry the association `CONTRIBUTOR`, not `MEMBER`, so a check that requires a

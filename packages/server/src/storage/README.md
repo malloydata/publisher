@@ -1,0 +1,48 @@
+<!--
+Copyright (c) Credible Data Inc.
+SPDX-License-Identifier: MIT
+-->
+
+# storage
+
+## Purpose
+
+The catalog store (`publisher.db`, or a Postgres catalog): environments, packages, connections,
+versions, materializations and their runs, secrets. It owns its port and its drivers; the domain
+reaches it through the port, never a driver. What the store holds is
+[`docs/local-state.md`](../../../../docs/local-state.md); its migrations,
+[`docs/migrations.md`](../../../../docs/migrations.md).
+
+## Interface
+
+**Public files:** `DatabaseInterface.ts`, `StorageManager.ts`, `catalog_driver.ts` and `mappers/`.
+
+- [`DatabaseInterface.ts`](./DatabaseInterface.ts): the port. `ResourceRepository` and the
+  materialization, version-contract and statement-handle interfaces, and their records.
+- [`StorageManager.ts`](./StorageManager.ts): `StorageManager`, which opens the store, runs the
+  migrations, and sweeps interrupted materialization runs.
+- [`catalog_driver.ts`](./catalog_driver.ts): `CatalogDriver` and `CatalogQueries`, the statements
+  a driver runs.
+- [`mappers/`](./mappers): a record turned into the API's shape, the only part controllers and
+  routes may read (R13).
+
+## Domain model
+
+A **record** ([`records/`](./records)) is the store's own shape of a row, not the API's (R14).
+Rows that carry a secret keep it in the `secrets` table ([`secrets.ts`](./secrets.ts)) as plain
+JSON, in a column named `ciphertext` with a null `key_id`: nothing is encrypted yet, so protect the
+catalog as you would the credentials it holds. Rows that change concurrently carry a `revision` ([`revision.ts`](./revision.ts)).
+
+## Architecture
+
+- [`duckdb/`](./duckdb) and [`postgres/`](./postgres): the two drivers and their repositories.
+- [`migrations/`](./migrations): numbered schema migrations; a security path.
+- [`catalog_shape.ts`](./catalog_shape.ts) checks a store's tables against the expected shape;
+  [`unusable_store.ts`](./unusable_store.ts) recreates one the server cannot use, when configured.
+- Below the domain (layer 11 of `docs/design/server-structure.md`); R14 keeps the API types out of all but `mappers/`.
+
+## Where to start reading
+
+1. [`DatabaseInterface.ts`](./DatabaseInterface.ts)
+2. [`StorageManager.ts`](./StorageManager.ts)
+3. [`duckdb/`](./duckdb)

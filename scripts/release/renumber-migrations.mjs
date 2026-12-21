@@ -154,7 +154,38 @@ export function findListingProblems(dir, entries) {
   return problems;
 }
 
-const RESTORE = `Restore the directory to what git holds (git restore -- ${MIGRATIONS_PATH}), delete any .renumber-*.tmp file there, and run again.`;
+/**
+ * How to undo a renumber that stopped part way: `git restore` brings back the
+ * old names and lists, but leaves the files the run created, which git does
+ * not track, so those are named to delete.
+ */
+function restoreAdvice(created) {
+  return `Restore the directory to what git holds (git restore -- ${MIGRATIONS_PATH}), delete ${created.length > 0 ? `the files the renumber created (${created.join(", ")})` : "any .renumber-*.tmp file there"}, and run again.`;
+}
+
+/**
+ * What to do when the lists and the files disagree on a fresh run. A renumber
+ * that stopped part way leaves that state, and so does a migration being added
+ * by hand, which a restore would discard, so both ways out are named.
+ */
+function listingAdvice(root) {
+  let untracked = [];
+  try {
+    untracked = git(
+      ["ls-files", "--others", "--exclude-standard", "--", MIGRATIONS_PATH],
+      root,
+    )
+      .split("\n")
+      .filter(Boolean)
+      .map((f) => path.basename(f));
+  } catch {
+    // Not a git checkout: the advice below still holds.
+  }
+  return [
+    `If a renumber stopped part way: ${restoreAdvice(untracked)}`,
+    "If you are adding or renaming a migration by hand, make index.ts and checksums.ts name exactly the migration files instead; a restore would discard that work.",
+  ].join("\n");
+}
 
 /**
  * The renames that give every migration not in `baseFiles` the numbers after
@@ -351,7 +382,7 @@ export function run(argv, cwd = process.cwd()) {
       "store migrations are misnumbered:",
       ...problems.map((p) => `  ${p}`),
       listing.length > 0
-        ? RESTORE
+        ? listingAdvice(root)
         : "The agent merging into the release branch runs `node scripts/release/renumber-migrations.mjs` to fix it (docs/release-process.md).",
     );
     return { code: 1, out, err };
@@ -361,7 +392,7 @@ export function run(argv, cwd = process.cwd()) {
     err.push(
       "refused: index.ts, checksums.ts and the migration files disagree, as a renumber that stopped part way leaves them:",
       ...listing.map((p) => `  ${p}`),
-      RESTORE,
+      listingAdvice(root),
     );
     return { code: 2, out, err };
   }
@@ -427,16 +458,23 @@ export function run(argv, cwd = process.cwd()) {
   // the run before any file moves.
   const indexPath = path.join(dir, "index.ts");
   const index = rewriteIndex(fs.readFileSync(indexPath, "utf8"), moves);
+  // Every file this run creates, so a stop names exactly what to delete.
+  const created = new Set();
   try {
     // Two passes, so one move never lands on a name another is leaving.
     const staged = moves.map((m) => {
       const tmp = path.join(dir, `.renumber-${m.from}.tmp`);
       const source = fs.readFileSync(path.join(dir, `${m.from}.ts`), "utf8");
+      created.add(path.basename(tmp));
       fs.writeFileSync(tmp, source.replace(ID_FIELD, `$1${m.toNumber}`));
       fs.rmSync(path.join(dir, `${m.from}.ts`));
       return { ...m, tmp };
     });
-    for (const m of staged) fs.renameSync(m.tmp, path.join(dir, `${m.to}.ts`));
+    for (const m of staged) {
+      created.add(`${m.to}.ts`);
+      fs.renameSync(m.tmp, path.join(dir, `${m.to}.ts`));
+      created.delete(path.basename(m.tmp));
+    }
     fs.writeFileSync(indexPath, index);
     const checksumsPath = path.join(dir, "checksums.ts");
     fs.writeFileSync(
@@ -446,7 +484,12 @@ export function run(argv, cwd = process.cwd()) {
       ),
     );
   } catch (e) {
-    err.push(`renumbering stopped part way: ${e.message}`, RESTORE);
+    err.push(
+      `renumbering stopped part way: ${e.message}`,
+      restoreAdvice(
+        [...created].filter((f) => fs.existsSync(path.join(dir, f))),
+      ),
+    );
     return { code: 1, out, err };
   }
 

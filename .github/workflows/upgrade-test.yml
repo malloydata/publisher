@@ -11,8 +11,8 @@
 # and reads no warehouse: a throwaway Postgres in the runner's Docker is the
 # source warehouse.
 #
-# - workflow_call: release-gates.yml runs it on main as it moves, as a release
-#   gate, from npm's `latest`, and marks the commit it tested
+# - workflow_call: release-gates.yml runs it on a release candidate (`ref`),
+#   as a release gate, from npm's `latest`, and marks the commit it tested
 #   (publisher/upgrade). The gate passes no `from`, so a gate run always tests
 #   the upgrade users will make.
 # - workflow_dispatch: run it by hand on any ref, from npm's `latest` or from a
@@ -20,7 +20,7 @@
 # - push to a minor's release branch (release/<x.y>): the gate on the branch,
 #   from npm's `latest`, with `--target x.y.0`, so the downgrade reads every
 #   plan up to that minor. Nothing is marked (only main is), and nothing is
-#   reused; its paths-ignore is release-gates.yml's. When branch CI moves into
+#   reused; its paths-ignore is the one release-gates.yml's push trigger had. When branch CI moves into
 #   one workflow (#2912), this trigger becomes a job there calling this file.
 #
 # store-migrations.yml runs the same test on a pull request that changes the
@@ -33,6 +33,11 @@ on:
     inputs:
       from:
         description: "Released server version to upgrade from; empty is npm's latest"
+        type: string
+        required: false
+        default: ""
+      ref:
+        description: "The commit to check out and upgrade to; empty is the caller's github.sha. release-gates.yml passes the commit it gates."
         type: string
         required: false
         default: ""
@@ -83,6 +88,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - name: Setup Node.js
         uses: actions/setup-node@v4

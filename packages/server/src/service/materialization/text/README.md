@@ -16,6 +16,9 @@ serving [`../serve/`](../serve/README.md). It never runs SQL.
 
 ## Interface
 
+**Public files:** none; outside code enters through the parent module's public
+files.
+
 Inside `materialization/`, `plan/`, `run/`, `serve/` and the facade import
 these files directly. Outside, rule R10 allows only `index.ts` and `domain/`;
 the one exception is `SourceMap` and `sourceChain` from

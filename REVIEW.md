@@ -41,7 +41,11 @@ If nothing produces it, or a guard already handles it, drop it. Say what the cod
 checks the fixes. It reads each earlier finding against the code now, and comments only on lines
 changed since the last review, with no nits. A fix that is incomplete, or that breaks something
 elsewhere, is a finding on the changed line, naming where it breaks. A line the earlier review read and did not comment on gets no
-comment now.
+comment now. A delta review by the release process's reviewer agent also classifies its round in
+one line of its summary, `Round counts: yes|no (<why>)`, and a `no` lists the code changes it relies
+on. A round counts toward the two-round limit unless every changed line is docs, comments or specs,
+or the reviewer names each code change and why it only narrows behavior (fails closed); a change to
+a gate's decision always counts (`pr-review`).
 
 **Every finding is an inline comment** on the line where the fix goes. That includes an
 architecture, design, security or rollout finding: put it on the line that would change, not
@@ -54,6 +58,10 @@ in the review body, with the file and line.
 Walk these in this order on every first review, so two reviews of the same change look at the
 same things. Each bullet starts with what in the diff calls for it; skip an item only when the
 change has nothing it applies to.
+
+A pull request that moves files or restructures modules follows
+[Changing the structure](docs/design/server-structure.md#changing-the-structure): guards first,
+split by domain under CodeRabbit's 100-file limit, generated moves apart from hand edits.
 
 Publisher runs three ways. A finding names the mode it affects, and judges cost at the size that
 mode runs at.

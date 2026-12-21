@@ -13,6 +13,9 @@ answer, and under which collation, is decided in [`../serve/`](../serve/README.m
 
 ## Interface
 
+**Public files:** none; outside code enters through the parent module's public
+files.
+
 Nothing outside `materialization/` imports this directory (rule R10). Inside:
 
 | Module                | Exports used outside this directory                                                                                                         | Called by                                                                                                                                                                |

@@ -21,8 +21,8 @@
 #   uses path, fs, child_process, os or process.platform, specs that split on
 #   newlines (docs/release-process.md, "Windows hazards").
 #
-# The runs against main are release-gates.yml's, which mark the commit they
-# tested (publisher/cross-platform) so the release can choose a commit that
+# The runs against main are release-gates.yml's, dispatched on a release
+# candidate, which mark the commit they tested (publisher/cross-platform) so the release can choose a commit that
 # passed. Nothing here is a required check.
 
 name: Cross Platform (macOS, Windows)
