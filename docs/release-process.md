@@ -544,7 +544,10 @@ builds the same report for a patch on `main`. It opens with **Flagged for the ma
 (from `--exception`, and the ledger's `waivers` with `--ledger`). The maintainer reads that section
 rather than every diff. Then come the PRs (security-path, then surface, then the rest, each with its
 review marker's verdict, tier and checks), reverts, fix-forwards and sync merges, migrations with
-their final numbers, changesets and upgrade rows, and the CI runs and gate marks on the tip. It reads
+their final numbers, changesets and upgrade rows, and the CI runs and gate marks on the tip (a
+patch reads the commit statuses the gates post on `main`; off `main` the gates post none, so a
+release branch reads the `gate-marks` record of the newest gate run on its tip, trusted only when
+it names the tip's tree). It reads
 the merge guard's markers (`markers.mjs`), from the same authors: a PR needs a passing
 `<!-- review: … -->` marker naming its merged head, and a security-path PR a passing
 `<!-- security-review: … -->` one. A sync merge is recognised by its `sync/<minor>-<main sha10>` name
@@ -700,7 +703,7 @@ once, labels the issue `needs-info`, and closes it after 14 days without a reply
    step, `sync-release-branch`, runs `node scripts/release/sync-release-branch.mjs <minor>` once the
    patch is confirmed. It branches `sync/<minor>-<main's sha10>` from `release/<minor>`, merges
    `origin/main` into it with `git merge --no-ff` (never a rebase), runs
-   `renumber-migrations.mjs --base origin/main`, `bun run test:drift` and `bun run typecheck`,
+   `renumber-migrations.mjs` with that main commit as `--base`, `bun run test:drift` and `bun run typecheck`,
    pushes with an explicit refspec, and opens a PR into `release/<minor>` titled `chore(release):
 merge main (<patch version>) into release/<minor>`. The body says what the gates will: it is
    marked "clean merge, no review needed" only when the merge commit is the clean merge of its
@@ -709,11 +712,14 @@ merge main (<patch version>) into release/<minor>`. The body says what the gates
    (`git diff <merge-tree> HEAD`). On a conflict the script stops (exit 4) and leaves the
    conflicted merge in the working tree; the agent resolves and stages it and runs the script again
    with `--finish`, which refuses unless `MERGE_HEAD` is still the main commit the sync started
-   from, and that PR also lists the conflicted files. The
+   from, and that PR also lists the conflicted files. The script keeps its state until the PR is
+   open, so a failure at any later step (the renumber, the commit, a check, the push, the PR) is
+   resumed with `--finish`; a new start is refused while one is in progress, and a start for a main
+   commit whose sync PR is open reports that PR. The
    step is done with the PR's number (`ledger.mjs done sync-release-branch --pr <n>`). The script
    refuses to start while the repository's `allow_merge_commit` setting is off, and its branch has
    no upstream. A fix to a sync goes in the merge commit itself, amended before the first push
-   (`git commit --amend --no-edit`), then `git push origin HEAD:refs/heads/<branch>`: a second
+   (`git commit --amend --no-edit`), then `--finish`, which checks, pushes and opens the PR: a second
    commit makes the PR something other than a merge of `main`, so it is reviewed and squashed like
    any PR. A renumber also makes the head differ from the clean merge, so that PR is reviewed like a
    resolution.

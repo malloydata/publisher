@@ -12,8 +12,10 @@
 // the merging agent runs this after each merge into `release/<minor>` and
 // after `main` is merged in (docs/release-process.md).
 //
-// `--check` reports a number two migrations share, a number skipped, and a
-// file whose `id` disagrees with its name, and exits 1 if there is one. It
+// `--check` reports a number two migrations share, a number skipped, a file
+// whose `id` disagrees with its name, and an `index.ts` or `checksums.ts` that
+// names a migration with no file or misses one (or a `.renumber-*.tmp` left
+// behind: a renumber that stopped part way), and exits 1 if there is one. It
 // reads only the working tree, so it runs in `bun run test:drift`.
 //
 // Without `--check` it renumbers the migrations that are not on the base to
@@ -25,7 +27,9 @@
 // `--base origin/main`, so the release branch's migrations follow main's. It
 // never moves a migration that any `v*` tag holds: it fetches the tags from
 // `origin` first, and refuses (exit 2) when one would move or when no tag
-// holds a migration.
+// holds a migration. A `--base` git cannot resolve is refused, never read as
+// a base with no migrations. It refuses (exit 2) to start on a directory a
+// stopped renumber left, and says how to restore it from git.
 // It does not stage or commit.
 
 import { execFileSync } from "node:child_process";
@@ -95,6 +99,63 @@ export function findProblems(entries) {
   return problems;
 }
 
+const TMP_FILE = /^\.renumber-.*\.tmp$/;
+
+/**
+ * Where `index.ts` and `checksums.ts` disagree with the migration files, and
+ * any temporary file a renumber left: the marks of a renumber that stopped
+ * part way (or of a hand edit). Numbering alone can look right in that state.
+ */
+export function findListingProblems(dir, entries) {
+  const problems = [];
+  const files = new Set(entries.map((e) => e.label));
+  for (const file of fs.readdirSync(dir)) {
+    if (TMP_FILE.test(file)) problems.push(`${file} is left from a renumber`);
+  }
+  const compare = (what, named) => {
+    for (const label of named) {
+      if (!files.has(label))
+        problems.push(`${what} names ${label}, which has no file`);
+    }
+    for (const label of files) {
+      if (!named.has(label)) problems.push(`${what} does not name ${label}`);
+    }
+  };
+  const read = (file) => {
+    try {
+      return fs.readFileSync(path.join(dir, file), "utf8");
+    } catch {
+      problems.push(`${file} is missing`);
+      return null;
+    }
+  };
+  const index = read("index.ts");
+  if (index !== null) {
+    compare(
+      "index.ts",
+      new Set(
+        index
+          .split("\n")
+          .map((l) => IMPORT_LINE.exec(l.trim())?.[2])
+          .filter(Boolean),
+      ),
+    );
+  }
+  const checksums = read("checksums.ts");
+  if (checksums !== null) {
+    const start = checksums.indexOf(CHECKSUMS_OPEN);
+    const end = start === -1 ? -1 : checksums.indexOf("\n};", start);
+    const body = start === -1 || end === -1 ? "" : checksums.slice(start, end);
+    compare(
+      "checksums.ts",
+      new Set([...body.matchAll(/"(\d{4}_[a-z0-9_]+)":/g)].map((m) => m[1])),
+    );
+  }
+  return problems;
+}
+
+const RESTORE = `Restore the directory to what git holds (git restore -- ${MIGRATIONS_PATH}), delete any .renumber-*.tmp file there, and run again.`;
+
 /**
  * The renames that give every migration not in `baseFiles` the numbers after
  * the base's highest, in (number, name) order: `[{ from, to, toNumber }]`,
@@ -127,7 +188,7 @@ export function planRenumber(entries, baseFiles) {
   return moves;
 }
 
-/** The migration files `ref` holds, or none when `ref` has no such directory. */
+/** The migration files `ref` (a resolved commit) holds, or none when it has no such directory. */
 function filesAt(root, ref) {
   try {
     return git(["ls-tree", "--name-only", `${ref}:${MIGRATIONS_PATH}`], root)
@@ -276,7 +337,8 @@ export function run(argv, cwd = process.cwd()) {
   const root = git(["rev-parse", "--show-toplevel"], cwd).trim();
   const dir = path.join(root, MIGRATIONS_PATH);
   const entries = scanMigrations(dir);
-  const problems = findProblems(entries);
+  const listing = findListingProblems(dir, entries);
+  const problems = [...findProblems(entries), ...listing];
 
   if (check) {
     if (problems.length === 0) {
@@ -288,16 +350,33 @@ export function run(argv, cwd = process.cwd()) {
     err.push(
       "store migrations are misnumbered:",
       ...problems.map((p) => `  ${p}`),
-      "The agent merging into the release branch runs `node scripts/release/renumber-migrations.mjs` to fix it (docs/release-process.md).",
+      listing.length > 0
+        ? RESTORE
+        : "The agent merging into the release branch runs `node scripts/release/renumber-migrations.mjs` to fix it (docs/release-process.md).",
     );
     return { code: 1, out, err };
   }
 
+  if (listing.length > 0) {
+    err.push(
+      "refused: index.ts, checksums.ts and the migration files disagree, as a renumber that stopped part way leaves them:",
+      ...listing.map((p) => `  ${p}`),
+      RESTORE,
+    );
+    return { code: 2, out, err };
+  }
   if (problems.length === 0) {
     out.push("nothing to renumber");
     return { code: 0, out, err };
   }
   const base = baseIndex === -1 ? defaultBase(root) : argv[baseIndex + 1];
+  // A ref git cannot resolve is refused, never read as a base with no migrations.
+  try {
+    git(["rev-parse", "--verify", "--quiet", `${base}^{commit}`], root);
+  } catch {
+    err.push(`refused: --base ${base} is not a commit here`);
+    return { code: 2, out, err };
+  }
   let moves;
   try {
     moves = planRenumber(entries, new Set(filesAt(root, base)));
@@ -344,28 +423,32 @@ export function run(argv, cwd = process.cwd()) {
     return { code: 2, out, err };
   }
 
-  // Two passes, so one move never lands on a name another is leaving.
-  const staged = moves.map((m) => {
-    const tmp = path.join(dir, `.renumber-${m.from}.tmp`);
-    const source = fs.readFileSync(path.join(dir, `${m.from}.ts`), "utf8");
-    fs.writeFileSync(tmp, source.replace(ID_FIELD, `$1${m.toNumber}`));
-    fs.rmSync(path.join(dir, `${m.from}.ts`));
-    return { ...m, tmp };
-  });
-  for (const m of staged) fs.renameSync(m.tmp, path.join(dir, `${m.to}.ts`));
-
+  // index.ts is rewritten in memory first, so a list it cannot parse stops
+  // the run before any file moves.
   const indexPath = path.join(dir, "index.ts");
-  fs.writeFileSync(
-    indexPath,
-    rewriteIndex(fs.readFileSync(indexPath, "utf8"), moves),
-  );
-  const checksumsPath = path.join(dir, "checksums.ts");
-  fs.writeFileSync(
-    checksumsPath,
-    rewriteChecksums(fs.readFileSync(checksumsPath, "utf8"), moves, (label) =>
-      fileChecksum(dir, `${label}.ts`),
-    ),
-  );
+  const index = rewriteIndex(fs.readFileSync(indexPath, "utf8"), moves);
+  try {
+    // Two passes, so one move never lands on a name another is leaving.
+    const staged = moves.map((m) => {
+      const tmp = path.join(dir, `.renumber-${m.from}.tmp`);
+      const source = fs.readFileSync(path.join(dir, `${m.from}.ts`), "utf8");
+      fs.writeFileSync(tmp, source.replace(ID_FIELD, `$1${m.toNumber}`));
+      fs.rmSync(path.join(dir, `${m.from}.ts`));
+      return { ...m, tmp };
+    });
+    for (const m of staged) fs.renameSync(m.tmp, path.join(dir, `${m.to}.ts`));
+    fs.writeFileSync(indexPath, index);
+    const checksumsPath = path.join(dir, "checksums.ts");
+    fs.writeFileSync(
+      checksumsPath,
+      rewriteChecksums(fs.readFileSync(checksumsPath, "utf8"), moves, (label) =>
+        fileChecksum(dir, `${label}.ts`),
+      ),
+    );
+  } catch (e) {
+    err.push(`renumbering stopped part way: ${e.message}`, RESTORE);
+    return { code: 1, out, err };
+  }
 
   for (const m of moves) out.push(`renumbered ${m.from} -> ${m.to}`);
   for (const m of moves) {
@@ -381,7 +464,8 @@ export function run(argv, cwd = process.cwd()) {
       out.push(`  ${m.from} is still named in: ${mentions.join(", ")}`);
     }
   }
-  const left = findProblems(scanMigrations(dir));
+  const after = scanMigrations(dir);
+  const left = [...findProblems(after), ...findListingProblems(dir, after)];
   if (left.length > 0) {
     err.push(
       "still misnumbered after renumbering:",

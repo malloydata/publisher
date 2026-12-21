@@ -249,4 +249,43 @@ describe("renumber-migrations", () => {
       "0003_on_release_branch",
     ]);
   });
+  it("refuses a --base git cannot resolve, and changes nothing", () => {
+    const r = repository();
+    r.write(["0001_a"]);
+    r.commit("base");
+    r.git("tag", "v0.1.0");
+    r.write(["0001_a", "0002_z", "0002_b"]);
+    r.commit("merge");
+    const result = run(["--base", "origin/mian"], r.root);
+    expect(result.code).toBe(2);
+    expect(result.err.join("\n")).toContain(
+      "--base origin/mian is not a commit here",
+    );
+    expect(labels(r.dir)).toEqual(["0001_a", "0002_b", "0002_z"]);
+  });
+
+  it("reports a renumber that stopped part way instead of finding nothing to do", () => {
+    const r = repository();
+    r.write(["0001_a", "0002_b"]);
+    r.commit("base");
+    // The file moved, but index.ts and checksums.ts still name the old label.
+    rmSync(path.join(r.dir, "0002_b.ts"));
+    writeFileSync(
+      path.join(r.dir, "0003_b.ts"),
+      readFileSync(path.join(r.dir, "0001_a.ts"), "utf8").replace(
+        "id: 1",
+        "id: 3",
+      ),
+    );
+    writeFileSync(path.join(r.dir, ".renumber-0002_c.tmp"), "");
+    const check = run(["--check"], r.root);
+    expect(check.code).toBe(1);
+    const again = run([], r.root);
+    expect(again.code).toBe(2);
+    const text = again.err.join("\n");
+    expect(text).toContain("index.ts names 0002_b, which has no file");
+    expect(text).toContain("checksums.ts does not name 0003_b");
+    expect(text).toContain(".renumber-0002_c.tmp is left from a renumber");
+    expect(text).toContain("git restore --");
+  });
 });

@@ -3,7 +3,13 @@
 
 import { afterEach, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { CLEAN, prBody, RESOLVED, run } from "./sync-release-branch.mjs";
@@ -58,6 +64,8 @@ function repository({
   git(root, "clone", "-q", origin, work);
   configure(work);
   const ghCalls: string[][] = [];
+  /** The PR `gh pr list` finds open from the sync branch, and whether `gh pr create` fails. */
+  const gh = { open: "", createFails: false };
   const io = {
     cwd: work,
     sh: (cmd: string, args: string[]) => {
@@ -70,13 +78,15 @@ function repository({
     },
     gh: (args: string[]) => {
       if (args[0] === "api") return `${allowMergeCommit}\n`;
+      if (args[0] === "pr" && args[1] === "list") return `${gh.open}\n`;
       ghCalls.push(args);
+      if (gh.createFails) throw new Error("gh: HTTP 502");
       return "https://github.com/owner/repo/pull/9\n";
     },
     checks: [["git", ["status", "--short"]]] as [string, string[]][],
   };
   const flag = (args: string[], name: string) => args[args.indexOf(name) + 1];
-  return { origin, work, git, io, ghCalls, flag };
+  return { origin, work, git, io, ghCalls, flag, gh };
 }
 
 describe("sync-release-branch", () => {
@@ -106,6 +116,37 @@ describe("sync-release-branch", () => {
     expect(r.flag(args, "--body")).not.toContain(RESOLVED);
     expect(r.flag(args, "--body")).toContain("never a squash");
     expect(r.flag(args, "--body")).not.toContain("conflicts:");
+  });
+
+  it("keeps its state until the PR is open, so --finish resumes after a failed commit or a failed PR create", () => {
+    const r = repository({ conflict: false });
+    const statePath = path.join(r.work, ".git", "sync-release-branch.json");
+    // The commit fails (a signing failure, say): the merge stays staged.
+    r.git(r.work, "config", "commit.gpgsign", "true");
+    r.git(r.work, "config", "gpg.program", "false");
+    const failed = run(["0.30"], r.io);
+    expect(failed.code).toBe(1);
+    expect(failed.message).toContain("--finish");
+    expect(existsSync(statePath)).toBe(true);
+    // A fresh start is refused while that sync is in progress.
+    expect(run(["0.30"], r.io).message).toContain("a sync is in progress");
+    r.git(r.work, "config", "commit.gpgsign", "false");
+
+    // The push succeeds and the PR create fails: --finish opens it.
+    r.gh.createFails = true;
+    expect(run(["0.30", "--finish"], r.io).code).toBe(1);
+    expect(existsSync(statePath)).toBe(true);
+    r.gh.createFails = false;
+    const finished = run(["0.30", "--finish"], r.io);
+    expect(finished.code).toBe(0);
+    expect(finished.message).toContain(CLEAN);
+    expect(existsSync(statePath)).toBe(false);
+
+    // Run again for the same main commit: its open PR is reported, not recreated.
+    r.gh.open = "https://github.com/owner/repo/pull/9";
+    const again = run(["0.30"], r.io);
+    expect(again).toMatchObject({ code: 0, url: r.gh.open });
+    expect(again.message).toContain("already open");
   });
 
   it("--dry-run reports the conflict and changes nothing", () => {

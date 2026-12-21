@@ -13,9 +13,10 @@
 // squashed. It fetches, branches `sync/<minor>-<main's sha10>` from
 // `origin/release/<minor>` (no upstream), and merges `origin/main` into it
 // with `git merge --no-ff` (never a rebase). On a clean merge it runs
-// renumber-migrations.mjs with `--base origin/main`, whose changes join the
+// renumber-migrations.mjs with main's commit as `--base`, whose changes join the
 // merge commit, so the PR has one commit of its own: a merge whose second
-// parent is main. Then `bun run test:drift` and `bun run typecheck`, a push
+// parent is main (the renumber's base is that main commit, never a ref that
+// moved since). Then `bun run test:drift` and `bun run typecheck`, a push
 // with an explicit refspec, and a PR into `release/<minor>` titled
 // `chore(release): merge main (<version>) into release/<minor>`.
 //
@@ -31,6 +32,12 @@
 // on the sync branch, which checks that MERGE_HEAD is still the main commit
 // the sync started from, renumbers, commits the merge and goes on as above;
 // that PR's body also lists the conflicted files on a `conflicts:` line.
+//
+// The sync's state (in the git dir) is kept from the merge until its PR is
+// open, so a failure at any later step (the renumber, the commit, a check,
+// the push, `gh pr create`) is resumed with `--finish`, which skips what is
+// done. A new start is refused while one is in progress, and a start for a
+// main commit whose sync PR is already open reports that PR.
 //
 // `--version` defaults to the newest `v*` tag on `origin/main`. `--dry-run`
 // reports whether the merge is clean (`git merge-tree`) and changes nothing.
@@ -119,7 +126,7 @@ export function prBody({
   if (renumbered.length > 0) {
     lines.push(
       "",
-      "Migrations renumbered after the merge (`renumber-migrations.mjs --base origin/main`):",
+      `Migrations renumbered after the merge (\`renumber-migrations.mjs --base ${mainSha.slice(0, 10)}\`, main's commit):`,
       "",
       ...renumbered.map((l) => `- ${l.replace(/^renumbered /, "")}`),
     );
@@ -129,6 +136,27 @@ export function prBody({
     "Checks run locally on the merged tree: `bun run test:drift`, `bun run typecheck`.",
   );
   return lines.join("\n");
+}
+
+/** The URL of the open PR from `branch` into `base`, or null. */
+function openPr(io, base, branch) {
+  const url = io
+    .gh([
+      "pr",
+      "list",
+      "--base",
+      base,
+      "--head",
+      branch,
+      "--state",
+      "open",
+      "--json",
+      "url",
+      "--jq",
+      ".[0].url // empty",
+    ])
+    .trim();
+  return url || null;
 }
 
 /** `io`: `{ cwd, sh(cmd, args) -> { status, stdout, stderr }, gh(args) -> string, checks, log }`. */
@@ -154,7 +182,7 @@ export function run(argv, io) {
   const statePath = path.join(gitDir, STATE);
   const release = `release/${opts.minor}`;
   const pushHint = (branch) =>
-    `fix it in the merge commit itself on ${branch} (\`git commit --amend --no-edit\`; a sync PR has one commit of its own, so a second commit fails the landing report), then push with \`git push origin HEAD:refs/heads/${branch}\` (never a bare push), or stop. A fix amended into the merge is a resolution: the PR then needs a review of it`;
+    `fix it in the merge commit itself on ${branch} (\`git commit --amend --no-edit\`; a sync PR has one commit of its own, so a second commit fails the landing report), then run \`node scripts/release/sync-release-branch.mjs ${opts.minor} --finish\`, which checks, pushes and opens the PR; or stop. A fix amended into the merge is a resolution: the PR then needs a review of it`;
 
   try {
     // A sync PR lands as a merge commit; with merge commits off it could only be squashed.
@@ -168,6 +196,8 @@ export function run(argv, io) {
       };
     }
     let state;
+    const saveState = () =>
+      fs.writeFileSync(statePath, JSON.stringify(state, null, 2));
     if (opts.finish) {
       if (!fs.existsSync(statePath)) {
         return {
@@ -189,29 +219,40 @@ export function run(argv, io) {
           message: `the sync in progress is on ${state.branch}, but HEAD is ${current || "detached"}; check out ${state.branch} first`,
         };
       }
-      // The merge in progress must still be of the main commit the sync
-      // branch is named for, not one restarted against another.
-      const mergeHead = io.sh("git", [
-        "rev-parse",
-        "-q",
-        "--verify",
-        "MERGE_HEAD",
-      ]);
-      if (mergeHead.status !== 0 || mergeHead.stdout.trim() !== state.mainSha) {
+      if (!state.committed) {
+        // The merge in progress must still be of the main commit the sync
+        // branch is named for, not one restarted against another.
+        const mergeHead = io.sh("git", [
+          "rev-parse",
+          "-q",
+          "--verify",
+          "MERGE_HEAD",
+        ]);
+        if (
+          mergeHead.status !== 0 ||
+          mergeHead.stdout.trim() !== state.mainSha
+        ) {
+          return {
+            code: 2,
+            message: `the merge in progress is not of main at ${state.mainSha.slice(0, 10)} (MERGE_HEAD is ${mergeHead.stdout.trim().slice(0, 10) || "missing"}); abort it and start the sync again`,
+          };
+        }
+        const unmerged = git("diff", "--name-only", "--diff-filter=U");
+        if (unmerged) {
+          return {
+            code: 4,
+            message: `still conflicted:\n${unmerged}\nResolve and stage them, then run --finish again.`,
+          };
+        }
+      }
+    } else {
+      if (fs.existsSync(statePath)) {
+        const held = JSON.parse(fs.readFileSync(statePath, "utf8"));
         return {
           code: 2,
-          message: `the merge in progress is not of main at ${state.mainSha.slice(0, 10)} (MERGE_HEAD is ${mergeHead.stdout.trim().slice(0, 10) || "missing"}); abort it and start the sync again`,
+          message: `a sync is in progress on ${held.branch}; finish it with: node scripts/release/sync-release-branch.mjs ${held.minor} --finish`,
         };
       }
-      const unmerged = git("diff", "--name-only", "--diff-filter=U");
-      if (unmerged) {
-        return {
-          code: 4,
-          message: `still conflicted:\n${unmerged}\nResolve and stage them, then run --finish again.`,
-        };
-      }
-      fs.rmSync(statePath);
-    } else {
       if (git("status", "--porcelain")) {
         return { code: 2, message: "the working tree is not clean" };
       }
@@ -251,6 +292,22 @@ export function run(argv, io) {
           ].join("\n"),
         };
       }
+      // A sync of this main commit already published: report its PR rather
+      // than branch again.
+      const open = openPr(io, release, branch);
+      if (open) return { code: 0, message: `already open: ${open}`, url: open };
+      const local = io.sh("git", [
+        "rev-parse",
+        "-q",
+        "--verify",
+        `refs/heads/${branch}`,
+      ]);
+      if (local.status === 0) {
+        return {
+          code: 2,
+          message: `${branch} already exists here with no open PR and no sync in progress; delete it (git branch -D ${branch}) and run again`,
+        };
+      }
       git(
         "checkout",
         "--quiet",
@@ -262,18 +319,13 @@ export function run(argv, io) {
       state = { minor: opts.minor, version, branch, mainSha, resolved: [] };
       // Not committed yet: a renumber joins the merge commit, so the sync PR
       // is one commit, a merge whose second parent is main.
-      const merge = io.sh("git", [
-        "merge",
-        "--no-ff",
-        "--no-commit",
-        "origin/main",
-      ]);
+      const merge = io.sh("git", ["merge", "--no-ff", "--no-commit", mainSha]);
       if (merge.status !== 0) {
         state.resolved = git("diff", "--name-only", "--diff-filter=U")
           .split("\n")
           .filter(Boolean);
         if (state.resolved.length === 0) throw new Error(merge.stderr);
-        fs.writeFileSync(statePath, JSON.stringify(state, null, 2));
+        saveState();
         return {
           code: 4,
           message: `the merge conflicts; it is left in ${branch} for you to resolve:\n${state.resolved
@@ -283,27 +335,54 @@ export function run(argv, io) {
             )}\nResolve and stage them, then run: node scripts/release/sync-release-branch.mjs ${opts.minor} --finish`,
         };
       }
+      // Kept until the PR is open, so a failure past here resumes with --finish.
+      saveState();
     }
 
-    let renumbered = [];
-    if (fs.existsSync(path.join(io.cwd, MIGRATIONS_PATH))) {
-      const r = renumber(["--base", "origin/main"], io.cwd);
-      if (r.code !== 0) {
+    const resume = `run: node scripts/release/sync-release-branch.mjs ${opts.minor} --finish`;
+    if (!state.committed) {
+      let renumbered = [];
+      if (fs.existsSync(path.join(io.cwd, MIGRATIONS_PATH))) {
+        // Against the main commit being merged, never a ref that may have moved since.
+        const r = renumber(["--base", state.mainSha], io.cwd);
+        if (r.code !== 0) {
+          return {
+            code: 1,
+            message: `${r.err.join("\n")}\nThe merge is left uncommitted on ${state.branch}; fix it, then ${resume}`,
+          };
+        }
+        renumbered = r.out.filter((l) => l.startsWith("renumbered "));
+        // Staged whether or not this run moved a file: a retry after a failed
+        // commit finds the earlier renumber already in the working tree.
+        git("add", "-A", MIGRATIONS_PATH);
+      }
+      state.renumbered = [...(state.renumbered ?? []), ...renumbered];
+      saveState();
+      const commit = io.sh("git", [
+        "commit",
+        "--quiet",
+        "--signoff",
+        "-m",
+        prTitle(opts.minor, state.version),
+      ]);
+      if (commit.status !== 0) {
         return {
           code: 1,
-          message: `${r.err.join("\n")}\nThe merge is left uncommitted on ${state.branch}.`,
+          message: `git commit failed on ${state.branch}; the merge is left staged. Fix the cause, then ${resume}:\n${commit.stderr || commit.stdout}`,
         };
       }
-      renumbered = r.out.filter((l) => l.startsWith("renumbered "));
-      if (renumbered.length > 0) git("add", "-A", MIGRATIONS_PATH);
+      state.committed = true;
+      saveState();
     }
-    git(
-      "commit",
-      "--quiet",
-      "--signoff",
-      "-m",
-      prTitle(opts.minor, state.version),
-    );
+    // The commit must still be the sync's: a merge whose second parent is
+    // the main commit it is named for (an amend keeps that).
+    const second = io.sh("git", ["rev-parse", "-q", "--verify", "HEAD^2"]);
+    if (second.status !== 0 || second.stdout.trim() !== state.mainSha) {
+      return {
+        code: 2,
+        message: `HEAD on ${state.branch} is not a merge of main at ${state.mainSha.slice(0, 10)}; delete the branch and the state file (${statePath}) and start the sync again`,
+      };
+    }
     // What the gates will see: the commit against the clean merge of its
     // parents. Exit 1 from merge-tree is a conflict; its first line is
     // still the tree, with the conflict markers in it.
@@ -331,20 +410,23 @@ export function run(argv, io) {
       }
     }
     git("push", "--quiet", "origin", `HEAD:refs/heads/${state.branch}`);
-    const url = io
-      .gh([
-        "pr",
-        "create",
-        "--base",
-        release,
-        "--head",
-        state.branch,
-        "--title",
-        prTitle(opts.minor, state.version),
-        "--body",
-        prBody({ ...state, edited, renumbered }),
-      ])
-      .trim();
+    const url =
+      openPr(io, release, state.branch) ??
+      io
+        .gh([
+          "pr",
+          "create",
+          "--base",
+          release,
+          "--head",
+          state.branch,
+          "--title",
+          prTitle(opts.minor, state.version),
+          "--body",
+          prBody({ ...state, edited, renumbered: state.renumbered ?? [] }),
+        ])
+        .trim();
+    fs.rmSync(statePath, { force: true });
     return {
       code: 0,
       message: `${edited.length ? RESOLVED : CLEAN}: ${url}`,
