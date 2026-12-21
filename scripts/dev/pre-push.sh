@@ -4,7 +4,8 @@
 
 # The checks a push runs before it leaves the machine, so a change that would
 # fail them in CI fails here first: `bun run test:scripts` (workflow trigger
-# paths, CHECKED_DOCS, the release scripts) and `prettier --check` on the
+# paths, CHECKED_DOCS, the release scripts), `bun run test:drift` (the Lint job's
+# drift tier) and `prettier --check` on the
 # packages/**/*.{ts,tsx} files the pushed commits change against origin/main,
 # the same glob CI checks. Installed as the pre-push hook by
 # scripts/dev/install-pre-push.sh; git passes the pushed refs on stdin.
@@ -84,16 +85,18 @@ if [ "${#files[@]}" -gt 0 ]; then
   fi
 fi
 
-echo "pre-push: bun run test:scripts" >&2
-if ! bun run test:scripts > /dev/null 2> "${TMPDIR:-/tmp}/pre-push-test-scripts.$$.log"; then
-  # bun test reports to stderr; show the failures and the totals.
-  grep -E '^\(fail\)|error:|^ *[0-9]+ (pass|fail)' "${TMPDIR:-/tmp}/pre-push-test-scripts.$$.log" >&2 ||
-    tail -n 20 "${TMPDIR:-/tmp}/pre-push-test-scripts.$$.log" >&2
-  echo "pre-push: test:scripts failed; full log ${TMPDIR:-/tmp}/pre-push-test-scripts.$$.log" >&2
-  failed=1
-else
-  rm -f "${TMPDIR:-/tmp}/pre-push-test-scripts.$$.log"
-fi
+for tier in test:scripts test:drift; do
+  log="${TMPDIR:-/tmp}/pre-push-${tier//:/-}.$$.log"
+  echo "pre-push: bun run $tier" >&2
+  if ! bun run "$tier" > /dev/null 2> "$log"; then
+    # bun test reports to stderr; show the failures and the totals.
+    grep -E '^\(fail\)|error:|^ *[0-9]+ (pass|fail)' "$log" >&2 || tail -n 20 "$log" >&2
+    echo "pre-push: $tier failed; full log $log" >&2
+    failed=1
+  else
+    rm -f "$log"
+  fi
+done
 
 if [ "$failed" = 1 ]; then
   echo "pre-push: push refused; fix the above, or push with SKIP_PREPUSH=1 if you know why it fails" >&2

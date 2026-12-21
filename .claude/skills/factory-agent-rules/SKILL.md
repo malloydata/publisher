@@ -31,7 +31,7 @@ name the blocked step in your report.
   `git push origin HEAD:refs/heads/<branch>`.
 - **Review locally before the first push**, then push once per round of fixes, not once per fix.
   Each push costs CI runners.
-- **Let the pre-push checks run** (`test:scripts`, prettier on changed files). `SKIP_PREPUSH=1` is
+- **Let the pre-push checks run** (`test:scripts`, `test:drift`, prettier on changed files). `SKIP_PREPUSH=1` is
   for a person who knows why a check fails, not a way past a red one.
 - **Full suites run in PR CI.** Locally, run only the specs your change touches.
 
