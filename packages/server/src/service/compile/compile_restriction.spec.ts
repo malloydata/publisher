@@ -570,14 +570,55 @@ source: published is duckdb.sql("select 1 as id") extend {
             const error = await docRefusalFor(source, "append");
             return { error, ms: performance.now() - started };
          };
+         /**
+          * How much longer a refusal of `make(4 * n)` takes than one of
+          * `make(n)`, each the fastest of a few runs, interleaved. A check
+          * that reads its input once takes about 4 times as long (less, with
+          * the request's fixed cost); a quadratic one about 16. A ratio of two
+          * timings taken side by side holds on a loaded runner, where a
+          * wall-clock bound does not.
+          */
+         const growth = async (
+            make: (n: number) => string,
+            n: number,
+            message: string,
+         ) => {
+            const small = make(n);
+            const large = make(4 * n);
+            let fastSmall = Infinity;
+            let fastLarge = Infinity;
+            for (let i = 0; i < 3; i++) {
+               for (const [source, isLarge] of [
+                  [small, false],
+                  [large, true],
+               ] as const) {
+                  // Collect the last run's garbage first, outside the timed
+                  // region, so the runs do not stack up in memory.
+                  Bun.gc(true);
+                  const { error, ms } = await timed(source);
+                  // Every size is refused by the same bound, before any parse.
+                  expect(error.message).toContain(message);
+                  if (isLarge) fastLarge = Math.min(fastLarge, ms);
+                  else fastSmall = Math.min(fastSmall, ms);
+               }
+            }
+            // A floor on the smaller run's time keeps a near-zero divisor from
+            // reading a millisecond of jitter as superlinear growth. Each
+            // caller sizes `n` so its smaller run sits well above it (about
+            // 20 ms or more), so the floor never sets the ratio.
+            return fastLarge / Math.max(fastSmall, 5);
+         };
 
-         it("refuses a body of many annotations in well under a second", async () => {
-            const { error, ms } = await timed(
-               `${"# a\n".repeat(250_000)}${run}`,
+         it("refuses a body of many annotations in time linear in its size", async () => {
+            // The request's annotation total refuses every size before this
+            // check reads it; 250,000 notes is already past the total, and
+            // large enough that the smaller run is well above the floor.
+            const ratio = await growth(
+               (n) => `${"# a\n".repeat(n)}${run}`,
+               250_000,
+               "add up to more than 65536",
             );
-            // The request's annotation total refuses it before this check reads it.
-            expect(error.message).toContain("add up to more than 65536");
-            expect(ms).toBeLessThan(1500);
+            expect(ratio).toBeLessThan(10);
          });
 
          it("refuses an annotation count over the cap", async () => {
@@ -585,12 +626,16 @@ source: published is duckdb.sql("select 1 as id") extend {
             expect(error.message).toContain("more annotations");
          });
 
-         it("refuses many long annotations, which cost parse time rather than count", async () => {
-            const nested = `# ${"a{".repeat(2_700)}${"}".repeat(2_700)}\n`;
-            const { error, ms } = await timed(`${nested.repeat(125)}${run}`);
-            // The request's nesting bound refuses it before this check reads it.
-            expect(error.message).toContain("16 deep");
-            expect(ms).toBeLessThan(1500);
+         it("refuses many long annotations, which cost parse time rather than count, in time linear in their depth", async () => {
+            // The request's nesting bound refuses every depth before this
+            // check reads it, so no tag is parsed however deep it goes.
+            const ratio = await growth(
+               (depth) =>
+                  `${`# ${"a{".repeat(depth)}${"}".repeat(depth)}\n`.repeat(2_000)}${run}`,
+               675,
+               "16 deep",
+            );
+            expect(ratio).toBeLessThan(10);
          });
 
          it("accepts as many annotations as the largest committed model", async () => {

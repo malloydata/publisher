@@ -5,7 +5,7 @@ name: build
 
 on:
   # A push to a release branch (release/<minor>: each PR's squash and each
-  # forward merge of main) runs everything, as a push to main does. Runs are
+  # sync merge of main) runs everything, as a push to main does. Runs are
   # coalesced, never cancelled (concurrency, below): every merge is covered by
   # a run, and the branch watcher bisects the merges a red run covers to find
   # the one that caused it (docs/release-process.md, "The branch watcher"). A PR into a release branch runs nothing here: its independent

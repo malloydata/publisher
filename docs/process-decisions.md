@@ -15,6 +15,17 @@ Below them is the log of exceptions the process allows only on the record.
 One line per decision, newest first. The tables below carry the reasons and what would reopen the
 larger ones.
 
+- 2026-12-21: Workflow files are linted with actionlint on change; startup failures on main open a
+  red-run issue; the scheduled startup-failure watch is removed (maintainer).
+- 2026-12-21: a release-branch PR behind its base is refused only on overlap (files or package),
+  lockfiles, security paths or high tier (Kyle).
+- 2026-12-21: no release window; one patch-release rule (Kyle).
+- 2026-12-21: #2912 owns the sync-branch name (`sync/<minor>-<main sha10>`), the gate's comment
+  markers (`scripts/release/markers.mjs`) and the one security-path list; #2909 imports them (Kyle).
+- 2026-12-21: `release.yml` has no schedule: a release is dispatched by commit
+  (`task=release`, `commit=`). A red scheduled or `main` run opens or updates (or reopens) one
+  `ci:red-run` issue per workflow, labelled `triage`, and its next green run closes it
+  (`red-run-issue.yml`; workflow review P7 and P9).
 - 2026-12-20: the factory gate's own files are security paths (24-hour default).
 - 2026-12-20: New nightly automation paused; the nightly cross-platform run ships off behind
   NIGHTLY_CROSS_PLATFORM.
@@ -59,7 +70,7 @@ larger ones.
 - 2026-12-20, improvement 14: the mechanical agents (watchers, rebases, ledger steps, doc moves)
   run on Sonnet 5.5; code, review and design stay on Opus.
 - 2026-12-20, improvement 5: `main` is merged into each open release branch after each patch; the
-  forward merge is reviewed only for its conflict resolutions.
+  sync merge is reviewed only for its difference from a clean merge.
 - 2026-12-20, improvement 4: the landing report is generated, with its flagged section first and
   exit 3 when anything is flagged.
 - 2026-12-20, improvement 3: a 30-minute fix-forward window on a red release branch, then an

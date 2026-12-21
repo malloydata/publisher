@@ -116,6 +116,7 @@ jobs:
         run: |
           cp packages/server/tests/shard-timings.json "$RUNNER_TEMP/shard-timings.json"
           quarantined=$(bun scripts/ci/quarantine.mjs ignore-args)
+          # shellcheck disable=SC2086 # $quarantined is spliced unquoted on purpose: one --path-ignore-patterns per listed file (quarantine.mjs checks each path is safe to split)
           bun run --cwd packages/server test:component $quarantined \
             --shard=${{ matrix.shard }}/3 \
             --timings="$RUNNER_TEMP/shard-timings.json" --update-timings \
@@ -157,6 +158,7 @@ jobs:
         run: |
           cp packages/server/tests/shard-timings.json "$RUNNER_TEMP/shard-timings.json"
           quarantined=$(bun scripts/ci/quarantine.mjs ignore-args)
+          # shellcheck disable=SC2086 # $quarantined is spliced unquoted on purpose: one --path-ignore-patterns per listed file (quarantine.mjs checks each path is safe to split)
           bun run --cwd packages/server test:coverage --serial $quarantined \
             --shard=${{ matrix.shard }}/2 \
             --timings="$RUNNER_TEMP/shard-timings.json" --update-timings \
@@ -205,6 +207,7 @@ jobs:
       - name: Run server integration tests
         run: |
           quarantined=$(bun scripts/ci/quarantine.mjs ignore-args)
+          # shellcheck disable=SC2086 # $quarantined is spliced unquoted on purpose: one --path-ignore-patterns per listed file (quarantine.mjs checks each path is safe to split)
           bun run --cwd packages/server test:integration --serial $quarantined \
             --reporter=junit --reporter-outfile="$RUNNER_TEMP/junit/integration.xml"
         shell: bash
@@ -588,16 +591,19 @@ jobs:
           # The flake quarantine: listed specs are skipped (CONTEXT.md).
           quarantined=$(bun scripts/ci/quarantine.mjs ignore-args)
           unit_log="$RUNNER_TEMP/server-unit-tests.log"
+          # shellcheck disable=SC2086 # $quarantined is spliced unquoted on purpose: one --path-ignore-patterns per listed file (quarantine.mjs checks each path is safe to split)
           bun run --cwd packages/server test:unit --serial $quarantined \
             --shard="$SHARD" --timings="$timings" \
             --reporter=junit --reporter-outfile="$RUNNER_TEMP/junit/unit.xml" > "$unit_log" 2>&1 &
           unit_pid=$!
           component_log="$RUNNER_TEMP/server-component-tests.log"
+          # shellcheck disable=SC2086 # $quarantined is spliced unquoted on purpose: one --path-ignore-patterns per listed file (quarantine.mjs checks each path is safe to split)
           bun run --cwd packages/server test:component $quarantined \
             --shard="$SHARD" --timings="$timings" \
             --reporter=junit --reporter-outfile="$RUNNER_TEMP/junit/component.xml" > "$component_log" 2>&1 &
           component_pid=$!
 
+          # shellcheck disable=SC2086 # $quarantined is spliced unquoted on purpose: one --path-ignore-patterns per listed file (quarantine.mjs checks each path is safe to split)
           if bun run --cwd packages/server test:integration --serial $quarantined --shard="$SHARD" \
             --reporter=junit --reporter-outfile="$RUNNER_TEMP/junit/integration.xml"; then
             integration_status=0

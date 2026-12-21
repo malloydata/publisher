@@ -10,12 +10,13 @@ import {
   checksVerdict,
   coAuthors,
   exceptionLogged,
-  isForwardMerge,
+  isSyncMerge,
   isLanding,
   isTransient,
   LANDING_METHOD,
   LOCAL_CHECKS,
   markerAtHead,
+  methodRefused,
   mergeWhenGreen,
   checksDiff,
   newestMarker,
@@ -25,15 +26,23 @@ import {
   parseCodeowners,
   securityChecksVerdict,
   securityFiles,
+  syncMergeExtra,
   tipVerdict,
 } from "./merge-when-green.mjs";
-import { requiredCheckNames } from "./required-checks.mjs";
+import { isGitTransient, requiredCheckNames } from "./required-checks.mjs";
 
 const T0 = Date.parse("2026-12-20T12:00:00Z");
 const MIN = 60_000;
 
 const HEAD = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
 const OLD = "0000000000ffffffffffffffffffffffffffffff";
+/** A sync PR's head: a merge of the release branch (P1) and main at MAIN_AT. */
+const P1 = "1111111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const MAIN_AT = "2222222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const SYNC = `sync/0.29-${MAIN_AT.slice(0, 10)}`;
+const pureSync = (base = "release/0.29") => ({
+  headRef: SYNC, parents: [P1, MAIN_AT], onBranch: { [P1]: [base], [MAIN_AT]: ["main"] },
+});
 const rules = parseCodeowners(`
 # comment
 /.github/CODEOWNERS      @kylenesbit
@@ -180,6 +189,18 @@ type Fixture = {
   noPatch?: string[];
   /** The branch watcher's state of the base branch (default green). */
   branch?: Record<string, unknown>;
+  /** The head commit's parents, for a sync merge. */
+  parents?: string[];
+  /** Which branches each sha is on (the compare API). */
+  onBranch?: Record<string, string[]>;
+  /** The comments GraphQL returns with author types and ids (the agent Apps' read). */
+  gqlComments?: unknown[];
+  /** A sync merge head's difference from a clean merge of its parents (syncMergeExtra); default none. */
+  mergeExtra?: { file: string; status: string; patch: string | null; previous?: string }[];
+  /** How many of the base's commits the head lacks (the compare API's behind_by); default 0. */
+  behindBy?: number;
+  /** The files the base's commits the head lacks touch (compare head...base); null: the read fails. */
+  lackedFiles?: string[] | null;
 };
 
 /** A fake gh answering from recorded JSON; records every call and the merge calls. */
@@ -226,6 +247,25 @@ function fakeGh(fx: Fixture, headSequence?: string[]) {
       });
       return { status: 0, stdout: rows.join("\n"), stderr: "" };
     }
+    if (args[0] === "api" && args[1] === "graphql") {
+      return { status: 0, stdout: (fx.gqlComments ?? []).map((c) => JSON.stringify(c)).join("\n"), stderr: "" };
+    }
+    if (args[0] === "api" && /\/commits\/[0-9a-f]{40}$/.test(args[1] ?? "")) {
+      return { status: 0, stdout: `${(fx.parents ?? [OLD]).join(" ")}\n`, stderr: "" };
+    }
+    if (args[0] === "api" && (args[1] ?? "").includes("/compare/") && args.some((a) => a.startsWith("(.files"))) {
+      if (fx.lackedFiles === null) return { status: 1, stdout: "", stderr: "HTTP 404: Not Found" };
+      const lacked = fx.lackedFiles ?? [];
+      return { status: 0, stdout: [String(lacked.length), ...lacked].join("\n") + "\n", stderr: "" };
+    }
+    if (args[0] === "api" && (args[1] ?? "").includes("/compare/") && args.includes(".behind_by")) {
+      return { status: 0, stdout: `${fx.behindBy ?? 0}\n`, stderr: "" };
+    }
+    if (args[0] === "api" && (args[1] ?? "").includes("/compare/")) {
+      const [sha, branch] = args[1].split("/compare/")[1].split("...");
+      const on = (fx.onBranch?.[sha] ?? []).includes(decodeURIComponent(branch));
+      return { status: 0, stdout: on ? "ahead\n" : "diverged\n", stderr: "" };
+    }
     if (args[0] === "api" && args.some((a) => a.endsWith("/permission"))) {
       const who = args.find((a) => a.endsWith("/permission"))!.split("/").at(-2)!;
       return { status: 0, stdout: (fx.readOnly ?? []).includes(who) ? "read\n" : "write\n", stderr: "" };
@@ -262,6 +302,7 @@ function fakeGh(fx: Fixture, headSequence?: string[]) {
       });
     }
     if (fields === "reviews,comments") return out({ reviews: fx.reviews ?? [], comments: fx.comments ?? [] });
+    if (fields === "comments") return out({ comments: fx.comments ?? [] });
     if (fields === "labels") return out({ labels: (fx.labels ?? []).map((name) => ({ name })) });
     throw new Error(`unexpected gh ${args.join(" ")}`);
   };
@@ -290,7 +331,11 @@ function fakeRepo(files: Record<string, string> = {}) {
 
 async function run(
   fx: Fixture,
-  opts: { dryRun?: boolean; heads?: string[]; base?: string; afterSleep?: (fx: Fixture) => void; waitTimeout?: number } = {},
+  opts: {
+    dryRun?: boolean; heads?: string[]; base?: string; afterSleep?: (fx: Fixture) => void; waitTimeout?: number;
+    env?: Record<string, string>;
+    mergeExtra?: () => unknown;
+  } = {},
 ) {
   const { gh, merges, calls } = fakeGh(fx, opts.heads);
   const lines: string[] = [];
@@ -310,6 +355,8 @@ async function run(
     interval: 1,
     branchState: () => fx.branch ?? { state: "green" },
     repoAt: () => fakeRepo(fx.repo),
+    mergeExtra: opts.mergeExtra ?? (() => fx.mergeExtra ?? []),
+    env: opts.env ?? {},
   });
   return { result, merges, calls, sleeps, lines: lines.join("\n") };
 }
@@ -441,6 +488,32 @@ describe("2. every context the ruleset requires, by name", () => {
   });
 });
 
+describe("a failed re-read of the rules stops the run without losing it", () => {
+  it("an outage on the rules read gives up at --wait-timeout", async () => {
+    const r = await run(
+      { checks: [{ name: "ci", bucket: "pending" }], files: ["README.md"] },
+      { waitTimeout: 600, afterSleep: (fx) => { fx.outage = 1e6; } },
+    );
+    expect(r.result).toEqual({ merged: [], held: [], timedOut: [7] });
+    expect(r.lines).toContain("past the wait timeout");
+    expect(r.sleeps.reduce((a, b) => a + b, 0)).toBeLessThan(600_000 + 3_600_000);
+  });
+  it("an outage on the first read gives up at --wait-timeout too", async () => {
+    await expect(run({ checks: pass, files: ["README.md"], outage: 1e6 }, { waitTimeout: 600 })).rejects.toThrow(
+      "past the wait timeout",
+    );
+  });
+  it("rules that turn empty mid-run hold the PRs left and return the result", async () => {
+    const r = await run(
+      { checks: [{ name: "ci", bucket: "pending" }], files: ["README.md"] },
+      { afterSleep: (fx) => { fx.required = []; } },
+    );
+    expect(r.result).toEqual({ merged: [], held: [7], timedOut: [] });
+    expect(r.lines).toContain("require no status checks");
+    expect(r.merges).toEqual([]);
+  });
+});
+
 describe("3. queued and running workflow runs", () => {
   it("reads no failure while a run for the head is queued, in progress or waiting", async () => {
     for (const status of ["queued", "in_progress", "waiting"]) {
@@ -486,11 +559,59 @@ describe("3. queued and running workflow runs", () => {
   });
 });
 
+describe("git transport failures", () => {
+  const t = (stderr: string) => isGitTransient({ status: 128, stdout: "", stderr });
+  it("waits on a network failure or a 5xx", () => {
+    for (const stderr of [
+      "fatal: unable to access 'https://github.com/x/y/': Could not resolve host: github.com",
+      "fatal: unable to access 'https://github.com/x/y/': Failed to connect to github.com port 443",
+      "error: RPC failed; HTTP 502 curl 22 The requested URL returned error: 502\nfatal: the remote end hung up unexpectedly",
+      "fatal: unable to access 'https://github.com/x/y/': The requested URL returned error: 429",
+      "fatal: unable to access 'https://github.com/x/y/': TLS handshake timeout",
+      "fatal: unable to access 'https://github.com/x/y/': OpenSSL SSL_read: SSL_ERROR_SYSCALL, errno 54",
+      "fetch-pack: unexpected disconnect while reading sideband packet\nfatal: early EOF",
+    ]) {
+      expect([stderr, t(stderr)]).toEqual([stderr, true]);
+    }
+  });
+  it("fails on the remote's answer, and on a path that merely says TLS", () => {
+    for (const stderr of [
+      "error: RPC failed; HTTP 400 curl 22 The requested URL returned error: 400\nfatal: the remote end hung up unexpectedly",
+      "fatal: unable to access 'https://github.com/x/y/': The requested URL returned error: 403",
+      " ! [rejected]        revert/c0ffee1234 -> revert/c0ffee1234 (non-fast-forward)",
+      "error: could not revert c0ffee1... packages/server/src/mtls_config.ts: conflict",
+      "fatal: couldn't find remote ref refs/heads/gone",
+    ]) {
+      expect([stderr, t(stderr)]).toEqual([stderr, false]);
+    }
+    expect(isGitTransient({ status: 0, stdout: "", stderr: "Could not resolve host" })).toBe(false);
+  });
+});
+
 describe("4. network outages", () => {
   it("recognises DNS failures and 5xx, not ordinary errors", () => {
     expect(isTransient({ status: 1, stdout: "", stderr: "lookup api.github.com: ENOTFOUND" })).toBe(true);
     expect(isTransient({ status: 1, stdout: "", stderr: "HTTP 503: Service Unavailable" })).toBe(true);
     expect(isTransient({ status: 1, stdout: "", stderr: "HTTP 404: Not Found" })).toBe(false);
+    expect(isTransient({ status: 1, stdout: "", stderr: "HTTP 403: Must have admin rights to Repository." })).toBe(false);
+  });
+  it("reads a rate limit as an outage: 429, a 403 for a primary or secondary limit, a Retry-After", () => {
+    for (const stderr of [
+      "HTTP 429: Too Many Requests",
+      "gh: You have exceeded a secondary rate limit. (HTTP 403)",
+      "HTTP 403: API rate limit exceeded for user ID 1.",
+      "HTTP 403: retry-after: 30",
+      "GraphQL: API rate limit exceeded for user ID 1.",
+    ]) {
+      expect(isTransient({ status: 1, stdout: "", stderr })).toBe(true);
+    }
+    for (const stderr of [
+      "HTTP 422: Validation Failed (retry-after must be a number)",
+      "HTTP 404: Not Found; see docs/retry-after.md",
+      "HTTP 403: Resource not accessible by integration",
+    ]) {
+      expect([stderr, isTransient({ status: 1, stdout: "", stderr })]).toEqual([stderr, false]);
+    }
     expect(isTransient({ status: 0, stdout: "502", stderr: "" })).toBe(false);
     // stdout is the payload: an error message in it is never an outage.
     expect(isTransient({ status: 1, stdout: "HTTP 502: Bad Gateway ENOTFOUND", stderr: "HTTP 404: Not Found" })).toBe(false);
@@ -696,13 +817,16 @@ describe("securityFiles", () => {
 });
 
 describe("landing helpers", () => {
-  it("names a forward merge", () => {
+  it("names a sync merge by branch, base and minor", () => {
     const same = { isCrossRepository: false };
-    expect(isForwardMerge({ ...same, baseRefName: "release/0.29", headRefName: "main" })).toBe(true);
-    expect(isForwardMerge({ ...same, baseRefName: "release/0.29", headRefName: "forward/0.29-0.28.4" })).toBe(true);
-    expect(isForwardMerge({ ...same, baseRefName: "release/0.29", headRefName: "feat/x" })).toBe(false);
-    expect(isForwardMerge({ ...same, baseRefName: "main", headRefName: "forward/x" })).toBe(false);
-    expect(isForwardMerge({ isCrossRepository: true, baseRefName: "release/0.29", headRefName: "main" })).toBe(false);
+    expect(isSyncMerge({ ...same, baseRefName: "release/0.29", headRefName: SYNC })).toBe(true);
+    expect(isSyncMerge({ ...same, baseRefName: "release/0.28.6", headRefName: `sync/0.28.6-${MAIN_AT.slice(0, 10)}` })).toBe(true);
+    expect(isSyncMerge({ ...same, baseRefName: "release/0.30", headRefName: SYNC })).toBe(false);
+    for (const head of ["main", "forward/0.29-0.28.4", "sync/0.29-main", "feat/x"]) {
+      expect(isSyncMerge({ ...same, baseRefName: "release/0.29", headRefName: head })).toBe(false);
+    }
+    expect(isSyncMerge({ ...same, baseRefName: "main", headRefName: SYNC })).toBe(false);
+    expect(isSyncMerge({ isCrossRepository: true, baseRefName: "release/0.29", headRefName: SYNC })).toBe(false);
     expect(isLanding({ ...same, baseRefName: "main", headRefName: "release/0.29" })).toBe(true);
     expect(isLanding({ ...same, baseRefName: "main", headRefName: "release/foo" })).toBe(false);
     expect(isLanding({ isCrossRepository: true, baseRefName: "main", headRefName: "release/0.29" })).toBe(false);
@@ -816,12 +940,12 @@ describe("mergeWhenGreen into a release branch", () => {
     expect(merges).toHaveLength(1);
     expect(lines.filter((l) => l.includes("waiting"))).toHaveLength(2);
   });
-  it("merges a branch-fix PR or a forward merge into a red branch", async () => {
+  it("merges a branch-fix PR or a sync merge into a red branch", async () => {
     const red = { state: "red", redAt: "2026-12-20T10:00:00Z", culprit: { sha: OLD, pr: 41 } };
     const fix = await run({ ...into, files: ["README.md"], comments: [reviewed], branch: red, labels: ["branch-fix"] });
     expect(fix.result.merged).toEqual([7]);
-    const forward = await run({ ...into, headRef: "main", files: ["README.md"], comments: [reviewed], branch: red });
-    expect(forward.merges[0][3]).toBe("--merge");
+    const sync = await run({ ...into, ...pureSync(), files: ["README.md"], comments: [reviewed], branch: red });
+    expect(sync.merges[0][3]).toBe("--merge");
   });
   it("reads a malformed or differently written fail as a fail", () => {
     for (const body of [
@@ -910,12 +1034,12 @@ describe("mergeWhenGreen into a release branch", () => {
     const hidden = await run({ ...into, files: ["README.md"], comments: [{ ...reviewed, isMinimized: true }] });
     expect(hidden.merges).toEqual([]);
   });
-  it("squashes a fork's branch named like a forward merge", async () => {
-    const r = await run({ ...into, cross: true, headRef: "main", files: ["README.md"], comments: [reviewed] });
+  it("squashes a fork's branch named like a sync merge", async () => {
+    const r = await run({ ...into, ...pureSync(), cross: true, files: ["README.md"], comments: [reviewed] });
     expect(r.merges[0][3]).toBe("--squash");
   });
-  it("merges a forward merge with a merge commit", async () => {
-    const r = await run({ ...into, headRef: "forward/0.29-0.28.4", files: ["README.md"], comments: [reviewed] });
+  it("merges a sync merge with a merge commit", async () => {
+    const r = await run({ ...into, ...pureSync(), files: ["README.md"], comments: [reviewed] });
     expect(r.merges[0][3]).toBe("--merge");
   });
 });
@@ -1027,5 +1151,276 @@ describe("a release/* PR still requires DCO, re-read each round", () => {
     const r = await run({ ...into, checks: [scan("DCO", "fail")] });
     expect(r.merges).toEqual([]);
     expect(r.lines).toContain("required check failed: DCO");
+  });
+});
+
+describe("sync merges are checked, not named", () => {
+  const into = { base: "release/0.29", required: ["DCO"], checks: [dco], files: ["packages/server/src/service/query/q.ts"] };
+  const conflictsOnly = member(`<!-- review: pass @${SHORT} checks: ${ALWAYS_PASS} -->`);
+  it("merges a pure merge of main as a merge, untiered, into release/0.29 and release/0.28.6", async () => {
+    expect((await run({ ...into, ...pureSync(), comments: [conflictsOnly] })).merges[0][3]).toBe("--merge");
+    const patchLine = {
+      ...into, base: "release/0.28.6", ...pureSync("release/0.28.6"), headRef: `sync/0.28.6-${MAIN_AT.slice(0, 10)}`,
+    };
+    expect((await run({ ...patchLine, comments: [conflictsOnly] })).merges[0][3]).toBe("--merge");
+  });
+  it("reviews a sync/ branch that is not a pure merge of its main commit at its tier, and squashes it", async () => {
+    for (const shape of [
+      { parents: [OLD] }, // an extra commit on top of the merge
+      { parents: [P1, OLD], onBranch: { [P1]: ["release/0.29"], [OLD]: ["main"] } }, // not the main sha it names
+      { parents: [P1, MAIN_AT], onBranch: { [MAIN_AT]: ["main"] } }, // first parent off the branch
+      { parents: [P1, MAIN_AT], onBranch: { [P1]: ["release/0.29"] } }, // second parent off main
+      { parents: [P1, MAIN_AT, OLD], onBranch: { [P1]: ["release/0.29"], [MAIN_AT]: ["main"] } },
+    ]) {
+      const held = await run({ ...into, ...pureSync(), comments: [conflictsOnly], ...shape });
+      expect(held.merges).toEqual([]);
+      expect(held.lines).toContain("a tier in the review marker");
+      const tiered = await run({ ...into, ...pureSync(), comments: [reviewed], ...shape });
+      expect(tiered.merges[0][3]).toBe("--squash");
+    }
+  });
+  it("tiers a sync/ branch of another minor", async () => {
+    const r = await run({ ...into, base: "release/0.30", ...pureSync("release/0.30"), comments: [conflictsOnly] });
+    expect(r.merges).toEqual([]);
+    expect(r.lines).toContain("a tier in the review marker");
+  });
+  it("squashes and gates a sync/ PR into main like any PR", async () => {
+    const r = await run({ base: "main", ...pureSync("main"), checks: pass, files: [".github/CODEOWNERS"] }, { base: "main" });
+    expect(r.merges).toEqual([]);
+    expect(r.lines).toContain("touches code-owned paths");
+    const ok = await run({ base: "main", ...pureSync("main"), checks: pass, files: ["README.md"] }, { base: "main" });
+    expect(ok.merges[0][3]).toBe("--squash");
+  });
+  it("no longer exempts main or a forward/ branch by name", async () => {
+    for (const headRef of ["main", `forward/0.29-${MAIN_AT.slice(0, 10)}`]) {
+      const r = await run({ ...into, ...pureSync(), headRef, comments: [conflictsOnly] });
+      expect(r.merges).toEqual([]);
+    }
+  });
+});
+
+describe("review markers with the agent Apps on (PUBLISHER_AGENT_IDENTITY=apps)", () => {
+  const into = { base: "release/0.29", required: ["DCO"], checks: [dco], files: ["packages/server/src/service/query/q.ts"] };
+  const apps = { env: { PUBLISHER_AGENT_IDENTITY: "apps" } };
+  const body = `<!-- review: pass @${SHORT} tier: medium checks: ${ALWAYS_PASS} -->`;
+  const by = (author: Record<string, unknown>) => ({ author, authorAssociation: "NONE", body, isMinimized: false });
+  it("takes the block from the reviewer App's bot or a maintainer by id", async () => {
+    for (const author of [
+      { __typename: "Bot", login: "publisher-agent-reviewer", databaseId: 1 },
+      { __typename: "User", login: "kylenesbit", databaseId: 148360916 },
+    ]) {
+      const r = await run({ ...into, gqlComments: [by(author)] }, apps);
+      expect(r.result.merged).toEqual([7]);
+    }
+  });
+  it("ignores the block from anyone else, write access or not", async () => {
+    for (const author of [
+      { __typename: "User", login: "publisher-agent-reviewer", databaseId: 2 },
+      { __typename: "Bot", login: "publisher-agent-author", databaseId: 3 },
+      { __typename: "User", login: "kylenesbit", databaseId: 4 },
+    ]) {
+      const r = await run({ ...into, comments: [reviewed], gqlComments: [{ ...by(author), authorAssociation: "OWNER" }] }, apps);
+      expect(r.merges).toEqual([]);
+      expect(r.lines).toContain("needs the marker");
+    }
+  });
+  it("keeps today's rule with the switch off", async () => {
+    const r = await run({ ...into, comments: [reviewed], gqlComments: [] });
+    expect(r.result.merged).toEqual([7]);
+  });
+});
+
+describe("merge commits into main", () => {
+  it("are refused unless the decision is a release-branch landing", () => {
+    expect(methodRefused("main", { method: "squash" })).toBeNull();
+    expect(methodRefused("main", {})).toBeNull();
+    expect(methodRefused("main", { method: "merge" })).toContain("only for a release branch's landing");
+    expect(methodRefused("main", { method: "rebase" })).toContain("refused");
+    expect(methodRefused("main", { method: "merge", landing: true })).toBeNull();
+    expect(methodRefused("release/0.29", { method: "merge" })).toBeNull();
+  });
+  it("a landing still merges as a merge commit; an ordinary PR into main as a squash", async () => {
+    const landed = await run({
+      base: "main", headRef: "release/0.29", checks: pass, allChecks: [...pass, ...scansPass, scan("Cross Platform Tests / Platform: (macOS, Windows)")],
+      files: ["README.md"], commits: ["kylenesbit\tweb-flow"],
+      reviews: [{ author: { login: "ada" }, state: "APPROVED", commit: { oid: HEAD }, authorAssociation: "MEMBER" }],
+    });
+    expect(landed.merges[0][3]).toBe("--merge");
+    const plain = await run({ checks: pass, files: ["README.md"] });
+    expect(plain.merges[0][3]).toBe("--squash");
+  });
+});
+
+describe("a sync merge is compared with a clean merge of its parents", () => {
+  const into = { base: "release/0.29", required: ["DCO"], checks: [dco], files: ["packages/server/src/service/query/q.ts"] };
+  const conflictsOnly = member(`<!-- review: pass @${SHORT} checks: ${ALWAYS_PASS} -->`);
+  const evil = [{ file: "packages/server/src/service/query/q.ts", status: "modified", patch: "@@ -1 +1 @@\n-a\n+b" }];
+  it("tiers an evil merge (right name and parents, a change of its own in the tree), and still merges it as a merge", async () => {
+    const untiered = await run({ ...into, ...pureSync(), mergeExtra: evil, comments: [conflictsOnly] });
+    expect(untiered.merges).toEqual([]);
+    expect(untiered.lines).toContain("a tier in the review marker");
+    const tiered = await run({ ...into, ...pureSync(), mergeExtra: evil, comments: [reviewed] });
+    expect(tiered.merges[0][3]).toBe("--merge");
+    const dry = await run({ ...into, ...pureSync(), mergeExtra: evil, comments: [reviewed] }, { dryRun: true });
+    expect(dry.lines).toContain("would merge (--merge)");
+    expect(dry.lines).toContain("its difference from a clean merge at medium tier");
+  });
+  it("holds an evil merge on a red branch unless it carries branch-fix; a clean one goes in", async () => {
+    const branch = { state: "red", redAt: "2026-12-20T00:00:00Z", culprit: { pr: 9 } };
+    const held = await run({ ...into, ...pureSync(), mergeExtra: evil, comments: [reviewed], branch }, { dryRun: true });
+    expect(held.lines).toContain("merges held until it is green");
+    const fix = await run({ ...into, ...pureSync(), mergeExtra: evil, comments: [reviewed], branch, labels: ["branch-fix"] });
+    expect(fix.merges[0][3]).toBe("--merge");
+    const clean = await run({ ...into, ...pureSync(), comments: [conflictsOnly], branch });
+    expect(clean.merges[0][3]).toBe("--merge");
+  });
+  it("refuses, never merges, when the comparison with a clean merge fails", async () => {
+    const r = await run({ ...into, ...pureSync(), comments: [conflictsOnly] }, {
+      mergeExtra: () => {
+        throw new Error("git merge-tree exited 128: bad object");
+      },
+    });
+    expect(r.merges).toEqual([]);
+    expect(r.result.held).toEqual([7]);
+    expect(r.lines).toContain("could not compare the sync merge with a clean merge");
+  });
+  it("merges a resolved conflict as a merge once its difference is reviewed at its tier", async () => {
+    const resolution = [{ file: "packages/server/src/service/query/q.ts", status: "modified", patch: "@@ -1,5 +1 @@\n-<<<<<<< x\n-a\n-=======\n-b\n->>>>>>> y\n+ab" }];
+    const r = await run({ ...into, ...pureSync(), mergeExtra: resolution, comments: [reviewed] });
+    expect(r.merges[0][3]).toBe("--merge");
+  });
+  it("wants a security review when the difference touches a security path the PR's files do not show", async () => {
+    const undone = [{ file: "scripts/release/merge-when-green.mjs", status: "modified", patch: "@@ -1 +1 @@\n-a\n+b" }];
+    const r = await run({ ...into, ...pureSync(), mergeExtra: undone, comments: [reviewedAt("high")] });
+    expect(r.merges).toEqual([]);
+    expect(r.lines).toContain("security paths: scripts/release/merge-when-green.mjs");
+    const ok = await run({ ...into, ...pureSync(), mergeExtra: undone, comments: [reviewedAt("high"), secReviewed] });
+    expect(ok.merges[0][3]).toBe("--merge");
+  });
+});
+
+describe("syncMergeExtra, on a real repository", () => {
+  const { mkdtempSync, writeFileSync } = require("node:fs") as typeof import("node:fs");
+  const { join } = require("node:path") as typeof import("node:path");
+  const { tmpdir } = require("node:os") as typeof import("node:os");
+  const { spawnSync } = require("node:child_process") as typeof import("node:child_process");
+  const dir = mkdtempSync(join(tmpdir(), "sync-merge-"));
+  const git = (args: string[]) => spawnSync("git", ["-C", dir, ...args], {
+    encoding: "utf8",
+    env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" },
+  });
+  const sh = (args: string[]) => {
+    const r = git(args);
+    if (r.status !== 0) throw new Error(r.stderr);
+    return r.stdout.trim();
+  };
+  const put = (f: string, text: string) => writeFileSync(join(dir, f), text);
+  sh(["init", "-q", "-b", "main"]);
+  put("a.txt", "a\n");
+  put("b.txt", "b\n");
+  sh(["add", "."]);
+  sh(["commit", "-qm", "base"]);
+  sh(["checkout", "-qb", "rel"]);
+  put("a.txt", "a on rel\n");
+  sh(["commit", "-qam", "rel"]);
+  sh(["checkout", "-q", "main"]);
+  put("b.txt", "b on main\n");
+  sh(["commit", "-qam", "main"]);
+  const first = sh(["rev-parse", "rel"]);
+  const second = sh(["rev-parse", "main"]);
+  const mergeAs = (edit: () => void) => {
+    sh(["checkout", "-q", "--detach", first]);
+    sh(["merge", "-q", "--no-ff", "--no-edit", second]);
+    edit();
+    sh(["add", "-A"]);
+    sh(["commit", "-q", "--amend", "--no-edit", "--allow-empty"]);
+    return sh(["rev-parse", "HEAD"]);
+  };
+  it("is empty for a clean merge", () => {
+    expect(syncMergeExtra({ first, second, head: mergeAs(() => {}), git })).toEqual([]);
+  });
+  it("names a change of the merge's own", () => {
+    const head = mergeAs(() => put("c.txt", "evil\n"));
+    expect(syncMergeExtra({ first, second, head, git }).map((f: { file: string; status: string }) => [f.file, f.status]))
+      .toEqual([["c.txt", "added"]]);
+  });
+  it("reads a conflicted merge (merge-tree exit 1) as its resolution, never as an error", () => {
+    sh(["checkout", "-q", "--detach", first]);
+    put("b.txt", "b on rel\n");
+    sh(["commit", "-qam", "rel touches b"]);
+    const relB = sh(["rev-parse", "HEAD"]);
+    const r = git(["merge", "-q", "--no-ff", "--no-edit", second]);
+    expect(r.status).not.toBe(0);
+    put("b.txt", "b resolved\n");
+    sh(["add", "-A"]);
+    sh(["commit", "-q", "--no-edit"]);
+    const head = sh(["rev-parse", "HEAD"]);
+    const extra = syncMergeExtra({ first: relB, second, head, git });
+    expect(extra.map((f: { file: string }) => f.file)).toEqual(["b.txt"]);
+    expect(extra[0].patch).toContain("+b resolved");
+  });
+  it("catches a merge that drops main's side of a file", () => {
+    const head = mergeAs(() => put("b.txt", "b\n"));
+    const extra = syncMergeExtra({ first, second, head, git });
+    expect(extra.map((f: { file: string }) => f.file)).toEqual(["b.txt"]);
+    expect(extra[0].patch).toContain("-b on main");
+  });
+});
+
+describe("a PR into release/* behind its branch", () => {
+  const files = ["packages/sdk/src/a.ts"];
+  const into = { base: "release/0.29", required: ["DCO"], checks: [dco], files, comments: [reviewed], behindBy: 3 };
+  const held = async (fx: Partial<Fixture>, why: string) => {
+    const r = await run({ ...into, ...fx });
+    expect(r.merges).toEqual([]);
+    expect(r.result.held).toEqual([7]);
+    expect(r.lines).toContain("rebase onto release/0.29: the head lacks 3 of its commits");
+    expect(r.lines).toContain(why);
+    return r;
+  };
+  it("merges behind when what it lacks is disjoint from it", async () => {
+    const r = await run({ ...into, lackedFiles: ["packages/server/src/x.ts", "README.md"] });
+    expect(r.result.merged).toEqual([7]);
+    const compare = r.calls.find((c) => c.some((a) => a.startsWith("(.files")));
+    expect(compare?.[1]).toBe(`repos/{owner}/{repo}/compare/${HEAD}...release%2F0.29`);
+  });
+  it("refuses when those commits touch a file it touches", async () => {
+    await held({ lackedFiles: ["packages/sdk/src/a.ts"] }, "touch files it touches (packages/sdk/src/a.ts)");
+  });
+  it("refuses when those commits touch its package, or its scripts/, .github/ or docs/ unit", async () => {
+    await held({ lackedFiles: ["packages/sdk/src/other.ts"] }, "touch its package (packages/sdk/src/other.ts)");
+    for (const [mine, theirs] of [["scripts/a.mjs", "scripts/b.mjs"], [".github/a.yml", ".github/b.yml"], ["docs/a.md", "docs/b.md"]]) {
+      await held({ files: [mine], lackedFiles: [theirs] }, `touch its package (${theirs})`);
+    }
+  });
+  it("refuses when those commits touch a lockfile", async () => {
+    for (const lock of ["bun.lock", "package-lock.json", "packages/server/package.json"]) {
+      await held({ lackedFiles: [lock] }, `touch a lockfile (${lock})`);
+    }
+  });
+  it("refuses when those commits touch a security path", async () => {
+    await held({ lackedFiles: ["Dockerfile"] }, "touch a security path (Dockerfile)");
+  });
+  it("refuses a high-tier PR behind its branch, whatever it lacks", async () => {
+    await held({ lackedFiles: ["README.md"], comments: [reviewedAt("high"), secReviewed], noPatch: files }, "the PR is high tier");
+  });
+  it("refuses when the files it lacks cannot be read", async () => {
+    await held({ lackedFiles: null }, "the files it lacks could not be read");
+  });
+  it("merges a PR at the branch's tip without reading what it lacks", async () => {
+    const r = await run({ ...into, behindBy: 0, lackedFiles: null });
+    expect(r.result.merged).toEqual([7]);
+  });
+});
+
+describe("a sync merge into release/* must sit on the branch's tip", () => {
+  const into = { base: "release/0.29", required: ["DCO"], checks: [dco], files: ["README.md"], comments: [reviewed] };
+  it("refuses a sync merge whose first parent is no longer the tip, whatever it lacks", async () => {
+    const r = await run({ ...into, ...pureSync(), behindBy: 1, lackedFiles: [] });
+    expect(r.merges).toEqual([]);
+    expect(r.lines).toContain("rebase onto release/0.29: the head lacks 1 of its commits, and a sync merge must merge onto the branch's tip");
+  });
+  it("merges a sync merge at the tip", async () => {
+    expect((await run({ ...into, ...pureSync(), behindBy: 0 })).merges[0][3]).toBe("--merge");
   });
 });

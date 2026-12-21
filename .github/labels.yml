@@ -146,6 +146,9 @@ working:
   - name: ci:flake
     color: "FBCA04"
     description: "A CI failure believed flaky: run links + failing test; 2 sightings in 7 days = patch fix"
+  - name: ci:red-run
+    color: "D93F0B"
+    description: "A scheduled or main run is red: one issue per workflow, closed when it is green (red-run-issue.yml)"
 
 # Labels that workflows, the release machinery or the PR process read by name.
 # Listed so the sync keeps them as they are.

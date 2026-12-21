@@ -12,7 +12,7 @@
 // Branch CI is coalesced: a run tests one tip and covers every merge since the
 // last run, so a merge need not have a run of its own. The watcher walks the
 // branch's first-parent history from the tip (each PR's squash and each
-// forward merge is one commit there) and reads each commit's checks; a
+// sync merge is one commit there) and reads each commit's checks; a
 // cancelled or skipped check is no verdict. The newest commit whose checks
 // finished decides the state:
 //
@@ -33,7 +33,7 @@
 //   pending  no commit in reach has finished checks yet.
 //
 // While the branch is red, merge-when-green.mjs holds every PR into it except
-// a forward merge or one labelled FIX_LABEL (that state is the hold; there is
+// a sync merge or one labelled FIX_LABEL (that state is the hold; there is
 // no label to set or clear).
 //
 // With --act it also acts, in a loop:
@@ -75,7 +75,8 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import { ghRun, isTransient, TransientError } from "./required-checks.mjs";
+import { releaseMinor } from "./markers.mjs";
+import { ghRun, isGitTransient, isTransient, TransientError } from "./required-checks.mjs";
 import { fromCheckRun, fromStatus, newestByName } from "./watch-ci.mjs";
 
 /** Minutes from the culprit being named in which a fix-forward PR may land, before the revert. */
@@ -110,7 +111,7 @@ export const ACTIVE_RUN_STATES = [
   "pending",
 ];
 
-const isReleaseBranch = (b) => /^release\/\d+\.\d+$/.test(String(b ?? ""));
+const isReleaseBranch = (b) => releaseMinor(b) !== null;
 const short = (sha) => String(sha ?? "").slice(0, 10);
 const runOf = (url) => String(url ?? "").match(/\/actions\/runs\/(\d+)/)?.[1];
 
@@ -120,9 +121,18 @@ export function prOf(title) {
   return m ? Number(m[1]) : null;
 }
 
+/**
+ * A GitHub outage is never a verdict: it propagates to watchBranch, which
+ * waits and tries the round again, so nothing is reverted, posted or marked
+ * done on an answer GitHub never gave.
+ */
+function rethrowOutage(error) {
+  if (error instanceof TransientError) throw error;
+}
+
 /** `gh` returning stdout; throws on a failure, a TransientError on a GitHub outage. */
-export function defaultGh(args) {
-  const r = ghRun(args);
+export function defaultGh(args, run = ghRun) {
+  const r = run(args);
   if (isTransient(r))
     throw new TransientError(`gh ${args.slice(0, 2).join(" ")}: ${r.stderr.trim().split("\n").pop()}`);
   if (r.status !== 0)
@@ -157,7 +167,7 @@ export function withFirstFailure(runs) {
 /** Reads a branch's first-parent commits, a commit's checks and its files. */
 export function branchApi(gh = defaultGh) {
   return {
-    // The commits list is date-ordered over every parent, so a forward merge
+    // The commits list is date-ordered over every parent, so a sync merge
     // of many main commits can push the first-parent line past a page: read
     // pages until the line reaches `depth`, or the history ends.
     firstParents(branch, depth, maxPages = 10) {
@@ -413,7 +423,7 @@ export function report(branch, s) {
     return `${branch} ${short(s.tip)}: pending (no finished run within reach)`;
   const c = s.culprit;
   const head =
-    `${branch} ${short(s.tip)}: RED at ${short(s.failingAt)} since ${s.redAt}; merges held except forward merges and PRs labelled ${FIX_LABEL}` +
+    `${branch} ${short(s.tip)}: RED at ${short(s.failingAt)} since ${s.redAt}; merges held except sync merges and PRs labelled ${FIX_LABEL}` +
     (s.paused ? `; red over ${RED_PAUSE_HOURS}h: the maintainer's` : "");
   const failed = s.failed.map((f) => `  ${f.name} ${f.url}`.trimEnd());
   if (!s.bounded) {
@@ -444,10 +454,12 @@ export function report(branch, s) {
 
 // ---- Acting ------------------------------------------------------------------
 
-/** `git` in a directory; throws on a failure. */
-export function defaultGit(dir) {
+/** `git` in a directory; throws on a failure, a TransientError when a remote could not be reached. */
+export function defaultGit(dir, spawn = spawnSync) {
   return (args) => {
-    const r = spawnSync("git", ["-C", dir, ...args], { encoding: "utf8" });
+    const r = spawn("git", ["-C", dir, ...args], { encoding: "utf8" });
+    if (isGitTransient(r))
+      throw new TransientError(`git ${args[0]}: ${(r.stderr ?? "").trim().split("\n").pop()}`);
     if (r.status !== 0)
       throw new Error(`git ${args.join(" ")}: ${(r.stderr ?? "").trim()}`);
     return r.stdout;
@@ -580,7 +592,8 @@ export function reopenOriginal({ gh, branch, culprit }) {
         "--jq",
         ".name",
       ]).trim() === head;
-  } catch {
+  } catch (error) {
+    rethrowOutage(error);
     exists = false; // 404: the branch was deleted after the merge
   }
   if (!exists) {
@@ -642,7 +655,8 @@ export function failingSpecPaths({ gh, failed }) {
           ".[].message, .[].path",
         ]),
       ).split(/\r?\n/);
-    } catch {
+    } catch (error) {
+      rethrowOutage(error);
       notes = [];
     }
     specs.push(...failingSpecs(notes));
@@ -764,7 +778,8 @@ export function postForPerson({ gh, memo, branch, key, title, body }) {
       "--body",
       text,
     ]);
-  } catch {
+  } catch (error) {
+    rethrowOutage(error);
     url = gh(["issue", "create", "--title", full, "--body", text]);
   }
   return (memo.posted[key] = String(url).trim());
@@ -801,7 +816,8 @@ function dropBisectRefs({ gh, memo }) {
         "DELETE",
         `repos/{owner}/{repo}/git/refs/heads/${bisectBranch(sha)}`,
       ]);
-    } catch {
+    } catch (error) {
+      rethrowOutage(error);
       // already gone
     }
     b.dropped = true;
@@ -864,6 +880,7 @@ function bisectStep({ s, branch, gh, api, memo, log, now }) {
       ...dispatchBisect({ gh, sha: next.sha, failed: s.failed }),
     };
   } catch (error) {
+    rethrowOutage(error);
     postForPerson({
       gh,
       memo,
@@ -911,8 +928,11 @@ export function actStep({
     // issue gets the sighting. The fix window then counts from the rerun.
     const f = (memo.flakes[s.failingAt] ??= {});
     if (!f.checked) {
+      // Marked checked only once the flake lookup answered: an outage
+      // propagates first, and the next round looks again.
+      const flake = rerunFlake({ gh, s, branch, log });
       f.checked = true;
-      if (rerunFlake({ gh, s, branch, log })) {
+      if (flake) {
         f.at = now;
         return "flake-rerun";
       }
@@ -947,6 +967,7 @@ export function actStep({
       log(`opened ${url}, reverting ${short(c.sha)}`);
       return "revert";
     } catch (error) {
+      rethrowOutage(error);
       postForPerson({
         gh,
         memo,
@@ -1018,7 +1039,7 @@ export function parseArgs(argv) {
   }
   if (!isReleaseBranch(out.branch)) {
     throw new Error(
-      "usage: branch-watch.mjs <release/x.y> [--act --worktree <dir> [--state <file>]] [--once] [--until-green] [--interval <s>] [--depth <n>] [--json]",
+      "usage: branch-watch.mjs <release/x.y[.z]> [--act --worktree <dir> [--state <file>]] [--once] [--until-green] [--interval <s>] [--depth <n>] [--json]",
     );
   }
   if (out.once && out.untilGreen)
@@ -1077,6 +1098,12 @@ export async function watchBranch({
         action = actStep({ s, branch, gh, git, memo, api, log, now: clock() });
       errors = 0;
     } catch (error) {
+      // An outage waits for GitHub, however long; only other errors count.
+      if (error instanceof TransientError) {
+        log(`waiting: GitHub unreachable (${error.message})`);
+        await sleep(interval * 1000);
+        continue;
+      }
       if (++errors >= 3) return { state: "error", why: error.message };
       log(`warning: ${error.message}`);
       await sleep(interval * 1000);
