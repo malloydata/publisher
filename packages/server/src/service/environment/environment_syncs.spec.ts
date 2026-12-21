@@ -2258,6 +2258,19 @@ describe("?dryRun=true on an environment write", () => {
       }
    });
 
+   it("answers a name that is not a string with a 400 while the built-in environment serves, as the write does", async () => {
+      const current = await openStore({ PUBLISHER_LOGS_ENABLED: "true" });
+      const app = routes(current);
+      for (const target of [
+         "/api/v0/environments?dryRun=true",
+         "/api/v0/environments",
+      ]) {
+         const res = await request(app).post(target).send({ name: 5 });
+         expect(res.status, target).toBe(400);
+         expect(res.body.message, target).toMatch(/Invalid package name/);
+      }
+   });
+
    it("is refused when the config is frozen, as the write is", async () => {
       const current = await openStore({ PUBLISHER_FROZEN_CONFIG: "true" });
       const app = routes(current);
