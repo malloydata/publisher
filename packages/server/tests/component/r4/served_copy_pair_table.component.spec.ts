@@ -29,7 +29,7 @@ import {
    typeDeclaration,
    type PairReroot,
 } from "../../../src/service/materialization/serve/served_copy";
-import { flatPairQueryRefusal } from "../../../src/service/governance/ir/pair_flat_query";
+import { flatPairQueryRefusal } from "../../../src/service/model/ir/pair_flat_query";
 import {
    buildScenario,
    columnsNamed,

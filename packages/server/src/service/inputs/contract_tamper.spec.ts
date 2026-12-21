@@ -10,7 +10,7 @@ import { MalloyConfig } from "@malloydata/malloy";
 import * as fs from "fs";
 import * as path from "path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { Package } from "../package";
+import { Package } from "../package/package";
 import {
    usePackageLoadPool,
    writeTempPackage,

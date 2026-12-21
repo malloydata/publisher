@@ -8,7 +8,7 @@
 // so the fresh connection a probe opens answers the invalidated text too.
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { expect } from "bun:test";
-import { instanceOfHandle } from "../service/duckdb_hard_close";
+import { instanceOfHandle } from "../service/duckdb/duckdb_hard_close";
 import { rawSQL } from "./ducklake_fake";
 
 export const INTERNAL_ERROR =

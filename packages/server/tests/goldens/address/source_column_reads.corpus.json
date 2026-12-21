@@ -1,0 +1,2982 @@
+{
+   "hammer/01-a-delta-advances-a-database-table/iv/iv.malloy": {
+      "batch_totals": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.iv_orders",
+            "columns": ["amount", "batch"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.iv_orders",
+            "columns": ["amount", "batch", "order_id"]
+         }
+      ]
+   },
+   "hammer/01-flat-source/d0/d0.malloy": {
+      "daily_orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.orders",
+            "columns": ["amount", "order_date", "order_id", "region"]
+         }
+      ]
+   },
+   "hammer/01-serves-from-the-rollup/pa/pa.malloy": {
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.pa_orders",
+            "columns": ["amount", "category", "order_id", "region"]
+         }
+      ],
+      "pa_orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.pa_orders",
+            "columns": ["amount", "category", "order_id", "region"]
+         }
+      ]
+   },
+   "hammer/01-tenant-scoped-source-serves-per-caller/tsp/tsp.malloy": {
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/6c584a37-d8c8-5a69-9737-8351c79b3bbd",
+            "columns": "all"
+         }
+      ],
+      "raw": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/6c584a37-d8c8-5a69-9737-8351c79b3bbd",
+            "columns": "all"
+         }
+      ]
+   },
+   "hammer/02-refinements/d1/d1.malloy": {
+      "daily_orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.d1_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.d1_orders",
+            "columns": ["amount", "order_date", "order_id", "region"]
+         }
+      ]
+   },
+   "hammer/03-given-the-build-would-bake-is-refused/gbb/gbb.malloy": {
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/9ee6189d-3b4e-5987-8672-93e0814b2cbd",
+            "columns": "all"
+         }
+      ],
+      "raw": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/9ee6189d-3b4e-5987-8672-93e0814b2cbd",
+            "columns": "all"
+         }
+      ]
+   },
+   "hammer/03-merge-key-replaces-a-restated-row/ivm/ivm.malloy": {
+      "order_rows": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ivm_orders",
+            "columns": ["amount", "batch", "order_id"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ivm_orders",
+            "columns": ["amount", "batch", "order_id"]
+         }
+      ]
+   },
+   "hammer/04-partition-on-a-database-persist-is-refused/pws/pws.malloy": {
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/0d3a17f3-6bd7-5e44-80a9-699ba458d08a",
+            "columns": "all"
+         }
+      ],
+      "raw": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/0d3a17f3-6bd7-5e44-80a9-699ba458d08a",
+            "columns": "all"
+         }
+      ]
+   },
+   "hammer/04-storage-rollup-stale-falls-back/pf/pf.malloy": {
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.pf_orders",
+            "columns": ["amount", "category", "order_id"]
+         }
+      ]
+   },
+   "hammer/05-a-stored-source-built-on-another-rebuilds/ivc/ivc.malloy": {
+      "batch_totals": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ivc_orders",
+            "columns": ["amount", "batch"]
+         }
+      ],
+      "doubled": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ivc_orders",
+            "columns": ["amount", "batch"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ivc_orders",
+            "columns": ["amount", "batch", "order_id"]
+         }
+      ]
+   },
+   "hammer/05-givens-refused/f1/f1.malloy": {
+      "base": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.f1_orders",
+            "columns": ["amount", "order_date", "order_id", "region"]
+         }
+      ],
+      "scoped": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.f1_orders",
+            "columns": ["amount", "order_date", "order_id", "region"]
+         }
+      ],
+      "scoped_rollup": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.f1_orders",
+            "columns": ["amount", "order_date", "region"]
+         }
+      ]
+   },
+   "hammer/05-hidden-field-warns-and-loads/ph/ph.malloy": {
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ph_orders",
+            "columns": ["amount", "category", "order_id"]
+         }
+      ]
+   },
+   "hammer/05-partition-on-materialize-is-refused/pcs/pcs.malloy": {
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/9cce8280-94dc-5cb9-bbb3-cf131fbaadcb",
+            "columns": "all"
+         }
+      ]
+   },
+   "hammer/06-a-query-term-over-materialized-sources-still-scopes/qts/qts.malloy": {
+      "orders_all": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/96029c6e-063b-54d8-8a09-1af17c948e5d",
+            "columns": "all"
+         }
+      ],
+      "raw_orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/96029c6e-063b-54d8-8a09-1af17c948e5d",
+            "columns": "all"
+         }
+      ],
+      "raw_vis": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/1e89ee6a-e1c8-55c9-ba65-3bd7b0554574",
+            "columns": "all"
+         }
+      ],
+      "vis_all": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/1e89ee6a-e1c8-55c9-ba65-3bd7b0554574",
+            "columns": "all"
+         }
+      ],
+      "visible_orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/1e89ee6a-e1c8-55c9-ba65-3bd7b0554574",
+            "columns": "all"
+         },
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/96029c6e-063b-54d8-8a09-1af17c948e5d",
+            "columns": "all"
+         }
+      ]
+   },
+   "hammer/06-operator-generational/dop/dop.malloy": {
+      "daily_orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.dop_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.dop_orders",
+            "columns": ["amount", "order_date", "order_id", "region"]
+         }
+      ]
+   },
+   "hammer/06-unstored-aggregate-serves-from-the-base/pu/pu.malloy": {
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.pu_orders",
+            "columns": ["amount", "category", "order_id", "qty"]
+         }
+      ]
+   },
+   "hammer/07-a-join-to-a-materialized-grant-table-serves-per-user/pvj/pvj.malloy": {
+      "accounts": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/0274324b-9f54-571e-96e7-f67df7c8c7af",
+            "columns": "all"
+         }
+      ],
+      "grants": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/b7ac9c0b-c7ee-5b5c-9356-40181de69f51",
+            "columns": "all"
+         }
+      ],
+      "opps": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/6c4eddc8-c169-574c-a2c1-0c2d1ed6ebf7",
+            "columns": "all"
+         },
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/b7ac9c0b-c7ee-5b5c-9356-40181de69f51",
+            "columns": "all"
+         }
+      ],
+      "raw_accounts": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/0274324b-9f54-571e-96e7-f67df7c8c7af",
+            "columns": "all"
+         }
+      ],
+      "raw_grants": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/b7ac9c0b-c7ee-5b5c-9356-40181de69f51",
+            "columns": "all"
+         }
+      ],
+      "raw_opps": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/6c4eddc8-c169-574c-a2c1-0c2d1ed6ebf7",
+            "columns": "all"
+         }
+      ]
+   },
+   "hammer/08-a-merge-key-must-not-match-rows-outside-the-callers-scope/xt/xt.malloy": {
+      "order_rows": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.xt_orders",
+            "columns": ["amount", "batch", "order_id", "org_id"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.xt_orders",
+            "columns": ["amount", "batch", "order_id", "org_id"]
+         }
+      ]
+   },
+   "hammer/08-a-run-records-its-control-fields-as-columns/v1r/v1r.malloy": {
+      "totals": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/377e7703-d8eb-59a2-a28a-f624ec034a7f",
+            "columns": "all"
+         }
+      ]
+   },
+   "hammer/09-a-late-row-below-the-last-run-is-written/ivl/ivl.malloy": {
+      "ev": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ivl_events",
+            "columns": ["amount", "id", "loaded_at"]
+         }
+      ],
+      "events": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ivl_events",
+            "columns": ["amount", "id", "loaded_at"]
+         }
+      ]
+   },
+   "hammer/10-a-lookback-re-reads-a-window/ivk/ivk.malloy": {
+      "ev": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ivk_events",
+            "columns": ["amount", "id", "loaded_at"]
+         }
+      ],
+      "events": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ivk_events",
+            "columns": ["amount", "id", "loaded_at"]
+         }
+      ]
+   },
+   "hammer/100-an-unused-join-to-an-unsupplied-persisted-source-does-not-refuse/ujp/ujp.malloy": {
+      "counts": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ujp_orders",
+            "columns": ["order_date"]
+         }
+      ],
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ujp_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "daily_c": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ujp_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ujp_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ],
+      "rollup": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ujp_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ]
+   },
+   "hammer/101-a-chained-build-honours-the-parents-own-where/pow/pow.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.pow_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.pow_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ],
+      "rollup": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.pow_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ]
+   },
+   "hammer/102-a-persisted-extension-builds-its-own-table-under-strict/pex/pex.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.pex_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "daily_wide": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.pex_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.pex_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ]
+   },
+   "hammer/103-a-stored-parent-reached-through-a-selective-import-is-stacked-on/sim/orders.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.sim_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.sim_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ],
+      "weekly": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.sim_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ]
+   },
+   "hammer/104-a-stored-parent-two-imports-away-is-stacked-on/tim/a.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.tim_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.tim_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ]
+   },
+   "hammer/104-a-stored-parent-two-imports-away-is-stacked-on/tim/b.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.tim_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.tim_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ],
+      "weekly": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.tim_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ]
+   },
+   "hammer/104-a-stored-parent-two-imports-away-is-stacked-on/tim/c.malloy": {
+      "monthly": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.tim_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "weekly": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.tim_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ]
+   },
+   "hammer/105-every-reading-of-a-filtered-parent-applies-its-filter/frp/frp.malloy": {
+      "deals": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.frp_deals",
+            "columns": ["amount", "deal_id", "is_deleted", "is_open"]
+         }
+      ],
+      "deals_alias": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.frp_deals",
+            "columns": ["amount", "deal_id", "is_deleted", "is_open"]
+         }
+      ],
+      "pipeline_now": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.frp_deals",
+            "columns": ["amount", "deal_id", "is_deleted", "is_open"]
+         }
+      ],
+      "t": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.frp_deals",
+            "columns": ["amount", "deal_id", "is_deleted", "is_open"]
+         }
+      ],
+      "x": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.frp_deals",
+            "columns": ["amount", "deal_id", "is_deleted", "is_open"]
+         }
+      ],
+      "y": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.frp_deals",
+            "columns": ["amount", "deal_id", "is_deleted", "is_open"]
+         }
+      ],
+      "z": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.frp_deals",
+            "columns": ["amount", "deal_id", "is_deleted", "is_open"]
+         }
+      ]
+   },
+   "hammer/107-an-unused-join-to-a-supplied-stored-source-does-not-start-a-chain/ujs/ujs.malloy": {
+      "counts": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ujs_orders",
+            "columns": ["order_date"]
+         }
+      ],
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ujs_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "daily_c": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ujs_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ujs_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ],
+      "rollup": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ujs_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ]
+   },
+   "hammer/11-chained-persist/ch/ch.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ch_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ch_orders",
+            "columns": ["amount", "order_date", "order_id", "region"]
+         }
+      ],
+      "rollup": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ch_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ]
+   },
+   "hammer/113-a-same-named-source-in-another-model-is-not-served-from-the-table/shadow/persisted.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.shadow_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.shadow_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ]
+   },
+   "hammer/114-a-chained-build-reads-its-own-intermediate-not-a-same-named-stored-source/chsh/other.malloy": {
+      "mid": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.chsh_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.chsh_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ]
+   },
+   "hammer/114-a-chained-build-reads-its-own-intermediate-not-a-same-named-stored-source/chsh/report.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.chsh_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "mid": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.chsh_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.chsh_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ],
+      "rollup": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.chsh_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ]
+   },
+   "hammer/115-a-mixed-case-or-reserved-persist-name-needs-no-quoting/pn/pn.malloy": {
+      "mixed": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.pn_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.pn_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ],
+      "reserved": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.pn_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ]
+   },
+   "hammer/117-a-materialized-source-shows-only-its-authors-name/mzn/mzn.malloy": {
+      "mzn_orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.mzn_orders",
+            "columns": ["amount", "order_date", "order_id", "region"]
+         }
+      ],
+      "orders_raw": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.mzn_orders",
+            "columns": ["amount", "order_date", "order_id", "region"]
+         }
+      ]
+   },
+   "hammer/119-a-storage-extension-table-builds-over-its-parents-stored-table/mzx/mzx.malloy": {
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.mzx_orders",
+            "columns": ["amount", "order_date", "order_id", "region"]
+         }
+      ],
+      "orders_raw": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.mzx_orders",
+            "columns": ["amount", "order_date", "order_id", "region"]
+         }
+      ],
+      "us_big": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.mzx_orders",
+            "columns": ["amount", "order_date", "order_id", "region"]
+         }
+      ],
+      "us_orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.mzx_orders",
+            "columns": ["amount", "order_date", "order_id", "region"]
+         }
+      ]
+   },
+   "hammer/120-a-database-materialize-is-served-from-its-own-warehouse/cmz/cmz.malloy": {
+      "big_orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.cmz_orders",
+            "columns": ["amount", "order_id", "region"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.cmz_orders",
+            "columns": ["amount", "order_id", "region"]
+         }
+      ]
+   },
+   "hammer/123-filtered-source-serves-only-filtered-rows-database/fsc/fsc.malloy": {
+      "high_value": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/a7396c8b-4e35-52d3-943e-2565ad6100d0",
+            "columns": "all"
+         }
+      ],
+      "raw": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/a7396c8b-4e35-52d3-943e-2565ad6100d0",
+            "columns": "all"
+         }
+      ]
+   },
+   "hammer/124-a-materialize-name-places-the-table-and-makes-no-view/nvt/nvt.malloy": {
+      "daily_orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.nvt_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.nvt_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ]
+   },
+   "hammer/127-a-database-name-in-a-missing-schema-is-refused-at-plan/cnf/cnf.malloy": {
+      "daily_orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.cnf_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.cnf_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ]
+   },
+   "hammer/128-a-parameterized-persist-source-plans-with-its-defaults/ppd/ppd.malloy": {
+      "by_region": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ppd_orders",
+            "columns": ["amount", "region"]
+         }
+      ],
+      "by_region_lake": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ppd_orders",
+            "columns": ["amount", "region"]
+         }
+      ],
+      "by_region_unbound": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ppd_orders",
+            "columns": ["amount", "region"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ppd_orders",
+            "columns": ["amount", "order_date", "order_id", "region"]
+         }
+      ]
+   },
+   "hammer/129-an-own-name-over-an-inherited-persist-keeps-its-own-table/onx/onx.malloy": {
+      "a_daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.onx_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "named": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.onx_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.onx_orders",
+            "columns": ["amount", "order_date", "order_id", "region"]
+         }
+      ],
+      "z_daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.onx_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ]
+   },
+   "hammer/13-visibility-leak-guard/vis/vis.malloy": {
+      "compileError": "Error(s) compiling model:"
+   },
+   "hammer/130-query-metadata-alone-claims-no-table/qmo/qmo.malloy": {
+      "mq": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.qmo_orders",
+            "columns": ["amount", "order_date", "order_id", "region"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.qmo_orders",
+            "columns": ["amount", "order_date", "order_id", "region"]
+         }
+      ],
+      "qm_base": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.qmo_orders",
+            "columns": ["amount", "order_date", "order_id", "region"]
+         }
+      ],
+      "qm_ext": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.qmo_orders",
+            "columns": ["amount", "order_date", "order_id", "region"]
+         }
+      ],
+      "tagged_query": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.qmo_orders",
+            "columns": ["region"]
+         }
+      ],
+      "tagged_table": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.qmo_orders",
+            "columns": ["amount", "order_date", "order_id", "region"]
+         }
+      ]
+   },
+   "hammer/131-an-env-reference-in-a-persist-line-fails-the-load/per/per.malloy": {
+      "by_region": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.per_orders",
+            "columns": ["region"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.per_orders",
+            "columns": ["amount", "order_date", "order_id", "region"]
+         }
+      ]
+   },
+   "hammer/132-a-persist-source-declared-in-a-dot-directory-is-not-planned/ddp/.shared/base.malloy": {
+      "by_region": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ddp_orders",
+            "columns": ["amount", "region"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ddp_orders",
+            "columns": ["amount", "order_date", "order_id", "region"]
+         }
+      ]
+   },
+   "hammer/133-an-unexported-persist-source-is-refused/uxp/uxp.malloy": {
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.uxp_orders",
+            "columns": ["amount", "order_date", "order_id", "region"]
+         }
+      ],
+      "q": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.uxp_orders",
+            "columns": ["region"]
+         }
+      ],
+      "r": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.uxp_orders",
+            "columns": ["order_date"]
+         }
+      ]
+   },
+   "hammer/134-materialize-over-a-persist-base-in-the-warehouse/mpd/base.malloy": {
+      "all_orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.mpd_orders",
+            "columns": ["amount", "order_date", "order_id", "region"]
+         }
+      ],
+      "east": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.mpd_orders",
+            "columns": ["amount", "order_date", "order_id", "region"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.mpd_orders",
+            "columns": ["amount", "order_date", "order_id", "region"]
+         }
+      ]
+   },
+   "hammer/134-materialize-over-a-persist-base-in-the-warehouse/mpd/top.malloy": {
+      "all_orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.mpd_orders",
+            "columns": ["amount", "order_date", "order_id", "region"]
+         }
+      ],
+      "east": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.mpd_orders",
+            "columns": ["amount", "order_date", "order_id", "region"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.mpd_orders",
+            "columns": ["amount", "order_date", "order_id", "region"]
+         }
+      ],
+      "west": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.mpd_orders",
+            "columns": ["amount", "order_date", "order_id", "region"]
+         }
+      ]
+   },
+   "hammer/135-a-chained-build-through-an-intermediate-honours-the-parents-own-where/powi/powi.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.powi_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "daily_wide": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.powi_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.powi_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ],
+      "rollup_wide": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.powi_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ]
+   },
+   "hammer/136-a-reading-through-an-intermediate-applies-the-filtered-parents-filter/frpw/frpw.malloy": {
+      "deals": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.frpw_deals",
+            "columns": ["amount", "deal_id", "is_deleted", "is_open"]
+         }
+      ],
+      "deals_wide": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.frpw_deals",
+            "columns": ["amount", "deal_id", "is_deleted", "is_open"]
+         }
+      ],
+      "t": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.frpw_deals",
+            "columns": ["amount", "deal_id", "is_deleted", "is_open"]
+         }
+      ],
+      "w": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.frpw_deals",
+            "columns": ["amount", "deal_id", "is_deleted", "is_open"]
+         }
+      ]
+   },
+   "hammer/137-a-build-reads-a-joined-stored-source-from-another-files-table/xjs/counts.malloy": {
+      "counts": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.xjs_orders",
+            "columns": ["order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.xjs_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ]
+   },
+   "hammer/137-a-build-reads-a-joined-stored-source-from-another-files-table/xjs/daily.malloy": {
+      "counts": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.xjs_orders",
+            "columns": ["order_date"]
+         }
+      ],
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.xjs_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.xjs_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ]
+   },
+   "hammer/137-a-build-reads-a-joined-stored-source-from-another-files-table/xjs/rollup.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.xjs_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "rollup": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.xjs_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ]
+   },
+   "hammer/14-chained-visibility-leak-guard/chv/chv.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.chv_orders",
+            "columns": ["amount", "order_date", "region"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.chv_orders",
+            "columns": ["amount", "order_date", "order_id", "region"]
+         }
+      ],
+      "rollup": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.chv_orders",
+            "columns": ["amount", "order_date", "region"]
+         }
+      ]
+   },
+   "hammer/15-join-across-two-persisted/jt/jt.malloy": {
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.jt_orders",
+            "columns": ["amount", "order_id", "region_id"]
+         },
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.jt_regions",
+            "columns": ["region_id", "region_name"]
+         }
+      ],
+      "regions": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.jt_regions",
+            "columns": ["region_id", "region_name"]
+         }
+      ]
+   },
+   "hammer/17-cross-model-dag/xm/agg.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.xm_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.xm_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ]
+   },
+   "hammer/18-parameter-eligibility/f2/f2.malloy": {
+      "compileError": "Error(s) compiling model:"
+   },
+   "hammer/18-parameter-eligibility/f2b/f2b.malloy": {
+      "high_value": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.f2b_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ],
+      "high_value_daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.f2b_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.f2b_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ]
+   },
+   "hammer/19-persist-shape-not-materializable/pd/pd.malloy": {
+      "high_value": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.pd_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.pd_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ]
+   },
+   "hammer/20-two-schema-version-isolation/mzv1/mzv1.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.mz_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.mz_orders",
+            "columns": ["amount", "order_date", "order_id", "region"]
+         }
+      ]
+   },
+   "hammer/20-two-schema-version-isolation/mzv2/mzv2.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.mz_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.mz_orders",
+            "columns": ["amount", "order_date", "order_id", "region"]
+         }
+      ]
+   },
+   "hammer/21-orchestrator-manifest-bind/orch/orch.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.orch_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.orch_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ]
+   },
+   "hammer/22-skip-unchanged-and-force-refresh/sk/sk.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.sk_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.sk_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ]
+   },
+   "hammer/23-data-type-roundtrip/dt/dt.malloy": {
+      "all_rows": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.dt_rows",
+            "columns": ["amt", "d", "flag", "id", "label"]
+         }
+      ],
+      "raw": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.dt_rows",
+            "columns": ["amt", "d", "flag", "id", "label"]
+         }
+      ]
+   },
+   "hammer/24-multi-publisher-shared-table/cl/cl.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.cl_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.cl_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ]
+   },
+   "hammer/25-empty-result-set/es/es.malloy": {
+      "big_orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.es_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.es_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ]
+   },
+   "hammer/26-multi-source-partial-build/mspb/mspb.malloy": {
+      "by_date": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.mspb_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "by_region": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.mspb_orders",
+            "columns": ["amount", "region"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.mspb_orders",
+            "columns": ["amount", "order_date", "order_id", "region"]
+         }
+      ]
+   },
+   "hammer/27-concurrent-build-conflict/cbc/cbc.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.cbc_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.cbc_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ]
+   },
+   "hammer/28-bad-manifest-location/bml/bml.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.bml_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.bml_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ]
+   },
+   "hammer/29-package-unload-while-serving/puw/puw.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.puw_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.puw_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ]
+   },
+   "hammer/30-nested-data-roundtrip/nd/nd.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.nd_orders",
+            "columns": ["amount", "order_date", "region"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.nd_orders",
+            "columns": ["amount", "order_date", "order_id", "region"]
+         }
+      ]
+   },
+   "hammer/31-reference-manifest-reuse/rmr/rmr.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.rmr_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.rmr_orders",
+            "columns": ["amount", "order_date", "order_id", "region"]
+         }
+      ],
+      "rollup": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.rmr_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ]
+   },
+   "hammer/32-rebuild-on-model-change/rmc/rmc.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.rmc_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.rmc_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ]
+   },
+   "hammer/34-cross-worker-refreshed-manifest/xwr/xwr.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.xwr_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "monthly": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.xwr_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.xwr_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ]
+   },
+   "hammer/35-cross-environment-same-name/cesame/ce.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ce_orders_e1",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ce_orders_e1",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ]
+   },
+   "hammer/36-freshness-window/fr/fr.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.fr_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.fr_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ]
+   },
+   "hammer/38-strict-upstreams-refused/su/su.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.su_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.su_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ],
+      "rollup": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.su_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ]
+   },
+   "hammer/42-collision-enforce-refuses-publish/coe/coe.malloy": {
+      "alpha": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.coe_orders",
+            "columns": ["order_date"]
+         }
+      ],
+      "beta": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.coe_orders",
+            "columns": ["amount", "region"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.coe_orders",
+            "columns": ["amount", "order_date", "order_id", "region"]
+         }
+      ]
+   },
+   "hammer/43-authorize-refused/az/az.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.az_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.az_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ]
+   },
+   "hammer/44-delete-run-then-drop-table/gc/gc.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.gc_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.gc_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ]
+   },
+   "hammer/49-persist-without-flag-served-live/pwf/pwf.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.pwf_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.pwf_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ]
+   },
+   "hammer/50-database-restart-survival/cs/cs.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.cs_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.cs_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ]
+   },
+   "hammer/52-delete-run-reverts-live-database/rrc/rrc.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.rrc_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.rrc_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ]
+   },
+   "hammer/53-given-on-model-materialized-source-serves/gx/gx.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.gx_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.gx_orders",
+            "columns": ["amount", "order_date", "order_id", "region"]
+         }
+      ],
+      "scoped": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.gx_orders",
+            "columns": ["amount", "order_date", "order_id", "region"]
+         }
+      ]
+   },
+   "hammer/56-extended-source-inherits-persist-database/esc/esc.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.esc_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "daily_with_avg": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.esc_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.esc_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ]
+   },
+   "hammer/57-extend-persist-materializes-nothing-new/xpn/xpn.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.xpn_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "daily_with_avg": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.xpn_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.xpn_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ]
+   },
+   "hammer/58-shape-bounds-physical-columns/shp/shp.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.shp_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.shp_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ]
+   },
+   "hammer/59-opt-out-persist-recomputes/nop/nop.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.nop_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "daily_optout": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.nop_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.nop_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ]
+   },
+   "hammer/63-persisted-sql-select-database/sc/sc.malloy": {
+      "raw": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/1f3b03c7-1b07-55d3-a857-760d49951be4",
+            "columns": "all"
+         }
+      ]
+   },
+   "hammer/64-failed-run-reclaims-its-tables/prt/prt.malloy": {
+      "a": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.prt_orders",
+            "columns": ["amount", "k"]
+         }
+      ],
+      "b": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.prt_orders",
+            "columns": ["amount", "k"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.prt_orders",
+            "columns": ["amount", "k", "order_id"]
+         }
+      ]
+   },
+   "hammer/65-host-binding-honors-row-level-access/hbi/hbi.malloy": {
+      "all_rollup": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.hbi_orders",
+            "columns": ["amount", "region"]
+         }
+      ],
+      "base": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.hbi_orders",
+            "columns": ["amount", "order_id", "region"]
+         }
+      ],
+      "scoped": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.hbi_orders",
+            "columns": ["amount", "order_id", "region"]
+         }
+      ],
+      "scoped_rollup": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.hbi_orders",
+            "columns": ["amount", "region"]
+         }
+      ]
+   },
+   "hammer/66-runtime-fallback-honors-live/rtf/rtf.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.rtf_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.rtf_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ]
+   },
+   "hammer/67-host-binding-of-unplanned-source/hbd/hbd.malloy": {
+      "all_rows": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.hbd_orders",
+            "columns": ["amount", "order_id", "region"]
+         }
+      ],
+      "base": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.hbd_orders",
+            "columns": ["amount", "order_id", "region"]
+         }
+      ],
+      "scoped": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.hbd_orders",
+            "columns": ["amount", "order_id", "region"]
+         }
+      ]
+   },
+   "hammer/68-runtime-fallback-reads-the-served-shape/rfs/rfs.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.rfs_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.rfs_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ],
+      "weekly": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.rfs_orders",
+            "columns": ["order_date"]
+         }
+      ]
+   },
+   "hammer/70-strict-upstream-built-here/sbh/sbh.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.sbh_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.sbh_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ],
+      "rollup": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.sbh_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ]
+   },
+   "hammer/75-instruction-order-does-not-change-the-build/iob/iob.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.iob_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.iob_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ],
+      "rollup": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.iob_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ]
+   },
+   "hammer/76-imported-persist-from-flagless-model/ipr/base.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ipr_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "daily_route": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ipr_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ipr_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ],
+      "report": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ipr_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ]
+   },
+   "hammer/77-extend-routes-to-the-base-table/erb/erb.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.erb_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "daily_with_avg": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.erb_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.erb_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ]
+   },
+   "hammer/78-filtered-chain-serves-only-filtered-rows/fch/fch.malloy": {
+      "all_deals": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/bc5de3a3-dc34-50cc-805f-aa66ac14b082",
+            "columns": "all"
+         }
+      ],
+      "deals": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/bc5de3a3-dc34-50cc-805f-aa66ac14b082",
+            "columns": "all"
+         }
+      ],
+      "pipeline_now": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/bc5de3a3-dc34-50cc-805f-aa66ac14b082",
+            "columns": "all"
+         }
+      ]
+   },
+   "hammer/80-unservable-filter-withholds-only-its-own-source/ufw/ufw.malloy": {
+      "big_orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/c4f87f97-cef7-5f93-a905-23e3fe2d01d1",
+            "columns": "all"
+         }
+      ],
+      "north_orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/c4f87f97-cef7-5f93-a905-23e3fe2d01d1",
+            "columns": "all"
+         },
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ufw_regions",
+            "columns": ["region_id", "region_name"]
+         }
+      ],
+      "regions": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ufw_regions",
+            "columns": ["region_id", "region_name"]
+         }
+      ]
+   },
+   "hammer/81-filter-through-a-materialized-join-still-filters/fmj/fmj.malloy": {
+      "big_orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/15755580-c369-5500-95db-279ca0a870c4",
+            "columns": "all"
+         }
+      ],
+      "broken_orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/15755580-c369-5500-95db-279ca0a870c4",
+            "columns": "all"
+         },
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.fmj_tiers",
+            "columns": ["region_id", "tier_name"]
+         }
+      ],
+      "north_orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/15755580-c369-5500-95db-279ca0a870c4",
+            "columns": "all"
+         },
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/ecb27572-09c5-5628-acc2-dd13bdc0a917",
+            "columns": "all"
+         }
+      ],
+      "regions": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/ecb27572-09c5-5628-acc2-dd13bdc0a917",
+            "columns": "all"
+         }
+      ],
+      "tiers": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.fmj_tiers",
+            "columns": ["region_id", "tier_name"]
+         }
+      ]
+   },
+   "hammer/82-given-in-a-persisted-query-is-refused/gpq/gpq.malloy": {
+      "inside": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/63662e51-e02c-54ae-a44b-a7398d364a15",
+            "columns": "all"
+         }
+      ],
+      "raw": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/63662e51-e02c-54ae-a44b-a7398d364a15",
+            "columns": "all"
+         }
+      ]
+   },
+   "hammer/82-given-in-a-persisted-query-is-refused/gpqa/gpqa.malloy": {
+      "arg_bound": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/63662e51-e02c-54ae-a44b-a7398d364a15",
+            "columns": "all"
+         }
+      ],
+      "raw": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/63662e51-e02c-54ae-a44b-a7398d364a15",
+            "columns": "all"
+         }
+      ],
+      "scoped": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/63662e51-e02c-54ae-a44b-a7398d364a15",
+            "columns": "all"
+         }
+      ]
+   },
+   "hammer/82-given-in-a-persisted-query-is-refused/gpqb/gpqb.malloy": {
+      "outside": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/63662e51-e02c-54ae-a44b-a7398d364a15",
+            "columns": "all"
+         }
+      ],
+      "raw": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/63662e51-e02c-54ae-a44b-a7398d364a15",
+            "columns": "all"
+         }
+      ]
+   },
+   "hammer/83-a-refused-source-does-not-stop-its-siblings/rss/rss.malloy": {
+      "by_date": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.rss_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.rss_orders",
+            "columns": ["amount", "order_date", "order_id", "region"]
+         }
+      ],
+      "scoped": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.rss_orders",
+            "columns": ["amount", "order_date", "order_id", "region"]
+         }
+      ],
+      "scoped_rollup": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.rss_orders",
+            "columns": ["amount", "order_date", "region"]
+         }
+      ]
+   },
+   "hammer/84-a-wrapper-over-a-materialized-fact-serves-from-it/wmf/wmf.malloy": {
+      "_orders_fact": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/4418410c-61e0-5f0d-af16-d644d7a48cdf",
+            "columns": "all"
+         },
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/d798ee07-e3fe-52ff-8566-0a1c0821f464",
+            "columns": "all"
+         }
+      ],
+      "by_fact_region": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/4418410c-61e0-5f0d-af16-d644d7a48cdf",
+            "columns": "all"
+         },
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/d798ee07-e3fe-52ff-8566-0a1c0821f464",
+            "columns": "all"
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/4418410c-61e0-5f0d-af16-d644d7a48cdf",
+            "columns": "all"
+         },
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/d798ee07-e3fe-52ff-8566-0a1c0821f464",
+            "columns": "all"
+         }
+      ],
+      "orders_by_region": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/4418410c-61e0-5f0d-af16-d644d7a48cdf",
+            "columns": "all"
+         },
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/d798ee07-e3fe-52ff-8566-0a1c0821f464",
+            "columns": "all"
+         }
+      ],
+      "raw": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/d798ee07-e3fe-52ff-8566-0a1c0821f464",
+            "columns": "all"
+         }
+      ],
+      "regions": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/4418410c-61e0-5f0d-af16-d644d7a48cdf",
+            "columns": "all"
+         }
+      ],
+      "totals": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/4418410c-61e0-5f0d-af16-d644d7a48cdf",
+            "columns": "all"
+         },
+         {
+            "connectionName": "orders_pg",
+            "kind": "sql",
+            "handle": "sql:sql://orders_pg/d798ee07-e3fe-52ff-8566-0a1c0821f464",
+            "columns": "all"
+         }
+      ]
+   },
+   "hammer/85-chained-through-an-intermediate/cti/cti.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.cti_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "daily_wide": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.cti_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.cti_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ],
+      "rollup": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.cti_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ]
+   },
+   "hammer/87-strict-still-refuses-an-upstream-never-built-through-an-intermediate/snb/snb.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.snb_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "daily_wide": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.snb_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.snb_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ],
+      "rollup": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.snb_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ]
+   },
+   "hammer/89-a-carried-intermediate-compiles-under-its-files-flags/cfl/cfl.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.cfl_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "daily_public": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.cfl_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.cfl_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ],
+      "rollup": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.cfl_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ]
+   },
+   "hammer/90-an-intermediate-joining-two-stored-sources-is-still-built-from-them/ctp/ctp.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ctp_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "daily_counts": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ctp_orders",
+            "columns": ["order_date"]
+         }
+      ],
+      "joined": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ctp_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ctp_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ],
+      "rollup": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.ctp_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ]
+   },
+   "hammer/92-an-intermediate-declared-in-an-imported-model-is-carried/cim/agg.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.cim_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "daily_public": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.cim_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.cim_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ],
+      "rollup": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.cim_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ]
+   },
+   "hammer/92-an-intermediate-declared-in-an-imported-model-is-carried/cim/base.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.cim_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "daily_public": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.cim_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.cim_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ]
+   },
+   "hammer/95-a-carried-intermediate-reading-a-given-still-compiles/cig/cig.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.cig_orders",
+            "columns": ["amount", "order_date", "region"]
+         }
+      ],
+      "daily_wide": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.cig_orders",
+            "columns": ["amount", "order_date", "region"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.cig_orders",
+            "columns": ["amount", "order_date", "order_id", "region"]
+         }
+      ],
+      "rollup": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.cig_orders",
+            "columns": ["amount", "order_date", "region"]
+         }
+      ]
+   },
+   "hammer/96-an-intermediate-over-an-inline-extend-is-carried/iie/iie.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.iie_orders",
+            "columns": ["amount", "region_id"]
+         }
+      ],
+      "daily_j": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.iie_orders",
+            "columns": ["amount", "region_id"]
+         },
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.iie_regions",
+            "columns": ["region", "region_id"]
+         }
+      ],
+      "hits": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.iie_orders",
+            "columns": ["amount", "region_id"]
+         },
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.iie_regions",
+            "columns": ["region", "region_id"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.iie_orders",
+            "columns": ["amount", "order_id", "region_id"]
+         }
+      ],
+      "regions": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.iie_regions",
+            "columns": ["region", "region_id"]
+         }
+      ],
+      "regions_kept": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.iie_regions",
+            "columns": ["region", "region_id"]
+         }
+      ],
+      "rollup": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.iie_orders",
+            "columns": ["amount", "region_id"]
+         },
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.iie_regions",
+            "columns": ["region", "region_id"]
+         }
+      ]
+   },
+   "hammer/97-an-ungrouped-aggregate-on-a-lifted-source-serves-from-storage/uag/uag.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.uag_orders",
+            "columns": ["amount", "region"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.uag_orders",
+            "columns": ["amount", "order_id", "region"]
+         }
+      ],
+      "shares": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.uag_orders",
+            "columns": ["amount", "region"]
+         }
+      ]
+   },
+   "hammer/98-a-wrapper-with-access-modifiers-serves-from-storage/wam/wam.malloy": {
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.wam_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "daily_public": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.wam_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.wam_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ]
+   },
+   "hammer/99-a-dependency-only-the-compiler-reaches-is-still-strict/dcr/dcr.malloy": {
+      "counts": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.dcr_orders",
+            "columns": ["order_date"]
+         }
+      ],
+      "daily": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.dcr_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ],
+      "orders": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.dcr_orders",
+            "columns": ["amount", "order_date", "order_id"]
+         }
+      ],
+      "rollup": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.dcr_orders",
+            "columns": ["amount", "order_date"]
+         }
+      ]
+   }
+}

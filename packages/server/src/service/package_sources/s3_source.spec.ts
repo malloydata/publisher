@@ -10,6 +10,7 @@ import {
    BadRequestError,
    internalErrorToHttpError,
    PackageFetchFailedError,
+   PayloadTooLargeError,
 } from "../../errors";
 import { logger } from "../../logger";
 import { storedZip } from "../../test_helpers/stored_zip";
@@ -162,6 +163,30 @@ describe("S3PackageSource", () => {
       expect(answer.status).toBe(424);
       expect(answer.json).toMatchObject({ reason: "PACKAGE_FETCH_FAILED" });
       expect(error!.message).toContain("s3://bucket/pkg");
+   });
+
+   it("leaves the target's files in place when the prefix holds nothing, refusing as before", async () => {
+      const target = path.join(root, "pkg");
+      fs.mkdirSync(target, { recursive: true });
+      fs.writeFileSync(path.join(target, "model.malloy"), "kept\n");
+      const empty = (() => ({
+         listObjectsV2: async () => ({ Contents: [] }),
+      })) as unknown as () => S3;
+      const sources = new PackageSources(
+         { s3Client: empty() },
+         (location) => location,
+      );
+      const error = await sources
+         .fetchForPublish("env", "pkg", "s3://bucket/pkg", target)
+         .then(
+            () => undefined,
+            (e: Error) => e,
+         );
+      expect(error).toBeInstanceOf(PackageFetchFailedError);
+      expect(error!.message).toContain("s3://bucket/pkg");
+      expect(fs.readFileSync(path.join(target, "model.malloy"), "utf-8")).toBe(
+         "kept\n",
+      );
    });
 
    it("names an unreadable credentials file in the answer, rather than a generic 500", async () => {
@@ -805,6 +830,35 @@ describe("S3PackageSource local names (#2643)", () => {
       expect(sent).toBe(0);
    });
 
+   for (const keys of [
+      ["pkg/data", "pkg/data/x.csv"],
+      ["pkg/data/x.csv", "pkg/data"],
+   ]) {
+      it(`refuses, before any download, an object stored as another's folder (${keys.join(", ")})`, async () => {
+         let sent = 0;
+         const s3 = () =>
+            ({
+               listObjectsV2: async () => ({
+                  Contents: keys.map((Key) => ({ Key })),
+               }),
+               send: async () => {
+                  sent += 1;
+                  return { Body: body("x", false) };
+               },
+            }) as unknown as S3;
+         const attempt = new S3PackageSource(s3).fetch(
+            "s3://bucket/pkg",
+            path.join(root, "pkg"),
+            { environmentName: "env", packageName: "pkg" },
+         );
+         await expect(attempt).rejects.toBeInstanceOf(BadRequestError);
+         await expect(attempt).rejects.toThrow(
+            /objects "pkg\/data" and "pkg\/data\/x\.csv" cannot both be written locally/,
+         );
+         expect(sent).toBe(0);
+      });
+   }
+
    it("refuses names that differ only in case on a case-insensitive volume, and keeps both on a case-sensitive one", async () => {
       const s3 = () =>
          ({
@@ -862,5 +916,46 @@ describe("S3PackageSource folder matching (#2644)", () => {
       });
       expect(prefixes).toEqual(["sales/"]);
       expect(fs.readdirSync(target)).toEqual(["model.malloy"]);
+   });
+});
+
+describe("S3PackageSource download size", () => {
+   it("refuses a .zip over the archive limit with a 413, and leaves nothing behind", async () => {
+      const zip = storedZip([{ name: "publisher.json", content: "{}" }]);
+      const s3 = () =>
+         ({
+            send: async () => ({
+               Body: {
+                  transformToWebStream: () =>
+                     new ReadableStream<Uint8Array>({
+                        start(controller) {
+                           controller.enqueue(new Uint8Array(zip));
+                           controller.close();
+                        },
+                     }),
+               },
+            }),
+         }) as unknown as S3;
+      const target = path.join(root, "pkg");
+      const error = await new S3PackageSource(s3, 10)
+         .fetch("s3://bucket/pkgs/sales.zip", target, {
+            environmentName: "env",
+            packageName: "pkg",
+         })
+         .catch((e: Error) => e);
+      expect(error).toBeInstanceOf(PayloadTooLargeError);
+      expect((error as Error).message).toContain("s3://bucket/pkgs/sales.zip");
+      expect(fs.existsSync(target)).toBe(false);
+      expect(fs.existsSync(`${target}.zip`)).toBe(false);
+      // The default limit passes it.
+      await new S3PackageSource(s3).fetch(
+         "s3://bucket/pkgs/sales.zip",
+         target,
+         {
+            environmentName: "env",
+            packageName: "pkg",
+         },
+      );
+      expect(fs.existsSync(path.join(target, "publisher.json"))).toBe(true);
    });
 });

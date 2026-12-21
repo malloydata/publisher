@@ -19,8 +19,8 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { pathToFileURL } from "url";
-import { unrecordedAudit } from "../access_record";
-import { Model } from "../model";
+import { unrecordedAudit } from "../governance/access_record";
+import { Model } from "../package/model";
 import { registerExtractRerooter } from "./extract_rerooter";
 import type { ExtractQueryTarget } from "./extract_query_checks";
 import type { ViewTarget } from "./extract_reroot_query";
@@ -88,7 +88,7 @@ beforeAll(async () => {
       ["duckdb", recording(duckdb)],
    ]);
    const url = pathToFileURL(path.join(tmp, "m.malloy")).toString();
-   const lines = MODEL.split("\n");
+   const lines = MODEL.split(/\r?\n/);
    const at = (line: number, name: string) => ({
       url,
       line,

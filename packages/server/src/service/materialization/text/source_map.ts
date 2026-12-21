@@ -11,7 +11,7 @@
  * compiled IR themselves. It records structure only: no content address (the build
  * plan's), no Malloy text (the rewriter's and generator's), and no IR edits. It
  * reads the chain through the governance IR's hop readers
- * (`governance/ir/source_graph.ts`), shared with the gate walks.
+ * (`model/ir/source_graph.ts`), shared with the gate walks.
  *
  * The keying rule: a declaration is identified by its `sourceID`, a stored
  * table by `(sourceEntityId, destination)`, and a name is for display and logs
@@ -21,10 +21,10 @@
  * Pure: it reads the compiled IR it is handed and nothing else.
  */
 
-import { fieldNameOf } from "../../governance/ir/fields";
-import { parseSourceID } from "../../source_identity";
+import { fieldNameOf } from "../../model/ir/fields";
+import { parseSourceID } from "../../core/source_identity";
 import { isSourceDef, type ModelDef, type SourceDef } from "@malloydata/malloy";
-import { embeddedStructs } from "../../governance/ir/sql_embeds";
+import { embeddedStructs } from "../../model/ir/sql_embeds";
 import {
    columnComputedThroughJoin,
    fieldJoinUsage,
@@ -40,12 +40,9 @@ import {
    sourceJoins,
    type FieldJoinReads,
    type SourceJoin,
-} from "../../governance/ir/source_graph";
+} from "../../model/ir/source_graph";
 
-export type {
-   FieldJoinReads,
-   SourceJoin,
-} from "../../governance/ir/source_graph";
+export type { FieldJoinReads, SourceJoin } from "../../model/ir/source_graph";
 
 /** The compiled source shape the map reads: compiler-set IR fields only. */
 interface MappedSourceDef {
@@ -263,6 +260,25 @@ export class SourceMap {
       if (base?.hop !== "query") return [];
       if (base.sourceID !== undefined) return this.joinsOf(base.sourceID);
       return base.def ? sourceJoins(base.def) : [];
+   }
+
+   /**
+    * The named source a query source's query reads from: its input's
+    * sourceID, or, for an input written in place (`pa extend { … } -> { … }`),
+    * which the compiler embeds with no sourceID, the source that embedded
+    * definition is built on, followed through further inputs written in
+    * place. The definitions written in place are the declaration's own text,
+    * so none of them is named. Undefined for any other declaration, and when
+    * the walk reaches no named source.
+    */
+   queryInputSourceID(sourceID: string): string | undefined {
+      let base = this.nodesById.get(sourceID)?.base;
+      if (base?.hop !== "query") return undefined;
+      for (let hops = 0; base && hops < 64; hops++) {
+         if (base.sourceID !== undefined) return base.sourceID;
+         base = base.def ? baseEdgeOf(base.def, this.modelDef) : undefined;
+      }
+      return undefined;
    }
 
    /**

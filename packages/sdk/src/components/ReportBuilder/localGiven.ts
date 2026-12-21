@@ -41,6 +41,9 @@ export function localGivenSpec(local: LocalGiven): Given {
          : {}),
       ...(local.rangeMin === undefined ? {} : { rangeMin: local.rangeMin }),
       ...(local.rangeMax === undefined ? {} : { rangeMax: local.rangeMax }),
+      ...(local.annotations === undefined
+         ? {}
+         : { annotations: [...local.annotations] }),
    };
 }
 

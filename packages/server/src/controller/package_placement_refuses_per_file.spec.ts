@@ -15,11 +15,11 @@ import * as fs from "fs";
 import * as path from "path";
 import request from "supertest";
 import { internalErrorToHttpError, ModelRefusedError } from "../errors";
-import { unrecordedAudit } from "../service/access_record";
-import { Environment } from "../service/environment";
-import type { PackageAdmin } from "../service/environment_ports";
+import { unrecordedAudit } from "../service/governance/access_record";
+import { Environment } from "../service/environment/environment";
+import type { PackageAdmin } from "../service/server_root/environment_ports";
 import type { LoadFinding } from "../service/inputs/binding_check";
-import type { Package } from "../service/package";
+import type { Package } from "../service/package/package";
 import { DuckDBConnection } from "../storage/duckdb/DuckDBConnection";
 import type { ResourceRepository } from "../storage/DatabaseInterface";
 import { API_PREFIX, buildRouteApp } from "../test_helpers/route_app";
@@ -229,6 +229,7 @@ describe("a publish's answer", () => {
       const added = fakeOf<Package>({
          getInputFindings: () => findings,
          inputsAnswer: () => ({}),
+         getPackageMetadata: () => ({ name: PKG }),
       });
       return buildRouteApp({
          packageController: { addPackage: async () => added },
@@ -244,22 +245,25 @@ describe("a publish's answer", () => {
       });
    }
 
-   it("carries the load's findings as inputFindings", async () => {
-      const res = await request(app([finding]))
-         .post(`${API_PREFIX}/environments/acme/packages?strict=false`)
-         .send({ name: PKG, location: "/tmp/sales" })
-         .expect(200);
-      expect(res.body.name).toBe(PKG);
-      expect(
-         (res.body.inputFindings as LoadFinding[]).map((f) => f.code),
-      ).toEqual(["load-model-refused"]);
-   });
+   // The legacy alias answers as the route it mirrors.
+   for (const route of ["environments", "projects"]) {
+      it(`carries the load's findings as inputFindings, on /${route}`, async () => {
+         const res = await request(app([finding]))
+            .post(`${API_PREFIX}/${route}/acme/packages?strict=false`)
+            .send({ name: PKG, location: "/tmp/sales" })
+            .expect(200);
+         expect(res.body.name).toBe(PKG);
+         expect(
+            (res.body.inputFindings as LoadFinding[]).map((f) => f.code),
+         ).toEqual(["load-model-refused"]);
+      });
 
-   it("carries none when the load reported none", async () => {
-      const res = await request(app([]))
-         .post(`${API_PREFIX}/environments/acme/packages`)
-         .send({ name: PKG, location: "/tmp/sales" })
-         .expect(200);
-      expect(res.body.inputFindings).toBeUndefined();
-   });
+      it(`carries none when the load reported none, on /${route}`, async () => {
+         const res = await request(app([]))
+            .post(`${API_PREFIX}/${route}/acme/packages`)
+            .send({ name: PKG, location: "/tmp/sales" })
+            .expect(200);
+         expect(res.body.inputFindings).toBeUndefined();
+      });
+   }
 });

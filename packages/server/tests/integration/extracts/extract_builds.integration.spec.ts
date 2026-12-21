@@ -54,8 +54,8 @@ import { issuePassthroughRead } from "../../../src/service/materialization/run/m
 import {
    connectionConfigOf,
    recordConnectionType,
-} from "../../../src/service/connection_type";
-import { ORIGIN_STREAMS } from "../../../src/service/extracts/staged_origin_read";
+} from "../../../src/service/connections/connection_type";
+import { ORIGIN_STREAMS } from "../../../src/service/materialization/run/staged_origin_read";
 import { databricksExactSelect } from "../../../src/service/materialization/run/databricks_origin_read";
 import { describeExtractColumns } from "../../../src/service/extracts/describe_extract";
 import { tempDir } from "../../harness/spawn_server";
@@ -208,8 +208,8 @@ describe.skipIf(!url)("extract builds", () => {
             ? base.physicalTableName
             : `${p.address}__g${generation}`,
          destination: "credible",
+         generation,
          extract: {
-            generation,
             ...(base
                ? {
                     mode: "incremental" as const,
@@ -422,10 +422,10 @@ describe.skipIf(!url)("extract builds", () => {
          physicalTableName: `${p.address}__g1`,
          destination: "credible",
          rowCount: 2,
+         generation: 1,
          extract: {
             target: "credible.full",
             address: p.address,
-            generation: 1,
          },
       });
       // A full generation names its snapshot too: the tagged commit.
@@ -475,8 +475,8 @@ describe.skipIf(!url)("extract builds", () => {
       expect(g2.failure).toBeUndefined();
       expect(g2.entry).toMatchObject({
          physicalTableName: `${p.address}__g1`,
+         generation: 2,
          extract: {
-            generation: 2,
             base: { generation: 1 },
             watermark: expect.stringContaining("2026-01-06"),
          },
@@ -540,9 +540,9 @@ describe.skipIf(!url)("extract builds", () => {
       const missing = await build(p, 2, {
          ...g1,
          physicalTableName: `${p.address}__g1`,
+         generation: 1,
          extract: {
             ...g1.extract!,
-            generation: 1,
          },
       });
       expect(missing.failure).toBeUndefined();
@@ -1073,14 +1073,16 @@ describe.skipIf(!url)("extract builds", () => {
             materializedTableId: "d1",
             physicalTableName: `${down.address}__g1`,
             destination: "credible",
-            extract: { generation: 1 },
+            generation: 1,
+            extract: {},
          },
          {
             sourceEntityId: up.sourceEntityId,
             materializedTableId: "u1",
             physicalTableName: `${up.address}__g1`,
             destination: "credible",
-            extract: { generation: 1 },
+            generation: 1,
+            extract: {},
          },
       ];
       const checked = checkExtractInstructions(instructions, all);
@@ -1671,7 +1673,8 @@ describe.skipIf(!url)("extract builds", () => {
                   expect(g2.failure).toBeUndefined();
                   expect(g2.entry).toMatchObject({
                      physicalTableName: `${p.address}__g1`,
-                     extract: { generation: 2, base: { generation: 1 } },
+                     generation: 2,
+                     extract: { base: { generation: 1 } },
                   });
                   const rows = await lake([
                      "SET TimeZone = 'UTC'",

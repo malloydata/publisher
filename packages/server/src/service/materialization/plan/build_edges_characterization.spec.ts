@@ -14,15 +14,18 @@
  * more edges, and the plan-diff sorts `dependsOn` before it compares, so a
  * reordered or dropped edge on a multi-upstream source went unseen.
  *
- * `#@ persist` on a source is `#(materialize)`'s synonym, so each `p*`
+ * `#(materialize)` on a source is `#(materialize)`'s synonym, so each `p*`
  * source here is a `#(materialize)` table. A stored source whose query
- * refines another inline in its own statement (`pc`, `pq`, `pr`) names no
- * source over it, so it builds the refined source from the warehouse: no
- * edge to it. (A query over a named query-shaped `#@ persist` source reads
- * its table instead, bare_persist_synonym.spec.ts.) The joins that inline
- * refinement adds are its input's joins, read by its build as a named
- * input's are: each stored side's table is read and named (`pc <- pa`,
- * `pq <- pz`, `pr <- pa, pz`). An extension (`ma` over
+ * refines another inline in its own statement (`pc`, `pq`, `pr`) builds over
+ * the refined source's table, as a query over a named refinement of it does
+ * (bare_persist_synonym.spec.ts): the refined source is its first upstream,
+ * whatever it is itself built on (`pq` over `pa`, `pr` over `pq`). The
+ * joins that inline refinement adds are its input's joins, read by its
+ * build as a named input's are: each stored side's table is read and named
+ * after it (`pc <- pb, pa`, `pq <- pa, pz`, `pr <- pq, pa, pz`). Malloy's
+ * target for a refinement written in place may also name the stored sources
+ * the refined one is built on, which its build does not read (`pq <- pa,
+ * py` over `pa <- py`). An extension (`ma` over
  * `pa`) builds over its parent's table, and so does an inlined join's
  * stored source (`pb` in `ma`): the build reads its table and names it,
  * after the parent (docs/inputs.md, Appendix D, I10); a join the build only
@@ -41,10 +44,10 @@ source: raw is duckdb.sql("""SELECT 1 AS id, DATE '2024-01-01' AS d, 'A' AS c"""
 source: raw2 is duckdb.sql("""SELECT 1 AS id, 'B' AS e""") extend { primary_key: id }
 `;
 
-const PA = `#@ persist name="pa"
+const PA = `#(materialize) name="pa"
 source: pa is raw -> { group_by: id, c }
 `;
-const PB = `#@ persist name="pb"
+const PB = `#(materialize) name="pb"
 source: pb is raw2 -> { group_by: id, e }
 `;
 
@@ -54,25 +57,36 @@ type Graph = string[];
 const SHAPES: { name: string; model: string; graphs: Graph[] }[] = [
    {
       name: "a persisted query joining two persisted sources",
-      model: `${RAW}${PA}${PB}#@ persist name="pc"
+      model: `${RAW}${PA}${PB}#(materialize) name="pc"
 source: pc is pb extend { join_one: pa on pa.id = id } -> { group_by: id, c is pa.c, e }
 `,
-      graphs: [["pa <-", "pb <-", "pc <- pa"]],
+      graphs: [["pa <-", "pb <-", "pc <- pb, pa"]],
    },
    {
       name: "a chain of persisted queries, each joining persisted sources",
-      model: `${RAW}#@ persist name="pz"
+      model: `${RAW}#(materialize) name="pz"
 source: pz is raw2 -> { group_by: id, e }
-${PA}#@ persist name="pq"
+${PA}#(materialize) name="pq"
 source: pq is pa extend { join_one: pz on pz.id = id } -> { group_by: id, e is pz.e }
-#@ persist name="pr"
+#(materialize) name="pr"
 source: pr is pq extend { join_one: pz on pz.id = id join_one: pa on pa.id = id } -> { group_by: id, c is pa.c, e2 is pz.e }
 `,
-      graphs: [["pa <-", "pz <-", "pq <- pz", "pr <- pa, pz"]],
+      graphs: [["pa <-", "pz <-", "pq <- pa, pz", "pr <- pq, pa, pz"]],
+   },
+   {
+      name: "a persisted query refining in place one refined in place from another",
+      model: `${RAW}#(materialize) name="py"
+source: py is raw -> { group_by: id, c }
+#(materialize) name="pa"
+source: pa is py extend { dimension: c2 is upper(c) } -> { group_by: id, c2 }
+#(materialize) name="pq"
+source: pq is pa extend { dimension: c3 is lower(c2) } -> { group_by: id, c2, c3 }
+`,
+      graphs: [["py <-", "pa <- py", "pq <- pa, py"]],
    },
    {
       // current behaviour, not a requirement — see header
-      name: "a #(materialize) chain over a #@ persist source",
+      name: "a #(materialize) chain over a #(materialize) source",
       model: `${RAW}${PA}#(materialize) name="ma"
 source: ma is pa extend { where: id > 0 }
 #(materialize) name="mb"
@@ -81,8 +95,8 @@ source: mb is ma extend { where: id > 1 }
       graphs: [["pa <-", "ma <- pa", "mb <- ma"]],
    },
    {
-      name: "a #(materialize) over a #@ persist source inlining a join to another",
-      model: `${RAW}${PA}#@ persist name="pb"
+      name: "a #(materialize) over a #(materialize) source inlining a join to another",
+      model: `${RAW}${PA}#(materialize) name="pb"
 source: pb is raw2 -> { group_by: id, e } extend { primary_key: id }
 #(materialize) name="ma" inline=["pb"]
 source: ma is pa extend { join_one: pb on pb.id = id
@@ -92,7 +106,7 @@ source: ma is pa extend { join_one: pb on pb.id = id
       graphs: [["pa <-", "pb <-", "ma <- pa, pb"]],
    },
    {
-      name: "a #(materialize) over a #@ persist source referencing a join to another",
+      name: "a #(materialize) over a #(materialize) source referencing a join to another",
       model: `${RAW}${PA}${PB}#(materialize) name="ma"
 source: ma is pa extend { join_one: pb on pb.id = id
   dimension: e2 is pb.e
@@ -101,7 +115,7 @@ source: ma is pa extend { join_one: pb on pb.id = id
       graphs: [["pa <-", "pb <-", "ma <- pa"]],
    },
    {
-      name: "a persisted view and a rollup on an extension that only inherits #@ persist",
+      name: "a persisted view and a rollup on an extension that only inherits #(materialize)",
       model: `${RAW}${PA}source: ext is pa extend {
   dimension: c2 is upper(c)
   #(rollup) grain=["c2"]

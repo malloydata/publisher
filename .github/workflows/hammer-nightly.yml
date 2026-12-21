@@ -18,6 +18,14 @@ on:
         description: "Scenario ids to run (substring, comma-separated); empty runs all"
         required: false
         default: ""
+  # nightly.yml's `hammer` hook, off until the nightly suite takes the hammer
+  # over from the schedule above (#1897).
+  workflow_call:
+    inputs:
+      scenarios:
+        type: string
+        required: false
+        default: ""
 
 env:
   BUN_VERSION: 1.4.4

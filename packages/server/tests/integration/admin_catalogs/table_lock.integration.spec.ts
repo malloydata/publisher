@@ -15,7 +15,7 @@ import { Client } from "pg";
 import {
    CatalogAdmin,
    CatalogAdminError,
-} from "../../../src/service/catalog_admin";
+} from "../../../src/service/admin/catalog_admin";
 import { resetInstrumentsForTesting } from "../../../src/telemetry";
 import { startMetricsHarness } from "../../../src/test_helpers/metrics_harness";
 import { pollFor } from "../../../src/test_helpers/poll";

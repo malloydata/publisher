@@ -1,30 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 25,
-              "line": 2
-            },
-            "start": {
-              "character": 0,
-              "line": 2
-            }
-          },
-          "url": "<hammer>/sc/sc.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"raw\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "sc.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"sc_raw\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "raw"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -57,7 +33,6 @@
         "persist": {
           "name": "sc_raw"
         },
-        "persistSynonym": true,
         "sourceID": "raw@<hammer>/sc/sc.malloy",
         "sourceName": "raw",
         "storedColumns": [
@@ -104,6 +79,7 @@
     "refusedSources": {},
     "sources": {
       "raw@<hammer>/sc/sc.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "sc_raw"
         },
@@ -126,9 +102,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "cd0a260337a2b968dead4b34503d642b77c6be6882ea97807ca5db4a6bb3cee4",
+        "sourceEntityId": "28c8c0304aed7c9cb5c9f430562002d64bae972be18b791135d3e9d5c5d28a57",
         "sourceID": "raw@<hammer>/sc/sc.malloy",
-        "sql": "sha256:a4e7fd4c958e57a8"
+        "sql": "sha256:5b9d50381f798f2b"
       }
     }
   }

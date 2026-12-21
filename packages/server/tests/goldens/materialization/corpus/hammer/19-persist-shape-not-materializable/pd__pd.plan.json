@@ -1,30 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 32,
-              "line": 4
-            },
-            "start": {
-              "character": 0,
-              "line": 4
-            }
-          },
-          "url": "<hammer>/pd/pd.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"high_value\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "pd.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"pd_high_value\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "high_value"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -112,6 +88,7 @@
     "refusedSources": {},
     "sources": {
       "high_value@<hammer>/pd/pd.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "pd_high_value"
         },
@@ -144,7 +121,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "72a9288e167b052a716c54487991bbe273dd6bf4000ef8e0eff73fe7e238027c",
+        "sourceEntityId": "0adabfa31a6b8a033553d8a2c9e388764f5933801168cf7df6ecff383ca0b092",
         "sourceID": "high_value@<hammer>/pd/pd.malloy",
         "sql": "sha256:420a49d161d75fb1"
       }

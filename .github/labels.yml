@@ -1,0 +1,204 @@
+# Copyright (c) Credible Data Inc.
+# SPDX-License-Identifier: MIT
+
+# Every label on this repository, and what it means. The scheme is in
+# docs/release-process.md ("Issues, labels and states"): an issue carries a
+# source, a type, one priority and an area, plus working labels while it moves.
+#
+# Sync with `bun scripts/sync-labels.ts` (dry run) or `--apply`. The sync only
+# creates and updates the labels listed here; it never renames or deletes one.
+# Workflows and issue forms match labels by name, so never rename one here:
+# add the new name, move the references, then retire the old one by hand.
+#
+# Names: a type keeps the bare name the issue forms set (`bug`,
+# `enhancement`), and a source keeps the bare name `community` already has.
+# Priorities are `priority:pN` and areas `area:<name>`.
+
+source:
+  - name: page
+    color: "B60205"
+    description: "Source: an alert paged someone"
+  - name: rollout
+    color: "D93F0B"
+    description: "Source: a rollout check breached its threshold in a downstream stage"
+  - name: telemetry
+    color: "E99695"
+    description: "Source: found in metrics, logs or traces"
+  - name: support
+    color: "F9D0C4"
+    description: "Source: raised through a support channel"
+  - name: customer
+    color: "FEF2C0"
+    description: "Source: reported by a customer of a downstream deployment"
+  - name: internal
+    color: "C2E0C6"
+    description: "Source: found by the maintainer team or an agent working for it"
+  - name: community
+    color: "0E8A16"
+    description: "Pull request or issue from outside the maintainer team"
+
+type:
+  - name: bug
+    color: "d73a4a"
+    description: "Something isn't working"
+  - name: enhancement
+    color: "a2eeef"
+    description: "New feature or request"
+  - name: documentation
+    color: "0075ca"
+    description: "Improvements or additions to documentation"
+  - name: question
+    color: "d876e3"
+    description: "Further information is requested"
+
+priority:
+  - name: "priority:p0"
+    color: "B60205"
+    description: "Production is down or answers are wrong: fix now, in a patch"
+  - name: "priority:p1"
+    color: "D93F0B"
+    description: "Serious, with no workaround: the next patch"
+  - name: "priority:p2"
+    color: "FBCA04"
+    description: "Has a workaround: the next minor's plan"
+  - name: "priority:p3"
+    color: "C5DEF5"
+    description: "Nice to have: the backlog"
+
+area:
+  - name: "area:addressing"
+    color: "1D76DB"
+    description: "Area: source and table addresses, version ids, the address flip"
+  - name: "area:storage"
+    color: "1D76DB"
+    description: "Area: publisher.db, store migrations, package storage and publishing"
+  - name: "area:concurrency"
+    color: "1D76DB"
+    description: "Area: locks, worker pools, background work, crash durability"
+  - name: "area:materialization"
+    color: "1D76DB"
+    description: "Area: #(materialize), extracts, builds, freshness"
+  - name: "area:package-load"
+    color: "1D76DB"
+    description: "Area: loading, compiling and reloading packages; watch mode"
+  - name: "area:query"
+    color: "1D76DB"
+    description: "Area: running queries, the Malloy runtime, results"
+  - name: "area:governance"
+    color: "1D76DB"
+    description: "Area: givens, #(authorize), row-level access, classification, the access record"
+  - name: "area:connections"
+    color: "1D76DB"
+    description: "Area: database connections and drivers"
+  - name: "area:api"
+    color: "1D76DB"
+    description: "Area: the REST API and its OpenAPI spec"
+  - name: "area:mcp"
+    color: "1D76DB"
+    description: "Area: the MCP endpoint and its tools"
+  - name: "area:retrieval"
+    color: "1D76DB"
+    description: "Area: get_context discovery and ranking, search_database_schema"
+  - name: "area:reports"
+    color: "1D76DB"
+    description: "Area: reports, the report builder, HTML data apps"
+  - name: "area:config"
+    color: "1D76DB"
+    description: "Area: the settings registry, flags, publisher.config.json"
+  - name: "area:observability"
+    color: "1D76DB"
+    description: "Area: metrics, logs, traces, status and health"
+  - name: "area:console"
+    color: "1D76DB"
+    description: "Area: the Publisher Console (packages/app)"
+  - name: "area:sdk"
+    color: "1D76DB"
+    description: "Area: the React SDK (packages/sdk)"
+  - name: "area:cli"
+    color: "1D76DB"
+    description: "Area: the malloy-pub CLI (packages/cli)"
+  - name: "area:scaffolder"
+    color: "1D76DB"
+    description: "Area: create-malloy-package"
+  - name: "area:skills"
+    color: "1D76DB"
+    description: "Area: the agent skills (skills/, packages/skills)"
+  - name: "area:deploy"
+    color: "1D76DB"
+    description: "Area: npx, the Docker image, deployment"
+  - name: "area:ci"
+    color: "1D76DB"
+    description: "Area: CI, the release gates and the release machinery"
+
+working:
+  - name: triage
+    color: "FBCA04"
+    description: "New, not yet read by a maintainer or the triage agent"
+  - name: needs-info
+    color: "FBCA04"
+    description: "Waiting on the reporter for details"
+  - name: regression
+    color: "D93F0B"
+    description: "Worked in an earlier release, broken now"
+  - name: agent-ok
+    color: "0E8A16"
+    description: "Reproduced and admitted: a fix agent may claim it"
+  - name: ci:flake
+    color: "FBCA04"
+    description: "A CI failure believed flaky: run links + failing test; 2 sightings in 7 days = patch fix"
+  - name: ci:red-run
+    color: "D93F0B"
+    description: "A scheduled or main run is red: one issue per workflow, closed when it is green (red-run-issue.yml)"
+
+# Labels that workflows, the release machinery or the PR process read by name.
+# Listed so the sync keeps them as they are.
+process:
+  - name: hold-release
+    color: "b60205"
+    description: "On the Next release issue: holds the release"
+  - name: release-preview
+    color: "ededed"
+    description: "The issue showing what the next release publishes"
+  - name: cross-platform
+    color: "5319e7"
+    description: "Run the full test suite on macOS and Windows on this PR (cross-platform-nightly.yml)"
+  - name: warehouse-conformance
+    color: "5319e7"
+    description: "Run materialization conformance against real BigQuery and Snowflake"
+  - name: warehouse-crash-matrix
+    color: "5319e7"
+    description: "Run the crash matrix's rows against real BigQuery and Snowflake"
+  - name: coderabbit-review
+    color: "7C3AED"
+    description: "CodeRabbit reviews this pull request (.coderabbit.yaml)"
+  - name: wip
+    color: "FBCA04"
+    description: "An open pull request is addressing this"
+  - name: not_started
+    color: "C5DEF5"
+    description: "Still valid on main; nobody has picked it up"
+  - name: stale
+    color: "BFBFBF"
+    description: "No pull request or activity, and waiting on a decision or a clearer spec"
+
+# GitHub's defaults, kept. `materialization` predates `area:materialization`;
+# use the area label on new issues.
+legacy:
+  - name: duplicate
+    color: "cfd3d7"
+    description: "This issue or pull request already exists"
+  - name: good first issue
+    color: "7057ff"
+    description: "Good for newcomers"
+  - name: help wanted
+    color: "008672"
+    description: "Extra attention is needed"
+  - name: invalid
+    color: "e4e669"
+    description: "This doesn't seem right"
+  - name: wontfix
+    color: "ffffff"
+    description: "This will not be worked on"
+  - name: materialization
+    color: "0E8A16"
+    description: "Malloy persistence / materialization"

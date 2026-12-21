@@ -26,12 +26,12 @@
  * Pure: the build and the served copy apply what it decides.
  */
 
-import { activeName } from "../governance/ir/fields";
-import { exploreOf } from "../governance/ir/compiled_model";
+import { activeName } from "../model/ir/fields";
+import { exploreOf } from "../model/ir/compiled_model";
 import { getDialect } from "@malloydata/malloy";
 import { capabilitiesOf, STORAGE_DIALECT } from "./domain/dialect";
-import { identifier } from "../malloy_text";
-import { quoteIdentifier } from "../quoting";
+import { identifier } from "../core/malloy_text";
+import { quoteIdentifier } from "../core/quoting";
 import { fromSubselect } from "./subselect";
 import type { Binding } from "./domain/binding";
 import type { StoredColumn } from "./domain/table_plans";
@@ -368,6 +368,27 @@ export function isZonedTimestamp(type: string): boolean {
 }
 
 /**
+ * Whether a stored column's type is a zoned timestamp or a list or struct
+ * holding one at any depth ({@link isZonedTimestamp} at each leaf). False for
+ * a type that does not parse.
+ */
+export function holdsZonedTimestamp(type: string): boolean {
+   const parsed = parseStoredType(type);
+   return parsed !== undefined && hasZonedLeaf(parsed);
+}
+
+function hasZonedLeaf(t: StoredType): boolean {
+   switch (t.kind) {
+      case "scalar":
+         return isZonedTimestamp(t.raw);
+      case "array":
+         return hasZonedLeaf(t.element);
+      case "record":
+         return t.fields.some((f) => hasZonedLeaf(f.type));
+   }
+}
+
+/**
  * The DuckDB type a mismatched column can be CAST to with no value able to fail
  * the cast and no value changed from what live gives, or undefined: the serve
  * side's read cast ({@link serveTypePlan}):
@@ -497,8 +518,12 @@ export function storedColumnReadPlan(
  * A field whose type has no faithful spelling here (`timestamptz`, `json`, a
  * `sql native` type, a nested type where `nested` is off: a dialect without
  * `nestedColumns`) is left out, so the served copy finds the column missing
- * and the source serves live: never declared as a type its table does not
- * hold.
+ * and a query reading it serves live: never declared as a type its table does
+ * not hold. A `timestamptz`, alone or in a list or struct, is spelled only
+ * with `timestamptz` on, from a table's own schema: whether a warehouse holds
+ * one with its zone is known only from the table, so a `#(materialize)`
+ * binding takes such a column from its build's capture
+ * (`deriveDatabaseServeBindings`).
  */
 export function storedColumnsOfOutput(
    fields: readonly unknown[] | undefined,

@@ -3,7 +3,7 @@
 
 /**
  * A real server over a temp root, for the domain characterization specs
- * (`src/service/domain_*_characterize.spec.ts`): an EnvironmentStore with its
+ * (each `domain_*_characterize.spec.ts` under `src/service/`): an EnvironmentStore with its
  * PackageController and VersionController, DuckDB-only packages written on
  * disk, and a recorder of every lock the environment, package and version
  * aggregates take. Test-only: it reaches private fields to observe, never to
@@ -15,14 +15,14 @@ import os from "os";
 import path from "path";
 import { PackageController } from "../controller/package.controller";
 import { VersionController } from "../controller/version.controller";
-import { backgroundWorkInFlight } from "../service/background_work";
-import { pendingDuckDBReleases } from "../service/duckdb_hard_close";
-import type { Environment } from "../service/environment";
-import { EnvironmentStore } from "../service/environment_store";
-import { parseEnvironmentName } from "../service/identity";
+import { backgroundWorkInFlight } from "../service/core/background_work";
+import { pendingDuckDBReleases } from "../service/duckdb/duckdb_hard_close";
+import type { Environment } from "../service/environment/environment";
+import { EnvironmentStore } from "../service/server_root/environment_store";
+import { parseEnvironmentName } from "../service/core/identity";
 import { KeyedLock, Lock, type LockKind } from "../service/locks";
-import type { Package } from "../service/package";
-import type { EnvironmentKey } from "../service/registry_keys";
+import type { Package } from "../service/package/package";
+import type { EnvironmentKey } from "../service/core/registry_keys";
 import type { VersionService } from "../service/versions/version_service";
 import { installSettings } from "./settings_env";
 import { startedStore } from "./started_store";

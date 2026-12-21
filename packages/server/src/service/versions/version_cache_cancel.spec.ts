@@ -10,7 +10,7 @@ import { describe, expect, it } from "bun:test";
 import {
    packageLoadSignal,
    withPackageLoadDeadline,
-} from "../package_load_deadline";
+} from "../sessions/package_load_deadline";
 import { PackageLoadTimeoutError } from "../../errors";
 import { installSettings } from "../../test_helpers/settings_env";
 import { VersionCache } from "./version_cache";

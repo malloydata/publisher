@@ -118,12 +118,14 @@ describe("executeInstructedBuild", () => {
             {
                sourceEntityId: "b1aaaaaaaaaaaaaa",
                materializedTableId: "mt-1",
+               generation: 1,
                physicalTableName: "s1_v1",
                realization: "COPY",
             },
             {
                sourceEntityId: "b2bbbbbbbbbbbbbb",
                materializedTableId: "mt-2",
+               generation: 1,
                physicalTableName: "s2_v1",
                realization: "COPY",
             },
@@ -175,6 +177,7 @@ describe("executeInstructedBuild", () => {
                {
                   sourceEntityId: "eonlyaaaaaaaaaa",
                   materializedTableId: "mt-o",
+                  generation: 1,
                   physicalTableName: "only_v1",
                   realization: "COPY",
                },
@@ -254,12 +257,14 @@ describe("executeInstructedBuild", () => {
                {
                   sourceEntityId: "bgoodaaaaaaaaaa",
                   materializedTableId: "mt-g",
+                  generation: 1,
                   physicalTableName: "good_v1",
                   realization: "COPY",
                },
                {
                   sourceEntityId: "bslowssssssssss",
                   materializedTableId: "mt-s",
+                  generation: 1,
                   physicalTableName: "slow_v1",
                   realization: "COPY",
                },
@@ -324,12 +329,14 @@ describe("executeInstructedBuild", () => {
             {
                sourceEntityId: "bgoodaaaaaaaaaa",
                materializedTableId: "mt-g",
+               generation: 1,
                physicalTableName: "good_v1",
                realization: "COPY",
             },
             {
                sourceEntityId: "bbadbbbbbbbbbbb",
                materializedTableId: "mt-b",
+               generation: 1,
                physicalTableName: "bad_v1",
                realization: "COPY",
             },
@@ -363,6 +370,7 @@ describe("executeInstructedBuild", () => {
          return {
             sourceEntityId: id,
             materializedTableId: `mt-${table}`,
+            generation: 1,
             physicalTableName: table,
             realization: "COPY",
          };
@@ -540,12 +548,14 @@ describe("executeInstructedBuild", () => {
             {
                sourceEntityId: "cgoodaaaaaaaaaa",
                materializedTableId: "mt-g",
+               generation: 1,
                physicalTableName: "good_v1",
                realization: "COPY",
             },
             {
                sourceEntityId: "cbadbbbbbbbbbbb",
                materializedTableId: "mt-b",
+               generation: 1,
                physicalTableName: "bad_v1",
                realization: "COPY",
             },
@@ -612,12 +622,14 @@ describe("executeInstructedBuild", () => {
             {
                sourceEntityId: "cgoodaaaaaaaaaa",
                materializedTableId: "mt-g",
+               generation: 1,
                physicalTableName: "good_v1",
                realization: "COPY",
             },
             {
                sourceEntityId: "cbadbbbbbbbbbbb",
                materializedTableId: "mt-b",
+               generation: 1,
                physicalTableName: "bad_v1",
                realization: "COPY",
             },
@@ -669,12 +681,14 @@ describe("executeInstructedBuild", () => {
             {
                sourceEntityId: "dgoodaaaaaaaaaa",
                materializedTableId: "mt-g",
+               generation: 1,
                physicalTableName: "good_v1",
                realization: "COPY",
             },
             {
                sourceEntityId: "dbadbbbbbbbbbbb",
                materializedTableId: "mt-b",
+               generation: 1,
                physicalTableName: "bad_v1",
                realization: "COPY",
             },
@@ -735,12 +749,14 @@ describe("executeInstructedBuild", () => {
             {
                sourceEntityId: "bsameaaaaaaaaaa",
                materializedTableId: "mt-b",
+               generation: 1,
                physicalTableName: "bad_v2",
                realization: "COPY",
             },
             {
                sourceEntityId: "bfineaaaaaaaaaa",
                materializedTableId: "mt-g",
+               generation: 1,
                physicalTableName: "good_v1",
                realization: "COPY",
             },
@@ -787,6 +803,7 @@ describe("executeInstructedBuild", () => {
                {
                   sourceEntityId: "bonlyaaaaaaaaaa",
                   materializedTableId: "mt-o",
+                  generation: 1,
                   physicalTableName: "only_v1",
                   realization: "COPY",
                },
@@ -823,12 +840,14 @@ describe("executeInstructedBuild", () => {
             {
                sourceEntityId: "brootaaaaaaaaaa",
                materializedTableId: "mt-r",
+               generation: 1,
                physicalTableName: "root_v1",
                realization: "COPY",
             },
             {
                sourceEntityId: "bmidbbbbbbbbbbb",
                materializedTableId: "mt-m",
+               generation: 1,
                physicalTableName: "mid_v1",
                realization: "COPY",
             },
@@ -858,7 +877,7 @@ describe("executeInstructedBuild", () => {
    }
 
    it("builds one table once when several sources share its content address", async () => {
-      // `#@ persist` is inherited and `extend` does not change a source's
+      // `#(materialize)` is inherited and `extend` does not change a source's
       // materialization SQL, so a base and its extension are two names for ONE
       // table: same content address, same instruction. Iterating per source built
       // it once per name.
@@ -889,6 +908,7 @@ describe("executeInstructedBuild", () => {
             {
                sourceEntityId: "bsharedaaaaaaaa",
                materializedTableId: "mt-1",
+               generation: 1,
                physicalTableName: "rollup_v1",
                realization: "COPY",
             },
@@ -936,6 +956,7 @@ describe("executeInstructedBuild", () => {
             {
                sourceEntityId: "bsharedddddddddd",
                materializedTableId: "mt-x",
+               generation: 1,
                physicalTableName: "shared_v1",
                realization: "COPY",
             },
@@ -975,6 +996,7 @@ describe("executeInstructedBuild", () => {
             {
                sourceEntityId: "bsharedbbbbbbbb",
                materializedTableId: "mt-1",
+               generation: 1,
                physicalTableName: "shared_v1",
                realization: "COPY",
             },
@@ -1018,12 +1040,14 @@ describe("executeInstructedBuild", () => {
             {
                sourceEntityId: "baaaaaaaaaaaaaa",
                materializedTableId: "mt-a",
+               generation: 1,
                physicalTableName: names[0],
                realization: "COPY",
             },
             {
                sourceEntityId: "bbbbbbbbbbbbbbb",
                materializedTableId: "mt-b",
+               generation: 1,
                physicalTableName: names[1],
                realization: "COPY",
             },
@@ -1088,12 +1112,14 @@ describe("executeInstructedBuild", () => {
                {
                   sourceEntityId: "bsharedddddddddd",
                   materializedTableId: "mt-g0",
+                  generation: 1,
                   physicalTableName: "rollup__g000",
                   realization: "COPY",
                },
                {
                   sourceEntityId: "bsharedddddddddd",
                   materializedTableId: "mt-g1",
+                  generation: 1,
                   physicalTableName: "rollup__g001",
                   realization: "COPY",
                },
@@ -1206,6 +1232,7 @@ describe("executeInstructedBuild", () => {
                   sourceEntityId: "bsharedcccccccc",
                   sourceID: "base",
                   materializedTableId: "mt-g0",
+                  generation: 1,
                   physicalTableName: "rollup__g000",
                   realization: "COPY",
                },
@@ -1213,6 +1240,7 @@ describe("executeInstructedBuild", () => {
                   sourceEntityId: "bsharedcccccccc",
                   sourceID: "ext",
                   materializedTableId: "mt-g1",
+                  generation: 1,
                   physicalTableName: "rollup__g001",
                   realization: "COPY",
                },
@@ -1261,6 +1289,7 @@ describe("executeInstructedBuild", () => {
                sourceEntityId: dispatched,
                sourceID: "c_mat",
                materializedTableId: "mt-c",
+               generation: 1,
                physicalTableName: `${dispatched}__fdc420`,
                realization: "COPY",
             },
@@ -1331,6 +1360,7 @@ describe("executeInstructedBuild", () => {
             {
                sourceEntityId: "bdownaaaaaaaaaa",
                materializedTableId: "mt-d",
+               generation: 1,
                physicalTableName: "down_v1",
                realization: "COPY",
             },
@@ -1441,6 +1471,7 @@ describe("executeInstructedBuild", () => {
                   {
                      sourceEntityId: "bdownaaaaaaaaaa",
                      materializedTableId: "mt-d",
+                     generation: 1,
                      physicalTableName: "down_v1",
                      realization: "COPY",
                   },
@@ -1645,12 +1676,14 @@ describe("executeInstructedBuild", () => {
                      {
                         sourceEntityId: "up",
                         materializedTableId: "mt-u",
+                        generation: 1,
                         physicalTableName: "up__g005",
                         realization: "COPY",
                      },
                      {
                         sourceEntityId: "bdownaaaaaaaaaa",
                         materializedTableId: "mt-d",
+                        generation: 1,
                         physicalTableName: "down_v1",
                         realization: "COPY",
                      },
@@ -1730,6 +1763,7 @@ describe("executeInstructedBuild", () => {
             {
                sourceEntityId: "bdownaaaaaaaaaa",
                materializedTableId: "mt-d",
+               generation: 1,
                physicalTableName: "down_v1",
                realization: "COPY",
             },
@@ -1781,6 +1815,7 @@ describe("executeInstructedBuild", () => {
             {
                sourceEntityId: "bdownaaaaaaaaaa",
                materializedTableId: "mt-d",
+               generation: 1,
                physicalTableName: "down_v1",
                realization: "COPY",
             },
@@ -1811,6 +1846,7 @@ describe("executeInstructedBuild", () => {
                {
                   sourceEntityId: "b1aaaaaaaaaaaaaa",
                   materializedTableId: "mt-1",
+                  generation: 1,
                   physicalTableName: "s1_v1",
                   realization: "COPY",
                },
@@ -1857,6 +1893,7 @@ describe("executeInstructedBuild", () => {
                {
                   sourceEntityId: "b0k0k0k0k0k0k0k0",
                   materializedTableId: "mt-ok",
+                  generation: 1,
                   physicalTableName: "ok_v1",
                   realization: "COPY",
                },
@@ -1892,12 +1929,14 @@ describe("executeInstructedBuild", () => {
                {
                   sourceEntityId: "b0k0k0k0k0k0k0k0",
                   materializedTableId: "mt-ok",
+                  generation: 1,
                   physicalTableName: "ok_v1",
                   realization: "COPY",
                },
                {
                   sourceEntityId: "bref1bref1bref1b",
                   materializedTableId: "mt-ref",
+                  generation: 1,
                   physicalTableName: "refused_v1",
                   realization: "COPY",
                },
@@ -1969,12 +2008,14 @@ describe("executeInstructedBuild", () => {
                   {
                      sourceEntityId: "b0k0k0k0k0k0k0k0",
                      materializedTableId: "mt-ok",
+                     generation: 1,
                      physicalTableName: "ok_v1",
                      realization: "COPY",
                   },
                   {
                      sourceEntityId: "bshared7078aaaaa",
                      materializedTableId: "mt-shared",
+                     generation: 1,
                      physicalTableName: "shared_v1",
                      realization: "COPY",
                   },
@@ -2046,6 +2087,7 @@ describe("executeInstructedBuild", () => {
                   {
                      sourceEntityId: "bpair7078aaaaaaa",
                      materializedTableId: "mt-pair",
+                     generation: 1,
                      physicalTableName: "pair_v1",
                      realization: "COPY",
                   },
@@ -2093,12 +2135,14 @@ describe("executeInstructedBuild", () => {
                   {
                      sourceEntityId: "b0k0k0k0k0k0k0k0",
                      materializedTableId: "mt-ok",
+                     generation: 1,
                      physicalTableName: "real_ok_v1",
                      realization: "COPY",
                   },
                   {
                      sourceEntityId: "breal7078aaaaaaa",
                      materializedTableId: "mt-real",
+                     generation: 1,
                      physicalTableName: "real_shared_v1",
                      realization: "COPY",
                   },
@@ -2153,6 +2197,7 @@ describe("executeInstructedBuild", () => {
                {
                   sourceEntityId: "b0k0k0k0k0k0k0k0",
                   materializedTableId: "mt-ok",
+                  generation: 1,
                   physicalTableName: "ok_v1",
                   realization: "COPY",
                },
@@ -2209,12 +2254,14 @@ describe("executeInstructedBuild", () => {
                {
                   sourceEntityId: "b0k0k0k0k0k0k0k0",
                   materializedTableId: "mt-ok",
+                  generation: 1,
                   physicalTableName: "ok_v1",
                   realization: "COPY",
                },
                {
                   sourceEntityId: "bauto7078aaaaaaa",
                   materializedTableId: "mt-auto",
+                  generation: 1,
                   physicalTableName: "auto_v1",
                   realization: "COPY",
                },
@@ -2276,12 +2323,14 @@ describe("executeInstructedBuild", () => {
                {
                   sourceEntityId: "b0k0k0k0k0k0k0k0",
                   materializedTableId: "mt-ok",
+                  generation: 1,
                   physicalTableName: "ok_v1",
                   realization: "COPY",
                },
                {
                   sourceEntityId: "bonlyrefusedaaaa",
                   materializedTableId: "mt-ref",
+                  generation: 1,
                   physicalTableName: "refused_v1",
                   realization: "COPY",
                },
@@ -2315,6 +2364,7 @@ describe("executeInstructedBuild", () => {
                   {
                      sourceEntityId: "bref1bref1bref1b",
                      materializedTableId: "mt-ref",
+                     generation: 1,
                      physicalTableName: "refused_v1",
                      realization: "COPY",
                   },
@@ -2333,6 +2383,7 @@ describe("executeInstructedBuild", () => {
       const row = (id: string, table: string): BuildInstruction => ({
          sourceEntityId: id,
          materializedTableId: `mt-${table}`,
+         generation: 1,
          physicalTableName: table,
          realization: "COPY",
       });

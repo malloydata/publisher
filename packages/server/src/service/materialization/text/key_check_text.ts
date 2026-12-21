@@ -10,7 +10,7 @@
  * Pure.
  */
 
-import { identifier, quotedPath } from "../../malloy_text";
+import { identifier, quotedPath } from "../../core/malloy_text";
 import { KEY_RULES, type KeyCheckKind } from "../domain/key_check";
 import { probeColumn, type KeyTypeProbeSides } from "../domain/key_type_probe";
 

@@ -20,12 +20,19 @@
 // a tag on a commit already on main. The workflow's GITHUB_TOKEN writes it.
 
 import { execFileSync } from "node:child_process";
+import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { commitsBetween, lastRelease } from "./git.mjs";
 import { hasToken, repo, request } from "./github.mjs";
 import { nextRelease, npmLatest, planWithAuthors } from "./next-release.mjs";
 import { isShipped, LINES } from "./paths.mjs";
-import { GATES, latestByContext, passed, readStatuses } from "./statuses.mjs";
+import {
+  GATES,
+  GATES_PROSE,
+  latestByContext,
+  passed,
+  readStatuses,
+} from "./statuses.mjs";
 
 export const LABEL = "release-preview";
 export const HOLD = "hold-release";
@@ -131,7 +138,7 @@ export function previewBody({
   if (!gated) {
     ships.push(
       "> [!CAUTION]",
-      `> **Nothing can release.** No commit since ${since} has passed the release gates (macOS, Windows and the main-thread check). Every change below waits.`,
+      `> **Nothing can release.** No commit since ${since} has passed the release gates (${GATES_PROSE}). Every change below waits.`,
       "",
     );
   } else if (!plan.releases.length) {
@@ -141,7 +148,7 @@ export function previewBody({
     );
   } else {
     ships.push(
-      `A release now tags **${short(gated.sha)}**, the newest commit that passed the release gates (macOS, Windows and the main-thread check), and publishes:`,
+      `A release now tags **${short(gated.sha)}**, the newest commit that passed the release gates (${GATES_PROSE}), and publishes:`,
       "",
       "| Package | Last release | Next |",
       "| --- | --- | --- |",
@@ -225,16 +232,44 @@ async function gateRuns() {
   return bySha;
 }
 
-async function findIssue() {
-  const issues = await request(
-    "GET",
-    `/repos/${repo()}/issues?state=open&labels=${LABEL}&per_page=10`,
-  );
+/** The REST path that lists the candidates for the Next release issue. */
+export function issuesPath(repository) {
+  return `/repos/${repository}/issues?state=open&labels=${LABEL}&per_page=10`;
+}
+
+/** The Next release issue among `issues`, or null. */
+export function nextReleaseIssue(issues) {
   return (
     issues.find(
       (issue) => !issue.pull_request && issue.body?.startsWith(MARKER),
     ) ?? null
   );
+}
+
+/** Whether an issue carries the hold-release label. */
+export function isHeld(issue) {
+  return Boolean(issue?.labels?.some((label) => label.name === HOLD));
+}
+
+async function findIssue() {
+  return nextReleaseIssue(await request("GET", issuesPath(repo())));
+}
+
+/**
+ * The commits a release could take after `base` up to `head`, newest first, as
+ * many as a release run looks back over. They are main's own first-parent
+ * commits: a release-branch landing is the landing commit, which the gates
+ * mark, not the branch's commits, which only the notes read.
+ */
+export function releaseCandidates(base, head, cwd = process.cwd()) {
+  return commitsBetween(base, head, cwd, { landings: false })
+    .reverse()
+    .slice(0, 200)
+    .map(({ sha, subject, files }) => ({
+      sha,
+      subject,
+      ships: files.some(isShipped),
+    }));
 }
 
 /**
@@ -248,15 +283,7 @@ async function render(creator) {
   const publisher = LINES.find((line) => line.id === "publisher");
   const last = lastRelease(publisher, { ref: head });
   if (!last) throw new Error("preview: no Publisher release to count from");
-  // Newest first, as many as a release run looks back over.
-  const commits = commitsBetween(last.base, head)
-    .reverse()
-    .slice(0, 200)
-    .map(({ sha, subject, files }) => ({
-      sha,
-      subject,
-      ships: files.some(isShipped),
-    }));
+  const commits = releaseCandidates(last.base, head);
   const runs = await gateRuns();
   const states = await gateStates(
     commits,
@@ -296,8 +323,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   }
   if (command === "held") {
     const issue = await findIssue();
-    const held = Boolean(issue?.labels.some((label) => label.name === HOLD));
-    console.log(`held=${held}`);
+    console.log(`held=${isHeld(issue)}`);
   } else if (command === "hold") {
     const issue = await findIssue();
     if (!issue) {

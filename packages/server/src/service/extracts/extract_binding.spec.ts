@@ -48,15 +48,15 @@ import { pathToFileURL } from "url";
 import { parse as parseYaml } from "yaml";
 import { logger } from "../../logger";
 import { classifyToolError } from "../../mcp/handler_utils";
-import { classificationFindingsBySource } from "../classification_findings";
+import { classificationFindingsBySource } from "../governance/classification_findings";
 import { isTransientDatabaseError } from "../../transient_database_errors";
-import { createModelRuntime } from "../model_runtime";
+import { createModelRuntime } from "../model/model_runtime";
 import { describeExtractColumns } from "./describe_extract";
 import {
    LOAD_DESCRIBE_CONCURRENCY,
    WHAT_IF_DESCRIBE_TIMEOUT_MS,
 } from "./describe_timeout";
-import { VIEW_AUTHOR_COPY_SUFFIX } from "../variant_copy";
+import { VIEW_AUTHOR_COPY_SUFFIX } from "../core/variant_copy";
 import {
    BadRequestError,
    ConnectionPoolExhaustedError,
@@ -77,13 +77,13 @@ import {
    managedSchemasOf,
    recordConnectionType,
    remoteConnectionTypeOf,
-} from "../connection_type";
+} from "../connections/connection_type";
 import {
    managedScopeOf,
    recordManagedScope,
-} from "../dialects/ducklake_catalog";
-import { boundCatalogReadsInParse } from "../managed_catalog_scope";
-import { serializeSQL } from "../single_select";
+} from "../connections/types/ducklake_catalog";
+import { boundCatalogReadsInParse } from "../connections/managed_catalog_scope";
+import { serializeSQL } from "../duckdb/single_select";
 import { testFileURL } from "../../test_helpers/test_file_url";
 import {
    ExtractBinder,
@@ -299,10 +299,10 @@ function entryOf(
       physicalTableName: `${address}__g${generation}`,
       destination: "credible",
       ...(dataAsOf !== undefined ? { dataAsOf } : {}),
+      generation,
       extract: {
          target,
          address,
-         generation,
          snapshot: snapshots.get(`${address}__g${generation}`) ?? 0,
       },
    };
@@ -369,7 +369,6 @@ function busyReads(): Connection {
             return async () => {
                throw ConnectionPoolExhaustedError.forSessions({
                   connection: "pg",
-                  lane: "metadata",
                   class: "query",
                   catalogConnection: true,
                   cap: 3,
@@ -2082,9 +2081,9 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
       const full = entryOf("credible.incremental", address, 1);
       const incremental = (generation: number, snapshot: number) => ({
          ...full,
+         generation,
          extract: {
             ...full.extract,
-            generation,
             snapshot,
             base: { generation: 1 },
          },
@@ -2139,7 +2138,7 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
          },
          { ...good, physicalTableName: `extracts.${address}__g1` },
          { ...good, physicalTableName: `${address}__g2` },
-         { ...good, extract: { ...good.extract, generation: 0 } },
+         { ...good, generation: 0, extract: { ...good.extract } },
          { ...good, destination: "elsewhere" },
          { ...good, destination: undefined },
          // The field's retired name is not read, even naming the destination.
@@ -2153,7 +2152,7 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
             destination: undefined,
             storageDestinationName: "credible",
          },
-         { ...good, extract: { ...good.extract, generation: 2 ** 53 } },
+         { ...good, generation: 2 ** 53, extract: { ...good.extract } },
          // A dataAsOf that is not ISO 8601, or is ahead of this server's
          // clock by more than the skew, would switch freshness.max off.
          { ...good, dataAsOf: "12345" },
@@ -2266,9 +2265,9 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
       const full = entryOf("credible.badincr", address, 1);
       const good = {
          ...full,
+         generation: 2,
          extract: {
             ...full.extract!,
-            generation: 2,
             snapshot,
             base: { generation: 1 },
          },
@@ -2301,9 +2300,9 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
       const full = entryOf("credible.othertable", address, 1);
       manifest.push({
          ...full,
+         generation: 2,
          extract: {
             ...full.extract!,
-            generation: 2,
             snapshot,
             base: { generation: 1 },
          },
@@ -2326,9 +2325,9 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
       const full = entryOf("credible.otherauthor", address, 1);
       manifest.push({
          ...full,
+         generation: 2,
          extract: {
             ...full.extract!,
-            generation: 2,
             snapshot: await latestSnapshot(),
             base: { generation: 1 },
          },
@@ -2613,9 +2612,9 @@ query: body_tagged_extract is pg.table('main.src_tags') -> { select: id, tags }
       const full = entryOf("credible.expiredsnap", address, 1);
       manifest.push({
          ...full,
+         generation: 2,
          extract: {
             ...full.extract!,
-            generation: 2,
             snapshot: 999_999,
             base: { generation: 1 },
          },
@@ -3612,7 +3611,10 @@ describe("a declaring file's text a compile on this thread reads", () => {
          "s.malloy is not the text its extracts were bound from, so its extract targets cannot be answered from their copies here, and are never answered live: reload the package";
       expect(
          internalErrorToHttpError(refused as Error, { log: false }),
-      ).toEqual({ status: 424, json: { code: 424, message } });
+      ).toEqual({
+         status: 424,
+         json: { code: 424, message, retry: "none", scope: "all" },
+      });
       expect(
          classifyToolError("compile", "e/stale", refused).message,
       ).toContain(message);

@@ -4,8 +4,8 @@
 import { describe, expect, it } from "bun:test";
 import type { SourceJoin } from "../text/source_map";
 import type { RollupVariantPlan } from "../domain/table_plans";
-import type { QueryLevelFacts } from "../../governance/ir/prepared_query";
-import type { KeyType } from "../../governance/ir/key_type";
+import type { QueryLevelFacts } from "../../model/ir/prepared_query";
+import type { KeyType } from "../../model/ir/key_type";
 import {
    checkJoinCoverage,
    joinedKeyProblem,

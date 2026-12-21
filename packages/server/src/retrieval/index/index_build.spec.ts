@@ -7,12 +7,12 @@ import * as os from "os";
 import * as path from "path";
 import { DuckDBConnection as MalloyDuckDB } from "@malloydata/db-duckdb";
 import type { Connection } from "@malloydata/malloy";
-import { Model } from "../../service/model";
-import { DEFAULT_PACKAGE_RETRIEVAL } from "../../service/package_retrieval_settings";
+import { Model } from "../../service/package/model";
+import { DEFAULT_PACKAGE_RETRIEVAL } from "../../service/package/package_retrieval_settings";
 import { getPackageIndex } from "../model/package_entities";
 import { storeServing } from "../../test_helpers/get_context_join_fixture";
-import { setRetrievalConfig } from "../config";
-import { DEFAULT_FCJ_SETTINGS } from "../../service/package_retrieval_settings";
+import { setRetrievalConfig } from "../../settings/retrieval_config";
+import { DEFAULT_FCJ_SETTINGS } from "../../service/package/package_retrieval_settings";
 import { createCatalogTables } from "../../storage/duckdb/schema";
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import {
@@ -53,6 +53,32 @@ describe("doc parts by rules", () => {
          what: "Order amount in dollars.",
          values: [],
          rules: ["Exclude test orders when summing."],
+         examples: [],
+      });
+   });
+
+   it("keeps a first sentence that defines the field, rule words and all", () => {
+      expect(
+         splitDocByRules(
+            "Number of distinct checklists, valid rows only. A checklist that reported no birds at all has no valid row, so it is not counted.",
+         ),
+      ).toEqual({
+         what: "Number of distinct checklists, valid rows only. A checklist that reported no birds at all has no valid row, so it is not counted.",
+         values: [],
+         rules: ["Number of distinct checklists, valid rows only."],
+         examples: [],
+      });
+   });
+
+   it("seeds the value list from a first sentence that lists values, and still searches it", () => {
+      expect(
+         splitDocByRules(
+            "Values: DTC, B2B or Amazon. The sales channel of the order.",
+         ),
+      ).toEqual({
+         what: "Values: DTC, B2B or Amazon. The sales channel of the order.",
+         values: ["DTC", "B2B", "Amazon"],
+         rules: [],
          examples: [],
       });
    });

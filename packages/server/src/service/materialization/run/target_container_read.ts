@@ -30,13 +30,13 @@
  * refuses nothing: it is logged, and the build finds out. Never throws.
  */
 
-import { trackBackgroundWork } from "../../background_work";
+import { trackBackgroundWork } from "../../core/background_work";
 import { runBounded } from "../domain/bounded_pool";
 import type { RunSQLOptions } from "@malloydata/malloy";
 import { errorCodeOf } from "../../../error_code";
 import { ConnectionPoolExhaustedError } from "../../../errors";
 import { logger } from "../../../logger";
-import { runAsInternalStatement } from "../../duckdb_lockdown";
+import { runAsInternalStatement } from "../../duckdb/duckdb_lockdown";
 import {
    inMetadataLane,
    WAIT_DEADLINE_GRACE_MS,
@@ -51,7 +51,7 @@ import {
    type TargetContainerReading,
    type TargetContainerReadings,
 } from "../domain/target_containers";
-import { doubledQuoteString, quoteIdentifier } from "../../quoting";
+import { doubledQuoteString, quoteIdentifier } from "../../core/quoting";
 
 /** How long one container read may take: the upstream schema read's bound. */
 const CONTAINER_READ_TIMEOUT_MS = 15_000;

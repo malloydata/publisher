@@ -19,6 +19,7 @@ import {
    isDrivelessFileURL,
 } from "./driveless_file_url_baseline.mjs";
 import { MODULE_STATE_ALLOWLIST } from "./module_state_allowlist.mjs";
+import { MODULE_PUBLIC_RULE } from "./module_public.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -145,16 +146,17 @@ const EXPLORER_PACKAGE_IMPORTS_BUT_STYLESHEET = {
 // ---------------------------------------------------------------------------
 // Import direction (docs: the architecture refactor's dependency rule).
 //
-//   R1  service/** (domain) and retrieval/** never import mcp/**,
-//       controller/** or routes/** -- not even for a type.
+//   R1  the domain (service/**, usecases/**, and the root leaves
+//       duckdb_fatal.ts and http_retry.ts) and retrieval/** never import
+//       mcp/**, controller/** or routes/** -- not even for a type.
 //   R2  mcp/** never imports a VALUE from controller/**: a tool receives the
 //       use-case instance it calls, it does not construct one. `import type`
 //       (or an import whose every specifier is `type`) is allowed.
-//   R3  service/governance/** never imports service/model.ts.
-//   R4  service/** never imports retrieval/** -- not even for a type. The
+//   R3  service/governance/** never imports service/package/model.ts.
+//   R4  the domain (R1's) never imports retrieval/** -- not even for a type. The
 //       domain loads packages; retrieval indexes them. What package loading
 //       reads from a package's `retrieval` manifest block lives in
-//       service/package_retrieval_settings.ts, which retrieval imports.
+//       service/package/package_retrieval_settings.ts, which retrieval imports.
 //   R5-R11  materialization's layers (service/materialization/README.md).
 //   R12 service/extracts and materialization: extracts enter materialization
 //       as everyone else does (R10), and read the declaration reader
@@ -172,12 +174,14 @@ const EXPLORER_PACKAGE_IMPORTS_BUT_STYLESHEET = {
 //       (docs/design/server-domain.md, section 4.3), each counting type-only
 //       imports:
 //   R15 (SD-R13) service/core/** imports only service/core,
-//       materialization/domain, settings/** and the root leaves (a root file
-//       that is not an entry point); storage/** only through an interface.
+//       materialization/domain, settings/**, service/locks/**,
+//       deprecations/**, the hash primitives and the root leaves (a root
+//       file that is not an entry point); storage/** only through an
+//       interface.
 //   R16 (SD-R14) an adapter (controller/**, mcp/**, routes/**, runtime/**,
 //       usecases/**, logs-package/**, malloy_behaviour/**, and the root
 //       entry points: server.ts, main_server.ts and the rest) never imports
-//       service/environment (today's service/environment.ts, and the
+//       service/environment (today's service/environment/environment.ts, and the
 //       service/environment/ directory it becomes).
 //   R17 (SD-R15) service/materialization/** never imports
 //       service/versions/**.
@@ -192,6 +196,9 @@ const EXPLORER_PACKAGE_IMPORTS_BUT_STYLESHEET = {
 //       package specifier, by its package's name (a subpath included). The
 //       other half of SD-R17, "or builds a promise-chain lock", is not an
 //       import and no lint sees it: such a lock is held by review alone.
+//   R20 service/address/digest.ts, the hash primitives, imports nothing
+//       from src/, not even a type: R5 and R11 let the layers that import
+//       almost nothing import it, which holds only while it is a leaf.
 //
 // A local rule rather than `no-restricted-imports`: the core rule matches the
 // specifier text, so `../mcp/x` and `../../mcp/x` need a pattern per directory
@@ -209,6 +216,9 @@ const EXPLORER_PACKAGE_IMPORTS_BUT_STYLESHEET = {
 // has a violation the list does not name (fix the import; do not add it).
 // ---------------------------------------------------------------------------
 const SERVER_SRC = path.join(__dirname, "src");
+// The hash primitives (docs/design/hashing.md): a leaf that imports only
+// `crypto`, so every layer may hash with it.
+const HASH_PRIMITIVES = "service/address/digest";
 const MZ = /^service\/materialization(\/|$)/;
 const MZ_DOMAIN = /^service\/materialization\/domain(\/|$)/;
 const MZ_TEXT = /^service\/materialization\/text(\/|$)/;
@@ -235,10 +245,10 @@ const EXTRACTS = /^service\/extracts(\/|$)/;
 // join of an extract to its stored upstreams the plan lifecycle makes.
 const MZ_MAY_IMPORT_EXTRACTS = new Set([
    "service/extracts/extract_types",
-   "service/extracts/staged_origin_read",
-   "service/extracts/duckdb_type",
-   "service/extracts/databricks_type",
-   "service/extracts/trino_type",
+   "service/materialization/run/staged_origin_read",
+   "service/materialization/domain/duckdb_type",
+   "service/materialization/domain/databricks_type",
+   "service/materialization/domain/trino_type",
    "service/extracts/extract_rename",
    "service/extracts/extract_rerooter",
    "service/extracts/extract_pin",
@@ -260,32 +270,33 @@ const mzLayerOf = (p) =>
    /^service\/materialization\/(plan|run|serve)(\/|$)/.exec(p)?.[1];
 const TEXT_MAY_IMPORT = (m) =>
    MZ_DOMAIN.test(m) ||
-   /^service\/governance\/ir(\/|$)/.test(m) ||
-   m === "service/malloy_text" ||
-   m === "service/overlay_key" ||
-   m === "service/annotation_reader" ||
+   /^service\/model\/ir(\/|$)/.test(m) ||
+   m === "service/core/malloy_text" ||
+   m === "service/core/overlay_key" ||
+   m === "service/core/annotations/annotation_reader" ||
    // The annotation bundle's texts, which a variant's view notes read.
-   m === "service/annotations" ||
+   m === "service/core/annotations/annotations" ||
    // The Compiler port's factory: text/generated_files.ts compiles through it.
-   m === "service/model_runtime" ||
+   m === "service/model/model_runtime" ||
    // The one Malloy lexer core, shared with the caller-text reader.
-   m === "service/malloy_lexer_core" ||
+   m === "service/core/malloy_lexer_core" ||
    // The one sourceID reader, a leaf that imports nothing.
-   m === "service/source_identity" ||
+   m === "service/core/source_identity" ||
    // Inspection compiles (rule K-1): pure, they compile and read facts and
    // run nothing; never SQL text.
-   m === "service/compile_facts";
-// What the read walkers lean on besides domain/ and governance/ir: the
-// authorize grammar's routes, the gate classifier, and the query-text and
-// Malloy-text readers.
+   m === "service/model/compile_facts";
+// What the read walkers lean on besides domain/ and model/ir: the
+// authorize grammar's routes, the gate classifier, the query-text and
+// Malloy-text readers, and the hash primitives.
 const READS_MAY_IMPORT = (m) =>
    MZ_DOMAIN.test(m) ||
-   /^service\/governance\/ir(\/|$)/.test(m) ||
-   m === "service/authorize_routes" ||
-   m === "service/gate_classification" ||
-   m === "service/query_text" ||
-   m === "service/malloy_lexer_core" ||
-   m === "service/malloy_text";
+   m === HASH_PRIMITIVES ||
+   /^service\/model\/ir(\/|$)/.test(m) ||
+   m === "service/governance/authorize_routes" ||
+   m === "service/governance/gate_classification" ||
+   m === "service/core/query_text" ||
+   m === "service/core/malloy_lexer_core" ||
+   m === "service/core/malloy_text";
 // The server domain's layers (R15 to R19).
 const SD_CORE = /^service\/core(\/|$)/;
 const SD_ENVIRONMENT = /^service\/environment(\/|$)/;
@@ -307,24 +318,32 @@ const SD_ADAPTER =
    /^(controller|mcp|routes|runtime|usecases|logs-package|malloy_behaviour)\//;
 // The root files that are entry points, not leaves (the composition root).
 const SD_ROOT_ENTRY_POINTS = new Set([
-   "server",
-   "server-old",
-   "main_server",
-   "admin_server",
-   "app_services",
-   "check",
-   "load_and_exit",
-   "instrumentation",
+   "boot/server",
+   "routes/server-old",
+   "boot/main_server",
+   "boot/admin_server",
+   "routes/app_services",
+   "boot/check",
+   "boot/load_and_exit",
+   "boot/instrumentation",
 ]);
 const isRootLeaf = (m) => !m.includes("/") && !SD_ROOT_ENTRY_POINTS.has(m);
+// The domain R1 and R4 hold: service/**, and the files that left it in the
+// server's reorganisation for usecases/ and the root (duckdb_fatal.ts and
+// http_retry.ts, root leaves every layer reads).
+const DOMAIN_ROOT_FILES = new Set(["duckdb_fatal.ts", "http_retry.ts"]);
+const isDomainFile = (f) =>
+   /^(service|usecases)\//.test(f) || DOMAIN_ROOT_FILES.has(f);
 const IMPORT_DIRECTION_RULES = [
+   // R21: a module's internals are its own (module_public.mjs).
+   MODULE_PUBLIC_RULE,
    {
       id: "R1",
-      from: (f) => /^(service|retrieval)\//.test(f),
+      from: (f) => isDomainFile(f) || /^retrieval\//.test(f),
       to: (m) => /^(mcp|controller|routes)(\/|$)/.test(m),
       allowTypeImports: false,
       message:
-         "the domain (service/**, retrieval/**) must not depend on an adapter (mcp/**, controller/**, routes/**)",
+         "the domain (service/**, usecases/**, duckdb_fatal.ts, http_retry.ts) and retrieval/** must not depend on an adapter (mcp/**, controller/**, routes/**)",
    },
    {
       id: "R2",
@@ -336,18 +355,19 @@ const IMPORT_DIRECTION_RULES = [
    },
    {
       id: "R3",
-      from: (f) => /^service\/governance\//.test(f),
-      to: (m) => m === "service/model",
+      from: (f) => /^service\/(governance|model\/ir)\//.test(f),
+      to: (m) => m === "service/package/model",
       allowTypeImports: false,
-      message: "governance/** must not depend on service/model.ts",
+      message:
+         "governance/** and model/ir/** must not depend on service/package/model.ts",
    },
    {
       id: "R4",
-      from: (f) => /^service\//.test(f),
+      from: isDomainFile,
       to: (m) => /^retrieval(\/|$)/.test(m),
       allowTypeImports: false,
       message:
-         "the domain (service/**) must not depend on the retrieval module (retrieval/**); retrieval depends on the domain",
+         "the domain (service/**, usecases/**, duckdb_fatal.ts, http_retry.ts) must not depend on the retrieval module (retrieval/**); retrieval depends on the domain",
    },
    // Materialization's layers (service/materialization/README.md). `domain/`
    // and `text/` are pure leaves; `plan/`, `run/` and `serve/` are siblings
@@ -357,10 +377,13 @@ const IMPORT_DIRECTION_RULES = [
       id: "R5",
       from: (f) => MZ_DOMAIN.test(f),
       to: (m) =>
-         !MZ_DOMAIN.test(m) && m !== "api" && m !== "service/source_identity",
+         !MZ_DOMAIN.test(m) &&
+         m !== "api" &&
+         m !== "service/core/source_identity" &&
+         m !== HASH_PRIMITIVES,
       allowTypeImports: false,
       message:
-         "materialization/domain/ is the shared vocabulary: it imports only itself, api.ts types and source_identity.ts (the one sourceID reader, a leaf)",
+         "materialization/domain/ is the shared vocabulary: it imports only itself, api.ts types, source_identity.ts (the one sourceID reader, a leaf) and address/digest.ts (the hash primitives, a leaf)",
    },
    {
       id: "R6",
@@ -368,7 +391,7 @@ const IMPORT_DIRECTION_RULES = [
       to: (m) => !MZ_TEXT.test(m) && !TEXT_MAY_IMPORT(m),
       allowTypeImports: false,
       message:
-         "materialization/text/ imports only domain/, governance/ir, malloy_text.ts, overlay_key.ts, annotation_reader.ts, annotations.ts, model_runtime.ts (the Compiler port's factory), malloy_lexer_core.ts, source_identity.ts and compile_facts.ts (K-1 inspection facts)",
+         "materialization/text/ imports only domain/, model/ir, malloy_text.ts, overlay_key.ts, annotation_reader.ts, annotations.ts, model_runtime.ts (the Compiler port's factory), malloy_lexer_core.ts, source_identity.ts and compile_facts.ts (K-1 inspection facts)",
    },
    {
       id: "R11",
@@ -376,15 +399,16 @@ const IMPORT_DIRECTION_RULES = [
       to: (m) => !MZ_READS.test(m) && !READS_MAY_IMPORT(m),
       allowTypeImports: false,
       message:
-         "materialization/reads/ walks the compiled IR for what an expression reads: it imports only domain/, governance/ir, authorize_routes.ts, gate_classification.ts, query_text.ts, malloy_lexer_core.ts and malloy_text.ts",
+         "materialization/reads/ walks the compiled IR for what an expression reads: it imports only domain/, model/ir, authorize_routes.ts, gate_classification.ts, query_text.ts, malloy_lexer_core.ts, malloy_text.ts and address/digest.ts",
    },
    {
       id: "R7",
       from: (f) => MZ_PLAN.test(f),
-      to: (m) => MZ_RUN.test(m) || MZ_SERVE.test(m) || m === "service/model",
+      to: (m) =>
+         MZ_RUN.test(m) || MZ_SERVE.test(m) || m === "service/package/model",
       allowTypeImports: false,
       message:
-         "materialization/plan/ compiles and never runs: it must not import run/, serve/ or service/model.ts",
+         "materialization/plan/ compiles and never runs: it must not import run/, serve/ or service/package/model.ts",
    },
    {
       id: "R8",
@@ -399,7 +423,7 @@ const IMPORT_DIRECTION_RULES = [
    },
    {
       id: "R9",
-      from: (f) => /^service\/governance\//.test(f),
+      from: (f) => /^service\/(governance|model\/ir)\//.test(f),
       to: (m) => MZ.test(m) && !MZ_DOMAIN.test(m),
       allowTypeImports: false,
       message:
@@ -482,10 +506,13 @@ const IMPORT_DIRECTION_RULES = [
          !SD_CORE.test(m) &&
          !MZ_DOMAIN.test(m) &&
          !/^settings(\/|$)/.test(m) &&
+         !/^service\/locks(\/|$)/.test(m) &&
+         !/^deprecations(\/|$)/.test(m) &&
+         m !== "service/address/digest" &&
          !isRootLeaf(m),
       allowTypeImports: false,
       message:
-         "service/core/ imports only itself, materialization/domain/, settings/ and the root leaves; it reads storage/ through an interface",
+         "service/core/ imports only itself, materialization/domain/, settings/, service/locks/, deprecations/, the hash primitives and the root leaves; it reads storage/ through an interface",
    },
    {
       id: "R16",
@@ -534,19 +561,32 @@ const IMPORT_DIRECTION_RULES = [
       allowTypeImports: false,
       message: "only service/locks/ makes a mutex: take a lock from there",
    },
+   {
+      id: "R20",
+      from: (f) => f === `${HASH_PRIMITIVES}.ts`,
+      to: () => true,
+      allowTypeImports: false,
+      message:
+         "service/address/digest.ts, the hash primitives, is a leaf: it imports nothing from src/, so every layer may import it",
+   },
 ];
 // Today's violations of R15 to R19, each tagged with the server-domain phase
 // that removes it (docs/design/server-domain.md, section 5.2).
 const SERVER_DOMAIN_IMPORT_ALLOWLIST = {
    // R16 (SD-R14): the adapters that read the Environment class itself. They
    // move to EnvironmentView (environment_ports.ts) with the seams.
-   "controller/compile.controller.ts -> service/environment": "SD-P7",
-   "controller/connection.controller.ts -> service/environment": "SD-P7",
-   "controller/package.controller.ts -> service/environment": "SD-P7",
-   "controller/watch-mode.controller.ts -> service/environment": "SD-P7",
-   "main_server.ts -> service/environment": "SD-P7",
-   "mcp/handler_utils.ts -> service/environment": "SD-P7",
-   "usecases/query.ts -> service/environment": "SD-P7",
+   "boot/main_server.ts -> service/environment/environment": "SD-P7",
+   "controller/compile.controller.ts -> service/environment/environment":
+      "SD-P7",
+   "controller/connection.controller.ts -> service/environment/environment":
+      "SD-P7",
+   "controller/package.controller.ts -> service/environment/environment":
+      "SD-P7",
+   "controller/watch-mode.controller.ts -> service/environment/environment":
+      "SD-P7",
+   "mcp/handler_utils.ts -> service/environment/environment": "SD-P7",
+   "usecases/query.ts -> service/environment/environment": "SD-P7",
+   "usecases/run_model_query.ts -> service/environment/environment": "SD-P7",
 };
 export const IMPORT_DIRECTION_ALLOWLIST = {
    ...MATERIALIZATION_IMPORT_ALLOWLIST,
@@ -597,7 +637,7 @@ const importDirectionRule = {
             if (!r.to(target, from, names)) continue;
             if (typeOnly && r.allowTypeImports) continue;
             const key = `${from} -> ${target}`;
-            if (Object.hasOwn(allow, key)) continue;
+            if (r.id !== "R21" && Object.hasOwn(allow, key)) continue;
             context.report({
                node,
                message: `Import direction ${r.id}: ${r.message}. (${key})`,
@@ -813,8 +853,9 @@ const noDrivelessFileUrlRule = {
 // No module-level domain state (docs/design/server-domain.md §1.2, SD-K-D2,
 // and §2.2's lint): state lives as a field of its aggregate, and the only
 // maps are each parent's registry of its children. The rule reports, at a
-// module's top level or as a static class field, a Map, Set, WeakMap or
-// WeakSet made empty (one built from content is a constant table) and any
+// module's top level or as a static class field (private `static #x`
+// included), a Map, Set, WeakMap or WeakSet made empty (with no argument or
+// an empty array literal; one built from content is a constant table) and any
 // Lock or KeyedLock. MODULE_STATE_ALLOWLIST (module_state_allowlist.mjs) names
 // today's, each tagged with what removes or keeps it; it only shrinks
 // (src/module_state.spec.ts).
@@ -845,8 +886,13 @@ const moduleStateRule = {
          if (init.callee.type !== "Identifier") return false;
          const made = init.callee.name;
          if (MODULE_STATE_LOCKS.has(made)) return true;
+         if (!MODULE_STATE_COLLECTIONS.has(made)) return false;
+         const [arg, ...rest] = init.arguments;
          return (
-            MODULE_STATE_COLLECTIONS.has(made) && init.arguments.length === 0
+            arg === undefined ||
+            (rest.length === 0 &&
+               arg.type === "ArrayExpression" &&
+               arg.elements.length === 0)
          );
       };
       const check = (node, name, init) => {
@@ -867,9 +913,13 @@ const moduleStateRule = {
          "Program > VariableDeclaration": declarators,
          "Program > ExportNamedDeclaration > VariableDeclaration": declarators,
          "PropertyDefinition[static=true]"(node) {
-            if (node.key.type !== "Identifier") return;
+            const key = node.key;
+            let name;
+            if (key.type === "Identifier") name = key.name;
+            else if (key.type === "PrivateIdentifier") name = `#${key.name}`;
+            else return;
             const owner = node.parent?.parent?.id?.name ?? "<class>";
-            check(node, `${owner}.${node.key.name}`, node.value);
+            check(node, `${owner}.${name}`, node.value);
          },
       };
    },
@@ -948,7 +998,7 @@ const HAND_BUILT_FILE_URL = [
 // comment that promises a removal names its entry (`deprecation:<id>`).
 // ---------------------------------------------------------------------------
 const DEPRECATION_THROUGH_REGISTER_MESSAGE =
-   "Signal a deprecation through the register (src/deprecation_notes.ts): markDeprecated, deprecatedResponse or setDeprecationHeaders for a response, noteDeprecated for a warning; add the entry to src/deprecations/registry.ts.";
+   "Signal a deprecation through the register (src/deprecations/deprecation_notes.ts): markDeprecated, deprecatedResponse or setDeprecationHeaders for a response, noteDeprecated for a warning; add the entry to src/deprecations/registry.ts.";
 // A warning or info line on the logger (`logger`, `log`, `this.logger`,
 // `this.log`) or the console.
 const LOG_CALL =
@@ -986,7 +1036,7 @@ const DEPRECATION_THROUGH_REGISTER = [
 ];
 
 const UNBOUNDED_RUN_SQL_MESSAGE =
-   "This runSQL reads rows with no rowLimit, so DuckDB and BigQuery return only their first 10. Use runSQLBounded or boundedRows (src/service/bounded_sql.ts), or runInternalSQL.";
+   "This runSQL reads rows with no rowLimit, so DuckDB and BigQuery return only their first 10. Use runSQLBounded or boundedRows (src/service/core/bounded_sql.ts), or runInternalSQL.";
 const UNBOUNDED_RUN_SQL = [
    {
       selector: `${RUN_SQL_RESULT_USED}[arguments.length<2]`,
@@ -1151,7 +1201,7 @@ export default [
       ignores: [
          "src/**/*.spec.ts",
          "src/test_helpers/**",
-         "src/package_load/test_fixtures/**",
+         "src/service/package/load/test_fixtures/**",
       ],
       plugins: { publisher: publisherPlugin },
       rules: {
@@ -1168,7 +1218,7 @@ export default [
       ignores: [
          "src/**/*.spec.ts",
          "src/test_helpers/**",
-         "src/package_load/test_fixtures/**",
+         "src/service/package/load/test_fixtures/**",
       ],
       plugins: { publisher: publisherPlugin },
       rules: {
@@ -1193,7 +1243,7 @@ export default [
    },
    {
       // A `runSQL` whose rows are used names its `rowLimit` (see
-      // src/service/bounded_sql.ts): with none, DuckDB and BigQuery return
+      // src/service/core/bounded_sql.ts): with none, DuckDB and BigQuery return
       // their first 10 rows, without error. Selected by
       // UNBOUNDED_RUN_SQL; specs and test helpers are exempt. The same rule
       // refuses a hand-built file URL (HAND_BUILT_FILE_URL), and a
@@ -1203,7 +1253,7 @@ export default [
       ignores: [
          "src/**/*.spec.ts",
          "src/test_helpers/**",
-         "src/package_load/test_fixtures/**",
+         "src/service/package/load/test_fixtures/**",
       ],
       rules: {
          "no-restricted-syntax": [
@@ -1223,7 +1273,7 @@ export default [
          "src/settings/**",
          "src/**/*.spec.ts",
          "src/test_helpers/**",
-         "src/package_load/test_fixtures/**",
+         "src/service/package/load/test_fixtures/**",
       ],
       rules: {
          "no-restricted-properties": [

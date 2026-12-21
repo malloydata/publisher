@@ -10,7 +10,7 @@ import * as path from "path";
  * defined in eslint.config.mjs) two ways:
  *
  *  1. Fixtures: deliberately violating (and deliberately allowed) imports,
- *     linted as if they lived at a path under src/, prove each of R1-R19
+ *     linted as if they lived at a path under src/, prove each of R1-R20
  *     and H5 to H7 fires, and that type-only, non-relative and look-alike imports
  *     do not where the rule allows them.
  *  2. The allowlist is exact: linting the real tree with an EMPTY allowlist
@@ -65,10 +65,16 @@ let plugin: unknown;
 let parser: unknown;
 let allowlist: Record<string, string>;
 
+/**
+ * Lints `code` as if it lived at `srcRelative`. R21 (a module's public
+ * files, module_public.mjs) keeps its own ratchet and fires on most synthetic
+ * imports, so its messages are dropped unless `withR21` asks for them.
+ */
 function lint(
    srcRelative: string,
    code: string,
    allow: Record<string, string> = {},
+   withR21 = false,
 ): string[] {
    return linter
       .verify(
@@ -90,7 +96,8 @@ function lint(
          expect(m.fatal ?? false).toBe(false);
          return m.ruleId === RULE;
       })
-      .map((m) => m.message);
+      .map((m) => m.message)
+      .filter((m) => withR21 || !m.startsWith("Import direction R21:"));
 }
 
 function ruleIds(messages: string[]): string[] {
@@ -165,6 +172,23 @@ describe("import-direction rule: fixtures", () => {
             ),
          ),
       ).toEqual(["R1"]);
+      // The files that left service/ in the reorganisation are still domain.
+      expect(
+         ruleIds(
+            lint(
+               "usecases/x.ts",
+               `import { a } from "../controller/c.controller";`,
+            ),
+         ),
+      ).toEqual(["R1"]);
+      expect(
+         ruleIds(lint("duckdb_fatal.ts", `import { a } from "./mcp/server";`)),
+      ).toEqual(["R1"]);
+      expect(
+         ruleIds(
+            lint("http_retry.ts", `import type { R } from "./routes/api";`),
+         ),
+      ).toEqual(["R1"]);
    });
 
    it("R2: an MCP tool may import a controller's type, never its value", () => {
@@ -198,27 +222,27 @@ describe("import-direction rule: fixtures", () => {
       ).toEqual([]);
    });
 
-   it("R3: governance may not import service/model.ts", () => {
+   it("R3: governance may not import service/package/model.ts", () => {
       expect(
          ruleIds(
             lint(
                "service/governance/x.ts",
-               `import { Model } from "../model";`,
+               `import { Model } from "../package/model";`,
             ),
          ),
       ).toEqual(["R3"]);
       expect(
          ruleIds(
             lint(
-               "service/governance/ir/x.ts",
-               `import type { Model } from "../../model";`,
+               "service/model/ir/x.ts",
+               `import type { Model } from "../../package/model";`,
             ),
          ),
       ).toEqual(["R3"]);
       expect(
          lint(
             "service/governance/x.ts",
-            `import { y } from "../model_policy";`,
+            `import { y } from "../model/model_policy";`,
          ),
       ).toEqual([]);
    });
@@ -257,6 +281,24 @@ describe("import-direction rule: fixtures", () => {
                "service/x.ts",
                `export async function f() { return import("../retrieval/registry"); }`,
             ),
+         ),
+      ).toEqual(["R4"]);
+      expect(
+         ruleIds(
+            lint("usecases/x.ts", `import { a } from "../retrieval/registry";`),
+         ),
+      ).toEqual(["R4"]);
+      expect(
+         ruleIds(
+            lint(
+               "duckdb_fatal.ts",
+               `import type { T } from "./retrieval/service";`,
+            ),
+         ),
+      ).toEqual(["R4"]);
+      expect(
+         ruleIds(
+            lint("http_retry.ts", `import { r } from "./retrieval/registry";`),
          ),
       ).toEqual(["R4"]);
       // The other direction is the intended one.
@@ -308,10 +350,10 @@ describe("import-direction rule: fixtures", () => {
             [
                `import { a } from "./malloy_lexer";`,
                `import { b } from "../domain/types";`,
-               `import { c } from "../../governance/ir/source_graph";`,
-               `import { d } from "../../malloy_text";`,
-               `import { e } from "../../overlay_key";`,
-               `import { f } from "../../annotation_reader";`,
+               `import { c } from "../../model/ir/source_graph";`,
+               `import { d } from "../../core/malloy_text";`,
+               `import { e } from "../../core/overlay_key";`,
+               `import { f } from "../../core/annotations/annotation_reader";`,
             ].join("\n"),
          ),
       ).toEqual([]);
@@ -331,9 +373,9 @@ describe("import-direction rule: fixtures", () => {
             [
                `import { a } from "./gate_paths";`,
                `import { b } from "../domain/types";`,
-               `import { c } from "../../governance/ir/prepared_query";`,
-               `import { d } from "../../query_text";`,
-               `import { e } from "../../gate_classification";`,
+               `import { c } from "../../model/ir/prepared_query";`,
+               `import { d } from "../../core/query_text";`,
+               `import { e } from "../../governance/gate_classification";`,
             ].join("\n"),
          ),
       ).toEqual([]);
@@ -357,7 +399,7 @@ describe("import-direction rule: fixtures", () => {
          ruleIds(
             lint(
                "service/materialization/plan/x.ts",
-               `import type { T } from "../run/source_build";\nimport { m } from "../../model";`,
+               `import type { T } from "../run/source_build";\nimport { m } from "../../package/model";`,
             ),
          ),
       ).toEqual(["R7", "R7"]);
@@ -585,14 +627,15 @@ describe("import-direction rule: fixtures", () => {
       ).toEqual([]);
    });
 
-   it("R15 (SD-R13): service/core imports only core, materialization/domain, settings and root leaves", () => {
+   it("R15 (SD-R13): service/core imports only core, materialization/domain, settings, locks, deprecations, the hash primitives and root leaves", () => {
       const at = "service/core/x.ts";
       for (const code of [
          `import { p } from "../package";`,
          `import type { E } from "../environment_store";`,
          `import { s } from "../../storage/StorageManager";`,
-         `import { m } from "../../main_server";`,
+         `import { m } from "../../boot/main_server";`,
          `import { r } from "../materialization/run/table_claims";`,
+         `import { a } from "../address/stored_address";`,
       ]) {
          expect({ code, ids: ruleIds(lint(at, code)) }).toEqual({
             code,
@@ -608,6 +651,9 @@ describe("import-direction rule: fixtures", () => {
                `import { settings } from "../../settings/settings";`,
                `import { logger } from "../../logger";`,
                `import type { components } from "../../api";`,
+               `import { Lock } from "../locks";`,
+               `import { noteDeprecated } from "../../deprecations/registry";`,
+               `import { sha256 } from "../address/digest";`,
             ].join("\n"),
          ),
       ).toEqual([]);
@@ -625,12 +671,12 @@ describe("import-direction rule: fixtures", () => {
          ],
          ["usecases/x.ts", `import { E } from "../service/environment";`],
          [
-            "server.ts",
-            `import type { Environment } from "./service/environment";`,
+            "boot/server.ts",
+            `import type { Environment } from "../service/environment";`,
          ],
          [
-            "main_server.ts",
-            `import { E } from "./service/environment/environment";`,
+            "boot/main_server.ts",
+            `import { E } from "../service/environment/environment";`,
          ],
       ]) {
          expect({ at, ids: ruleIds(lint(at, code)) }).toEqual({
@@ -641,7 +687,33 @@ describe("import-direction rule: fixtures", () => {
       expect(
          lint(
             "controller/x.controller.ts",
-            `import type { EnvironmentView } from "../service/environment_ports";\nimport { s } from "../service/environment_store";`,
+            `import type { EnvironmentView } from "../service/server_root/environment_ports";\nimport { s } from "../service/server_root/environment_store";`,
+         ),
+      ).toEqual([]);
+   });
+
+   it("R21: a module is imported through its public files", () => {
+      // boot/ declares only server.ts public (module_public.mjs).
+      expect(
+         ruleIds(
+            lint(
+               "routes/x.ts",
+               `import { l } from "../boot/listen";`,
+               {},
+               true,
+            ),
+         ),
+      ).toEqual(["R21"]);
+      expect(
+         lint("routes/x.ts", `import { s } from "../boot/server";`, {}, true),
+      ).toEqual([]);
+      // An open library is public throughout.
+      expect(
+         lint(
+            "routes/x.ts",
+            `import { q } from "../service/core/quoting";`,
+            {},
+            true,
          ),
       ).toEqual([]);
    });
@@ -762,6 +834,37 @@ describe("import-direction rule: fixtures", () => {
       ).toEqual([]);
    });
 
+   it("R20: the hash primitives import nothing from src/", () => {
+      expect(
+         ruleIds(
+            lint(
+               "service/address/digest.ts",
+               `import { compareText } from "../../compare_text";`,
+            ),
+         ),
+      ).toEqual(["R20"]);
+      expect(
+         ruleIds(
+            lint(
+               "service/address/digest.ts",
+               `import type { components } from "../../api";`,
+            ),
+         ),
+      ).toEqual(["R20"]);
+      expect(
+         lint(
+            "service/address/digest.ts",
+            `import { createHash } from "crypto";`,
+         ),
+      ).toEqual([]);
+      expect(
+         lint(
+            "service/materialization/domain/x.ts",
+            `import { sha256Hex } from "../../address/digest";`,
+         ),
+      ).toEqual([]);
+   });
+
    it("R19 (SD-R17): only service/locks/ imports a mutex", () => {
       expect(
          ruleIds(lint("service/x.ts", `import { Mutex } from "async-mutex";`)),
@@ -869,7 +972,10 @@ function listTs(dir: string): string[] {
  * pass it; this pin makes that a deliberate, reviewed change. Lower a count
  * when an entry goes; never raise it.
  */
-const ALLOWLIST_SIZE = { materialization: 45, serverDomain: 7 };
+const ALLOWLIST_SIZE = {
+   materialization: 44,
+   serverDomain: 8,
+};
 
 describe("import-direction allowlist", () => {
    it("only shrinks", () => {

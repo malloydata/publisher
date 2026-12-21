@@ -88,6 +88,7 @@
     "refusedSources": {},
     "sources": {
       "daily@<hammer>/erb/erb.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "erb_daily"
         },
@@ -120,7 +121,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "c4ac01f183fc3444b6124bb865eddbf8ffdd78d4c2ab2558384a24c25a03fc81",
+        "sourceEntityId": "1ecf2595043e47085aa4403bed587b94bd2d2c00253cfbb80468976ded6a4848",
         "sourceID": "daily@<hammer>/erb/erb.malloy",
         "sql": "sha256:ab4f5432da21299d"
       }

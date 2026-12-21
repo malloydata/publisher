@@ -188,12 +188,13 @@ describe("run telemetry through the build loop", () => {
    const instruction = (id: string, table: string): BuildInstruction => ({
       sourceEntityId: id,
       materializedTableId: `mt-${table}`,
+      generation: 1,
       physicalTableName: table,
       realization: "COPY",
    });
 
    /**
-    * Two database `#@ persist` sources, built by `buildOneSource`; the first
+    * Two database `#(materialize)` sources, built by `buildOneSource`; the first
     * gated by `#(authorize)` when `gateFirst`, so the eligibility gate
     * refuses it.
     */
@@ -750,7 +751,7 @@ describe("run telemetry review findings", () => {
       const connection = {
          runSQL: sinon.stub().resolves(),
       } as unknown as MalloyConnection;
-      // A base and its `extend` (`#@ persist` is inherited) share one
+      // A base and its `extend` (`#(materialize)` is inherited) share one
       // content address: one table, one build.
       const compiled = compiledWith(
          {
@@ -807,12 +808,14 @@ describe("run telemetry review findings", () => {
                {
                   sourceEntityId: "a1aaaaaaaaaaaaaa",
                   materializedTableId: "mt-1",
+                  generation: 1,
                   physicalTableName: "t1",
                   realization: "COPY",
                },
                {
                   sourceEntityId: "a2bbbbbbbbbbbbbb",
                   materializedTableId: "mt-2",
+                  generation: 1,
                   physicalTableName: "t2",
                   realization: "COPY",
                },

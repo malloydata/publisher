@@ -20,7 +20,12 @@
  */
 
 import { exprHasDoubleLiteral } from "../domain/number_given_literal";
-import { activeName, fieldAt, fieldsByName } from "../../governance/ir/fields";
+import {
+   activeName,
+   fieldAt,
+   fieldsByName,
+   isAggregateExpression,
+} from "../../model/ir/fields";
 
 import { fieldPathsIn } from "./gate_paths";
 import type { ColumnOrigin } from "./gate_reads_types";
@@ -145,10 +150,6 @@ export function bareFieldPath(e: unknown): string[] | undefined {
 /** Whether an expression type is a window function's. */
 function isAnalytic(t: unknown): boolean {
    return typeof t === "string" && t.includes("analytic");
-}
-
-function isAggregate(t: unknown): boolean {
-   return t === "aggregate" || t === "ungrouped_aggregate";
 }
 
 /** The input of a stage after the first: an earlier stage's output. */
@@ -2137,7 +2138,7 @@ export class ReadWalk {
          const src = this.queryField(qf, input, "judge", stage);
          if (
             stage.type === "reduce" &&
-            !isAggregate(kind) &&
+            !isAggregateExpression(kind) &&
             !isAnalytic(kind)
          ) {
             this.consume(src, "group");
@@ -2551,6 +2552,9 @@ export class ReadWalk {
             }
             return this.queryField(qf, scope, "trace", stage!);
          }
+         // An array query reads its elements through a pipeline this walk
+         // does not follow, so what it compares is unknown.
+         case "arrayQuery":
          case "compositeField":
          case "error":
          case "spread":
@@ -2712,7 +2716,7 @@ export class ReadWalk {
       if (ORDERING_FUNCTIONS.has(name)) need(args, "order");
       else if (EQUALITY_FUNCTIONS.has(name)) need(args, "group");
       else if (COLLATION_FREE_FUNCTIONS.has(name)) return NONE;
-      else if (isAggregate(n.expressionType)) {
+      else if (isAggregateExpression(n.expressionType)) {
          if (name.includes("distinct")) need(args, "group");
          else if (!UNORDERED_AGGREGATES.has(name)) need(args, "order");
       }

@@ -8,9 +8,9 @@ import {
    databaseBusyMarker,
    internalErrorToHttpError,
 } from "../errors";
-import { EnvironmentPooledPostgresConnection } from "../service/connection";
-import { EnvironmentSQLServerConnection } from "../service/sqlserver_connection";
-import type { ConnectionAdmin } from "../service/environment_ports";
+import { EnvironmentPooledPostgresConnection } from "../service/connections/connection";
+import { EnvironmentSQLServerConnection } from "../service/connections/sqlserver_connection";
+import type { ConnectionAdmin } from "../service/server_root/environment_ports";
 import { fakeOf } from "../test_helpers/store_fakes";
 import { ConnectionController } from "./connection.controller";
 
@@ -30,7 +30,6 @@ const postgres = {
 function refusal(): ConnectionPoolExhaustedError {
    return ConnectionPoolExhaustedError.forSessions({
       connection: postgres.name,
-      lane: "metadata",
       class: "query",
       catalogConnection: true,
       cap: 4,
@@ -63,7 +62,12 @@ describe("POST /connections/test when the server has no database session", () =>
       expect(answer.headers?.["Retry-After"]).toBe("5");
       expect(answer.json).toMatchObject({
          reason: "CONNECTION_POOL_EXHAUSTED",
-         pool: { connection: postgres.name, lane: "metadata", cause: "cap" },
+         pool: {
+            connection: postgres.name,
+            class: "query",
+            catalogConnection: true,
+            cause: "cap",
+         },
       });
    });
 

@@ -26,7 +26,7 @@
 
 import { SingleConnectionRuntime } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { buildSnowflakeConnection } from "../snowflake_connection";
+import { buildSnowflakeConnection } from "../connections/snowflake_connection";
 import { fakeSnowflake } from "../../test_helpers/fake_snowflake";
 import { extractDescribeRequestOf } from "./describe_request";
 import { matchingRequest, relayedDescription } from "./proxy_describe";

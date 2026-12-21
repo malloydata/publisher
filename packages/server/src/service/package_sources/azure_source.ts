@@ -8,7 +8,7 @@ import {
    type AzureBlobServiceFactory,
    isAzureNotFound,
    parseAzureBlobLocation,
-} from "../azure_blob";
+} from "./azure_blob";
 import { BadRequestError } from "../../errors";
 import { logger } from "../../logger";
 import { assertSafeEnvironmentPath } from "../../path_safety";

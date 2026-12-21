@@ -23,15 +23,15 @@ import {
    setDefaultTimeout,
 } from "bun:test";
 import * as path from "path";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { Environment } from "../../src/service/environment/environment";
+import { parsePackageName } from "../../src/service/core/identity";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
 import type {
    Materialization,
    ResourceRepository,
 } from "../../src/storage/DatabaseInterface";
 import { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
-import { __setPackageLoadPoolForTests } from "../../src/package_load/package_load_pool";
+import { __setPackageLoadPoolForTests } from "../../src/service/package/load/package_load_pool";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
 import {
@@ -232,6 +232,7 @@ describe("every stored entry a run writes carries schema and dataAsOf", () => {
                sourceID: b.sourceID,
                materializedTableId: "mt-b",
                physicalTableName: "ms_b_instructed",
+               generation: 1,
                realization: "COPY",
             },
          ],

@@ -1693,7 +1693,7 @@ describe("scaffold: .gitignore", () => {
       run();
       const rules = fs
          .readFileSync(path.join(tmp, ".gitignore"), "utf8")
-         .split("\n");
+         .split(/\r?\n/);
       expect(rules).toContain(".env");
       expect(rules).toContain("*.env");
    });
@@ -2507,7 +2507,7 @@ describe("scaffold: what the generated files tell the reader to run", () => {
             continue;
          }
          const text = fs.readFileSync(path.join(tmp, relative), "utf8");
-         for (const line of text.split("\n")) {
+         for (const line of text.split(/\r?\n/)) {
             if (/\bnpm (start|run)\b/.test(line)) {
                offenders.push(`${relative}: ${line.trim()}`);
             }
@@ -2825,7 +2825,7 @@ describe("scaffold: a start script that runs more than Publisher", () => {
       return fs.existsSync(log)
          ? fs
               .readFileSync(log, "utf8")
-              .split("\n")
+              .split(/\r?\n/)
               .filter((line) => line !== "")
          : [];
    }
@@ -2955,7 +2955,7 @@ describe("scaffold: a start script that runs more than Publisher", () => {
  */
 describe("scaffold: what the run asserts about the boot it names", () => {
    /**
-    * Publisher's own defaults, from packages/server/src/server.ts:
+    * Publisher's own defaults, from packages/server/src/boot/server.ts:
     * `Number(process.env.PUBLISHER_PORT || 4000)` and the MCP one beside it. A
     * boot with no --port binds these, so "no flag" is not "no claim".
     */

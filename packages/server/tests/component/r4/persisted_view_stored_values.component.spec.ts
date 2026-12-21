@@ -15,7 +15,7 @@
  * - an `index:` view, whose result live writes with no `#(malloy)` annotation,
  *   is answered live: a stored read annotates every column.
  *
- * Query-shaped `#@ persist` sources answered by the served copy are compared
+ * Query-shaped `#(materialize)` sources answered by the served copy are compared
  * alongside: their big integers are exact, and their TIMESTAMP_NS answers
  * live. Their timestamp truncations are not read back as stored: the served
  * copy re-truncates a stored truncation in the reading query's zone, which

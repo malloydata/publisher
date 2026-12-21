@@ -38,16 +38,16 @@ import {
    MaterializationEligibilityError,
    ServerConfigurationError,
 } from "../../../errors";
-import { managedSearchPathSql } from "../../dialects/ducklake";
+import { managedSearchPathSql } from "../../connections/types/ducklake";
 import {
    managedCatalogRefusal,
    modelTextOutOfScope,
    moveTableReferences,
-} from "../../managed_catalog_scope";
-import { runInternalSQL } from "../../duckdb_lockdown";
-import { duckdbLiteral, quoteIdentifier, TablePath } from "../../quoting";
-import { fileOutsideScope } from "../../same_catalog_tables";
-import { serializeSQL } from "../../single_select";
+} from "../../connections/managed_catalog_scope";
+import { runInternalSQL } from "../../duckdb/duckdb_lockdown";
+import { duckdbLiteral, quoteIdentifier, TablePath } from "../../core/quoting";
+import { fileOutsideScope } from "../../connections/same_catalog_tables";
+import { serializeSQL } from "../../duckdb/single_select";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import { isSameCatalog, onSameCatalog } from "../domain/same_catalog_build";
 import {

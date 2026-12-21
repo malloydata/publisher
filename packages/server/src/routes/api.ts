@@ -12,22 +12,21 @@ import { requestContractLocation } from "../service/inputs/contract_location";
 import {
    loadLabelOf,
    withRequestLoadDeadline,
-} from "../service/package_load_deadline";
+} from "../service/sessions/package_load_deadline";
 import { TABLE_INCLUDES } from "../controller/connection.controller";
 import {
    MODEL_READ_INCLUDES,
    type ModelReadInclude,
 } from "../controller/model.controller";
-import { markDeprecated } from "../deprecation_notes";
 import {
    liveReloadEventData,
    type WatchedChange,
 } from "../controller/watch-mode.controller";
 import type { GivenValue } from "@malloydata/malloy";
 import type express from "express";
-import { readBypassAuthorize } from "../authorize_bypass_header";
-import type { AppServices } from "../app_services";
-import { accessIdentityOf } from "../service/access_record";
+import { readBypassAuthorize } from "./authorize_bypass_header";
+import type { AppServices } from "./app_services";
+import { accessIdentityOf } from "../service/governance/access_record";
 import {
    loadFindingsAnswer,
    setPackagePatchDeprecationHeaders,
@@ -37,10 +36,10 @@ import {
    BadRequestError,
    ServiceUnavailableError,
 } from "../errors";
-import { setFilterDeprecationHeaders } from "../filter_deprecation";
+import { setFilterDeprecationHeaders } from "../deprecations/filter_deprecation";
 import { logger, redactSensitive } from "../logger";
 import { normalizeQueryArray } from "../query_param_utils";
-import { timeReportRead } from "../report_metrics";
+import { timeReportRead } from "../service/reports/report_metrics";
 import {
    includeParam,
    assertListingTakesNoVersionId,
@@ -55,13 +54,12 @@ import {
    limitParam,
    offsetParam,
    versionRefOf,
-} from "../route_params";
-import { processStorageDestinationsOrThrow } from "../service/connection_config";
-import { refuseListedDestinationSchema } from "../service/destination_overlap";
+} from "./route_params";
+import { processStorageDestinationsOrThrow } from "../service/connections/connection_config";
+import { refuseListedDestinationSchema } from "../service/connections/destination_overlap";
 import {
    apiRoute,
    disconnectSignal,
-   legacyErrorBody,
    logRefusal,
    sendRouteError,
    wildcardParam,
@@ -72,8 +70,8 @@ import {
    parseEnvironmentName,
    parsePackageRef,
    VersionRef,
-} from "../service/identity";
-import { requestTimeoutMs } from "../query_request_timeout";
+} from "../service/core/identity";
+import { requestTimeoutMs } from "../service/query/query_request_timeout";
 import { isRestIncludeHiddenFilesAndSources } from "../config";
 import { assertTestSeam } from "../test_seam";
 
@@ -97,7 +95,7 @@ export function registerApiRoutes(
    const pkg = `${env}/packages/:packageName`;
 
    registerStatusAndThemeRoutes(app, apiPrefix, c);
-   registerWatchModeRoutes(app, apiPrefix, pkg, c);
+   registerPackageEventRoutes(app, pkg, c);
    registerEnvironmentRoutes(app, apiPrefix, env, c);
    registerConnectionRoutes(app, apiPrefix, env, pkg, c);
    registerPackageRoutes(app, apiPrefix, env, pkg, c);
@@ -166,34 +164,11 @@ function registerStatusAndThemeRoutes(
    );
 }
 
-function registerWatchModeRoutes(
+function registerPackageEventRoutes(
    app: express.Express,
-   apiPrefix: string,
    pkg: string,
    { environmentStore, watchModeController }: AppServices,
 ): void {
-   // Deprecated here: the admin API serves watch mode, an operator's control.
-   // These keep their `{ error }` failure body and empty success body.
-   const watchRoute = (run: (req: express.Request) => Promise<unknown>) =>
-      apiRoute(run, { errorBody: legacyErrorBody });
-   app.get(
-      `${apiPrefix}/watch-mode/status`,
-      markDeprecated("watch_mode_routes"),
-      watchRoute(async () => watchModeController.current()),
-   );
-   app.post(
-      `${apiPrefix}/watch-mode/start`,
-      markDeprecated("watch_mode_routes"),
-      watchRoute(async (req) => {
-         await watchModeController.watch(req.body.environmentName ?? "");
-      }),
-   );
-   app.post(
-      `${apiPrefix}/watch-mode/stop`,
-      markDeprecated("watch_mode_routes"),
-      watchRoute(() => watchModeController.unwatch()),
-   );
-
    // Live-reload SSE for in-package HTML dashboards. It never starts watch
    // mode, so an arbitrary fetch cannot mutate global watch state; it reports
    // the env's watch state in a `mode` event and fans out change events. Names
@@ -303,7 +278,7 @@ function registerEnvironmentRoutes(
             destinations,
          );
          const environment = await environmentStore.addEnvironment(req.body);
-         return environment.serialize();
+         return environmentStore.serializeEnvironment(environment);
       }),
    );
 
@@ -316,7 +291,7 @@ function registerEnvironmentRoutes(
          const environment = await environmentStore.getEnvironment(
             parseEnvironmentName(req.params.environmentName),
          );
-         return environment.serialize();
+         return environmentStore.serializeEnvironment(environment);
       }),
    );
 
@@ -329,7 +304,7 @@ function registerEnvironmentRoutes(
             req.params.environmentName,
             req.body ?? {},
          );
-         return environment.serialize();
+         return environmentStore.serializeEnvironment(environment);
       }),
    );
 
@@ -583,7 +558,7 @@ function registerConnectionRoutes(
 /**
  * The `givens` query parameter, a JSON object the trusted tier sets for the
  * caller, so a model read can omit sources the caller cannot enter (see
- * service/discovery_lock.ts). `undefined` when absent.
+ * service/governance/discovery_lock.ts). `undefined` when absent.
  */
 function givensParam(
    req: express.Request,

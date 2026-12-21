@@ -71,10 +71,10 @@ describe("an extract status cache", () => {
       h.bind([
          {
             physicalTableName: "orders__x0123456789abcdef__g1",
+            generation: 2,
             extract: {
                target: "credible.orders",
                address: BOUND.address,
-               generation: 2,
                snapshot: 5,
             },
          } as ManifestEntry,
@@ -101,7 +101,6 @@ describe("an extract status cache", () => {
             extract: {
                target: "credible.orders",
                address: BOUND.address,
-               generation: 1,
                snapshot: 3,
             },
          }) as ManifestEntry;
@@ -110,8 +109,7 @@ describe("an extract status cache", () => {
       h.pending[0].resolve([BOUND] as never);
       await sleep(1);
       expect(h.cache.now()).toEqual([BOUND]);
-      // The top-level field alone moves (and now disagrees with the alias):
-      // the state is read again, not answered from the read before.
+      // The top-level field alone moves: the state is read again, not answered from the read before.
       h.bind([entry(2)]);
       const now = h.cache.now();
       expect(h.pending).toHaveLength(2);

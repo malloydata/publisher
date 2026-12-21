@@ -28,12 +28,12 @@
 import {
    sourceDefOf,
    upstreamQueryStages,
-} from "../../governance/ir/compiled_model";
+} from "../../model/ir/compiled_model";
 import type { PersistSource } from "@malloydata/malloy";
 import {
    OLD_FORM_KEYS,
    RECOGNIZED_PERSIST_KEYS,
-} from "../../annotation_reader";
+} from "../../core/annotations/annotation_reader";
 import { readRoute } from "./declaration";
 import type { AnnotationFields } from "../domain/types";
 import type { Tag } from "@malloydata/malloy-tag";

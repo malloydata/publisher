@@ -22,10 +22,16 @@
  */
 
 import { spawnSync } from "bun";
-import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "fs";
+import {
+   appendFileSync,
+   existsSync,
+   mkdirSync,
+   readFileSync,
+   writeFileSync,
+} from "fs";
 import os from "os";
 import path from "path";
-import { buildFixtures } from "./fixtures";
+import { buildFixtures, materializeNote, type FixtureSet } from "./fixtures";
 import type { PreflightResult, StormResult } from "./storm";
 import { DEFAULT_LIMITS, judge, summarize, type Limits } from "./verdict";
 
@@ -91,6 +97,16 @@ function prepareBuild(spec: string, buildsDir: string): string {
       : p;
    sh(["bun", "run", "build:server-only:bundle"], server);
    return path.join(server, "dist");
+}
+
+/** The version of the server a `dist` directory holds, from its package.json. */
+function distVersion(dist: string): string {
+   const file = path.join(dist, "..", "package.json");
+   const { version } = JSON.parse(readFileSync(file, "utf8")) as {
+      version?: string;
+   };
+   if (!version) throw new Error(`no version in ${file}`);
+   return version;
 }
 
 function storm(argv: string[]): void {
@@ -162,19 +178,42 @@ async function main(): Promise<number> {
       : undefined;
    const anchored = baselineSha === anchor.commit;
 
-   const set = await buildFixtures(path.join(out, "fixtures"));
-   const fixturesJson = path.join(out, "fixtures", "fixtures.json");
+   // The same package set for each side, written in the materialization
+   // annotation that side's release reads (fixtures.ts, materializeNote): no
+   // one spelling serves both the anchor and a release that retired
+   // `#@ persist`. Written once when both sides read the same one.
+   const fixturesOf = {} as Record<
+      keyof typeof sides,
+      { set: FixtureSet; json: string }
+   >;
+   const written = new Map<string, { set: FixtureSet; json: string }>();
+   for (const side of ["baseline", "candidate"] as const) {
+      const version = distVersion(sides[side]);
+      const note = materializeNote(version);
+      let entry = written.get(note);
+      if (!entry) {
+         const dir = path.join(out, `fixtures-${written.size + 1}`);
+         entry = {
+            set: await buildFixtures(dir, 2, version),
+            json: path.join(dir, "fixtures.json"),
+         };
+         written.set(note, entry);
+      }
+      console.log(`${side} ${version}: fixtures written with ${note}`);
+      fixturesOf[side] = entry;
+   }
+   const set = fixturesOf.candidate.set;
 
    // Keep the A/B to the packages both builds load.
    const loaded: Record<string, PreflightResult> = {};
-   for (const [side, dist] of Object.entries(sides)) {
+   for (const side of ["baseline", "candidate"] as const) {
       const file = path.join(out, `preflight-${side}.json`);
       storm([
          "--preflight",
          "--dist",
-         dist,
+         sides[side],
          "--fixtures",
-         fixturesJson,
+         fixturesOf[side].json,
          "--out",
          file,
          "--label",
@@ -248,7 +287,7 @@ async function main(): Promise<number> {
             "--dist",
             sides[side],
             "--fixtures",
-            fixturesJson,
+            fixturesOf[side].json,
             "--out",
             file,
             "--label",

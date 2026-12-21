@@ -22,7 +22,7 @@
  * query's source, and transitively, each of theirs.
  */
 
-import { readsAGiven } from "../../probe_compiler";
+import { readsAGiven } from "../../model/probe_compiler";
 import { EVERY_SOURCE } from "../domain/compiled_build_plan";
 import { irCarriesAGate } from "./materialization_eligibility";
 

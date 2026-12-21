@@ -13,8 +13,8 @@ import {
 } from "./get_context_request";
 import { registerListPackagesTool } from "./list_packages_tool";
 import { docOnlyText, docText } from "../../retrieval/model/package_entities";
-import { setRetrievalConfig } from "../../retrieval/config";
-import type { EnvironmentStore } from "../../service/environment_store";
+import { setRetrievalConfig } from "../../settings/retrieval_config";
+import type { EnvironmentStore } from "../../service/server_root/environment_store";
 import { EnvironmentNotFoundError, PackageNotFoundError } from "../../errors";
 import {
    _clearEmbeddingProviderForTests,

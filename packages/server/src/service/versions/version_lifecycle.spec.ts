@@ -12,6 +12,7 @@ import {
    type PackageVersionErrorReason,
    VersionFilesMissingError,
 } from "../../errors";
+import { logger } from "../../logger";
 import { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import type { ResourceRepository } from "../../storage/DatabaseInterface";
 import { VersionHost, VersionService } from "./version_service";
@@ -25,7 +26,7 @@ import { restoredSpies } from "../../test_helpers/restored_spies";
 import {
    runExclusiveUnlessAborted,
    withPackageLoadDeadline,
-} from "../package_load_deadline";
+} from "../sessions/package_load_deadline";
 import { standaloneVersionSlots } from "../../test_helpers/version_slots";
 
 const spied = restoredSpies();
@@ -1573,5 +1574,55 @@ describe("a placement that names a contract location and is cancelled", () => {
       const read = await svc.getLoaded(PKG, "1.0.0");
       expect(read?.loaded.versionId).toBe("1.0.0");
       expect(contractAtLoad).toEqual(["c1", "c0"]);
+   });
+});
+
+describe("version transition logs", () => {
+   it("logs one info line per publish, archive, unarchive, latest move and delete", async () => {
+      const info = spied(logger, "info").mockImplementation(() => logger);
+      const svc = service();
+      await publish(svc, "1.0.0");
+      await publish(svc, "2.0.0", "explicit");
+      await svc.setLatest(PKG, "2.0.0");
+      await svc.setArchived(PKG, "1.0.0", true);
+      await svc.setArchived(PKG, "1.0.0", false);
+      // Already in service: no change, so no line.
+      await svc.setArchived(PKG, "1.0.0", false);
+      await svc.setLatest(PKG, "1.0.0");
+      await svc.deleteVersion(PKG, "2.0.0");
+      const transitions = (
+         info.mock.calls as unknown as [string, Record<string, unknown>][]
+      ).filter(([message]) => message.startsWith("Package "));
+      expect(transitions).toEqual([
+         [
+            "Package version published",
+            {
+               packageName: PKG,
+               versionId: "1.0.0",
+               created: true,
+               latest: true,
+            },
+         ],
+         [
+            "Package version published",
+            {
+               packageName: PKG,
+               versionId: "2.0.0",
+               created: true,
+               latest: false,
+            },
+         ],
+         ["Package latest moved", { packageName: PKG, versionId: "2.0.0" }],
+         ["Package version archived", { packageName: PKG, versionId: "1.0.0" }],
+         [
+            "Package version unarchived",
+            { packageName: PKG, versionId: "1.0.0" },
+         ],
+         ["Package latest moved", { packageName: PKG, versionId: "1.0.0" }],
+         [
+            "Package version deleted",
+            { packageName: PKG, versionId: "2.0.0", packageRemoved: false },
+         ],
+      ]);
    });
 });

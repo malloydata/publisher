@@ -11,7 +11,7 @@ import {
    type AzureBlobServiceFactory,
    defaultAzureBlobService,
    isAzureBlobURL,
-} from "../azure_blob";
+} from "./azure_blob";
 import { AzureBlobPackageSource } from "./azure_source";
 import { guardedFetch, type HttpsFetch } from "./https_fetch";
 import { GcsPackageSource, isGCSURL } from "./gcs_source";
@@ -23,11 +23,7 @@ import {
 } from "./https_archive_source";
 import { isLocalPath, LocalPackageSource } from "./local_source";
 import { isS3URL, S3PackageSource } from "./s3_source";
-import {
-   loggedLocation,
-   type PackageFetched,
-   type PackageSource,
-} from "./types";
+import { type PackageFetched, type PackageSource } from "./types";
 
 export {
    CloneProgressReporter,
@@ -35,7 +31,7 @@ export {
    GIT_CLONE_OPTIONS,
    stripGitProgressNoise,
 } from "./clone_progress";
-export { isAzureBlobURL } from "../azure_blob";
+export { isAzureBlobURL } from "./azure_blob";
 export { isGCSURL } from "./gcs_source";
 export {
    assertNoGitHubQuery,
@@ -127,17 +123,16 @@ export class PackageSources {
       location: string,
       targetPath: string,
    ): SelectedPackageSource | undefined {
-      // `location` itself goes to the source; every log line and error names `named`, an object store's `logged`.
+      // `location` itself goes to the source; every log line and error names `named`.
       const named = redactLocation(location);
-      const logged = loggedLocation(location);
 
       if (isGCSURL(location)) {
          return {
             source: this.gcs,
             location,
             action: "download GCS directory",
-            subject: logged,
-            starting: `Downloading GCS directory from "${logged}" to "${targetPath}"`,
+            subject: named,
+            starting: `Downloading GCS directory from "${named}" to "${targetPath}"`,
          };
       }
 
@@ -156,8 +151,8 @@ export class PackageSources {
             source: this.s3,
             location,
             action: "download S3 directory",
-            subject: logged,
-            starting: `Downloading S3 directory from "${logged}" to "${targetPath}"`,
+            subject: named,
+            starting: `Downloading S3 directory from "${named}" to "${targetPath}"`,
          };
       }
 

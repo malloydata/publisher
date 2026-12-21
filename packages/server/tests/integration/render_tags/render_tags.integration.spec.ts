@@ -29,7 +29,7 @@ const fixtureDir = path.resolve(__dirname, "../../fixtures/render-tags-test");
 
 interface Warning {
    model?: string;
-   // The API field is `subject` (RenderTagWarning.subject in service/model.ts),
+   // The API field is `subject` (RenderTagWarning.subject in service/package/model.ts),
    // not `target`. Typing it optional means a wrong name reads as undefined and
    // every filter silently matches nothing, so keep this in step with the type.
    subject?: string;

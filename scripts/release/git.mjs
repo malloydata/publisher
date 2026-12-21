@@ -10,7 +10,9 @@
 // which for a tag on main is the tagged commit itself.
 
 import { execFileSync } from "node:child_process";
+import process from "node:process";
 import { parseChangeset } from "./changesets.mjs";
+import { RELEASE_BRANCH } from "./markers.mjs";
 import { compareVersions } from "./plan.mjs";
 import { prNumberOf } from "./titles.mjs";
 
@@ -76,60 +78,164 @@ export function lastRelease(
   return null;
 }
 
+// A release branch lands on main as a merge commit (docs/release-process.md,
+// section 3): GitHub's "Merge pull request #N from malloydata/release/<x.y>" or
+// git's "Merge branch 'release/<x.y>'" (with " into <branch>" when merged into
+// a branch other than main). Its PRs are squashes on the branch's own
+// first-parent line, not on main's.
+const LANDING_SUBJECT =
+  /^Merge (?:pull request #\d+ from malloydata\/(\S+)|branch '([^']+)'(?: into \S+)?)$/;
+
+const succeeds = (args, cwd) => {
+  try {
+    git(args, cwd);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 /**
- * The commits on `ref`'s first-parent history after `base`, oldest first, each
- * with the files it changed.
+ * Why merge `sha` of `parents` is not the landing of `release/<version>`, or
+ * null when it is: its second parent is on the
+ * branch's first-parent line as fetched, is not already on main, and the merge
+ * adds no content of its own.
  */
-export function commitsBetween(base, ref = "HEAD", cwd = process.cwd()) {
+function landingProblem(sha, parents, version, cwd) {
+  const [main, branch] = parents;
+  const ref = `refs/remotes/origin/release/${version}`;
+  if (!succeeds(["rev-parse", "--verify", "--quiet", ref], cwd))
+    return `origin/release/${version} is not fetched`;
+  const line = git(["rev-list", "--first-parent", ref], cwd).split("\n");
+  if (!line.includes(branch))
+    return `its second parent is not on origin/release/${version}'s first-parent line`;
+  if (succeeds(["merge-base", "--is-ancestor", branch, main], cwd))
+    return "its second parent is already on main";
+  let merged;
+  try {
+    merged = git(["merge-tree", "--write-tree", main, branch], cwd).split(
+      "\n",
+    )[0];
+  } catch (error) {
+    // Exit 1 is a conflict; anything else is git refusing the command, which
+    // a git older than 2.38 does for --write-tree.
+    if (error.status === 1) return "its parents do not merge cleanly";
+    throw new Error(
+      `release: cannot check ${sha} as a landing of release/${version}: \`git merge-tree --write-tree\` failed, and it needs git 2.38 or newer (${String(error.stderr ?? error.message).trim()})`,
+    );
+  }
+  if (merged !== git(["rev-parse", `${sha}^{tree}`], cwd).trim())
+    return "its tree is not the clean merge of its parents";
+  return null;
+}
+
+/**
+ * The range of a release-branch landing's own commits, `<merge base>..<sha>^2`,
+ * or null when `sha` is not a landing. A merge whose subject names a release
+ * branch but fails the landing checks is read as an ordinary commit, so its
+ * own content and changesets still count, with a warning (an error under
+ * RELEASE_LANDINGS=strict).
+ */
+function landingRange(sha, parents, subject, cwd) {
+  if (parents.length !== 2) return null;
+  const m = LANDING_SUBJECT.exec(subject);
+  const version = m && RELEASE_BRANCH.exec(m[1] ?? m[2])?.[1];
+  if (!version) return null;
+  const problem = landingProblem(sha, parents, version, cwd);
+  if (problem) {
+    const message = `${sha} names release/${version} but is not its landing: ${problem}. It reads as one commit, not the branch's PRs.`;
+    // Set on the release paths (release.yml, release-gates.yml), so a release
+    // never plans from a merge it could not verify.
+    if (process.env.RELEASE_LANDINGS === "strict")
+      throw new Error(`release: ${message}`);
+    console.warn(`release: ${message}`);
+    return null;
+  }
+  const base = git(["merge-base", parents[0], parents[1]], cwd).trim();
+  return `${base}..${parents[1]}`;
+}
+
+/**
+ * The commits of `git log --first-parent <args> <range>`, oldest first, each
+ * `{ sha, parents, committedAt, subject, rest }` with `rest` the lines after
+ * its header. A release-branch landing is replaced by the commits on the
+ * branch's first-parent line, read the same way with `onBranch` (no merges, so
+ * a sync merge of main, whose patches are on main's own line, is skipped).
+ */
+function firstParentLog(args, range, cwd, onBranch = [], landings = true) {
   const log = git(
     [
       "log",
       "--first-parent",
-      "--no-renames",
-      `--format=${MARK}%H%x09%cI%x09%s`,
-      "--name-only",
-      `${base}..${ref}`,
+      ...onBranch,
+      `--format=${MARK}%H%x09%P%x09%cI%x09%s`,
+      ...args.before,
+      range,
+      ...args.after,
     ],
     cwd,
   );
   const commits = [];
-  for (const chunk of log.split(MARK).slice(1)) {
+  for (const chunk of log.split(MARK).slice(1).reverse()) {
     const [header, ...rest] = chunk.split("\n");
-    const [sha, committedAt, subject] = header.split("\t");
-    commits.push({
-      sha,
-      committedAt,
-      subject,
-      files: rest.map((line) => line.trim()).filter(Boolean),
-    });
+    const [sha, parents, committedAt, subject] = header.split("\t");
+    const parentList = parents.split(" ").filter(Boolean);
+    const branch = landings && landingRange(sha, parentList, subject, cwd);
+    if (branch) {
+      commits.push(...firstParentLog(args, branch, cwd, ["--no-merges"]));
+    } else {
+      commits.push({ sha, parents: parentList, committedAt, subject, rest });
+    }
   }
-  return commits.reverse();
+  return commits;
+}
+
+/**
+ * The commits on `ref`'s first-parent history after `base`, oldest first, each
+ * with the files it changed. A release branch's landing reads as the branch's
+ * own commits; with `landings: false` it reads as the landing commit itself,
+ * which is what the release gates mark and a release takes.
+ */
+export function commitsBetween(
+  base,
+  ref = "HEAD",
+  cwd = process.cwd(),
+  { landings = true } = {},
+) {
+  return firstParentLog(
+    { before: ["--no-renames", "--name-only"], after: [] },
+    `${base}..${ref}`,
+    cwd,
+    [],
+    landings,
+  ).map(({ sha, committedAt, subject, rest }) => ({
+    sha,
+    committedAt,
+    subject,
+    files: rest.map((line) => line.trim()).filter(Boolean),
+  }));
 }
 
 /**
  * The changesets added after `base` on `ref`'s first-parent history, as they
  * read at `ref`, each with the PR whose commit added it. One added and then
  * deleted before `ref` is gone; one added before `base` was released already,
- * whatever edits it had since.
+ * whatever edits it had since. A release branch's landing reads as the
+ * branch's own commits.
  */
 export function changesetsBetween(base, ref = "HEAD", cwd = process.cwd()) {
-  const log = git(
-    [
-      "log",
-      "--first-parent",
-      "--no-renames",
-      "--diff-filter=A",
-      `--format=${MARK}%s`,
-      "--name-only",
-      `${base}..${ref}`,
-      "--",
-      ".changeset/",
-    ],
+  const commits = firstParentLog(
+    {
+      before: ["--no-renames", "--diff-filter=A", "--name-only"],
+      after: ["--", ".changeset/"],
+    },
+    `${base}..${ref}`,
     cwd,
   );
   const added = new Map();
-  for (const chunk of log.split(MARK).slice(1)) {
-    const [subject, ...files] = chunk.split("\n");
+  // Newest first, so the oldest commit that added a file names its PR, as
+  // when this read git log's own order.
+  for (const { subject, rest: files } of commits.reverse()) {
     for (const file of files.map((f) => f.trim()).filter(Boolean)) {
       if (/^\.changeset\/[^/]+\.md$/.test(file) && !/readme\.md$/i.test(file)) {
         added.set(file, prNumberOf(subject));
@@ -167,27 +273,4 @@ export function isAncestor(sha, ref = "HEAD", cwd = process.cwd()) {
 /** The release tags on one commit. */
 export function tagsAt(sha, cwd = process.cwd()) {
   return git(["tag", "--points-at", sha], cwd).split("\n").filter(Boolean);
-}
-
-/**
- * The PRs a push carries: the PR number of every first-parent commit after
- * `before` up to `after`. A merge queue may land several PRs in one push. When
- * `before` is not an ancestor (a new branch), only `after` is read.
- */
-export function prsInPush(before, after, cwd = process.cwd()) {
-  let range = [`-1`, after];
-  if (before && !/^0+$/.test(before)) {
-    try {
-      git(["merge-base", "--is-ancestor", before, after], cwd);
-      range = [`${before}..${after}`];
-    } catch {
-      // not an ancestor, or not fetched
-    }
-  }
-  return git(["log", "--first-parent", "--format=%s", ...range], cwd)
-    .split("\n")
-    .filter(Boolean)
-    .map(prNumberOf)
-    .filter((pr) => pr !== null)
-    .reverse();
 }

@@ -313,6 +313,16 @@ class RefusalsAndServing(unittest.TestCase):
         self.assertIn("--without-diagnosis", p.stderr)
         self.assertFalse((self.tmp / "pkg").exists())
 
+    def test_a_run_with_no_answer_attempt_is_refused_not_built_empty(self):
+        """A retrieval-only run (searches, no answer) built a report of zero calls and zero entities that said it
+        succeeded."""
+        (self.run / "events.jsonl").write_text("\n".join(json.dumps(e) for e in EVENTS if e.get("kind") != "attempt")
+                                               + "\n")
+        p = self.build("--out", str(self.tmp / "pkg"), "--without-diagnosis")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn(f"no answer attempt in {self.run}", p.stderr)
+        self.assertFalse((self.tmp / "pkg").exists())
+
     def test_an_out_inside_a_malloy_package_is_refused(self):
         (self.tmp / "model").mkdir()
         (self.tmp / "model" / "publisher.json").write_text("{}")

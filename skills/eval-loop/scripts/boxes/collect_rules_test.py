@@ -93,5 +93,18 @@ class NoSecondCopy(unittest.TestCase):
                 self.assertNotIn(n, text, f"{f} keeps its own {n}")
 
 
+
+class SetOverTime(unittest.TestCase):
+    def test_a_revision_stored_with_two_contents_is_counted_once(self):
+        cases = [{"qid": "q1", "revision": 1, "at": "2026-01-01T10:00:00", "workflow_run_id": "w1", "source": "s",
+                  "state": "", "content_sha": "a"},
+                 {"qid": "q1", "revision": 1, "at": "2026-01-01T11:00:00", "workflow_run_id": "w1", "source": "s",
+                  "state": "", "content_sha": "b"}]
+        goldens = [{"qid": "q1", "revision": 2, "at": "2026-01-02T10:00:00", "workflow_run_id": "w2", "content_sha": x}
+                   for x in ("a", "b")]
+        got = c.set_events(cases, goldens, [])
+        self.assertEqual([(r["what"], r["n"]) for r in got], [("added", 1), ("golden_revised", 1)])
+
+
 if __name__ == "__main__":
     unittest.main()

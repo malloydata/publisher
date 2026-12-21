@@ -1,12 +1,11 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { createHash } from "crypto";
 import { noCredentialIn } from "../llm/credential_file";
 import type { EmbeddingModel } from "../llm/types";
 import lunr from "lunr";
 import { logger } from "../../logger";
-import { publicMessage } from "../../service/http_retry";
+import { publicMessage } from "../../http_retry";
 import {
    embeddingBatchTimeoutMs,
    EMBEDDING_QUERY_TIMEOUT_MS,
@@ -14,13 +13,14 @@ import {
 } from "../llm/embedding_provider";
 // Shared with the package index so a query is humanized the same way
 // whichever index answers it.
-import { isRecordColumnType } from "../../service/record_column_type";
+import { isRecordColumnType } from "../../service/connections/record_column_type";
 import { humanizeName } from "./embedding_index";
 import {
    PROVIDER_FAILURE_COOLDOWN_MS,
    providerKeyFor,
    sanitizeLunrQuery,
 } from "../shared";
+import { sha256Hex } from "../../service/address/digest";
 
 /**
  * Ranking layer for `search_database_schema`: rank a schema's introspected
@@ -190,7 +190,8 @@ export function schemaFingerprint(tables: SchemaTableEntity[]): string {
       )
       .sort()
       .join("");
-   return createHash("sha256").update(canonical).digest("hex");
+   // Its own framing, kept: the stored embedding cache's key.
+   return sha256Hex(canonical);
 }
 
 /**

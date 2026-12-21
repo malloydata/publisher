@@ -16,7 +16,7 @@ import {
    type ModelDef,
    type ModelMaterializer,
 } from "@malloydata/malloy";
-import { createModelRuntime } from "../service/model_runtime";
+import { createModelRuntime } from "../service/model/model_runtime";
 import { computePackageBuildPlan } from "../service/materialization/plan/build_plan_compile";
 import {
    planModelPersistedQueries,
@@ -82,6 +82,9 @@ export async function persistedResultFixture(
       )) {
          if (!source.sourceEntityId) continue;
          const compilerKey = outcome.compilerKeys?.[source.sourceEntityId];
+         if (compilerKey) {
+            plannedCompilerKeys[source.sourceEntityId] = compilerKey;
+         }
          planned.set(sourceID, {
             sourceID,
             name: source.name,
@@ -150,5 +153,20 @@ export function pinnedOf(
    entries: FreshnessManifest = {},
    asOf = new Date(),
 ): Pinned {
-   return pin(makeSnapshot(bindings, entries), asOf);
+   const pinned = pin(
+      makeSnapshot(bindings, entries, { ...plannedCompilerKeys }),
+      asOf,
+   );
+   // As a serve's compile is handed it: each entry also under the key the
+   // compiler files its table by, which a table's address never is.
+   const filed = pinned.store.file(pinned.compilerManifest);
+   return Object.create(pinned, {
+      compilerManifest: { get: () => filed },
+   }) as Pinned;
 }
+
+/**
+ * The key the compiler files each planned table under, by its address, of
+ * every fixture made: what {@link pinnedOf} files a manifest's entries by.
+ */
+const plannedCompilerKeys: Record<string, string> = {};

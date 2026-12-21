@@ -73,7 +73,7 @@
 
 import { errorCodeOf } from "../../../error_code";
 import { logger } from "../../../logger";
-import { DUCKLAKE } from "../../dialects/ducklake";
+import { DUCKLAKE } from "../../connections/types/ducklake";
 import {
    metadataReader,
    tableIdSql,

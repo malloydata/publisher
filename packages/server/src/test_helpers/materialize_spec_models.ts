@@ -27,7 +27,7 @@ export const BASE = `source: orders_raw is duckdb.sql("""
 export async function contentsOf(
    pkg: PlannedPackage["pkg"],
 ): Promise<Record<string, unknown>> {
-   const { Model } = await import("../service/model");
+   const { Model } = await import("../service/package/model");
    const { runtime, modelURL, importBaseURL } = await Model.getModelRuntime(
       pkg.getPackagePath(),
       "m.malloy",

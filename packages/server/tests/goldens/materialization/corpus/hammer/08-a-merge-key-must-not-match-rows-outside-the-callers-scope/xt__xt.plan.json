@@ -1,30 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 87,
-              "line": 7
-            },
-            "start": {
-              "character": 0,
-              "line": 7
-            }
-          },
-          "url": "<hammer>/xt/xt.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"order_rows\": `name`, `refresh`, `watermark`, `merge_key` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "xt.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"xt_rows\" refresh=\"incremental\" watermark=\"batch\" merge_key=\"order_id\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "order_rows"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -91,7 +67,6 @@
           "refresh": "incremental",
           "watermark": "batch"
         },
-        "persistSynonym": true,
         "readTimeTerms": [
           {
             "at": [
@@ -186,6 +161,7 @@
     "refusedSources": {},
     "sources": {
       "order_rows@<hammer>/xt/xt.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "merge_key": [
             "order_id"
@@ -227,9 +203,9 @@
           }
         ],
         "refresh": "incremental",
-        "sourceEntityId": "a5362d1c70d80dd3e761f0cd761d1175187b5f2645fc76c5963d2b4202d554ba",
+        "sourceEntityId": "049d61064f0ea8c2d049e412570dcd16ed012741027ad5a1b609f3e961b5c465",
         "sourceID": "order_rows@<hammer>/xt/xt.malloy",
-        "sql": "sha256:dce4bf71b8d66b9c",
+        "sql": "sha256:79d78b6d4976116b",
         "strippedTerms": [
           {
             "code": "org_id = $ORG_ID",

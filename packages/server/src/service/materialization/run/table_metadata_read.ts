@@ -47,13 +47,16 @@ import {
    bigqueryRelationKind,
    bigqueryTableGet,
    type BigQueryTableResource,
-} from "../../bigquery_table_get";
-import { connectionConfigOf, connectionTypeOf } from "../../connection_type";
+} from "../../connections/bigquery_table_get";
+import {
+   connectionConfigOf,
+   connectionTypeOf,
+} from "../../connections/connection_type";
 import {
    refusedOnLockedInstance,
    runAsInternalStatement,
-} from "../../duckdb_lockdown";
-import { TablePath } from "../../quoting";
+} from "../../duckdb/duckdb_lockdown";
+import { TablePath } from "../../core/quoting";
 import {
    type BigQueryFieldPath,
    bigqueryColumnCollation,
@@ -67,11 +70,11 @@ import {
    type RelationKind,
    relationKindWords,
    TOO_MANY_FIELD_PATHS,
-} from "../../dialects/types";
+} from "../../connections/types/types";
 import { readsCollationsPerDataset } from "../domain/dialect";
 import { isStringNativeType } from "../stored_column_types";
 import { readOneTable } from "./database_column_read";
-import { DUCKLAKE } from "../../dialects/ducklake";
+import { DUCKLAKE } from "../../connections/types/ducklake";
 import { readDuckLakeTableStats } from "./ducklake_table_stats";
 import { dialectReadsCollations } from "../domain/column_contract";
 import { NATIVE_SCHEMA_ROW_LIMIT } from "./database_native_types";

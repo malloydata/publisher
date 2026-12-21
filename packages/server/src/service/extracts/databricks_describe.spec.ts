@@ -21,7 +21,7 @@ import {
    databricksCollationComparison,
    describeDatabricksColumns,
 } from "./databricks_describe";
-import { parseDatabricksType } from "./databricks_type";
+import { parseDatabricksType } from "../materialization/domain/databricks_type";
 import {
    describeExtractColumns,
    describerRelayTable,

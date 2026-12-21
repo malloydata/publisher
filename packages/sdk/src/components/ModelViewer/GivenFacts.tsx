@@ -5,7 +5,7 @@ import { Box, Tooltip } from "@mui/material";
 import { SANS_FONT_FAMILY, fontSizes } from "./theme";
 import { StatusPill } from "./StatusPill";
 import { PANE_CARD_SX, PANE_INSET } from "./surface";
-import { renderGivenDefault } from "../given/utils";
+import { givenHelperText, renderGivenDefault } from "../given/utils";
 import type { GivenInfo } from "./modelGivens";
 import { Fact } from "./Facts";
 
@@ -79,11 +79,15 @@ export function GivenFacts({
                {g.label && <Fact label="Label" value={g.label} />}
                <Fact label="Type" value={g.type} mono />
                <Fact label="Default" value={defaultWords(g)} />
-               {g.description && (
-                  <Fact label="Description" value={g.description} />
-               )}
+               <GivenDescription given={g} />
             </Box>
          ))}
       </Box>
    );
+}
+
+/** A given's description row, read as its control reads helper text; absent when it has none. */
+function GivenDescription({ given }: { given: GivenInfo }) {
+   const text = givenHelperText(given);
+   return text ? <Fact label="Description" value={text} /> : null;
 }

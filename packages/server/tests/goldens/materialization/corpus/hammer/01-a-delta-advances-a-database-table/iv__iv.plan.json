@@ -90,6 +90,7 @@
     "refusedSources": {},
     "sources": {
       "batch_totals@<hammer>/iv/iv.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "iv_batches",
           "refresh": "incremental",
@@ -124,7 +125,7 @@
           }
         ],
         "refresh": "incremental",
-        "sourceEntityId": "3ddfe1d6eff9bf21a9363636057c83700dd19d6e3d63d9ba4c7c080fe3721da5",
+        "sourceEntityId": "6dad99d1745f4c6d04ec17550cd3541cc8ba68df29ab1f894c2d45bc060aee0a",
         "sourceID": "batch_totals@<hammer>/iv/iv.malloy",
         "sql": "sha256:9160573ed1726c5a"
       }

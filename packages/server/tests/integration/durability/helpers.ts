@@ -56,7 +56,7 @@ export type Settled =
    | { state: "exited"; code: number | null };
 
 /**
- * Start `bun src/server.ts` on `root` (a root the caller owns and removes).
+ * Start `bun src/boot/server.ts` on `root` (a root the caller owns and removes).
  * `--initialize-storage` is passed only when asked, so a restart is a
  * restart, never a rebuild.
  */

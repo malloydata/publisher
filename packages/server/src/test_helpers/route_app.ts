@@ -11,13 +11,13 @@
 
 import type express from "express";
 import {
-   isQuerySlotGuard,
-   isQuerySlotMiddleware,
+   QUERY_SLOT_GUARD,
+   QUERY_SLOT_MIDDLEWARE,
    QuerySlots,
-} from "../query_concurrency";
-import type { AppServices } from "../app_services";
+} from "../service/query/query_concurrency";
+import type { AppServices } from "../routes/app_services";
 import { createMainApp, type MainAppOptions } from "../routes/main_app";
-import { VersionRef } from "../service/identity";
+import { VersionRef } from "../service/core/identity";
 
 export { API_PREFIX } from "../routes/main_app";
 
@@ -146,5 +146,22 @@ export function registeredRoutes(app: express.Express): RegisteredRoute[] {
               })(),
            }))
          : [],
+   );
+}
+
+/** Whether `handle` is a QuerySlots middleware, i.e. the route is admission-controlled. */
+function isQuerySlotMiddleware(handle: unknown): boolean {
+   return (
+      typeof handle === "function" &&
+      (handle as unknown as Record<symbol, unknown>)[QUERY_SLOT_MIDDLEWARE] ===
+         true
+   );
+}
+
+/** Whether `handle` is a handler `QuerySlots.guard` wrapped. */
+function isQuerySlotGuard(handle: unknown): boolean {
+   return (
+      typeof handle === "function" &&
+      (handle as unknown as Record<symbol, unknown>)[QUERY_SLOT_GUARD] === true
    );
 }

@@ -22,10 +22,10 @@
  * Pure: the caller hands it the file reader.
  */
 
-import { routeOfNote } from "../../annotation_reader";
-import { overlayKey } from "../../overlay_key";
+import { routeOfNote } from "../../core/annotations/annotation_reader";
+import { overlayKey } from "../../core/overlay_key";
 import { ParseUtil } from "@malloydata/malloy-tag";
-import { lexAll } from "../../malloy_lexer_core";
+import { lexAll } from "../../core/malloy_lexer_core";
 import { offsetOf } from "./malloy_lexer";
 import { SourceMap } from "./source_map";
 
@@ -199,7 +199,8 @@ export function exportListedNames(
       for (; close < tokens.length && tokens[close].text !== "}"; close++) {
          const name = tokens[close];
          if (name.kind === "word") listed.add(name.text);
-         else if (name.text.startsWith("`")) listed.add(quotedName(name.text));
+         else if (name.text.startsWith("`"))
+            listed.add(unquotedName(name.text));
       }
       if (close >= tokens.length) return undefined;
       k = close;
@@ -211,7 +212,7 @@ export function exportListedNames(
  * A backtick-quoted identifier's name, its escapes read as Malloy reads
  * them (`` `\u006frders` `` is `orders`).
  */
-function quotedName(quoted: string): string {
+function unquotedName(quoted: string): string {
    try {
       return ParseUtil.parseString(quoted, "`");
    } catch {

@@ -10,18 +10,15 @@
  * author's compiled sources and the binding; nothing here compiles.
  */
 
-import { activeName, fieldNameOf } from "../../governance/ir/fields";
+import { activeName, fieldNameOf } from "../../model/ir/fields";
 import type { Reroot } from "./served_copy";
 import {
    readSourceClassifications,
    type FieldClassification,
    type IrField,
-} from "../../classification";
-import {
-   hiddenAccess,
-   queryTimezoneOf,
-} from "../../governance/ir/compiled_model";
-import { annotationValue } from "../../malloy_text";
+} from "../../governance/classification";
+import { hiddenAccess, queryTimezoneOf } from "../../model/ir/compiled_model";
+import { annotationValue } from "../../core/malloy_text";
 import type { Binding } from "../domain/binding";
 import type { MaterializePlan } from "../domain/table_plans";
 import { storesOwnOutput } from "../domain/identity_build";
@@ -498,7 +495,21 @@ function materializedOwnColumns(
          type === undefined &&
          liveTypesAsNative(fieldsByName.get(c.dimension))
       ) {
-         columnsLeftOut.push(c.column);
+         // Named with the type the warehouse holds it in (`jsonb`), as the
+         // v1 re-root names it; an entry that captured no native type for
+         // it keeps the plain phrase, since the table does hold it.
+         const native = nativeTypeLookup(binding.nativeSchema)(c.column);
+         if (native === undefined) {
+            columnsLeftOut.push(c.column);
+         } else {
+            leaveOutColumn(
+               subject,
+               columnsLeftOut,
+               c.column,
+               fieldsByName.get(c.dimension),
+               native,
+            );
+         }
          continue;
       }
       // A list or record the table does not hold is left out as one no declaration reads back is: only a

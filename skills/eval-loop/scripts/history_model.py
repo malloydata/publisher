@@ -24,9 +24,9 @@ static Malloy in the template, the same local and hosted, copied as it is
 (STATIC_MODELS): every source the app, the scripts and the agents read, each
 with its doc. history.malloy imports them all. It still holds, as SQL over
 the same tables (named as record.malloy names them, record_refs), the sources
-that read the search tables, the answer verdict's columns and the findings:
-tool_calls, search_targets, search_hits, needs, search_scorecards,
-search_comparisons, findings, search_needs and verdicts. Another change is
+that read the search tables and the answer verdict's columns:
+tool_calls, search_targets, search_hits, needs, search_scorecards and
+search_comparisons. Another change is
 reshaping those tables; they move to static Malloy with it, and then this
 script writes no model at all.
 
@@ -49,13 +49,13 @@ source that wants one row per question picks its newest.
 No view the app runs carries a dollar figure. Which file defines each source
 the app reads (workflows/build-history-app.md lists the views it runs):
 
-  set.malloy        the set's stored rows: goldens, golden_reviews, set_meta (as set_meta_now), case_asks,
-                    set_members, set_audits, golden_history, set_events
-  questions.malloy  questions, set_versions, set_noise, set_measured, recently_asked, log_samples, judge_checks
+  set.malloy        the set's stored rows: goldens, golden_reviews, set_meta (as set_meta_now), set_audits,
+                    golden_history, set_events
+  questions.malloy  questions, set_versions, set_noise, set_measured, recently_asked, log_samples
   runs.malloy       kind_status, run_facts, workflows, timeline, names
   targets.malloy    targets (picker, listed_targets, next_quality, next_latency, publish_queue), attention
-  boxes.malloy      the boxes' tables read as they are, measurement_voids, golden_pins, run_copies, spends,
-                    candidate_targets, messages, prices
+  boxes.malloy      the boxes' tables a view still reads here, messages, prices (a stored table as stored is
+                    stored_<table>, below)
   steps.malloy, measurements.malloy, measured.malloy, candidates.malloy, checks.malloy, answers.malloy,
   replays.malloy, changes.malloy, evidence.malloy, latency.malloy, search.malloy
                     steps, measurements, checks, answers, replays, candidates and their evidence, the quality
@@ -103,10 +103,10 @@ def table_sql(table: str, ref: str, every_revision: bool = False, every_content:
     and `every_content` one per key and content hash (the set's tables,
     record.CONTENT_TABLES): every content ever stored, for a reader that finds a
     row by the hash another row names."""
-    names = {c for c, _, _ in SCHEMA[table][1]}
+    names = {c for c, _, _ in record.kind_of(table)[1]}
     if "revision" not in names:
         return f"select * from {ref}"
-    part = ", ".join(f'"{k}"' for k in SCHEMA[table][0])
+    part = ", ".join(f'"{k}"' for k in record.kind_of(table)[0])
     order = '"revision" desc nulls last' + (', "at" desc nulls last' if "at" in names else "")
     return (f"select * from {ref}\n    qualify row_number() over (partition by {part}"
             + (', "revision"' if every_revision else "") + (', "content_sha"' if every_content else "")
@@ -123,8 +123,17 @@ def record_refs(form: str) -> tuple[str, dict[str, str]]:
     if len(conns) != 1 or set(tables) != set(SCHEMA):
         raise SystemExit(f"{record.RECORD_FILES[form]} must read every table of record.SCHEMA through one "
                          f"connection; it reads {sorted(tables)} through {sorted(conns)}.")
-    return conns.pop(), {t: ("'" + ref + "'" if ref.endswith(".parquet") else ref)
-                         for t, (_, _, ref) in tables.items()}
+    return conns.pop(), {t: ("'" + ref + "'" if ref.endswith(".parquet") else ref) for t, (_, _, ref) in tables.items()}
+
+
+def kind_refs(refs: dict[str, str]) -> dict[str, str]:
+    """`refs` (each stored table as the SQL reads it) with each kind of a shared table (record.ROW_KINDS) as
+    that table's rows of the kind, as the kind holds them."""
+    out = dict(refs)
+    for k, t in record.MERGED_INTO.items():
+        cols = ", ".join(f'"{c}"' for c, _, _ in record.ROW_KINDS[k][1])
+        out[k] = f"(select kind_key as \"key\", {cols} from {refs[t]} where from_table = '{k}')"
+    return out
 
 
 
@@ -248,7 +257,7 @@ ENTITY_NEEDS = """select n.target, n.qid, n.entity, coalesce(f.kind, n.kind) as 
 # (boxes/score_rules.SEARCH_FOUND). The share is over the items with one of the
 # four ranked search outcomes: one with no route, or not judged, is in neither number. Over
 # every item and over the working items, the ones not held out.
-SEARCH_SCORECARDS = """select s.*, s.first_search as found,
+SEARCH_SCORECARDS = """select s.* exclude (working_items, working_found), s.first_search as found,
       s.first_search * 1.0 / nullif(s.first_search + s.later_search + s.listing + s.never, 0) as found_share,
       w.working_items, w.working_found, w.working_found * 1.0 / nullif(w.working_items, 0) as working_found_share,
       b.content_hash
@@ -449,32 +458,6 @@ source: search_comparisons is {db}.sql(\"\"\"{search_comparisons}\"\"\") extend 
     limit: 1000
   }}
 }}
-
-// Each Finding of a search Scorecard (boxes/diagnose_search.py): items that
-// miss or are shaky on one needed field for one cause, with its owner.
-source: findings is {db}.sql(\"\"\"{finding}\"\"\") extend {{
-  primary_key: finding_id
-  // One scorecard's, filtered by scorecard_id: the largest first.
-  view: of_scorecard is {{
-    select: finding_id, need, cause, code, owner, items, qids
-    order_by: items desc, need
-    limit: 500
-  }}
-}}
-
-// Each need of a search Scorecard, delivered or not (search_rows.py's rules).
-source: search_needs is {db}.sql(\"\"\"{search_need}\"\"\") extend {{
-  primary_key: `key`
-}}
-
-// Every box verdict, of all four instruments (boxes/store.py), with its
-// Scorecard: its status, its score (higher is better), its flags (`doubted`)
-// and the rest of the verdict as JSON. None of it is in a quality or latency
-// number above: R's own rows are those.
-source: verdicts is {db}.sql(\"\"\"{verdict}\"\"\") extend {{
-  primary_key: `key`
-  join_one: scorecards on scorecard_id = scorecards.scorecard_id
-}}
 """
 
 
@@ -606,7 +589,8 @@ def sources(refs: dict[str, str]) -> dict[str, str]:
     needs is a named, materialized CTE at the top of its statement, read once,
     and the parts below it select from that name. `refs` names each stored
     table as the SQL reads it (record_refs)."""
-    body: dict[str, str] = {t: table_sql(t, refs[t]) for t in SCHEMA}
+    refs = kind_refs(refs)
+    body: dict[str, str] = {t: table_sql(t, refs[t]) for t in (*SCHEMA, *record.ROW_KINDS)}
     body["measurement_stored"], body["candidate_stored"] = body["measurement"], body["candidate"]
     for t in ("tool_call", "search_target", "search_hit"):
         body[f"{t}_stored"] = body[t]
@@ -908,7 +892,8 @@ def main(argv: list[str]) -> int:
             except (SystemExit, Exception):  # noqa: BLE001 -- the note only names the environment
                 pass
         print(f"# the app shows this version only on a server that watches its folder: start it once with "
-              f"eval.py serve truth --set <set> --watch-env {env} --reinit (reference/optimizing-locally.md); a "
+              f"eval.py serve truth --set <set> --watch-env {env}, adding --reinit on a release before 0.28.0 "
+              f"(reference/optimizing-locally.md); a "
               f"server started without --watch-env keeps serving the version it published", file=sys.stderr)
     return 0
 

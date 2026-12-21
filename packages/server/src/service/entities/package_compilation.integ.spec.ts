@@ -22,7 +22,7 @@
 
 import { describe, test } from "bun:test";
 import assert from "node:assert";
-import { compileFixture } from "./test_support";
+import { compileFixture } from "../../test_helpers/entities_support";
 
 // A standalone top-level source `people`, plus `principals` which both has its
 // own fields (a column, a measure, a dimension) AND an inline-defined

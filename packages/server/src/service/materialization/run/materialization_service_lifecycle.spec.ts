@@ -35,7 +35,6 @@ import { logger } from "../../../logger";
 import { reportSourceBuilt } from "./run_telemetry";
 import { resetMaterializationTelemetryForTesting } from "../../../materialization_metrics";
 import { startMetricsHarness } from "../../../test_helpers/metrics_harness";
-import { resetDeprecatedUsageMetricsForTest } from "../../../deprecated_usage_metrics";
 
 /**
  * The run lifecycle of MaterializationService: create (auto-run and
@@ -329,6 +328,98 @@ describe("MaterializationService", () => {
          expect(runBuild.called).toBe(false);
       });
 
+      it("records FAILED as interrupted, not CANCELLED, a create the server's shutdown aborted during its record's insert", async () => {
+         const runBuild = sinon.stub().resolves();
+         const service = serviceWith(ctx, {
+            runBuild: runBuild as unknown as RunCollaborators["runBuild"],
+         });
+         ctx.repository.getActiveMaterialization.resolves(null);
+         const pending = makeMaterialization({
+            id: "m-shutdown",
+            status: "PENDING",
+         });
+         let insert!: () => void;
+         ctx.repository.createMaterialization.callsFake(
+            () =>
+               new Promise((resolve) => {
+                  insert = () => resolve(pending);
+               }),
+         );
+         let status = "PENDING" as MaterializationStatus;
+         ctx.repository.getMaterializationById.callsFake(async () => ({
+            ...pending,
+            status,
+         }));
+         ctx.repository.updateMaterialization.callsFake(async (_id, update) => {
+            status = (update.status as MaterializationStatus) ?? status;
+            return { ...pending, ...update } as never;
+         });
+
+         const created = service.createMaterialization("my-env", "pkg");
+         while (!ctx.repository.createMaterialization.called) {
+            await new Promise((r) => setTimeout(r, 1));
+         }
+         const stopped = service.stopRunsForShutdown({
+            drainMs: 0,
+            cancelMs: 5_000,
+         });
+         insert();
+         const result = await created;
+         await stopped;
+
+         expect(result.status).toBe("FAILED");
+         expect(result.error).toBe("Interrupted: the server shut down");
+         expect(result.metadata).toMatchObject({
+            errorCode: "RUN_INTERRUPTED",
+            errorRetryable: true,
+         });
+         expect(runBuild.called).toBe(false);
+      });
+
+      it("keeps a create its package's retirement aborted CANCELLED when the shutdown follows", async () => {
+         const runBuild = sinon.stub().resolves();
+         const service = serviceWith(ctx, {
+            runBuild: runBuild as unknown as RunCollaborators["runBuild"],
+         });
+         ctx.repository.getActiveMaterialization.resolves(null);
+         const pending = makeMaterialization({
+            id: "m-retired-then-shutdown",
+            status: "PENDING",
+         });
+         let insert!: () => void;
+         ctx.repository.createMaterialization.callsFake(
+            () =>
+               new Promise((resolve) => {
+                  insert = () => resolve(pending);
+               }),
+         );
+         let status = "PENDING" as MaterializationStatus;
+         ctx.repository.getMaterializationById.callsFake(async () => ({
+            ...pending,
+            status,
+         }));
+         ctx.repository.updateMaterialization.callsFake(async (_id, update) => {
+            status = (update.status as MaterializationStatus) ?? status;
+            return { ...pending, ...update } as never;
+         });
+
+         const created = service.createMaterialization("my-env", "pkg");
+         while (!ctx.repository.createMaterialization.called) {
+            await new Promise((r) => setTimeout(r, 1));
+         }
+         const retired = service.abortPackageRuns("my-env", "pkg", 5_000);
+         const stopped = service.stopRunsForShutdown({
+            drainMs: 0,
+            cancelMs: 5_000,
+         });
+         insert();
+         const result = await created;
+         await Promise.all([retired, stopped]);
+
+         expect(result.status).toBe("CANCELLED");
+         expect(runBuild.called).toBe(false);
+      });
+
       it("starts the build when no abort lands during the insert", async () => {
          const runBuild = sinon.stub().resolves();
          const service = serviceWith(ctx, {
@@ -448,7 +539,7 @@ describe("MaterializationService", () => {
          expect(ctx.repository.createMaterialization.called).toBe(false);
       });
 
-      it("builds a managed connection's stored table in the connection, warning once per lineage and recording the ignored destination", async () => {
+      it("refuses (400) a destination on a managed connection's stored table, which builds only in the connection", async () => {
          setPackage(ctx.environmentStore, {
             getBuildPlan: () => makeBuildPlan(),
          });
@@ -464,49 +555,14 @@ describe("MaterializationService", () => {
             }),
          });
          ctx.repository.getActiveMaterialization.resolves(null);
-         ctx.repository.createMaterialization.resolves(
-            makeMaterialization({ status: "PENDING" }),
+         await expect(
+            ctx.service.createMaterialization("my-env", "pkg", {
+               buildInstructions: [makeInstruction({ destination: "lake" })],
+            }),
+         ).rejects.toThrow(
+            "BuildInstruction.destination is retired for a stored table",
          );
-         const runBuild = sinon.stub().resolves();
-         const service = serviceWith(ctx, { runBuild });
-         resetDeprecatedUsageMetricsForTest();
-         const warn = sinon.spy(logger, "warn");
-         try {
-            const instruction = makeInstruction({ destination: "lake" });
-            for (let i = 0; i < 2; i++) {
-               await service.createMaterialization("my-env", "pkg", {
-                  buildInstructions: [instruction],
-               });
-            }
-            // Built as before, with no destination.
-            expect(
-               (runBuild.firstCall.args[3] as RunBuildOptions)
-                  .buildInstructions?.[0],
-            ).not.toHaveProperty("destination");
-            const code = "deprecated-build-instruction-destination";
-            const warned = warn
-               .getCalls()
-               .filter(
-                  (c) =>
-                     ((c.args as unknown[])[1] as { code?: string } | undefined)
-                        ?.code === code,
-               );
-            expect(warned).toHaveLength(1);
-            expect(String((warned[0].args as unknown[])[0])).toContain(
-               "Deprecated in 0.26.0, refusal (400) planned for 0.27.0: omit destination for a stored table",
-            );
-            for (const call of [0, 1]) {
-               const metadata = ctx.repository.createMaterialization.getCall(
-                  call,
-               ).args[3] as { deprecations?: { code: string }[] };
-               expect(metadata.deprecations?.map((d) => d.code)).toEqual([
-                  code,
-               ]);
-            }
-         } finally {
-            warn.restore();
-            resetDeprecatedUsageMetricsForTest();
-         }
+         expect(ctx.repository.createMaterialization.called).toBe(false);
       });
 
       it("rejects SNAPSHOT realization", async () => {
@@ -563,6 +619,7 @@ describe("MaterializationService", () => {
             watermark: "order_date",
             strategy: "range_replace",
             sourceEntityId: "build-orders",
+            addressScheme: "publisher-stored/1",
             ...overrides,
          });
 
@@ -685,7 +742,8 @@ describe("MaterializationService", () => {
                         materializedTableId: "m1",
                         physicalTableName: `${address}__g1`,
                         destination: "credible",
-                        extract: { generation: 1 },
+                        generation: 1,
+                        extract: {},
                      } as BuildInstruction,
                   ],
                   ledger: [
@@ -701,7 +759,7 @@ describe("MaterializationService", () => {
             expect(ctx.repository.createMaterialization.called).toBe(false);
          });
 
-         it("accepts, warns once per lineage, counts and records an extract's instruction that names its generation only as the deprecated extract.generation", async () => {
+         it("refuses (400) an extract's instruction that names its generation only as extract.generation, and builds one that names generation", async () => {
             const address = "orders__x0123456789abcdef";
             setPackage(ctx.environmentStore, {
                getBuildPlan: () => null,
@@ -730,81 +788,36 @@ describe("MaterializationService", () => {
             ctx.repository.createMaterialization.resolves(
                makeMaterialization({ status: "PENDING" }),
             );
-            const harness = await startMetricsHarness();
-            resetDeprecatedUsageMetricsForTest();
-            const warn = sinon.spy(logger, "warn");
-            const args = (c: sinon.SinonSpyCall) => c.args as unknown[];
-            const deprecation = `An extract's build instruction for '${address}' names its generation as extract.generation. Deprecated in 0.26.0, refusal (400) planned for 0.27.0: send BuildInstruction.generation`;
-            // The log line is fixed text, its subject in the fields; the
-            // run's metadata carries the message naming the instruction.
-            const logged =
-               "An extract's build instruction names its generation as extract.generation. Deprecated in 0.26.0, refusal (400) planned for 0.27.0: send BuildInstruction.generation";
-            try {
-               const create = (generation: Partial<BuildInstruction>) =>
-                  serviceWith(ctx, {
-                     runBuild: sinon.stub().resolves(),
-                  }).createMaterialization("my-env", "pkg", {
-                     buildInstructions: [
-                        {
-                           sourceEntityId: address,
-                           materializedTableId: "m1",
-                           physicalTableName: `${address}__g1`,
-                           destination: "credible",
-                           ...generation,
-                        } as BuildInstruction,
-                     ],
-                  });
-               const metadataOf = (call: number) =>
-                  ctx.repository.createMaterialization.getCall(call)
-                     .args[3] as Record<string, unknown>;
-               // The top-level field, alone or beside an equal alias: no warning.
-               await create({ generation: 1 });
-               await create({ generation: 1, extract: { generation: 1 } });
-               expect(
-                  warn.getCalls().filter((c) => args(c)[0] === logged),
-               ).toHaveLength(0);
-               expect(metadataOf(1)).not.toHaveProperty("deprecations");
-               expect(
-                  await harness.collectCounter(
-                     "publisher_deprecated_usage_total",
-                     { feature: "extract_generation" },
-                  ),
-               ).toBe(0);
-               // The alias alone, twice: built as before, warned once for
-               // the lineage, counted twice, and recorded on each run.
-               await create({ extract: { generation: 1 } });
-               await create({ extract: { generation: 1 } });
-               expect(
-                  warn
-                     .getCalls()
-                     .filter((c) => args(c)[0] === logged)
-                     .map((c) => args(c)[1]),
-               ).toEqual([
-                  {
-                     code: "deprecated-extract-generation-alias",
-                     packageName: "pkg",
-                     sourceEntityId: address,
-                  },
-               ]);
-               expect(
-                  await harness.collectCounter(
-                     "publisher_deprecated_usage_total",
-                     { feature: "extract_generation" },
-                  ),
-               ).toBe(2);
-               for (const call of [2, 3]) {
-                  expect(metadataOf(call).deprecations).toEqual([
+            const create = (generation: Partial<BuildInstruction>) =>
+               serviceWith(ctx, {
+                  runBuild: sinon.stub().resolves(),
+               }).createMaterialization("my-env", "pkg", {
+                  buildInstructions: [
                      {
-                        code: "deprecated-extract-generation-alias",
                         sourceEntityId: address,
-                        message: deprecation,
-                     },
-                  ]);
-               }
-            } finally {
-               warn.restore();
-               resetDeprecatedUsageMetricsForTest();
-               await harness.shutdown();
+                        materializedTableId: "m1",
+                        physicalTableName: `${address}__g1`,
+                        destination: "credible",
+                        ...generation,
+                     } as BuildInstruction,
+                  ],
+               });
+            await expect(
+               create({ extract: { generation: 1 } as never }),
+            ).rejects.toThrow(
+               "name their generation only as extract.generation, which is no longer read",
+            );
+            expect(ctx.repository.createMaterialization.called).toBe(false);
+            await create({ generation: 1 });
+            await create({
+               generation: 1,
+               extract: { generation: 1 } as never,
+            });
+            expect(ctx.repository.createMaterialization.callCount).toBe(2);
+            for (const call of [0, 1]) {
+               expect(
+                  ctx.repository.createMaterialization.getCall(call).args[3],
+               ).not.toHaveProperty("deprecations");
             }
          });
 
@@ -1001,11 +1014,13 @@ describe("runBuild (branch behavior)", () => {
    function stubEngine(
       extra: Partial<RunCollaborators> = {},
    ): RunBuildInternals {
+      // As the build writes it: at its instruction's generation.
       const entries = {
          "build-orders": {
             sourceEntityId: "build-orders",
             physicalTableName: '"orders_v1"',
             connectionName: "duckdb",
+            generation: 1,
          },
       };
       const stubs = {
@@ -1537,6 +1552,7 @@ describe("runBuild (branch behavior)", () => {
                   sourceEntityId: "build-orders",
                   physicalTableName: '"orders_v1"',
                   connectionName: "duckdb",
+                  generation: 1,
                },
             },
             failures: {},
@@ -1630,11 +1646,17 @@ describe("runBuild (branch behavior)", () => {
       // field and any mid-upgrade fleet — which is what makes it additive.
       expect((await contextArgsFor({})).ledger).toBeUndefined();
       expect(
-         (await contextArgsFor({ buildInstructions: [{}] })).ledger,
+         (await contextArgsFor({ buildInstructions: [{ generation: 1 }] }))
+            .ledger,
       ).toBeUndefined();
       // Present — even empty — means the caller owns it for this run.
       expect(
-         (await contextArgsFor({ buildInstructions: [{}], ledger: [] })).ledger,
+         (
+            await contextArgsFor({
+               buildInstructions: [{ generation: 1 }],
+               ledger: [],
+            })
+         ).ledger,
       ).toEqual([]);
    });
 
@@ -1651,7 +1673,7 @@ describe("runBuild (branch behavior)", () => {
       expect(
          await contextArgsFor({
             forceRefresh: true,
-            buildInstructions: [{}],
+            buildInstructions: [{ generation: 1 }],
          }),
       ).toMatchObject({ reseed: false });
    });
@@ -1818,6 +1840,128 @@ describe("runInBackground (terminal recording)", () => {
       expect(
          ctx.repository.updateMaterialization.firstCall.args[1],
       ).toMatchObject({ status: "FAILED", error: "boom" });
+   });
+
+   describe("a shutdown", () => {
+      /** A run that unwinds as its build does: at its abort, with the loop's own error. */
+      const unwindsOnAbort = (signal: AbortSignal) =>
+         new Promise<void>((_resolve, reject) => {
+            const unwind = () =>
+               setTimeout(() => reject(new BuildCancelledError()), 5);
+            if (signal.aborted) unwind();
+            else signal.addEventListener("abort", unwind);
+         });
+
+      it("aborts a run in flight, waits for it to unwind, and records it FAILED as interrupted", async () => {
+         let signal: AbortSignal | undefined;
+         background().runInBackground("bg-shutdown", (s) => {
+            signal = s;
+            return unwindsOnAbort(s);
+         });
+
+         await ctx.service.stopRunsForShutdown({ drainMs: 0, cancelMs: 5_000 });
+
+         expect(signal?.aborted).toBe(true);
+         expect(ctx.service.runsInFlight).toBe(0);
+         expect(
+            ctx.repository.updateMaterialization.firstCall.args[1],
+         ).toMatchObject({
+            status: "FAILED",
+            error: "Interrupted: the server shut down",
+            // Interrupted, not cancelled: a host may build it again.
+            metadata: { errorCode: "RUN_INTERRUPTED", errorRetryable: true },
+         });
+      });
+
+      it("lets a run finish within the drain before interrupting anything", async () => {
+         let signal: AbortSignal | undefined;
+         background().runInBackground(
+            "bg-drained",
+            (s) =>
+               new Promise<void>((resolve) => {
+                  signal = s;
+                  setTimeout(resolve, 20);
+               }),
+         );
+
+         await ctx.service.stopRunsForShutdown({
+            drainMs: 5_000,
+            cancelMs: 5_000,
+         });
+
+         expect(signal?.aborted).toBe(false);
+         expect(ctx.repository.updateMaterialization.called).toBe(false);
+      });
+
+      it("interrupts a run the drain did not see finish", async () => {
+         let signal: AbortSignal | undefined;
+         background().runInBackground("bg-slow", (s) => {
+            signal = s;
+            return unwindsOnAbort(s);
+         });
+
+         await ctx.service.stopRunsForShutdown({
+            drainMs: 20,
+            cancelMs: 5_000,
+         });
+
+         expect(signal?.aborted).toBe(true);
+         expect(
+            ctx.repository.updateMaterialization.firstCall.args[1],
+         ).toMatchObject({ status: "FAILED" });
+      });
+
+      it("stops waiting for a run that ignores its abort once the cancel wait ends, and records nothing for it", async () => {
+         let finish!: () => void;
+         background().runInBackground(
+            "bg-stuck",
+            () => new Promise<void>((resolve) => (finish = resolve)),
+         );
+
+         const started = Date.now();
+         await ctx.service.stopRunsForShutdown({ drainMs: 0, cancelMs: 50 });
+
+         expect(Date.now() - started).toBeGreaterThanOrEqual(45);
+         expect(ctx.service.runsInFlight).toBe(1);
+         // Its record stays active for the next boot's sweep.
+         expect(ctx.repository.updateMaterialization.called).toBe(false);
+         finish();
+         await flush();
+      });
+
+      it("keeps a run stopped before the shutdown CANCELLED, not interrupted", async () => {
+         const bg = background();
+         bg.runInBackground("bg-stopped", (s) => unwindsOnAbort(s));
+         // The stop lands first; the shutdown comes while it unwinds.
+         bg.runningAbortControllers.get("bg-stopped")!.abort();
+         await ctx.service.stopRunsForShutdown({ drainMs: 0, cancelMs: 5_000 });
+
+         const recorded = ctx.repository.updateMaterialization.firstCall
+            .args[1] as { status: string; metadata?: unknown };
+         expect(recorded).toMatchObject({
+            status: "CANCELLED",
+            error: "Cancelled",
+         });
+         expect(recorded.metadata).toBeUndefined();
+      });
+
+      it("interrupts a run handed off after the shutdown began", async () => {
+         await ctx.service.stopRunsForShutdown({ drainMs: 0, cancelMs: 0 });
+         let signal: AbortSignal | undefined;
+         background().runInBackground("bg-late", (s) => {
+            signal = s;
+            return unwindsOnAbort(s);
+         });
+         await flush();
+
+         expect(signal?.aborted).toBe(true);
+         expect(
+            ctx.repository.updateMaterialization.firstCall.args[1],
+         ).toMatchObject({
+            status: "FAILED",
+            error: "Interrupted: the server shut down",
+         });
+      });
    });
 
    it("records CANCELLED when the run aborts cooperatively", async () => {

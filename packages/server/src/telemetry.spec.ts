@@ -70,6 +70,113 @@ describe("withSpan", () => {
       });
       expect(span.events.map((event) => event.name)).toEqual(["exception"]);
    });
+
+   it("masks credentials in the recorded error, as logs do, and rethrows the original", async () => {
+      exporter.reset();
+      const message =
+         "connection to postgres://svc:Hunter2Secret@db.internal:5432/prod failed; password=Hunter2Secret";
+      const original = new Error(message);
+      let thrown: unknown;
+      try {
+         await withSpan(
+            "publisher.test",
+            {},
+            async () => {
+               throw original;
+            },
+            tracer,
+         );
+      } catch (error) {
+         thrown = error;
+      }
+      // The caller still gets the error it threw, untouched.
+      expect(thrown).toBe(original);
+      expect(original.message).toBe(message);
+
+      const [span] = exporter.getFinishedSpans();
+      expect(span.status.code).toBe(SpanStatusCode.ERROR);
+      const [event] = span.events;
+      expect(event.name).toBe("exception");
+      const recorded = [
+         span.status.message,
+         event.attributes?.["exception.message"],
+         event.attributes?.["exception.stacktrace"],
+      ];
+      for (const text of recorded) {
+         expect(typeof text).toBe("string");
+         expect(text).not.toContain("Hunter2Secret");
+      }
+      // Everything but the credential survives.
+      expect(span.status.message).toContain("db.internal:5432/prod");
+      expect(event.attributes?.["exception.type"]).toBe("Error");
+   });
+
+   it("keeps an error's code as the exception type", async () => {
+      exporter.reset();
+      const error = Object.assign(new Error("password=Hunter2Secret"), {
+         code: "28P01",
+      });
+      await expect(
+         withSpan(
+            "publisher.test",
+            {},
+            async () => {
+               throw error;
+            },
+            tracer,
+         ),
+      ).rejects.toBe(error);
+      const attributes = exporter.getFinishedSpans()[0].events[0].attributes;
+      expect(attributes?.["exception.type"]).toBe("28P01");
+      expect(String(attributes?.["exception.message"])).not.toContain(
+         "Hunter2Secret",
+      );
+   });
+
+   it("masks an Error-like object a driver throws", async () => {
+      exporter.reset();
+      const thrown = {
+         code: "ECONNREFUSED",
+         message: "password=Hunter2Secret",
+      };
+      await expect(
+         withSpan(
+            "publisher.test",
+            {},
+            async () => {
+               throw thrown;
+            },
+            tracer,
+         ),
+      ).rejects.toBe(thrown);
+      const [span] = exporter.getFinishedSpans();
+      expect(span.status.message).not.toContain("Hunter2Secret");
+      expect(span.events[0].attributes?.["exception.type"]).toBe(
+         "ECONNREFUSED",
+      );
+      expect(
+         String(span.events[0].attributes?.["exception.message"]),
+      ).not.toContain("Hunter2Secret");
+   });
+
+   it("records a non-Error throw as its masked text", async () => {
+      exporter.reset();
+      await expect(
+         withSpan(
+            "publisher.test",
+            {},
+            async () => {
+               throw "password=Hunter2Secret";
+            },
+            tracer,
+         ),
+      ).rejects.toBe("password=Hunter2Secret");
+      const [span] = exporter.getFinishedSpans();
+      expect(span.status.message).not.toContain("Hunter2Secret");
+      expect(
+         String(span.events[0].attributes?.["exception.message"]),
+      ).not.toContain("Hunter2Secret");
+   });
 });
 
 describe("lazy instruments", () => {

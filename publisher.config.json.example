@@ -6,13 +6,15 @@
   "host": null,
   "rateLimit": 0,
   "refuseOnDrift": true,
+  "inputs": {
+    "recheckSweepSeconds": 0
+  },
   "strictPublish": true,
   "contractLargeColumns": 5000,
   "contractLocationRoots": [],
   "frameAncestors": "'self'",
   "callerHeader": "x-publisher-caller",
   "versionPromotion": "on-publish",
-  "packageInlineFields": "off",
   "modelPage": "explorer",
   "rest": {
     "includeHiddenFilesAndSources": false
@@ -110,7 +112,10 @@
   },
   "materialization": {
     "schedulerEnabled": false,
-    "schedulerIntervalMs": 60000
+    "schedulerIntervalMs": 60000,
+    "runTimeoutSeconds": 0,
+    "schedulerMaxRuns": 4,
+    "resumeOnBoot": true
   },
   "allow": {
     "proxyConnections": false,
@@ -129,6 +134,8 @@
   },
   "shutdown": {
     "drainDurationSeconds": 0,
+    "runDrainSeconds": 0,
+    "runCancelSeconds": 10,
     "gracefulCloseTimeoutSeconds": 0
   },
   "retrieval": {

@@ -4,7 +4,7 @@
 /**
  * The never-log rule, read from the source: a log call anywhere in
  * materialization, and in the modules that load a package and serve its
- * queries (package_load/, model_serving.ts, query_serving.ts) and settle its
+ * queries (service/package/load/, model_serving.ts, query_serving.ts) and settle its
  * runs (StorageManager.ts), carries an error's code (`errorCodeOf`), never
  * its text. A driver's message can quote SQL or a row value, and an error's
  * stack starts with its message, so neither may reach a log line in any
@@ -120,14 +120,14 @@ function loggerCalls(text: string): { text: string; line: number }[] {
 
 /** Every module the rule covers, relative to materialization/. */
 function modules(): string[] {
-   const packageLoad = path.join(__dirname, "../../package_load");
+   const packageLoad = path.join(__dirname, "../package/load");
    return [
       ...fs.readdirSync(__dirname, { recursive: true, encoding: "utf8" }),
       ...fs
          .readdirSync(packageLoad, { recursive: true, encoding: "utf8" })
-         .map((f) => path.join("../../package_load", f)),
-      "../model_serving.ts",
-      "../query_serving.ts",
+         .map((f) => path.join("../package/load", f)),
+      "../query/model_serving.ts",
+      "../query/query_serving.ts",
       "../../storage/StorageManager.ts",
    ]
       .filter((f) => f.endsWith(".ts") && !f.endsWith(".spec.ts"))

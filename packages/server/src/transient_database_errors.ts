@@ -2,12 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 import {
-   causeChain,
-   hasDeterministicMarker,
-   PERMANENT_CODE,
-   PERMANENT_CODES,
-   TRANSIENT_CODES,
-   TRANSIENT_ERROR_NUMBERS,
+   driverCodeVerdict,
+   driverFailureChain,
+   transientDriverMessage,
 } from "./driver_errors";
 import {
    ConnectionPoolExhaustedError,
@@ -15,9 +12,8 @@ import {
    DuckDBInstanceUnrecoverableError,
    duckDBRefusalOfMessage,
    isDuckDBRefusal,
-   SQLSERVER_UNNUMBERED_SCHEMA_READ,
 } from "./errors";
-import { duckDBKillerOf, isKillerMessage } from "./service/duckdb_fatal";
+import { duckDBKillerOf, isKillerMessage } from "./duckdb_fatal";
 import type { ObservedColumns } from "./service/materialization/domain/types";
 
 export type DatabaseFailureClass = "fatal" | "unrecoverable" | "transient";
@@ -34,7 +30,7 @@ export type DatabaseFailureClass = "fatal" | "unrecoverable" | "transient";
 export function databaseFailureClass(
    failure: unknown,
 ): DatabaseFailureClass | undefined {
-   const chain = failureChain(failure);
+   const chain = driverFailureChain(failure);
    const texts =
       typeof failure === "string" ? [failure] : chain.map((e) => e.message);
    if (duckDBKillerOf(failure) || texts.some(isKillerMessage)) return "fatal";
@@ -47,17 +43,6 @@ export function databaseFailureClass(
    }
    if (refusals.some((r) => r !== undefined)) return "transient";
    return transientByRules(failure) ? "transient" : undefined;
-}
-
-/** The error and every error it wraps, a multi-address connect's members included. */
-function failureChain(failure: unknown): Error[] {
-   // A host name with several addresses (`localhost`) fails as an
-   // AggregateError with an empty message: its members say why.
-   return [...causeChain(failure)].flatMap((e) =>
-      e instanceof AggregateError
-         ? [e, ...e.errors.flatMap((member) => [...causeChain(member)])]
-         : [e],
-   );
 }
 
 /**
@@ -88,10 +73,10 @@ export function isTransientDatabaseError(error: unknown): boolean {
  * (`Error fetching schema for <table>: <driver message>`).
  */
 function transientByRules(error: unknown): boolean {
-   if (typeof error === "string") return transientMessage(error);
-   const chain = failureChain(error);
+   if (typeof error === "string") return transientDriverMessage(error);
+   const chain = driverFailureChain(error);
    for (const current of chain) {
-      const verdict = verdictOfCode(current);
+      const verdict = driverCodeVerdict(current);
       if (verdict !== undefined) return verdict;
    }
    for (const current of chain) {
@@ -100,7 +85,7 @@ function transientByRules(error: unknown): boolean {
       if (current instanceof DatabaseBusyError) {
          return isTransientDatabaseMessage(current.detail);
       }
-      if (transientMessage(current.message)) return true;
+      if (transientDriverMessage(current.message)) return true;
    }
    return false;
 }
@@ -116,91 +101,6 @@ export function isTransientDatabaseMessage(
 ): boolean {
    return databaseFailureClass(message) === "transient";
 }
-
-function transientMessage(message: string | undefined): boolean {
-   if (!message || hasDeterministicMarker(message)) return false;
-   const driverMessage = message
-      .replace(SQLSERVER_UNNUMBERED_SCHEMA_READ, "")
-      .replace(/^Error fetching schema for [^:]*: /, "")
-      .replace(/^Invalid SQL, /, "")
-      .replace(/^Error: /, "")
-      .trim();
-   if (PERMANENT_MESSAGES.some((re) => re.test(driverMessage))) return false;
-   return TRANSIENT_MESSAGES.some((re) => re.test(driverMessage));
-}
-
-// The code tables (PERMANENT_CODES, PERMANENT_CODE, TRANSIENT_CODES,
-// TRANSIENT_ERROR_NUMBERS) live in driver_errors.ts beside the other driver
-// codes. This load policy reads them its own way: EHOSTUNREACH and
-// ENETUNREACH are unreachable to classifyDriverError (a query answers them
-// as retryable) but are not in TRANSIENT_CODES, so a load does not retry
-// them. Kept as it is here; aligning the two is a behaviour change.
-
-function verdictOfCode(error: Error): boolean | undefined {
-   const { code, errno, number } = error as Error & {
-      code?: unknown;
-      errno?: unknown;
-      number?: unknown;
-   };
-   if (typeof code === "string") {
-      if (PERMANENT_CODES.has(code) || PERMANENT_CODE.test(code)) return false;
-      if (TRANSIENT_CODES.has(code)) return true;
-   }
-   for (const n of [errno, number]) {
-      if (typeof n === "number" && TRANSIENT_ERROR_NUMBERS.has(n)) return true;
-   }
-   return undefined;
-}
-
-// MALLOY-GAP(unfiled): ConnectionErrorKind from each db-* driver
-/**
- * The wordings of {@link PERMANENT_CODES}, for an error whose code was
- * dropped. Read before the transient ones.
- */
-const PERMANENT_MESSAGES = [
-   /^password authentication failed for user /,
-   /^no pg_hba\.conf entry for /,
-   /^database "[^"]*" does not exist$/,
-   /^canceling statement due to statement timeout$/,
-   /^could not (extend|write to) file /,
-];
-
-// MALLOY-GAP(unfiled): ConnectionErrorKind from each db-* driver
-/**
- * The wordings of {@link TRANSIENT_CODES}, and of the drivers and poolers
- * that raise the same conditions with no code.
- */
-const TRANSIENT_MESSAGES = [
-   // Postgres 53300: max_connections reached, or a role's or database's own
-   // limit.
-   /^sorry, too many clients already/,
-   /^remaining connection slots are reserved/,
-   /^too many connections for (role|database) /,
-   // Postgres 57P01, 57P02, 57P03.
-   /^terminating connection due to administrator command/,
-   /^terminating connection due to unexpected postmaster exit/,
-   /^terminating connection because of crash of another server process/,
-   /^the database system is (starting up|shutting down|in recovery mode|not yet accepting connections|not accepting connections)/,
-   // node-pg: a session lost, or a connect that timed out.
-   /^Connection terminated unexpectedly$/,
-   /^Connection terminated due to connection timeout$/,
-   /^Client has encountered a connection error and is not queryable$/,
-   // pg-pool: no session came free (or none could be opened) in time.
-   /^timeout exceeded when trying to connect$/,
-   // This server's own per-connection session cap (noFreeDatabaseSessionMessage).
-   /^Connection '[^']*' has no free database session/,
-   // A login of this server's that did not finish in its caller's wait
-   // (SessionLoginTimeoutError).
-   /^Connection '.*' did not finish logging in to its database/,
-   // A Node socket error as a driver words it with the code dropped.
-   /^(connect|read|write|getaddrinfo) (ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|EAI_AGAIN)\b/,
-   // PgBouncer's max_client_conn; Supavisor's session limit and checkout
-   // wait; MySQL's max_connections.
-   /^no more connections allowed/,
-   /\(EMAXCONNSESSION\)/,
-   /\(ECHECKOUTTIMEOUT\)/,
-   /^Too many connections$/,
-];
 
 /**
  * A manifest bind stopped before it applied anything, because its read of

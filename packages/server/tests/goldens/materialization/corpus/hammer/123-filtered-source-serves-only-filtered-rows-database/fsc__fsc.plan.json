@@ -1,30 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 33,
-              "line": 4
-            },
-            "start": {
-              "character": 0,
-              "line": 4
-            }
-          },
-          "url": "<hammer>/fsc/fsc.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"high_value\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "fsc.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"fsc_high_value\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "high_value"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -57,7 +33,6 @@
         "persist": {
           "name": "fsc_high_value"
         },
-        "persistSynonym": true,
         "sourceID": "high_value@<hammer>/fsc/fsc.malloy",
         "sourceName": "high_value",
         "storedColumns": [
@@ -104,6 +79,7 @@
     "refusedSources": {},
     "sources": {
       "high_value@<hammer>/fsc/fsc.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "fsc_high_value"
         },
@@ -126,9 +102,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "3a00145107d56d0efac2c2b9848ad4d707d854074c6ed879aa92ea34cd113ba8",
+        "sourceEntityId": "7b4b10984021f22a6779c0c14eae8b1929e723d490ccedf3f3d1d45dc0a800d7",
         "sourceID": "high_value@<hammer>/fsc/fsc.malloy",
-        "sql": "sha256:3beb10ad0745d80a"
+        "sql": "sha256:02716cbe575e45fc"
       }
     }
   }

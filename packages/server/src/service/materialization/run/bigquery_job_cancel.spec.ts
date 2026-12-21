@@ -20,7 +20,7 @@ import { BigQuery } from "@google-cloud/bigquery";
 import * as sinon from "sinon";
 import type { components } from "../../../api";
 import { logger } from "../../../logger";
-import { storageDestinationRoot } from "../../connection_config";
+import { storageDestinationRoot } from "../../connections/connection_config";
 import {
    BigQueryBuildJobs,
    bigQueryJobLister,

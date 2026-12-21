@@ -12,7 +12,7 @@ import {
    noFreeDatabaseSessionMessage,
    StoreUnrecoverableError,
 } from "./errors";
-import { markDuckDBKiller } from "./service/duckdb_fatal";
+import { markDuckDBKiller } from "./duckdb_fatal";
 import {
    INTERNAL_ERROR,
    INVALIDATED_ERROR,
@@ -124,7 +124,6 @@ const ROWS: [string, Error | string, boolean][] = [
       new ConnectionPoolExhaustedError(
          noFreeDatabaseSessionMessage({
             connection: "warehouse",
-            lane: "metadata",
             class: "query",
             catalogConnection: true,
             cap: 5,

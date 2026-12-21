@@ -21,6 +21,7 @@ import { describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import {
+   snowflakeBuildSessionSQL,
    snowflakeSessionCheckSQL,
    snowflakeSessionParitySQL,
    snowflakeSetQueryTagSQL,
@@ -51,7 +52,7 @@ import {
    sqlString,
 } from "./warehouse_sql";
 import { ownedTableMarkSql } from "./table_ownership";
-import { sqlOf } from "../../dialects/sql";
+import { sqlOf } from "./sql";
 
 const relationProbeSql = (segments: string[], dialect: string) =>
    sqlOf(dialect).relationProbe(segments, dialect);
@@ -396,6 +397,8 @@ async function statements(): Promise<Record<string, unknown>> {
    // P3-06..09: Malloy's live session parameters, set on the build session.
    out.snowflakeSessionParitySQL = snowflakeSessionParitySQL("sec'ret");
    out.snowflakeSessionCheckSQL = snowflakeSessionCheckSQL("sec'ret");
+   // A build session's own: a statement whose client went away is aborted.
+   out.snowflakeBuildSessionSQL = snowflakeBuildSessionSQL("sec'ret");
    out.bigQueryQueryLabelValue = bigQueryQueryLabelValue(metadata) ?? null;
    return out;
 }

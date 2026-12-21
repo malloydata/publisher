@@ -21,9 +21,9 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { ChatModelSlot } from "../llm/chat_model_slot";
-import { setRetrievalConfig } from "../config";
-import type { Package } from "../../service/package";
-import type { PackageRetrievalSettings } from "../../service/package_retrieval_settings";
+import { setRetrievalConfig } from "../../settings/retrieval_config";
+import type { Package } from "../../service/package/package";
+import type { PackageRetrievalSettings } from "../../service/package/package_retrieval_settings";
 import {
    scriptedChat,
    summaryReply,
@@ -32,8 +32,6 @@ import {
 import { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import {
    createCatalogTables,
-   createEntityEmbeddingsTable,
-   createEntityKeyphrasesTable,
    createSourceSummariesTable,
 } from "../../storage/duckdb/schema";
 import { KEY_SEPARATOR, type EmbeddableEntity } from "./embedding_index";
@@ -55,11 +53,8 @@ beforeAll(async () => {
    db = new DuckDBConnection(path.join(tempDir, "test.db"));
    await db.initialize();
    await createSourceSummariesTable(db);
-   // deletePackageEmbeddings also clears the engine's tables and the tables
-   // an earlier release wrote.
+   // deletePackageEmbeddings also clears the engine's tables.
    await createCatalogTables(db);
-   await createEntityEmbeddingsTable(db);
-   await createEntityKeyphrasesTable(db);
 });
 
 afterAll(async () => {
