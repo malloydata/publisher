@@ -592,6 +592,9 @@ source: published is duckdb.sql("select 1 as id") extend {
                   [small, false],
                   [large, true],
                ] as const) {
+                  // Collect the last run's garbage first, outside the timed
+                  // region, so the runs do not stack up in memory.
+                  Bun.gc(true);
                   const { error, ms } = await timed(source);
                   // Every size is refused by the same bound, before any parse.
                   expect(error.message).toContain(message);
