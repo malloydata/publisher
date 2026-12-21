@@ -42,6 +42,7 @@ import { BadRequestError } from "../../../errors";
 import { logger } from "../../../logger";
 import { errorCodeOf } from "../../../error_code";
 import { errMessage } from "../../../utils";
+import { redactSecrets } from "../../../redaction";
 import {
    duckDBInstanceOf,
    runExclusiveOnDuckDBInstance,
@@ -1586,6 +1587,7 @@ async function readCollationsOrFail(
          logger.debug("A stored table's column collations did not read", {
             physicalTableName: target,
             code: errorCodeOf(err),
+            error: redactSecrets(errMessage(err), "operator"),
          });
       }
    }
