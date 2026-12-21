@@ -15,11 +15,15 @@
         "text": "Plan part 16 S0: open the 0.29.0 tracking issue in milestone 0.29.0, linking the plan and this ledger; it carries the daily question digest. The per-row issues (D9) come from plan-check --generate --apply once Part 4 parses"
       },
       "doneCheck": "tracking issue open in milestone 0.29.0 and its number recorded in this step's outputs",
-      "status": "claimed",
-      "claimedBy": "agent-0290-s0-tracking-issue",
-      "leaseUntil": "2026-12-21T19:35:45.798Z",
-      "outputs": {},
-      "evidence": []
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "issue": 2987
+      },
+      "evidence": [
+        "https://github.com/malloydata/publisher/issues/2987"
+      ]
     },
     {
       "id": "plan-part4-template",
