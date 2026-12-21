@@ -1146,8 +1146,10 @@ read back fails that source with `contract_capture_failed`, which is retryable, 
 previous table as it was.
 
 Every bind (a run's commit, a manifest bind, a reload, a restart) reads each bound table and holds
-it to its contract with one comparator, except a run's commit or a manifest bind whose entries are
-byte-identical to the last bind's: it reads nothing, because the models are still compiled for them. A table whose recorded column is gone,
+it to its contract with one comparator, except a run's commit or a full manifest bind whose entries are
+byte-identical to the last bind's, when no table that bind failed to read is outstanding: it reads
+nothing, because nothing moved. A table the last bind could not read is read again, and a PATCH
+manifest bind always reads. A table whose recorded column is gone,
 holds another type or another collation, or whose source now declares another type than it was built for,
 is `incompatible`. A type is compared by the rule an input's binding check uses
 ([inputs §4](inputs.md#4-the-binding-check)): one spelled another way (case, spacing, a synonym
