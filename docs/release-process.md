@@ -883,14 +883,14 @@ released, not only for cost.
 **Parallel by default.** Independent work runs at the same time: one fix agent per issue; the
 reviews of independent PRs; the next PR on a release branch (its rebase and its `review-tier.mjs`
 review) prepared while the current one merges; the landing report written while the gates run on
-the final tip; and the landing PR opened and reviewed while those gates run.
+the final tip; and the landing PR opened and reviewed while those gates run; a sync merge after that restarts them.
 
 **Start as soon as the inputs are ready.** No fixed waits, and no polling loop where a notification
 or a watcher exists. When a step's inputs exist, the step starts.
 
 **Serial only where a rule says so:** merge order on a release branch, a green branch before a
 merge, the review and security-review markers, the hold on releases, and the maintainer's
-decisions. No rule here exists for latency, so none is skipped to go faster.
+decisions. No gate is skipped to go faster.
 
 **Batch to save rounds.** One push per review round, with its fixes batched; never rerun a commit
 that has not changed.
