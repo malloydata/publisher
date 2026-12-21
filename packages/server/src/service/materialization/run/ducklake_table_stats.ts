@@ -311,9 +311,37 @@ export async function readDuckLakeTableStats(
    let inlinedDeletes = 0;
    // What the deletes left unaccounted could remove.
    let unaccounted = count(files, "unknown_deletes_bound");
+   const newestId = integer(files?.newest_file);
+   const newestBegin = integer(files?.newest_file_begin);
+   const readLastModified = async (): Promise<string | null> => {
+      try {
+         const [row] = await m.run(
+            lastModifiedSql(
+               m,
+               terms,
+               newestId !== undefined && newestBegin !== undefined
+                  ? { id: newestId, begin: newestBegin }
+                  : undefined,
+            ),
+         );
+         return catalogInstant(row?.snapshot_time);
+      } catch (error) {
+         // The rows still answer; only when they last changed is unread.
+         logger.warn("DuckLake last modification did not read", {
+            code: errorCodeOf(error),
+         });
+         return null;
+      }
+   };
    // A Postgres catalog says whether the inlined-delete table exists: a failed
-   // statement there aborts a transaction. An in-process one cannot be asked.
+   // statement there aborts a transaction. An in-process one cannot be asked,
+   // so its read may fail, and DuckDB 2.0 aborts an open transaction on any
+   // failed statement: when the last change is read first, a failure leaves
+   // it read, and it is read again only when the inlined deletes add a term.
    const absent = table?.has_inlined_deletes === false;
+   const probes = table?.has_inlined_deletes === undefined;
+   let lastModified = probes ? await readLastModified() : null;
+   const termsBefore = terms.length;
    if (!absent) {
       try {
          const [row] = await m.run(inlinedDeletesSql(m, id));
@@ -332,25 +360,8 @@ export async function readDuckLakeTableStats(
          }
       }
    }
-   const newestId = integer(files?.newest_file);
-   const newestBegin = integer(files?.newest_file_begin);
-   let lastModified: string | null = null;
-   try {
-      const [row] = await m.run(
-         lastModifiedSql(
-            m,
-            terms,
-            newestId !== undefined && newestBegin !== undefined
-               ? { id: newestId, begin: newestBegin }
-               : undefined,
-         ),
-      );
-      lastModified = catalogInstant(row?.snapshot_time);
-   } catch (error) {
-      // The rows still answer; only when they last changed is unread.
-      logger.warn("DuckLake last modification did not read", {
-         code: errorCodeOf(error),
-      });
+   if (!probes || terms.length > termsBefore) {
+      lastModified = await readLastModified();
    }
    const rowCount = Math.max(0, fileRows - deleted + inlined - inlinedDeletes);
    return {
