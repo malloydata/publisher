@@ -16,6 +16,7 @@ import {
   isDoc,
   missingBuild,
   parseRange,
+  relatedSpec,
   resultBlock,
   runChecks,
 } from "./review-tier.mjs";
@@ -340,6 +341,63 @@ describe("the local checks a diff derives", () => {
     expect(resultBlock({ sha: "abc", tier: "low", results })).toBe(
       "<!-- review: fail @abc tier: low checks: drift=pass,typecheck=pass,lint=fail,spec:packages/server/src/a.spec.ts=pass,spec:scripts/x.spec.ts=pass -->",
     );
+  });
+});
+
+describe("a failing spec unrelated to the change is rerun alone", () => {
+  const change = [mod("packages/server/src/service/query/q.ts")];
+  const own = "spec:packages/server/src/service/query/q.spec.ts";
+  const far = "spec:packages/server/src/mcp/tool.spec.ts";
+  // `outcomes[check]` are the exit codes of its runs, in order.
+  const runner = (outcomes: Record<string, number[]>) => {
+    const ran: string[] = [];
+    const fn = (_cwd: string, _cmd: string, args: string[]) => {
+      const check = `spec:packages/server/${args[args.length - 1].slice(2)}`;
+      const key = args[0] === "test" ? check : args[1];
+      ran.push(key);
+      return (outcomes[key] ?? []).shift() ?? 0;
+    };
+    return { ran, fn };
+  };
+  it("reads which specs are related, and treats any doubt as related", () => {
+    expect(relatedSpec(own.slice(5), change)).toBe(true); // the module's own area
+    expect(relatedSpec(far.slice(5), change)).toBe(false); // another area, reached by an import
+    expect(relatedSpec("packages/server/tests/integration/a.integration.spec.ts", change)).toBe(false);
+    expect(relatedSpec(far.slice(5), null)).toBe(true); // no diff known
+    expect(relatedSpec(far.slice(5), [mod(far.slice(5))])).toBe(true); // in the diff
+    expect(relatedSpec(far.slice(5), [{ file: "x/new.spec.ts", status: "renamed", previous: far.slice(5) }])).toBe(true);
+    expect(relatedSpec(far.slice(5), [mod("bun.lock")])).toBe(true); // a root file reaches every spec
+    expect(relatedSpec(far.slice(5), [mod("packages/server/package.json")])).toBe(true);
+    expect(relatedSpec(far.slice(5), [mod("packages/server/tests/helpers/h.ts")])).toBe(true);
+    expect(relatedSpec("packages/sdk/src/a.spec.ts", [mod("packages/sdk/src/x/b.ts")])).toBe(true); // same package
+    expect(relatedSpec("packages/sdk/src/a.spec.ts", change)).toBe(false); // another package
+    // A security test stays blocking (flake-security.mjs).
+    expect(relatedSpec("packages/server/tests/integration/authorize/a.integration.spec.ts", change)).toBe(true);
+  });
+  it("does not forgive a related failure: it runs once and records fail", () => {
+    const { ran, fn } = runner({ [own]: [1, 0] });
+    const results = runChecks([own], fn, { files: change });
+    expect(results).toEqual([{ check: own, result: "fail" }]);
+    expect(ran).toEqual([own]);
+  });
+  it("forgives an unrelated failure that passes alone as flaky, and the block passes", () => {
+    const { ran, fn } = runner({ [far]: [1, 0] });
+    const results = runChecks([...ALWAYS, far], fn, { files: change });
+    expect(ran.filter((c) => c === far)).toHaveLength(2);
+    expect(results.at(-1)).toEqual({ check: far, result: "flaky" });
+    expect(resultBlock({ sha: "abc", tier: "medium", results })).toBe(
+      `<!-- review: pass @abc tier: medium checks: drift=pass,typecheck=pass,lint=pass,${far}=flaky -->`,
+    );
+  });
+  it("does not forgive an unrelated failure that fails alone too", () => {
+    const { fn } = runner({ [far]: [1, 1] });
+    expect(runChecks([far], fn, { files: change })).toEqual([{ check: far, result: "fail" }]);
+  });
+  it("forgives nothing without the diff, and never drift, typecheck or lint", () => {
+    expect(runChecks([far], runner({ [far]: [1, 0] }).fn)).toEqual([{ check: far, result: "fail" }]);
+    const { ran, fn } = runner({ lint: [1, 0] });
+    expect(runChecks(["lint"], fn, { files: change })).toEqual([{ check: "lint", result: "fail" }]);
+    expect(ran).toEqual(["lint"]);
   });
 });
 

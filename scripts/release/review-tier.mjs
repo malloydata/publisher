@@ -35,6 +35,14 @@
 // merge-when-green.mjs refuses it into a release branch when what it lacks
 // overlaps it (behindRefusal there).
 //
+// Under --run, a spec that fails is recorded `flaky`, not `fail`, only when it
+// is unrelated to the change (relatedSpec: not in the diff, not in the area
+// or package-level files of any changed file, not a security test) and passes
+// when rerun alone with the same timeout. The run then prints the
+// `scripts/ci/flake.mjs sighting` command that files it; it files nothing
+// itself. merge-when-green.mjs accepts `flaky` only on a check relatedSpec
+// calls unrelated at the pinned sha, never on the marker's word.
+//
 // --run runs those checks in the current directory (a scratch worktree at the
 // head; typecheck needs the SDK built, `scripts/dev/worktree-bootstrap.sh
 // --build`, and --run refuses up front without it) and prints the result
@@ -60,6 +68,7 @@ import {
 } from "./merge-when-green.mjs";
 import { formatMarker } from "./markers.mjs";
 import { ALL_SECURITY_PATHS as SECURITY_PATHS } from "./security-paths.mjs";
+import { securityReason } from "../ci/flake-security.mjs";
 
 export const TIERS = ["low", "medium", "high"];
 
@@ -359,7 +368,7 @@ export function missingBuild(exists = existsSync) {
 
 /** The result block: the marker the reviewer posts. */
 export function resultBlock({ sha, tier, results }) {
-  const pass = results.every((r) => r.result === "pass");
+  const pass = results.every((r) => PASSED.has(r.result));
   return formatMarker({
     kind: "review",
     verdict: pass ? "pass" : "fail",
@@ -369,13 +378,68 @@ export function resultBlock({ sha, tier, results }) {
   });
 }
 
-/** Runs each check; `{ check, result }` each, `pass` or `fail`. */
-export function runChecks(checks, run = defaultRun) {
-  return checks.map((check) => ({
-    check,
-    result: run(...commandOf(check)) === 0 ? "pass" : "fail",
-  }));
+/** The result a forgiven spec records: failed, unrelated to the diff, then passed alone. */
+export const FLAKY = "flaky";
+
+/** The results a passing result block may record. */
+export const PASSED = new Set(["pass", FLAKY]);
+
+/** The package a path belongs to: `packages/<name>`, a top-level directory, or "(root)". */
+const packageOf = (f) =>
+  f.match(/^packages\/[^/]+/)?.[0] ?? (f.includes("/") ? f.split("/")[0] : "(root)");
+
+/**
+ * Whether a failing `spec` may be related to a change, `files` its diff in
+ * computeTier's shape. Any doubt is related, and a related failure is never
+ * forgiven. Related when:
+ *   - no diff is known (`files` null);
+ *   - the spec is a security test (flake-security.mjs securityReason): it stays blocking;
+ *   - the spec is in the diff, under its name or a previous one;
+ *   - a changed file is at the repository root (a lockfile, package.json, a
+ *     config): it reaches every spec;
+ *   - a changed file is in the spec's package and either in the spec's area
+ *     (areaOf, the unit the tier reads: a module's own spec is beside it) or
+ *     not inside one of the package's areas (its package.json, a test helper,
+ *     fixture or testdata, packages/server/tests/**), which reaches the whole package.
+ * So the one kind left unrelated is a spec in another package, or in another
+ * area of the server's src/, from every changed file: one the derivation
+ * reached only through an import.
+ */
+export function relatedSpec(spec, files) {
+  if (!files) return true;
+  if (securityReason(spec)) return true;
+  const pkg = packageOf(spec);
+  const area = areaOf(spec);
+  // The package-level area: every file of a package outside the server's src/<area>/.
+  const whole = areaOf(`${pkg}/package.json`);
+  for (const p of files.flatMap((f) => [f.file, f.previous].filter(Boolean))) {
+    if (p === spec || !p.includes("/")) return true;
+    if (packageOf(p) !== pkg) continue;
+    const own = areaOf(p);
+    if (own === area || own === whole || isTest(p)) return true;
+  }
+  return false;
 }
+
+/**
+ * Runs each check; `{ check, result }` each, `pass`, `fail` or FLAKY. A spec
+ * that fails is rerun alone, with the same command and timeout, only when
+ * relatedSpec calls it unrelated to `files` (the diff; null forgives nothing),
+ * and records FLAKY when the rerun passes.
+ */
+export function runChecks(checks, run = defaultRun, { files = null } = {}) {
+  return checks.map((check) => {
+    const command = commandOf(check);
+    if (run(...command) === 0) return { check, result: "pass" };
+    const spec = check.startsWith("spec:") ? check.slice(5) : null;
+    if (!spec || relatedSpec(spec, files)) return { check, result: "fail" };
+    return { check, result: run(...command) === 0 ? FLAKY : "fail" };
+  });
+}
+
+/** The command that files a forgiven spec's `ci:flake` sighting (scripts/ci/flake.mjs). */
+export const sightingCommand = (check) =>
+  `bun scripts/ci/flake.mjs sighting <run-url> --spec ${check.replace(/^spec:/, "")} --test "<failing test>" --error-file <file with the error excerpt>`;
 
 function defaultRun(cwd, cmd, args, env) {
   const r = spawnSync(cmd, args, {
@@ -469,9 +533,17 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     checks: deriveChecks(files, gitRepo(head)),
   };
   if (args.includes("--run")) {
-    const results = runChecks(r.checks);
+    const results = runChecks(r.checks, defaultRun, { files });
     console.log(resultBlock({ sha: head, tier: r.tier, results }));
-    process.exit(results.every((x) => x.result === "pass") ? 0 : 1);
+    const flaky = results.filter((x) => x.result === FLAKY);
+    if (flaky.length) {
+      console.error(
+        `${flaky.map((x) => x.check).join(", ")}: failed, unrelated to this change, and passed alone, so recorded ${FLAKY}. ` +
+          "File each sighting before posting the block (<run-url> is the Actions run that saw it):\n" +
+          flaky.map((x) => `  ${sightingCommand(x.check)}`).join("\n"),
+      );
+    }
+    process.exit(results.every((x) => PASSED.has(x.result)) ? 0 : 1);
   }
   console.log(
     args.includes("--json")

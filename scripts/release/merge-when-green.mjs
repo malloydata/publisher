@@ -45,7 +45,10 @@
 //        in a comment by a member with write access naming the head by its
 //        full 40-character sha (a prefix reads as a fail), not hidden. The newest marker of a kind naming the head
 //        decides, so a later `fail` voids an earlier `pass`, and a marker that
-//        is not exactly a pass reads as a fail. And the branch is not red: a
+//        is not exactly a pass reads as a fail. A check the block records
+//        `flaky` (review-tier.mjs --run: a spec that failed, then passed alone)
+//        counts only on a spec relatedSpec calls unrelated to the diff, read
+//        again here, never on the block's word. And the branch is not red: a
 //        red branch (branch-watch.mjs) holds every PR but a clean sync merge
 //        or one labelled FIX_LABEL, until it is green again. A sync merge is
 //        compared with a clean merge of its parents (syncMergeExtra): equal,
@@ -91,6 +94,8 @@ import {
   computeTier,
   deriveChecks,
   gitRepo,
+  FLAKY,
+  relatedSpec,
 } from "./review-tier.mjs";
 import { appsOn, prComments } from "./identities.mjs";
 import {
@@ -268,15 +273,21 @@ export { exceptionLogged, markerAtHead, newestMarker };
 
 /**
  * How a marker's checks differ from the derived list: `{ missing, extra,
- * failed }`, each a list of check names; all empty when they match.
+ * failed }`, each a list of check names; all empty when they match. A check
+ * recorded FLAKY (review-tier.mjs --run: failed, then passed alone) counts as
+ * passed only when it is a spec relatedSpec calls unrelated to `files`, the
+ * diff read here at the pinned sha; the marker's own word is never taken.
+ * With no diff (`files` null) nothing recorded FLAKY counts.
  */
-export function checksDiff(marker, wanted = LOCAL_CHECKS) {
+export function checksDiff(marker, wanted = LOCAL_CHECKS, files = null) {
   const results = marker?.results ?? {};
   const have = Object.keys(results);
+  const forgiven = (c) =>
+    results[c] === FLAKY && c.startsWith("spec:") && !relatedSpec(c.slice(5), files);
   return {
     missing: wanted.filter((c) => !(c in results)),
     extra: have.filter((c) => !wanted.includes(c)),
-    failed: have.filter((c) => results[c] !== "pass"),
+    failed: have.filter((c) => results[c] !== "pass" && !forgiven(c)),
   };
 }
 
@@ -711,9 +722,11 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
   // The review depth the diff needs (review-tier.mjs).
   let tier = null;
   let wanted = LOCAL_CHECKS;
+  let changed = null; // what relatedSpec reads to accept a FLAKY check (checksDiff)
   if (sync && !cleanSync) {
     tier = computeTier(extra);
     wanted = deriveChecks(extra, repoAt(pinned));
+    changed = extra;
   } else if (!sync) {
     const listed = ghCall(gh, [
       "api", "--paginate", `repos/{owner}/{repo}/pulls/${pr}/files`,
@@ -731,6 +744,7 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
     }));
     tier = computeTier(parsed);
     wanted = deriveChecks(parsed, repoAt(pinned));
+    changed = parsed;
   }
   if (lacking > 0) {
     const why = behindRefusal({ gh, pinned, base: now.baseRefName, files, tier: tier?.tier });
@@ -741,7 +755,7 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
   const want =
     `"<!-- review: pass @${pinned}${tier ? ` tier: ${tier.tier}` : ""} checks: ${wanted.map((c) => `${c}=pass`).join(",")} -->"` +
     ` (review-tier.mjs --run's result block${tier?.tier === "low" ? "; no agent review" : ""})`;
-  const diffs = checksDiff(review, wanted);
+  const diffs = checksDiff(review, wanted, changed);
   if (review?.verdict !== "pass") {
     missing.push(`the marker ${want}${review?.why ? ` (${review.why})` : ""}`);
   } else if (tier && !review.tier) {
@@ -754,7 +768,9 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
     const why = [
       diffs.missing.length ? `lacks ${diffs.missing.join(", ")}` : "",
       diffs.extra.length ? `lists ${diffs.extra.join(", ")}, which the diff does not derive` : "",
-      diffs.failed.length ? `records ${diffs.failed.join(", ")} as not passed` : "",
+      diffs.failed.length
+        ? `records ${diffs.failed.join(", ")} as not passed (${FLAKY} counts only on a spec unrelated to the diff)`
+        : "",
     ].filter(Boolean).join("; ");
     missing.push(`a result block matching the checks derived at this sha (the marker ${why}); the form is ${want}`);
   }

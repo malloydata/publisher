@@ -102,6 +102,11 @@ larger ones.
   to the repository (with the agent Apps off).
 - 2026-12-21 (Kyle): `landing-report.mjs`, `sync-release-branch.mjs` and
   `renumber-migrations.mjs` are security paths.
+- 2026-12-21 (Kyle), retro item 4: `review-tier.mjs --run` forgives a failing spec only when it
+  is unrelated to the change (not in the diff, not in a changed file's area or package-level files,
+  not a security test) and passes when rerun alone with CI's timeout. The marker records it
+  `flaky`; `merge-when-green.mjs` accepts `flaky` only on a spec it recomputes as unrelated, and
+  the run prints the `flake.mjs sighting` command rather than filing it.
 - 2026-12-20: One batch rule: a human reads only the flagged sections, once, at release; the
   maintainer's read of a patch's landing report is recorded either way, and with nothing flagged it
   covers no flagged section.
