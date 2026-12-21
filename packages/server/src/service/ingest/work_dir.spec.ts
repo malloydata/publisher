@@ -17,7 +17,7 @@ import fsp from "fs/promises";
 import os from "os";
 import path from "path";
 import { logger } from "../../logger";
-import { installSettings, syncFlags } from "../../test_helpers/settings_env";
+import { installSettings, dltFlags } from "../../test_helpers/settings_env";
 import {
    chmodDirectory,
    claimStagedObject,
@@ -42,7 +42,7 @@ afterEach(async () => {
    restore();
    // A test that failed a cleanup closed the work directory for the process: a clean startup opens it.
    restore = installSettings({
-      argv: syncFlags({
+      argv: dltFlags({
          command: ["uv"],
          workDir: path.join(scratch, "reopened"),
       }),
@@ -58,7 +58,7 @@ afterAll(() => {
 describe("emptyStaging", () => {
    function made() {
       restore = installSettings({
-         argv: syncFlags({
+         argv: dltFlags({
             workDir: path.join(scratch, `empty-${Date.now()}`),
          }),
       }).restore;
@@ -123,7 +123,7 @@ describe("emptyStaging", () => {
       fs.rmSync(root, { recursive: true, force: true });
       restore();
       restore = installSettings({
-         argv: syncFlags({ command: ["uv"], workDir: root }),
+         argv: dltFlags({ command: ["uv"], workDir: root }),
       }).restore;
       await prepareWorkDir();
       await expect(createRunDirs("run-3", ["stripe"])).resolves.toHaveLength(1);
@@ -132,7 +132,7 @@ describe("emptyStaging", () => {
    it("fails closed when the startup sweep cannot clear a leftover", async () => {
       const root = path.join(scratch, `sweep-${Date.now()}`);
       restore = installSettings({
-         argv: syncFlags({ command: ["uv"], workDir: root }),
+         argv: dltFlags({ command: ["uv"], workDir: root }),
       }).restore;
       await prepareWorkDir();
       nest(path.join(root, "staging"), 40);
@@ -227,7 +227,7 @@ describe("run directories", () => {
          `work-${Math.random().toString(36).slice(2)}`,
       );
       restore = installSettings({
-         argv: syncFlags({ workDir: root, ...extra }),
+         argv: dltFlags({ workDir: root, ...extra }),
       }).restore;
       return root;
    }
@@ -494,7 +494,7 @@ describe("run directories", () => {
 
    it("resolves a relative work directory, so every path is absolute", async () => {
       restore = installSettings({
-         argv: syncFlags({
+         argv: dltFlags({
             workDir: path.relative(".", path.join(scratch, "rel-work")),
          }),
       }).restore;

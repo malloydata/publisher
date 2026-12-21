@@ -547,7 +547,7 @@ fails the build. A source
 of the operator's own is a package installed into an image built `FROM` this one, which registers it under the entry-point group `malloy_publisher.dlt_sources`; the lock holds what the image itself needs. The image sets no `ENV`.
 
 Its `CMD` is `/usr/local/bin/publisher-dlt-supervisor`, which listens on the abstract socket `@publisher-dlt-child` and runs
-one child per connection for a relay in another container (`dist/dlt_relay.mjs` in the plain image, set as `sync.command`).
+one child per connection for a relay in another container (`dist/dlt_relay.mjs` in the plain image, set as `dlt.command`).
 The relay sends the secrets' variables and the request; the supervisor starts the child with them, answers with the child's
 stdout, and closes the socket only after it has killed and reaped everything it started. It serves one connection at a time, and
 one child runs at a time per Publisher process (a gate in `runChild`, which holds until the child's last event is handled and its staging
@@ -562,7 +562,7 @@ event, and a child that ends without one fails its own run as `ingest-child-lost
 - A read-only root filesystem and an emptyDir at `/tmp`. Nothing writes into the image at run time.
 - `/dev/termination-log` is a channel the child can write and the pod's status shows. The supervisor truncates it at start and after every run, so it carries nothing from one run to the next, and never writes content there.
 - `seccompProfile: RuntimeDefault`: unconfined, a uid's kernel keyring would outlive a run, and a child could add a key to it.
-- `sync.workDir`'s `staging`, mounted at the same path as in the `publisher` container. The child writes
+- `dlt.workDir`'s `staging`, mounted at the same path as in the `publisher` container. The child writes
   `staging.dir` there, with its own files in `dlt/` and its staged objects in `out/`, which Publisher makes; Publisher copies each staged file from `out/` into `host/` on its own mount, because the child's files belong to another uid. `host/` and the rest of the
   work directory belong to the parent alone and are not mounted in the child container. The child's group is 2000, and
   the `publisher` container's user must also be in group 2000, so it can read and remove what the child stages.
@@ -596,7 +596,7 @@ removed with the pod (an `emptyDir`):
 
 The supervisor must be PID 1, which it needs in order to reap and signal every process in the container, and
 refuses to serve otherwise. Do not run the pod with `shareProcessNamespace: true`, and do not add `--init`: either puts
-another process at PID 1 and the supervisor exits at start. Outside a container, `sync.command` runs the child directly: a virtual
+another process at PID 1 and the supervisor exits at start. Outside a container, `dlt.command` runs the child directly: a virtual
 environment's `python <skill>/scripts/dlt_sync.py sync`, built once with `uv venv` and `uv pip install --require-hashes -r requirements.lock.txt`,
 where the lock is `skills/dlt-sync/requirements.lock.txt` in this repository: the served skill leaves it out (`.skillignore`), so take it from a
 checkout, or use the `-dlt` image's `/opt/dlt/venv`, which is that install (not `uv run`, whose `uv` stays the child's parent and outlives Publisher).

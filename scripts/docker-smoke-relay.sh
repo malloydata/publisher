@@ -2,7 +2,7 @@
 # Copyright (c) Credible Data Inc.
 # SPDX-License-Identifier: MIT
 
-# The plain image ships the dlt relay at the path a host's build runner names in sync.command. Assert the
+# The plain image ships the dlt relay at the path a host's build runner names in dlt.command. Assert the
 # file is there and, inside the image, run it against an abstract socket held by a stand-in supervisor.
 #
 #   scripts/docker-smoke-relay.sh malloy-publisher:smoke-test

@@ -16,7 +16,7 @@ import os from "os";
 import path from "path";
 import { logger } from "../../logger";
 import { settings } from "../../settings";
-import { installSettings, syncFlags } from "../../test_helpers/settings_env";
+import { installSettings, dltFlags } from "../../test_helpers/settings_env";
 import { mentions } from "../../test_helpers/log_lines";
 import {
    CHILD_PROTOCOL,
@@ -62,17 +62,17 @@ afterAll(() => {
 
 const workDir = () => path.join(scratch, "work");
 
-/** Installs `sync.command`, one flag per element, and a work directory under the scratch one. */
+/** Installs `dlt.command`, one flag per element, and a work directory under the scratch one. */
 function useCommand(...argv: string[]): void {
    restore = installSettings({
-      argv: syncFlags({ command: argv, workDir: workDir() }),
+      argv: dltFlags({ command: argv, workDir: workDir() }),
    }).restore;
 }
 
 /** Installs a work directory and no command. */
 function useNoCommand(): void {
    restore = installSettings({
-      argv: syncFlags({ workDir: workDir() }),
+      argv: dltFlags({ workDir: workDir() }),
    }).restore;
 }
 
@@ -190,7 +190,7 @@ describe("runChild over a command", () => {
       expect(events[0]).not.toHaveProperty("future_field");
    });
 
-   it("fails ingest-child-not-configured when no sync.command is set", async () => {
+   it("fails ingest-child-not-configured when no dlt.command is set", async () => {
       useNoCommand();
       expect((await run()).outcome).toEqual({
          kind: "failed",
@@ -980,15 +980,15 @@ describe("assertSyncConfig", () => {
       expect(() => assertSyncConfig("win32")).toThrow(/win32/);
    });
 
-   it("defaults sync.workDir under the server root's publisher_data, as main_server resolves root", () => {
+   it("defaults dlt.workDir under the server root's publisher_data, as main_server resolves root", () => {
       restore = installSettings({}).restore;
-      expect(settings.get("sync.workDir")).toBe(
-         path.join(path.resolve("."), "publisher_data", ".sync"),
+      expect(settings.get("dlt.workDir")).toBe(
+         path.join(path.resolve("."), "publisher_data", ".dlt"),
       );
       restore();
       restore = installSettings({ argv: ["--root", "elsewhere"] }).restore;
-      expect(settings.get("sync.workDir")).toBe(
-         path.resolve("elsewhere", "publisher_data", ".sync"),
+      expect(settings.get("dlt.workDir")).toBe(
+         path.resolve("elsewhere", "publisher_data", ".dlt"),
       );
    });
 });

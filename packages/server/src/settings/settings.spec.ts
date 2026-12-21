@@ -94,9 +94,9 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "query.maxConcurrent": "PUBLISHER_QUERY_MAX_CONCURRENT",
    "query.metadataEnabled": "PUBLISHER_QUERY_METADATA_ENABLED",
    "snowflake.applicationName": "PUBLISHER_SNOWFLAKE_APPLICATION_NAME",
-   "sync.command": "PUBLISHER_SYNC_COMMAND",
-   "sync.stagingMaxBytes": "PUBLISHER_SYNC_STAGING_MAX_BYTES",
-   "sync.workDir": "PUBLISHER_SYNC_WORK_DIR",
+   "dlt.command": "PUBLISHER_DLT_COMMAND",
+   "dlt.stagingMaxBytes": "PUBLISHER_DLT_STAGING_MAX_BYTES",
+   "dlt.workDir": "PUBLISHER_DLT_WORK_DIR",
    "memory.maxBytes": "PUBLISHER_MEMORY_MAX_BYTES",
    "memory.highWaterFraction": "PUBLISHER_MEMORY_HIGH_WATER_FRACTION",
    "memory.lowWaterFraction": "PUBLISHER_MEMORY_LOW_WATER_FRACTION",
@@ -1397,20 +1397,20 @@ describe("step 1's rules, refused from step 3", () => {
       });
    });
 
-   it("refuses every sync setting in the file and says so", () => {
+   it("refuses every dlt setting in the file and says so", () => {
       const names = {
-         command: ["PUBLISHER_SYNC_COMMAND", "--sync-command", ["uv"]],
-         workDir: ["PUBLISHER_SYNC_WORK_DIR", "--sync-work-dir", "/w"],
+         command: ["PUBLISHER_DLT_COMMAND", "--dlt-command", ["uv"]],
+         workDir: ["PUBLISHER_DLT_WORK_DIR", "--dlt-work-dir", "/w"],
          stagingMaxBytes: [
-            "PUBLISHER_SYNC_STAGING_MAX_BYTES",
-            "--sync-staging-max-bytes",
+            "PUBLISHER_DLT_STAGING_MAX_BYTES",
+            "--dlt-staging-max-bytes",
             1024,
          ],
       } as const;
       for (const [key, [variable, flag, value]] of Object.entries(names)) {
-         const [message] = errorsFor({ file: { sync: { [key]: value } } });
+         const [message] = errorsFor({ file: { dlt: { [key]: value } } });
          expect(message).toMatch(
-            new RegExp(`^"sync\\.${key}" in .* cannot be set there: `),
+            new RegExp(`^"dlt\\.${key}" in .* cannot be set there: `),
          );
          expect(message).toEndWith(
             `it is never read from a config file, so it is a variable or a flag only (${variable}, ${flag}).`,

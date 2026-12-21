@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// Standalone: Publisher runs it as `sync.command`, so it reads only its argv and the variables Publisher set, and its wire is in docs/external-pipelines.md §5.
+// Standalone: Publisher runs it as `dlt.command`, so it reads only its argv and the variables Publisher set, and its wire is in docs/external-pipelines.md §5.
 
 import net from "node:net";
 

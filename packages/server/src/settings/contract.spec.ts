@@ -943,70 +943,70 @@ export const CONTRACT: Record<string, Case[]> = {
       },
       { name: "blank", env: { MCP_CORS_ORIGINS: "" }, expect: value(false) },
    ],
-   "sync.command": [
+   "dlt.command": [
       { name: "unset", expect: value(null) },
       {
-         name: "PUBLISHER_SYNC_COMMAND splits on commas and trims",
-         env: { PUBLISHER_SYNC_COMMAND: "uv, run ,dlt_sync.py" },
+         name: "PUBLISHER_DLT_COMMAND splits on commas and trims",
+         env: { PUBLISHER_DLT_COMMAND: "uv, run ,dlt_sync.py" },
          expect: value(["uv", "run", "dlt_sync.py"]),
       },
       {
          name: "the flag, repeated",
-         argv: ["--sync-command", "uv", "--sync-command", "run"],
+         argv: ["--dlt-command", "uv", "--dlt-command", "run"],
          expect: value(["uv", "run"]),
       },
       {
          name: "in the file fails",
-         file: { sync: { command: ["uv", "run"] } },
+         file: { dlt: { command: ["uv", "run"] } },
          expect: fails("it is a variable or a flag only"),
       },
       {
          name: "blank is none",
-         env: { PUBLISHER_SYNC_COMMAND: "" },
+         env: { PUBLISHER_DLT_COMMAND: "" },
          expect: value(null),
       },
    ],
-   "sync.stagingMaxBytes": [
+   "dlt.stagingMaxBytes": [
       { name: "unset is 20 GiB", expect: value(21_474_836_480) },
       {
-         name: "PUBLISHER_SYNC_STAGING_MAX_BYTES",
-         env: { PUBLISHER_SYNC_STAGING_MAX_BYTES: "1048576" },
+         name: "PUBLISHER_DLT_STAGING_MAX_BYTES",
+         env: { PUBLISHER_DLT_STAGING_MAX_BYTES: "1048576" },
          expect: value(1_048_576),
       },
       {
          name: "the flag",
-         argv: ["--sync-staging-max-bytes", "1048576"],
+         argv: ["--dlt-staging-max-bytes", "1048576"],
          expect: value(1_048_576),
       },
       {
          name: "in the file fails",
-         file: { sync: { stagingMaxBytes: 1048576 } },
+         file: { dlt: { stagingMaxBytes: 1048576 } },
          expect: fails("it is a variable or a flag only"),
       },
       {
          name: "not a count",
-         env: { PUBLISHER_SYNC_STAGING_MAX_BYTES: "lots" },
-         expect: fails("PUBLISHER_SYNC_STAGING_MAX_BYTES"),
+         env: { PUBLISHER_DLT_STAGING_MAX_BYTES: "lots" },
+         expect: fails("PUBLISHER_DLT_STAGING_MAX_BYTES"),
       },
    ],
-   "sync.workDir": [
+   "dlt.workDir": [
       {
          name: "unset is under publisher_data",
-         expect: value(path.join("publisher_data", ".sync")),
+         expect: value(path.join("publisher_data", ".dlt")),
       },
       {
-         name: "PUBLISHER_SYNC_WORK_DIR",
-         env: { PUBLISHER_SYNC_WORK_DIR: "/data/sync" },
+         name: "PUBLISHER_DLT_WORK_DIR",
+         env: { PUBLISHER_DLT_WORK_DIR: "/data/sync" },
          expect: value("/data/sync"),
       },
       {
          name: "the flag",
-         argv: ["--sync-work-dir", "/data/sync"],
+         argv: ["--dlt-work-dir", "/data/sync"],
          expect: value("/data/sync"),
       },
       {
          name: "in the file fails",
-         file: { sync: { workDir: "/data/sync" } },
+         file: { dlt: { workDir: "/data/sync" } },
          expect: fails("it is a variable or a flag only"),
       },
    ],

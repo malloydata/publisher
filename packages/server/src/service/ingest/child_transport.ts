@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// The host's transport to a sync's dlt child (child_protocol.ts): sync.command starts a process, which gets one request on stdin, then EOF, and answers in NDJSON on stdout.
+// The host's transport to a sync's dlt child (child_protocol.ts): dlt.command starts a process, which gets one request on stdin, then EOF, and answers in NDJSON on stdout.
 
 import { spawn } from "child_process";
 import { errorCodeOf } from "../../error_code";
@@ -42,7 +42,7 @@ const CHILD_ENVIRONMENT = [
    "REQUESTS_CA_BUNDLE",
 ] as const satisfies readonly ExternalVariable[];
 
-/** `unavailable`: no `started` line arrived; `failed` with `ingest-child-protocol-mismatch`: the `started` line named another version, with `ingest-child-not-configured`: no `sync.command` is set (both a fault of the process); `lost`: the child went without a `finished` line, or broke the protocol; `failed` with `ingest-plan-rejected`: its `planned` broke it, with `pipeline-protocol-error`: a line was not one JSON object with a known `type`; `cancelled`: the child reported it left on a cancel. */
+/** `unavailable`: no `started` line arrived; `failed` with `ingest-child-protocol-mismatch`: the `started` line named another version, with `ingest-child-not-configured`: no `dlt.command` is set (both a fault of the process); `lost`: the child went without a `finished` line, or broke the protocol; `failed` with `ingest-plan-rejected`: its `planned` broke it, with `pipeline-protocol-error`: a line was not one JSON object with a known `type`; `cancelled`: the child reported it left on a cancel. */
 export type ChildOutcome =
    | { kind: "done" }
    | {
@@ -266,9 +266,9 @@ async function converse(
       secrets: names,
       staging: { ...request.staging, dir: dirs.staging },
    };
-   const command = settings.get("sync.command") ?? [];
+   const command = settings.get("dlt.command") ?? [];
    if (command.length === 0) {
-      logger.warn("A sync ran with no sync.command set");
+      logger.warn("A sync ran with no dlt.command set");
       await emptyStaging(dirs);
       return { kind: "failed", code: "ingest-child-not-configured" };
    }
@@ -434,16 +434,13 @@ async function converse(
    return outcome ?? { kind: handshaken ? "lost" : "unavailable" };
 }
 
-/** Refuses `sync.command` at startup where a child cannot run: win32 has no process groups. */
+/** Refuses `dlt.command` at startup where a child cannot run: win32 has no process groups. */
 export function assertSyncConfig(
    platform: NodeJS.Platform = process.platform,
 ): void {
-   if (
-      (settings.get("sync.command") ?? []).length > 0 &&
-      platform === "win32"
-   ) {
+   if ((settings.get("dlt.command") ?? []).length > 0 && platform === "win32") {
       throw new Error(
-         "sync.command (PUBLISHER_SYNC_COMMAND) is set, but a sync's child needs process groups, which win32 does not offer. Unset it, or run Publisher on Linux or macOS.",
+         "dlt.command (PUBLISHER_DLT_COMMAND) is set, but a sync's child needs process groups, which win32 does not offer. Unset it, or run Publisher on Linux or macOS.",
       );
    }
 }

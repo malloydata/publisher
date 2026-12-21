@@ -16,7 +16,7 @@ import { spawnSync } from "child_process";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { installSettings, syncFlags } from "../../test_helpers/settings_env";
+import { installSettings, dltFlags } from "../../test_helpers/settings_env";
 import {
    CHILD_PROTOCOL,
    type RunEvent,
@@ -166,7 +166,7 @@ async function run(
 ): Promise<{ outcome: ChildOutcome; events: RunEvent[]; staged: Staged[] }> {
    restore = installSettings({
       // The child finds the source through its own `PYTHONPATH`, which Publisher's environment allowlist never carries.
-      argv: syncFlags({
+      argv: dltFlags({
          command: [
             "env",
             `PYTHONPATH=${path.join(scratch, "site")}`,

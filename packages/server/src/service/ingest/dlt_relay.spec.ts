@@ -171,7 +171,7 @@ function send(relay: Relay, line: string, end = true) {
    if (end) relay.process.stdin!.end();
 }
 
-// The relay talks over Unix sockets, which Windows (where sync.command is refused) does not offer.
+// The relay talks over Unix sockets, which Windows (where dlt.command is refused) does not offer.
 describe.skipIf(process.platform === "win32")("dlt_relay", () => {
    it("sends only the variables the request lists, then the request line verbatim", async () => {
       const supervisor = await fakeSupervisor();

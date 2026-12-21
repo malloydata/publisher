@@ -8,7 +8,7 @@ SPDX-License-Identifier: MIT
 > **Status: partly shipped.** The `dlt-sync` skill ships (`check`, `run`, `reset`, #2685), with its child protocol
 > contract, `docs/dlt-child-protocol.yaml`. D2's admin fixes (#2459, 0.25.0) and D1's `role` setting (#2583, 0.26.3)
 > ship. The environment's `syncs` field ships in 0.27.3 (#2687): its record, its write rules and its schema.
-> Publisher's side of the hosted child ships as well: the `sync.command`, `sync.workDir` and `sync.stagingMaxBytes`
+> Publisher's side of the hosted child ships as well: the `dlt.command`, `dlt.workDir` and `dlt.stagingMaxBytes`
 > settings, the child's transport and relay, and the `-dlt` image that carries it. Nothing builds a stream through the
 > child yet: dlt ingest itself, the `#(pipeline) dlt=` declaration and its build, is planned for 0.28.0 and is proposed
 > here. Routes, fields and codes of the proposed part are sketches until they are built, and a name in
@@ -258,7 +258,7 @@ builder's and the skill's. The skill's side is the one that moves: the replace g
 
 ## 7. Execution and security
 
-**Publisher runs `sync.command` as a [pipeline child](external-pipelines.md#2-the-child-contract) per (run, sync);**
+**Publisher runs `dlt.command` as a [pipeline child](external-pipelines.md#2-the-child-contract) per (run, sync);**
 unset, ingests fail `ingest-child-not-configured`. Every `sync.*` setting is an environment variable or a
 flag only, never config, REST or a push. Behind a host, a build runner is that Publisher, started with `role: build`
 (`serve | build | admin`), the server-pieces PR's setting, shipped in 0.26.3 (#2583; D1).
@@ -310,7 +310,7 @@ flag only, never config, REST or a push. Behind a host, a build runner is that P
 6. **Read scope.** [Extracts](extracts.md#what-model-text-reads-in-a-destinations-schema) words the rule as a
    package's own extracts; the check admits what the package's binding names, at its snapshot. Word the rule that way,
    so a pinned pipeline read needs no exception?
-7. **D13, D19 and `syncs[].package`.** Publisher starting the child by `sync.command`; the change to main's inputs
+7. **D13, D19 and `syncs[].package`.** Publisher starting the child by `dlt.command`; the change to main's inputs
    check so a `virtual()` pipeline handle takes the package-provider step; and the sync record naming its owner, which [inputs](inputs.md#ownership)' ownership line carries as proposed on this branch, are open for the maintainers.
 
 **Decided on the shared pages** (2026-12-17), as proposed: [materialization architecture](materialization-architecture.md#open-decisions)
@@ -338,7 +338,7 @@ pipelines](external-pipelines.md#7-open-decisions) Decisions 2 and 4 are in Appe
 | D10 | Reader pinning | The per-statement rename to `AT (VERSION => n)`, until binding unification's P2 |
 | D11 | Runs and records | A plan entry of its package's run; a host records the manifest entry, with no second write path |
 | D12 | Stop and cadence | §5: `retryable: false` stops a scheduler, kind-neutral (proposed). Standalone the stop lives in the scheduler's memory, keyed (environment, package, source), never the handle, and clears on a push or config change to `syncs` or its secrets, a new package version, or a run naming the source; a restart forgets it, at the cost of one more failing attempt. A host derives it the same way, from the manifests it receives. The scheduler's run omits a stopped source through `sourceNames`, in a schedule-mode fire and in a window run another table started. Cadence follows freshness's modes like any table |
-| D13 | Execution (proposed) | Publisher starts the child by `sync.command`, as an external-pipelines child; whether it runs only in a build runner is [build runner](build-runner.md#9-open-decisions) Decision 4 |
+| D13 | Execution (proposed) | Publisher starts the child by `dlt.command`, as an external-pipelines child; whether it runs only in a build runner is [build runner](build-runner.md#9-open-decisions) Decision 4 |
 | D15 | Where a sync lives | A field of its environment, pushed with it, naming its owning package; no routes, no revision on the wire and no tag. A connection's `configEtag` only lets a host see a credential converge behind `withheldFields`; a sync has no such gap, since its serving push carries no secrets and a runner gets its secrets fresh for each one-run Job. If a later design gives runners a lifetime beyond one run, or puts secrets on the serving push, the connection-style tag comes back as an additive field the host stamps |
 | D17 | One owning package per sync (proposed) | `syncs[].package` names it, read by every replica's load, the plan, the build runner and the builder (§3); any other package's declaration is refused alone, `pipeline-owned-elsewhere`; the owner's builder takes over a same-environment mark on its first build, and another environment's mark refuses the entry, `ingest-table-owned-elsewhere`; a move re-judges through the plan refresh. It changes inputs' ownership line (§10) |
 | D19 | What inputs needs (proposed) | The handle goes through the package-provider step, new code since main binds runtime-only (`binding_record.ts`), as an extract target does: it counts as answered elsewhere, reports `load-table-unbuilt` until the first build, then gets inputs' column check at the bound snapshot; its binding reason is `provider`, and it is pinned through the existing extract-bound rename. Main's inputs check, which resolves a `virtual()` handle at head and reports a missing table as `load-table-missing`, changes to take that step |
@@ -488,7 +488,7 @@ A `cursor` stream needs a key, since only the keyed merge absorbs the lag's over
 
 **What every pipeline child shares is [external pipelines](external-pipelines.md#2-the-child-contract)':** transport,
 framing, secrets, identity, cancel, no free text, exit, redaction and where a child runs. This appendix holds only
-what is dlt's own, and [`dlt-child-protocol.yaml`](dlt-child-protocol.yaml) is the contract. `sync.command` set on Windows refuses startup.
+what is dlt's own, and [`dlt-child-protocol.yaml`](dlt-child-protocol.yaml) is the contract. `dlt.command` set on Windows refuses startup.
 
 **One child at a time per Publisher process,** standalone and hosted alike, by one gate in `runChild`
 (`child_transport.ts`), whichever run or package asks. A child, the handling of each of its events (a staged object is
@@ -505,7 +505,7 @@ no run has a time limit.
 |---|---|
 | `runId`, `asOf`, `protocol` | the host's run id; its clock at run start, after which no interval ends; the dlt contract's version |
 | `source`, `settings`, `secrets` | the `builtin:<name>` the child's environment provides; its parameters; each secret named by its `DLT_SECRET_<n>` variable, never by value |
-| `staging` | `{dir, maxBytes}`, one per (run, sync), `maxBytes` from `sync.stagingMaxBytes` (default 20 GiB). Publisher makes `dir` and, exclusively, `dir/dlt` (dlt's own files: `DLT_DATA_DIR`, its pipelines and `TMPDIR`) and `dir/out` (what the child stages); the child's `HOME`, dlt's project directory and working directory are one fresh temporary directory it removes on exit, never staging. The host collects only from `out/`, and everything under `dir` counts against `maxBytes` |
+| `staging` | `{dir, maxBytes}`, one per (run, sync), `maxBytes` from `dlt.stagingMaxBytes` (default 20 GiB). Publisher makes `dir` and, exclusively, `dir/dlt` (dlt's own files: `DLT_DATA_DIR`, its pipelines and `TMPDIR`) and `dir/out` (what the child stages); the child's `HOME`, dlt's project directory and working directory are one fresh temporary directory it removes on exit, never staging. The host collects only from `out/`, and everything under `dir` counts against `maxBytes` |
 | `streams[]` | each stream's name, the type's top-level fields, its `boundary` (the table's `max(cursor)`, or null) and its cursor's type |
 | `network` | `public` under `role: build`, else `any` |
 
@@ -550,7 +550,7 @@ no run has a time limit.
   Publisher-owned file into staging; an object owned by Publisher's user can then come only from a child running as
   that user. For an object whose owner is not Publisher's user, a fact read from the file with no setting, the host
   copies it instead and removes the original, since that child can keep a writable descriptor to a renamed file.
-  The copy counts against `sync.stagingMaxBytes`, so the peak is the budget plus one object in flight. A standalone child run as Publisher's own user is confined by nothing
+  The copy counts against `dlt.stagingMaxBytes`, so the peak is the budget plus one object in flight. A standalone child run as Publisher's own user is confined by nothing
   ([external pipelines §2](external-pipelines.md#2-the-child-contract), Identity), so the copy is no guarantee there.
   An object outside `staging.dir` fails its range, `ingest-path-outside-staging`.
 
@@ -575,7 +575,7 @@ no run has a time limit.
 | another environment's mark on a table the builder would write | `ingest-table-owned-elsewhere` | false |
 | the sync's schema missing at build (defensive, since the load checks the landing) | `ingest-landing-missing`, cleared by a `syncs` change | false |
 | the sync's record could not be read | `ingest-sync-unreadable` | true |
-| staging past `sync.stagingMaxBytes` | `ingest-staging-full` | true |
+| staging past `dlt.stagingMaxBytes` | `ingest-staging-full` | true |
 | the command missing; its first line not a known event; the child exits without `finished` | `ingest-child-not-configured`, a fault of the process, not the source; `ingest-child-unavailable`; `ingest-child-lost` | true |
 | a `started` that names another version than the host's | `ingest-child-protocol-mismatch`, a fault of the process, not the source, and fixing it is no event the stop rule sees | true |
 | a line that is not a known event | `pipeline-protocol-error` | true |

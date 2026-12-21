@@ -71,20 +71,20 @@ export function installSettings(input: SettingsInput = {}): {
 }
 
 /**
- * The flags that set `sync.*`, which a config file may not (a variable and a
+ * The flags that set `dlt.*`, which a config file may not (a variable and a
  * flag only). `command` repeats its flag, one element each, so an element may start with a dash; a flag's value splits on commas, so no element holds one.
  */
-export function syncFlags(sync: {
+export function dltFlags(dlt: {
    command?: string[];
    workDir?: string;
    stagingMaxBytes?: number;
 }): string[] {
    return [
-      ...(sync.command ?? []).map((element) => `--sync-command=${element}`),
-      ...(sync.workDir === undefined ? [] : ["--sync-work-dir", sync.workDir]),
-      ...(sync.stagingMaxBytes === undefined
+      ...(dlt.command ?? []).map((element) => `--dlt-command=${element}`),
+      ...(dlt.workDir === undefined ? [] : ["--dlt-work-dir", dlt.workDir]),
+      ...(dlt.stagingMaxBytes === undefined
          ? []
-         : ["--sync-staging-max-bytes", String(sync.stagingMaxBytes)]),
+         : ["--dlt-staging-max-bytes", String(dlt.stagingMaxBytes)]),
    ];
 }
 

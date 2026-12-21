@@ -3,14 +3,14 @@ info:
   title: Publisher's dlt child protocol
   version: "3"
   description: |
-    Status: the contract between Publisher and the hosted dlt child. Publisher's transport for it is built (`sync.command` starts the child), and no run of a sync starts one yet; the `dlt-sync` skill's
+    Status: the contract between Publisher and the hosted dlt child. Publisher's transport for it is built (`dlt.command` starts the child), and no run of a sync starts one yet; the `dlt-sync` skill's
     `run` speaks it too.
 
     Internal. The contract between Publisher (the host) and the dlt child that pulls a sync's streams and stages
     them as Parquet. It is a stream, not an HTTP API; OpenAPI 3.1 only describes the messages. `protocol` is `3`: a protocol 1 child took `secrets` as values, and a protocol 2 child took a `sources.dir` this request no longer carries, so each fails the handshake instead of
     misreading the request.
 
-    **Transport.** `sync.command` starts the child as a process. The host writes one `RunInput` as one JSON line to
+    **Transport.** `dlt.command` starts the child as a process. The host writes one `RunInput` as one JSON line to
     its stdin and closes it; the child writes `RunEvent`s to stdout as NDJSON (one JSON object per line, each at most
     1 MiB). Nothing else is a channel. Every line ends with `\n`; a final line without one is dropped. A child's stderr
     is discarded and its exit code ignored: only a `finished` line ends a run. End of input is not a cancel: the

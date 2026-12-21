@@ -109,7 +109,7 @@ for (const out of [
       throw new Error(`dist/${out} loads an asset from outside dist/`);
 }
 
-// A path contract: a host's build runner sets sync.command to bun /publisher/packages/server/dist/dlt_relay.mjs, so move it only with them.
+// A path contract: a host's build runner sets dlt.command to bun /publisher/packages/server/dist/dlt_relay.mjs, so move it only with them.
 fs.renameSync("./dist/dlt_relay.js", "./dist/dlt_relay.mjs");
 
 // Add shebang to server.mjs for npx/bunx compatibility

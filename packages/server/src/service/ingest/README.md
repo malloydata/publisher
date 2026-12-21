@@ -4,7 +4,7 @@
 
 The host's side of a sync's dlt child: the wire contract, the process
 transport, the directories a run uses, and the relay a host runs between the
-child and Publisher. A sync's child is the process `sync.command` names; it
+child and Publisher. A sync's child is the process `dlt.command` names; it
 gets one request, does the dlt run, and reports in NDJSON.
 
 The wire is [`docs/dlt-child-protocol.yaml`](../../../../../docs/dlt-child-protocol.yaml)
@@ -55,7 +55,7 @@ no child, while a failed cleanup has closed the work directory. `killChildren`
 closes it at shutdown.
 
 **Directories.** Each run has a staging directory the child writes and a host
-directory it cannot reach, both under `sync.workDir`, named
+directory it cannot reach, both under `dlt.workDir`, named
 `<run>-<sync>-<pid>-<random>`. A staged object is claimed by the host before it
 is read; a claim stops at the size it measured. The startup sweep leaves the
 directories of a process that is still running.

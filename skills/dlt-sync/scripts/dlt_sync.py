@@ -1164,7 +1164,7 @@ class StagingFull(Refusal):
         if local:
             super().__init__(f"the run's staging reached its {limit >> 30} GiB limit", "narrow the stream with --streams, or the window with --start and --end", "staging-full")
         else:
-            super().__init__("the run's staging reached staging.maxBytes", "raise sync.stagingMaxBytes, or narrow the stream", "staging-full")
+            super().__init__("the run's staging reached staging.maxBytes", "raise dlt.stagingMaxBytes, or narrow the stream", "staging-full")
 
 
 @dataclass
@@ -1351,7 +1351,7 @@ class Wire:
 
 
 def die_with_parent() -> None:
-    """On Linux, has the kernel SIGKILL this process when its direct parent dies (so the planned `sync.command` should exec Python, not run it under `uv run`)."""
+    """On Linux, has the kernel SIGKILL this process when its direct parent dies (so the planned `dlt.command` should exec Python, not run it under `uv run`)."""
     if sys.platform != "linux":
         return
     import ctypes

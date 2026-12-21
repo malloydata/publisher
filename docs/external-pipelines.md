@@ -1,6 +1,6 @@
 # External pipelines: the child contract
 
-> **Status: partly built, and no run uses it yet.** For dlt, the transport (`sync.command`), the relay
+> **Status: partly built, and no run uses it yet.** For dlt, the transport (`dlt.command`), the relay
 > (`dlt_relay.mjs`) and the supervisor in the `-dlt` image are built and tested; nothing starts a run of a sync through
 > them. dbt, and the rest of this page, is a design that does not ship. This page is the shared base for the
 > pipelines Publisher runs out of process: dlt ingestion ([ingest](ingest-design.md)) and dbt
@@ -108,7 +108,7 @@ variant's adapters are in [dbt §2](dbt.md#2-the-dbt-child).
 
   *A hosted realization (built for dlt, from the [ingest](ingest-design.md) design; no run uses it yet):* a host that runs the child
   in its own container, rather than switching users, keeps [§2](#2-the-child-contract) by a relay.
-  - **The relay:** `dlt_relay.mjs`, which Publisher runs as the child through `sync.command`. Publisher writes the
+  - **The relay:** `dlt_relay.mjs`, which Publisher runs as the child through `dlt.command`. Publisher writes the
     request to its stdin, closes it, reads its stdout, and sets each secret in its environment.
   - **The supervisor:** `publisher-dlt-supervisor`, the `-dlt` image's `CMD`. The relay reaches it over an abstract
     Unix socket in the network namespace the two containers share, named by `DLT_SOCKET_NAME` (`@publisher-dlt-child`

@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// A sync run's directories under `sync.workDir`: the child's staging and the host's own, and the checks and moves that keep the child out of the host's files.
+// A sync run's directories under `dlt.workDir`: the child's staging and the host's own, and the checks and moves that keep the child out of the host's files.
 
 import crypto from "crypto";
 import { constants, type Stats } from "fs";
@@ -26,7 +26,7 @@ const ROOT_MODE = 0o755;
 const DIRECTORY_FLAGS =
    constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
 
-/** The directories of one (run, sync), under `sync.workDir`. */
+/** The directories of one (run, sync), under `dlt.workDir`. */
 export interface RunDirs {
    /** The child's: `RunInput.staging.dir`, holding `dlt/` (its own working files) and `out/` (what it stages), both made here. */
    staging: string;
@@ -79,7 +79,7 @@ async function openRegularFile(file: string): Promise<FileHandle> {
    return handle;
 }
 
-/** Where to read a directory held open: its descriptor on Linux, so a path swapped afterwards is not followed; elsewhere only sync.command runs (assertSyncConfig), as Publisher's own user, so the path is safe. */
+/** Where to read a directory held open: its descriptor on Linux, so a path swapped afterwards is not followed; elsewhere only dlt.command runs (assertSyncConfig), as Publisher's own user, so the path is safe. */
 function through(handle: FileHandle, path_: string): string {
    return process.platform === "linux" ? `/proc/self/fd/${handle.fd}` : path_;
 }
@@ -171,7 +171,7 @@ async function ensureWorkDirs(): Promise<{
    staging: string;
    host: string;
 }> {
-   const root = path.resolve(settings.get("sync.workDir"));
+   const root = path.resolve(settings.get("dlt.workDir"));
    const roots = {
       staging: path.join(root, "staging"),
       host: path.join(root, "host"),
@@ -499,7 +499,7 @@ async function leftToSupervisor(
 
 /** Removes what an earlier process left in the two subtrees, except the run directories of a live process: all of staging, and in host only the names a run makes (anything else is left and logged). Whether the subtrees are clean. */
 async function sweepWorkDir(): Promise<boolean> {
-   const root = path.resolve(settings.get("sync.workDir"));
+   const root = path.resolve(settings.get("dlt.workDir"));
    const startedAtMs = Date.now() - process.uptime() * 1000;
    let clean = true;
    let removed = 0;
@@ -573,7 +573,7 @@ async function sweepWorkDir(): Promise<boolean> {
 
 /** At startup with a transport set: creates and checks the work directory, then sweeps the run directories an earlier process left (a failed check or sweep is logged and stops every child, never the boot). */
 export async function prepareWorkDir(): Promise<void> {
-   if ((settings.get("sync.command") ?? []).length === 0) return;
+   if ((settings.get("dlt.command") ?? []).length === 0) return;
    closure.reopen();
    try {
       await ensureWorkDirs();
