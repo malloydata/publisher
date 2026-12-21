@@ -132,6 +132,12 @@ function io(world: World) {
           return JSON.stringify(world.statuses ?? fixture("statuses.json"));
         }
         if (args[0] === "api" && args[1] === "graphql") {
+          // The report's own repository (io.repo), never the working directory's.
+          if (!args.includes("owner=owner") || !args.includes("repo=repo")) {
+            throw new Error(
+              `graphql not pinned to owner/repo: ${args.join(" ")}`,
+            );
+          }
           return (world.graphqlComments ?? [])
             .map((c) => JSON.stringify(c))
             .join("\n");

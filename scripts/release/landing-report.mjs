@@ -295,8 +295,18 @@ export function collect(opts, io) {
   const commentsOf = (n, viewed) =>
     apps
       ? prComments((args) => {
+          // The report's repository, not the working directory's: the query
+          // names its owner and repo as -F fields.
+          const [owner, name] = fullRepo.split("/");
+          const pinned = args.map((a) =>
+            a === "owner={owner}"
+              ? `owner=${owner}`
+              : a === "repo={repo}"
+                ? `repo=${name}`
+                : a,
+          );
           try {
-            return { status: 0, stdout: io.gh(args), stderr: "" };
+            return { status: 0, stdout: io.gh(pinned), stderr: "" };
           } catch (e) {
             return { status: 1, stdout: "", stderr: String(e.message) };
           }
