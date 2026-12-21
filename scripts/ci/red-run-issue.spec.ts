@@ -9,7 +9,10 @@ import {
   issueTitle,
   LABEL,
   LABELS,
-  newestPerWorkflow,
+  decideStartup,
+  failsAtStartup,
+  startupTitle,
+  startupWorkflow,
   report,
   summarize,
   sweepStartupFailures,
@@ -67,6 +70,7 @@ function fakeGitHub(
   history: Run[],
   jobs: Record<number, object[]> = {},
   startupFailures: Run[] = [],
+  byWorkflow: Record<number, Run[]> = {},
 ) {
   const calls: { method: string; path: string; query?: string }[] = [];
   const issues: Issue[] = [];
@@ -117,8 +121,10 @@ function fakeGitHub(
       issues.find((i) => i.number === Number(m![1]))!.comments.push(body.body);
       return json({}, 201);
     }
-    if (/^\/actions\/workflows\/\d+\/runs$/.test(path)) {
-      return json({ workflow_runs: history });
+    if ((m = /^\/actions\/workflows\/(\d+)\/runs$/.exec(path))) {
+      return json({
+        workflow_runs: byWorkflow[Number(m[1])] ?? history,
+      });
     }
     if (method === "GET" && path === "/actions/runs") {
       calls[calls.length - 1].query = u.search;
@@ -140,8 +146,9 @@ function useGitHub(
   history: Run[],
   jobs: Record<number, object[]> = {},
   startupFailures: Run[] = [],
+  byWorkflow: Record<number, Run[]> = {},
 ) {
-  gh = fakeGitHub(history, jobs, startupFailures);
+  gh = fakeGitHub(history, jobs, startupFailures, byWorkflow);
   globalThis.fetch = gh.fetchMock as unknown as typeof fetch;
 }
 beforeEach(() => {
@@ -235,67 +242,98 @@ describe("summarize, startup failures", () => {
   });
 });
 
-describe("newestPerWorkflow", () => {
-  it("keeps each workflow's newest counted run, newest first", () => {
-    const other = {
-      workflow_id: 9,
-      name: "docker",
-      path: ".github/workflows/docker.yml",
-    };
-    const picked = newestPerWorkflow(
-      [
-        run(3, "startup_failure"),
-        run(5, "startup_failure"),
-        run(4, "startup_failure", other),
-        run(8, "startup_failure", { ...other, event: "pull_request" }),
-        run(9, "startup_failure", { ...other, head_branch: "release/0.29" }),
-      ],
-      R,
+describe("failsAtStartup and decideStartup", () => {
+  const sf = (n: number) =>
+    run(n, "startup_failure", { event: "pull_request_target" });
+  it("flags a workflow whose last three runs all failed at startup, on any event", () => {
+    expect(failsAtStartup([sf(9), sf(8), sf(7), run(6, "success")])).toBe(true);
+    expect(failsAtStartup([sf(9), sf(8), run(7, "success")])).toBe(false);
+    expect(failsAtStartup([sf(9), sf(8)])).toBe(false);
+  });
+
+  it("opens, updates, closes once a run starts, or does nothing", () => {
+    const issue = { number: 1 };
+    expect(decideStartup([sf(9), sf(8), sf(7)], null)).toBe("open");
+    expect(decideStartup([sf(9), sf(8), sf(7)], issue)).toBe("update");
+    expect(decideStartup([run(10, "failure"), sf(9), sf(8)], issue)).toBe(
+      "close",
     );
-    expect(picked.map((r) => [r.workflow_id, r.run_number])).toEqual([
-      [7, 5],
-      [9, 4],
-    ]);
+    expect(decideStartup([sf(10), run(9, "success"), sf(8)], issue)).toBe(
+      "none",
+    );
+    expect(decideStartup([run(10, "success")], null)).toBe("none");
   });
 });
 
 describe("sweepStartupFailures", () => {
-  it("lists a week of startup failures on main and reports each workflow once", async () => {
-    const red = run(5, "startup_failure", { event: "push" });
-    useGitHub([red, run(4, "success")], {}, [red, run(3, "startup_failure")]);
-    const results = await sweepStartupFailures(
-      new Date("2026-12-21T12:00:00Z"),
-    );
-    expect(results).toEqual([
-      { workflow: ".github/workflows/nightly.yml", action: "open", issue: 1 },
+  const NOW = new Date("2026-12-21T12:00:00Z");
+  const label = {
+    workflow_id: 9,
+    name: "Label community PRs",
+    path: ".github/workflows/label-community.yml",
+    head_branch: "feature/x",
+    head_repository: { full_name: "someone/publisher" },
+  };
+  const sf = (n: number, event = "pull_request_target") =>
+    run(n, "startup_failure", { ...label, event });
+
+  it("reports a workflow failing at startup on a pull request event, not only main", async () => {
+    useGitHub([], {}, [sf(9)], { 9: [sf(9), sf(8, "workflow_run"), sf(7)] });
+    expect(await sweepStartupFailures(NOW)).toEqual([
+      { workflow: label.path, action: "open", issue: 1 },
     ]);
     const listing = gh.calls.find((c) => c.path === "/actions/runs")!;
     const q = new URLSearchParams(listing.query);
-    expect(q.get("branch")).toBe("main");
     expect(q.get("status")).toBe("startup_failure");
     expect(q.get("created")).toBe(">=2026-12-14");
-    expect(gh.issues).toHaveLength(1);
+    expect(q.has("branch")).toBe(false);
+    expect(q.has("event")).toBe(false);
+    const [issue] = gh.issues;
+    expect(issue.title).toBe(startupTitle(label.path));
+    expect(issue.labels.map((l) => l.name)).toEqual(LABELS);
+    expect(startupWorkflow(issue.body)).toEqual({ id: 9, path: label.path });
+    expect(issue.body).toContain("last 3 runs all ended in `startup_failure`");
   });
 
-  it("closes the issue once the workflow's newest counted run is green", async () => {
-    const red = run(5, "startup_failure", { event: "push" });
-    useGitHub([red, run(4, "success")], {}, [red]);
-    await sweepStartupFailures(new Date("2026-12-21T12:00:00Z"));
+  it("leaves a workflow alone until three runs in a row failed at startup", async () => {
+    useGitHub([], {}, [sf(9)], { 9: [sf(9), run(8, "success", label), sf(7)] });
+    expect(await sweepStartupFailures(NOW)).toEqual([
+      { workflow: label.path, action: "none" },
+    ]);
+    expect(gh.issues).toHaveLength(0);
+  });
+
+  it("closes the issue once the workflow starts again, past the sweep window", async () => {
+    useGitHub([], {}, [sf(9)], { 9: [sf(9), sf(8), sf(7)] });
+    await sweepStartupFailures(NOW);
     const { issues } = gh;
-    useGitHub([red, run(6, "success")], {}, [red]);
+    // No startup failure in the window: the open issue alone names the workflow.
+    useGitHub([], {}, [], { 9: [run(10, "success", label), sf(9), sf(8)] });
     gh.issues.push(...issues);
-    expect(
-      await sweepStartupFailures(new Date("2026-12-21T12:00:00Z")),
-    ).toEqual([
-      { workflow: ".github/workflows/nightly.yml", action: "close", issue: 1 },
+    expect(await sweepStartupFailures(NOW)).toEqual([
+      { workflow: label.path, action: "close", issue: 1 },
     ]);
     expect(gh.issues[0].state).toBe("closed");
+    expect(gh.issues[0].comments[0]).toContain("Starts again");
   });
 
-  it("does nothing when no workflow failed at startup", async () => {
+  it("reopens the closed issue when the workflow fails at startup again", async () => {
+    useGitHub([], {}, [sf(9)], { 9: [sf(9), sf(8), sf(7)] });
+    await sweepStartupFailures(NOW);
+    gh.issues[0].state = "closed";
+    const { issues } = gh;
+    useGitHub([], {}, [sf(12)], { 9: [sf(12), sf(11), sf(10)] });
+    gh.issues.push(...issues);
+    expect(await sweepStartupFailures(NOW)).toEqual([
+      { workflow: label.path, action: "reopen", issue: 1 },
+    ]);
+    expect(gh.issues).toHaveLength(1);
+    expect(gh.issues[0].state).toBe("open");
+  });
+
+  it("does nothing when no workflow failed at startup and no issue is open", async () => {
     useGitHub([], {}, []);
     expect(await sweepStartupFailures()).toEqual([]);
-    expect(gh.calls).toHaveLength(1);
   });
 });
 
@@ -487,13 +525,36 @@ describe("red-run-issue.yml", () => {
     expect([...watched].sort()).toEqual([...new Set(expected)].sort());
   });
 
-  it("sweeps startup failures in a job of its own", () => {
+  it("sweeps startup failures in a job of its own, after `report`, with pinned actions", () => {
     const doc = Bun.YAML.parse(
       readFileSync(join(WORKFLOWS, "red-run-issue.yml"), "utf8"),
-    ) as { jobs: Record<string, { steps: { run?: string }[] }> };
-    const runs = doc.jobs.startup_failures.steps.map((s) => s.run ?? "");
-    expect(runs).toContain(
+    ) as {
+      jobs: Record<
+        string,
+        {
+          needs?: string;
+          if?: string;
+          steps: { uses?: string; run?: string }[];
+        }
+      >;
+    };
+    const sweep = doc.jobs.startup_failures;
+    expect(sweep.needs).toBe("report");
+    expect(sweep.if).toContain("!cancelled()");
+    expect(sweep.steps.map((s) => s.run ?? "")).toContain(
       "node scripts/ci/red-run-issue.mjs --startup-failures",
     );
+    for (const job of Object.values(doc.jobs)) {
+      for (const step of job.steps) {
+        if (step.uses) expect(step.uses).toMatch(/@[0-9a-f]{40}$/);
+      }
+    }
+  });
+
+  it("label-community.yml finds the pull request by head owner and branch, not commit", () => {
+    const text = readFileSync(join(WORKFLOWS, "label-community.yml"), "utf8");
+    expect(text).toContain('-f head="$HEAD_OWNER:$HEAD_BRANCH"');
+    expect(text).not.toContain(".head.sha");
+    expect(text).not.toContain("pull_request_target:");
   });
 });

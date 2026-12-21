@@ -10,8 +10,9 @@
 #
 # actionlint is pinned by version and by the SHA-256 of the release tarball,
 # written here rather than read from the release's own checksum file. shellcheck
-# is the runner image's. Accepted findings live in .github/actionlint.yaml, each
-# with its reason. Not a required check.
+# is the runner image's. An accepted finding is a `# shellcheck disable=` on the
+# line before it, with its reason; there is no file-wide ignore. Not a
+# required check.
 
 name: actionlint
 
@@ -19,7 +20,6 @@ on:
   pull_request:
     paths:
       - ".github/workflows/**"
-      - ".github/actionlint.yaml"
   # `paths:` does not apply to the queue, and the lint takes seconds.
   merge_group:
 

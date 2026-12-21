@@ -20,13 +20,14 @@
 // policy blocks) has no job and shows no check, and it does not fire
 // `workflow_run`: GitHub's docs do not say it does, and build.yml's startup
 // failure on `main` on 2026-12-07 (run 47900178572) woke no run of
-// rerun-preempted.yml, which watches build. An unwatched workflow would not
-// wake this script anyway. So `--startup-failures` sweeps instead: it lists every
-// workflow's counted `startup_failure` runs of the last SWEEP_DAYS days and
-// reports the newest of each workflow as if it had woken this script. The
-// workflow then follows the same rules (its issue closes when its newest
-// counted run is green, at a later sweep). red-run-issue.yml runs the sweep
-// whenever any watched workflow completes on `main`.
+// rerun-preempted.yml, which watches build. Most such workflows are not
+// watched, or run on a pull request event, so `--startup-failures` sweeps on a
+// rule of its own: any workflow with a `startup_failure` in the last
+// SWEEP_DAYS days, on any event and any branch, or with its startup issue
+// open, is read; one whose last STARTUP_RUNS completed runs all failed at
+// startup gets one issue, `CI: <file> fails at startup`, labelled as above,
+// closed once its newest completed run starts. red-run-issue.yml runs the
+// sweep whenever a watched workflow completes on `main`.
 //
 // The issue's state follows the workflow's newest counted run, read from its
 // run history rather than from the run that woke this script, so runs that
@@ -47,6 +48,8 @@ export const HISTORY = 100;
 export const MAX_JOBS = 20;
 /** How far back the startup-failure sweep looks. */
 export const SWEEP_DAYS = 7;
+/** How many newest runs, all `startup_failure`, mark a workflow that cannot start. */
+export const STARTUP_RUNS = 3;
 const WORKFLOW_FILE = ".github/workflows/red-run-issue.yml";
 
 /**
@@ -276,43 +279,144 @@ export async function report(run) {
   return { action, issue: created.number };
 }
 
-/**
- * The newest counted run of each workflow among `runs`, newest first: the run
- * the sweep reports for that workflow.
- */
-export function newestPerWorkflow(runs, repository) {
-  const newest = new Map();
-  for (const run of runs) {
-    if (!counted(run, repository)) continue;
-    const seen = newest.get(run.workflow_id);
-    if (!seen || run.run_number > seen.run_number) {
-      newest.set(run.workflow_id, run);
-    }
-  }
-  return [...newest.values()].sort((a, b) =>
-    b.created_at.localeCompare(a.created_at),
+/** The issue title for a workflow that keeps failing at startup. */
+export function startupTitle(workflowPath) {
+  return `CI: ${workflowPath.split("/").pop()} fails at startup`;
+}
+
+/** The marker naming a startup issue's workflow, so a sweep can re-check it. */
+const startupMarker = (workflow) =>
+  `<!-- ci:startup-failure workflow_id=${workflow.id} workflow=${workflow.path} -->`;
+
+/** The workflow a startup issue's body names, or null. */
+export function startupWorkflow(body) {
+  const m = /<!-- ci:startup-failure workflow_id=(\d+) workflow=(\S+) -->/.exec(
+    body ?? "",
   );
+  return m ? { id: Number(m[1]), path: m[2] } : null;
 }
 
 /**
- * Report each workflow whose counted runs of the last SWEEP_DAYS days include
- * a `startup_failure`, by the newest such run. `now` is for the spec.
+ * Whether a workflow's newest completed runs (newest first, any event, any
+ * branch) say it cannot start: STARTUP_RUNS of them, all `startup_failure`.
+ */
+export function failsAtStartup(runs) {
+  return (
+    runs.length >= STARTUP_RUNS &&
+    runs.slice(0, STARTUP_RUNS).every((r) => r.conclusion === "startup_failure")
+  );
+}
+
+/** What to do with a workflow's startup issue: `open`, `update`, `close` or `none`. */
+export function decideStartup(runs, existing) {
+  if (failsAtStartup(runs)) return existing ? "update" : "open";
+  // Closed once its newest completed run started, whatever its outcome.
+  if (existing && runs.length > 0 && runs[0].conclusion !== "startup_failure") {
+    return "close";
+  }
+  return "none";
+}
+
+/** The body of a workflow's startup issue. */
+export function startupBody(workflow, runs) {
+  const newest = runs[0];
+  return `${[
+    startupMarker(workflow),
+    `\`${noMentions(workflow.name)}\` (\`${workflow.path}\`) fails at startup: its last ${STARTUP_RUNS} runs all ended in \`startup_failure\`, so none of its jobs ran and no check showed it.`,
+    "",
+    `- **Newest:** ${link(newest)}, ${newest.event} on \`${noMentions(newest.head_branch ?? "")}\`, ${day(newest.created_at)}.`,
+    "- **Why:** open the run for its annotation: usually an invalid workflow file (actionlint finds most) or an event an Actions policy blocks (actionlint cannot see that).",
+    "",
+    `Opened and kept current by \`${WORKFLOW_FILE}\`'s startup sweep, which closes this issue once the workflow's newest completed run starts. The triage agent owns it (the patch-triage skill).`,
+  ].join("\n")}\n`;
+}
+
+/**
+ * Check every workflow that failed at startup in the last SWEEP_DAYS days, on
+ * any event and any branch, and every workflow with a startup issue open, and
+ * open, update, reopen or close its startup issue. `now` is for the spec.
  */
 export async function sweepStartupFailures(now = new Date()) {
   const R = repo();
   const since = new Date(now.getTime() - SWEEP_DAYS * 86_400_000);
-  const runs = [];
+  const workflows = new Map();
   for (let page = 1; ; page++) {
     const { workflow_runs: some } = await request(
       "GET",
-      `/repos/${R}/actions/runs?branch=main&status=startup_failure&created=${encodeURIComponent(`>=${day(since.toISOString())}`)}&per_page=100&page=${page}`,
+      `/repos/${R}/actions/runs?status=startup_failure&created=${encodeURIComponent(`>=${day(since.toISOString())}`)}&per_page=100&page=${page}`,
     );
-    runs.push(...some);
+    for (const run of some) {
+      if (!workflows.has(run.workflow_id)) {
+        workflows.set(run.workflow_id, { id: run.workflow_id, path: run.path });
+      }
+    }
     if (some.length < 100) break;
   }
+  const open = [];
+  for (let page = 1; ; page++) {
+    const issues = await request(
+      "GET",
+      `/repos/${R}/issues?state=open&labels=${encodeURIComponent(LABEL)}&per_page=100&page=${page}`,
+    );
+    for (const issue of issues) {
+      const workflow = !issue.pull_request && startupWorkflow(issue.body);
+      if (!workflow) continue;
+      open.push(issue);
+      if (!workflows.has(workflow.id)) workflows.set(workflow.id, workflow);
+    }
+    if (issues.length < 100) break;
+  }
   const results = [];
-  for (const run of newestPerWorkflow(runs, R)) {
-    results.push({ workflow: run.path, ...(await report(run)) });
+  for (const workflow of workflows.values()) {
+    const { workflow_runs: runs } = await request(
+      "GET",
+      `/repos/${R}/actions/workflows/${workflow.id}/runs?status=completed&per_page=${STARTUP_RUNS}`,
+    );
+    const title = startupTitle(workflow.path);
+    const existing = open.find((i) => i.title === title) ?? null;
+    const action = decideStartup(runs, existing);
+    const result = { workflow: workflow.path, action };
+    results.push(result);
+    if (action === "none") continue;
+    if (action === "close") {
+      await request("POST", `/repos/${R}/issues/${existing.number}/comments`, {
+        body: `Starts again: ${link(runs[0])}, ${day(runs[0].created_at)}. Closed by \`${WORKFLOW_FILE}\`.`,
+      });
+      await request("PATCH", `/repos/${R}/issues/${existing.number}`, {
+        state: "closed",
+        state_reason: "completed",
+      });
+      result.issue = existing.number;
+      continue;
+    }
+    const named = { ...workflow, name: runs[0].name };
+    const body = startupBody(named, runs);
+    if (action === "update") {
+      if (existing.body !== body) {
+        await request("PATCH", `/repos/${R}/issues/${existing.number}`, {
+          body,
+        });
+      }
+      result.issue = existing.number;
+      continue;
+    }
+    const closed = await findIssue(title, "closed");
+    if (closed) {
+      await request("PATCH", `/repos/${R}/issues/${closed.number}`, {
+        state: "open",
+        body,
+      });
+      result.action = "reopen";
+      result.issue = closed.number;
+      continue;
+    }
+    await ensureLabel();
+    const created = await request("POST", `/repos/${R}/issues`, {
+      title,
+      body,
+      labels: LABELS,
+    });
+    result.issue = created.number;
   }
   return results;
 }

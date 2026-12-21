@@ -170,18 +170,23 @@ workflow keeps one issue. It reads the workflow's run history (one page of 100 `
 run that woke it, so runs that finish out of order cannot close an issue a newer red opened. A
 `failure`, `timed_out` or `startup_failure` is red; a cancelled or skipped run says nothing. A run
 that fails at startup (an invalid workflow file, an event an Actions policy blocks) has no job and
-shows no check, and does not fire `workflow_run` (`red-run-issue.mjs` cites the run that showed it), so the workflow's second
-job, `startup_failures`, sweeps every workflow's `startup_failure` runs on `main` from the last seven
-days whenever a watched run completes there (`red-run-issue.mjs --startup-failures`), unwatched
-workflows included, and reports each by the same rules. Pull request runs and release-branch runs
+shows no check, and does not fire `workflow_run` (`red-run-issue.mjs` cites the run that showed it), and most workflows that fail
+that way are unwatched or run on a pull request event. So the workflow's second job,
+`startup_failures`, runs after `report` whenever a watched run completes on `main`
+(`red-run-issue.mjs --startup-failures`): any workflow with a `startup_failure` in the last seven
+days, on any event and any branch, or with its startup issue open, is read, and one whose last 3
+completed runs all failed at startup gets one issue, `CI: <workflow file> fails at startup`
+(same labels), closed once its newest completed run starts. A broken workflow it reports cannot
+stop it, since it runs from this trigger. Pull request runs and release-branch runs
 are left to their PR and the branch watcher. `workflow_run` runs with main's token, which is safe because it checks out only
 `main`'s own tree and reads the run's fields as data. `red-run-issue.spec.ts` covers each decision
 and fails when a scheduled workflow is missing from the watched list.
 
 **Workflow files are linted.** `actionlint.yml` runs [actionlint](https://github.com/rhysd/actionlint),
 pinned by version and tarball SHA-256, with the runner's shellcheck, on every pull request that
-changes `.github/workflows/**` or its config, and in the merge queue. A finding it accepts goes in
-`.github/actionlint.yaml`, under its file, with the reason. It is not a required check.
+changes `.github/workflows/**`, and in the merge queue. A shellcheck finding it accepts gets a
+`# shellcheck disable=<code>` on the line before it, with the reason, never a file-wide ignore. It
+is not a required check.
 
 **Community pull requests are labelled in two steps.** GitHub blocks `pull_request_target` in public
 repositories by default (from 2026-12-02), so `pull-request-opened.yml` runs on `pull_request`

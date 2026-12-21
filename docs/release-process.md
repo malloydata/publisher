@@ -339,9 +339,10 @@ issue for its workflow, titled `CI: <workflow file> is red on main` and labelled
 `triage`, so the triage agent owns it. The issue names the failing jobs with their links, the first
 red run and how many in a row, and the last green run; the workflow's next green run closes it,
 and a later red run reopens it. A
-cancelled run says nothing. A run that fails at startup is red too; since it shows no check and does
-not wake `workflow_run`, each completed watched run on `main` also sweeps the last week's
-`startup_failure` runs of every workflow on `main` and reports them the same way.
+cancelled run says nothing. A run that fails at startup has no job, shows no check and does not wake
+`workflow_run`, so each completed watched run on `main` also sweeps for workflows whose last 3
+runs, on any event and any branch, all failed at startup, and opens one
+`CI: <workflow file> fails at startup` issue for each, closed once the workflow starts again.
 [`red-run-issue.yml`](../.github/workflows/red-run-issue.yml) runs
 `scripts/ci/red-run-issue.mjs` on each completed run, and its spec fails when a scheduled workflow
 is not watched. Workflow files are linted with actionlint on change

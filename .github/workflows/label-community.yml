@@ -14,8 +14,8 @@ name: Label community PRs
 #
 # SECURITY: `workflow_run` runs in the base repository's context with a token
 # that can write. So this workflow never checks out, builds or runs code from
-# the pull request. It finds the pull request by the run's head repository,
-# branch and commit, read as data from environment variables, and reads the
+# the pull request. It finds the pull request by the run's head owner and
+# branch, read as data from environment variables, and reads the
 # author's association and type from the pull request's own API record, never
 # from the run. It only calls the pulls, labels and review-request APIs. Do not
 # add a checkout step or a step that runs pull-request content.
@@ -45,16 +45,18 @@ jobs:
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
+          # Input sanitising only: the lookup below does not use the commit.
           [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Unexpected head SHA."; exit 1; }
-          # A fork's run lists no pull request, so look it up by its head. The
-          # head commit must match, or a later push decides nothing here.
+          # A fork's run lists no pull request, so look it up by its head
+          # owner and branch, which name the author's own pull request. Not by
+          # commit too: a push before this run (a first-time contributor's
+          # approval can take days) would leave it unlabelled.
           pr=$(gh api -X GET "repos/$GH_REPO/pulls" -f state=open \
             -f head="$HEAD_OWNER:$HEAD_BRANCH" -f per_page=100 \
-            --jq "[.[] | select(.head.sha == \"$HEAD_SHA\")][0]
-              | if . == null then empty
-                else [.number, .author_association, .user.type] | @tsv end")
+            --jq '.[0] | if . == null then empty
+              else [.number, .author_association, .user.type] | @tsv end')
           if [ -z "$pr" ]; then
-            echo "No open pull request has head $HEAD_OWNER:$HEAD_BRANCH at $HEAD_SHA."
+            echo "No open pull request has head $HEAD_OWNER:$HEAD_BRANCH ($HEAD_SHA)."
             exit 0
           fi
           IFS=$'\t' read -r number association type <<<"$pr"

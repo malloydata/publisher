@@ -14,11 +14,15 @@
 # watcher (docs/release-process.md), so neither opens an issue here. A
 # cancelled run says nothing.
 #
-# A run that fails at startup counts as red, but has no job, shows no check, and
-# does not fire `workflow_run` (red-run-issue.mjs says how we know), and an
-# unwatched workflow would not wake this one anyway. So the `startup_failures` job sweeps every workflow's
-# `startup_failure` runs on `main` of the last week whenever a watched run
-# completes there, and reports each such workflow by the same rules.
+# A run that fails at startup has no job, shows no check, and does not fire
+# `workflow_run` (red-run-issue.mjs says how we know), and most workflows that
+# fail that way are unwatched or run on a pull request event. So the
+# `startup_failures` job sweeps whenever a watched run completes on `main`:
+# every workflow whose last 3 runs, on any event and any branch, all failed at
+# startup gets one issue, "CI: <workflow file> fails at startup". It runs from
+# this trigger, so a workflow it reports (label-community.yml, say) cannot stop
+# it; only this file failing at startup could, and actionlint.yml checks this
+# file on every PR that changes it.
 #
 # `workflow_run` runs in main's context, with this file's token. That is safe
 # here because nothing from the run that woke it is executed: the checkout is
@@ -53,8 +57,6 @@ jobs:
   report:
     name: Open, update or close the workflow's red-run issue
     # Pre-filtered here so most runs start no runner; the script checks again.
-    # A `startup_failure`, should one wake this, is left to the sweep below,
-    # so the sweep alone reports startup failures.
     if: >-
       github.repository == 'malloydata/publisher'
       && github.event.workflow_run.head_repository.full_name == github.repository
@@ -68,10 +70,10 @@ jobs:
       contents: read
       issues: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "24"
       - env:
@@ -80,15 +82,20 @@ jobs:
         run: node scripts/ci/red-run-issue.mjs
 
   startup_failures:
-    name: Report workflows failing at startup on main
+    name: Report workflows failing at startup
+    # After `report`, whatever it did, so the two jobs of one run never write
+    # issues at once.
+    needs: report
     if: >-
-      github.repository == 'malloydata/publisher'
+      ${{ !cancelled()
+      && github.repository == 'malloydata/publisher'
       && github.event.workflow_run.head_repository.full_name == github.repository
       && github.event.workflow_run.head_branch == 'main'
-      && (github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'push')
-    # One sweep at a time across all workflows, so two cannot open the same
-    # issue. The sweep reads everything afresh, so one replaced while waiting
-    # loses nothing.
+      && (github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'push') }}
+    # One sweep at a time across all runs, so two cannot open the same issue.
+    # Its issues are titled apart from `report`'s, so the two never write the
+    # same one. The sweep reads everything afresh, so one replaced while
+    # waiting loses nothing.
     concurrency:
       group: red-run-issue-startup-failures
       cancel-in-progress: false
@@ -99,10 +106,10 @@ jobs:
       contents: read
       issues: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "24"
       - env:
