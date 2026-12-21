@@ -254,11 +254,11 @@ class CheckTests(unittest.TestCase):
     def test_a_source_sync_refuses_at_derivation_is_refused_by_check_and_its_secret_never_printed(self):
         source = self.root / "dropped.py"
         source.write_text(
-            "import dlt\n"
+            "import dlt, os\n"
             "from typing import Callable\n"
             "@dlt.source(name='dropped')\n"
             "def dropped(token: Callable = dlt.secrets.value):\n"
-            "    return []\n"
+            "    raise RuntimeError('built with ' + os.environ['SOURCES__DROPPED__TOKEN'])\n"
         )
         code, out, err = self.check(f"{source}:dropped", SOURCES__DROPPED__TOKEN="DROPPED-TOKEN-VALUE")
         self.assertEqual(code, 1, out)

@@ -782,7 +782,7 @@ MANIFEST_RULE_KEYS = frozenset({"enum", "pattern", "maxLength", "minimum", "prop
 
 
 def shape_fault(entry: Any) -> str | None:
-    """What is malformed in a manifest entry or a module's `MANIFEST`, whichever of `settings`, `secrets`, `atLeastOne` and `streams` it holds: the one shape rule for a derived manifest, a module's own and an older one `--against`."""
+    """What is malformed in a module's `MANIFEST` or an older manifest's entry, whichever of `settings`, `secrets`, `atLeastOne` and `streams` it holds: the one shape rule for both."""
     if not isinstance(entry, dict):
         return "it is not an object"
     for side in ("settings", "secrets"):
@@ -873,7 +873,7 @@ def derive_manifest(function: Any, declared: Any, where: str) -> dict[str, Any]:
             raise refuse(f"atLeastOne names {member!r}, but {key!r} is a secret, which a sync may not send as a setting")
         (settings if side == "settings" else secrets).setdefault(key, setting(key) if side == "settings" else {"required": False})
     for key, rule in rules.items():
-        if key not in settings or not isinstance(rule, dict) or set(rule) - MANIFEST_RULE_KEYS:
+        if key not in settings or set(rule) - MANIFEST_RULE_KEYS:
             raise refuse(f"MANIFEST.settings.{key} must be a rule ({', '.join(sorted(MANIFEST_RULE_KEYS))}) for a parameter the source function reads as a setting")
         settings[key] = {**settings[key], **rule}
     return {"settings": settings, "secrets": secrets, **({"atLeastOne": groups} if groups else {}), "streams": streams}
@@ -3208,7 +3208,7 @@ def against_command(source: str, out: TextIO) -> int:
     """`manifest --against`: each break of the older manifest (a file, or `-` for stdin) on `out`; exit 0 for none, 1 for a break, 2 when the two cannot be compared."""
     try:
         older = json.loads(sys.stdin.read() if source == "-" else Path(source).read_text(encoding="utf-8"))
-        if not isinstance(older, dict) or older.get("schema") != MANIFEST_SCHEMA:
+        if not isinstance(older, dict) or type(older.get("schema")) is not int or older["schema"] != MANIFEST_SCHEMA:  # True == 1
             raise ValueError(f"its schema is not {MANIFEST_SCHEMA}, the only one this runner knows")
         entries = older.get("builtins")
         if not (isinstance(entries, list) and all(isinstance(entry, dict) and isinstance(entry.get("name"), str) for entry in entries)):
@@ -3218,7 +3218,7 @@ def against_command(source: str, out: TextIO) -> int:
                 raise ValueError(f"{entry['name']}: {fault}")
         if len({entry["name"] for entry in entries}) != len(entries):
             raise ValueError("a source is listed twice")
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, RecursionError) as error:  # RecursionError: json.loads of deeply nested text
         fail(f"cannot read the older manifest: {first_line(error)}", "give the output of `dlt_sync.py manifest`, from the file or on stdin")
         return 2
     try:
@@ -3232,7 +3232,7 @@ def against_command(source: str, out: TextIO) -> int:
     try:
         breaks = manifest_breaks(older, current)
     except Exception as error:  # noqa: BLE001 - the 1 exit is for a break found, never a comparison that failed
-        fail(f"cannot compare: {type(error).__name__}: {first_line(error)}", "give the output of `dlt_sync.py manifest`")
+        fail(f"cannot compare: {type(error).__name__}: {first_line(error)}", "this is a fault in the runner, since the older manifest passed its shape check: report it with that manifest")
         return 2
     out.write("".join(f"{line}\n" for line in breaks))
     out.flush()

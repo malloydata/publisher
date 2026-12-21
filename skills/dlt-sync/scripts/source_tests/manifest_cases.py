@@ -440,6 +440,8 @@ class ManifestAgainstTests(Support):
             ("not JSON", "not json"),
             ("no builtins", {"schema": 1}),
             ("a source twice", manifest_of(acme(), acme())),
+            ("a boolean schema", {"schema": True, "builtins": [acme()]}),
+            ("nesting past the parser's depth", "[" * 100000),
             ("an entry with no name", manifest_of({"settings": {}})),
             ("a string atLeastOne", manifest_of({**acme(), "atLeastOne": "settings.name"})),
             ("an empty group", manifest_of({**acme(), "atLeastOne": [[]]})),
@@ -503,7 +505,7 @@ class ManifestAgainstTests(Support):
         for built in current["builtins"]:
             del built["codeVersion"]
         regenerate = (
-            "uv run --with-requirements ../requirements.lock.txt --with pydantic==2.14.4 --with pandas==3.1.2 python dlt_sync.py manifest | python -c \"import json,sys; d=json.load(sys.stdin); [b.pop('codeVersion') for b in d['builtins']]; "
+            "uv run --with-requirements ../requirements.lock.txt --with pydantic==2.14.4 --with pandas==3.1.2 python dlt_sync.py manifest | python3 -c \"import json,sys; d=json.load(sys.stdin); [b.pop('codeVersion') for b in d['builtins']]; "
             "print(json.dumps(d, indent=2, sort_keys=True))\" > source_tests/manifest_golden.json"
         )
         self.assertEqual(
