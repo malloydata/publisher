@@ -340,54 +340,69 @@ async function dropUnfinishedStream(dir: string) {
 class DroppedWrapperProbe {}
 
 /**
- * The shortest chain of references from the heap's root to each
- * {@link DroppedWrapperProbe}, read off a JavaScriptCore heap snapshot
- * (Bun's own format, an object: a V8-format string of a large heap does not
- * fit in one string): what still holds a wrapper that should have been
- * collected.
+ * The shortest chain of references from the heap's roots to each
+ * {@link DroppedWrapperProbe}, read off a heap snapshot: what still holds a
+ * wrapper that should have been collected. Weak edges are left out.
  */
 function droppedWrapperRetainers(maxDepth = 40): string {
-   const snap = (
-      Bun as unknown as {
-         generateHeapSnapshot(): {
-            nodes: number[];
-            nodeClassNames: string[];
-            edges: number[];
-            edgeTypes: string[];
-            edgeNames: string[];
+   const snap = JSON.parse(
+      (
+         Bun as unknown as { generateHeapSnapshot(format: "v8"): string }
+      ).generateHeapSnapshot("v8"),
+   ) as {
+      snapshot: {
+         meta: {
+            node_fields: string[];
+            edge_fields: string[];
+            node_types: [string[]];
+            edge_types: [string[]];
          };
+      };
+      nodes: number[];
+      edges: number[];
+      strings: string[];
+   };
+   const { meta } = snap.snapshot;
+   const N = meta.node_fields.length;
+   const E = meta.edge_fields.length;
+   const iType = meta.node_fields.indexOf("type");
+   const iName = meta.node_fields.indexOf("name");
+   const iEdges = meta.node_fields.indexOf("edge_count");
+   const eType = meta.edge_fields.indexOf("type");
+   const eName = meta.edge_fields.indexOf("name_or_index");
+   const eTo = meta.edge_fields.indexOf("to_node");
+   const { nodes, edges, strings } = snap;
+   const count = nodes.length / N;
+   const parents: [number, string][][] = Array.from(
+      { length: count },
+      () => [],
+   );
+   let edge = 0;
+   for (let i = 0; i < count; i++) {
+      for (let k = 0; k < nodes[i * N + iEdges]; k++, edge++) {
+         const type = meta.edge_types[0][edges[edge * E + eType]];
+         if (type === "weak") continue;
+         const name =
+            type === "element" || type === "hidden"
+               ? `[${edges[edge * E + eName]}]`
+               : strings[edges[edge * E + eName]];
+         parents[edges[edge * E + eTo] / N].push([i, `${type}:${name}`]);
       }
-   ).generateHeapSnapshot();
-   // nodes: [id, size, classNameIndex, flags]; edges: [from, to, type, nameOrIndex].
-   const { nodes, nodeClassNames, edges, edgeTypes, edgeNames } = snap;
-   const classOf = new Map<number, string>();
-   for (let i = 0; i < nodes.length; i += 4) {
-      classOf.set(nodes[i], nodeClassNames[nodes[i + 2]]);
    }
-   const parents = new Map<number, [number, string][]>();
-   for (let i = 0; i < edges.length; i += 4) {
-      const type = edgeTypes[edges[i + 2]];
-      const name =
-         type === "Property" || type === "Variable"
-            ? edgeNames[edges[i + 3]]
-            : `[${edges[i + 3]}]`;
-      const to = edges[i + 1];
-      const list = parents.get(to) ?? [];
-      list.push([edges[i], `${type}:${name}`]);
-      parents.set(to, list);
-   }
-   const label = (id: number) => `${classOf.get(id) ?? "?"}#${id}`;
+   const label = (i: number) =>
+      `${meta.node_types[0][nodes[i * N + iType]]}:${strings[nodes[i * N + iName]]}`;
    const lines: string[] = [];
-   for (const [id, cls] of classOf) {
-      if (cls !== "DroppedWrapperProbe") continue;
+   for (let t = 0; t < count; t++) {
+      if (strings[nodes[t * N + iName]] !== "DroppedWrapperProbe") continue;
+      if (meta.node_types[0][nodes[t * N + iType]] !== "object") continue;
       const prev = new Map<number, [number, string]>();
-      const seen = new Set([id]);
-      let queue = [id];
+      const seen = new Set([t]);
+      let queue = [t];
       let root = -1;
       for (let d = 0; d < maxDepth && queue.length > 0 && root < 0; d++) {
          const next: number[] = [];
          for (const n of queue) {
-            for (const [p, how] of parents.get(n) ?? []) {
+            for (const [p, how] of parents[n]) {
                if (seen.has(p)) continue;
                seen.add(p);
                prev.set(p, [n, how]);
@@ -398,16 +413,16 @@ function droppedWrapperRetainers(maxDepth = 40): string {
          queue = next;
       }
       if (root < 0) {
-         lines.push(`${label(id)}: no path to the root within ${maxDepth}`);
+         lines.push(`${label(t)}: no path to a root within ${maxDepth}`);
          continue;
       }
       const chain: string[] = [];
-      for (let n = root; n !== id; ) {
+      for (let n = root; n !== t; ) {
          const [child, how] = prev.get(n)!;
          chain.push(`${label(n)} --${how}-->`);
          n = child;
       }
-      lines.push([...chain, label(id)].join("\n   "));
+      lines.push([...chain, label(t)].join("\n   "));
    }
    return lines.join("\n") || "no DroppedWrapperProbe in the heap";
 }
