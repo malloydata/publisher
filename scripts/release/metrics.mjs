@@ -458,8 +458,11 @@ function num(x) {
 }
 
 /** Text safe inside a markdown table cell. */
-function cell(text) {
-  return String(text).replace(/\|/g, "\\|").replace(/\s+/g, " ");
+export function cell(text) {
+  return String(text)
+    .replace(/\\/g, "\\\\")
+    .replace(/\|/g, "\\|")
+    .replace(/\s+/g, " ");
 }
 
 /** The metrics as markdown: each table with its header and separator. */

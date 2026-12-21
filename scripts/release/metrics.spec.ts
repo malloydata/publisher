@@ -10,6 +10,7 @@ import { describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import {
+  cell,
   ciStats,
   computeMetrics,
   failureOf,
@@ -369,6 +370,10 @@ describe("computeMetrics", () => {
     expect(m.throughput.releasesPerWeek).toBe(3.9);
   });
 
+  it("escapes a backslash and a pipe in a table cell", () => {
+    expect(cell("a\\|b\n c")).toBe("a\\\\\\|b c");
+  });
+
   it("renders whole markdown tables that say what they cover", () => {
     const md = renderMarkdown(m);
     expect(md).toContain("Repository only");
@@ -383,7 +388,8 @@ describe("computeMetrics", () => {
     expect(blocks.length).toBe(5);
     for (const block of blocks) {
       const rows = block.trim().split("\n");
-      expect(rows[1]).toMatch(/^\| (-+:?|-*:)( \| (-+:?|-*:))* \|$/);
+      const separator = rows[1].slice(2, -2).split(" | ");
+      for (const c of separator) expect(c).toMatch(/^-+:?$/);
       const width = rows[0].split(" | ").length;
       for (const row of rows) expect(row.split(" | ").length).toBe(width);
     }
