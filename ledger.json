@@ -791,18 +791,27 @@
       "inputs": {
         "row": "30",
         "feature": "refuse case-variant environment names",
-        "pr": null,
+        "pr": 2998,
         "issue": null,
-        "base": "release/0.29"
+        "base": "release/0.29",
+        "blockedBy": [
+          "#2998 draft (head ecd25d7): API surface (409 ENVIRONMENT_NAME_CASE_CONFLICT, create gains a 409 response) awaits maintainer review; open question: refuse a publisher.db that already holds a case-variant environment pair at boot (as SD-A6 does for packages)? Recommendation: not without a remedy, since a stale row outlives its config entry and only --init removes it; PR leaves the store restore as is"
+        ]
       },
       "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
-      "status": "claimed",
-      "claimedBy": "agent-0290-pr-30",
-      "leaseUntil": "2026-12-21T20:35:32.830Z",
-      "outputs": {},
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 2998,
+        "commit": "ecd25d719854a6e28824b883c765cf28cbec7b1e"
+      },
       "evidence": [
         {
           "note": "manual claim, apply deferred (Kyle 2026-12-21); brief coord029/briefs/pr-30.md"
+        },
+        {
+          "note": "draft PR #2998 into release/0.29; targeted specs pass locally (env name case, env lock, delete shared folder, errors golden, package name case, route contracts); tsc+eslint clean"
         }
       ]
     },
