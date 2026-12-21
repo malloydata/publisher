@@ -564,15 +564,18 @@ it is the merge base and not the tag.
   Off `main`, `commit` must be the ref's head: the run's check runs land on that head, and a
   landing reads them there. A gate `reuse` skipped still gets its roll-up check run
   (`Gate (macOS, Windows) / Platform: (macOS, Windows)` and the like) posted on the commit by
-  `mark`, with the reused run's link, so a tip with an earlier run's tree does not leave a landing
-  waiting.
+  `mark`, with the reused run's link, off `main` only, so a tip with an earlier run's tree does not
+  leave a landing waiting.
 
   **`reuse`** then looks for an earlier run to reuse (`scripts/release/gate-reuse.mjs find`): it
   lists the completed runs of this workflow from the last 14 days (one page of 100, at most 5
   records read) that tested a commit with this commit's git tree (the commit in the run's name, or
   its head commit for a run from before the name carried one). It reads only runs of `main` or a
-  release branch (`release/<x.y>`): a run dispatched on any other branch ran gate code no release
-  reviewed. For each such run it hashes `release-gates.yml` plus every local workflow it calls at
+  release branch (`release/<x.y>`), a cheap first filter, whose head commit is in the tested
+  commit's history (`git merge-base --is-ancestor`): the branch a run reports is whatever its
+  dispatcher named (a tag called `release/9.9`, a new `release/*` branch), and only history the
+  tested commit holds ran reviewed code. A landing's tip is a parent of its merge commit. For each such run it hashes `release-gates.yml`, every local workflow it calls, and the code
+  that writes and reads the record (`RECORD_CODE`: `gate-reuse.mjs`, `github.mjs`, `statuses.mjs`) at
   the run's head commit, from git, never from the run's record, and skips the run unless that hash
   and the record's both equal the hash of this run's own checkout (a head commit the clone cannot
   read skips it too). Then it reads each one's `gate-marks` artifact and, for each context, picks

@@ -7,12 +7,14 @@ import path from "node:path";
 import {
   baselineOf,
   calledWorkflows,
+  ancestorOf,
   candidateRuns,
   decide,
   downgradePassed,
   hashOfCommit,
   local,
   namedSha,
+  RECORD_CODE,
   TRUSTED_BRANCH,
   findReusable,
   recordOf,
@@ -152,6 +154,8 @@ describe("a run dispatched on a commit", () => {
       latestOf: async () => "0.28.6",
       treeOf: () => null,
       hashAt: async () => HASH,
+      // The tip is the landing merge's second parent.
+      isAncestor: async (sha: string) => sha === TIP,
     });
     expect(Object.keys(reused).sort()).toEqual([...GATES].sort());
     // Not when the landing's tree differs from the tip's.
@@ -166,6 +170,7 @@ describe("a run dispatched on a commit", () => {
         readRecord: async () => ({ tree: TREE, workflowsHash: HASH, marks }),
         latestOf: async () => "0.28.6",
         hashAt: async () => HASH,
+        isAncestor: async () => true,
       }),
     ).toEqual({});
   });
@@ -293,6 +298,7 @@ describe("findReusable", () => {
     }),
     latestOf: async () => "0.27.3",
     hashAt: async () => HASH,
+    isAncestor: async () => true,
   };
 
   it("finds the gates to reuse", async () => {
@@ -360,6 +366,45 @@ describe("findReusable", () => {
       marks: [mark("publisher/cross-platform")],
     });
     expect(await findReusable({ ...base, readRecord: lying })).toEqual({});
+  });
+
+  it("never reuses a run whose head is not in the tested commit's history", async () => {
+    // Dispatched on a tag named like a release branch, at a commit of its own.
+    const tagged = run({
+      head_branch: "release/9.9",
+      head_sha: "9".repeat(40),
+    });
+    // A new release/* branch pushed with edited gate code.
+    const fresh = run({
+      head_branch: "release/0.31",
+      head_sha: "8".repeat(40),
+    });
+    const isAncestor = async (sha: string) => sha === "f".repeat(40);
+    for (const r of [tagged, fresh]) {
+      let hashed = false;
+      const hashAt = async () => {
+        hashed = true;
+        return HASH;
+      };
+      expect(
+        await findReusable({
+          ...base,
+          listRuns: async () => [r],
+          isAncestor,
+          hashAt,
+        }),
+      ).toEqual({});
+      expect(hashed).toBe(false);
+    }
+    // No ancestry check at all fails closed too.
+    expect(await findReusable({ ...base, isAncestor: undefined })).toEqual({});
+  });
+
+  it("rejects a record from a run whose record-writing code was edited", async () => {
+    // The run's head holds an edited gate-reuse.mjs: its hash, taken here
+    // from git, is not this run's.
+    const edited = async () => "e".repeat(64);
+    expect(await findReusable({ ...base, hashAt: edited })).toEqual({});
   });
 
   it("fails closed when the run's head commit cannot be read", async () => {
@@ -477,13 +522,21 @@ describe("local and hashOfCommit", () => {
     })
       .stdout.toString()
       .trim();
-  const write = (text: string) => {
-    Bun.spawnSync(["mkdir", "-p", `${dir}/.github/workflows`]);
+  const write = (text: string, code = "record code\n") => {
+    Bun.spawnSync([
+      "mkdir",
+      "-p",
+      `${dir}/.github/workflows`,
+      `${dir}/scripts/release`,
+    ]);
+    for (const file of RECORD_CODE) writeFileSync(`${dir}/${file}`, code);
     writeFileSync(`${dir}/${WORKFLOW}`, text);
     git("add", "-A");
     git("commit", "-q", "-m", text);
     return git("rev-parse", "HEAD");
   };
+  const at = (gates: string) => (file: string) =>
+    file === WORKFLOW ? gates : "record code";
   git("init", "-q");
   const old = write("old gate code\n");
   const head = write("new gate code\n");
@@ -491,12 +544,34 @@ describe("local and hashOfCommit", () => {
   it("takes the tree of the tested commit and the hash of the checkout's head", () => {
     const key = local(old, { cwd: dir });
     expect(key.tree).toBe(git("rev-parse", `${old}^{tree}`));
-    expect(key.hash).toBe(workflowsHash(() => "new gate code"));
-    expect(key.hash).not.toBe(workflowsHash(() => "old gate code"));
+    expect(key.hash).toBe(workflowsHash(at("new gate code")));
+    expect(key.hash).not.toBe(workflowsHash(at("old gate code")));
     expect(hashOfCommit(old, { cwd: dir })).toBe(
-      workflowsHash(() => "old gate code"),
+      workflowsHash(at("old gate code")),
     );
     expect(hashOfCommit(head, { cwd: dir })).toBe(key.hash);
+  });
+
+  it("changes the hash when the record-writing code changes", () => {
+    const edited = write("new gate code\n", "edited record code\n");
+    expect(hashOfCommit(edited, { cwd: dir })).not.toBe(
+      hashOfCommit(head, { cwd: dir }),
+    );
+    expect(RECORD_CODE).toContain("scripts/release/gate-reuse.mjs");
+    expect(RECORD_CODE).toContain("scripts/release/statuses.mjs");
+    git("reset", "-q", "--hard", head);
+  });
+
+  it("tells a commit in the history from one beside it or unknown", () => {
+    git("checkout", "-q", "-b", "side", old);
+    const side = write("side gate code\n");
+    git("checkout", "-q", "-");
+    expect(ancestorOf(old, head, { cwd: dir })).toBe(true);
+    expect(ancestorOf(head, head, { cwd: dir })).toBe(true);
+    expect(ancestorOf(side, head, { cwd: dir })).toBe(false);
+    expect(ancestorOf("e".repeat(40), head, { cwd: dir })).toBe(false);
+    expect(ancestorOf("main", head, { cwd: dir })).toBe(false);
+    expect(ancestorOf(old, undefined as unknown as string)).toBe(false);
   });
 
   it("throws for a commit the clone cannot read, or no sha at all", () => {

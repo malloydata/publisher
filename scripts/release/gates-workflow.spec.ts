@@ -324,6 +324,10 @@ describe("release-gates.yml runs on release candidates", () => {
     const step = (gates.jobs.mark.steps ?? []).find(
       (s) => s.name === "Post the reused gates' roll-ups",
     );
+    // Off main only: on main the marks are the record.
+    expect((step as { if?: string })?.if).toBe(
+      "${{ github.ref != 'refs/heads/main' }}",
+    );
     const run = step?.run ?? "";
     const names = [
       ...run.matchAll(/^rollup publisher\/[\w-]+ "\$\w+" "([^"]+)"$/gm),

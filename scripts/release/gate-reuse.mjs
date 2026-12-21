@@ -27,10 +27,14 @@
 // completed runs of this workflow that tested a commit of the same tree, reads
 // their records, and picks, per context, the newest success it may reuse:
 //
-// - the run must be of `main` or a release branch (`release/<x.y>`): a run
-//   dispatched on any other branch ran gate code nobody reviewed for a
-//   release, and says what it likes about itself.
-// - the gate workflows at the run's head commit (the code that ran) are hashed
+// - the run must be of `main` or a release branch (`release/<x.y>`), a cheap
+//   first filter, and its head commit must be in the tested commit's history
+//   (`git merge-base --is-ancestor`): the branch a run reports is whatever its
+//   dispatcher named, a tag called release/9.9 or a new release/* branch, and
+//   only history the tested commit holds ran reviewed code. A landing's
+//   release-branch tip is a parent of the merge commit.
+// - the gate workflows and the code that writes and reads the record
+//   (RECORD_CODE) at the run's head commit (the code that ran) are hashed
 //   here, from git, never taken from the run's record: they must equal this
 //   run's, and so must the record's. A head commit this clone cannot read
 //   reuses nothing from that run.
@@ -82,8 +86,19 @@ export function calledWorkflows(text) {
 }
 
 /**
- * A hash over the gate workflow and every local workflow it calls, at any
- * depth; `read(path)` gives a file's text.
+ * The code that writes and reads the `gate-marks` record and posts the marks:
+ * a run with other code here could have recorded anything, so it is hashed
+ * with the workflows.
+ */
+export const RECORD_CODE = [
+  "scripts/release/gate-reuse.mjs",
+  "scripts/release/github.mjs",
+  "scripts/release/statuses.mjs",
+];
+
+/**
+ * A hash over the gate workflow, every local workflow it calls, at any depth,
+ * and RECORD_CODE; `read(path)` gives a file's text.
  */
 export function workflowsHash(read, root = WORKFLOW) {
   const seen = new Map();
@@ -94,6 +109,7 @@ export function workflowsHash(read, root = WORKFLOW) {
     for (const called of calledWorkflows(text)) visit(called);
   };
   visit(root);
+  for (const file of RECORD_CODE) seen.set(file, read(file));
   const hash = createHash("sha256");
   for (const file of [...seen.keys()].sort()) {
     hash.update(`${file}\0${seen.get(file)}\0`);
@@ -193,6 +209,7 @@ export async function findReusable({
   latestOf,
   treeOf,
   hashAt,
+  isAncestor,
   log = () => {},
 }) {
   try {
@@ -208,6 +225,15 @@ export async function findReusable({
     const records = [];
     for (const run of runs) {
       try {
+        // The branch a run reports is whatever its dispatcher named (a tag
+        // called release/9.9, a new release/* branch): only a run whose head
+        // is in this commit's history ran code that history holds.
+        if (!(await isAncestor(run.head_sha))) {
+          log(
+            `run ${run.id}: not reused (${run.head_sha} is not in this commit's history)`,
+          );
+          continue;
+        }
         // The gate code that ran, hashed here: a run's record is its own word.
         const ran = await hashAt(run.head_sha);
         if (ran !== hash) {
@@ -291,6 +317,22 @@ export function hashOfCommit(sha, { cwd } = {}) {
   );
 }
 
+/** Whether `sha` is in `of`'s history in the local clone; false for a sha it
+ * cannot read, or anything not a full sha. */
+export function ancestorOf(sha, of, { cwd } = {}) {
+  if (!/^[0-9a-f]{40}$/.test(sha ?? "") || !/^[0-9a-f]{40}$/.test(of ?? ""))
+    return false;
+  try {
+    execFileSync("git", ["merge-base", "--is-ancestor", sha, of], {
+      cwd,
+      stdio: "ignore",
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** A commit's tree from the local clone (release-gates.yml fetches every
  * branch's history), or null when the clone lacks it. */
 function localTree(sha) {
@@ -318,6 +360,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         log: (line) => console.error(line),
         treeOf: localTree,
         hashAt: async (sha) => hashOfCommit(sha),
+        isAncestor: async (head) => ancestorOf(head, sha),
         listRuns: async ({ days, runs }) => {
           const since = new Date(Date.now() - days * 86400000)
             .toISOString()

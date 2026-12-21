@@ -284,8 +284,10 @@ jobs:
       # A gate reused from a run of the same tree ran no job here, so its
       # roll-up check run, which a landing reads on the release branch's tip
       # (merge-when-green.mjs GATE_CHECKS), is posted on this commit with the
-      # reused result and that run's link.
+      # reused result and that run's link. Off main only: on main the marks
+      # are the record, and nothing reads these.
       - name: Post the reused gates' roll-ups
+        if: ${{ github.ref != 'refs/heads/main' }}
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ needs.reuse.outputs.sha }}
