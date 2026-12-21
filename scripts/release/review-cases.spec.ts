@@ -2,7 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -50,15 +56,19 @@ describe("a CRLF checkout", () => {
   // front matter then failed to match and every field read as missing.
   it("reads the repository's cases as it reads them with LF", () => {
     const dir = mkdtempSync(join(tmpdir(), "review-cases-crlf-"));
-    for (const f of readdirSync(CASES_DIR).filter((f) => f.endsWith(".md")))
-      writeFileSync(
-        join(dir, f),
-        readFileSync(join(CASES_DIR, f), "utf8").replace(/\r?\n/g, "\r\n"),
-      );
-    const crlf = loadCases(dir);
-    expect(crlf.length).toBeGreaterThan(0);
-    expect(crlf.filter((c) => c.errors.length)).toEqual([]);
-    expect(crlf).toEqual(loadCases());
+    try {
+      for (const f of readdirSync(CASES_DIR).filter((f) => f.endsWith(".md")))
+        writeFileSync(
+          join(dir, f),
+          readFileSync(join(CASES_DIR, f), "utf8").replace(/\r?\n/g, "\r\n"),
+        );
+      const crlf = loadCases(dir);
+      expect(crlf.length).toBeGreaterThan(0);
+      expect(crlf.filter((c) => c.errors.length)).toEqual([]);
+      expect(crlf).toEqual(loadCases());
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
