@@ -966,29 +966,6 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: value(null),
       },
    ],
-   "sync.sourcesDir": [
-      { name: "unset", expect: value(null) },
-      {
-         name: "in the file fails",
-         file: { sync: { sourcesDir: "/ops/sources" } },
-         expect: fails("it is a variable or a flag only"),
-      },
-      {
-         name: "PUBLISHER_SYNC_SOURCES_DIR",
-         env: { PUBLISHER_SYNC_SOURCES_DIR: "/ops/sources" },
-         expect: value("/ops/sources"),
-      },
-      {
-         name: "the flag",
-         argv: ["--sync-sources-dir", "/ops/sources"],
-         expect: value("/ops/sources"),
-      },
-      {
-         name: "blank",
-         env: { PUBLISHER_SYNC_SOURCES_DIR: "" },
-         expect: value(null),
-      },
-   ],
    "sync.stagingMaxBytes": [
       { name: "unset is 20 GiB", expect: value(21_474_836_480) },
       {

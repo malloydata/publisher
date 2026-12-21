@@ -161,7 +161,7 @@ function startRelay(args: string[], env: Record<string, string>): Relay {
 
 const REQUEST = JSON.stringify({
    runId: "run-1",
-   protocol: 2,
+   protocol: 3,
    // The names the host really sends, so a change of its prefix fails here.
    secrets: secretVariables({ token: "s0" }).names,
 });
@@ -217,7 +217,7 @@ describe.skipIf(process.platform === "win32")("dlt_relay", () => {
       const relay = startRelay([supervisor.socketPath], {});
       send(relay, REQUEST);
       await supervisor.linesArrived(2);
-      supervisor.send('{"type":"started","version":2}\n');
+      supervisor.send('{"type":"started","version":3}\n');
       await relay.stdoutArrived("started");
       // Stdin is closed and the supervisor has answered: the relay still waits for the socket's EOF.
       expect(relay.exited()).toBe(false);
@@ -225,7 +225,7 @@ describe.skipIf(process.platform === "win32")("dlt_relay", () => {
       supervisor.end();
       expect(await relay.exit).toBe(0);
       expect(relay.stdout()).toBe(
-         '{"type":"started","version":2}\n{"type":"finished","outcome":"done"}\n',
+         '{"type":"started","version":3}\n{"type":"finished","outcome":"done"}\n',
       );
    });
 

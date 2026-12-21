@@ -7,6 +7,7 @@
 import fs from "fs";
 import path from "path";
 import {
+   CODE_VERSION,
    emit,
    parseArgs,
    PROTOCOL,
@@ -87,7 +88,7 @@ async function run(peer: Peer): Promise<void> {
    if (seen) {
       fs.appendFileSync(
          seen,
-         `${JSON.stringify({ dir: input.staging.dir, entries: fs.readdirSync(input.staging.dir), sources: fs.readdirSync(input.sources.dir) })}\n`,
+         `${JSON.stringify({ dir: input.staging.dir, entries: fs.readdirSync(input.staging.dir) })}\n`,
       );
    }
    const scenario = JSON.parse(
@@ -119,6 +120,7 @@ async function run(peer: Peer): Promise<void> {
       emit(peer, {
          type: "planned",
          stream: plan.plannedAs ?? stream.name,
+         codeVersion: CODE_VERSION,
          ...plan.planned,
          ranges,
       });

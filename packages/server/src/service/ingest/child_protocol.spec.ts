@@ -9,6 +9,7 @@ import {
    CHILD_CODE,
    CHILD_MESSAGES,
    CHILD_PROTOCOL,
+   CODE_VERSION,
    HOST_MESSAGES,
    secretVariables,
    ChildProtocolViolation,
@@ -37,11 +38,13 @@ const STREAMS: RunInputStream[] = [
 const line = (event: Record<string, unknown>) => JSON.stringify(event);
 const parseOne = (event: Record<string, unknown>) =>
    parseRunEvent(line(event), STREAMS);
+const CODE_VERSION_OF_THE_RUN = "ab".repeat(32);
 const planned = (
    extra: Record<string, unknown> = {},
 ): Record<string, unknown> => ({
    type: "planned",
    stream: "orders",
+   codeVersion: CODE_VERSION_OF_THE_RUN,
    mode: "merge",
    cursor: "updated_at",
    key: ["id"],
@@ -51,9 +54,9 @@ const planned = (
 
 describe("parseRunEvent", () => {
    it("reads each event and drops fields it does not know", () => {
-      expect(parseOne({ type: "started", version: 2, build: "x" })).toEqual({
+      expect(parseOne({ type: "started", version: 3, build: "x" })).toEqual({
          type: "started",
-         version: 2,
+         version: 3,
       });
       expect(parseOne(planned({ surprise: true }))).toEqual(
          planned() as RunEvent,
@@ -242,7 +245,7 @@ describe("parseRunEvent", () => {
 
    it("refuses an event that carries a message, whatever its type, and keeps detail out of the event", () => {
       for (const event of [
-         { type: "started", version: 2, message: "hi" },
+         { type: "started", version: 3, message: "hi" },
          { type: "progress", message: "50%" },
          { type: "node", message: "model.x" },
          { type: "finished", outcome: "done", message: "ok" },
@@ -435,6 +438,27 @@ describe("parseRunEvent", () => {
       ).toMatchObject({ mode: "replace", key: ["id"] });
    });
 
+   it("passes a planned's codeVersion through, and refuses a planned without one or with anything but the digest", () => {
+      expect(parseOne(planned())).toMatchObject({
+         type: "planned",
+         codeVersion: CODE_VERSION_OF_THE_RUN,
+      });
+      for (const bad of [
+         planned({ codeVersion: undefined }),
+         planned({ codeVersion: null }),
+         planned({ codeVersion: 7 }),
+         planned({ codeVersion: "" }),
+         planned({ codeVersion: "AB".repeat(32) }),
+         planned({ codeVersion: "ab".repeat(31) }),
+         planned({ codeVersion: "a row of the source's data" }),
+      ]) {
+         expect(() => parseOne(bad)).toThrow(PlanViolation);
+      }
+      expect(() =>
+         parseRunEvent(line(planned()), STREAMS, [CODE_VERSION_OF_THE_RUN]),
+      ).toThrow(PlanViolation);
+   });
+
    it("accepts a child code only in the grammar, and never reads its text", () => {
       for (const code of [
          "credential-rejected",
@@ -517,9 +541,13 @@ describe("mapChildCode", () => {
       expect(mapChildCode("staging-full")).toBe("ingest-staging-full");
       expect(mapChildCode("stream-too-large")).toBe("ingest-stream-too-large");
       expect(mapChildCode("config-rejected")).toBe("ingest-config-rejected");
+      expect(mapChildCode("source-unavailable")).toBe(
+         "ingest-source-unavailable",
+      );
       // A child cannot claim a code only the host decides.
       for (const hostOnly of [
-         "ingest-sources-too-large",
+         "ingest-plan-rejected",
+         "ingest-source-unavailable",
          "ingest-staging-full",
          "ingest-type-mismatch",
          "ingest-config-rejected",
@@ -550,11 +578,37 @@ describe("mapChildCode", () => {
       });
    });
 
+   it("lands a child's source-unavailable as ingest-source-unavailable, with the host's own message, whether the stream or the run fails", () => {
+      const message = "The runner cannot provide the source.";
+      expect(CHILD_MESSAGES["ingest-source-unavailable"]).toBe(message);
+      expect(
+         parseOne({
+            type: "finished",
+            outcome: "failed",
+            code: "source-unavailable",
+         }),
+      ).toEqual({
+         type: "finished",
+         outcome: "failed",
+         code: "ingest-source-unavailable",
+         message,
+      });
+      expect(
+         parseOne({
+            type: "stream_failed",
+            stream: "orders",
+            range: null,
+            code: "source-unavailable",
+         }),
+      ).toMatchObject({ code: "ingest-source-unavailable", message });
+   });
+
    it("has a fixed message for every code it can return", () => {
       for (const code of [
          "ingest-config-rejected",
          "ingest-credential-rejected",
          "ingest-source-error",
+         "ingest-source-unavailable",
          "ingest-staging-full",
          "ingest-stream-too-large",
          "ingest-stream-unknown",
@@ -573,7 +627,7 @@ describe("docs/dlt-child-protocol.yaml", () => {
       ),
    );
 
-   it("is an OpenAPI 3.1 document at protocol 2", () => {
+   it("is an OpenAPI 3.1 document at protocol 3", () => {
       expect(doc.openapi).toMatch(/^3\.1/);
       expect(doc.info.version).toBe(String(CHILD_PROTOCOL));
       expect(doc.components.schemas.RunInput.properties.protocol.const).toBe(
@@ -617,6 +671,12 @@ describe("docs/dlt-child-protocol.yaml", () => {
       expect(doc.components.schemas.ChildCode.pattern).toBe(CHILD_CODE.source);
    });
 
+   it("requires the planned codeVersion in the digest's grammar", () => {
+      const planned = doc.components.schemas.PlannedEvent;
+      expect(planned.required).toContain("codeVersion");
+      expect(planned.properties.codeVersion.pattern).toBe(CODE_VERSION.source);
+   });
+
    it("requires staging.maxBytes", () => {
       expect(
          doc.components.schemas.RunInput.properties.staging.required,
@@ -636,7 +696,6 @@ describe("docs/dlt-child-protocol.yaml", () => {
             "secrets",
             "settings",
             "source",
-            "sources",
             "staging",
             "streams",
          ].sort(),

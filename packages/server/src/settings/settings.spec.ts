@@ -95,7 +95,6 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "query.metadataEnabled": "PUBLISHER_QUERY_METADATA_ENABLED",
    "snowflake.applicationName": "PUBLISHER_SNOWFLAKE_APPLICATION_NAME",
    "sync.command": "PUBLISHER_SYNC_COMMAND",
-   "sync.sourcesDir": "PUBLISHER_SYNC_SOURCES_DIR",
    "sync.stagingMaxBytes": "PUBLISHER_SYNC_STAGING_MAX_BYTES",
    "sync.workDir": "PUBLISHER_SYNC_WORK_DIR",
    "memory.maxBytes": "PUBLISHER_MEMORY_MAX_BYTES",
@@ -1398,15 +1397,10 @@ describe("step 1's rules, refused from step 3", () => {
       });
    });
 
-   it("refuses every sync setting in the file, says so, and reads sync.sourcesDir from a variable or a flag", () => {
+   it("refuses every sync setting in the file and says so", () => {
       const names = {
          command: ["PUBLISHER_SYNC_COMMAND", "--sync-command", ["uv"]],
          workDir: ["PUBLISHER_SYNC_WORK_DIR", "--sync-work-dir", "/w"],
-         sourcesDir: [
-            "PUBLISHER_SYNC_SOURCES_DIR",
-            "--sync-sources-dir",
-            "/evil",
-         ],
          stagingMaxBytes: [
             "PUBLISHER_SYNC_STAGING_MAX_BYTES",
             "--sync-staging-max-bytes",
@@ -1422,12 +1416,6 @@ describe("step 1's rules, refused from step 3", () => {
             `it is never read from a config file, so it is a variable or a flag only (${variable}, ${flag}).`,
          );
       }
-      withSettings({ env: { PUBLISHER_SYNC_SOURCES_DIR: "/ops/src" } }, () => {
-         expect(settings.get("sync.sourcesDir")).toBe("/ops/src");
-      });
-      withSettings({ argv: ["--sync-sources-dir", "/ops/src"] }, () => {
-         expect(settings.get("sync.sourcesDir")).toBe("/ops/src");
-      });
    });
 
    it("leaves a structured setting's own keys to its parser", () => {

@@ -2000,7 +2000,6 @@ export const SERVER_VALUE_FLAGS = new Set([
    "--logs-retention-days",
    "--duckdb-threads",
    "--sync-command",
-   "--sync-sources-dir",
    "--sync-staging-max-bytes",
    "--sync-work-dir",
    "--duckdb-sessions-per-destination",

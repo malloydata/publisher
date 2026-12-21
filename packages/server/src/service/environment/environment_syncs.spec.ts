@@ -1593,8 +1593,10 @@ describe("a sync's secrets and fields", () => {
    });
 });
 
-describe("a sync's source is a built-in or a file named without a path, checked for its shape alone", () => {
+describe("a sync's source is a built-in, checked for its shape alone", () => {
    const refused = [
+      "orders.py:source",
+      "other.py:source",
       "/etc/cron.d/x.py:f",
       "../x.py:f",
       "sub/orders.py:source",
@@ -1603,77 +1605,41 @@ describe("a sync's source is a built-in or a file named without a path, checked 
       "orders:source",
       "builtin:../x",
       "builtin:Url",
+      "builtin:",
       "x..py:f",
    ];
-   const sourcesDir = { PUBLISHER_SYNC_SOURCES_DIR: "/ops/sources" };
 
-   for (const env of [{}, sourcesDir]) {
-      const label = Object.keys(env).length === 0 ? "unset" : "set";
-      it(`refuses a path on an environment push, with sync.sourcesDir ${label}`, async () => {
-         const current = await openStore(env);
-         for (const source of refused) {
-            await expect(
-               add(current, [{ name: "orders", source }]),
-            ).rejects.toThrow(/`source`.*must be `builtin:<name>`/);
-         }
-         expect(await connectionRows(current)).toEqual([]);
-         await add(current);
-         for (const source of refused) {
-            await expect(
-               push(current, [{ name: "orders", source }]),
-            ).rejects.toThrow(/`source`.*must be `builtin:<name>`/);
-         }
-         expect(await current.syncs.get(ENV, "orders")).toBeNull();
-      });
-   }
-
-   it("accepts a built-in with sync.sourcesDir unset", async () => {
+   it("refuses a file source, and a path, on an environment push", async () => {
       const current = await openStore();
-      await add(current, [
-         { name: "orders", source: "builtin:url", package: "shop" },
-      ]);
+      for (const source of refused) {
+         await expect(
+            add(current, [{ name: "orders", source }]),
+         ).rejects.toThrow(/`source`.*must be `builtin:<name>`/);
+      }
+      expect(await connectionRows(current)).toEqual([]);
+      await add(current);
+      for (const source of refused) {
+         await expect(
+            push(current, [{ name: "orders", source }]),
+         ).rejects.toThrow(/`source`.*must be `builtin:<name>`/);
+      }
+      expect(await current.syncs.get(ENV, "orders")).toBeNull();
+   });
+
+   it("accepts a built-in on a create and on a push that changes it", async () => {
+      const current = await openStore();
+      const sync = { name: "orders", source: "builtin:url", package: "shop" };
+      await add(current, [sync]);
       expect((await current.syncs.get(ENV, "orders"))?.source).toBe(
          "builtin:url",
       );
+      await push(current, [{ ...sync, source: "builtin:acme_billing" }]);
+      expect((await current.syncs.get(ENV, "orders"))?.source).toBe(
+         "builtin:acme_billing",
+      );
    });
 
-   for (const env of [{}, sourcesDir]) {
-      const label = Object.keys(env).length === 0 ? "unset" : "set";
-      it(`accepts a file source on a create, a push and a config load, with sync.sourcesDir ${label}, and warns of nothing`, async () => {
-         const current = await openStore(env);
-         const sync = {
-            name: "orders",
-            source: "orders.py:source",
-            package: "shop",
-         };
-         const warn = spyOn(logger, "warn").mockImplementation(
-            (() => logger) as never,
-         );
-         try {
-            await add(current, [sync]);
-            expect((await current.syncs.get(ENV, "orders"))?.source).toBe(
-               "orders.py:source",
-            );
-            await push(current, [{ ...sync, source: "other.py:source" }]);
-            expect((await current.syncs.get(ENV, "orders"))?.source).toBe(
-               "other.py:source",
-            );
-            await current.addEnvironment(
-               { name: "booted", connections: [lake()], syncs: [sync] },
-               true,
-            );
-            expect(
-               warn.mock.calls.filter((args) =>
-                  mentions(args, "sync.sourcesDir"),
-               ),
-            ).toEqual([]);
-         } finally {
-            warn.mockRestore();
-         }
-      });
-   }
-
-   it("refuses a path at boot too: the shape check runs on every path", async () => {
+   it("refuses a file source at boot too: the shape check runs on every path", async () => {
       const current = await openStore();
       await expect(
          current.addEnvironment(
@@ -1681,7 +1647,11 @@ describe("a sync's source is a built-in or a file named without a path, checked 
                name: "other",
                connections: [lake()],
                syncs: [
-                  { name: "orders", source: "../x.py:f", package: "shop" },
+                  {
+                     name: "orders",
+                     source: "orders.py:source",
+                     package: "shop",
+                  },
                ],
             },
             true,
@@ -2080,7 +2050,7 @@ describe("?dryRun=true on an environment write", () => {
       expect(await connectionRows(current)).toEqual([]);
    });
 
-   it("accepts a file source on a dry run with no sync.sourcesDir, as the write does, and a path is still a 400", async () => {
+   it("accepts a built-in on a dry run, and a file source is still a 400", async () => {
       const current = await openStore();
       await add(current);
       const send = (source: string) =>
@@ -2090,10 +2060,10 @@ describe("?dryRun=true on an environment write", () => {
                name: ENV,
                syncs: [{ name: "orders", source, package: "shop" }],
             });
-      const ok = await send("orders.py:source");
+      const ok = await send("builtin:url");
       expect(ok.status).toBe(200);
-      expect(ok.body.syncs[0].source).toBe("orders.py:source");
-      const bad = await send("sub/orders.py:source");
+      expect(ok.body.syncs[0].source).toBe("builtin:url");
+      const bad = await send("orders.py:source");
       expect(bad.status).toBe(400);
       expect(bad.body.reason).toBe("SYNC_INVALID");
       expect(bad.body.sync).toEqual({ name: "orders", field: "source" });

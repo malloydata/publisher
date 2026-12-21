@@ -23,7 +23,7 @@ import {
    UNSAFE_KEYS,
 } from "../connections/connection_public_view";
 import { RESERVED_DUCKDB_CATALOG_NAMES } from "../core/reserved_catalog_names";
-import { SYNC_NAME, SYNC_SOURCE_BUILTIN, SYNC_SOURCE_FILE } from "./sync_names";
+import { SYNC_NAME, SYNC_SOURCE_BUILTIN } from "./sync_names";
 
 type ApiSync = components["schemas"]["Sync"];
 
@@ -83,12 +83,11 @@ function assertSyncName(name: unknown): string {
    return name;
 }
 
-/** A built-in, or a file named without a path: the shape alone, since whether the file exists is for the run to find, on the server that runs it. */
+/** The shape alone: whether the runner provides the source is for the run to find, on the server that runs it. */
 function assertSyncSource(source: string, name: string) {
-   if (SYNC_SOURCE_BUILTIN.test(source) || SYNC_SOURCE_FILE.test(source))
-      return;
+   if (SYNC_SOURCE_BUILTIN.test(source)) return;
    throw new SyncInvalidError(
-      `Sync "${name}": \`source\` ${JSON.stringify(source)} must be \`builtin:<name>\` or \`<name>.py:<function>\`, with no path (${SYNC_SOURCE_BUILTIN.source} or ${SYNC_SOURCE_FILE.source}).`,
+      `Sync "${name}": \`source\` ${JSON.stringify(source)} must be \`builtin:<name>\` (${SYNC_SOURCE_BUILTIN.source}).`,
       { name, field: "source" },
    );
 }

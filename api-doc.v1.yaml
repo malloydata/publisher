@@ -6266,13 +6266,13 @@ components:
         source:
           type: string
           minLength: 1
-          pattern: "^(builtin:[a-z][a-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*\\.py:[A-Za-z_][A-Za-z0-9_]*)$"
+          pattern: "^builtin:[a-z][a-z0-9_]*$"
           description: >
             The dlt source the sync reads: `builtin:<name>`, a source the dlt
-            child ships, or `<name>.py:<function>`, a Python source in the
-            operator's `sync.sourcesDir`. A path is refused with 400
-            `INVALID_REQUEST`; whether the file exists is checked when a run
-            reads it, never at the write. A write may change it, and the stored sync takes the new one,
+            child's environment provides (one it ships, or one an installed
+            package registers). Any other form, a file or a path included, is
+            refused with 400 `INVALID_REQUEST`; whether the runner provides
+            the name is checked when a run reads it, never at the write. A write may change it, and the stored sync takes the new one,
             with none of the stored secrets unless the entry sends them again.
         package:
           type: string

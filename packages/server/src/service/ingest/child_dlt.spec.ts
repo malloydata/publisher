@@ -47,7 +47,7 @@ function childAvailable(): boolean {
    if (probe.error) return false;
    const started =
       probe.status === 0 &&
-      probe.stdout.startsWith('{"type":"started","version":2}');
+      probe.stdout.startsWith('{"type":"started","version":3}');
    if (!started) {
       console.warn(
          "child_dlt.spec.ts is skipped: `uv run` could not start the dlt child",
@@ -79,17 +79,31 @@ def shop(count: int = 12):
     return orders, products
 `;
 
+/** `shop` as an operator's installed package, laid out as an installer leaves it, by the builder the child's own tests use. */
+function installShop(site: string): void {
+   const done = spawnSync(
+      "python3",
+      [
+         "-c",
+         "import sys\nfrom pathlib import Path\nfrom source_mocks.installed import install\ninstall(Path(sys.argv[1]), 'shop_dlt', '1', {'shop': sys.argv[2]}, {'shop_mod': sys.stdin.read()})",
+         site,
+         "shop_mod:shop",
+      ],
+      { cwd: path.dirname(SCRIPT), input: SHOP, encoding: "utf8" },
+   );
+   if (done.status !== 0) throw new Error(`install failed: ${done.stderr}`);
+}
+
 let scratch: string;
 let restore: () => void = () => undefined;
 
 beforeAll(() => {
    scratch = fs.mkdtempSync(path.join(os.tmpdir(), "ingest-dlt-"));
-   fs.mkdirSync(path.join(scratch, "sources"));
    // The host makes the run's two directories: what the child stages, and dlt's own files.
    fs.mkdirSync(path.join(scratch, "staging"));
    fs.mkdirSync(path.join(scratch, "staging", "out"));
    fs.mkdirSync(path.join(scratch, "staging", "dlt"));
-   fs.writeFileSync(path.join(scratch, "sources", "shop.py"), SHOP);
+   installShop(path.join(scratch, "site"));
 });
 // Shutdown in another spec file latches the process-wide gate closed.
 beforeEach(() => reopenChildRunsForTests());
@@ -131,10 +145,9 @@ function inputFor(overrides: Partial<RunRequest> = {}): RunRequest {
       protocol: CHILD_PROTOCOL,
       network: "any",
       planOnly: false,
-      source: "shop.py:shop",
+      source: "builtin:shop",
       settings: {},
-      secrets: { token: "SEKRET-VALUE" },
-      sources: { dir: path.join(scratch, "sources") },
+      secrets: {},
       staging: { dir: path.join(scratch, "staging"), maxBytes: 1 << 30 },
       streams: [orders(), products()],
       ...overrides,
@@ -145,7 +158,17 @@ async function run(
    input: RunRequest,
 ): Promise<{ outcome: ChildOutcome; events: RunEvent[] }> {
    restore = installSettings({
-      argv: syncFlags({ command: ["uv", "run", SCRIPT, "sync"] }),
+      // The child finds the source through its own `PYTHONPATH`, which Publisher's environment allowlist never carries.
+      argv: syncFlags({
+         command: [
+            "env",
+            `PYTHONPATH=${path.join(scratch, "site")}`,
+            "uv",
+            "run",
+            SCRIPT,
+            "sync",
+         ],
+      }),
    }).restore;
    const events: RunEvent[] = [];
    const outcome = await runChild(input, {
@@ -174,6 +197,9 @@ describe.skipIf(!childAvailable())("the host against the dlt child", () => {
          key: ["id"],
       });
       expect(first.type === "planned" && first.ranges).toHaveLength(8);
+      expect(first.type === "planned" && first.codeVersion).toMatch(
+         /^[0-9a-f]{64}$/,
+      );
       expect(second).toMatchObject({
          stream: "products",
          mode: "replace",
@@ -211,7 +237,7 @@ describe.skipIf(!childAvailable())("the host against the dlt child", () => {
       }
    });
 
-   it("maps the child's codes to the host's: an unknown stream and a source outside sources.dir", async () => {
+   it("maps the child's codes to the host's: an unknown stream, a source the runner lacks, and a source that is not a built-in", async () => {
       const unknown = await run(
          inputFor({ streams: [stream("ghost", [["id", "number"]])] }),
       );
@@ -224,10 +250,16 @@ describe.skipIf(!childAvailable())("the host against the dlt child", () => {
          message: "The source has no such stream.",
       });
       restore();
-      const outside = await run(inputFor({ source: "../shop.py:shop" }));
-      expect(outside.outcome).toEqual({
+      const lacking = await run(inputFor({ source: "builtin:ghost" }));
+      expect(lacking.outcome).toEqual({
          kind: "failed",
-         code: "ingest-source-error",
+         code: "ingest-source-unavailable",
+      });
+      restore();
+      const file = await run(inputFor({ source: "shop.py:shop" }));
+      expect(file.outcome).toEqual({
+         kind: "failed",
+         code: "ingest-config-rejected",
       });
    });
 });

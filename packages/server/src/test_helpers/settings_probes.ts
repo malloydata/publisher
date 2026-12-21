@@ -183,7 +183,6 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       laneSettingsSQL("metadata", "probe", undefined),
    "snowflake.applicationName": () => getSnowflakeApplicationName(),
    "sync.command": () => settings.get("sync.command") ?? null,
-   "sync.sourcesDir": () => settings.get("sync.sourcesDir") ?? null,
    "sync.stagingMaxBytes": () => settings.get("sync.stagingMaxBytes"),
    // The default resolves against the process's cwd, so it is shown relative to it.
    "sync.workDir": () =>

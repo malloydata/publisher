@@ -5,7 +5,7 @@ import { describe, expect, it } from "bun:test";
 import { readFileSync } from "fs";
 import { resolve } from "path";
 import { parse } from "yaml";
-import { SYNC_NAME, SYNC_SOURCE_BUILTIN, SYNC_SOURCE_FILE } from "./sync_names";
+import { SYNC_NAME, SYNC_SOURCE_BUILTIN } from "./sync_names";
 import { RESERVED_SYNC_NAMES } from "./sync_service";
 
 /** The sync-name rule is Publisher's and is pinned by literal: a sync name is its lake schema, so narrowing the rule breaks a host's existing syncs. */
@@ -32,9 +32,7 @@ describe("the sync name rules", () => {
 
 /** The `source` grammar the specs publish is the one the server applies. */
 describe("the sync source grammar and the API specs'", () => {
-   const inner = (re: RegExp) =>
-      re.source.replace(/^\^/, "").replace(/\$$/, "");
-   const expected = `^(${inner(SYNC_SOURCE_BUILTIN)}|${inner(SYNC_SOURCE_FILE)})$`;
+   const expected = SYNC_SOURCE_BUILTIN.source;
 
    for (const file of ["api-doc.yaml", "api-doc.v1.yaml"]) {
       it(`is the pattern of Sync.source in ${file}`, () => {

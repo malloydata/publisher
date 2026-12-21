@@ -38,8 +38,8 @@ Declared public files (`MODULE_PUBLIC` in `packages/server/module_public.mjs`):
   `createSyncSchemas`. Called by `service/environment/environment.ts`:
   `landSyncs` creates the schemas, and `syncSchemasIn` names the schemas an
   admin write must refuse because a sync owns them.
-- [`sync_names.ts`](./sync_names.ts): `SYNC_NAME`, `SYNC_SOURCE_BUILTIN` and
-  `SYNC_SOURCE_FILE`, the name and `source` patterns. `ingest/work_dir.ts` reads them.
+- [`sync_names.ts`](./sync_names.ts): `SYNC_NAME` and `SYNC_SOURCE_BUILTIN`, the
+  name and `source` patterns. `ingest/work_dir.ts` reads `SYNC_NAME`.
 
 ## Domain model
 
@@ -47,7 +47,7 @@ Declared public files (`MODULE_PUBLIC` in `packages/server/module_public.mjs`):
 (environment, name). The name is the lake schema the sync's streams land in,
 so it matches `SYNC_NAME` and is not one of `RESERVED_SYNC_NAMES` (DuckDB's
 reserved catalog names plus `materialized` and `staging`). `source` must be
-`builtin:<name>` today; a file source is refused. `package` is stored but
+`builtin:<name>`; a file source is refused. `package` is stored but
 nothing reads it yet.
 
 **Secrets are write-only.** A read returns a sync without its `secrets`.

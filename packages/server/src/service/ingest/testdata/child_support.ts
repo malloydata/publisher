@@ -90,4 +90,7 @@ function peerOver(
 export const emit = (peer: Peer, event: Record<string, unknown>) =>
    peer.write(`${JSON.stringify(event)}\n`);
 
-export const PROTOCOL = { type: "started", version: 2 };
+export const PROTOCOL = { type: "started", version: 3 };
+
+/** A `planned`'s `codeVersion`: a sha256 digest, as the host requires. */
+export const CODE_VERSION = "ab".repeat(32);

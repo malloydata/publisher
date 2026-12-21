@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // Breaks the protocol in the way its first argument names, then exits.
-import { emit, PROTOCOL, stdioPeer } from "./child_support";
+import { CODE_VERSION, emit, PROTOCOL, stdioPeer } from "./child_support";
 
 const mode = process.argv[2];
 const peer = stdioPeer();
@@ -10,6 +10,7 @@ const peer = stdioPeer();
 const planned = (stream: string, extra: Record<string, unknown> = {}) => ({
    type: "planned",
    stream,
+   codeVersion: CODE_VERSION,
    mode: "merge",
    cursor: "updated_at",
    key: ["id"],

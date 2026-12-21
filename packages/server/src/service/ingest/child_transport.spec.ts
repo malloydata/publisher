@@ -23,6 +23,7 @@ import {
    type RunEvent,
    type RunRequest,
 } from "./child_protocol";
+import { CODE_VERSION } from "./testdata/child_support";
 import {
    assertSyncConfig,
    ChildRuns,
@@ -74,10 +75,9 @@ function inputFor(overrides: Partial<RunRequest> = {}): RunRequest {
       protocol: CHILD_PROTOCOL,
       network: "any",
       planOnly: false,
-      source: "stripe.py:charges",
+      source: "builtin:charges",
       settings: {},
       secrets: { api_key: "SEKRET-VALUE" },
-      sources: { dir: "/sources" },
       staging: { dir: path.join(scratch, "staging"), maxBytes: 1 << 30 },
       streams: [
          {
@@ -366,6 +366,7 @@ describe("runChild over a command", () => {
          {
             type: "planned",
             stream: "orders",
+            codeVersion: CODE_VERSION,
             mode: "merge",
             cursor: "updated_at",
             key: ["id"],
@@ -439,11 +440,14 @@ describe("runChild over a command", () => {
    it("hands the child only the allowlisted environment, and its input on one line", async () => {
       const out = scratchFile("env.json");
       useScript(
-         `const l=require("fs");let b="";process.stdin.on("data",d=>{b+=d;if(b.includes("\\n")){l.writeFileSync(${JSON.stringify(out)},JSON.stringify({env:process.env,input:b}));process.stdout.write(JSON.stringify({type:"started",version:2})+"\\n"+JSON.stringify({type:"finished",outcome:"done"})+"\\n");}});`,
+         `const l=require("fs");let b="";process.stdin.on("data",d=>{b+=d;if(b.includes("\\n")){l.writeFileSync(${JSON.stringify(out)},JSON.stringify({env:process.env,input:b}));process.stdout.write(JSON.stringify({type:"started",version:3})+"\\n"+JSON.stringify({type:"finished",outcome:"done"})+"\\n");}});`,
       );
       const previous = process.env.PUBLISHER_TEST_LEAK;
       const previousHome = process.env.HOME;
+      const previousPath = process.env.PYTHONPATH;
       process.env.PUBLISHER_TEST_LEAK = "leaked";
+      // A source the child imports must come from a package it is installed in, never from a directory Publisher's own environment names.
+      process.env.PYTHONPATH = "/ops/sources";
       process.env.HOME = "/home/fixture";
       try {
          const { outcome } = await run();
@@ -451,10 +455,13 @@ describe("runChild over a command", () => {
       } finally {
          if (previous === undefined) delete process.env.PUBLISHER_TEST_LEAK;
          else process.env.PUBLISHER_TEST_LEAK = previous;
+         if (previousPath === undefined) delete process.env.PYTHONPATH;
+         else process.env.PYTHONPATH = previousPath;
          process.env.HOME = previousHome;
       }
       const seen = JSON.parse(fs.readFileSync(out, "utf8"));
       expect(seen.env.PUBLISHER_TEST_LEAK).toBeUndefined();
+      expect(seen.env.PYTHONPATH).toBeUndefined();
       expect(seen.env.HOME).toBe("/home/fixture");
       expect(Object.keys(seen.env).sort()).toEqual(
          Object.keys(seen.env)
@@ -480,7 +487,7 @@ describe("runChild over a command", () => {
       expect(seen.input.endsWith("\n")).toBe(true);
       expect(JSON.parse(seen.input)).toMatchObject({
          runId: "run-1",
-         protocol: 2,
+         protocol: 3,
          secrets: { api_key: "DLT_SECRET_0" },
       });
    });
@@ -546,7 +553,7 @@ describe("runChild over a command", () => {
       async (network) => {
          const out = scratchFile(`network-${network}.json`);
          useScript(
-            `const l=require("fs");let b="";process.stdin.on("data",d=>{b+=d;if(b.includes("\\n")){l.writeFileSync(${JSON.stringify(out)},b);process.stdout.write(JSON.stringify({type:"started",version:2})+"\\n"+JSON.stringify({type:"finished",outcome:"done"})+"\\n");}});`,
+            `const l=require("fs");let b="";process.stdin.on("data",d=>{b+=d;if(b.includes("\\n")){l.writeFileSync(${JSON.stringify(out)},b);process.stdout.write(JSON.stringify({type:"started",version:3})+"\\n"+JSON.stringify({type:"finished",outcome:"done"})+"\\n");}});`,
          );
          const { outcome } = await run(inputFor({ network }));
          expect(outcome).toEqual({ kind: "done" });

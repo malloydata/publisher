@@ -30,7 +30,7 @@ What the files export:
 - [`child_transport.ts`](./child_transport.ts): `runChild`, `ChildRuns`,
   `killChildren`, `assertSyncConfig`.
 - [`work_dir.ts`](./work_dir.ts): `prepareWorkDir`, `createRunDirs`,
-  `removeRunDirs`, `claimStagedObject`, `copySources`, `resolveSourceFile`.
+  `removeRunDirs`, `claimStagedObject`.
 - [`dlt_relay.ts`](./dlt_relay.ts): a standalone script, built to
   `dist/dlt_relay.mjs`, never imported.
 
@@ -49,9 +49,8 @@ and an event field that holds one is refused.
 `syncChild` lock): a child, the handling of its events and its leave finish
 before the next starts. `killChildren` closes it at shutdown.
 
-**Directories.** Each run has a sources copy the child reads, a staging
-directory it writes, and a host directory it cannot reach, all under
-`sync.workDir`. A staged object is claimed by the host before it is read.
+**Directories.** Each run has a staging directory the child writes and a host
+directory it cannot reach, both under `sync.workDir`. A staged object is claimed by the host before it is read.
 
 ## Architecture
 
@@ -59,7 +58,7 @@ directory it writes, and a host directory it cannot reach, all under
 | -------------------------------------------- | -------------------------------------------------------- |
 | [`child_protocol.ts`](./child_protocol.ts)   | Request and event types, parsing, mapped codes, messages |
 | [`child_transport.ts`](./child_transport.ts) | Spawning the child, framing, cancel, `ChildRuns`         |
-| [`work_dir.ts`](./work_dir.ts)               | Run directories, staged-object claims, sources copy      |
+| [`work_dir.ts`](./work_dir.ts)               | Run directories and staged-object claims         |
 | [`dlt_relay.ts`](./dlt_relay.ts)             | The relay script; imports only `node:net`                |
 | `testdata/`                                  | Fake children the specs run                              |
 

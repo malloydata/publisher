@@ -3,10 +3,13 @@
 
 import { redactSecrets } from "../../redaction";
 
-// The dlt child's wire contract, protocol 2 (docs/dlt-child-protocol.yaml): one RunInput line to the child, RunEvent lines back, each a JSON object with a `type` (docs/external-pipelines.md §2: `started`, `progress`, `node` and `finished` are shared; `planned`, `range_complete` and `stream_failed` are dlt's own).
+// The dlt child's wire contract, protocol 3 (docs/dlt-child-protocol.yaml): one RunInput line to the child, RunEvent lines back, each a JSON object with a `type` (docs/external-pipelines.md §2: `started`, `progress`, `node` and `finished` are shared; `planned`, `range_complete` and `stream_failed` are dlt's own).
 
-/** Bumped when a child that speaks the last version would misread a request: secrets by name made a protocol 1 child take a name for a value. */
-export const CHILD_PROTOCOL = 2;
+/** Bumped when a child that speaks the last version would misread a request: secrets by name made a protocol 1 child take a name for a value, and a request without `sources` leaves a protocol 2 child no directory to resolve a file source in. */
+export const CHILD_PROTOCOL = 3;
+
+/** The grammar of a `planned`'s `codeVersion`: a sha256 digest, so it holds no text. */
+export const CODE_VERSION = /^[0-9a-f]{64}$/;
 
 /** The environment variables the host sets a run's secrets in, numbered: the one place a child reads a secret's value from. */
 export const SECRET_ENV_PREFIX = "DLT_SECRET_";
@@ -50,13 +53,11 @@ export interface RunInput {
    network: "public" | "any";
    /** Plan only: emit `planned` per stream and `done`, pull nothing. */
    planOnly: boolean;
-   /** `<file>:<source>`, resolved inside `sources.dir`, or `builtin:<name>` for one of the child's own sources; opaque to the host. */
+   /** `builtin:<name>`, a source the child's environment provides; opaque to the host. */
    source: string;
    settings: Record<string, unknown>;
    /** Each secret's name and the environment variable of the child that holds its value, `DLT_SECRET_<n>`: never a value. */
    secrets: Record<string, string>;
-   /** Absolute and read-only to the child. */
-   sources: { dir: string };
    /** Absolute; one per (run, sync). `maxBytes` is the most the child may stage before it fails the stream `staging-full`. */
    staging: { dir: string; maxBytes: number };
    streams: RunInputStream[];
@@ -86,6 +87,7 @@ export type MappedChildCode =
    | "ingest-config-rejected"
    | "ingest-credential-rejected"
    | "ingest-source-error"
+   | "ingest-source-unavailable"
    | "ingest-staging-full"
    | "ingest-stream-too-large"
    | "ingest-stream-unknown"
@@ -113,6 +115,8 @@ export type RunEvent =
    | {
         type: "planned";
         stream: string;
+        /** The running source's code digest, which the build records with its commit. */
+        codeVersion: string;
         mode: "merge" | "replace";
         cursor: string | null;
         key: string[] | null;
@@ -158,6 +162,7 @@ export const CHILD_MESSAGES: Record<MappedChildCode, string> = {
    "ingest-config-rejected": "The sync's settings are missing or malformed.",
    "ingest-credential-rejected": "The source rejected the sync's credentials.",
    "ingest-source-error": "The source could not be read.",
+   "ingest-source-unavailable": "The runner cannot provide the source.",
    "ingest-staging-full": "The run's staging directory is full.",
    "ingest-stream-too-large": "The stream is too large for one run.",
    "ingest-stream-unknown": "The source has no such stream.",
@@ -168,17 +173,8 @@ export const CHILD_MESSAGES: Record<MappedChildCode, string> = {
 export const HOST_MESSAGES = {
    "ingest-plan-rejected":
       "The child's plan for a stream breaks the protocol. A fixed source needs a run that names the source, or a change to the sync, to run again.",
-   "ingest-sources-too-large": "The sync's source files are too large to copy.",
-   "ingest-source-unavailable": "The sync's source file is not available.",
    "ingest-path-outside-staging":
       "A staged file lies outside the run's staging directory.",
-} as const;
-
-/** What a run says when a file source is unavailable and the cause is the server's setting or the file, rather than the directory's own rules; fixed, so it never carries a path or a value. */
-export const SOURCE_UNAVAILABLE_MESSAGES = {
-   unset: "The sync's source file is not available: this server has no sync.sourcesDir to read it from.",
-   missing:
-      "The sync's source file is not available: sync.sourcesDir holds no such file.",
 } as const;
 
 // A Map, so a code like `constructor` is not found on the prototype.
@@ -186,6 +182,7 @@ const CODE_MAP = new Map<string, MappedChildCode>([
    ["config-rejected", "ingest-config-rejected"],
    ["credential-rejected", "ingest-credential-rejected"],
    ["source-error", "ingest-source-error"],
+   ["source-unavailable", "ingest-source-unavailable"],
    ["staging-full", "ingest-staging-full"],
    ["stream-too-large", "ingest-stream-too-large"],
    ["stream-unknown", "ingest-stream-unknown"],
@@ -318,6 +315,12 @@ function assertNoSecrets(value: unknown, secrets: readonly string[]): void {
 
 function planned(fields: Fields, streams: readonly RunInputStream[]): RunEvent {
    const stream = declaredStream(streams, fields.stream);
+   if (
+      typeof fields.codeVersion !== "string" ||
+      !CODE_VERSION.test(fields.codeVersion)
+   ) {
+      violation("codeVersion");
+   }
    if (fields.mode !== "merge" && fields.mode !== "replace") violation("mode");
    const cursor =
       fields.cursor === null || fields.cursor === undefined
@@ -346,6 +349,7 @@ function planned(fields: Fields, streams: readonly RunInputStream[]): RunEvent {
    return {
       type: "planned",
       stream: stream.name,
+      codeVersion: fields.codeVersion,
       mode: fields.mode,
       cursor,
       key,
