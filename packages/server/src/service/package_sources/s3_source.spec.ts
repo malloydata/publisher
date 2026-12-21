@@ -165,6 +165,30 @@ describe("S3PackageSource", () => {
       expect(error!.message).toContain("s3://bucket/pkg");
    });
 
+   it("leaves the target's files in place when the prefix holds nothing, refusing as before", async () => {
+      const target = path.join(root, "pkg");
+      fs.mkdirSync(target, { recursive: true });
+      fs.writeFileSync(path.join(target, "model.malloy"), "kept\n");
+      const empty = (() => ({
+         listObjectsV2: async () => ({ Contents: [] }),
+      })) as unknown as () => S3;
+      const sources = new PackageSources(
+         { s3Client: empty() },
+         (location) => location,
+      );
+      const error = await sources
+         .fetchForPublish("env", "pkg", "s3://bucket/pkg", target)
+         .then(
+            () => undefined,
+            (e: Error) => e,
+         );
+      expect(error).toBeInstanceOf(PackageFetchFailedError);
+      expect(error!.message).toContain("s3://bucket/pkg");
+      expect(fs.readFileSync(path.join(target, "model.malloy"), "utf-8")).toBe(
+         "kept\n",
+      );
+   });
+
    it("names an unreadable credentials file in the answer, rather than a generic 500", async () => {
       const failing = {
          listObjectsV2: async () => {

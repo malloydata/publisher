@@ -21,7 +21,7 @@ import {
 import { checkVectors } from "./embedding_http";
 import { parseGeminiReply } from "./google";
 import { createChatModel } from "./registry";
-import type { LlmSettings } from "./types";
+import type { LlmSettings } from "../../settings/retrieval_config";
 
 const VERTEX_URL =
    "https://us-central1-aiplatform.googleapis.com/v1/projects/secret-project-42/locations/us-central1/publishers/google/models/m:predict";

@@ -45,7 +45,7 @@ import {
    resolveDocParts,
    type DocParts,
 } from "./doc_parts";
-import { getDimensionValueSettings } from "../config";
+import { getDimensionValueSettings } from "../../settings/retrieval_config";
 import { KeywordIndex } from "./keyword";
 import { QUESTIONS_INSTRUCTIONS } from "../llm/prompts/questions";
 import {

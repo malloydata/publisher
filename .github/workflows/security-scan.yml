@@ -12,8 +12,12 @@ name: Security Scan
 #   misconfiguration scanner has no GitHub Actions support, so the workflows are
 #   not covered here.
 # - `secret-scan` job: scans the working tree for committed secrets / keys.
-# - All three run on PR, on push to main, and on a weekly schedule (so new
-#   advisories show up against unchanged code).
+# - All three run on a PR into main, on a push to main or a release/<minor>
+#   branch, and on a weekly schedule (so new advisories show up against
+#   unchanged code). A PR into a release branch runs no CI: each merge's push
+#   is scanned, the branch watcher holds a red scan against the merge that
+#   caused it, and a landing needs every scan green on the branch's tip
+#   (docs/release-process.md, "What runs where").
 #
 # Enforcement: each job uploads its full SARIF (all severities) to Code Scanning
 # for triage, then runs a second scan scoped to CRITICAL with `exit-code: 1` that
@@ -36,7 +40,7 @@ name: Security Scan
 
 on:
   push:
-    branches: [main]
+    branches: [main, "release/**"]
   pull_request:
     branches: [main]
   schedule:
@@ -61,7 +65,10 @@ permissions:
 # The weekly scheduled run has its own group, so a push to main cannot cancel
 # it.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref) || github.run_id }}
+  # A push to a release/** branch is coalesced: one group per branch, never
+  # cancelled, so only the newest waiting push runs next; every merge is
+  # covered by a run.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref) || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/') && github.ref) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 jobs:

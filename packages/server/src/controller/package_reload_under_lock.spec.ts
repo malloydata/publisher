@@ -29,7 +29,7 @@ import os from "os";
 import path from "path";
 import { PackageNotFoundError } from "../errors";
 import { Environment } from "../service/environment/environment";
-import { withPackageLoadDeadline } from "../service/core/package_load_deadline";
+import { withPackageLoadDeadline } from "../service/sessions/package_load_deadline";
 import { installSettings } from "../test_helpers/settings_env";
 import type { PackageAdmin } from "../service/server_root/environment_ports";
 import { fakeOf } from "../test_helpers/store_fakes";

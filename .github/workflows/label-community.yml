@@ -1,3 +1,6 @@
+# Copyright (c) Credible Data Inc.
+# SPDX-License-Identifier: MIT
+
 name: Label community PRs
 
 # Adds the `community` label to a pull request whose author is not a maintainer,
@@ -5,43 +8,87 @@ name: Label community PRs
 # That reviewer's GitHub login is the repository variable COMMUNITY_REVIEWER;
 # while it is unset, the review request is skipped and the PR is only labelled.
 #
-# SECURITY: pull_request_target runs in the base repository's context with a
-# token that can write. So this workflow never checks out, builds or runs code
-# from the pull request, and reads nothing from it but the number and the
-# author's association. It only calls the labels and review-request APIs. Do
-# not add a checkout step or a step that runs pull-request content.
+# It runs when pull-request-opened.yml finishes for a pull request into main
+# that opened, reopened or was pushed to (the push that resolves a merge
+# conflict is the first run a conflicted pull request gets), and does nothing
+# for one it has already labelled. It used `pull_request_target`, which GitHub blocks by default in
+# public repositories from 2026-12-02, so every run failed at startup (#2917).
+#
+# SECURITY: `workflow_run` runs in the base repository's context with a token
+# that can write. So this workflow never checks out, builds or runs code from
+# the pull request. It finds the pull request by the run's head owner and
+# branch, read as data from environment variables, and reads the
+# author's association and type from the pull request's own API record, never
+# from the run. It only calls the pulls, labels and review-request APIs. Do not
+# add a checkout step or a step that runs pull-request content.
 on:
-  pull_request_target:
-    types: [opened, reopened]
+  workflow_run:
+    workflows: [Pull request opened]
+    types: [completed]
 
-permissions:
-  pull-requests: write
+permissions: {}
 
 jobs:
   label:
     name: Label community PRs
+    if: github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-latest
-    # Wrapped in ${{ }}: an expression that begins with `!` is not parsed as an
-    # expression otherwise, and the run ends in startup_failure (#2836).
-    if: >-
-      ${{ !contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'),
-      github.event.pull_request.author_association) &&
-      github.event.pull_request.user.type != 'Bot' }}
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
     steps:
-      - name: Add the community label
+      - name: Find the pull request and whether its author is a maintainer
+        id: pr
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          # Input sanitising only: the lookup below does not use the commit.
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Unexpected head SHA."; exit 1; }
+          # A fork's run lists no pull request, so look it up by its head
+          # owner and branch, which name the author's own pull request. Not by
+          # commit too: a push before this run (a first-time contributor's
+          # approval can take days) would leave it unlabelled.
+          # Into main only, as pull-request-opened.yml runs: the same head may
+          # also have a pull request open into a release branch.
+          pr=$(gh api -X GET "repos/$GH_REPO/pulls" -f state=open \
+            -f head="$HEAD_OWNER:$HEAD_BRANCH" -f base=main -f per_page=100 \
+            --jq '.[0] | if . == null then empty
+              else [.number, .author_association, .user.type,
+                ([.labels[].name] | index("community") != null)] | @tsv end')
+          if [ -z "$pr" ]; then
+            echo "No open pull request into main has head $HEAD_OWNER:$HEAD_BRANCH ($HEAD_SHA)."
+            exit 0
+          fi
+          IFS=$'\t' read -r number association type labelled <<<"$pr"
+          case "$association" in OWNER | MEMBER | COLLABORATOR) community=false ;; *) community=true ;; esac
+          [ "$type" = Bot ] && community=false
+          # Labelled on an earlier run: a later push requests no second review.
+          [ "$labelled" = true ] && community=false
+          echo "#$number: $association, $type, labelled=$labelled, community=$community"
+          {
+            echo "number=$number"
+            echo "community=$community"
+          } >> "$GITHUB_OUTPUT"
+      - name: Add the community label
+        if: steps.pr.outputs.community == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
         run: gh api "repos/$GH_REPO/issues/$PR_NUMBER/labels" -f "labels[]=community"
       # Best effort: labelling is the job's purpose, so a failed request (a
       # reviewer who cannot be requested) must not fail it.
       - name: Request a review
-        if: vars.COMMUNITY_REVIEWER != ''
+        if: steps.pr.outputs.community == 'true' && vars.COMMUNITY_REVIEWER != ''
         continue-on-error: true
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
           REVIEWER: ${{ vars.COMMUNITY_REVIEWER }}
         run: gh api "repos/$GH_REPO/pulls/$PR_NUMBER/requested_reviewers" -f "reviewers[]=$REVIEWER"

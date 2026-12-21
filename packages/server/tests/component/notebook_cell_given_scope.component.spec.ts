@@ -9,7 +9,7 @@
 // it: every cell compiles into one model, so the notebook's givens are one
 // set, not a set per cell.
 
-// Harness pattern from tests/component/authorize/import_hop.spec.ts.
+// Harness pattern from tests/component/authorize/import_hop.component.spec.ts.
 import { unrecordedAudit } from "../../src/service/governance/access_record";
 import { type GivenValue, MalloyError } from "@malloydata/malloy";
 import { describe, expect, it } from "bun:test";

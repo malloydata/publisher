@@ -4,8 +4,9 @@
 /**
  * The `retrieval` block of a package's publisher.json: how THIS package is
  * searched and indexed. The server operator's side (credentials, egress,
- * ceilings) is publisher.config.json; see ../retrieval/config.ts. A package
- * can switch a feature on, never past what the operator allows.
+ * ceilings) is publisher.config.json; see
+ * ../../settings/retrieval_config.ts. A package can switch a feature on,
+ * never past what the operator allows.
  *
  * Only keys whose code exists are accepted. Any other key is an error naming
  * the valid ones, so a typo (or a key from a later release) does not silently

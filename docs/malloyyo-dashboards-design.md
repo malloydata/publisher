@@ -144,7 +144,7 @@ dashboard UI surface.
 | Givens: declaration, REST forwarding, form UI                     | [givens.md](givens.md); `givens` on query/compile endpoints; `GivensPanel` / `GivenInput` / `useGivensState` in the SDK, shared by both surfaces                                                                                                    | Have, control-tag enrichment included            |
 | Render-tag validation at load and query time                      | `@malloydata/render-validator` in the server                                                                                                                                                                                                        | Have                                             |
 | Iframe + postMessage plumbing                                     | `DataAppViewer` + `packages/sdk/src/utils/dataAppEmbed.ts` (HTML data apps)                                                                                                                                                                         | Have; unused by dashboards, which render in-page |
-| `# artifact` discovery, given/control specs                       | Ported from Malloyyo's `@malloyyo/mcp-engine` (`artifacts.ts`, `given-specs.ts`) into `service/report_manifest.ts` + `service/motly.ts` + `service/given.ts`. Its `frame-runtime/` and `bundle.ts` are **not** ported (§Custom JSX components: cut) | Ported (MIT)                                     |
+| `# artifact` discovery, given/control specs                       | Ported from Malloyyo's `@malloyyo/mcp-engine` (`artifacts.ts`, `given-specs.ts`) into `service/reports/report_manifest.ts` + `service/core/annotations/motly.ts` + `service/governance/given.ts`. Its `frame-runtime/` and `bundle.ts` are **not** ported (§Custom JSX components: cut) | Ported (MIT)                                     |
 
 **Sourcing strategy:** port the small MIT-licensed Malloyyo modules (with attribution) rather
 than depending on `@malloyyo/mcp-engine`, which is a private workspace package. The grammar is the
@@ -381,7 +381,7 @@ opaque-origin iframe, is not ported (§Custom JSX components: cut).
    `autorun`, and the given specs below.
 3. A `dashboards/*.malloy` with no artifact tag is a shared include — skipped, not an error.
 
-The MOTLY parsing primitives the tags are read with live in `service/motly.ts` rather than in the
+The MOTLY parsing primitives the tags are read with live in `service/core/annotations/motly.ts` rather than in the
 dashboard service, because a notebook needs them too: `## autorun=@false` and `## givens { … }` are
 read by the same `readAutorun` and `readStartingGivens` a dashboard's
 `# artifact { autorun=@false givens { … } }` goes through.
@@ -396,7 +396,7 @@ viewer can re-run only the tiles a changed control affects. This builds on the g
 in `packages/server/src/service/model/source_extraction.ts`.
 
 Per the guiding principle, the control spec is **not** a dashboard-shaped type. Deriving it lives
-in `service/given.ts` (`readGivenControlSpec`) and its fields ride on every `Given` the API
+in `service/governance/given.ts` (`readGivenControlSpec`) and its fields ride on every `Given` the API
 returns, so `CompiledModel.givens`, `Source.givens`, and `DashboardManifest.givens` all carry
 the same contract and a notebook's Parameters panel reads it off the same declaration a
 dashboard's control row does.

@@ -9,7 +9,10 @@ import {
    stubFetch,
 } from "../../test_helpers/fetch_stub";
 import { createChatModel, createEmbeddingModel } from "./registry";
-import type { EmbeddingSettings, LlmSettings } from "./types";
+import type {
+   EmbeddingSettings,
+   LlmSettings,
+} from "../../settings/retrieval_config";
 
 const KEY = "key-abc-123-secret";
 

@@ -1,6 +1,7 @@
 ---
 name: rollout
 description: Follow a Publisher release through each downstream stage - run the stage's checks, open a regression issue when one breaches, and close verified issues with a link to the release and a note to the reporter. Use on each promotion of a release downstream, or when asked to check a rollout or verify a fix in production. Not for promoting, deploying or rolling back (people and the consumer's own runbook do that), or for fixing what a check finds (patch-triage).
+model: claude-sonnet-5-5
 ---
 
 <!--
@@ -16,8 +17,8 @@ The stages, signals and runnable queries live in the downstream consumer's runbo
 
 **One job:** say whether a release is healthy at each stage, and turn what that shows into issues.
 
-**Model:** the checks are scripts, with no model. The agent that reads their results, opens or
-closes issues and writes to reporters runs on Sonnet 5.5.
+**Model:** per [Models](../../../docs/release-process.md#models): the checks are scripts, with no model; the agent that reads their results,
+opens or closes issues and writes to reporters runs on Sonnet 5.5 (`claude-sonnet-5-5`).
 
 ## Trigger
 

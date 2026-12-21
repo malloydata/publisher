@@ -215,6 +215,14 @@ export function identifier(name: string): string {
 }
 
 /**
+ * A name as a message a person reads shows it, in backticks. Not escaped, so
+ * never for Malloy text: use {@link quotedIdentifier} there.
+ */
+export function backtickedName(name: string): string {
+   return "`" + name + "`";
+}
+
+/**
  * A dotted field path (`order_items.label`) with each segment quoted, since
  * Malloy traverses joins with `.` but quotes identifiers one at a time: one
  * pair of backticks around the whole path would read as a single bogus name.

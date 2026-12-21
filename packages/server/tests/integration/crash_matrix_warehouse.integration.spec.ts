@@ -160,7 +160,7 @@ class Server {
       this.proc.stderr?.on("data", (d: Buffer) => {
          keep(d);
          // Whole lines only: a chunk may end mid-line.
-         const lines = (this.stderrTail + d.toString()).split("\n");
+         const lines = (this.stderrTail + d.toString()).split(/\r?\n/);
          this.stderrTail = lines.pop() ?? "";
          for (const line of lines) {
             if (line.startsWith("CRASH_HELD ")) this.heldLines.add(line.trim());

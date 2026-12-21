@@ -1254,6 +1254,9 @@ export async function validateAuthorizeProbes(
                exprs,
             );
          } catch (err) {
+            // Spelled out rather than utils' errMessage: the SDK's specs
+            // typecheck this file, and utils.ts does not compile under the
+            // SDK's settings.
             const detail = err instanceof Error ? err.message : String(err);
             // Own-vs-inherited is decided PER ROUTE.
             const ownNotes = ownNotesOf.get(sourceName)?.get(route) ?? [];

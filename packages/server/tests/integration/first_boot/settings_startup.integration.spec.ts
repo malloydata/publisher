@@ -31,7 +31,7 @@ describe("settings at startup", () => {
    const readyLine = () =>
       server
          ?.stderr()
-         .split("\n")
+         .split(/\r?\n/)
          .find((line) => line.startsWith("PUBLISHER_READY"));
 
    async function waitForReady(): Promise<string> {

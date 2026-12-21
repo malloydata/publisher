@@ -24,7 +24,6 @@ import {
    attachDuckLakeReadWrite,
    buildEnvironmentMalloyConfig,
    buildProxiedSslQuery,
-   createEnvironmentConnections,
    EnvironmentPooledPostgresConnection,
    isExpiredCredentialError,
    redactLookupFailure,
@@ -72,6 +71,7 @@ import {
 } from "../../test_helpers/closing_listener";
 import { installSettings } from "../../test_helpers/settings_env";
 import { EnvironmentStore } from "../server_root/environment_store";
+import { createEnvironmentConnections } from "../../test_helpers/environment_connections";
 import { parseEnvironmentName, parsePackageName } from "../core/identity";
 import { startedStore } from "../../test_helpers/started_store";
 import { sessionBroker } from "../sessions/instance";

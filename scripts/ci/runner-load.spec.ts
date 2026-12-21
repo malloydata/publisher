@@ -331,6 +331,8 @@ const DRAFT_SKIPS: Record<string, string[]> = {
  * a suite a person asks for with a label.
  */
 const DRAFT_RUNS = [
+  "actionlint.yml", // seconds, on a workflow change
+  "pull-request-opened.yml", // a no-op that wakes label-community.yml
   "release-check.yml",
   "security-scan.yml",
   "cross-platform-nightly.yml", // the `cross-platform` label
