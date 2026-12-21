@@ -10,7 +10,6 @@ import { watcherMarker } from "./markers.mjs";
 import { parseCodeowners } from "./merge-when-green.mjs";
 import { TransientError } from "./required-checks.mjs";
 import {
-  ASK_REVIEW,
   backoff,
   changedFiles,
   checksState,
@@ -57,7 +56,6 @@ const answered = crThread({ author: kyle, authorAssociation: "OWNER" });
 function node(over: Record<string, unknown> = {}, contexts: unknown[] = green) {
   return {
     number: 1, state: "OPEN", isDraft: false, baseRefName: "main", headRefOid: HEAD, mergeable: "MERGEABLE",
-    crReviews: { totalCount: 1 },
     reviews: { nodes: [] as unknown[] },
     reviewThreads: { pageInfo: { hasNextPage: false }, nodes: [answered] },
     files: { pageInfo: { hasNextPage: false }, nodes: [{ path: "scripts/release/x.mjs" }] },
@@ -89,7 +87,7 @@ describe("parseArgs", () => {
 
 describe("decide", () => {
   it("merges a green, answered PR at its head", () => {
-    expect(at(node())).toMatchObject({ action: "merge", head: HEAD, askReview: false });
+    expect(at(node())).toMatchObject({ action: "merge", head: HEAD });
   });
   it("S3: compares the pin for equality, so a head sharing its prefix is a moved head", () => {
     expect(at(node({ headRefOid: TWIN }))).toMatchObject({ action: "stop", reason: `head moved to ${TWIN} from the pinned ${HEAD}: not merging` });
@@ -208,12 +206,12 @@ describe("decide", () => {
     expect(pending.action).toBe("wait");
     expect(pending.note).toBeUndefined();
   });
-  it("merges a PR CodeRabbit never reviewed and asks for the review afterwards", () => {
-    expect(at(node({ crReviews: { totalCount: 0 }, reviewThreads: { nodes: [] } }))).toMatchObject({ action: "merge", askReview: true });
+  it("merges a PR CodeRabbit never reviewed, without waiting for it", () => {
+    expect(at(node({ reviewThreads: { nodes: [] } }))).toMatchObject({ action: "merge" });
   });
   it("is done with a PR merged at the pin or closed; one merged elsewhere is a stop", () => {
-    expect(at(node({ state: "MERGED", crReviews: { totalCount: 0 } }))).toMatchObject({
-      action: "done", note: `merge-main-when-ready: merged at ${HEAD}`, askReview: true,
+    expect(at(node({ state: "MERGED" }))).toEqual({
+      action: "done", reason: `merged at ${HEAD}`, head: HEAD, note: `merge-main-when-ready: merged at ${HEAD}`,
     });
     const closed = at(node({ state: "CLOSED" }));
     expect(closed).toMatchObject({ action: "done", reason: "closed without merging" });
@@ -274,7 +272,7 @@ describe("one query per round", () => {
     const q = roundQuery("o", "r", [1, 2, 3]);
     expect(q.match(/pullRequest\(number:/g)).toHaveLength(3);
     for (const f of ["pr1:", "pr2:", "pr3:", "headRefOid", "isDraft", "statusCheckRollup", "reviewThreads", "isResolved",
-      "resolvedBy", "authorAssociation", 'author: "coderabbitai[bot]"', "comments(last: 100)", "commit { oid }"]) {
+      "resolvedBy", "authorAssociation", "comments(last: 100)", "commit { oid }"]) {
       expect(q).toContain(f);
     }
   });
@@ -320,10 +318,11 @@ describe("one query per round", () => {
     expect(calls.find((a) => a[1] === "merge")).toEqual(["pr", "merge", "7", "--repo", "o/r", "--squash", "--admin", "--match-head-commit", HEAD]);
     expect(posted.map((p) => p.body.split("\n")[0])).toEqual([`merge-main-when-ready: merged at ${HEAD}`]);
   });
-  it("asks CodeRabbit for a review after merging a PR it never reviewed", async () => {
-    const { gh, posted } = fakeGh([{ 7: node({ crReviews: { totalCount: 0 } }) }]);
-    await mergeMainWhenReady({ pins: [pin(7)], gh, ...quiet });
-    expect(posted.map((p) => p.body.split("\n")[0])).toEqual([`merge-main-when-ready: merged at ${HEAD}`, ASK_REVIEW]);
+  it("posts no @coderabbitai comment after merging a PR CodeRabbit never reviewed", async () => {
+    const { gh, posted } = fakeGh([{ 7: node({ reviewThreads: { nodes: [] } }) }]);
+    expect(await mergeMainWhenReady({ pins: [pin(7)], gh, ...quiet })).toBe(EXIT.done);
+    expect(posted.map((p) => p.body.split("\n")[0])).toEqual([`merge-main-when-ready: merged at ${HEAD}`]);
+    expect(posted.some((p) => p.body.includes("@coderabbitai"))).toBe(false);
   });
   it("F3: keeps watching a held PR and merges it once its threads are answered", async () => {
     const { gh, posted } = fakeGh([{ 7: node({ reviewThreads: { nodes: [crThread(null)] } }) }, { 7: node() }]);
@@ -406,10 +405,9 @@ describe("comment dedup", () => {
     expect(posted[0].body).toContain(watcherMarker(noteKey(HEAD, "merge-main-when-ready: draft: not merging")));
     expect(noteKey(HEAD, old)).not.toBe(noteKey(MOVED, old));
   });
-  it("does not ask CodeRabbit twice after a restart", async () => {
-    const asked = `${ASK_REVIEW}\n\n${watcherMarker(noteKey(HEAD, ASK_REVIEW))}`;
+  it("does not repeat the merged note after a restart", async () => {
     const merged = `merge-main-when-ready: merged at ${HEAD}`;
-    const n = node({ state: "MERGED", crReviews: { totalCount: 0 }, comments: { nodes: [{ body: `${merged}\n\n${watcherMarker(noteKey(HEAD, merged))}` }, { body: asked }] } });
+    const n = node({ state: "MERGED", comments: { nodes: [{ body: `${merged}\n\n${watcherMarker(noteKey(HEAD, merged))}` }] } });
     const { gh, posted } = fakeGh([{ 1: n }]);
     expect(await mergeMainWhenReady({ pins: [pin(1)], gh, ...quiet })).toBe(EXIT.done);
     expect(posted).toEqual([]);
