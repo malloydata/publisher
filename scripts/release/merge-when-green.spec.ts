@@ -157,6 +157,8 @@ type Fixture = {
   mergedHead?: string;
   /** This many gh calls fail with a DNS error before any answers. */
   outage?: number;
+  /** Like outage, but the read of the rules still answers: an outage inside one PR's decision. */
+  decisionOutage?: number;
   /** The merge call answers 502, and the merge lands anyway. */
   mergeLost?: boolean;
   headRef?: string;
@@ -192,6 +194,10 @@ function fakeGh(fx: Fixture, headSequence?: string[]) {
     const out = (v: unknown) => ({ status: 0, stdout: JSON.stringify(v), stderr: "" });
     if (fx.outage) {
       fx.outage--;
+      return { status: 1, stdout: "", stderr: "error connecting to api.github.com: dial tcp: lookup api.github.com: ENOTFOUND" };
+    }
+    if (fx.decisionOutage && !(args[0] === "api" && args[2]?.includes("/rules/branches/"))) {
+      fx.decisionOutage--;
       return { status: 1, stdout: "", stderr: "error connecting to api.github.com: dial tcp: lookup api.github.com: ENOTFOUND" };
     }
     const tsv = (rows: string[][]) => ({ status: 0, stdout: rows.map((r) => r.join("\t")).join("\n"), stderr: "" });
@@ -418,6 +424,21 @@ describe("2. every context the ruleset requires, by name", () => {
     expect(r.lines).toContain("required checks pending: Typecheck (not reported)");
     expect(r.result.merged).toEqual([7]);
   });
+  it("reads the rules again each round, so a check required mid-wait that fails is not merged past", async () => {
+    const r = await run(
+      { checks: [{ name: "ci", bucket: "pending" }], files: ["README.md"], required: ["ci"] },
+      {
+        afterSleep: (fx) => {
+          fx.required = ["ci", "Typecheck"];
+          fx.checks = [...pass, { name: "Typecheck", bucket: "fail", startedAt: "2026-12-20T11:00:00Z" }];
+        },
+      },
+    );
+    expect(r.merges).toEqual([]);
+    expect(r.result).toMatchObject({ merged: [], held: [7] });
+    expect(r.lines).toContain("required check failed: Typecheck");
+    expect(r.calls.filter((c) => c[0] === "api" && c[2]?.includes("/rules/branches/")).length).toBe(2);
+  });
 });
 
 describe("3. queued and running workflow runs", () => {
@@ -487,7 +508,7 @@ describe("4. network outages", () => {
     const r = await run(fx, {
       afterSleep: (f) => {
         round++;
-        if (round === 1) f.outage = 1;
+        if (round === 1) f.decisionOutage = 1;
         f.checks = pass;
       },
     });
@@ -510,6 +531,11 @@ describe("a PR that reads as merged", () => {
     const r = await run({ checks: pass, files: ["README.md"], state: "MERGED", mergedHead: OLD });
     expect(r.result).toMatchObject({ merged: [], held: [7] });
     expect(r.lines).toContain(`was merged at ${OLD.slice(0, 10)}, not the pinned ${HEAD.slice(0, 10)}`);
+  });
+  it("fails when it merged into another base", async () => {
+    const r = await run({ checks: pass, files: ["README.md"], state: "MERGED", base: "release/0.29" }, { base: "main" });
+    expect(r.result).toMatchObject({ merged: [], held: [7] });
+    expect(r.lines).toContain("was merged into release/0.29, not main");
   });
   it("fails when a merge whose answer was lost landed at another head", async () => {
     const r = await run({ checks: pass, files: ["README.md"], mergeLost: true, mergedHead: OLD });
@@ -984,5 +1010,22 @@ describe("the real CODEOWNERS", () => {
     const real = parseCodeowners(text);
     expect(ownersOf(real, ".github/CODEOWNERS")).toEqual(["@kylenesbit"]);
     expect(ownersOf(real, "README.md")).toBeNull();
+  });
+});
+
+describe("a release/* PR still requires DCO, re-read each round", () => {
+  const into = { base: "release/0.29", files: ["README.md"], comments: [reviewed] };
+  const rulesCalls = (calls: string[][]) =>
+    calls.filter((c) => c[0] === "api" && c[2] === "repos/{owner}/{repo}/rules/branches/release%2F0.29");
+  it("waits for DCO, then merges once it passes", async () => {
+    const r = await run({ ...into, checks: [] }, { afterSleep: (fx) => (fx.checks = [dco]) });
+    expect(r.lines).toContain("DCO (not reported)");
+    expect(r.result.merged).toEqual([7]);
+    expect(rulesCalls(r.calls).length).toBe(2);
+  });
+  it("refuses a release/* PR whose DCO failed", async () => {
+    const r = await run({ ...into, checks: [scan("DCO", "fail")] });
+    expect(r.merges).toEqual([]);
+    expect(r.lines).toContain("required check failed: DCO");
   });
 });

@@ -520,6 +520,9 @@ export function decide({
   branchState = defaultBranchState(gh), repoAt = defaultRepoAt,
 }) {
   const now = view(gh, pr, "state,headRefOid,baseRefName,headRefName,isCrossRepository");
+  if (now.state === "MERGED" && now.baseRefName !== base) {
+    return { action: "skip", why: `was merged into ${now.baseRefName}, not ${base}` };
+  }
   if (now.state === "MERGED") {
     if (now.headRefOid === pinned) return { action: "merged", why: `merged at ${pinned.slice(0, 10)}` };
     return {
@@ -894,8 +897,13 @@ export async function mergeWhenGreen({
 }) {
   const retry = { log, sleep, interval };
   // Into release/* the rules require DCO only; the reviewer's markers do the rest.
-  const required = await untilReachable(() => requiredCheckNames(base, gh), { ...retry, what: `rules for ${base}` });
-  if (!required.length) throw new Error(`the rules on ${base} require no status checks; refusing to merge on none`);
+  // Read on every round, so a check the rules start requiring during the wait is waited for, not merged past.
+  const readRequired = async () => {
+    const names = await untilReachable(() => requiredCheckNames(base, gh), { ...retry, what: `rules for ${base}` });
+    if (!names.length) throw new Error(`the rules on ${base} require no status checks; refusing to merge on none`);
+    return names;
+  };
+  let required = await readRequired();
   const pinned = new Map();
   for (const pr of prs) {
     pinned.set(pr, await untilReachable(() => view(gh, pr, "headRefOid").headRefOid, { ...retry, what: `${pr} pin` }));
@@ -905,7 +913,8 @@ export async function mergeWhenGreen({
   const since = now();
   let pending = [...prs];
   let outages = 0;
-  while (pending.length) {
+  for (let round = 0; pending.length; round++) {
+    if (round) required = await readRequired();
     const next = [];
     let unreachable = false;
     for (const pr of pending) {

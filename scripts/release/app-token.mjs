@@ -262,9 +262,10 @@ export function parseArgs(argv) {
   const out = { role: null, repo: process.env.GH_REPO || DEFAULT_REPO };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === "--repo") out.repo = argv[++i];
-    else if (a.startsWith("--repo=")) out.repo = a.slice("--repo=".length);
-    else if (!out.role && !a.startsWith("-")) out.role = a;
+    if (a === "--repo" || a.startsWith("--repo=")) {
+      out.repo = a === "--repo" ? argv[++i] : a.slice("--repo=".length);
+      if (!out.repo) throw new AppTokenError("--repo needs owner/name", 2);
+    } else if (!out.role && !a.startsWith("-")) out.role = a;
     else throw new AppTokenError(`unexpected argument "${a}"`, 2);
   }
   if (!ROLES.includes(out.role)) {

@@ -165,7 +165,11 @@ In **Settings → Rules → Rulesets** of each repository:
 
 - **`release-branches`** (`release/*`): add the **reviewer App** to the bypass list, with bypass mode
   **For pull requests only**, so it can merge a reviewed pull request whose CI runs on the push, and
-  cannot push to the branch directly. Do not add the author App.
+  cannot push to the branch directly. Do not add the author App. **Require one approving review**
+  (rule **Require a pull request before merging**, required approvals **1**). This is required, not
+  optional: without it the author App could open a pull request, pass DCO and the checks, and merge
+  it into `release/*` itself. The author App cannot approve a pull request it opened, so it cannot
+  merge one; the reviewer App merges through its bypass. This is the maintainer's ruleset step.
 - **DCO stays binding.** A bypass skips every rule in its ruleset, `DCO` included. So move the `DCO`
   required check out of `release-branches` into a new ruleset, `release-branches-dco` (target
   `release/*`, required check `DCO`, the same bypass list as today, without either App). A merge by the
@@ -220,10 +224,6 @@ In **Settings → Rules → Rulesets** of each repository:
   deletions**; bypass list, mode **Always**: the **Repository admin** role and the release App that
   `release-tags` already lets through (the release workflow's). Extending `release-tags` to all tags
   would be simpler, but it would also stop admins from creating any tag.
-
-Optional, stricter: set `release-branches` to require one approving review. The reviewer App
-bypasses it; the author App cannot approve the pull requests it opened, so it could not merge into a
-release branch even when the required checks pass.
 
 ## 5. The allowlist and the switch
 

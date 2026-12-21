@@ -291,3 +291,7 @@ merge into `release/*` as the reviewer App, with tokens from
 Commits keep `Signed-off-by: Kyle Nesbit <kjnesbit@ms2.co>`. Only the reviewer App or a maintainer
 may post a review marker that counts, and no App merges into `main`. See
 [docs/agents/github-apps.md](../../../docs/agents/github-apps.md).
+
+Setting `PUBLISHER_AGENT_IDENTITY=apps` alone activates none of this. No release script calls the
+`identities.mjs` helpers yet: until the merge and landing scripts adopt them, the marker-author
+and reviewer-push checks are not running, so do not rely on them as a review gate.

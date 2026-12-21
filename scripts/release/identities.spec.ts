@@ -119,10 +119,14 @@ describe("tokens", () => {
 
   it("mints once per role and repo, in memory", () => {
     let n = 0;
-    const run = () => (n++, ok());
-    appToken("author", { run, repo: "o/r" });
-    appToken("author", { run, repo: "o/r" });
-    appToken("reviewer", { run, repo: "o/r" });
+    // Each mint answers a different token, so a cached answer is told apart from a fresh one.
+    const run = () => (
+      n++,
+      { status: 0, stdout: `ghs_token${n}\n`, stderr: "" }
+    );
+    expect(appToken("author", { run, repo: "o/r" })).toBe("ghs_token1");
+    expect(appToken("author", { run, repo: "o/r" })).toBe("ghs_token1");
+    expect(appToken("reviewer", { run, repo: "o/r" })).toBe("ghs_token2");
     expect(n).toBe(2);
   });
 
