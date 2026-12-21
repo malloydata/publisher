@@ -8,7 +8,8 @@
 // the head that merges), and the merges a release-branch push run covers. One
 // rule for both lanes, as data, in cross-platform-rules.json:
 // a changed file that matches a path glob, or a changed line (added or
-// removed) of a code file that matches a content pattern. Each rule says which
+// removed) of a code file that matches a content pattern; a content rule with
+// `inFile` also needs another changed line of that file to match `inFile`. Each rule says which
 // release-gate failures it comes from.
 //
 //   node scripts/ci/cross-platform-match.mjs --pr-files <files.json>
@@ -77,7 +78,11 @@ function compile(rules) {
     code: rules.codeFiles.map(globToRegExp),
     ignore: rules.ignore.map(globToRegExp),
     paths: rules.paths.map((r) => ({ ...r, re: globToRegExp(r.glob) })),
-    content: rules.content.map((r) => ({ ...r, re: new RegExp(r.pattern) })),
+    content: rules.content.map((r) => ({
+      ...r,
+      re: new RegExp(r.pattern),
+      ...(r.inFile ? { inFileRe: new RegExp(r.inFile) } : {}),
+    })),
   };
 }
 
@@ -137,9 +142,13 @@ export function match(files, rules = loadRules()) {
       for (const rule of r.paths) if (rule.re.test(path)) note(rule, path);
     }
     if (!r.code.some((re) => re.test(f.path))) continue;
-    for (const line of f.lines)
-      for (const rule of r.content)
+    for (const rule of r.content) {
+      // A rule with inFile counts only beside another changed line of the same file.
+      if (rule.inFileRe && !f.lines.some((l) => rule.inFileRe.test(l)))
+        continue;
+      for (const line of f.lines)
         if (rule.re.test(line)) note(rule, f.path, line);
+    }
   }
   return { match: reasons.size > 0, reasons: [...reasons.values()] };
 }

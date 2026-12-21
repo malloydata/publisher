@@ -1,5 +1,5 @@
 {
-  "$comment": "Which pull requests into main get the cross-platform label, so cross-platform-nightly.yml runs the suite on macOS and Windows before merge. A PR matches when a changed file matches a path glob, or a changed line in a code file matches a content pattern. Each rule names the release-gate failures it comes from (the PR that fixed them). cross-platform-match.mjs reads this file; cross-platform-match.spec.ts checks it.",
+  "$comment": "Which pull requests into main get the cross-platform label, so cross-platform-nightly.yml runs the suite on macOS and Windows before merge. A PR matches when a changed file matches a path glob, or a changed line in a code file matches a content pattern (and, when the rule has inFile, another changed line of the same file matches that too). Each rule names the release-gate failures it comes from (the PR that fixed them). cross-platform-match.mjs reads this file; cross-platform-match.spec.ts checks it.",
   "codeFiles": ["**/*.{ts,tsx,js,mjs,cjs,py,sh,ps1}"],
   "ignore": [
     "*.md",
@@ -78,6 +78,11 @@
     {
       "pattern": "\\bperformance\\.now\\(\\)",
       "why": "A wall-clock limit in a spec: the Windows runner is several times slower (#2725, #2826)."
+    },
+    {
+      "pattern": "\\.split\\(\\s*[\"'`]\\\\n[\"'`]|/[^/\\s][^/]*?(?<!\\\\r)(?<!\\\\r\\?)\\\\n[^/]*/[dgimsuy]*|[\"'`]\\\\n---",
+      "inFile": "\\breadFile(Sync)?\\b",
+      "why": "A regex or split anchored on a bare \\n, in a file that reads files from the checkout: a Windows checkout reads CRLF (#2941, #2918)."
     }
   ]
 }

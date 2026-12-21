@@ -116,9 +116,9 @@ describe("the rule file", () => {
 /**
  * The platform bugs that held the macOS and Windows release gates red, each
  * as the line of the change that introduced it that the rule matches, in the
- * file the bug was in. Measured over these 21 bugs (fixed in #2295 to #2918)
+ * file the bug was in. Measured over 22 bugs (fixed in #2295 to #2941; #2941 is below)
  * and the 100 PRs merged into main before 2026-12-21, the rule labels every
- * PR that introduced one, and 48 of the 100.
+ * PR that introduced one, and 49 of the 100.
  */
 const BUGS: Array<[fix: string, path: string, line: string | null]> = [
   [
@@ -228,6 +228,42 @@ describe("a platform bug's change", () => {
     expect(match(change(path, ...(line === null ? [] : [line]))).match).toBe(
       true,
     );
+  });
+});
+
+describe("a regex or split on a bare \\n in a file that reads the checkout (#2941)", () => {
+  const read =
+    'import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";';
+  const path = "scripts/release/review-cases.mjs";
+  // The 0.28.5 Windows gate failure: review-cases.mjs's front-matter regex.
+  const regex = "  const m = /^---\\n([\\s\\S]*?)\\n---\\n/.exec(text);";
+
+  it("matches the review-cases line beside a file read", () => {
+    const result = match(change(path, regex, read));
+    expect(result.match).toBe(true);
+    expect(result.reasons.map((r) => r.line)).toContain(regex.trim());
+  });
+
+  it.each([
+    'const lines = text.split("\\n");',
+    "const lines = text.split('\\n');",
+    'const end = text.indexOf("\\n---");',
+  ])("matches %s beside a file read", (line) => {
+    expect(match(change("scripts/x.mjs", line, "readFileSync(p)")).match).toBe(
+      true,
+    );
+  });
+
+  it("does not match without a file read in the same file's change", () => {
+    expect(match(change(path, regex)).match).toBe(false);
+  });
+
+  it("does not match a pattern that already allows \\r", () => {
+    for (const line of [
+      "const m = /^---\\r?\\n([\\s\\S]*?)\\r?\\n---\\r?\\n/.exec(text);",
+      "const lines = text.split(/\\r?\\n/);",
+    ])
+      expect(match(change(path, line, read)).match).toBe(false);
   });
 });
 
