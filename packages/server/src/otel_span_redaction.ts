@@ -62,12 +62,29 @@ function mask(value: unknown): unknown {
  * its code is kept.
  */
 function databaseErrorText(span: ReadableSpan): string {
+   // pg, on its promise path, sets neither attribute: it records the
+   // exception as its own sanitized text, `PostgreSQL error of type '<name>'
+   // occurred (code: <SQLSTATE>)`, which is where its code is. An exception
+   // recorded from an Error with a `code` carries it as the type.
+   const exception = span.events.find(
+      (event) => event.name === "exception",
+   )?.attributes;
    const code =
       span.attributes["db.response.status_code"] ??
-      span.attributes["error.type"];
+      span.attributes["error.type"] ??
+      exception?.["exception.type"] ??
+      sanitizedPgCode(exception?.["exception.message"]);
    return code === undefined
       ? "database error"
       : `database error (code: ${String(code)})`;
+}
+
+/** The code in instrumentation-pg's sanitized exception message, and nothing else of it. */
+function sanitizedPgCode(message: unknown): string | undefined {
+   if (typeof message !== "string") return undefined;
+   return /^PostgreSQL error of type '[^']*' occurred \(code: ([A-Za-z0-9_]{1,16})\)$/.exec(
+      message,
+   )?.[1];
 }
 
 /** The SQL operation a database span is named for, cut at the first whitespace (some instrumentations cut only at a space). */
@@ -75,6 +92,9 @@ function databaseSpanName(name: string): string {
    const cut = name.search(/\s/);
    if (cut === -1) return name;
    // pg names a span `pg.query:<OPERATION> <database>`: keep the database.
+   // This relies on no instrumentation naming a span from statement text as
+   // `<op> <one token>`; mysql/mysql2 cut at the first space, tedious uses
+   // the operation and its target. Revisit if one does.
    const rest = name.slice(cut);
    return /^ \S+$/.test(rest) ? name : name.slice(0, cut);
 }

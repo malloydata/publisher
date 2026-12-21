@@ -174,7 +174,7 @@ describe("database client spans, through the SDK's pg instrumentation", () => {
       const failed = spans.find(
          (span) => span.status.code === SpanStatusCode.ERROR,
       );
-      expect(failed?.status.message).toBe("database error");
+      expect(failed?.status.message).toBe("database error (code: 28P01)");
       expect(spans.map((span) => span.name)).toEqual([
          "pg.query:SELECT d",
          "pg.query:SELECT d",
@@ -264,6 +264,23 @@ describe("spanForExport", () => {
       expect(off.status.message).toBe("database error (code: 245)");
       expect(exportedText(off)).not.toContain("abc");
       expect(spanForExport(span, true).status.message).toBe("bad value 'abc'");
+   });
+
+   it("takes a database error's code from the exception when no attribute has it", () => {
+      const span = ended((s) => {
+         s.setAttribute("db.system", "mysql");
+         s.recordException({
+            code: "ER_DUP_ENTRY",
+            message: "Duplicate 'abc'",
+         });
+         s.setStatus({
+            code: SpanStatusCode.ERROR,
+            message: "Duplicate 'abc'",
+         });
+      });
+      const off = spanForExport(span, false);
+      expect(off.status.message).toBe("database error (code: ER_DUP_ENTRY)");
+      expect(exportedText(off)).not.toContain("abc");
    });
 
    it("masks a recorded exception's message and stack", () => {
