@@ -40,6 +40,8 @@ interface World {
   /** The sync's recomputed merge: conflicted, and the files its tree differs in. */
   syncMerge?: { conflict?: boolean; differs?: string[] };
   admins?: string[] | null;
+  /** With the agent Apps on: the PR's comments as the GraphQL query returns them. */
+  graphqlComments?: unknown[];
 }
 
 const CODEOWNERS = `# owned
@@ -128,6 +130,11 @@ function io(world: World) {
         }
         if (args[0] === "api" && args[1].includes("/statuses")) {
           return JSON.stringify(world.statuses ?? fixture("statuses.json"));
+        }
+        if (args[0] === "api" && args[1] === "graphql") {
+          return (world.graphqlComments ?? [])
+            .map((c) => JSON.stringify(c))
+            .join("\n");
         }
         if (args[0] === "api" && args[1].includes("/collaborators")) {
           if (world.admins === null) throw new Error("403");
@@ -588,6 +595,54 @@ describe("landing-report", () => {
     // A flag replaces the admins.
     expect(
       report({ admins: ["admin-two"] }, ["--owner-account", "kylenesbit"]),
+    ).toBe(1);
+  });
+
+  it("with the agent Apps on, trusts identities.mjs: a maintainer by user id or the reviewer App's bot", () => {
+    const marker = "Independent review summary at aaaaaaaaaa: no blocker.";
+    const report = (author: unknown) =>
+      run(
+        ["--patch", "0.29.3", "v0.29.2..abc1234"],
+        io({
+          commits: [squash(101, "c1")],
+          prs: [101],
+          changed: ["packages/server/src/service/package/package.ts"],
+          env: { PUBLISHER_AGENT_IDENTITY: "apps" },
+          graphqlComments: [
+            {
+              author,
+              authorAssociation: "OWNER",
+              body: marker,
+              isMinimized: false,
+            },
+          ],
+        }).io,
+      ).code;
+    expect(
+      report({
+        __typename: "User",
+        login: "kylenesbit",
+        databaseId: 148360916,
+      }),
+    ).toBe(0);
+    // The login alone is not enough: a renamed account's login can be taken.
+    expect(
+      report({ __typename: "User", login: "kylenesbit", databaseId: 1 }),
+    ).toBe(1);
+    expect(
+      report({
+        __typename: "Bot",
+        login: "publisher-agent-reviewer",
+        databaseId: 7,
+      }),
+    ).toBe(0);
+    // A person who registered the App's slug is not its bot.
+    expect(
+      report({
+        __typename: "User",
+        login: "publisher-agent-reviewer",
+        databaseId: 8,
+      }),
     ).toBe(1);
   });
 

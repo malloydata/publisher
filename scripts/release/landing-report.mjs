@@ -54,6 +54,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { repo } from "./github.mjs";
+import { appsOn, prComments, trustedMarkerAuthor } from "./identities.mjs";
 import { GATES } from "./statuses.mjs";
 
 export const MIGRATIONS_PATH = "packages/server/src/storage/migrations";
@@ -82,7 +83,9 @@ export const SECURITY_PATHS = [
 export const REVIEW_SUMMARY = "Independent review summary at";
 export const SECURITY_REVIEW = "Security review at";
 export const MAINTAINER_READ = "Maintainer read";
-// TODO(#2933): read the owner and agent accounts from identities.mjs.
+// With PUBLISHER_AGENT_IDENTITY=apps, identities.mjs decides instead: a marker
+// counts only from a maintainer pinned by user id or the reviewer App's bot
+// (agent-identities.json), and the lists below are not read.
 /**
  * The owner's account, trusted to write a review marker when neither
  * `--owner-account`, LANDING_REPORT_OWNER_ACCOUNTS nor the repository's admin
@@ -169,12 +172,30 @@ export function trustedAccounts(
 }
 
 /**
+ * Whether a comment's author may write a review marker. With the agent Apps
+ * on, identities.mjs's trustedMarkerAuthor (a maintainer by user id, or the
+ * reviewer App's bot); otherwise an account in `accounts` whose association
+ * with the repository is OWNER, MEMBER or COLLABORATOR.
+ */
+export function markerTrust({ apps, accounts }) {
+  if (apps) return (c) => trustedMarkerAuthor(c.author);
+  const set = new Set(accounts);
+  return (c) =>
+    set.has(c.author?.login) &&
+    TRUSTED_ASSOCIATIONS.includes(c.authorAssociation);
+}
+
+/**
  * The newest comment that starts with `prefix` and names `sha`'s first ten
- * characters, written by a trusted account whose association with the
- * repository is OWNER, MEMBER or COLLABORATOR, and not hidden. Anyone can
- * comment on a public PR, so a marker from anyone else counts for nothing.
+ * characters, by an author `trusted` accepts (markerTrust, or a set of
+ * accounts), and not hidden. Anyone can comment on a public PR, so a marker
+ * from anyone else counts for nothing.
  */
 export function commentAt(comments, prefix, sha, trusted) {
+  const trust =
+    typeof trusted === "function"
+      ? trusted
+      : markerTrust({ apps: false, accounts: trusted });
   const want = short(sha);
   return (
     [...(comments ?? [])]
@@ -182,8 +203,7 @@ export function commentAt(comments, prefix, sha, trusted) {
       .find(
         (c) =>
           want.length === 10 &&
-          trusted.has(c.author?.login) &&
-          TRUSTED_ASSOCIATIONS.includes(c.authorAssociation) &&
+          trust(c) &&
           !c.isMinimized &&
           (c.body ?? "").trimStart().startsWith(prefix) &&
           (c.body ?? "").split("\n")[0].includes(want),
@@ -270,6 +290,18 @@ function json(io, args) {
 /** Read everything the report needs. `io.git` and `io.gh` take an argument list and return stdout. */
 export function collect(opts, io) {
   const fullRepo = io.repo ?? repo();
+  const apps = appsOn(io.env ?? process.env);
+  // With the Apps on, comments come with each author's id and type.
+  const commentsOf = (n, viewed) =>
+    apps
+      ? prComments((args) => {
+          try {
+            return { status: 0, stdout: io.gh(args), stderr: "" };
+          } catch (e) {
+            return { status: 1, stdout: "", stderr: String(e.message) };
+          }
+        }, n)
+      : (viewed ?? []);
   const branch = opts.patch ? "main" : `release/${opts.minor}`;
   const tip = io
     .git(["rev-parse", opts.patch ? opts.to : `origin/${branch}`])
@@ -365,7 +397,7 @@ export function collect(opts, io) {
           clean: !conflicted && resolved.length === 0,
           conflicted,
           resolved,
-          comments: p.comments ?? [],
+          comments: commentsOf(p.number, p.comments),
         });
         continue;
       }
@@ -413,7 +445,7 @@ export function collect(opts, io) {
       head: p.headRefOid,
       files: (p.files ?? []).map((f) => f.path),
       labels: (p.labels ?? []).map((l) => l.name),
-      comments: p.comments ?? [],
+      comments: commentsOf(p.number, p.comments),
     };
   });
 
@@ -491,6 +523,7 @@ export function collect(opts, io) {
     commits,
     syncs,
     unattributed,
+    apps,
     trusted: [
       ...trustedAccounts(
         opts.agents,
@@ -549,7 +582,7 @@ export function gateMarks(statuses) {
 export function assess(data) {
   const security = (files) => matching(files, SECURITY_PATHS);
   const surface = (files) => matching(files, data.surfacePatterns);
-  const trusted = new Set(data.trusted);
+  const trusted = markerTrust({ apps: data.apps, accounts: data.trusted });
   const prs = data.prs.map((pr) => {
     const summary = commentAt(pr.comments, REVIEW_SUMMARY, pr.head, trusted);
     return {
