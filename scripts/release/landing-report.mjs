@@ -15,7 +15,7 @@
 //   --exception <text>       a named exception, flagged for the maintainer (repeatable)
 //   --ledger <ledger.json>   flag the ledger's `waivers` as named exceptions
 //
-// `<minor>` (`0.30`) reports `release/<minor>` against its merge base with
+// `<minor>` (`0.30`, or a patch line such as `0.28.6`) reports `release/<minor>` against its merge base with
 // `origin/main`; `--patch` reports the range on `main`. The Markdown is the
 // landing PR's body (or the patch's announcement), and is public: it never
 // holds the consumer rows, which go only to `--private-out`.
@@ -153,10 +153,14 @@ function parseArgs(argv) {
     opts.to = m[2];
     opts.minor = opts.patch.split(".").slice(0, 2).join(".");
   } else {
-    if (rest.length !== 1 || !/^\d+\.\d+$/.test(rest[0])) {
-      throw new Error("name one minor, such as 0.30, or use --patch");
+    // The release branch's line, as markers.mjs RELEASE_BRANCH reads it: a
+    // minor `x.y`, or a patch line `x.y.z` (docs/release-process.md).
+    opts.minor = rest.length === 1 ? releaseMinor(`release/${rest[0]}`) : null;
+    if (!opts.minor) {
+      throw new Error(
+        "name one release branch, such as 0.30 or 0.28.6, or use --patch",
+      );
     }
-    opts.minor = rest[0];
   }
   return opts;
 }
@@ -486,7 +490,8 @@ export function collect(opts, io) {
           .find((l) => l.trim()) ?? "";
       return { file, level, note: note.trim() };
     });
-  const upgradeDoc = `docs/upgrading-to-${opts.minor}.md`;
+  // One upgrade guide per minor: a patch line `x.y.z` adds its rows to `x.y`'s.
+  const upgradeDoc = `docs/upgrading-to-${opts.minor.split(".").slice(0, 2).join(".")}.md`;
   const upgradeRows = io
     .git(["diff", base, tip, "--", upgradeDoc])
     .split("\n")

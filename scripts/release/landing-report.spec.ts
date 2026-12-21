@@ -468,6 +468,49 @@ describe("landing-report", () => {
     expect(asJson.out).not.toContain("SECRET-CONSUMER-ROW");
   });
 
+  it("reports a patch line's release branch, release/<x.y.z>, with its syncs and its minor's upgrade guide", () => {
+    const world = release(
+      {
+        ...syncPr("**clean merge, no review needed.**"),
+        title: "chore(release): merge main into release/0.28.6",
+        headRefName: "sync/0.28.6-abcdef0123",
+      },
+      { base: "release/0.28.6" },
+    );
+    const w = io(world);
+    const r = run(["0.28.6"], w.io);
+    expect(r.err).toBe("nothing flagged");
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("`release/0.28.6` → `main`");
+    expect(r.out).toContain(
+      "- Main merged in by [#106](https://github.com/owner/repo/pull/106) at `m100000000` (main `abcdef0123`): clean",
+    );
+    expect(w.calls).toContainEqual([
+      "git",
+      "rev-parse",
+      "origin/release/0.28.6",
+    ]);
+    // The upgrade rows come from the minor's guide, not one for the patch line.
+    const guide = w.calls.find(
+      (c) => c[1] === "diff" && c[2] !== "--name-only" && c.at(-2) === "--",
+    );
+    expect(guide?.at(-1)).toMatch(/\/upgrading-to-0\.28\.md$/);
+    expect(JSON.parse(run(["0.28.6", "--json"], w.io).out).version).toBe(
+      "0.28.6",
+    );
+
+    // A sync named for another line is not this branch's sync.
+    const other = io(
+      release(
+        { ...syncPr("**clean merge.**"), headRefName: "sync/0.28-abcdef0123" },
+        { base: "release/0.28.6" },
+      ),
+    );
+    const o = run(["0.28.6"], other.io);
+    expect(o.code).toBe(1);
+    expect(o.out).not.toContain("- Main merged in by [#106]");
+  });
+
   it("decides a sync is clean from git, never its body: a conflict or a changed tree needs a review of the resolution", () => {
     const review = [
       {
@@ -882,5 +925,8 @@ describe("landing-report", () => {
     expect(run([], w.io).code).toBe(2);
     expect(run(["--patch", "0.29", "a..b"], w.io).code).toBe(2);
     expect(run(["--patch", "0.29.3", "a"], w.io).code).toBe(2);
+    expect(run(["0.30.1.2"], w.io).code).toBe(2);
+    expect(run(["release/0.30"], w.io).code).toBe(2);
+    expect(run(["0.30", "0.31"], w.io).code).toBe(2);
   });
 });
