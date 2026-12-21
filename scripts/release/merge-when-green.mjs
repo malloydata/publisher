@@ -37,6 +37,10 @@
 //        `<!-- review: pass @<full sha> tier: <tier> checks: drift=pass,typecheck=pass,lint=pass,spec:<path>=pass -->`,
 //        whose tier is not below what review-tier.mjs computes from the diff
 //        and whose checks are exactly the ones it derives at that sha, each
+//        (a marker recording `scripts: <version>` must name this checkout's
+//        scriptsVersion: both scripts run from a checkout of main, and a
+//        block from other scripts is refused in one line naming both
+//        versions; one with no version counts only if its checks match), each
 //        passed, run by the REVIEWER on a scratch worktree of that head (an
 //        author's own run counts for nothing: every agent pushes as the
 //        maintainer; a low-tier PR merges on the block alone); and when a changed
@@ -90,6 +94,7 @@ import {
   below,
   computeTier,
   deriveChecks,
+  scriptsVersion,
   gitRepo,
 } from "./review-tier.mjs";
 import { appsOn, prComments } from "./identities.mjs";
@@ -103,8 +108,10 @@ import {
   syncBranch,
 } from "./markers.mjs";
 import { ALL_SECURITY_PATHS as SECURITY_PATHS } from "./security-paths.mjs";
+import { ownedFiles, ownersOf, parseCodeowners, patternToRegex } from "./codeowners.mjs";
 
 export { checksVerdict, ghRun, isTransient, requiredCheckNames, TransientError };
+export { ownedFiles, ownersOf, parseCodeowners, patternToRegex };
 
 const CODEOWNERS = new URL("../../.github/CODEOWNERS", import.meta.url);
 
@@ -171,74 +178,6 @@ export const SECURITY_CHECKS = [
   "Trivy image scan (built from source, *",
   "CodeQL",
 ];
-
-// ---- CODEOWNERS ------------------------------------------------------------
-
-/** Rules in file order: `{ pattern, owners }`. Comments and blanks are dropped. */
-export function parseCodeowners(text) {
-  const rules = [];
-  for (const raw of text.split(/\r?\n/)) {
-    const line = raw.replace(/(^|\s)#.*$/, "").trim();
-    if (!line) continue;
-    const [pattern, ...owners] = line.split(/\s+/);
-    rules.push({ pattern, owners, regex: patternToRegex(pattern) });
-  }
-  return rules;
-}
-
-/**
- * A gitignore-style pattern as a regex over a repo-relative path. A pattern
- * with no inner slash matches at any depth; a leading slash anchors it at the
- * root; a trailing slash means a directory. Whatever the pattern names, a path
- * under it matches too.
- */
-export function patternToRegex(pattern) {
-  let p = pattern;
-  const dirOnly = p.endsWith("/");
-  if (dirOnly) p = p.slice(0, -1);
-  const anchored = p.startsWith("/") || p.includes("/");
-  if (p.startsWith("/")) p = p.slice(1);
-  let body = "";
-  for (let i = 0; i < p.length; i++) {
-    const c = p[i];
-    if (c === "*") {
-      if (p[i + 1] === "*") {
-        i++;
-        if (p[i + 1] === "/") {
-          i++;
-          body += "(?:.*/)?";
-        } else {
-          body += ".*";
-        }
-      } else {
-        body += "[^/]*";
-      }
-    } else if (c === "?") {
-      body += "[^/]";
-    } else {
-      body += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
-    }
-  }
-  const prefix = anchored ? "^" : "^(?:.*/)?";
-  return new RegExp(`${prefix}${body}(?:/.*)?$`);
-}
-
-/** The last rule that matches `file`, or null. A rule with no owners unowns it. */
-export function ownersOf(rules, file) {
-  let hit = null;
-  for (const rule of rules) if (rule.regex.test(file)) hit = rule;
-  return hit && hit.owners.length ? hit.owners : null;
-}
-
-/** The files that are owned, each with its owners. */
-export function ownedFiles(rules, files) {
-  const out = [];
-  for (const file of files) {
-    const owners = ownersOf(rules, file);
-    if (owners) out.push({ file, owners });
-  }
-  return out;
-}
 
 /** The changed files on the SECURITY_PATHS list. */
 export function securityFiles(files, patterns = SECURITY_PATHS) {
@@ -568,6 +507,7 @@ export function decide({
   gh, rules, pr, pinned, base = "main", required,
   since = Date.now(), now: clock = Date.now(), waitTimeout = 5400,
   branchState = defaultBranchState(gh), repoAt = defaultRepoAt, env = process.env, mergeExtra = defaultMergeExtra,
+  scripts = scriptsVersion(),
 }) {
   const now = view(gh, pr, "state,headRefOid,baseRefName,headRefName,isCrossRepository");
   if (now.state === "MERGED" && now.baseRefName !== base) {
@@ -640,7 +580,7 @@ export function decide({
   const files = rows.flatMap((l) => l.split("\t")).filter(Boolean);
   // Into a release branch its rules require DCO only; the reviews are the reviewer's markers.
   if (isReleaseBranch(now.baseRefName)) {
-    return decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, repoAt, env, mergeExtra });
+    return decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, repoAt, env, mergeExtra, scripts });
   }
   if (isLanding(now)) return decideLanding({ gh, rules, pr, pinned, now, env });
   const owned = ownedFiles(rules, files);
@@ -680,10 +620,22 @@ function defaultBranchState(gh) {
 }
 
 /**
+ * Why a review marker from other deriving scripts is refused: one line naming
+ * both versions and the command that writes a block this checkout accepts.
+ */
+export function scriptsMismatch({ marker, own, base, head }) {
+  return (
+    `a review marker from scripts ${own} (it records scripts ${marker}): ` +
+    `update the main checkout both scripts run from, then rerun ` +
+    `\`node <main checkout>/scripts/release/review-tier.mjs origin/${base}...${head} --run\` in a worktree of the head`
+  );
+}
+
+/**
  * A PR into release/<minor>: DCO, the independent reviewer's marker with its
  * clean local run, and a branch that is not red. No human approval, no CI.
  */
-function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, repoAt, env, mergeExtra }) {
+function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, repoAt, env, mergeExtra, scripts }) {
   // The reviewer's checks ran on the head's tree; a squash onto a base tip the
   // head lacks lands another tree. `behind_by` counts the base's commits the
   // head lacks. A sync merge must sit on the tip; any other PR is refused only
@@ -751,11 +703,13 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
   // With the agent Apps on, the block counts only from the reviewer identity (markerSource).
   const review = newestMarker({ kind: "review", head: pinned, comments, canWrite, env });
   const want =
-    `"<!-- review: pass @${pinned}${tier ? ` tier: ${tier.tier}` : ""} checks: ${wanted.map((c) => `${c}=pass`).join(",")} -->"` +
+    `"<!-- review: pass @${pinned}${tier ? ` tier: ${tier.tier}` : ""} scripts: ${scripts} checks: ${wanted.map((c) => `${c}=pass`).join(",")} -->"` +
     ` (review-tier.mjs --run's result block${tier?.tier === "low" ? "; no agent review" : ""})`;
   const diffs = checksDiff(review, wanted);
   if (review?.verdict !== "pass") {
     missing.push(`the marker ${want}${review?.why ? ` (${review.why})` : ""}`);
+  } else if (review.scripts && review.scripts !== scripts) {
+    missing.push(scriptsMismatch({ marker: review.scripts, own: scripts, base: now.baseRefName, head: pinned }));
   } else if (tier && !review.tier) {
     missing.push(`a tier in the review marker (${tier.tier}: ${tier.reasons.slice(0, 3).join("; ")}); the form is ${want}`);
   } else if (tier && below(review.tier, tier.tier)) {
@@ -1047,6 +1001,7 @@ export async function mergeWhenGreen({
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)), interval = 120, base = "main",
   waitTimeout = 5400, now = Date.now,
   branchState = defaultBranchState(gh), repoAt = defaultRepoAt, env = process.env, mergeExtra = defaultMergeExtra,
+  scripts = scriptsVersion(),
 }) {
   const since = now();
   // An outage is waited out, but no longer than --wait-timeout.
@@ -1088,7 +1043,7 @@ export async function mergeWhenGreen({
       try {
         d = decide({
           gh, rules, pr, pinned: pinned.get(pr), base, required, since, now: now(), waitTimeout, branchState, repoAt, env,
-          mergeExtra,
+          mergeExtra, scripts,
         });
       } catch (e) {
         if (e instanceof TransientError) {

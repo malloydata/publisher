@@ -65,6 +65,17 @@ describe("gate markers", () => {
     const owner = member(text, { author: { login: "kylenesbit", databaseId: 148360916 } });
     expect(markerAtHead({ kind: "security-review", head: HEAD, comments: [owner], env: APPS })).toBe(true);
   });
+  it("writes and reads the scripts version, and reads a malformed one as a fail", () => {
+    const text = formatMarker({ kind: "review", sha: HEAD, tier: "low", scripts: "0123456789ab", checks: ["drift"] });
+    expect(text).toBe(`<!-- review: pass @${HEAD} tier: low scripts: 0123456789ab checks: drift=pass -->`);
+    expect(newestMarker({ kind: "review", head: HEAD, comments: [member(text)], env: OFF })).toEqual({
+      verdict: "pass", tier: "low", scripts: "0123456789ab", checks: ["drift"], results: { drift: "pass" },
+    });
+    for (const bad of ["0123", "0123456789abcd", "XYZ456789abc"]) {
+      const body = text.replace("0123456789ab", bad);
+      expect(markerAtHead({ kind: "review", head: HEAD, comments: [member(body)], env: OFF })).toBe(false);
+    }
+  });
   it("refuses an unknown kind", () => {
     expect(() => newestMarker({ kind: "approve", head: HEAD, comments: [] })).toThrow("unknown marker kind");
   });

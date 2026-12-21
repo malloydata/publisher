@@ -112,6 +112,13 @@ larger ones.
 - 2026-12-20: Red first for `fix:` PRs: the reviewer runs the new test at the base and sees it fail
   before reviewing the fix.
 - 2026-12-20: One shared verdict ladder for reviews, the landing report and the agents.
+- 2026-12-21 (Kyle): the gate scripts (`review-tier.mjs`, `merge-when-green.mjs`, `markers.mjs`
+  and what they import) always run from one checkout of `main`, for every target branch. Each
+  review marker records `scripts: <version>` of the deriving scripts, and `merge-when-green.mjs`
+  refuses a marker from another version in one line naming both and the rerun command; a marker
+  with no version counts only while its checks match exactly. The security paths, CODEOWNERS and
+  identities they read come from that main checkout, not the target branch. Prompted by #2919,
+  whose marker came from #2978's review-tier while the merge check ran main's.
 - 2026-12-21 (Kyle): the landing report keeps exit codes 1 (gaps), 3 (flagged) and 0 (nothing
   flagged), the messages "landing blocked", "flagged for the maintainer" and "nothing flagged",
   and the `anyFlagged` key; the "maintainer read required" wording is dropped.

@@ -9,7 +9,7 @@
 //
 //   RELEASE_BRANCH, releaseMinor(ref)      release/<minor>, minor x.y or x.y.z
 //   SYNC_BRANCH, syncBranch(ref)           sync/<minor>-<main sha10>, a sync of main into release/<minor>
-//   newestMarker, markerAtHead             <!-- review|security-review: pass|fail @<full sha>[ tier: t][ checks: a=pass,...] -->
+//   newestMarker, markerAtHead             <!-- review|security-review: pass|fail @<full sha>[ tier: t][ scripts: v][ checks: a=pass,...] -->
 //   formatMarker                           the same, written
 //   maintainerStatement, maintainerLine    Maintainer review (YYYY-MM-DD): approved at head <full sha>
 //                                          Maintainer read (YYYY-MM-DD): read at head <full sha>
@@ -81,12 +81,17 @@ export function markerAuthorTrusted({
 /** The gate marker kinds. */
 export const MARKER_KINDS = ["review", "security-review"];
 
-/** A gate marker, written: `<!-- <kind>: <verdict> @<full sha>[ tier: <t>][ checks: a=pass,...] -->`. */
-export function formatMarker({ kind, verdict = "pass", sha, tier, checks }) {
+/**
+ * A gate marker, written:
+ * `<!-- <kind>: <verdict> @<full sha>[ tier: <t>][ scripts: <v>][ checks: a=pass,...] -->`.
+ * `scripts` is the version of the scripts that derived the tier and checks
+ * (review-tier.mjs scriptsVersion).
+ */
+export function formatMarker({ kind, verdict = "pass", sha, tier, scripts, checks }) {
   const list = checks?.length
     ? ` checks: ${checks.map((c) => (c.includes("=") ? c : `${c}=pass`)).join(",")}`
     : "";
-  return `<!-- ${kind}: ${verdict} @${sha}${tier ? ` tier: ${tier}` : ""}${list} -->`;
+  return `<!-- ${kind}: ${verdict} @${sha}${tier ? ` tier: ${tier}` : ""}${scripts ? ` scripts: ${scripts}` : ""}${list} -->`;
 }
 
 /** Why a marker naming only a prefix of the head does not count. */
@@ -94,7 +99,8 @@ export const SHORT_SHA = "marker names a short sha; post the full sha";
 
 /**
  * The newest marker of `kind` naming `head`, not hidden, by a trusted author
- * (markerAuthorTrusted): `{ verdict, tier?, checks, results, why? }`, or null.
+ * (markerAuthorTrusted): `{ verdict, tier?, scripts?, checks, results, why? }`, or null.
+ * `scripts` is the 12-hex scripts version the marker records, when it has one.
  * A marker names a commit by its full 40-character sha, compared for
  * equality: a prefix names every commit that shares it. Anything that looks
  * like a marker of the kind and names the head counts, whatever surrounds the
@@ -123,7 +129,7 @@ export function newestMarker({
   );
   const item = "[^\\s,=]+=[a-z]+";
   const checksRe = new RegExp(
-    `^\\s*(?:tier:\\s*(low|medium|high)\\s*)?(?:checks:\\s*(${item}(?:\\s*,\\s*${item})*)\\s*)?$`,
+    `^\\s*(?:tier:\\s*(low|medium|high)\\s*)?(?:scripts:\\s*([0-9a-f]{12})\\s*)?(?:checks:\\s*(${item}(?:\\s*,\\s*${item})*)\\s*)?$`,
   );
   let found = null;
   for (const c of comments ?? []) {
@@ -151,7 +157,7 @@ export function newestMarker({
       const rest = m?.[3].match(checksRe);
       const verdict = m && rest ? "pass" : "fail";
       const results = Object.fromEntries(
-        (rest?.[2] ?? "")
+        (rest?.[3] ?? "")
           .split(",")
           .map((x) => x.trim())
           .filter(Boolean)
@@ -163,6 +169,7 @@ export function newestMarker({
       found = {
         verdict,
         ...(rest?.[1] ? { tier: rest[1] } : {}),
+        ...(rest?.[2] ? { scripts: rest[2] } : {}),
         checks: Object.keys(results),
         results,
       };
