@@ -87,10 +87,26 @@ Every label and its meaning is in [.github/labels.yml](../.github/labels.yml), w
 Routing decides the vehicle: a patch (section 4) or the next minor's plan. A security problem leaves
 this flow and is handled privately by a person, as [SECURITY.md](../SECURITY.md) describes.
 
-A person, not the triage agent, sets `agent-ok` on an issue from an outside source. An automatic
-patch may not touch dependencies, lockfiles, workflows, or build and publish configuration; a fix
-that needs to goes to a person. Together these keep a public issue from reaching an npm release with
-no required human action.
+**`agent-ok` is set when an issue is created**, by its source, so the daily triage surfaces only
+outside issues and those that fail the bar. The bar: the cause is known or can be reproduced; the fix
+is patch-safe; it changes no API, annotation or stored state; and it touches no dependency, lockfile,
+workflow, or build and publish configuration. The automatic-patch limits below still hold.
+
+| Source                                                                                                                | Who sets `agent-ok`, and when                                                                                                                                                                                                                                                                                                                                                                  |
+| --------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| An agent files it for the maintainer (a review finding, a follow-up, a cross-team request)                            | The agent proposes `agent-ok` in the same message that reports the filing, saying for each issue whether it meets the bar. The label goes on once the maintainer answers. An agent never sets it without that answer.                                                                                                                                                                          |
+| A maintainer files it                                                                                                 | The maintainer adds it when filing. The bug-report form's "Admit for an agent fix" box is a note only and never applies the label.                                                                                                                                                                                                                                                             |
+| Our own CI scripts open it (`ci:flake` from `scripts/ci/flake.mjs`, `ci:red-run` from `scripts/ci/red-run-issue.mjs`) | The script adds it at creation, only when the run behind the issue is a push or a `workflow_dispatch` on `main` or a `release/<x.y>` or `release/<x.y.z>` branch of this repository: never from a pull request's run, a fork's, or a scheduled one. A later run never adds the label and never removes it. Fixes still need their review tier, an independent review and the markers to merge. |
+| Anywhere else: community, support, customer, or a source not known                                                    | Unchanged: a person sets it; the daily triage proposes it to them.                                                                                                                                                                                                                                                                                                                             |
+
+The CI rule reads the run from GitHub, so an issue's own text cannot claim it. It admits only issues
+that this repository's own commits and branches produced; an issue whose text a pull request or a
+fork could shape waits for a person, like any outside issue.
+
+An automatic patch may not touch dependencies, lockfiles, workflows, or build and publish
+configuration; a fix that needs to goes to a person. Together with a person setting `agent-ok` on
+every issue from an outside source, these keep a public issue from reaching an npm release with no
+required human action.
 
 ## 1. Plan the release
 

@@ -33,6 +33,11 @@
 // issues open per sweep. red-run-issue.yml runs the sweep whenever a watched
 // workflow completes on `main`.
 //
+// An issue it opens carries `agent-ok` too when its newest run is a push or a
+// dispatch on `main` or a release branch of this repository (admitsAgent), so
+// the fix agent may claim it without waiting for a person; never from a pull
+// request's run, a fork's or a scheduled one. Only creation adds the label.
+//
 // The issue's state follows the workflow's newest counted run, read from its
 // run history rather than from the run that woke this script, so runs that
 // finish out of order cannot close an issue a newer red run opened.
@@ -48,6 +53,19 @@ import { repo, request } from "../release/github.mjs";
 export const LABEL = "ci:red-run";
 /** The labels an opened issue carries: `triage` hands it to the triage agent. */
 export const LABELS = [LABEL, "triage", "internal", "area:ci"];
+/**
+ * The label that admits an issue for an agent fix. An issue this script opens
+ * carries it only when the run behind it is admitsAgent's: the issue's text is
+ * then this repository's own code and branches talking, so it may go straight
+ * to the fix agent. A fix still needs its review tier, an independent review
+ * and the markers to merge (docs/release-process.md, "Issues, labels and
+ * states").
+ */
+export const AGENT_OK = "agent-ok";
+/** The events whose runs ran this repository's own commit on one of its branches. */
+export const AGENT_OK_EVENTS = ["push", "workflow_dispatch"];
+/** `main`, or a release branch: `release/<x.y>` or `release/<x.y.z>`. */
+const AGENT_OK_BRANCH = /^(main|release\/\d+\.\d+(\.\d+)?)$/;
 /** How many of a workflow's newest `main` runs are read for its history. */
 export const HISTORY = 100;
 /** The most failing jobs an issue lists; the run link has the rest. */
@@ -77,6 +95,27 @@ export function counted(run, repository) {
     run.head_branch === "main" &&
     run.head_repository?.full_name === repository
   );
+}
+
+/**
+ * Whether an issue opened from `run` carries `agent-ok` at creation: a push or
+ * a dispatch, on `main` or a release branch, of this repository itself. A pull
+ * request's run, a fork's, a scheduled run and any other branch do not. Only
+ * an issue's creation reads it: a later run never adds the label, and never
+ * takes it away.
+ */
+export function admitsAgent(run, repository) {
+  return (
+    AGENT_OK_EVENTS.includes(run?.event) &&
+    typeof run.head_branch === "string" &&
+    AGENT_OK_BRANCH.test(run.head_branch) &&
+    run.head_repository?.full_name === repository
+  );
+}
+
+/** The labels an issue opened from `run` carries. */
+export function labelsFor(run, repository) {
+  return admitsAgent(run, repository) ? [...LABELS, AGENT_OK] : LABELS;
 }
 
 /** `red`, `green`, or null for a conclusion that says nothing. */
@@ -281,10 +320,12 @@ export async function report(run) {
     return { action: "reopen", issue: closed.number };
   }
   await ensureLabel();
+  // `agent-ok` from the newest red run, at creation only: a reopened issue
+  // keeps whatever labels a person left on it.
   const created = await request("POST", `/repos/${R}/issues`, {
     title,
     body,
-    labels: LABELS,
+    labels: labelsFor(summary.newest, R),
   });
   return { action, issue: created.number };
 }
@@ -507,7 +548,7 @@ export async function sweepStartupFailures(
     const created = await request("POST", `/repos/${R}/issues`, {
       title,
       body,
-      labels: LABELS,
+      labels: labelsFor(runs[0], R),
     });
     result.issue = created.number;
   }

@@ -5,8 +5,11 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  AGENT_OK,
+  admitsAgent,
   decide,
   issueTitle,
+  labelsFor,
   LABEL,
   LABELS,
   decideStartup,
@@ -686,6 +689,101 @@ describe("report", () => {
       });
     }
     expect(gh.calls).toEqual([]);
+  });
+});
+
+describe("agent-ok at creation", () => {
+  const fork = { head_repository: { full_name: "someone/publisher" } };
+
+  it("admits a push or dispatch on main or a release branch of this repository", () => {
+    for (const over of [
+      { event: "push" },
+      { event: "workflow_dispatch" },
+      { event: "push", head_branch: "release/0.29" },
+      { event: "workflow_dispatch", head_branch: "release/0.28.7" },
+    ]) {
+      expect(admitsAgent(run(5, "failure", over), R)).toBe(true);
+      expect(labelsFor(run(5, "failure", over), R)).toEqual([
+        ...LABELS,
+        AGENT_OK,
+      ]);
+    }
+  });
+
+  it("does not admit a pull request, a fork, a schedule or another branch", () => {
+    for (const over of [
+      { event: "pull_request" },
+      { event: "pull_request", ...fork },
+      { event: "pull_request_target" },
+      { event: "push", ...fork },
+      { event: "workflow_dispatch", ...fork },
+      { event: "schedule" },
+      { event: "push", head_branch: "feature" },
+      { event: "push", head_branch: "release/0.29-hotfix" },
+      { event: "push", head_branch: "release/next" },
+      { event: "push", head_branch: "sync/0.29-0123456789" },
+    ]) {
+      expect(admitsAgent(run(5, "failure", over), R)).toBe(false);
+      expect(labelsFor(run(5, "failure", over), R)).toEqual(LABELS);
+    }
+  });
+
+  it("labels the issue a red main push run opens", async () => {
+    const red = run(5, "failure", { event: "push" });
+    useGitHub([red, run(4, "success")]);
+    expect(await report(red)).toEqual({ action: "open", issue: 1 });
+    expect(gh.issues[0].labels.map((l) => l.name)).toEqual([
+      ...LABELS,
+      AGENT_OK,
+    ]);
+  });
+
+  it("does not label the issue a scheduled run opens, and a later push does not add it", async () => {
+    useGitHub([run(4, "failure"), run(3, "success")]);
+    await report(run(4, "failure"));
+    expect(gh.issues[0].labels.map((l) => l.name)).toEqual(LABELS);
+    const push = run(5, "failure", { event: "push" });
+    useGitHubKeeping([push, run(4, "failure"), run(3, "success")]);
+    expect((await report(push)).action).toBe("update");
+    expect(gh.issues[0].labels.map((l) => l.name)).toEqual(LABELS);
+  });
+
+  it("keeps a reopened issue's labels as they are", async () => {
+    useGitHub([run(4, "failure")]);
+    gh.issues.push({
+      number: 50,
+      title: issueTitle(run(4, "failure").path),
+      body: "",
+      state: "closed",
+      labels: [{ name: LABEL }, { name: AGENT_OK }],
+      comments: [],
+    });
+    expect((await report(run(4, "failure"))).action).toBe("reopen");
+    expect(gh.issues[0].labels.map((l) => l.name)).toEqual([LABEL, AGENT_OK]);
+  });
+
+  it("labels a startup issue only when its newest run is a main push", async () => {
+    const sf = (n: number, event: string, over = {}) =>
+      run(n, "startup_failure", { workflow_id: 9, event, ...over });
+    useGitHub([], {}, [sf(9, "push"), sf(9, "pull_request")], {
+      "9/push": [sf(9, "push"), sf(8, "push"), sf(7, "push")],
+      "9/pull_request": [
+        sf(9, "pull_request", fork),
+        sf(9, "pull_request", { head_branch: "feature" }),
+        sf(8, "pull_request", { head_branch: "feature" }),
+        sf(7, "pull_request", { head_branch: "feature" }),
+      ],
+    });
+    await sweepStartupFailures(new Date("2026-12-21T12:00:00Z"), () => true);
+    const labels = (event: string) =>
+      gh.issues
+        .find(
+          (i) =>
+            i.title === startupTitle(".github/workflows/nightly.yml", event),
+        )!
+        .labels.map((l) => l.name);
+    expect(labels("push")).toEqual([...LABELS, AGENT_OK]);
+    expect(labels("pull_request")).toEqual(LABELS);
   });
 });
 
