@@ -241,17 +241,22 @@ release (section 3).
    them and prints the result block: the sha, the tier, and each check with its result. Every agent
    pushes as the maintainer, so an author's own run is self-reported and counts for nothing; the
    author may run them too. The reviewer's summary at that head carries the block as its marker,
-   `<!-- review: pass @<full head sha> tier: <tier> checks: drift=pass,typecheck=pass,lint=pass,spec:<path>=pass -->`, posted by whoever started it.
+   `<!-- review: pass @<full head sha> tier: <tier> checks: drift=pass,typecheck=pass,lint=pass,spec:<path>=pass -->`.
+   Only the maintainer's main session posts it, as it alone posts approvals; the reviewer puts the
+   block in its report.
    Posting it also marks the PR ready (`gh pr ready <pr>`), in the same step, so a marked PR is
    never left as a draft.
    The merge check derives the list again at the pinned sha and refuses a marker whose checks differ
    from it or whose results are not all `pass`. The block is the reviewer's run, from its own
-   scratch worktree, and only the reviewer (or whoever started it) posts it; an author never posts
-   one for its own PR, so a low-tier PR, which merges on the block alone, still merges on someone
-   else's run. With the agent Apps on (`PUBLISHER_AGENT_IDENTITY=apps`), the merge check takes the
-   block and every other marker only from the reviewer App's bot or a maintainer by user id
-   (`trustedMarkerAuthor`, [docs/agents/github-apps.md](agents/github-apps.md)); off, from any
-   member with write access. A file GitHub shows no diff for (large or binary) makes the PR high tier. How deep the review goes is set by the diff ([Review depth](#review-depth)).
+   scratch worktree, never the author's, so a low-tier PR, which merges on the block alone, still
+   merges on someone else's run. No agent posts a marker: not the author, the reviewer or the
+   coordinator. With the agent Apps on (`PUBLISHER_AGENT_IDENTITY=apps`), the merge check takes a
+   marker only from a maintainer by user id or the reviewer App's bot (`trustedMarkerAuthor`,
+   [docs/agents/github-apps.md](agents/github-apps.md)), and the reviewer App posts none; off, from
+   any member with write access.
+   Adding a reviewer App as a poster later is one reviewed decision that changes these docs and the
+   gate's trusted-author check together. A file GitHub shows no diff for (large or binary) makes the
+   PR high tier. How deep the review goes is set by the diff ([Review depth](#review-depth)).
    A PR touching a [security path](#security-paths) also gets the agent security review
    (`security-review`).
 3. **Merge it.** `merge-when-green.mjs --base release/<minor> <pr>` squash-merges it into the release branch once `DCO` passed
@@ -1001,8 +1006,8 @@ The agent finishes everything it can before it asks anything.
   at the head, and the security review on a security path), and sync merges of `main` into a
   release branch the same way. No human approval is needed for either.
 - **Never:** admin actions, cloud permissions, repository settings, merges to `main`, a release
-  branch's landing without the approval section 3 requires, posting a review marker for a review it
-  did not receive from a fresh reviewer, approving its own PR, anything published in a person's
+  branch's landing without the approval section 3 requires, posting a review marker or an approval
+  (only the maintainer's main session posts either), anything published in a person's
   name. Patch fixes are the one exception to merging to `main` (section 4).
 - **How it asks:** a question blocks only its own PR. Open questions go into the daily digest
   ([Decisions](#decisions)), each with its options and a recommendation; a reversible one takes its
@@ -1112,8 +1117,10 @@ code or design judgement to the tier that row names.
 ### Agent identities
 
 Agents act through two GitHub Apps of their own, not the maintainer's account: an author App that
-pushes branches and opens pull requests, and a reviewer App that posts review markers and merges
-into `release/*`, never `main`. The scripts use them only when `PUBLISHER_AGENT_IDENTITY=apps` is
-set; with it on, a review marker counts only from the reviewer App or a maintainer. Setup,
+pushes branches and opens pull requests, and a reviewer App that merges into `release/*`, never
+`main`. The scripts use them only when `PUBLISHER_AGENT_IDENTITY=apps` is set. Neither App posts a
+review marker or an approval: only the maintainer's main session does.
+Adding a reviewer App as a poster later is one reviewed decision that changes these docs and the
+gate's trusted-author check together. Setup,
 permissions, the ruleset changes and how DCO sign-off works with an App pushing are in
 [agents/github-apps.md](agents/github-apps.md).

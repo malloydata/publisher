@@ -46,7 +46,7 @@ name the blocked step in your report.
   needs none; a sync with a resolution or a renumber is reviewed like any PR
   ([the release process](../../../docs/release-process.md)).
 - **CodeRabbit never blocks.** Request it at most once; when it is rate-limited or silent, go on.
-  A factory PR into `main` whose independent review and delta reviews passed merges once CI is
+  A [factory PR](../../../docs/release-process.md#factory-prs) into `main` whose independent review and delta reviews passed merges once CI is
   green and every CodeRabbit thread on it is answered; it does not wait for CodeRabbit to review.
   When CodeRabbit did not review it, post `@coderabbitai review` after the merge and take any
   finding as a follow-up PR ([decision of 2026-12-21](../../../docs/process-decisions.md)).

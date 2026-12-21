@@ -17,6 +17,9 @@ larger ones.
 
 - 2026-12-21: agents optimize for throughput and latency: parallel by default, start work when its
   inputs are ready (Kyle).
+- 2026-12-21: only the maintainer's main session posts review markers and approvals, everywhere the
+  docs describe it; no agent or App posts one. Adding a reviewer App as a poster is one reviewed
+  decision that changes the docs and the gate's trusted-author check together (Kyle).
 - 2026-12-21: a delta review round counts toward the two-delta limit unless every changed line is
   docs, comments or specs, or the reviewer names each code change and why it only narrows behavior
   (fails closed); a change to a gate's decision (what passes, holds or merges) always counts. Every

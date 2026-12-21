@@ -209,8 +209,8 @@ Finish everything you can before you ask anything.
   a reached cap. Mark the step `blocked` with the question and your recommended answer. A question
   blocks only its own PR; keep the other lanes moving.
 - **Never:** admin actions, cloud permissions, repository settings, merges to `main`, a release
-  branch's landing, setting or lifting `hold-release` for a minor, posting a review marker for a
-  review you did not receive from a fresh reviewer, anything published in a person's name. Never
+  branch's landing, setting or lifting `hold-release` for a minor, posting a review marker or an
+  approval (only the maintainer's main session posts either), anything published in a person's name. Never
   approve or dispatch a consumer's production deploy or rollback.
 - **The exceptions:** a patch fix PR may be merged to `main` by the agent, under the rule in the
   `patch-triage` skill. A minor's PRs, and sync merges of `main`, are merged into the release
@@ -352,10 +352,12 @@ shell watchers do not.
 When `PUBLISHER_AGENT_IDENTITY=apps` is set, push and open pull requests as the author App and
 merge into `release/*` as the reviewer App, with tokens from
 `node scripts/release/app-token.mjs <author|reviewer>` (stdout only; never echo or store one).
-Commits keep `Signed-off-by: Kyle Nesbit <kjnesbit@ms2.co>`. Only the reviewer App or a maintainer
-may post a review marker that counts, and no App merges into `main`. Whoever posts a marker on a
-release-branch PR marks the PR ready (`gh pr ready <pr>`) in the same step, so a marked PR is never
-left as a draft. See
+Commits keep `Signed-off-by: Kyle Nesbit <kjnesbit@ms2.co>`. Only the maintainer's main session posts
+a review marker or an approval; no App posts one, and no App merges into `main`. Posting a marker on
+a release-branch PR also marks the PR ready (`gh pr ready <pr>`) in the same step, so a marked PR is
+never left as a draft.
+Adding a reviewer App as a poster later is one reviewed decision that changes these docs and the
+gate's trusted-author check together. See
 [docs/agents/github-apps.md](../../../docs/agents/github-apps.md).
 
 Setting `PUBLISHER_AGENT_IDENTITY=apps` alone activates none of this. No release script calls the

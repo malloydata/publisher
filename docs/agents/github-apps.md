@@ -4,7 +4,10 @@ Agents that run the release process act through two GitHub Apps of their own, so
 maintainer's account means only the maintainer:
 
 - the **author App** pushes branches and opens pull requests;
-- the **reviewer App** posts review markers and comments, and merges into `release/*`, never `main`.
+- the **reviewer App** posts review comments and merges into `release/*`, never `main`. It posts no
+  review marker and no approval: only the maintainer's main session does (decision of 2026-12-21).
+  Adding the reviewer App as a poster is one reviewed decision that changes these docs and the
+  gate's trusted-author check together.
 
 Both are installed on `malloydata/publisher` and on the service repository. The release scripts use
 them only when `PUBLISHER_AGENT_IDENTITY=apps` is set in the agent's environment; unset, nothing
@@ -63,7 +66,7 @@ needs.
 | Permission      | Access         | Why                                                                                                                                                                                 |
 | --------------- | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Contents        | Read and write | Required to merge a pull request: GitHub has no merge-only permission. The rulesets confine it: it bypasses only `release-branches`, and only for pull requests, so it cannot push. |
-| Pull requests   | Read and write | Post review markers and review comments; merge into `release/*`.                                                                                                                    |
+| Pull requests   | Read and write | Post review comments (no markers); merge into `release/*`.                                                                                                                          |
 | Issues          | Read and write | Comment on issues (flake issues, the release tracking issue's digest) and set labels.                                                                                               |
 | Commit statuses | Read-only      | Read the required checks at the head before merging.                                                                                                                                |
 | Checks          | Read-only      | Read the check runs at the head, `DCO` among them.                                                                                                                                  |
