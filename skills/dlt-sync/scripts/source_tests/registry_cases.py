@@ -18,6 +18,9 @@ class RegistryTests(Support):
         root = self.tmp_path()
         for dist, version, entries, modules, *options in dists:
             install(root, dist, version, entries, modules, **(options[0] if options else {}))
+        return self.on_path(root)
+
+    def on_path(self, root: object) -> object:
         monkeypatch = self.monkeypatch()
         monkeypatch.setattr(sys, "path", [str(root), *sys.path])
         importlib.invalidate_caches()
@@ -144,6 +147,50 @@ class RegistryTests(Support):
             return result
 
         self.assertNotEqual(digest("X = 1\n"), digest("X = 2\n"))
+
+    def test_one_directory_reached_by_two_names_on_the_path_is_one_copy(self):
+        root = self.site(("acme_dlt", "1", {"acme_fixture": "acme_mod:fixture"}, {"acme_mod": SOURCE}))
+        alone = dlt_sync.environment_digest()
+        alias = self.tmp_path() / "lib64"
+        alias.symlink_to(root, target_is_directory=True)
+        self.on_path(alias)
+        self.assertEqual(list(dlt_sync.builtin_registry()).count("acme_fixture"), 1)
+        self.assertEqual([copy.key for copy in dlt_sync.installed_copies()].count("acme-dlt"), 1)
+        self.assertEqual(dlt_sync.environment_digest(), alone)
+
+    def test_the_environment_digest_does_not_depend_on_where_the_copies_lie(self):
+        def digest(first: str, second: str) -> bytes:
+            roots, parent = {}, self.tmp_path()  # one parent, so `a` sorts before `b` whatever the temp names
+            for order, text in (("a", first), ("b", second)):
+                roots[order] = parent / order
+                install(roots[order], "acme_dlt", "1", {}, {"acme_mod": text})
+            self.on_path(roots["b"])
+            self.on_path(roots["a"])
+            result = dlt_sync.environment_digest()
+            self.doCleanups()
+            return result
+
+        self.assertEqual(digest("X = 1\n", "X = 2\n"), digest("X = 2\n", "X = 1\n"))
+
+    def test_a_distribution_the_runner_cannot_place_is_still_read_through_its_own_object(self):
+        self.site(("acme_dlt", "1", {"acme_fixture": "acme_mod:fixture"}, {"acme_mod": SOURCE}))
+        self.addCleanup(sys.modules.pop, "acme_mod", None)
+        self.monkeypatch().setattr(dlt_sync, "dist_info", lambda dist: "")  # as for a distribution with no `_path`
+        module, _ = dlt_sync.load_module("builtin:acme_fixture")
+        self.assertEqual(module.__name__, "acme_mod")
+
+    def test_a_load_failure_is_unavailable_whatever_code_the_module_or_the_loader_gave_it(self):
+        self.site(
+            ("acme_dlt", "1", {"creds": "creds_mod:fixture", "bare": "bare_mod:nothing"},
+             {"creds_mod": "import dlt_sync_support\nraise dlt_sync_support.Refusal('no credentials', None, 'credential-rejected')", "bare_mod": "X = 1"}),
+        )
+        for name in ("creds", "bare"):
+            self.addCleanup(sys.modules.pop, f"{name}_mod", None)
+        self.assertIn("no credentials", self.refused(lambda: dlt_sync.load_module("builtin:creds")))
+        self.refused(lambda: dlt_sync.load_module("builtin:bare"))
+        file = self.tmp_path() / "nofunc.py"
+        file.write_text("X = 1\n")
+        self.refused(lambda: dlt_sync.load_origin(dlt_sync.Origin("nofunc", path=file)))  # a skill file whose function is missing
 
     def test_a_malformed_entry_points_file_in_an_unrelated_distribution_is_refused_naming_where_it_is(self):
         root = self.site(("bad_dlt", "1", {}, {}, {"entry_text": "[console_scripts]\nno_equals_sign\n"}), ("acme_dlt", "1", {"acme_fixture": "acme_mod:fixture"}, {"acme_mod": SOURCE}))

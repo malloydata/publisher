@@ -1417,6 +1417,19 @@ class ChildContractTests(unittest.TestCase):
             self.assertTrue(planned, stderr)
             self.assertEqual({e["codeVersion"] for e in planned}, {entries[name]}, name)
 
+    def test_the_manifests_code_versions_are_the_runs_though_a_module_extends_sys_path_as_it_imports(self):
+        extra = self.root / "extra"
+        install(extra, "extra_dlt", "1", {}, {})  # a distribution only the first source's import brings onto the path
+        self.install_fixture(INSTALLED_SOURCE + f"\nimport sys\nsys.path.append({str(extra)!r})\n")  # acme_fixture sorts before every other source
+        entries = {b["name"]: b["codeVersion"] for b in self.manifest_of_child()["builtins"]}
+        self.stripe_mock()
+        runs = {"acme_fixture": self.run_input(source="builtin:acme_fixture", secrets={}, streams=[self.stream("items")], planOnly=True), "stripe": self.stripe_input(planOnly=True)}
+        for name, run in runs.items():
+            events, stderr = self.run_to_end(run)
+            planned = [e for e in events if e["type"] == "planned"]
+            self.assertTrue(planned, stderr)
+            self.assertEqual({e["codeVersion"] for e in planned}, {entries[name]}, name)
+
     def test_an_installed_source_that_will_not_load_fails_the_run_as_unavailable(self):
         self.install_fixture("raise RuntimeError('boom')")
         events, stderr = self.run_to_end(self.run_input(source="builtin:acme_fixture", secrets={}, streams=[self.stream("items")]))

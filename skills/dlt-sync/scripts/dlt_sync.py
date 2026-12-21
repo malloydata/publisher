@@ -611,7 +611,7 @@ class Origin:
     path: Path | None = None
     entry: str | None = None  # `module:function`
     distribution: tuple[str, str] | None = None  # name and version
-    info: Path | None = None  # the distribution's dist-info directory
+    dist: importlib.metadata.Distribution | None = field(default=None, compare=False)  # the installed distribution the entry point came from
 
     def describe(self) -> str:
         if self.path:
@@ -631,7 +631,8 @@ def first_line(text: object, limit: int = 400) -> str:
 
 
 def dist_info(dist: importlib.metadata.Distribution) -> str:
-    return str(getattr(dist, "_path", ""))
+    """Where a distribution is, for a message only: `_path` is private, and a distribution without one is read through the object."""
+    return str(getattr(dist, "_path", "")) or type(dist).__name__
 
 
 @contextlib.contextmanager
@@ -644,15 +645,16 @@ def readable(dist: importlib.metadata.Distribution) -> Iterator[None]:
 
 
 def installed_copies() -> list[Installed]:
-    """Every installed copy of every distribution, sorted by normalized name and then dist-info path; a copy with no `Name` or unreadable metadata is refused."""
-    copies = []
+    """Every installed copy of every distribution, sorted by normalized name and then dist-info path, one copy for a dist-info reached by two `sys.path` names (a `lib64 -> lib` link); a copy with no `Name` or unreadable metadata is refused."""
+    copies: dict[str | int, Installed] = {}
     for dist in importlib.metadata.distributions():
         with readable(dist):
             name, version = dist.metadata.get("Name"), dist.version
         if not name:
             raise Refusal(f"the distribution at {dist_info(dist)} has no Name in its metadata", "repair or remove that distribution from the runner's environment", UNAVAILABLE)
-        copies.append(Installed(re.sub(r"[-_.]+", "-", name).lower(), name, version, dist))
-    return sorted(copies, key=lambda copy: (copy.key, dist_info(copy.dist)))
+        located = getattr(dist, "_path", None)
+        copies.setdefault(os.path.realpath(located) if located else id(dist), Installed(re.sub(r"[-_.]+", "-", name).lower(), name, version, dist))
+    return sorted(copies.values(), key=lambda copy: (copy.key, dist_info(copy.dist)))
 
 
 def record_all(dist: importlib.metadata.Distribution) -> list[list[str]]:
@@ -702,7 +704,7 @@ def builtin_registry() -> dict[str, Origin]:
         if points and len(where[copy.key]) > 1:
             raise Refusal(f"the distribution {copy.name!r} is installed more than once, at {' and at '.join(where[copy.key])}, and a copy declares sources", "keep one copy of it in the runner's environment", UNAVAILABLE)
         for point in points:
-            origin = Origin(point.name, entry=point.value, distribution=(copy.name, copy.version), info=Path(dist_info(copy.dist)))
+            origin = Origin(point.name, entry=point.value, distribution=(copy.name, copy.version), dist=copy.dist)
             installable(origin, copy.dist)
             add(origin)
     return found
@@ -738,8 +740,9 @@ def environment_digest() -> bytes:
     digest = hashlib.sha256(f"python {PYTHON_VERSION}\0".encode())
     for file in (here, here.with_name("dlt_sync_support.py")):
         digest.update(hashlib.sha256(file.read_bytes()).digest())
-    for copy in installed_copies():  # every copy, not one per name: a shadowed copy's code is on disk too
-        digest.update(json.dumps([copy.key, copy.version, record_rows(copy.dist)]).encode() + b"\0")
+    # Every copy, not one per name (a shadowed copy's code is on disk too), in the order of their content: where a copy lies is no part of the code.
+    for entry in sorted(json.dumps([copy.key, copy.version, record_rows(copy.dist)]) for copy in installed_copies()):
+        digest.update(entry.encode() + b"\0")
     return digest.digest()
 
 
@@ -760,7 +763,9 @@ def code_version(origin: Origin) -> str:
 def builtin_manifest() -> dict[str, Any]:
     """Each source as its own code declares it (`MANIFEST` in its module): settings, secret keys and streams with key, cursor and mode, and a `codeVersion` that changes with its code; an installed source adds its `distribution`."""
     builtins = []
-    for name, origin in sorted(builtin_registry().items()):
+    registry = builtin_registry()
+    environment_digest()  # before any import, as a run takes it: a module that extends `sys.path` would otherwise change what every source's codeVersion covers
+    for name, origin in sorted(registry.items()):
         module, _ = load_origin(origin)
         declared = getattr(module, "MANIFEST", None)
         if not isinstance(declared, dict):
@@ -1291,7 +1296,7 @@ def import_installed(origin: Origin) -> tuple[Any, str]:
     spec = importlib.util.find_spec(module_name)
     if spec is None or not spec.origin:
         raise ModuleNotFoundError(module_name)
-    dist = importlib.metadata.PathDistribution(origin.info)
+    dist = origin.dist
     if not any(os.path.realpath(dist.locate_file(path)) == os.path.realpath(spec.origin) for path, _ in record_rows(dist)):
         raise Refusal(f"{origin.describe()} has its module at {spec.origin}, which is not a file its distribution's RECORD lists, so its code is not in the codeVersion", "install the package normally, with the source's module in it", UNAVAILABLE)
     os.environ["DLT_PROJECT_DIR"] = CHILD_HOME or str(Path(spec.origin).parent)
@@ -1305,8 +1310,10 @@ def load_origin(origin: Origin) -> tuple[Any, str]:
     """A built-in's module and its source's name. One that will not import is `source-unavailable`."""
     try:
         return import_file(origin.path, origin.name) if origin.path else import_installed(origin)
-    except Refusal:
-        raise
+    except Refusal as error:
+        if error.code == UNAVAILABLE:
+            raise
+        raise Refusal(f"{origin.describe()} could not be loaded: {first_line(error)}", "fix the package, or reinstall it in the runner's environment", UNAVAILABLE) from error
     except (Exception, SystemExit) as error:  # noqa: BLE001 - whatever a module does at import, the run fails as the runner's fault, with the child alive to say so
         raise Refusal(f"{origin.describe()} could not be loaded: {type(error).__name__}: {first_line(error)}", "fix the package, or reinstall it in the runner's environment", UNAVAILABLE) from error
 
