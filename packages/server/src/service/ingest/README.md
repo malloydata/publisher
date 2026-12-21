@@ -38,7 +38,7 @@ What the files export:
 
 **A run** is one child process for one (run, sync). The host writes a
 `RunInput` line to its stdin and closes it; the child answers with `started`,
-then `planned`, `progress`, `range_complete` and `node` lines, and ends with
+then `planned`, `progress`, `range_complete`, `node` and `stream_failed` lines, and ends with
 `finished`. A line the protocol does not allow, or a `started` naming another
 protocol version, fails the run.
 

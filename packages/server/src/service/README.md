@@ -118,6 +118,7 @@ what it guards, taken with `run(fn)` or `acquire()`, nesting by hand in rank ord
 | `versionSlot`      |   40 | `VersionSlot`                                                |
 | `versionSlotFiles` |   45 | `VersionSlot`                                                |
 | `packagePlacement` |   47 | `PackageNode`                                                |
+| `syncChild`        |   48 | `ChildRuns` (`ingest/child_transport.ts`)                    |
 | `tableSet`         |   50 | `TableClaims` (`materialization/run/table_claims.ts`), keyed |
 | `tableName`        |   60 | `materialization/run/table_ownership.ts`, keyed              |
 | `themeStore`       |   85 | `server_root/theme_store.ts`                                 |
