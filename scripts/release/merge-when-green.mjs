@@ -28,22 +28,22 @@
 //        `.github/CODEOWNERS` pattern (gitignore-style globs, the last match
 //        wins), the owner's approval: an APPROVED review whose commit is the
 //        head, or a PR comment by the owner whose first line is exactly
-//        "Maintainer review (YYYY-MM-DD): approved at head <first 10 of the sha>",
-//        for example "Maintainer review (2026-12-20): approved at head a1b2c3d4e5". The comment
+//        "Maintainer review (YYYY-MM-DD): approved at head <the full 40-character sha>",
+//        for example "Maintainer review (2026-12-20): approved at head a1b2c3d4e5f60718293a4b5c6d7e8f9012345678". The comment
 //        form exists because agents open PRs from the owner's account and GitHub
 //        takes no review from a PR's author;
 //      - into `release/<minor>`: no human approval. The independent reviewer's
 //        marker, review-tier.mjs --run's result block,
-//        `<!-- review: pass @<sha> tier: <tier> checks: drift=pass,typecheck=pass,lint=pass,spec:<path>=pass -->`,
+//        `<!-- review: pass @<full sha> tier: <tier> checks: drift=pass,typecheck=pass,lint=pass,spec:<path>=pass -->`,
 //        whose tier is not below what review-tier.mjs computes from the diff
 //        and whose checks are exactly the ones it derives at that sha, each
 //        passed, run by the REVIEWER on a scratch worktree of that head (an
 //        author's own run counts for nothing: every agent pushes as the
 //        maintainer; a low-tier PR merges on the block alone); and when a changed
 //        file is on the SECURITY_PATHS list (security-paths.mjs) an agent
-//        security review marker, `<!-- security-review: pass @<sha> -->`, each
-//        in a comment by a member with write access naming the head (10 or
-//        more characters of it), not hidden. The newest marker of a kind naming the head
+//        security review marker, `<!-- security-review: pass @<full sha> -->`, each
+//        in a comment by a member with write access naming the head by its
+//        full 40-character sha (a prefix reads as a fail), not hidden. The newest marker of a kind naming the head
 //        decides, so a later `fail` voids an earlier `pass`, and a marker that
 //        is not exactly a pass reads as a fail. And the branch is not red: a
 //        red branch (branch-watch.mjs) holds every PR but a clean sync merge
@@ -52,7 +52,7 @@
 //        it carries no tier; any difference is tiered and checked as above;
 //      - this repository's `release/<major>.<minor>` into `main`, the landing:
 //        main's required checks, every check on the branch's tip passed
-//        (its push run, the security scans and the nightly PLATFORM_CHECK
+//        (its push run, the security scans and the release gates' GATE_CHECKS
 //        among them), and an APPROVED review at the head by a member with write access who
 //        wrote, or co-authored, no commit on the branch, or, logged as an
 //        exception in docs/process-decisions.md on main, the maintainer's
@@ -144,8 +144,20 @@ export const LOCAL_CHECKS = ["drift", "typecheck", "lint"];
 /** The one CI check a PR into a release branch needs: the DCO App's. */
 export const DCO_CHECK = "DCO";
 
-/** The nightly macOS and Windows roll-up a landing needs on the branch's tip. */
+/** The nightly macOS and Windows roll-up (cross-platform-nightly.yml). A
+ * landing no longer needs it (GATE_CHECKS); kept for the callers that name it. */
 export const PLATFORM_CHECK = "Cross Platform Tests / Platform: (macOS, Windows)";
+
+/**
+ * The release gates' roll-ups a landing needs on the branch's tip: a dispatch
+ * of release-gates.yml on the branch, whose run the gates on the landing merge
+ * commit reuse, since it has the tip's tree (gate-reuse.mjs).
+ */
+export const GATE_CHECKS = [
+  "Gate (macOS, Windows) / Platform: (macOS, Windows)",
+  "Gate (main thread) / main-thread regression",
+  "Gate (upgrade) / upgrade test",
+];
 
 /**
  * The security scans. They run on each push to a release branch, not on its
@@ -241,7 +253,7 @@ const login = (s) => String(s ?? "").replace(/^@/, "").toLowerCase();
 /**
  * Whether `owners` approved `head`: an APPROVED review on that commit, or a
  * comment whose first line is exactly
- * "Maintainer review (YYYY-MM-DD): approved at head <first ten of the head>".
+ * "Maintainer review (YYYY-MM-DD): approved at head <the full head sha>".
  * Team owners (`@org/team`) cannot be checked here and never count.
  */
 export function approvedAtHead({ owners, head, reviews, comments, env = process.env }) {
@@ -647,7 +659,7 @@ export function decide({
         why:
           `touches code-owned paths (${shown}${unapproved.length > 3 ? ", ..." : ""}): needs ${owners.join(" or ")}'s ` +
           `approval at ${pinned.slice(0, 10)} (a review on that commit, or a comment whose first line is ` +
-          `"Maintainer review (YYYY-MM-DD): approved at head ${pinned.slice(0, 10)}"); not merged`,
+          `"Maintainer review (YYYY-MM-DD): approved at head ${pinned}"); not merged`,
       };
     }
   }
@@ -672,7 +684,6 @@ function defaultBranchState(gh) {
  * clean local run, and a branch that is not red. No human approval, no CI.
  */
 function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, repoAt, env, mergeExtra }) {
-  const short = pinned.slice(0, 10);
   // The reviewer's checks ran on the head's tree; a squash onto a base tip the
   // head lacks lands another tree. `behind_by` counts the base's commits the
   // head lacks. A sync merge must sit on the tip; any other PR is refused only
@@ -740,11 +751,11 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
   // With the agent Apps on, the block counts only from the reviewer identity (markerSource).
   const review = newestMarker({ kind: "review", head: pinned, comments, canWrite, env });
   const want =
-    `"<!-- review: pass @${short}${tier ? ` tier: ${tier.tier}` : ""} checks: ${wanted.map((c) => `${c}=pass`).join(",")} -->"` +
+    `"<!-- review: pass @${pinned}${tier ? ` tier: ${tier.tier}` : ""} checks: ${wanted.map((c) => `${c}=pass`).join(",")} -->"` +
     ` (review-tier.mjs --run's result block${tier?.tier === "low" ? "; no agent review" : ""})`;
   const diffs = checksDiff(review, wanted);
   if (review?.verdict !== "pass") {
-    missing.push(`the marker ${want}`);
+    missing.push(`the marker ${want}${review?.why ? ` (${review.why})` : ""}`);
   } else if (tier && !review.tier) {
     missing.push(`a tier in the review marker (${tier.tier}: ${tier.reasons.slice(0, 3).join("; ")}); the form is ${want}`);
   } else if (tier && below(review.tier, tier.tier)) {
@@ -763,11 +774,14 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
   // state, which the PR's own file list no longer shows.
   const secure = securityFiles([...new Set([...files, ...extra.flatMap((f) => [f.file, f.previous].filter(Boolean))])]);
   const high = tier?.tier === "high" || (review?.tier === "high");
-  if ((secure.length || high) && !markerAtHead({ kind: "security-review", head: pinned, comments, canWrite, env })) {
+  const security = newestMarker({ kind: "security-review", head: pinned, comments, canWrite, env });
+  if ((secure.length || high) && security?.verdict !== "pass") {
     const shown = secure.length
       ? `security paths: ${secure.slice(0, 3).join(", ")}${secure.length > 3 ? ", ..." : ""}`
       : "a high-tier change";
-    missing.push(`an agent security review marker "<!-- security-review: pass @${short} -->" (${shown})`);
+    missing.push(
+      `an agent security review marker "<!-- security-review: pass @${pinned} -->" (${shown}${security?.why ? `; ${security.why}` : ""})`,
+    );
   }
   if (missing.length) {
     return {
@@ -844,16 +858,16 @@ export function behindRefusal({ gh, pinned, base, files, tier }) {
 
 /**
  * Every check on a landing's head, the release branch's tip, passed, and the
- * nightly macOS and Windows roll-up is among them. Checks the branch watcher
- * ignores are left out.
+ * release gates' roll-ups (GATE_CHECKS) are among them. Checks the branch
+ * watcher ignores are left out.
  */
 export function tipVerdict(checks) {
   const kept = (checks ?? []).filter((c) => !IGNORED.some((re) => re.test(c.name)));
   const v = checksVerdict(kept);
   if (v.state === "fail") return v;
   const scans = securityChecksVerdict(kept);
-  const platform = kept.some((c) => c.name === PLATFORM_CHECK) ? [] : [`${PLATFORM_CHECK} (not reported)`];
-  const missing = [...platform, ...(scans.state === "pending" ? scans.names : [])];
+  const gates = GATE_CHECKS.filter((n) => !kept.some((c) => c.name === n)).map((n) => `${n} (not reported)`);
+  const missing = [...gates, ...(scans.state === "pending" ? scans.names : [])];
   if (v.state === "pending" || missing.length) return { state: "pending", names: [...missing, ...v.names] };
   return v;
 }
@@ -876,8 +890,8 @@ function decideLanding({ gh, rules, pr, pinned, now, env }) {
     return {
       action: "wait",
       why: `${now.headRefName} at ${short} waits on ${tip.names.join("; ")}` +
-        (tip.names.some((n) => n.startsWith(PLATFORM_CHECK))
-          ? ` (dispatch it: gh workflow run cross-platform-nightly.yml --ref ${now.headRefName})`
+        (tip.names.some((n) => GATE_CHECKS.some((g) => n.startsWith(g)))
+          ? ` (dispatch them: gh workflow run release-gates.yml --ref ${now.headRefName})`
           : ""),
     };
   }
@@ -931,7 +945,8 @@ function decideLanding({ gh, rules, pr, pinned, now, env }) {
   const maintainers = ownersOf(rules, ".github/CODEOWNERS") ?? [];
   const marks = markerSource(gh, pr, env);
   const maintainer = approvedAtHead({ owners: maintainers, head: pinned, reviews, comments: marks, env });
-  const reviewed = markerAtHead({ kind: "review", head: pinned, comments: marks, canWrite, env });
+  const marker = newestMarker({ kind: "review", head: pinned, comments: marks, canWrite, env });
+  const reviewed = marker?.verdict === "pass";
   let logged = false;
   if (maintainer && reviewed) {
     const doc = ghCall(gh, [
@@ -952,8 +967,8 @@ function decideLanding({ gh, rules, pr, pinned, now, env }) {
       `landing ${now.headRefName}: needs an approving review at ${short} by a member with write access who wrote ` +
       `no commit on it (authors: ${[...authors].join(", ") || "none"}` +
       `${unattributed ? "; a co-author with no GitHub login, so none counts" : ""}), or the maintainer's approval at ${short} with ` +
-      `"<!-- review: pass @${short} -->" and #${pr} in the Exceptions log of ${PROCESS_DECISIONS} on main` +
-      ` (maintainer approval: ${maintainer ? "yes" : "no"}, review marker: ${reviewed ? "yes" : "no"}, logged: ${logged ? "yes" : "no"}); not merged`,
+      `"<!-- review: pass @${pinned} -->" and #${pr} in the Exceptions log of ${PROCESS_DECISIONS} on main` +
+      ` (maintainer approval: ${maintainer ? "yes" : "no"}, review marker: ${reviewed ? "yes" : marker?.why ?? "no"}, logged: ${logged ? "yes" : "no"}); not merged`,
   };
 }
 

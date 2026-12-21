@@ -9,10 +9,10 @@
 //
 //   RELEASE_BRANCH, releaseMinor(ref)      release/<minor>, minor x.y or x.y.z
 //   SYNC_BRANCH, syncBranch(ref)           sync/<minor>-<main sha10>, a sync of main into release/<minor>
-//   newestMarker, markerAtHead             <!-- review|security-review: pass|fail @<sha>[ tier: t][ checks: a=pass,...] -->
+//   newestMarker, markerAtHead             <!-- review|security-review: pass|fail @<full sha>[ tier: t][ checks: a=pass,...] -->
 //   formatMarker                           the same, written
-//   maintainerStatement, maintainerLine    Maintainer review (YYYY-MM-DD): approved at head <sha10>
-//                                          Maintainer read (YYYY-MM-DD): read at head <sha10>
+//   maintainerStatement, maintainerLine    Maintainer review (YYYY-MM-DD): approved at head <full sha>
+//                                          Maintainer read (YYYY-MM-DD): read at head <full sha>
 //   exceptionLogged                        a named exception in docs/process-decisions.md's Exceptions log
 //   SECURITY_REVIEW_LINE, approvesQuarantine   Security-review: approved (a backstop quarantine)
 //   markerAuthorTrusted                    whose comment counts
@@ -81,7 +81,7 @@ export function markerAuthorTrusted({
 /** The gate marker kinds. */
 export const MARKER_KINDS = ["review", "security-review"];
 
-/** A gate marker, written: `<!-- <kind>: <verdict> @<sha>[ tier: <t>][ checks: a=pass,...] -->`. */
+/** A gate marker, written: `<!-- <kind>: <verdict> @<full sha>[ tier: <t>][ checks: a=pass,...] -->`. */
 export function formatMarker({ kind, verdict = "pass", sha, tier, checks }) {
   const list = checks?.length
     ? ` checks: ${checks.map((c) => (c.includes("=") ? c : `${c}=pass`)).join(",")}`
@@ -89,16 +89,22 @@ export function formatMarker({ kind, verdict = "pass", sha, tier, checks }) {
   return `<!-- ${kind}: ${verdict} @${sha}${tier ? ` tier: ${tier}` : ""}${list} -->`;
 }
 
+/** Why a marker naming only a prefix of the head does not count. */
+export const SHORT_SHA = "marker names a short sha; post the full sha";
+
 /**
  * The newest marker of `kind` naming `head`, not hidden, by a trusted author
- * (markerAuthorTrusted): `{ verdict, tier?, checks, results }`, or null.
- * Anything that looks like a marker of the kind and names the head (7 or
- * more characters of it) counts, whatever surrounds the sha; one that is not
- * exactly a pass reads as a fail, so a malformed fail never leaves an earlier
- * pass standing. That covers a near miss of the form too: a space before the
- * colon, no `@`, a sha under 10 characters, no closing `-->`, a verdict like
- * `pass-ish`. With the agent Apps on, an edited comment counts for nothing:
- * the identity GitHub shows is the comment's first author, not its editor.
+ * (markerAuthorTrusted): `{ verdict, tier?, checks, results, why? }`, or null.
+ * A marker names a commit by its full 40-character sha, compared for
+ * equality: a prefix names every commit that shares it. Anything that looks
+ * like a marker of the kind and names the head counts, whatever surrounds the
+ * sha; one that is not exactly a pass reads as a fail, so a malformed fail
+ * never leaves an earlier pass standing. That covers a near miss of the form
+ * too: a space before the colon, no `@`, no closing `-->`, a verdict like
+ * `pass-ish`, and a sha of 7 to 39 characters that begins the head, which
+ * reads as a fail with `why` SHORT_SHA. With the agent Apps on, an edited
+ * comment counts for nothing: the identity GitHub shows is the comment's
+ * first author, not its editor.
  */
 export function newestMarker({
   kind,
@@ -113,7 +119,7 @@ export function newestMarker({
     "gi",
   );
   const strict = new RegExp(
-    `^<!--\\s*${kind}:\\s*(pass)\\s*@([0-9a-f]{10,40})(?![0-9a-f])([\\s\\S]*?)-->$`,
+    `^<!--\\s*${kind}:\\s*(pass)\\s*@([0-9a-f]{40})(?![0-9a-f])([\\s\\S]*?)-->$`,
   );
   const item = "[^\\s,=]+=[a-z]+";
   const checksRe = new RegExp(
@@ -133,7 +139,14 @@ export function newestMarker({
     )
       continue;
     for (const near of String(c.body ?? "").matchAll(loose)) {
-      if (!head.startsWith(near[2].toLowerCase())) continue;
+      const named = near[2].toLowerCase();
+      if (named !== head) {
+        // Only to say why it does not count: a prefix never passes.
+        if (named.length < 40 && head.startsWith(named)) {
+          found = { verdict: "fail", checks: [], results: {}, why: SHORT_SHA };
+        }
+        continue;
+      }
       const m = near[0].match(strict);
       const rest = m?.[3].match(checksRe);
       const verdict = m && rest ? "pass" : "fail";
@@ -167,17 +180,18 @@ export function markerAtHead(opts) {
 
 /**
  * The maintainer's statements, one grammar with a verb per kind:
- * "Maintainer review (YYYY-MM-DD): approved at head <sha10>" (an approval)
- * and "Maintainer read (YYYY-MM-DD): read at head <sha10>" (a recorded read).
- * Only a comment's first line counts, exactly.
+ * "Maintainer review (YYYY-MM-DD): approved at head <full sha>" (an approval)
+ * and "Maintainer read (YYYY-MM-DD): read at head <full sha>" (a recorded read).
+ * Only a comment's first line counts, exactly, and the sha is all 40
+ * characters: a prefix names every commit that shares it.
  */
 const MAINTAINER_VERB = { review: "approved", read: "read" };
 const MAINTAINER_LINE =
-  /^Maintainer (review|read) \((\d{4}-\d{2}-\d{2})\): (approved|read) at head ([0-9a-f]{10})$/;
+  /^Maintainer (review|read) \((\d{4}-\d{2}-\d{2})\): (approved|read) at head ([0-9a-f]{40})$/;
 
 /** A maintainer statement, written. */
 export const maintainerLine = (kind, date, sha) =>
-  `Maintainer ${kind} (${date}): ${MAINTAINER_VERB[kind]} at head ${String(sha).slice(0, 10)}`;
+  `Maintainer ${kind} (${date}): ${MAINTAINER_VERB[kind]} at head ${sha}`;
 
 /** `{ kind, date, sha }` of a comment's first line, or null. */
 export function maintainerStatement(body) {
@@ -194,7 +208,7 @@ export function maintainerStatement(body) {
  */
 export function maintainerSaid({ comment, kind, head, people, env = process.env }) {
   const s = maintainerStatement(comment.body);
-  if (!s || s.kind !== kind || s.sha !== head.slice(0, 10)) return false;
+  if (!s || s.kind !== kind || s.sha !== head) return false;
   if (!people.has(login(comment.author?.login))) return false;
   return appsOn(env) ? isMaintainer(comment.author) : true;
 }

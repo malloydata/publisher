@@ -19,7 +19,9 @@ path (`controller/report.controller.ts`), compile a report document for
 
 ## Interface
 
-Every file is public: `service/reports` is an open library in
+**Public files:** every file (an open library).
+
+`service/reports` is an open library in
 [`module_public.mjs`](../../../module_public.mjs).
 
 - [`report.ts`](./report.ts): `readReportTag` and `readReportTagOfText` (the

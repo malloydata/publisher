@@ -10,7 +10,8 @@
 #   lot, so splitting or rebalancing the groups never touches branch
 #   protection.
 # - `macos_windows` (cross-platform-nightly.yml on a PR labelled
-#   `cross-platform` and on dispatch; release-gates.yml's gate on main): the
+#   `cross-platform` and on dispatch; release-gates.yml's gate on a release
+#   candidate, checked out by `ref`): the
 #   whole suite on each OS, split the same way into eight jobs: the server
 #   suites in shards (four on Windows, three on macOS) and the client suites in
 #   a job of their own on Windows and in the last server shard on macOS. The
@@ -56,6 +57,13 @@ on:
         type: boolean
         required: false
         default: true
+      ref:
+        description: >-
+          The commit every job checks out and tests; empty is the caller's
+          github.sha. release-gates.yml passes the commit it gates.
+        type: string
+        required: false
+        default: ""
 
 permissions: {}
 
@@ -105,6 +113,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.ref }}
           submodules: "true"
       - uses: ./.github/actions/setup-workspace
         with:
@@ -116,6 +125,7 @@ jobs:
         run: |
           cp packages/server/tests/shard-timings.json "$RUNNER_TEMP/shard-timings.json"
           quarantined=$(bun scripts/ci/quarantine.mjs ignore-args)
+          # shellcheck disable=SC2086 # $quarantined is spliced unquoted on purpose: one --path-ignore-patterns per listed file (quarantine.mjs checks each path is safe to split)
           bun run --cwd packages/server test:component $quarantined \
             --shard=${{ matrix.shard }}/3 \
             --timings="$RUNNER_TEMP/shard-timings.json" --update-timings \
@@ -146,6 +156,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.ref }}
           submodules: "true"
       - uses: ./.github/actions/setup-workspace
         with:
@@ -157,6 +168,7 @@ jobs:
         run: |
           cp packages/server/tests/shard-timings.json "$RUNNER_TEMP/shard-timings.json"
           quarantined=$(bun scripts/ci/quarantine.mjs ignore-args)
+          # shellcheck disable=SC2086 # $quarantined is spliced unquoted on purpose: one --path-ignore-patterns per listed file (quarantine.mjs checks each path is safe to split)
           bun run --cwd packages/server test:coverage --serial $quarantined \
             --shard=${{ matrix.shard }}/2 \
             --timings="$RUNNER_TEMP/shard-timings.json" --update-timings \
@@ -193,6 +205,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.ref }}
           submodules: "true"
       - uses: ./.github/actions/setup-workspace
         with:
@@ -205,6 +218,7 @@ jobs:
       - name: Run server integration tests
         run: |
           quarantined=$(bun scripts/ci/quarantine.mjs ignore-args)
+          # shellcheck disable=SC2086 # $quarantined is spliced unquoted on purpose: one --path-ignore-patterns per listed file (quarantine.mjs checks each path is safe to split)
           bun run --cwd packages/server test:integration --serial $quarantined \
             --reporter=junit --reporter-outfile="$RUNNER_TEMP/junit/integration.xml"
         shell: bash
@@ -232,6 +246,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.ref }}
           submodules: "true"
       - name: Read the quarantine list
         id: list
@@ -268,6 +283,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.ref }}
           submodules: "true"
       - uses: ./.github/actions/setup-workspace
         with:
@@ -464,6 +480,7 @@ jobs:
 
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.ref }}
           submodules: "true"
 
       - id: setup
@@ -588,16 +605,19 @@ jobs:
           # The flake quarantine: listed specs are skipped (CONTEXT.md).
           quarantined=$(bun scripts/ci/quarantine.mjs ignore-args)
           unit_log="$RUNNER_TEMP/server-unit-tests.log"
+          # shellcheck disable=SC2086 # $quarantined is spliced unquoted on purpose: one --path-ignore-patterns per listed file (quarantine.mjs checks each path is safe to split)
           bun run --cwd packages/server test:unit --serial $quarantined \
             --shard="$SHARD" --timings="$timings" \
             --reporter=junit --reporter-outfile="$RUNNER_TEMP/junit/unit.xml" > "$unit_log" 2>&1 &
           unit_pid=$!
           component_log="$RUNNER_TEMP/server-component-tests.log"
+          # shellcheck disable=SC2086 # $quarantined is spliced unquoted on purpose: one --path-ignore-patterns per listed file (quarantine.mjs checks each path is safe to split)
           bun run --cwd packages/server test:component $quarantined \
             --shard="$SHARD" --timings="$timings" \
             --reporter=junit --reporter-outfile="$RUNNER_TEMP/junit/component.xml" > "$component_log" 2>&1 &
           component_pid=$!
 
+          # shellcheck disable=SC2086 # $quarantined is spliced unquoted on purpose: one --path-ignore-patterns per listed file (quarantine.mjs checks each path is safe to split)
           if bun run --cwd packages/server test:integration --serial $quarantined --shard="$SHARD" \
             --reporter=junit --reporter-outfile="$RUNNER_TEMP/junit/integration.xml"; then
             integration_status=0

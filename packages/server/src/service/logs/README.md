@@ -20,10 +20,9 @@ package's models (`src/logs-package/`).
 
 ## Interface
 
-Declared public files (`MODULE_PUBLIC` in `packages/server/module_public.mjs`):
-[`builtin_environment.ts`](./builtin_environment.ts) and
-[`log_store_exporter.ts`](./log_store_exporter.ts). `events.ts` and
-`query_event.ts` are reached through allowlisted imports.
+**Public files:** `builtin_environment.ts` and `log_store_exporter.ts`.
+
+`events.ts` and `query_event.ts` are reached through allowlisted imports.
 
 - [`builtin_environment.ts`](./builtin_environment.ts): `setUpLogsEnvironment`
   (called by `service/server_root/environment_store.ts`);

@@ -6,6 +6,7 @@ import {
   ALWAYS,
   areaOf,
   below,
+  commandOf,
   computeTier,
   deriveChecks,
   containsBase,
@@ -13,9 +14,11 @@ import {
   imports,
   importsOf,
   isDoc,
+  missingBuild,
   parseRange,
   resultBlock,
   runChecks,
+  sizeWarning,
 } from "./review-tier.mjs";
 
 const mod = (file: string, patch = "") => ({ file, status: "modified", patch });
@@ -261,6 +264,41 @@ describe("the local checks a diff derives", () => {
       "spec:packages/server/src/service/run.spec.ts",
     ]);
   });
+  it("leaves Playwright specs to the playwright gate (app-playwright.yml), not bun test", () => {
+    const files = {
+      "packages/app/tests/playwright/a.spec.ts": 'import { h } from "./helpers";',
+      "packages/app/src/x.spec.ts": 'import { h } from "../tests/playwright/helpers";',
+    };
+    expect(
+      deriveChecks(
+        [
+          mod("packages/app/tests/playwright/a.spec.ts"),
+          mod("packages/app/tests/playwright/helpers.ts"),
+        ],
+        repo(files),
+      ),
+    ).toEqual([...ALWAYS, "spec:packages/app/src/x.spec.ts"]);
+    // A Playwright-only change still runs drift, typecheck and lint.
+    expect(
+      deriveChecks([mod("packages/app/tests/playwright/a.spec.ts")], repo(files)),
+    ).toEqual(ALWAYS);
+  });
+  it("leaves out any *.playwright.spec.*, such as e2e/tests/, which Playwright runs by hand", () => {
+    const files = {
+      "e2e/tests/givens.playwright.spec.ts": 'import { h } from "./helpers";',
+      "e2e/tests/helpers.spec.ts": 'import { h } from "./helpers";',
+    };
+    expect(
+      deriveChecks(
+        [
+          mod("e2e/tests/givens.playwright.spec.ts"),
+          mod("packages/sdk/src/w.playwright.spec.tsx"),
+          mod("e2e/tests/helpers.ts"),
+        ],
+        repo(files),
+      ),
+    ).toEqual([...ALWAYS, "spec:e2e/tests/helpers.spec.ts"]);
+  });
   it("reads static and dynamic relative imports", () => {
     expect(
       importsOf(
@@ -289,7 +327,7 @@ describe("the local checks a diff derives", () => {
       "bun",
       "test",
       "--timeout",
-      "200000",
+      "100000",
       "./src/a.spec.ts",
     ]);
     expect(ran).toContainEqual([
@@ -297,11 +335,61 @@ describe("the local checks a diff derives", () => {
       "bun",
       "test",
       "--timeout",
-      "200000",
+      "100000",
       "./scripts/x.spec.ts",
     ]);
     expect(resultBlock({ sha: "abc", tier: "low", results })).toBe(
       "<!-- review: fail @abc tier: low checks: drift=pass,typecheck=pass,lint=fail,spec:packages/server/src/a.spec.ts=pass,spec:scripts/x.spec.ts=pass -->",
     );
+  });
+});
+
+describe("a spec runs with the timeout CI gives its suite", () => {
+  const timeoutOf = (check: string, scripts?: (dir: string) => Record<string, string> | null) => {
+    const [, , args] = commandOf(check, scripts);
+    return args[args.indexOf("--timeout") + 1];
+  };
+  it("reads it from the package's scripts, as CI runs them", () => {
+    // The real package.json files: component, conformance and integration at 200000, unit at 100000.
+    expect(timeoutOf("spec:packages/server/tests/component/a.spec.ts")).toBe("200000");
+    expect(timeoutOf("spec:packages/server/tests/conformance/a.spec.ts")).toBe("200000");
+    expect(timeoutOf("spec:packages/server/tests/integration/a.spec.ts")).toBe("200000");
+    expect(timeoutOf("spec:packages/server/src/service/a.spec.ts")).toBe("100000");
+    expect(timeoutOf("spec:packages/cli/tests/integration/a.spec.ts")).toBe("200000");
+    expect(timeoutOf("spec:packages/create-malloy-package/tests/e2e/a.spec.ts")).toBe("180000");
+  });
+  it("takes the most specific script path, and falls back by directory", () => {
+    const scripts = () => ({
+      a: "bun test --timeout 300000 ./tests",
+      b: "bun test --timeout 7000 ./tests/component/a.spec.ts && bun test ./src",
+    });
+    expect(timeoutOf("spec:packages/p/tests/component/a.spec.ts", scripts)).toBe("7000");
+    expect(timeoutOf("spec:packages/p/tests/component/b.spec.ts", scripts)).toBe("300000");
+    // `bun test ./src` names no timeout: the fallback.
+    expect(timeoutOf("spec:packages/p/src/a.spec.ts", scripts)).toBe("100000");
+    const none = () => null;
+    expect(timeoutOf("spec:packages/p/tests/integration/a.spec.ts", none)).toBe("200000");
+    expect(timeoutOf("spec:packages/p/tests/component/a.spec.ts", none)).toBe("200000");
+    expect(timeoutOf("spec:packages/p/tests/conformance/a.spec.ts", none)).toBe("200000");
+    expect(timeoutOf("spec:packages/p/src/a.spec.ts", none)).toBe("100000");
+    expect(timeoutOf("spec:scripts/release/a.spec.ts", none)).toBe("100000");
+  });
+});
+
+describe("--run needs a built SDK", () => {
+  it("refuses up front, naming the bootstrap, when the SDK's build is missing", () => {
+    const msg = missingBuild(() => false);
+    expect(msg).toContain("scripts/dev/worktree-bootstrap.sh --build");
+    expect(msg).toContain("@malloy-publisher/sdk");
+    expect(missingBuild(() => true)).toBeNull();
+  });
+});
+
+describe("the size warning", () => {
+  it("warns over CodeRabbit's file limit and is silent at or under it", () => {
+    expect(sizeWarning(100)).toBeNull();
+    expect(sizeWarning(101)).toContain("101 changed files");
+    expect(sizeWarning(101)).toContain("Changing the structure");
+    expect(sizeWarning(3, 2)).toContain("limit of 2");
   });
 });

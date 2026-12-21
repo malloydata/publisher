@@ -16,6 +16,8 @@ The user-facing description of the scopes is in
 
 ## Interface
 
+**Public files:** `compile_source.ts`.
+
 - [`compile_source.ts`](./compile_source.ts): `compileSource(host, …)`,
   `CompileSourceHost`, `CompileSourceResult`, `CompileScope` /
   `COMPILE_SCOPES`, `TaggedLogMessage`. Called by

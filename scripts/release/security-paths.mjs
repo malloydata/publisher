@@ -97,6 +97,7 @@ export const SECURITY_PATHS = [
   "/scripts/ci/docs-only.mjs", // can skip tests
   "/scripts/ci/test-gate.mjs", // test gate
   "/scripts/ci/quarantine.mjs", // flake quarantine
+  "/scripts/ci/red-run-issue.mjs", // writes issues from workflow_run
   "/Dockerfile", // release image
   "/.trivyignore.yaml", // accepted scan findings
   "/SECURITY.md", // security policy
@@ -131,16 +132,17 @@ export const SECURITY_PATHS = [
   "/scripts/ci/flake-security.mjs", // which flakes may not be quarantined unreviewed
   "/scripts/ci/quarantine-review.mjs", // who may approve a quarantine
   "/.claude/skills/security-review/", // the security reviewer's brief
+  "/scripts/release/landing-report.mjs", // what the maintainer reads at landing
+  "/scripts/release/sync-release-branch.mjs", // merges main into a release branch
+  "/scripts/release/renumber-migrations.mjs", // rewrites migrations on a sync
 ];
 
 /**
- * Factory gate paths whose files land in a PR not yet merged (#2909). They
- * count as security paths now; the drift spec does not require them to exist. Move each one to SECURITY_PATHS when its file lands.
+ * Factory gate paths whose files land in a PR not yet merged. They count as
+ * security paths now; the drift spec does not require them to exist. Move
+ * each one to SECURITY_PATHS when its file lands. Empty while none is pending.
  */
-export const PENDING_SECURITY_PATHS = [
-  "/scripts/release/landing-report.mjs",
-  "/scripts/release/sync-release-branch.mjs",
-];
+export const PENDING_SECURITY_PATHS = [];
 
 /** Every security path: the confirmed list and the pending gate files. */
 export const ALL_SECURITY_PATHS = [

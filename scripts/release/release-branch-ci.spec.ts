@@ -71,6 +71,7 @@ describe("release branch CI", () => {
       .filter((f) => reaches(on(f)?.pull_request, "release/**"))
       .sort();
     expect(reached).toEqual([
+      "actionlint.yml",
       "connection-integration-tests.yml",
       "cross-platform-nightly.yml",
       "main-thread-regression.yml",

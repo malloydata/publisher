@@ -20,8 +20,7 @@ a sync's schema.
 
 ## Interface
 
-Declared public file (`MODULE_PUBLIC` in `packages/server/module_public.mjs`):
-[`catalog_admin.ts`](./catalog_admin.ts).
+**Public files:** `catalog_admin.ts`.
 
 - [`catalog_admin.ts`](./catalog_admin.ts):
    - `catalogAdminConfig()`: reads the `admin.*` settings; null when no

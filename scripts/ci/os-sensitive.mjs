@@ -20,6 +20,9 @@
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
+/** The directory whose every change counts as sensitive. */
+export const SCRIPTS_DIR = "scripts/";
+
 const CODE = /\.(?:[cm]?[jt]sx?)$/;
 const SPEC = /\.spec\.[cm]?[jt]sx?$/;
 const USES_OS =
@@ -29,7 +32,7 @@ const SPLITS_NL = /\.split\(\s*(["'`])\\n\1\s*\)|\.split\(\s*\/\\r\?\\n\//;
 /** The reasons one changed file is sensitive; `text` is its content at head, or null if deleted. */
 export function reasons(file, text) {
   const out = [];
-  if (file.startsWith("scripts/")) out.push("under scripts/");
+  if (file.startsWith(SCRIPTS_DIR)) out.push(`under ${SCRIPTS_DIR}`);
   if (CODE.test(file) && text !== null) {
     if (USES_OS.test(text))
       out.push("uses path, fs, child_process, os or process.platform");

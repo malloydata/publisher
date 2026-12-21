@@ -108,8 +108,8 @@ describe("the checkpoint", () => {
     expect(gates.jobs["cross-platform"].with).toMatchObject({
       macos_windows: true,
     });
-    // a push to a train/ branch starts no gate run
-    expect(gates.on.push.branches).toEqual(["main"]);
+    // no push starts a gate run, a train/ branch's included: only a dispatch
+    expect(gates.on.push).toBeUndefined();
     const nightly = workflow("cross-platform-nightly.yml");
     // It runs on a push to a release branch (a sensitive merge), never a train's.
     expect(nightly.on.push.branches).toEqual(["release/**"]);

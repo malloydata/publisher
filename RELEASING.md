@@ -6,7 +6,8 @@ SPDX-License-Identifier: MIT
 # Releasing Publisher
 
 Releases here are automatic. Every merge that changes shipped code publishes a prerelease to npm,
-and on a schedule the release tags the newest commit that passed the release gates and publishes it.
+and a release, dispatched by a repository admin, tags a commit that passed the release gates and
+publishes it.
 A release is tags on a commit already on `main`: nothing is committed to make one, and no PR waits
 to merge. Nothing you can forget decides whether a change ships, and an optional changeset adds the
 story. A breaking change is declared in its PR and released as a minor, with its migration note.
@@ -23,10 +24,12 @@ The short version:
   where its entry goes in the notes.
 - **A changeset is optional.** It is a small file in `.changeset/` that gives a change a narrative
   release note. Without one, the change is listed by its PR title.
-- **The release gates run on `main` as it moves** (the whole suite on macOS and Windows, the
-  main-thread check and the upgrade test), one run at a time on the newest commit, and mark each commit they test with
-  the result. A commit that fails a gate is never released; nothing on the merge path waits for a gate.
-- **A patch releases when its gates are green on the pinned commit, the maintainer read is recorded, and the release is announced on #2227.** Then a repository admin dispatches `release.yml` with `task=release` and `commit=<that sha>`, with no waiting window. `hold-release` stays on between releases, so the daily scheduled run releases nothing unless the hold is lifted. The hold goes back on as soon as the release is confirmed.
+- **The release gates run on release candidates** (the whole suite on macOS and Windows, the
+  main-thread check and the upgrade test), not on every push: a patch's candidate commit, and a
+  minor's release-branch tip and landing commit, each dispatched by the release's agent. They mark
+  each commit they test with the result. A commit that fails a gate is never released; nothing on
+  the merge path waits for a gate.
+- **A patch releases when its gates are green on the pinned commit, the maintainer read is recorded, and the release is announced on #2227.** Then a repository admin lifts `hold-release` and dispatches `release.yml` with `task=release` and `commit=<that sha>`, with no waiting window; the hold goes back on as soon as the release is confirmed. `release.yml` has no schedule, so nothing releases without that dispatch, and a dispatch naming a commit fails while the hold is on.
   The release tags that commit and publishes `latest`, the Docker image and the GitHub Release from it.
 - **The "Next release" issue** shows what a release would publish now and what still waits on the
   gates, rewritten on every push, after every gate run and after every release.
@@ -73,10 +76,10 @@ it was tested with. A canary fetches `main`'s, which is what it is built from.
 
 ## Channels
 
-| Channel | npm dist-tag | Docker tags | GitHub Release | Published when | Version looks like |
-|---|---|---|---|---|---|
-| Canary | `canary` | `canary`, plus the exact version | No | On demand, by a maintainer, from `main`'s newest commit | `0.19.5-canary.20261215183012.g3f2a9c1` |
-| Latest | `latest` | `latest`, `0.19`, `0.19.4` | Yes, `v0.19.4` | When a repository admin dispatches it, from the pinned commit whose release gates passed | `0.19.4` |
+| Channel | npm dist-tag | Docker tags                      | GitHub Release | Published when                                                                           | Version looks like                      |
+| ------- | ------------ | -------------------------------- | -------------- | ---------------------------------------------------------------------------------------- | --------------------------------------- |
+| Canary  | `canary`     | `canary`, plus the exact version | No             | On demand, by a maintainer, from `main`'s newest commit                                  | `0.19.5-canary.20261215183012.g3f2a9c1` |
+| Latest  | `latest`     | `latest`, `0.19`, `0.19.4`       | Yes, `v0.19.4` | When a repository admin dispatches it, from the pinned commit whose release gates passed | `0.19.4`                                |
 
 A prerelease version is the version the next release will have, then the commit's merge time and its
 short hash. It sorts below the release it leads to, and prereleases sort in the order their commits
@@ -114,12 +117,19 @@ The repository squash-merges, so a PR's title becomes the commit on `main`, and 
 [conventional](https://www.conventionalcommits.org) type decides two things: whether the change is
 breaking, and where its entry goes in the notes.
 
-| PR title                                     | Level           | In the notes            | Examples                                                                                                 |
-| -------------------------------------------- | --------------- | ----------------------- | -------------------------------------------------------------------------------------------------------- |
-| `feat: …`                                    | patch           | Features                | A new connection type, endpoint, MCP tool, response field, config key, or opt-in behavior; a deprecation |
-| `fix: …`, `perf: …`                          | patch           | Fixes                   | A wrong status code corrected to match the docs; a faster query path                                     |
-| `refactor: …`, `chore: …`, or any other type | patch           | Other changes           | A dependency bump; an internal restructuring                                                             |
-| Any type with `!`, such as `feat!: …`        | minor, breaking | Breaking changes, first | Defined [below](#what-counts-as-breaking)                                                                |
+| PR title                                     | Level           | In the notes            | Examples                                                                                                                                      |
+| -------------------------------------------- | --------------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `feat: …`                                    | patch           | Features                | A new connection type or opt-in behavior that changes no API surface; in a minor, also a new endpoint, MCP tool, response field or config key |
+| `fix: …`, `perf: …`                          | patch           | Fixes                   | A wrong status code corrected to match the docs; a faster query path                                                                          |
+| `refactor: …`, `chore: …`, or any other type | patch           | Other changes           | A dependency bump; an internal restructuring                                                                                                  |
+| Any type with `!`, such as `feat!: …`        | minor, breaking | Breaking changes, first | Defined [below](#what-counts-as-breaking)                                                                                                     |
+
+**Which release a feature rides.** The level is the same either way; the vehicle is not. A feature
+that changes no surface the [patch gates](docs/release-process.md#limits) check ships in the next
+patch. One that adds or changes API (an endpoint, a wire field, an MCP tool, a setting or its
+default, an error code, a reason value, a message text) waits for the next minor's plan, as one of
+its PR rows, and ships in that minor with its `feat:` title
+([How features ship](docs/release-process.md#1-plan-the-release)).
 
 The level only applies when the PR changes shipped code; a PR that touches only tests releases
 nothing. Choose the type by what users experience, not by how much code moved: a large refactor
@@ -170,7 +180,7 @@ computed version and the chosen one.
 A version chosen this way is claimed by its tag like any other. A release that fails after its tag
 is finished at the version its record holds, never recomputed; a dispatch naming a different
 `version` while it is unfinished fails, and so does one while releases are held (`hold-release` on
-the "Next release" issue). The scheduled release takes no override.
+the "Next release" issue). A release dispatched with no `version` takes the computed one.
 
 ### A changeset adds the story
 
@@ -237,12 +247,12 @@ changes nothing about what ships.
    changeset optional)           ├──▶ on demand (task=canary) ──▶ npm @canary and Docker :canary,
                                  │       one version; mark publisher/canary; comment on its PRs
                                  │
-                                 └──▶ gates, one run at a time ──▶ mark publisher/cross-platform,
-                                      on the newest commit         publisher/main-thread,
-                                                                   publisher/upgrade
+                                 └──▶ gates, dispatched on a ──▶ mark publisher/cross-platform,
+                                      release candidate          publisher/main-thread,
+                                                                 publisher/upgrade
                                          │
                                          ▼
-                     on the schedule: newest commit since the last release whose marks pass
+                     on dispatch: the named commit, or the newest since the last release whose marks pass
                                          │
                                          ▼
                 stage: build, pack, check, sign ──▶ draft GitHub Release (nothing released)
@@ -262,7 +272,7 @@ PRs reach `main` through a merge queue, which may land several PRs in one push. 
    under `canary`, at the version the next release would give it, and builds and signs its image
    under the same version, then marks the commit `publisher/canary`. Each shipping PR since the last
    canary gets the version it published, or the failure and its run link.
-2. **As `main` moves**, the gates run on it: the whole test suite on macOS and Windows (pull
+2. **On a release candidate**, the gates run on it: the whole test suite on macOS and Windows (pull
    requests run it on Linux only), the main-thread regression check against the anchor release, and
    the upgrade test, in which the last release (npm's `latest`) builds stored tables and the
    commit's build must keep serving them from the same server root (`hammer/upgrade/run.ts`), and
@@ -271,17 +281,21 @@ PRs reach `main` through a merge queue, which may land several PRs in one push. 
    ([release-process.md](docs/release-process.md#roll-out)).
    Each marks the commit it tested with a commit status, `publisher/cross-platform`,
    `publisher/main-thread` and `publisher/upgrade`, success or failure. A gate passes only when its own jobs ran and passed:
-   macOS and Windows both, not just a green run. A run takes about 20 minutes, so only one runs at a
-   time: a push that arrives meanwhile waits, a newer push takes its place, and when the run ends
-   the next one tests the newest commit, which holds every change since. A push that ships nothing
-   starts no run, and `main` never waits for one.
-3. **The release takes the pinned commit, which must carry all three marks as successes.** A patch releases when its gates are green on the pinned commit, the maintainer read is recorded, and the release is announced on #2227. Then a repository admin dispatches `release.yml` with `task=release` and `commit=<that sha>`, with no waiting window. `hold-release` stays on between releases, so the daily scheduled run releases nothing unless the hold is lifted. The hold goes back on as soon as the release is confirmed.
+   macOS and Windows both, not just a green run. They run only when dispatched, never on a push:
+   `gh workflow run release-gates.yml --ref main -f commit=<sha>` gates that commit on `main` (a
+   patch's candidate, or a minor's landing merge commit), and `--ref release/<minor>` gates a
+   release branch's tip, which posts no marks but records its result, so the landing commit, with
+   the same tree, is marked from it without running the suites again (`gate-reuse.mjs`). `main`
+   never waits for a gate run, and gets none between candidates: a macOS, Windows or upgrade break
+   that merges is found at the next candidate. A flagged patch PR runs macOS and Windows before it
+   merges ([#2939](https://github.com/malloydata/publisher/pull/2939), once merged).
+3. **The release takes the pinned commit, which must carry all three marks as successes.** A patch releases when its gates are green on the pinned commit, the maintainer read is recorded, and the release is announced on #2227. Then a repository admin lifts `hold-release` and dispatches `release.yml` with `task=release` and `commit=<that sha>`, with no waiting window; the hold goes back on as soon as the release is confirmed. Nothing releases on a schedule: `release.yml` has no cron ([docs/process-decisions.md](docs/process-decisions.md), 2026-12-21), and a dispatch naming a commit fails while the hold is on.
    It lists every
    PR between the last published release and that commit. A PR with a changeset is described by it; a
    PR without one is listed by its title, at the level its title implies, for the packages its paths
    touch. A line with nothing shipped since its last release is not released, and with nothing to
    release, the run ends. If the newest gate run failed, the release takes an earlier commit that
-   passed, a run or a few earlier, so a red run still releases what was green.
+   passed, so a red run still releases what was green.
 4. **It stages the release, with nothing released yet.** It builds that commit with each package's
    version written in, checks the packages (the scaffolder's smoke test among them) and packs them
    into the tarballs npm will get. It builds the multi-arch Docker image, pushes it under a
@@ -528,7 +542,7 @@ into its own PR, so it ships as a patch and is not read as part of the break.
 
 **Within a line, the fix is to upgrade.** A user on 0.19.2 when 0.19.6 is current gets the fix by
 moving to 0.19.6, which breaks nothing 0.19.2 relied on, except a narrow breaking fix a patch
-marks `[breaking]` (see its release notes). `main` releases on a schedule, so a fix
+marks `[breaking]` (see its release notes). Releases are cut from `main`, so a fix
 always ships from `main`.
 
 **Only the current line is supported.** A breaking release can follow any day, so the fix for an
@@ -613,8 +627,9 @@ naming that canary's version.
 
 **I need a release now.**
 Run the `Release` workflow by hand with the task `release`: it releases the newest commit that
-already passed the gates. If that commit is older than the change you need, wait for the gate run
-that is testing it, or run `Release gates` by hand on `main`, then release.
+already passed the gates. If that commit is older than the change you need, gate the commit you
+need (`gh workflow run release-gates.yml --ref main -f commit=<sha>`), then release it with
+`-f commit=<sha>`.
 
 **What would the next release contain?**
 The "Next release" issue splits `main` in two. "Ships in the next release" is the newest commit that
@@ -632,14 +647,14 @@ issue drops the hold, since the release reads only the open issue.
 **The release gates failed.**
 The commit's statuses show which gate failed and link its run. Nothing waits on it: canaries keep
 publishing, and the release takes the newest commit that passed. A failure that is the code's fault
-is fixed on `main` like any other, and the gate run its push starts marks the fixed commit, a fix
-that changes only a test included. A push that changes only docs or CI starts no gate run; run
-`Release gates` by hand on `main` when one needs testing, and the "Next release" issue says when
-nothing is testing `main`'s head.
+is fixed on `main` like any other, and the gates are dispatched again on the fixed commit
+(`gh workflow run release-gates.yml --ref main -f commit=<sha>`), which marks it. No push starts a
+gate run, so the "Next release" issue lists most commits after the last passing one with no run of
+their own.
 
 **A release failed.**
-If it failed before its tag, nothing was claimed: the next run stages again, and nothing needs
-doing. If it failed after its tag, the commit's `publisher/release` mark says so and links the run.
+If it failed before its tag, nothing was claimed: the next dispatched run stages again, and nothing
+else needs doing. If it failed after its tag, the commit's `publisher/release` mark says so and links the run.
 Re-run the failed jobs, or leave it to the next release run, which finishes it from its draft before
 anything new; steps that already succeeded skip themselves. Do not tag, merge or edit anything to
 work around it.
@@ -654,15 +669,18 @@ anything (a version on npm, or the image's version tag), naming what shipped: th
 not abandoned.
 
 **A fix has to ship today.**
-Merge it; its push runs the release gates on it. Once they pass, run the `Release` workflow with the
-task `release`, which releases the newest passing commit now, as the schedule would. A dispatch
-before the gates pass releases the newest earlier commit that passed, without the fix. If the gates
+Merge it, then dispatch the release gates on its commit
+(`gh workflow run release-gates.yml --ref main -f commit=<sha>`). Once they pass, run the `Release`
+workflow with the task `release` and the fix's commit as `commit`, which releases it now. A
+dispatch with no `commit` before the gates pass releases the newest earlier commit that passed,
+without the fix. If the gates
 cannot pass for reasons that are not the code, an admin can skip them ("A gate keeps failing", below). If the workflow itself is what is broken, fix it with a PR the same way: there is no path around it, since
 a version published by hand carries no tag or record, and the next release would choose it again.
 
 **What about the nightly stress and mixed-version tests?**
-They run on `main` every night and report a failure as any scheduled run does, but they gate no
-release: a release takes the newest commit that passed the release gates (macOS and Windows, the
+They run on `main` every night, and a red run opens a `ci:red-run` issue for the triage agent
+(`.github/workflows/red-run-issue.yml`), but they gate no
+release: a release takes a commit that passed the release gates (macOS and Windows, the
 main-thread check and the upgrade test). The stress test stays informational, since one flaky night
 should not hold a release. The upgrade test used to run nightly too; it is a gate since
 [#2223](https://github.com/malloydata/publisher/issues/2223), and a commit marked before then lacks
