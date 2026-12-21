@@ -53,18 +53,29 @@ pending, or a run queued longer than `--wait-timeout` minutes (default 90), exit
 found merged at a head other than the pin exits 1. A new push makes every earlier approval and
 marker void. `--dry-run` prints the decisions only.
 
-The main lane has its own watcher: `node scripts/release/merge-main-when-ready.mjs <pr>=<sha>...
+The main lane has its own watcher: `node scripts/release/merge-main-when-ready.mjs <pr>=<full sha>...
 [--interval 300] [--once]` squash-merges each PR into `main` with `--admin --match-head-commit` at
-the pinned head (the sha or a prefix of it). It holds no state: each round reads every watched PR in
-one GraphQL query, so a restart loses nothing. It refuses a draft, a moved head, a base other than
-`main`, a conflict and a code-owned change; stops on a check whose newest run failed, errored, timed out, failed to start
-or needs action; waits while any check is pending; and, once green, holds while a top-level
-CodeRabbit comment on an unresolved thread has no reply. A PR CodeRabbit never reviewed merges anyway
-and gets an `@coderabbitai review` comment after the merge. Each stop, hold and merge posts one
-short comment on the PR, never repeated (a hidden marker from `markers.mjs`). It exits 0 when every
-PR is merged or closed, 1 when any stopped, and 2 when `--once` leaves one waiting; an outage or a
-rate limit is waited out, honouring `retry-after`. It refuses a PR that changes a code-owned file
-(`.github/CODEOWNERS`): that needs the owner's approval, which only `merge-when-green.mjs` checks.
+the pinned head, named by its full 40-character sha and compared for equality. `--admin` skips
+branch protection, so the script applies its rules itself. It holds no state: each round reads
+`main`'s required checks and every watched PR, in one GraphQL query, so a restart loses nothing.
+
+- **Stops** (exit 1): a draft, a moved head, a base other than `main`, a conflict, a PR merged at
+  another head, or a check whose newest run failed, errored, timed out, failed to start, needs
+  action or was cancelled.
+- **Waits**: while a check is queued, running or stale, or a check `main` requires has not
+  reported, or mergeability is not yet computed.
+- **Holds**, a wait with a note: until each code-owned file has its owner's approval at the head
+  (the same rule as above: an approving review on the commit, or the trusted `Maintainer review`
+  comment), and until every CodeRabbit thread is answered. A thread is answered by a reply from a
+  write-access author (not a bot) after CodeRabbit's last comment, or by CodeRabbit resolving it;
+  a thread anyone else resolved without that reply is not answered. Findings CodeRabbit leaves
+  only in its review body (nitpicks, outside-diff comments) are not seen: answer them anyway.
+
+A PR CodeRabbit never reviewed merges and gets an `@coderabbitai review` comment after the merge.
+Each stop, hold and merge posts one short comment on the PR, never repeated (a hidden marker from
+`markers.mjs`). Exit codes: 0 every PR merged or closed, 1 any stopped, 2 `--once` left one waiting
+or holding, 3 a usage error, 4 an unexpected error. An outage or a rate limit is waited out,
+honouring `retry-after`.
 
 | PR                                            | Needs at the pinned head                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Merged as                   |
 | --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |

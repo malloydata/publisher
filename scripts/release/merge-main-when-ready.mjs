@@ -6,37 +6,50 @@
 // checks are green and every CodeRabbit thread is answered, at the head each
 // was pinned to.
 //
-//   node scripts/release/merge-main-when-ready.mjs <pr>=<sha> [<pr>=<sha>...]
+//   node scripts/release/merge-main-when-ready.mjs <pr>=<full sha> [<pr>=<full sha>...]
 //     [--interval <seconds>] [--once]
 //
+// It merges with `--admin`, which skips branch protection, so it is the only
+// gate: every rule branch protection would apply is applied here.
+//
 // Stateless: each round reads everything it decides on from GitHub, in one
-// GraphQL query for every watched PR, so a restart or a crash loses nothing.
-// Per PR, in order (decide()):
+// GraphQL query for every watched PR, plus the names of the checks `main`'s
+// rulesets require (required-checks.mjs), so a restart or a crash loses
+// nothing. Per PR, in order (decide()):
 //   - not found, or a base other than `main`: stop;
-//   - closed: done; merged: done, and if CodeRabbit never reviewed it, an
-//     `@coderabbitai review` comment asks for one after the fact (factory PRs
-//     do not wait for CodeRabbit, docs/process-decisions.md 2026-12-21);
+//   - closed: done; merged at the pin: done, and if CodeRabbit never reviewed
+//     it, an `@coderabbitai review` comment asks for one after the fact
+//     (factory PRs do not wait for CodeRabbit, docs/process-decisions.md
+//     2026-12-21); merged at any other head: stop;
 //   - a draft: stop, "draft: not merging";
-//   - a head other than the pin (the sha, or a prefix of it): stop, never merged;
-//   - conflicts with `main`: stop;
-//   - a changed file a `.github/CODEOWNERS` pattern owns: stop. Those need the
-//     owner's approval, which merge-when-green.mjs checks and this does not;
-//   - any check whose newest run (per workflow and name) failed, errored,
-//     timed out, failed to start or needs action: stop, naming them. A
-//     cancelled run neither fails nor blocks, as a newer run replaced it;
-//   - any check still queued or running, or none reported yet: wait;
-//   - a top-level CodeRabbit review comment with no reply, on a thread not
-//     resolved: stop, "holding: <n> unanswered CodeRabbit threads";
+//   - a head other than the pin (all 40 characters, compared for equality):
+//     stop, never merged;
+//   - conflicts with `main`: stop; mergeability not computed yet: wait;
+//   - checks (required-checks.mjs, checksVerdict): the newest run of each
+//     workflow and name decides. One that failed, errored, timed out, failed
+//     to start, needs action or was cancelled: stop, naming them. One queued,
+//     running or stale, none reported yet, or a check `main` requires that has
+//     not reported: wait;
+//   - a changed file a `.github/CODEOWNERS` pattern owns, without its owner's
+//     approval at the head (merge-when-green.mjs, approvedAtHead: an APPROVED
+//     review on the head, or a trusted "Maintainer review (YYYY-MM-DD):
+//     approved at head <full sha>" comment): hold, a wait;
+//   - an unanswered CodeRabbit thread: hold, a wait. A thread is answered when
+//     its last comment is a reply from a write-access author (OWNER, MEMBER or
+//     COLLABORATOR, not a bot), or CodeRabbit resolved it. A thread someone
+//     else resolved with no such reply is not answered;
 //   - otherwise `gh pr merge <n> --squash --admin --match-head-commit <head>`.
 //
-// A stop, a failed merge and a merge each post one short comment on the PR,
-// with a hidden marker (markers.mjs, watcherMarker) so the same note is never
-// posted twice. Logs go to stdout.
+// A stop, a hold, a failed merge and a merge each post one short comment on
+// the PR, with a hidden marker (markers.mjs, watcherMarker) so the same note
+// is never posted twice. Logs go to stdout. CodeRabbit's findings that live
+// only in its review body (nitpicks, outside-diff comments) are not seen.
 //
-// Exit 0 when every PR is merged or closed, 1 when any stopped, and 2 when
-// `--once` (or nothing else) leaves a PR still waiting. A GitHub outage or
-// rate limit is waited out with backoff, honouring `retry-after` and the
-// rate-limit reset, never read as a decision.
+// Exit codes: 0 every PR merged or closed; 1 any stopped (a failure, a draft,
+// a moved head); 2 `--once` left a PR waiting or holding; 3 a usage error; 4
+// an unexpected error. A GitHub outage or rate limit is waited out with
+// backoff, honouring `retry-after` and the rate-limit reset, never read as a
+// decision.
 //
 // This is the main lane only. merge-when-green.mjs merges into release
 // branches and the landing, with the review markers those need.
@@ -44,26 +57,31 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { watcherMarker, watcherSaid } from "./markers.mjs";
-import { ownersOf, parseCodeowners } from "./merge-when-green.mjs";
-import { ghRun, isTransient, TransientError } from "./required-checks.mjs";
+import { MEMBERS, watcherMarker, watcherSaid } from "./markers.mjs";
+import { approvedAtHead, ownedFiles, parseCodeowners } from "./merge-when-green.mjs";
+import {
+  checksVerdict,
+  ghRun,
+  isTransient,
+  requiredCheckNames,
+  TransientError,
+} from "./required-checks.mjs";
 
 export const BASE = "main";
 export const CODERABBIT = "coderabbitai[bot]";
 /** The logins CodeRabbit appears under: GraphQL drops the `[bot]`. */
 const CODERABBIT_LOGINS = new Set(["coderabbitai", CODERABBIT]);
 
-/** Check-run conclusions and status states that stop a merge. */
-const FAILED = new Set(["FAILURE", "ERROR", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"]);
-/** Status-context states still waiting. */
-const STATUS_PENDING = new Set(["PENDING", "EXPECTED"]);
-
 /** The longest wait between rounds while GitHub is unreachable, in seconds. */
 const MAX_BACKOFF = 900;
 
+export const EXIT = { done: 0, stopped: 1, waiting: 2, usage: 3, crash: 4 };
+
 // ---- Arguments ---------------------------------------------------------------
 
-/** `{ pins: [{ pr, sha }], interval, once }`, or throws on a bad argument. */
+export class UsageError extends Error {}
+
+/** `{ pins: [{ pr, sha }], interval, once }`, or throws UsageError. */
 export function parseArgs(argv) {
   const pins = [];
   let interval = 300;
@@ -73,33 +91,41 @@ export function parseArgs(argv) {
     if (a === "--once") once = true;
     else if (a === "--interval") {
       interval = Number(argv[++i]);
-      if (!Number.isFinite(interval) || interval < 1) throw new Error(`--interval takes seconds, not ${argv[i]}`);
+      if (!Number.isFinite(interval) || interval < 1) throw new UsageError(`--interval takes seconds, not ${argv[i]}`);
     } else {
-      const m = /^#?(\d+)=([0-9a-f]{7,40})$/.exec(a);
-      if (!m) throw new Error(`expected <pr>=<sha> (7 to 40 hex characters), not ${a}`);
+      // The full sha: a prefix names every commit that shares it, and one can
+      // be ground in seconds.
+      const m = /^#?(\d+)=([0-9a-f]{40})$/.exec(a);
+      if (!m) throw new UsageError(`expected <pr>=<full 40-character sha>, not ${a}`);
       pins.push({ pr: Number(m[1]), sha: m[2] });
     }
   }
-  if (!pins.length) throw new Error("usage: merge-main-when-ready.mjs <pr>=<sha> [...] [--interval 300] [--once]");
+  if (!pins.length) {
+    throw new UsageError("usage: merge-main-when-ready.mjs <pr>=<full sha> [...] [--interval 300] [--once]");
+  }
   return { pins, interval, once };
 }
 
 // ---- The one query -------------------------------------------------------------
 
+const AUTHOR = `author { __typename login ... on User { databaseId } ... on Bot { databaseId } }`;
 const CONTEXT_FIELDS = `pageInfo { hasNextPage endCursor }
   nodes { __typename
     ... on CheckRun { name status conclusion startedAt checkSuite { workflowRun { workflow { name } } } }
     ... on StatusContext { context state createdAt } }`;
 const FILE_FIELDS = `pageInfo { hasNextPage endCursor } nodes { path }`;
 const THREAD_FIELDS = `pageInfo { hasNextPage endCursor }
-  nodes { isResolved comments(first: 1) { totalCount nodes { author { login } } } }`;
+  nodes { isResolved resolvedBy { login }
+    comments(first: 1) { totalCount nodes { author { login } } }
+    last: comments(last: 1) { nodes { authorAssociation author { __typename login } } } }`;
 
 /** The fields read for each PR. */
 const PR_FIELDS = `number state isDraft baseRefName headRefOid mergeable
-  reviews(first: 1, author: "${CODERABBIT}") { totalCount }
+  crReviews: reviews(first: 1, author: "${CODERABBIT}") { totalCount }
+  reviews(last: 100) { nodes { state ${AUTHOR} commit { oid } } }
   reviewThreads(first: 100) { ${THREAD_FIELDS} }
   files(first: 100) { ${FILE_FIELDS} }
-  comments(last: 100) { nodes { body } }
+  comments(last: 100) { nodes { body ${AUTHOR} authorAssociation isMinimized lastEditedAt editor { login } } }
   commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { ${CONTEXT_FIELDS} } } } } }`;
 
 /** The one GraphQL query for every watched PR, each under the alias `pr<n>`. */
@@ -142,9 +168,12 @@ export function graphql(gh, query) {
   const headers = split < 0 ? "" : text.slice(0, split);
   const body = split < 0 ? text : text.slice(split).trim();
   const wait = waitFromHeaders(headers);
-  // Only the status line and stderr say whether the call failed: the body
-  // carries PR comments, which may say anything.
-  if (isTransient(r) || /^HTTP\/\S+ (?:5\d\d|403|429)\b/m.test(headers)) {
+  // Only the status line, the headers and stderr say whether the call failed:
+  // the body carries PR comments, which may say anything. A 403 is a rate
+  // limit only when GitHub names a wait; otherwise (a revoked token, a
+  // missing scope) it is an error, never waited on.
+  const status = /^HTTP\/\S+ (\d{3})\b/m.exec(headers)?.[1] ?? "";
+  if (isTransient(r) || /^(5\d\d|429)$/.test(status) || (status === "403" && wait !== null)) {
     throw Object.assign(new TransientError(`GitHub GraphQL: ${(r.stderr || headers.split("\n")[0]).trim()}`), { wait });
   }
   let json;
@@ -200,81 +229,105 @@ export function readRound(gh, owner, name, prs) {
 
 // ---- The decision (pure) -------------------------------------------------------
 
+/** A check run's conclusion, as the bucket checksVerdict reads. STALE is pending. */
+const BUCKET = {
+  SUCCESS: "pass", NEUTRAL: "pass", SKIPPED: "skipping",
+  FAILURE: "fail", ERROR: "fail", TIMED_OUT: "fail", ACTION_REQUIRED: "fail", STARTUP_FAILURE: "fail",
+  CANCELLED: "cancel",
+};
+const STATUS_BUCKET = { SUCCESS: "pass", FAILURE: "fail", ERROR: "fail" };
+
+/** Rollup contexts in the `gh pr checks --json` shape checksVerdict reads. */
+export function asChecks(contexts) {
+  return (contexts ?? []).map((c) => {
+    if (c.__typename === "StatusContext" || "context" in c) {
+      return { name: c.context, workflow: "", startedAt: c.createdAt, bucket: STATUS_BUCKET[c.state] ?? "pending", state: c.state };
+    }
+    return {
+      name: c.name,
+      workflow: c.checkSuite?.workflowRun?.workflow?.name ?? "",
+      startedAt: c.startedAt,
+      bucket: c.status === "COMPLETED" ? (BUCKET[c.conclusion] ?? "pending") : "pending",
+      state: c.conclusion ?? c.status,
+    };
+  });
+}
+
 /**
- * The state of a head's checks from its rollup contexts:
- * `{ state: "pass" | "fail" | "pending", names }`. The newest run of each
- * workflow and name decides, so a rerun that passed replaces the failure.
+ * The state of a head's checks: `{ state: "pass" | "fail" | "pending", names }`.
+ * Every reported check counts (a failure anywhere stops the merge), and each
+ * check `required` names must have reported and passed.
  */
-export function checksState(contexts) {
-  const newest = new Map();
-  for (const c of contexts ?? []) {
-    const isRun = c.__typename === "CheckRun" || "conclusion" in c;
-    const name = isRun ? c.name : c.context;
-    const key = `${isRun ? (c.checkSuite?.workflowRun?.workflow?.name ?? "") : "status"}\u0000${name}`;
-    const at = (isRun ? c.startedAt : c.createdAt) ?? "9999";
-    const seen = newest.get(key);
-    if (!seen || at >= seen.at) newest.set(key, { at, name, isRun, c });
+export function checksState(contexts, required = []) {
+  const checks = asChecks(contexts);
+  const all = checksVerdict(checks);
+  // checksVerdict reads an empty list as "require nothing reported": skip it.
+  const req = required.length ? checksVerdict(checks, required) : { state: "pass", names: [] };
+  if (all.state === "fail" || req.state === "fail") {
+    return { state: "fail", names: [...new Set([...all.names, ...req.names])].sort() };
   }
-  if (!newest.size) return { state: "pending", names: ["no checks reported yet"] };
-  const failed = [];
-  const pending = [];
-  for (const { name, isRun, c } of newest.values()) {
-    if (isRun) {
-      if (c.status !== "COMPLETED") pending.push(name);
-      else if (FAILED.has(c.conclusion)) failed.push(`${name} (${String(c.conclusion).toLowerCase()})`);
-    } else if (STATUS_PENDING.has(c.state)) pending.push(name);
-    else if (FAILED.has(c.state)) failed.push(`${name} (${String(c.state).toLowerCase()})`);
+  if (all.state === "pending" || req.state === "pending") {
+    const names = [...new Set([...(all.names.length ? all.names : ["no checks reported yet"]), ...req.names])];
+    return { state: "pending", names: names.filter((n) => !(n === "no checks reported yet" && names.length > 1)).sort() };
   }
-  if (failed.length) return { state: "fail", names: [...new Set(failed)].sort() };
-  if (pending.length) return { state: "pending", names: [...new Set(pending)].sort() };
   return { state: "pass", names: [] };
 }
 
-/** Top-level CodeRabbit review comments with no reply, on a thread not resolved. */
-export function unansweredThreads(threads) {
-  return (threads ?? []).filter(
-    (t) =>
-      !t.isResolved &&
-      t.comments?.totalCount === 1 &&
-      CODERABBIT_LOGINS.has(t.comments.nodes?.[0]?.author?.login),
-  ).length;
-}
-
-const CODEOWNERS = new URL("../../.github/CODEOWNERS", import.meta.url);
-
-/** The parsed `.github/CODEOWNERS` of this checkout. */
-export const codeownerRules = () => parseCodeowners(readFileSync(CODEOWNERS, "utf8"));
+/** Whether a comment's author may answer a CodeRabbit thread: write access, not a bot. */
+const trustedReply = (c) =>
+  Boolean(c) && MEMBERS.has(c.authorAssociation) && c.author?.__typename !== "Bot" &&
+  !CODERABBIT_LOGINS.has(c.author?.login);
 
 /**
- * What to do with one PR this round, from its GraphQL node and the
- * CODEOWNERS rules alone:
+ * CodeRabbit threads not answered: a thread CodeRabbit opened whose last
+ * comment is not a reply from a write-access author, unless CodeRabbit
+ * resolved it.
+ */
+export function unansweredThreads(threads) {
+  return (threads ?? []).filter((t) => {
+    if (!CODERABBIT_LOGINS.has(t.comments?.nodes?.[0]?.author?.login)) return false;
+    if (t.isResolved && CODERABBIT_LOGINS.has(t.resolvedBy?.login)) return false;
+    return !((t.comments?.totalCount ?? 1) > 1 && trustedReply(t.last?.nodes?.[0]));
+  }).length;
+}
+
+/**
+ * What to do with one PR this round, from its GraphQL node, the checks `main`
+ * requires and the CODEOWNERS rules alone:
  * `{ action: "wait" | "merge" | "stop" | "done", reason, head, note?, askReview? }`.
  * `note` is the comment to post (once); `askReview` asks CodeRabbit for a
  * review after a merge it never reviewed.
  */
-export function decide({ pin, node, rules = [] }) {
+export function decide({ pin, node, required = [], rules = [], env = process.env }) {
   if (!node) return { action: "stop", reason: "not found", head: null };
   const head = node.headRefOid;
-  const askReview = (node.reviews?.totalCount ?? 0) === 0;
-  const stop = (reason) => ({ action: "stop", reason, head, note: `merge-main-when-ready: ${reason}` });
+  const askReview = (node.crReviews?.totalCount ?? 0) === 0;
+  const say = (reason) => `merge-main-when-ready: ${reason}`;
+  const stop = (reason) => ({ action: "stop", reason, head, note: say(reason) });
+  const hold = (reason) => ({ action: "wait", reason, head, note: say(reason) });
   if (node.baseRefName !== BASE) return stop(`base is ${node.baseRefName}, not ${BASE}: not merging`);
   if (node.state === "CLOSED") return { action: "done", reason: "closed without merging", head };
   if (node.state === "MERGED") {
-    return { action: "done", reason: `merged at ${head}`, head, note: `merge-main-when-ready: merged at ${head}`, askReview };
+    if (head !== pin) return { action: "stop", reason: `merged at ${head}, not at the pinned ${pin}`, head };
+    return { action: "done", reason: `merged at ${head}`, head, note: say(`merged at ${head}`), askReview };
   }
   if (node.isDraft) return stop("draft: not merging");
-  if (!head.startsWith(pin)) return stop(`head moved to ${head} from the pinned ${pin}: not merging`);
+  if (head !== pin) return stop(`head moved to ${head} from the pinned ${pin}: not merging`);
   if (node.mergeable === "CONFLICTING") return stop("conflicts with main: not merging");
-  const owned = (node.files?.nodes ?? []).map((f) => f.path).filter((f) => ownersOf(rules, f));
-  if (owned.length) {
-    const shown = owned.slice(0, 3).join(", ") + (owned.length > 3 ? `, and ${owned.length - 3} more` : "");
-    return stop(`changes code-owned files (${shown}): needs the owner's approval, through merge-when-green.mjs`);
-  }
-  const checks = checksState(node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts?.nodes);
+  if (node.mergeable !== "MERGEABLE") return { action: "wait", reason: "mergeability not computed yet", head };
+  const checks = checksState(node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts?.nodes, required);
   if (checks.state === "fail") return stop(`failed: ${checks.names.join(", ")}`);
   if (checks.state === "pending") return { action: "wait", reason: `pending: ${checks.names.join(", ")}`, head };
+  const owned = ownedFiles(rules, (node.files?.nodes ?? []).map((f) => f.path));
+  const reviews = node.reviews?.nodes ?? [];
+  const comments = node.comments?.nodes ?? [];
+  const unapproved = owned.filter((o) => !approvedAtHead({ owners: o.owners, head, reviews, comments, env }));
+  if (unapproved.length) {
+    const shown = unapproved.slice(0, 3).map((o) => o.file).join(", ") + (unapproved.length > 3 ? ", ..." : "");
+    return hold(`holding: code-owned files (${shown}) need the owner's approval at ${head}`);
+  }
   const open = unansweredThreads(node.reviewThreads?.nodes);
-  if (open) return stop(`holding: ${open} unanswered CodeRabbit thread${open === 1 ? "" : "s"}`);
+  if (open) return hold(`holding: ${open} unanswered CodeRabbit thread${open === 1 ? "" : "s"}`);
   return { action: "merge", reason: "checks green, CodeRabbit threads answered", head, askReview };
 }
 
@@ -315,9 +368,14 @@ function repoName(env) {
   return { owner, name };
 }
 
+const CODEOWNERS = new URL("../../.github/CODEOWNERS", import.meta.url);
+
+/** The parsed `.github/CODEOWNERS` of this checkout. */
+export const codeownerRules = () => parseCodeowners(readFileSync(CODEOWNERS, "utf8"));
+
 /**
  * Watch `pins` until each is merged, closed or stopped (or one round, with
- * `once`). Returns the exit code.
+ * `once`). Returns the exit code (EXIT).
  */
 export async function mergeMainWhenReady({
   pins,
@@ -330,13 +388,16 @@ export async function mergeMainWhenReady({
   rules = codeownerRules(),
 }) {
   const { owner, name } = repoName(env);
+  const repo = `${owner}/${name}`;
   const pinOf = new Map(pins.map((p) => [p.pr, p.sha]));
   let active = [...pinOf.keys()];
   const stopped = new Set();
   let outages = 0;
   for (;;) {
     let nodes;
+    let required;
     try {
+      required = requiredCheckNames(BASE, gh);
       nodes = readRound(gh, owner, name, active);
       outages = 0;
     } catch (error) {
@@ -344,7 +405,7 @@ export async function mergeMainWhenReady({
       outages++;
       const wait = backoff(interval, outages, error.wait);
       log(`GitHub unreachable or rate-limited (${error.message}); next round in ${wait}s`);
-      if (once) return stopped.size ? 1 : 2;
+      if (once) return stopped.size ? EXIT.stopped : EXIT.waiting;
       await sleep(wait * 1000);
       continue;
     }
@@ -352,9 +413,9 @@ export async function mergeMainWhenReady({
     for (const pr of active) {
       const node = nodes.get(pr);
       const bodies = (node?.comments?.nodes ?? []).map((c) => c.body);
-      let d = decide({ pin: pinOf.get(pr), node, rules });
+      let d = decide({ pin: pinOf.get(pr), node, required, rules, env });
       if (d.action === "merge") {
-        const r = gh(["pr", "merge", String(pr), "--repo", `${owner}/${name}`, "--squash", "--admin", "--match-head-commit", d.head]);
+        const r = gh(["pr", "merge", String(pr), "--repo", repo, "--squash", "--admin", "--match-head-commit", d.head]);
         if (r.status === 0) {
           d = { action: "done", reason: `merged at ${d.head}`, head: d.head, note: `merge-main-when-ready: merged at ${d.head}`, askReview: d.askReview };
         } else if (isTransient(r)) {
@@ -366,9 +427,9 @@ export async function mergeMainWhenReady({
         }
       }
       log(`#${pr} ${d.action}: ${d.reason}`);
-      if (d.note) postOnce(gh, { repo: `${owner}/${name}`, pr, head: d.head, text: d.note, bodies, log });
+      if (d.note) postOnce(gh, { repo, pr, head: d.head, text: d.note, bodies, log });
       if (d.action === "done" && d.askReview) {
-        if (postOnce(gh, { repo: `${owner}/${name}`, pr, head: d.head, text: ASK_REVIEW, bodies, log }) === "posted") {
+        if (postOnce(gh, { repo, pr, head: d.head, text: ASK_REVIEW, bodies, log }) === "posted") {
           log(`#${pr}: CodeRabbit had not reviewed it; asked for a review after the merge`);
         }
       }
@@ -376,19 +437,19 @@ export async function mergeMainWhenReady({
       if (d.action === "wait") next.push(pr);
     }
     active = next;
-    if (!active.length) return stopped.size ? 1 : 0;
-    if (once) return stopped.size ? 1 : 2;
+    if (!active.length) return stopped.size ? EXIT.stopped : EXIT.done;
+    if (once) return stopped.size ? EXIT.stopped : EXIT.waiting;
     await sleep(interval * 1000);
   }
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  let args;
+  let code;
   try {
-    args = parseArgs(process.argv.slice(2));
+    code = await mergeMainWhenReady(parseArgs(process.argv.slice(2)));
   } catch (error) {
-    console.error(error.message);
-    process.exit(2);
+    console.error(error instanceof UsageError ? error.message : `merge-main-when-ready: ${error.stack ?? error}`);
+    code = error instanceof UsageError ? EXIT.usage : EXIT.crash;
   }
-  process.exit(await mergeMainWhenReady(args));
+  process.exit(code);
 }

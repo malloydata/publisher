@@ -8,131 +8,206 @@
 import { describe, expect, it } from "bun:test";
 import { watcherMarker } from "./markers.mjs";
 import { parseCodeowners } from "./merge-when-green.mjs";
+import { TransientError } from "./required-checks.mjs";
 import {
   ASK_REVIEW,
   backoff,
   checksState,
   decide,
+  EXIT,
+  graphql,
   mergeMainWhenReady,
   noteKey,
   parseArgs,
   roundQuery,
   unansweredThreads,
+  UsageError,
   waitFromHeaders,
 } from "./merge-main-when-ready.mjs";
 
 const HEAD = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
 const MOVED = "0000000000ffffffffffffffffffffffffffffff";
+/** Shares HEAD's first 39 characters: a ground prefix. */
+const TWIN = HEAD.slice(0, 39) + "9";
+const OFF = { PUBLISHER_AGENT_IDENTITY: "" };
 
 const run = (name: string, status: string, conclusion: string | null, startedAt = "2026-12-21T10:00:00Z", workflow = "CI") => ({
   __typename: "CheckRun", name, status, conclusion, startedAt, checkSuite: { workflowRun: { workflow: { name: workflow } } },
 });
-const green = [run("Lint", "COMPLETED", "SUCCESS"), run("Typecheck", "COMPLETED", "SKIPPED"), { __typename: "StatusContext", context: "DCO", state: "SUCCESS", createdAt: "2026-12-21T10:00:00Z" }];
-const crThread = (replies = 0, isResolved = false, login = "coderabbitai") => ({
-  isResolved, comments: { totalCount: 1 + replies, nodes: [{ author: { login } }] },
+const dco = { __typename: "StatusContext", context: "DCO", state: "SUCCESS", createdAt: "2026-12-21T10:00:00Z" };
+const green = [run("Lint", "COMPLETED", "SUCCESS"), run("Typecheck", "COMPLETED", "SKIPPED"), dco];
+
+const kyle = { __typename: "User", login: "kylenesbit" };
+const crBot = { __typename: "Bot", login: "coderabbitai" };
+/** A CodeRabbit thread: its last comment's author, and who resolved it. */
+const crThread = (
+  last: { author: { __typename: string; login: string }; authorAssociation: string } | null,
+  resolvedBy: string | null = null,
+) => ({
+  isResolved: Boolean(resolvedBy),
+  resolvedBy: resolvedBy ? { login: resolvedBy } : null,
+  comments: { totalCount: last ? 2 : 1, nodes: [{ author: { login: "coderabbitai" } }] },
+  last: { nodes: [last ?? { author: crBot, authorAssociation: "NONE" }] },
 });
+const answered = crThread({ author: kyle, authorAssociation: "OWNER" });
 
 /** A PR's GraphQL node, open and green, CodeRabbit reviewed, every thread answered. */
 function node(over: Record<string, unknown> = {}, contexts: unknown[] = green) {
   return {
     number: 1, state: "OPEN", isDraft: false, baseRefName: "main", headRefOid: HEAD, mergeable: "MERGEABLE",
-    reviews: { totalCount: 1 },
-    reviewThreads: { pageInfo: { hasNextPage: false }, nodes: [crThread(1)] },
+    crReviews: { totalCount: 1 },
+    reviews: { nodes: [] as unknown[] },
+    reviewThreads: { pageInfo: { hasNextPage: false }, nodes: [answered] },
     files: { pageInfo: { hasNextPage: false }, nodes: [{ path: "scripts/release/x.mjs" }] },
     comments: { nodes: [] as { body: string }[] },
     commits: { nodes: [{ commit: { oid: HEAD, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: contexts } } } }] },
     ...over,
   };
 }
+const at = (n: ReturnType<typeof node>, extra: Record<string, unknown> = {}) => decide({ pin: HEAD, node: n, env: OFF, ...extra });
 
 describe("parseArgs", () => {
-  it("reads pins, the interval and --once", () => {
-    expect(parseArgs(["12=abcdef1", "#34=" + HEAD, "--interval", "60", "--once"])).toEqual({
-      pins: [{ pr: 12, sha: "abcdef1" }, { pr: 34, sha: HEAD }], interval: 60, once: true,
+  it("reads full-sha pins, the interval and --once", () => {
+    expect(parseArgs(["12=" + HEAD, "#34=" + MOVED, "--interval", "60", "--once"])).toEqual({
+      pins: [{ pr: 12, sha: HEAD }, { pr: 34, sha: MOVED }], interval: 60, once: true,
     });
-    expect(parseArgs(["5=abcdef1"]).interval).toBe(300);
+    expect(parseArgs(["5=" + HEAD]).interval).toBe(300);
   });
-  it("refuses a bare PR, a short sha and no PRs", () => {
-    expect(() => parseArgs(["12"])).toThrow("<pr>=<sha>");
-    expect(() => parseArgs(["12=abc"])).toThrow("<pr>=<sha>");
+  it("S3: refuses a pin that is not the full 40-character sha", () => {
+    expect(() => parseArgs([`12=${HEAD.slice(0, 39)}`])).toThrow(UsageError);
+    expect(() => parseArgs([`12=${HEAD.slice(0, 7)}`])).toThrow("full 40-character sha");
+    expect(() => parseArgs(["12"])).toThrow(UsageError);
     expect(() => parseArgs(["--once"])).toThrow("usage");
   });
 });
 
 describe("decide", () => {
   it("merges a green, answered PR at its head", () => {
-    expect(decide({ pin: HEAD.slice(0, 9), node: node() })).toMatchObject({ action: "merge", head: HEAD, askReview: false });
+    expect(at(node())).toMatchObject({ action: "merge", head: HEAD, askReview: false });
+  });
+  it("S3: compares the pin for equality, so a head sharing its prefix is a moved head", () => {
+    expect(at(node({ headRefOid: TWIN }))).toMatchObject({ action: "stop", reason: `head moved to ${TWIN} from the pinned ${HEAD}: not merging` });
+    expect(decide({ pin: HEAD.slice(0, 7), node: node(), env: OFF }).action).toBe("stop");
   });
   it("waits while checks are pending, or none have reported", () => {
-    const d = decide({ pin: HEAD, node: node({}, [...green, run("npx test", "IN_PROGRESS", null)]) });
+    const d = at(node({}, [...green, run("npx test", "IN_PROGRESS", null)]));
     expect(d).toMatchObject({ action: "wait", reason: "pending: npx test" });
     expect(d.note).toBeUndefined();
-    expect(decide({ pin: HEAD, node: node({}, [{ __typename: "StatusContext", context: "DCO", state: "PENDING" }]) }).action).toBe("wait");
-    expect(decide({ pin: HEAD, node: node({}, []) }).reason).toBe("pending: no checks reported yet");
+    expect(at(node({}, [{ __typename: "StatusContext", context: "DCO", state: "PENDING" }])).action).toBe("wait");
+    expect(at(node({}, [])).reason).toBe("pending: no checks reported yet");
   });
-  it("stops on a failed, errored, timed-out or action-required check, naming each", () => {
-    const d = decide({
-      pin: HEAD,
-      node: node({}, [...green, run("npx test", "COMPLETED", "FAILURE"), run("Release", "COMPLETED", "TIMED_OUT"),
-        run("Gate", "COMPLETED", "ACTION_REQUIRED"), { __typename: "StatusContext", context: "ext", state: "ERROR" },
-        run("Pending", "QUEUED", null)]),
-    });
-    expect(d).toMatchObject({ action: "stop", reason: "failed: Gate (action_required), Release (timed_out), ext (error), npx test (failure)" });
+  it("S1: waits while a check main requires has not reported, though every reported one passed", () => {
+    const d = at(node(), { required: ["Lint", "npx test", "DCO"] });
+    expect(d).toMatchObject({ action: "wait", reason: "pending: npx test (not reported)" });
+    expect(at(node(), { required: ["Lint", "DCO"] }).action).toBe("merge");
+  });
+  it("stops on a failed, errored, timed-out, startup-failed or action-required check, naming each", () => {
+    const d = at(node({}, [...green, run("npx test", "COMPLETED", "FAILURE"), run("Release", "COMPLETED", "TIMED_OUT"),
+      run("Gate", "COMPLETED", "ACTION_REQUIRED"), run("Boot", "COMPLETED", "STARTUP_FAILURE"),
+      { __typename: "StatusContext", context: "ext", state: "ERROR" }, run("Pending", "QUEUED", null)]));
+    expect(d).toMatchObject({ action: "stop", reason: "failed: Boot, Gate, Release, ext, npx test" });
     expect(d.note).toBe(`merge-main-when-ready: ${d.reason}`);
+  });
+  it("S2: a cancelled newest run is a failure and a stale one is pending, never green", () => {
+    expect(checksState([run("npx test", "COMPLETED", "CANCELLED")])).toEqual({ state: "fail", names: ["npx test"] });
+    expect(checksState([run("npx test", "COMPLETED", "STALE")]).state).toBe("pending");
+    expect(at(node({}, [...green, run("npx test", "COMPLETED", "CANCELLED")])).action).toBe("stop");
+    // A cancelled run a newer run replaced does not count.
+    expect(checksState([run("t", "COMPLETED", "CANCELLED", "2026-12-21T09:00:00Z"), run("t", "COMPLETED", "SUCCESS", "2026-12-21T11:00:00Z")]).state).toBe("pass");
   });
   it("reads only the newest run of each workflow and check", () => {
     const rerun = [run("npx test", "COMPLETED", "FAILURE", "2026-12-21T09:00:00Z"), run("npx test", "COMPLETED", "SUCCESS", "2026-12-21T11:00:00Z")];
     expect(checksState(rerun).state).toBe("pass");
     expect(checksState([...rerun].reverse()).state).toBe("pass");
-    expect(checksState([run("x", "COMPLETED", "CANCELLED")]).state).toBe("pass");
     // The same name in two workflows: each counts.
     expect(checksState([run("t", "COMPLETED", "SUCCESS", undefined, "A"), run("t", "COMPLETED", "FAILURE", undefined, "B")]).state).toBe("fail");
   });
   it("says a draft is not merged", () => {
-    expect(decide({ pin: HEAD, node: node({ isDraft: true }) })).toMatchObject({ action: "stop", note: "merge-main-when-ready: draft: not merging" });
+    expect(at(node({ isDraft: true }))).toMatchObject({ action: "stop", note: "merge-main-when-ready: draft: not merging" });
   });
-  it("stops when the head moved from the pin", () => {
-    expect(decide({ pin: HEAD, node: node({ headRefOid: MOVED }) })).toMatchObject({
-      action: "stop", reason: `head moved to ${MOVED} from the pinned ${HEAD}: not merging`,
-    });
-  });
-  it("stops on a base other than main, a conflict, or a missing PR", () => {
-    expect(decide({ pin: HEAD, node: node({ baseRefName: "release/0.30" }) }).reason).toContain("base is release/0.30");
-    expect(decide({ pin: HEAD, node: node({ mergeable: "CONFLICTING" }) }).reason).toContain("conflicts");
+  it("stops on a base other than main, a conflict, or a missing PR; waits on unknown mergeability", () => {
+    expect(at(node({ baseRefName: "release/0.30" })).reason).toContain("base is release/0.30");
+    expect(at(node({ mergeable: "CONFLICTING" })).reason).toContain("conflicts");
+    expect(at(node({ mergeable: "UNKNOWN" })).action).toBe("wait");
     expect(decide({ pin: HEAD, node: null })).toMatchObject({ action: "stop", reason: "not found" });
   });
-  it("refuses a PR that changes a code-owned file", () => {
-    const rules = parseCodeowners("/.github/CODEOWNERS @owner\n/docs/authorize.md @owner\n");
-    const files = { nodes: ["a.ts", "docs/authorize.md", ".github/CODEOWNERS", "b.ts"].map((path) => ({ path })) };
-    expect(decide({ pin: HEAD, node: node({ files }), rules })).toMatchObject({
-      action: "stop", reason: "changes code-owned files (docs/authorize.md, .github/CODEOWNERS): needs the owner's approval, through merge-when-green.mjs",
+
+  describe("(a) code-owned files", () => {
+    const rules = parseCodeowners("/.github/CODEOWNERS @kylenesbit\n/docs/authorize.md @kylenesbit\n");
+    const files = { nodes: ["a.ts", "docs/authorize.md", ".github/CODEOWNERS"].map((path) => ({ path })) };
+    const said = (sha: string, author = kyle, authorAssociation = "OWNER") => ({
+      body: `Maintainer review (2026-12-21): approved at head ${sha}`, author, authorAssociation,
     });
-    expect(decide({ pin: HEAD, node: node(), rules }).action).toBe("merge");
+    it("holds, as a wait, until the owner approves the head", () => {
+      const d = at(node({ files }), { rules });
+      expect(d).toMatchObject({ action: "wait", note: `merge-main-when-ready: holding: code-owned files (docs/authorize.md, .github/CODEOWNERS) need the owner's approval at ${HEAD}` });
+    });
+    it("merges with the maintainer's recorded approval at the full head", () => {
+      expect(at(node({ files, comments: { nodes: [said(HEAD)] } }), { rules }).action).toBe("merge");
+      const review = { state: "APPROVED", author: kyle, commit: { oid: HEAD } };
+      expect(at(node({ files, reviews: { nodes: [review] } }), { rules }).action).toBe("merge");
+    });
+    it("does not count an approval at an older head, a short sha or another author", () => {
+      expect(at(node({ files, comments: { nodes: [said(MOVED)] } }), { rules }).action).toBe("wait");
+      expect(at(node({ files, comments: { nodes: [said(HEAD.slice(0, 10))] } }), { rules }).action).toBe("wait");
+      expect(at(node({ files, comments: { nodes: [said(HEAD, { __typename: "User", login: "someone" }, "NONE")] } }), { rules }).action).toBe("wait");
+      const old = { state: "APPROVED", author: kyle, commit: { oid: MOVED } };
+      expect(at(node({ files, reviews: { nodes: [old] } }), { rules }).action).toBe("wait");
+    });
   });
-  it("holds on unanswered CodeRabbit threads, once green, and says how many", () => {
-    const threads = { pageInfo: { hasNextPage: false }, nodes: [crThread(0), crThread(0, false, "coderabbitai[bot]"), crThread(1), crThread(0, true), { isResolved: false, comments: { totalCount: 1, nodes: [{ author: { login: "someone" } }] } }] };
-    expect(unansweredThreads(threads.nodes)).toBe(2);
-    expect(decide({ pin: HEAD, node: node({ reviewThreads: threads }) })).toMatchObject({
-      action: "stop", note: "merge-main-when-ready: holding: 2 unanswered CodeRabbit threads",
+
+  it("F1: only a write-access author, not a bot, answers a CodeRabbit thread", () => {
+    const cases: [unknown, number][] = [
+      [answered, 0],
+      [crThread({ author: { __typename: "User", login: "member" }, authorAssociation: "MEMBER" }), 0],
+      [crThread({ author: { __typename: "User", login: "collab" }, authorAssociation: "COLLABORATOR" }), 0],
+      [crThread(null), 1],
+      [crThread({ author: { __typename: "User", login: "drive-by" }, authorAssociation: "NONE" }), 1],
+      [crThread({ author: { __typename: "User", login: "contributor" }, authorAssociation: "CONTRIBUTOR" }), 1],
+      [crThread({ author: { __typename: "Bot", login: "some-app" }, authorAssociation: "MEMBER" }), 1],
+      // CodeRabbit pushed back last: not settled.
+      [crThread({ author: crBot, authorAssociation: "NONE" }), 1],
+    ];
+    for (const [t, n] of cases) expect([t, unansweredThreads([t])]).toEqual([t, n]);
+    // A thread someone else opened is not CodeRabbit's.
+    expect(unansweredThreads([{ isResolved: false, comments: { totalCount: 1, nodes: [{ author: { login: "someone" } }] }, last: { nodes: [] } }])).toBe(0);
+  });
+  it("(b) a resolved thread counts only when CodeRabbit resolved it, or it has a trusted reply", () => {
+    expect(unansweredThreads([crThread(null, "coderabbitai")])).toBe(0);
+    expect(unansweredThreads([crThread(null, "kylenesbit")])).toBe(1);
+    expect(unansweredThreads([crThread({ author: kyle, authorAssociation: "OWNER" }, "kylenesbit")])).toBe(0);
+  });
+  it("F3: holds on unanswered CodeRabbit threads as a wait, once green, and says how many", () => {
+    const threads = { nodes: [crThread(null), crThread(null), answered] };
+    expect(at(node({ reviewThreads: threads }))).toMatchObject({
+      action: "wait", note: "merge-main-when-ready: holding: 2 unanswered CodeRabbit threads",
     });
     // Pending checks come first: a hold is only said of a green PR.
-    expect(decide({ pin: HEAD, node: node({ reviewThreads: threads }, [run("t", "QUEUED", null)]) }).action).toBe("wait");
+    const pending = at(node({ reviewThreads: threads }, [run("t", "QUEUED", null)]));
+    expect(pending.action).toBe("wait");
+    expect(pending.note).toBeUndefined();
   });
   it("merges a PR CodeRabbit never reviewed and asks for the review afterwards", () => {
-    expect(decide({ pin: HEAD, node: node({ reviews: { totalCount: 0 }, reviewThreads: { nodes: [] } }) })).toMatchObject({ action: "merge", askReview: true });
+    expect(at(node({ crReviews: { totalCount: 0 }, reviewThreads: { nodes: [] } }))).toMatchObject({ action: "merge", askReview: true });
   });
-  it("is done with a merged or closed PR", () => {
-    expect(decide({ pin: HEAD, node: node({ state: "MERGED", reviews: { totalCount: 0 } }) })).toMatchObject({
+  it("is done with a PR merged at the pin or closed; one merged elsewhere is a stop", () => {
+    expect(at(node({ state: "MERGED", crReviews: { totalCount: 0 } }))).toMatchObject({
       action: "done", note: `merge-main-when-ready: merged at ${HEAD}`, askReview: true,
     });
-    const closed = decide({ pin: HEAD, node: node({ state: "CLOSED" }) });
+    const closed = at(node({ state: "CLOSED" }));
     expect(closed).toMatchObject({ action: "done", reason: "closed without merging" });
     expect(closed.note).toBeUndefined();
+    const elsewhere = at(node({ state: "MERGED", headRefOid: MOVED }));
+    expect(elsewhere).toMatchObject({ action: "stop", reason: `merged at ${MOVED}, not at the pinned ${HEAD}` });
+    expect(elsewhere.note).toBeUndefined();
   });
 });
 
-/** A fake gh: answers the round query from `nodes` (by PR), records every call. */
-function fakeGh(rounds: Record<number, unknown>[], opts: { mergeStatus?: number; mergeStderr?: string; outage?: number } = {}) {
+/** A fake gh: answers the round query from `rounds` (by PR), the required checks, and records every call. */
+function fakeGh(
+  rounds: Record<number, unknown>[],
+  opts: { mergeStatus?: number; mergeStderr?: string; outage?: number; required?: string[] } = {},
+) {
   const calls: string[][] = [];
   const queries: string[] = [];
   const posted: { pr: number; body: string }[] = [];
@@ -140,6 +215,9 @@ function fakeGh(rounds: Record<number, unknown>[], opts: { mergeStatus?: number;
   let outage = opts.outage ?? 0;
   const gh = (args: string[]) => {
     calls.push(args);
+    if (args[0] === "api" && args[2]?.includes("/rules/branches/")) {
+      return { status: 0, stdout: (opts.required ?? ["DCO"]).join("\n"), stderr: "" };
+    }
     if (args[0] === "api" && args[2] === "graphql") {
       if (outage) {
         outage--;
@@ -162,13 +240,15 @@ function fakeGh(rounds: Record<number, unknown>[], opts: { mergeStatus?: number;
   return { gh, calls, queries, posted };
 }
 
-const quiet = { log: () => {}, sleep: async () => {}, env: { GITHUB_REPOSITORY: "o/r" }, rules: [] };
+const quiet = { log: () => {}, sleep: async () => {}, env: { GITHUB_REPOSITORY: "o/r", ...OFF }, rules: [] };
+const pin = (pr: number) => ({ pr, sha: HEAD });
 
 describe("one query per round", () => {
   it("names every watched PR in one query, by alias", () => {
     const q = roundQuery("o", "r", [1, 2, 3]);
     expect(q.match(/pullRequest\(number:/g)).toHaveLength(3);
-    for (const f of ["pr1:", "pr2:", "pr3:", "headRefOid", "isDraft", "statusCheckRollup", "reviewThreads", "isResolved", "files(first: 100)", 'author: "coderabbitai[bot]"', "comments(last: 100)"]) {
+    for (const f of ["pr1:", "pr2:", "pr3:", "headRefOid", "isDraft", "statusCheckRollup", "reviewThreads", "isResolved",
+      "resolvedBy", "authorAssociation", "files(first: 100)", 'author: "coderabbitai[bot]"', "comments(last: 100)", "commit { oid }"]) {
       expect(q).toContain(f);
     }
   });
@@ -178,42 +258,73 @@ describe("one query per round", () => {
       { 1: pending, 2: node({ state: "CLOSED" }), 3: pending },
       { 1: node({ state: "MERGED" }), 3: node({ state: "MERGED" }) },
     ]);
-    const code = await mergeMainWhenReady({ pins: [1, 2, 3].map((pr) => ({ pr, sha: HEAD })), gh, ...quiet });
-    expect(code).toBe(0);
+    expect(await mergeMainWhenReady({ pins: [1, 2, 3].map(pin), gh, ...quiet })).toBe(EXIT.done);
     expect(calls.filter((a) => a[2] === "graphql")).toHaveLength(2);
     expect(queries[0].match(/pullRequest/g)).toHaveLength(3);
     expect(queries[1].match(/pullRequest/g)).toHaveLength(2);
   });
+  it("S1: reads main's required checks each round and does not merge while one is missing", async () => {
+    const { gh, calls } = fakeGh([{ 7: node() }], { required: ["DCO", "npx test"] });
+    expect(await mergeMainWhenReady({ pins: [pin(7)], gh, once: true, ...quiet })).toBe(EXIT.waiting);
+    expect(calls.some((a) => a[2]?.includes("/rules/branches/main"))).toBe(true);
+    expect(calls.some((a) => a[1] === "merge")).toBe(false);
+  });
   it("merges at the head with --admin --match-head-commit, then notes it", async () => {
     const { gh, calls, posted } = fakeGh([{ 7: node() }]);
-    expect(await mergeMainWhenReady({ pins: [{ pr: 7, sha: HEAD.slice(0, 7) }], gh, ...quiet })).toBe(0);
+    expect(await mergeMainWhenReady({ pins: [pin(7)], gh, ...quiet })).toBe(EXIT.done);
     expect(calls.find((a) => a[1] === "merge")).toEqual(["pr", "merge", "7", "--repo", "o/r", "--squash", "--admin", "--match-head-commit", HEAD]);
     expect(posted.map((p) => p.body.split("\n")[0])).toEqual([`merge-main-when-ready: merged at ${HEAD}`]);
   });
   it("asks CodeRabbit for a review after merging a PR it never reviewed", async () => {
-    const { gh, posted } = fakeGh([{ 7: node({ reviews: { totalCount: 0 } }) }]);
-    await mergeMainWhenReady({ pins: [{ pr: 7, sha: HEAD }], gh, ...quiet });
+    const { gh, posted } = fakeGh([{ 7: node({ crReviews: { totalCount: 0 } }) }]);
+    await mergeMainWhenReady({ pins: [pin(7)], gh, ...quiet });
     expect(posted.map((p) => p.body.split("\n")[0])).toEqual([`merge-main-when-ready: merged at ${HEAD}`, ASK_REVIEW]);
+  });
+  it("F3: keeps watching a held PR and merges it once its threads are answered", async () => {
+    const { gh, posted } = fakeGh([{ 7: node({ reviewThreads: { nodes: [crThread(null)] } }) }, { 7: node() }]);
+    expect(await mergeMainWhenReady({ pins: [pin(7)], gh, ...quiet })).toBe(EXIT.done);
+    expect(posted.map((p) => p.body.split("\n")[0])).toEqual([
+      "merge-main-when-ready: holding: 1 unanswered CodeRabbit thread", `merge-main-when-ready: merged at ${HEAD}`,
+    ]);
   });
   it("exits 1 on a stop, and 2 when --once leaves a PR waiting", async () => {
     const { gh } = fakeGh([{ 1: node({ isDraft: true }), 2: node({}, [run("t", "QUEUED", null)]) }]);
-    expect(await mergeMainWhenReady({ pins: [{ pr: 1, sha: HEAD }, { pr: 2, sha: HEAD }], gh, once: true, ...quiet })).toBe(1);
+    expect(await mergeMainWhenReady({ pins: [pin(1), pin(2)], gh, once: true, ...quiet })).toBe(EXIT.stopped);
     const waiting = fakeGh([{ 2: node({}, [run("t", "QUEUED", null)]) }]);
-    expect(await mergeMainWhenReady({ pins: [{ pr: 2, sha: HEAD }], gh: waiting.gh, once: true, ...quiet })).toBe(2);
+    expect(await mergeMainWhenReady({ pins: [pin(2)], gh: waiting.gh, once: true, ...quiet })).toBe(EXIT.waiting);
     expect(waiting.calls.some((a) => a[1] === "merge")).toBe(false);
+  });
+  it("F4: an unexpected error throws, for the caller's own exit code", async () => {
+    const gh = (args: string[]) =>
+      args[2] === "graphql"
+        ? { status: 1, stdout: "HTTP/2.0 200 OK\r\n\r\n{\"errors\":[{\"type\":\"INTERNAL\",\"message\":\"boom\"}]}", stderr: "" }
+        : { status: 0, stdout: "DCO", stderr: "" };
+    await expect(mergeMainWhenReady({ pins: [pin(7)], gh, ...quiet })).rejects.toThrow("boom");
+    expect(EXIT).toEqual({ done: 0, stopped: 1, waiting: 2, usage: 3, crash: 4 });
   });
   it("stops with the reason when the merge is refused", async () => {
     const { gh, posted } = fakeGh([{ 7: node() }], { mergeStatus: 1, mergeStderr: "GraphQL: Head branch was modified" });
-    expect(await mergeMainWhenReady({ pins: [{ pr: 7, sha: HEAD }], gh, ...quiet })).toBe(1);
+    expect(await mergeMainWhenReady({ pins: [pin(7)], gh, ...quiet })).toBe(EXIT.stopped);
     expect(posted[0].body).toStartWith("merge-main-when-ready: merge failed: GraphQL: Head branch was modified");
   });
   it("waits out a secondary rate limit for its retry-after, deciding nothing", async () => {
     const waits: number[] = [];
     const { gh, calls } = fakeGh([{ 7: node({ state: "MERGED" }) }], { outage: 1 });
-    const code = await mergeMainWhenReady({ pins: [{ pr: 7, sha: HEAD }], gh, ...quiet, sleep: async (ms: number) => { waits.push(ms); } });
-    expect(code).toBe(0);
+    const code = await mergeMainWhenReady({ pins: [pin(7)], gh, ...quiet, sleep: async (ms: number) => { waits.push(ms); } });
+    expect(code).toBe(EXIT.done);
     expect(waits).toEqual([42_000]);
     expect(calls.filter((a) => a[2] === "graphql")).toHaveLength(2);
+  });
+  it("N2: a 403 without a named wait is an error, not an outage", () => {
+    const gh = () => ({ status: 1, stdout: "HTTP/2.0 403 Forbidden\r\n\r\n{\"message\":\"Resource not accessible by integration\"}", stderr: "gh: Resource not accessible (HTTP 403)" });
+    let error: unknown;
+    try {
+      graphql(gh, "query {}");
+    } catch (e) {
+      error = e;
+    }
+    expect(String(error)).toContain("Resource not accessible");
+    expect(error).not.toBeInstanceOf(TransientError);
   });
   it("reads the wait from retry-after or the rate-limit reset", () => {
     expect(waitFromHeaders("HTTP/2.0 429\r\nretry-after: 7")).toBe(7);
@@ -230,14 +341,22 @@ describe("comment dedup", () => {
     const note = "merge-main-when-ready: draft: not merging";
     const already = node({ isDraft: true, comments: { nodes: [{ body: `${note}\n\n${watcherMarker(noteKey(HEAD, note))}` }] } });
     const { gh, posted } = fakeGh([{ 1: already }]);
-    expect(await mergeMainWhenReady({ pins: [{ pr: 1, sha: HEAD }], gh, once: true, ...quiet })).toBe(1);
+    expect(await mergeMainWhenReady({ pins: [pin(1)], gh, once: true, ...quiet })).toBe(EXIT.stopped);
     expect(posted).toEqual([]);
+  });
+  it("posts a hold once across restarts", async () => {
+    const first = fakeGh([{ 1: node({ reviewThreads: { nodes: [crThread(null)] } }) }]);
+    await mergeMainWhenReady({ pins: [pin(1)], gh: first.gh, once: true, ...quiet });
+    expect(first.posted).toHaveLength(1);
+    const again = fakeGh([{ 1: node({ reviewThreads: { nodes: [crThread(null)] }, comments: { nodes: [{ body: first.posted[0].body }] } }) }]);
+    expect(await mergeMainWhenReady({ pins: [pin(1)], gh: again.gh, once: true, ...quiet })).toBe(EXIT.waiting);
+    expect(again.posted).toEqual([]);
   });
   it("posts again when the decision or the head changed", async () => {
     const old = "merge-main-when-ready: holding: 1 unanswered CodeRabbit thread";
     const n = node({ isDraft: true, comments: { nodes: [{ body: `${old}\n\n${watcherMarker(noteKey(HEAD, old))}` }] } });
     const { gh, posted } = fakeGh([{ 1: n }]);
-    await mergeMainWhenReady({ pins: [{ pr: 1, sha: HEAD }], gh, once: true, ...quiet });
+    await mergeMainWhenReady({ pins: [pin(1)], gh, once: true, ...quiet });
     expect(posted).toHaveLength(1);
     expect(posted[0].body).toContain(watcherMarker(noteKey(HEAD, "merge-main-when-ready: draft: not merging")));
     expect(noteKey(HEAD, old)).not.toBe(noteKey(MOVED, old));
@@ -245,9 +364,9 @@ describe("comment dedup", () => {
   it("does not ask CodeRabbit twice after a restart", async () => {
     const asked = `${ASK_REVIEW}\n\n${watcherMarker(noteKey(HEAD, ASK_REVIEW))}`;
     const merged = `merge-main-when-ready: merged at ${HEAD}`;
-    const n = node({ state: "MERGED", reviews: { totalCount: 0 }, comments: { nodes: [{ body: `${merged}\n\n${watcherMarker(noteKey(HEAD, merged))}` }, { body: asked }] } });
+    const n = node({ state: "MERGED", crReviews: { totalCount: 0 }, comments: { nodes: [{ body: `${merged}\n\n${watcherMarker(noteKey(HEAD, merged))}` }, { body: asked }] } });
     const { gh, posted } = fakeGh([{ 1: n }]);
-    expect(await mergeMainWhenReady({ pins: [{ pr: 1, sha: HEAD }], gh, ...quiet })).toBe(0);
+    expect(await mergeMainWhenReady({ pins: [pin(1)], gh, ...quiet })).toBe(EXIT.done);
     expect(posted).toEqual([]);
   });
 });
