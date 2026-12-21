@@ -1091,7 +1091,7 @@ function formatDryRun(gen, repo) {
         "",
       );
     }
-    out.push(it.body);
+    out.push(briefBody("", gen.release, it.order, it.body));
   }
   return out.join("\n");
 }

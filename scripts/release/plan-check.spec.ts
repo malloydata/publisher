@@ -863,5 +863,7 @@ describe("--generate", () => {
     expect(r.stdout).toContain("dry run: nothing written");
     expect(r.stdout).toContain("gh issue create --repo malloydata/publisher");
     expect(r.stdout).toContain("Tracking issue: #2893 (exists)");
+    // The previewed brief carries the plan-brief markers apply writes.
+    expect(r.stdout).toMatch(/<!-- plan-brief:/);
   });
 });
