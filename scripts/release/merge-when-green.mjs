@@ -60,6 +60,18 @@
 //      `forward/*` branch into `release/<minor>`) and LANDING_METHOD for the
 //      landing.
 //
+// With PUBLISHER_AGENT_IDENTITY=apps, a merge into `release/<minor>` runs as
+// the reviewer App (identities.mjs, mergeEnv); a merge into `main` stays the
+// maintainer's `--admin` merge until PUBLISHER_AGENT_MAIN_MERGE=queue is set
+// too. Then a PR into `main` also needs the independent review marker (and the
+// security review where its tier or paths call for one) from the reviewer App
+// or a maintainer, a code-owned file needs the owner's GitHub review at the
+// head (a comment does not meet the ruleset), and step 5 becomes: the reviewer
+// App approves the head and adds the PR to the merge queue pinned to it, and
+// this waits until the queue merges it or drops it (merge-queue.mjs). The
+// landing, a merge commit the squash-only queue cannot make, stays the
+// maintainer's.
+//
 // A head that moved since pinning is refused, never merged, and a PR found
 // merged at another head than the pin is reported as a failure. A GitHub outage
 // (a DNS failure, a refused connection, a 5xx) is waited out with backoff, never
@@ -87,6 +99,16 @@ import {
   gitRepo,
 } from "./review-tier.mjs";
 import { ALL_SECURITY_PATHS as SECURITY_PATHS } from "./security-paths.mjs";
+import { ghEnv, mergeEnv, prComments } from "./identities.mjs";
+import {
+  approveAndEnqueue,
+  diffTier,
+  gateMissing,
+  queuedDecision,
+  queueOn,
+  queueState,
+  trustedComments,
+} from "./merge-queue.mjs";
 
 export { checksVerdict, ghRun, isTransient, requiredCheckNames, TransientError };
 
@@ -517,7 +539,7 @@ const names = (runs) => [...new Set(runs.map((r) => r.name))].join("; ");
 export function decide({
   gh, rules, pr, pinned, base = "main", required,
   since = Date.now(), now: clock = Date.now(), waitTimeout = 5400,
-  branchState = defaultBranchState(gh), repoAt = defaultRepoAt,
+  branchState = defaultBranchState(gh), repoAt = defaultRepoAt, queue = false,
 }) {
   const now = view(gh, pr, "state,headRefOid,baseRefName,headRefName,isCrossRepository");
   if (now.state === "MERGED" && now.baseRefName !== base) {
@@ -592,15 +614,25 @@ export function decide({
   if (isReleaseBranch(now.baseRefName)) {
     return decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, repoAt });
   }
-  if (isLanding(now)) return decideLanding({ gh, rules, pr, pinned, now });
+  if (isLanding(now)) {
+    if (queue) {
+      return {
+        action: "skip",
+        why: "a landing merges as a merge commit, which main's squash-only merge queue cannot make; the maintainer lands it",
+      };
+    }
+    return decideLanding({ gh, rules, pr, pinned, now });
+  }
   const owned = ownedFiles(rules, files);
   if (owned.length) {
     const owners = [...new Set(owned.flatMap((o) => o.owners))];
     const { reviews, comments } = view(gh, pr, "reviews,comments");
-    // Each owned file needs one of its own owners.
-    const unapproved = owned.filter(
-      (o) => !approvedAtHead({ owners: o.owners, head: pinned, reviews, comments }),
-    );
+    // Each owned file needs one of its own owners. Through the queue only a
+    // GitHub review meets the ruleset's code-owner rule; a comment does not.
+    const unapproved = owned.filter((o) => {
+      const how = approvedAtHead({ owners: o.owners, head: pinned, reviews, comments });
+      return queue ? how !== "review" : !how;
+    });
     if (unapproved.length) {
       const shown = unapproved.slice(0, 3).map((o) => o.file).join(", ");
       return {
@@ -608,9 +640,28 @@ export function decide({
         why:
           `touches code-owned paths (${shown}${unapproved.length > 3 ? ", ..." : ""}): needs ${owners.join(" or ")}'s ` +
           `approval at ${pinned.slice(0, 10)} (a review on that commit, or a comment whose first line is ` +
-          `"Maintainer review (YYYY-MM-DD): approved at head ${pinned.slice(0, 10)}"); not merged`,
+          `"Maintainer review (YYYY-MM-DD): approved at head ${pinned.slice(0, 10)}"${queue ? ", which the merge queue does not take: a review is needed" : ""}); not merged`,
       };
     }
+  }
+  if (queue) {
+    const missing = gateMissing({
+      head: pinned,
+      comments: trustedComments(prComments(gh, pr)),
+      tier: diffTier(gh, pr),
+      secure: securityFiles(files),
+      newestMarker,
+    });
+    if (missing.length) {
+      return {
+        action: "skip",
+        why: `into main through the queue: needs ${missing.join(" and ")} from the reviewer App or a maintainer; not approved`,
+      };
+    }
+    return {
+      action: "merge", method: "queue",
+      why: "required checks pass; reviewed at this head" + (owned.length ? "; owner approved this head" : ""),
+    };
   }
   return {
     action: "merge", method: "squash",
@@ -894,8 +945,15 @@ export async function mergeWhenGreen({
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)), interval = 120, base = "main",
   waitTimeout = 5400, now = Date.now,
   branchState = defaultBranchState(gh), repoAt = defaultRepoAt,
+  env = process.env,
+  // The environment `gh` merges into `into` with: with the Apps on, the reviewer App's token into
+  // `release/*`, and into `main` only through the queue; else `env`, the maintainer's login.
+  asMerger = (into) => (into === "main" ? ghEnv("reviewer", { env }) : mergeEnv(into, { env })),
 }) {
   const retry = { log, sleep, interval };
+  const queue = base === "main" && queueOn(env);
+  /** PRs the reviewer App put in the queue, and when. */
+  const queued = new Map();
   // Into release/* the rules require DCO only; the reviewer's markers do the rest.
   // Read on every round, so a check the rules start requiring during the wait is waited for, not merged past.
   const readRequired = async () => {
@@ -920,9 +978,17 @@ export async function mergeWhenGreen({
     for (const pr of pending) {
       let d;
       try {
-        d = decide({
-          gh, rules, pr, pinned: pinned.get(pr), base, required, since, now: now(), waitTimeout, branchState, repoAt,
-        });
+        if (queued.has(pr)) {
+          d = queuedDecision(queueState(gh, pr), pinned.get(pr));
+          if (d.action === "wait" && now() - queued.get(pr) > waitTimeout * 1000) {
+            d = { action: "timeout", why: `still in the merge queue after ${waitTimeout / 60} minutes` };
+          }
+          if (d.action === "wait" && dryRun) d = { action: "skip", why: d.why };
+        } else {
+          d = decide({
+            gh, rules, pr, pinned: pinned.get(pr), base, required, since, now: now(), waitTimeout, branchState, repoAt, queue,
+          });
+        }
       } catch (e) {
         if (e instanceof TransientError) {
           log(`${pr} waiting: GitHub unreachable (${e.message})`);
@@ -953,12 +1019,51 @@ export async function mergeWhenGreen({
       } else if (d.action === "skip") {
         log(`${pr} skipped: ${d.why}`);
         result.held.push(pr);
+      } else if (dryRun && d.method === "queue") {
+        log(`${pr} would approve ${pinned.get(pr).slice(0, 10)} as the reviewer App and add it to the merge queue: ${d.why}`);
+        result.held.push(pr);
       } else if (dryRun) {
         log(`${pr} would merge (--${d.method ?? "squash"}) at ${pinned.get(pr).slice(0, 10)}: ${d.why}`);
+      } else if (d.method === "queue") {
+        let q;
+        try {
+          q = approveAndEnqueue({
+            gh, pr, head: pinned.get(pr), env: asMerger("main"),
+            body: `Approved at ${pinned.get(pr).slice(0, 10)}: required checks passed and the independent review passed this head (${d.why}).`,
+          });
+        } catch (e) {
+          if (!(e instanceof TransientError)) {
+            log(`${pr} not queued: ${e.message}`);
+            result.held.push(pr);
+            continue;
+          }
+          // The approval or the entry may have landed: track it as queued, and the next round reads the queue.
+          log(`${pr} approve and enqueue unanswered, GitHub unreachable: ${e.message}`);
+          unreachable = true;
+          queued.set(pr, now());
+          next.push(pr);
+          continue;
+        }
+        if (q.ok) {
+          log(`${pr} QUEUED at ${pinned.get(pr).slice(0, 10)}: ${q.why}`);
+          queued.set(pr, now());
+          next.push(pr);
+        } else {
+          log(`${pr} not queued: ${q.why}`);
+          result.held.push(pr);
+        }
       } else {
+        let mergeAs;
+        try {
+          mergeAs = base === "main" ? env : asMerger(base);
+        } catch (e) {
+          log(`${pr} not merged: ${e.message}`);
+          result.held.push(pr);
+          continue;
+        }
         const m = gh([
           "pr", "merge", String(pr), `--${d.method ?? "squash"}`, "--admin", "--match-head-commit", pinned.get(pr),
-        ]);
+        ], { env: mergeAs });
         if (m.status === 0) {
           log(`${pr} MERGED at ${pinned.get(pr).slice(0, 10)}`);
           result.merged.push(pr);

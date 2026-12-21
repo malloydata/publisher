@@ -82,6 +82,7 @@ export const SECURITY_PATHS = [
   "/.github/actions/", // composite actions used by workflows
   "/.github/CODEOWNERS", // owner-approval rules
   "/scripts/release/merge-when-green.mjs", // merges PRs
+  "/scripts/release/merge-queue.mjs", // approves and enqueues PRs into main as the reviewer App
   "/scripts/release/train.mjs", // merge train
   "/scripts/release/statuses.mjs", // requires marks from a named creator
   "/scripts/release/gate-reuse.mjs", // marks a commit from an earlier gate run

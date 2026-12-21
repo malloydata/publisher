@@ -4,7 +4,8 @@ Agents that run the release process act through two GitHub Apps of their own, so
 maintainer's account means only the maintainer:
 
 - the **author App** pushes branches and opens pull requests;
-- the **reviewer App** posts review markers and comments, and merges into `release/*`, never `main`.
+- the **reviewer App** posts review markers and comments, and merges into `release/*`; into `main`
+  it only approves a reviewed head and adds it to the merge queue (section 7), never merges.
 
 Both are installed on `malloydata/publisher` and on the service repository. The release scripts use
 them only when `PUBLISHER_AGENT_IDENTITY=apps` is set in the agent's environment; unset, nothing
@@ -63,7 +64,8 @@ needs.
 | Permission      | Access         | Why                                                                                                                                                                                 |
 | --------------- | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Contents        | Read and write | Required to merge a pull request: GitHub has no merge-only permission. The rulesets confine it: it bypasses only `release-branches`, and only for pull requests, so it cannot push. |
-| Pull requests   | Read and write | Post review markers and review comments; merge into `release/*`.                                                                                                                    |
+| Pull requests   | Read and write | Post review markers and review comments; merge into `release/*`; approve a reviewed head on `main` and add it to the merge queue (section 7).                                       |
+| Merge queues    | Read and write | Add a PR to `main`'s merge queue (`enqueuePullRequest`). Grant it if the App form offers it; section 7's probe shows whether enqueueing needs it.                                   |
 | Issues          | Read and write | Comment on issues (flake issues, the release tracking issue's digest) and set labels.                                                                                               |
 | Commit statuses | Read-only      | Read the required checks at the head before merging.                                                                                                                                |
 | Checks          | Read-only      | Read the check runs at the head, `DCO` among them.                                                                                                                                  |
@@ -174,7 +176,8 @@ In **Settings → Rules → Rulesets** of each repository:
   required check out of `release-branches` into a new ruleset, `release-branches-dco` (target
   `release/*`, required check `DCO`, the same bypass list as today, without either App). A merge by the
   reviewer App then still needs the DCO App's pass.
-- **`main-1`, `main-2`, `release-check`** (`main`): add neither App. `main-2` requires a code-owner
+- **`main-1`, `main-2`, `release-check`** (`main`): add neither App to a bypass list; section 7
+  needs no bypass, only the reviewer App's approval. `main-2` requires a code-owner
   review and the merge queue, so no App can land anything on `main` that the maintainer did not
   approve, and the scripts refuse to try (section 5).
 - **`release-tags`**: unchanged. Neither App can create a release tag.
@@ -255,8 +258,9 @@ in an agent's environment, [`identities.mjs`](../../scripts/release/identities.m
   committed (`committed`), or a head the timeline does not list.
 - **Any other `gh` call** can run as either App with `ghEnv("author" | "reviewer")`.
 
-**Until #2909, #2912 and #2928 adopt `identities.mjs`, the switch changes nothing.** The merge and
-landing scripts (`merge-when-green.mjs`, `landing-report.mjs`, `branch-watch.mjs`) are being
+`merge-when-green.mjs` merges into `release/*` with `mergeEnv`; into `main` it keeps the
+maintainer's login and `--admin` until section 7's second switch is set. The landing and branch
+scripts (`merge-when-green.mjs`, `landing-report.mjs`, `branch-watch.mjs`) are being
 changed in those pull requests, so the calls above are wired in there, not here.
 
 Turn it on only after sections 1 to 4: set `PUBLISHER_AGENT_IDENTITY=apps` in the environment the
@@ -304,3 +308,47 @@ pull request's own commits.
 A pull request opened by the author App can now be approved with an ordinary GitHub review by the
 maintainer, who is no longer its author; the "Maintainer review … approved at head" comment
 that stood in for that while agents opened pull requests from the maintainer's account keeps working.
+
+## 7. Merging into `main` through the merge queue
+
+`main-2` requires one approval, a code owner's review on a code-owned file, resolved threads and the
+merge queue. With the Apps on, the reviewer App's approval is that one approval, so an agent's PR
+into `main` goes through the queue with no `--admin`. Set both switches in the agents' environment:
+
+```bash
+PUBLISHER_AGENT_IDENTITY=apps PUBLISHER_AGENT_MAIN_MERGE=queue
+```
+
+`merge-when-green.mjs` then, for a PR into `main` ([`merge-queue.mjs`](../../scripts/release/merge-queue.mjs)):
+
+1. waits for `main`'s required checks at the pinned head, as before;
+2. needs the independent review marker `<!-- review: pass @<sha> tier: <tier> -->` at the head, at
+   no lower tier than `review-tier.mjs` computes from the diff, and the agent security review marker
+   on a security path or a high-tier change, each from the reviewer App or a maintainer by user id;
+3. on a code-owned file, needs the code owner's GitHub review on the head. CODEOWNERS names people,
+   and no App can be a code owner, so the "Maintainer review … approved at head" comment does not
+   meet the ruleset here;
+4. as the reviewer App, approves the head (a review with `commit_id` set to it) and adds the PR to
+   the queue with `enqueuePullRequest` and `expectedHeadOid`, so GitHub refuses a head that moved;
+5. waits until the queue merges the PR (exit 0) or drops it (held, exit 1), or `--wait-timeout`.
+
+A landing, `release/<minor>` into `main`, merges as a merge commit, which the squash-only queue
+cannot make: it stays the maintainer's. So do PRs under `.github/workflows/`, which neither App can
+write. `PUBLISHER_AGENT_MAIN_MERGE=queue` without `PUBLISHER_AGENT_IDENTITY=apps`, or any other value,
+stops the script before it reads a PR. Unset it to go back to the maintainer's `--admin` merge.
+
+**Approvals that outlive a push.** `main-2` neither dismisses stale approvals nor requires approval
+of the most recent push, so GitHub keeps counting the App's approval after a later push. The script
+never enqueues a head it did not approve, but a person who enqueues the PR later could. Turn on
+**Require approval of the most recent reviewable push** in `main-2` before the second switch.
+
+**Probe before the switch.** On a docs-only PR the author App opened, with a review marker at its
+head:
+
+```bash
+GH_TOKEN=$(node scripts/release/app-token.mjs reviewer) \
+  gh api -X POST repos/malloydata/publisher/pulls/<n>/reviews -f commit_id=<head> -f event=APPROVE
+gh pr view <n> --json reviewDecision            # APPROVED: the App's approval counts
+PUBLISHER_AGENT_IDENTITY=apps PUBLISHER_AGENT_MAIN_MERGE=queue \
+  node scripts/release/merge-when-green.mjs <n>  # QUEUED, then MERGED by the queue
+```

@@ -14,8 +14,8 @@
 import { spawnSync } from "node:child_process";
 
 /** Run `gh`; returns `{ status, stdout, stderr }`. */
-export function ghRun(args) {
-  const r = spawnSync("gh", args, { encoding: "utf8", maxBuffer: 64 << 20 });
+export function ghRun(args, { env = process.env } = {}) {
+  const r = spawnSync("gh", args, { encoding: "utf8", maxBuffer: 64 << 20, env });
   return { status: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
 }
 

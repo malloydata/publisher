@@ -46,7 +46,9 @@ An agent merges with `node scripts/release/merge-when-green.mjs <pr>...`. It pin
 waits while any run of a workflow that reports a required check is queued, running or waiting for
 that head, then waits until every check the base branch's rules require has reported by name and
 passed or was skipped (`main`'s required checks; only `DCO` into a release branch). It checks the
-reviews that base needs at that same head, and merges with `--admin --match-head-commit`. A failed
+reviews that base needs at that same head, and merges with `--admin --match-head-commit` (with the
+agent Apps' queue switch on, a PR into `main` is instead approved by the reviewer App and added to
+the merge queue: [docs/agents/github-apps.md](agents/github-apps.md#7-merging-into-main-through-the-merge-queue)). A failed
 required check holds the PR and exits 1 naming it, with no rerun: a flake gets its `ci:flake` issue
 first. A GitHub outage is retried with backoff. A required check that never reports or stays
 pending, or a run queued longer than `--wait-timeout` minutes (default 90), exits 2 naming it. A PR
