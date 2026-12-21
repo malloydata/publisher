@@ -161,7 +161,7 @@ async function lines(file: string, count = 1): Promise<string[]> {
    const deadline = Date.now() + 20_000;
    for (;;) {
       const text = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
-      const found = text.split("\n").filter(Boolean);
+      const found = text.split(/\r?\n/).filter(Boolean);
       if (found.length >= count) return found;
       if (Date.now() > deadline)
          throw new Error(`no ${count} lines in ${file}`);
@@ -296,7 +296,7 @@ describe("runChild over a command", () => {
       const killHelper = (pids: string) => () => {
          for (const pid of fs
             .readFileSync(pids, "utf8")
-            .split("\n")
+            .split(/\r?\n/)
             .filter(Boolean)) {
             try {
                process.kill(Number(pid), "SIGKILL");
@@ -768,7 +768,7 @@ describe("one child at a time", () => {
                      `${name} traced ${
                         fs
                            .readFileSync(trace, "utf8")
-                           .split("\n")
+                           .split(/\r?\n/)
                            .filter((l) => l.startsWith("start")).length
                      }`,
                   );
@@ -851,7 +851,7 @@ describe("one child at a time", () => {
       expect(
          fs
             .readFileSync(trace, "utf8")
-            .split("\n")
+            .split(/\r?\n/)
             .filter((l) => l.startsWith("start")),
       ).toHaveLength(1);
       // A startup that sweeps clean opens it again, and the gate was never held.
@@ -913,7 +913,7 @@ describe("one child at a time", () => {
          expect(
             fs
                .readFileSync(trace, "utf8")
-               .split("\n")
+               .split(/\r?\n/)
                .filter((l) => l.startsWith("start")),
          ).toHaveLength(1);
       });

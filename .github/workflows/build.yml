@@ -381,11 +381,11 @@ jobs:
             echo "No manifest golden at the merge base: nothing to compare."
           fi
   # The -dlt image (Dockerfile target `dlt`) against its contract: the entrypoint, the
-  # read-only hashed venv, and the supervisor and its child over a socket. CI builds it; no release publishes it yet.
+  # read-only hashed venv, and the supervisor and its child over a socket. The release publishes it as `<version>-dlt`.
   dlt_image:
     name: dlt image
     needs: test_gate
-    if: ${{ !cancelled() && needs.test_gate.outputs.skip != 'true' }}
+    if: ${{ !cancelled() && needs.test_gate.outputs.skip != 'true' && !github.event.pull_request.draft }}
     runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
