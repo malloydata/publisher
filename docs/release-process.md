@@ -30,7 +30,7 @@ At a glance:
 3. **Release.** One human review of the whole minor, from a generated surface report, the release
    notes and the upgrade guide, on a branch that is green at its tip, the nightly macOS and Windows
    suites included. The release branch then lands on `main` as one merge commit under
-   `hold-release`, and lifting the hold cuts the release.
+   `hold-release`; lifting the hold and dispatching the release by commit cuts it.
 4. **Roll out.** The release moves through the downstream deployment's stages, each checked against
    the plan's signals.
 5. **Close out.** Costs, a short retrospective, and follow-ups. Problems found later ship as patch
@@ -67,7 +67,7 @@ worked from a chat thread or a private list.
 
 **Labels.** One scheme: a source (`page`, `rollout`, `telemetry`, `support`, `customer`, `internal`,
 `community`), a type, one priority, an area, and the working labels `triage`, `needs-info`,
-`regression` and `agent-ok` (and `ci:flake`, for the [flake quarantine](../.github/workflows/CONTEXT.md#flake-quarantine)). An issue filed through a form starts with its type and `triage`.
+`regression` and `agent-ok` (and `ci:flake`, for the [flake quarantine](../.github/workflows/CONTEXT.md#flake-quarantine), and `ci:red-run`, for a [red run on `main`](#red-runs-on-main)). An issue filed through a form starts with its type and `triage`.
 Every label and its meaning is in [.github/labels.yml](../.github/labels.yml), which
 `bun scripts/sync-labels.ts --apply` syncs to the repository.
 
@@ -331,6 +331,19 @@ reach `main` and a maintainer-run replay. Merging breaking PRs straight to `main
 from a maintenance branch would make every patch fix a backport, and the release tooling assumes
 `main`. GitHub's merge queue cannot keep breaking changes off `main` until the minor ships.
 
+### Red runs on `main`
+
+A release branch's red run belongs to its branch watcher (below), and a pull request's to its PR.
+Every other red run, a scheduled workflow's or `build`'s on a push to `main`, opens or updates one
+issue for its workflow, titled `CI: <workflow file> is red on main` and labelled `ci:red-run` and
+`triage`, so the triage agent owns it. The issue names the failing jobs with their links, the first
+red run and how many in a row, and the last green run; the workflow's next green run closes it. A
+cancelled run says nothing, and a run that fails at startup is
+[`startup-failure-watch.yml`](../.github/workflows/startup-failure-watch.yml)'s.
+[`red-run-issue.yml`](../.github/workflows/red-run-issue.yml) runs
+`scripts/ci/red-run-issue.mjs` on each completed run, and its spec fails when a scheduled workflow
+is not watched.
+
 ### The branch watcher
 
 With no CI on its PRs, a release branch is tested by its own push runs, and an agent watches them:
@@ -503,7 +516,7 @@ once, as the review of the PR that lands it on `main`.
    reaches it. That is the one admin action of the minor: `main`'s ruleset merges through a squash
    merge queue, which the admin flag bypasses on purpose, since the queue would squash the whole
    minor into one commit. The release gates run on `main`'s new head; the maintainer lifts the hold
-   to cut the minor. The release branch is kept afterwards (its ruleset forbids deleting it).
+   and dispatches the release with `-f commit=<the landing's sha>` to cut the minor. The release branch is kept afterwards (its ruleset forbids deleting it).
 
 The rules that keep this safe:
 
@@ -622,14 +635,14 @@ once, labels the issue `needs-info`, and closes it after 14 days without a reply
 4. **Announce, then release.** Once the gates pass on `main`, the agent records the gated commit's
    full sha in the ledger, as the `outputs.commit` of its `gates-on-main` step. A patch releases when
    its gates are green on the pinned commit, the maintainer read is recorded, and the release is
-   announced on #2227. Then a repository admin dispatches `release.yml` with `task=release` and
-   `commit=<that sha>`, with no waiting window. `hold-release` stays on between releases, so the daily
-   scheduled run releases nothing unless the hold is lifted. The hold goes back on as soon as the
-   release is confirmed. The plan refuses a commit that is not on `main`'s first-parent line since the
-   last release, or that lacks the three gate marks (unless `skip_gates`); a dispatch while an older
-   tagged release is unfinished fails rather than releasing something else. The patch's notes and
-   version count only the changes up to that commit, and a later merge waits for the next patch or
-   minor.
+   announced on #2227. Then a repository admin lifts `hold-release` and dispatches `release.yml` with
+   `task=release` and `commit=<that sha>`, with no waiting window; the hold goes back on as soon as
+   the release is confirmed. `release.yml` has no schedule, so nothing releases without that
+   dispatch. The plan refuses a commit that is not on `main`'s first-parent line since the last
+   release, or that lacks the three gate marks (unless `skip_gates`); a dispatch while `hold-release`
+   is set, or while an older tagged release is unfinished, fails rather than releasing something
+   else. The patch's notes and version count only the changes up to that commit, and a later merge
+   waits for the next patch or minor.
 5. **Confirm.** The rollout checks for the fixed issues run as for a minor. When they pass, the
    patch agent hands each issue to the rollout agent, which closes it with a link to the release and
    tells the reporter.

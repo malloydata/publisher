@@ -1,0 +1,346 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  decide,
+  issueTitle,
+  LABEL,
+  LABELS,
+  report,
+  summarize,
+} from "./red-run-issue.mjs";
+
+const R = "malloydata/publisher";
+const WORKFLOWS = join(import.meta.dir, "../../.github/workflows");
+
+type Run = {
+  id: number;
+  run_number: number;
+  run_attempt: number;
+  name: string;
+  path: string;
+  workflow_id: number;
+  event: string;
+  head_branch: string;
+  head_sha: string;
+  head_repository: { full_name: string };
+  conclusion: string;
+  html_url: string;
+  created_at: string;
+};
+
+function run(n: number, conclusion: string, over: Partial<Run> = {}): Run {
+  return {
+    id: 1000 + n,
+    run_number: n,
+    run_attempt: 1,
+    name: "nightly",
+    path: ".github/workflows/nightly.yml",
+    workflow_id: 7,
+    event: "schedule",
+    head_branch: "main",
+    head_sha: `${n}`.padStart(40, "a"),
+    head_repository: { full_name: R },
+    conclusion,
+    html_url: `https://github.com/${R}/actions/runs/${1000 + n}`,
+    created_at: `2026-12-${String(n).padStart(2, "0")}T06:41:00Z`,
+    ...over,
+  };
+}
+
+type Issue = {
+  number: number;
+  title: string;
+  body: string;
+  state: string;
+  labels: { name: string }[];
+  comments: string[];
+};
+
+/** An in-memory GitHub behind a mocked fetch. */
+function fakeGitHub(history: Run[], jobs: Record<number, object[]> = {}) {
+  const calls: { method: string; path: string }[] = [];
+  const issues: Issue[] = [];
+  const labels = new Set<string>();
+  let next = 1;
+  const json = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), { status });
+  const fetchMock = async (url: string, init: RequestInit = {}) => {
+    const method = init.method ?? "GET";
+    const u = new URL(url);
+    const path = u.pathname.replace(`/repos/${R}`, "");
+    const body = init.body ? JSON.parse(String(init.body)) : {};
+    calls.push({ method, path });
+    let m: RegExpExecArray | null;
+    if (method === "GET" && path === "/issues") {
+      const label = u.searchParams.get("labels");
+      return json(
+        issues.filter(
+          (i) => i.state === "open" && i.labels.some((l) => l.name === label),
+        ),
+      );
+    }
+    if (method === "POST" && path === "/labels") {
+      if (labels.has(body.name)) return new Response("exists", { status: 422 });
+      labels.add(body.name);
+      return json({}, 201);
+    }
+    if (method === "POST" && path === "/issues") {
+      const issue = {
+        number: next++,
+        title: body.title,
+        body: body.body,
+        state: "open",
+        labels: body.labels.map((name: string) => ({ name })),
+        comments: [],
+      };
+      issues.push(issue);
+      return json(issue, 201);
+    }
+    if ((m = /^\/issues\/(\d+)$/.exec(path)) && method === "PATCH") {
+      const issue = issues.find((i) => i.number === Number(m![1]))!;
+      Object.assign(issue, body);
+      return json(issue);
+    }
+    if ((m = /^\/issues\/(\d+)\/comments$/.exec(path)) && method === "POST") {
+      issues.find((i) => i.number === Number(m![1]))!.comments.push(body.body);
+      return json({}, 201);
+    }
+    if (/^\/actions\/workflows\/\d+\/runs$/.test(path)) {
+      return json({ workflow_runs: history });
+    }
+    if ((m = /^\/actions\/runs\/(\d+)\/attempts\/\d+\/jobs$/.exec(path))) {
+      return json({ jobs: jobs[Number(m[1])] ?? [] });
+    }
+    return new Response(`unexpected ${method} ${path}`, { status: 500 });
+  };
+  return { calls, issues, labels, fetchMock };
+}
+
+let gh: ReturnType<typeof fakeGitHub>;
+const realFetch = globalThis.fetch;
+const realToken = process.env.GH_TOKEN;
+const realRepo = process.env.GITHUB_REPOSITORY;
+function useGitHub(history: Run[], jobs: Record<number, object[]> = {}) {
+  gh = fakeGitHub(history, jobs);
+  globalThis.fetch = gh.fetchMock as unknown as typeof fetch;
+}
+beforeEach(() => {
+  process.env.GH_TOKEN = "test-token";
+  process.env.GITHUB_REPOSITORY = R;
+});
+afterEach(() => {
+  globalThis.fetch = realFetch;
+  if (realToken === undefined) delete process.env.GH_TOKEN;
+  else process.env.GH_TOKEN = realToken;
+  if (realRepo === undefined) delete process.env.GITHUB_REPOSITORY;
+  else process.env.GITHUB_REPOSITORY = realRepo;
+});
+
+const failedJob = (name: string, conclusion = "failure") => ({
+  name,
+  conclusion,
+  html_url: `https://github.com/${R}/actions/runs/1/job/${name.length}`,
+});
+
+describe("summarize", () => {
+  it("counts the red streak back to the last green run, skipping cancelled", () => {
+    const s = summarize(
+      [
+        run(5, "failure"),
+        run(4, "cancelled"),
+        run(3, "timed_out"),
+        run(2, "success"),
+        run(1, "failure"),
+      ],
+      R,
+    );
+    expect(s.state).toBe("red");
+    expect(s.newest.run_number).toBe(5);
+    expect(s.first.run_number).toBe(3);
+    expect(s.count).toBe(2);
+    expect(s.atLeast).toBe(false);
+    expect(s.lastGreen.run_number).toBe(2);
+  });
+
+  it("says `at least` when no green run is in the history", () => {
+    const s = summarize([run(2, "failure"), run(1, "failure")], R);
+    expect(s.count).toBe(2);
+    expect(s.atLeast).toBe(true);
+    expect(s.lastGreen).toBeNull();
+  });
+
+  it("follows the newest run, whatever order the runs finished in", () => {
+    expect(summarize([run(3, "success"), run(4, "failure")], R).state).toBe(
+      "red",
+    );
+    expect(summarize([run(4, "success"), run(3, "failure")], R).state).toBe(
+      "green",
+    );
+  });
+
+  it("counts only schedule and push runs on this repository's main", () => {
+    const s = summarize(
+      [
+        run(9, "failure", { event: "pull_request", head_branch: "fix" }),
+        run(8, "failure", { event: "push", head_branch: "release/0.29" }),
+        run(7, "failure", { event: "workflow_dispatch" }),
+        run(6, "failure", {
+          event: "pull_request",
+          head_repository: { full_name: "someone/publisher" },
+        }),
+        run(5, "success", { event: "push" }),
+      ],
+      R,
+    );
+    expect(s.state).toBe("green");
+    expect(s.newest.run_number).toBe(5);
+  });
+});
+
+describe("decide", () => {
+  it("opens, updates, closes, or does nothing", () => {
+    const red = summarize([run(1, "failure")], R);
+    const green = summarize([run(1, "success")], R);
+    expect(decide(red, null)).toBe("open");
+    expect(decide(red, { number: 1 })).toBe("update");
+    expect(decide(green, { number: 1 })).toBe("close");
+    expect(decide(green, null)).toBe("none");
+    expect(decide({ state: "none" }, { number: 1 })).toBe("none");
+  });
+});
+
+describe("report", () => {
+  it("opens one labelled issue on a red run, naming jobs, streak and last green", async () => {
+    const red = run(5, "failure");
+    useGitHub([run(4, "failure"), run(3, "success")], {
+      [red.id]: [
+        failedJob("mixed version (main builds, latest release serves)"),
+        failedJob("hammer", "timed_out"),
+        { name: "passed", conclusion: "success", html_url: "x" },
+      ],
+    });
+    expect(await report(red)).toEqual({ action: "open", issue: 1 });
+    expect(gh.labels.has(LABEL)).toBe(true);
+    expect(gh.issues).toHaveLength(1);
+    const [issue] = gh.issues;
+    expect(issue.title).toBe(issueTitle(red.path));
+    expect(issue.title).toBe("CI: nightly.yml is red on main");
+    expect(issue.labels.map((l) => l.name)).toEqual(LABELS);
+    expect(LABELS).toContain("triage");
+    expect(issue.body).toContain(
+      "mixed version (main builds, latest release serves)",
+    );
+    expect(issue.body).toContain("hammer](");
+    expect(issue.body).toContain("(timed out)");
+    expect(issue.body).not.toContain("passed");
+    expect(issue.body).toContain("[#4](");
+    expect(issue.body).toContain("2 red runs in a row");
+    expect(issue.body).toContain("**Last green run:** [#3](");
+  });
+
+  it("updates the open issue on the next red run, without opening another", async () => {
+    useGitHub([run(4, "failure"), run(3, "success")]);
+    await report(run(4, "failure"));
+    useGitHubKeeping([run(5, "failure"), run(4, "failure"), run(3, "success")]);
+    expect(await report(run(5, "failure"))).toEqual({
+      action: "update",
+      issue: 1,
+    });
+    expect(gh.issues).toHaveLength(1);
+    expect(gh.issues[0].body).toContain("2 red runs in a row");
+    expect(gh.issues[0].body).toContain("[#5](");
+    expect(
+      gh.calls.some((c) => c.method === "POST" && c.path === "/issues"),
+    ).toBe(false);
+  });
+
+  it("leaves an unchanged body alone", async () => {
+    useGitHub([run(4, "failure"), run(3, "success")]);
+    await report(run(4, "failure"));
+    const before = gh.calls.length;
+    await report(run(4, "failure"));
+    const after = gh.calls.slice(before);
+    expect(after.some((c) => c.method === "PATCH")).toBe(false);
+  });
+
+  it("closes the issue with a comment on the next green run", async () => {
+    useGitHub([run(4, "failure"), run(3, "success")]);
+    await report(run(4, "failure"));
+    useGitHubKeeping([run(5, "success"), run(4, "failure")]);
+    expect(await report(run(5, "success"))).toEqual({
+      action: "close",
+      issue: 1,
+    });
+    expect(gh.issues[0].state).toBe("closed");
+    expect(gh.issues[0].comments[0]).toContain("Green again: [#5](");
+  });
+
+  it("does not close for a green run older than the newest red one", async () => {
+    useGitHub([run(5, "failure")]);
+    await report(run(5, "failure"));
+    useGitHubKeeping([run(5, "failure"), run(4, "success")]);
+    expect((await report(run(4, "success"))).action).toBe("update");
+    expect(gh.issues[0].state).toBe("open");
+  });
+
+  it("reads nothing more for a green run when no issue is open", async () => {
+    useGitHub([run(5, "success")]);
+    expect(await report(run(5, "success"))).toEqual({ action: "none" });
+    expect(gh.calls).toEqual([{ method: "GET", path: "/issues" }]);
+  });
+
+  it("ignores a cancelled run", async () => {
+    useGitHub([]);
+    expect(await report(run(5, "cancelled"))).toEqual({ action: "ignored" });
+    expect(gh.calls).toEqual([]);
+  });
+
+  it("ignores pull request, release branch and dispatched runs", async () => {
+    useGitHub([]);
+    for (const over of [
+      { event: "pull_request", head_branch: "feature" },
+      {
+        event: "pull_request",
+        head_repository: { full_name: "someone/publisher" },
+      },
+      { event: "push", head_branch: "release/0.29" },
+      { event: "workflow_dispatch" },
+    ]) {
+      expect(await report(run(5, "failure", over))).toEqual({
+        action: "ignored",
+      });
+    }
+    expect(gh.calls).toEqual([]);
+  });
+});
+
+/** A new history, keeping the issues and labels the last fake holds. */
+function useGitHubKeeping(history: Run[]) {
+  const { issues, labels } = gh;
+  useGitHub(history);
+  gh.issues.push(...issues);
+  for (const l of labels) gh.labels.add(l);
+}
+
+describe("red-run-issue.yml", () => {
+  const yaml = (file: string) =>
+    Bun.YAML.parse(readFileSync(join(WORKFLOWS, file), "utf8")) as {
+      name: string;
+      on: Record<string, { workflows?: string[] } | null>;
+    };
+
+  it("watches build and every workflow with a schedule", () => {
+    const expected = ["build"];
+    for (const file of readdirSync(WORKFLOWS)) {
+      if (!file.endsWith(".yml")) continue;
+      const doc = yaml(file);
+      if (doc.on && "schedule" in doc.on) expected.push(doc.name);
+    }
+    const watched = yaml("red-run-issue.yml").on.workflow_run!.workflows!;
+    expect([...watched].sort()).toEqual([...new Set(expected)].sort());
+  });
+});

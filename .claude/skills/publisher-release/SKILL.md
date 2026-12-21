@@ -22,9 +22,10 @@ acting. This skill is the short list of what an agent is asked to do and how.
 - Every merge that changes shipped code is in the next release, and in a `canary` (npm and Docker, one version) when a maintainer builds one. Nothing has to be remembered for a change to ship.
 - A release is tags on a commit already on `main`. The gates (macOS/Windows, the main-thread check,
   the upgrade test) run on `main` as it moves, one run at a time on the newest commit (`release-gates.yml`), and mark
-  each commit they test with commit statuses; on its schedule (`release.yml`) the release tags the
-  newest commit since the last release whose marks pass and publishes `latest`, the Docker image and
-  the GitHub Release from it.
+  each commit they test with commit statuses; a release, dispatched by a repository admin
+  (`release.yml`, `task=release`, usually `-f commit=<sha>`), tags that commit, or the newest one
+  since the last release whose marks pass, and publishes `latest`, the Docker image and the GitHub
+  Release from it. Nothing releases on a schedule.
 - The "Next release" issue (label `release-preview`) shows what the next release would publish.
 - Publisher is pre-1.0: a patch is everything that is not breaking; a minor is a breaking release.
   A breaking change is a `!` PR into `main` with its migration note, and the next release is a minor.
@@ -85,15 +86,15 @@ is not breaking (a fix, an additive field), so it is not read as part of the bre
   that lacks the three marks; the notes and version count only up to it.
 - **Now, including a commit that has not been gated yet:** run `release-gates.yml` by hand on
   `main` (about an hour for the macOS and Windows legs), then task `release`.
-- **Now, at a version chosen by hand** (repository admins only; the Publisher line only, never the
-  scheduled run): `gh workflow run release.yml --repo malloydata/publisher --ref main -f task=release -f version=0.19.1`.
+- **Now, at a version chosen by hand** (repository admins only; the Publisher line only): `gh workflow run release.yml --repo malloydata/publisher --ref main -f task=release -f version=0.19.1`.
   The plan refuses a version that is not plain `X.Y.Z`, is not above npm `latest` and every
   Publisher tag, or is already a tag, GitHub Release or npm version. The breaking notes stay as they
   are; the plan, job summary and tag record name the computed and the chosen version. A release
   tagged but unfinished keeps its recorded version, and a dispatch naming another fails, as does one
   while `hold-release` is set. Preview it
   with `node scripts/release/next-release.mjs --version 0.19.1`.
-- **Hold:** add the `hold-release` label to the "Next release" issue. Remove it to resume.
+- **Hold:** add the `hold-release` label to the "Next release" issue; a dispatch then releases
+  nothing, and one naming a `commit` or `version` fails. Remove it, then dispatch, to release.
 - A commit's statuses are its record: which gates it passed, its canary, and which release published
   it.
 
@@ -108,7 +109,8 @@ A release stages everything in a draft GitHub Release (built, packed, checked, s
 then publishes only what it staged. Never cut a new version, edit versions, or re-tag to work around
 a failure.
 
-- Failed before its tag: nothing was claimed. The next run deletes the draft and stages again.
+- Failed before its tag: nothing was claimed. The next dispatched run deletes the draft and stages
+  again.
 - Failed after its tag: the commit's `publisher/release` mark is a failure linking the run. Re-run
   the failed jobs, or leave it: the next release run finishes it from its draft before anything new.
   Every publish step skips what already exists.
