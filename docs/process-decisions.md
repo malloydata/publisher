@@ -17,12 +17,14 @@ larger ones.
 
 - 2026-12-21: agents optimize for throughput and latency: parallel by default, start work when its
   inputs are ready (Kyle).
+- 2026-12-21: no `@coderabbitai review` is posted after a merge: CodeRabbit gave no response when
+  asked on three merged PRs. Factory PRs still do not wait for CodeRabbit (Kyle).
 - 2026-12-21: PRs into `main` merge through one stateless watcher,
   `scripts/release/merge-main-when-ready.mjs`, replacing the ad-hoc per-PR loops: full-sha pins,
   every required check reported and green, a code-owned change held for the owner's approval at the
   head, and every CodeRabbit thread answered by a write-access reply or resolved by CodeRabbit; a PR
-  CodeRabbit never reviewed merges and is asked for the review afterwards. It merges, so it is a
-  security path (Kyle, factory retro).
+  CodeRabbit never reviewed merges without it. It merges, so it is a security path (Kyle, factory
+  retro).
 - 2026-12-21, planning decision 8: design reviews run on Fable (`claude-fable-5-2`), and the whole
   model split is one table, [Models](release-process.md#models): Sonnet 5.5 for mechanical work
   (watchers, rebases, ledger updates, doc moves, triage data gathering, cutting branches, the

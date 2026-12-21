@@ -18,10 +18,10 @@
 // files and the permission of each thread replier, so a restart or a crash
 // loses nothing. Per PR, in order (decide()):
 //   - not found, or a base other than `main`: stop;
-//   - closed: done; merged at the pin: done, and if CodeRabbit never reviewed
-//     it, an `@coderabbitai review` comment asks for one after the fact
-//     (factory PRs do not wait for CodeRabbit, docs/process-decisions.md
-//     2026-12-21); merged at any other head: stop;
+//   - closed: done; merged at the pin: done; merged at any other head: stop.
+//     A PR CodeRabbit never reviewed merges without its review: factory PRs do
+//     not wait for CodeRabbit, and nothing asks it afterwards
+//     (docs/process-decisions.md, 2026-12-21);
 //   - a draft: stop, "draft: not merging";
 //   - a head other than the pin (all 40 characters, compared for equality):
 //     stop, never merged;
@@ -124,7 +124,6 @@ const THREAD_FIELDS = `pageInfo { hasNextPage endCursor }
 
 /** The fields read for each PR. */
 const PR_FIELDS = `number state isDraft baseRefName headRefOid mergeable
-  crReviews: reviews(first: 1, author: "${CODERABBIT}") { totalCount }
   reviews(last: 100) { nodes { state ${AUTHOR} commit { oid } } }
   reviewThreads(first: 100) { ${THREAD_FIELDS} }
   comments(last: 100) { nodes { body ${AUTHOR} authorAssociation isMinimized lastEditedAt editor { login } } }
@@ -293,15 +292,13 @@ export function unansweredThreads(threads, canWrite = () => false) {
 /**
  * What to do with one PR this round, from its GraphQL node, the checks `main`
  * requires, the CODEOWNERS rules, its changed files and a write-access check:
- * `{ action: "wait" | "merge" | "stop" | "done" | "files", reason, head, note?, askReview? }`.
+ * `{ action: "wait" | "merge" | "stop" | "done" | "files", reason, head, note? }`.
  * "files" asks for `files` (changedFiles) and a second call.
- * `note` is the comment to post (once); `askReview` asks CodeRabbit for a
- * review after a merge it never reviewed.
+ * `note` is the comment to post (once).
  */
 export function decide({ pin, node, required = [], rules = [], files, canWrite = () => false, env = process.env }) {
   if (!node) return { action: "stop", reason: "not found", head: null };
   const head = node.headRefOid;
-  const askReview = (node.crReviews?.totalCount ?? 0) === 0;
   const say = (reason) => `merge-main-when-ready: ${reason}`;
   const stop = (reason) => ({ action: "stop", reason, head, note: say(reason) });
   const hold = (reason) => ({ action: "wait", reason, head, note: say(reason) });
@@ -309,7 +306,7 @@ export function decide({ pin, node, required = [], rules = [], files, canWrite =
   if (node.state === "CLOSED") return { action: "done", reason: "closed without merging", head };
   if (node.state === "MERGED") {
     if (head !== pin) return { action: "stop", reason: `merged at ${head}, not at the pinned ${pin}`, head };
-    return { action: "done", reason: `merged at ${head}`, head, note: say(`merged at ${head}`), askReview };
+    return { action: "done", reason: `merged at ${head}`, head, note: say(`merged at ${head}`) };
   }
   if (node.isDraft) return stop("draft: not merging");
   if (head !== pin) return stop(`head moved to ${head} from the pinned ${pin}: not merging`);
@@ -331,7 +328,7 @@ export function decide({ pin, node, required = [], rules = [], files, canWrite =
   }
   const open = unansweredThreads(node.reviewThreads?.nodes, canWrite);
   if (open) return hold(`holding: ${open} unanswered CodeRabbit thread${open === 1 ? "" : "s"}`);
-  return { action: "merge", reason: "checks green, CodeRabbit threads answered", head, askReview };
+  return { action: "merge", reason: "checks green, CodeRabbit threads answered", head };
 }
 
 // ---- Comments, posted once -------------------------------------------------------
@@ -339,8 +336,6 @@ export function decide({ pin, node, required = [], rules = [], files, canWrite =
 /** The dedup key of a note: a digest of the head and the text. */
 export const noteKey = (head, text) =>
   createHash("sha256").update(`${head ?? ""}\n${text}`).digest("hex").slice(0, 16);
-
-export const ASK_REVIEW = "@coderabbitai review";
 
 /**
  * Post `text` on `pr` unless an existing comment (`bodies`) carries its
@@ -485,7 +480,7 @@ export async function mergeMainWhenReady({
       if (d.action === "merge") {
         const r = gh(["pr", "merge", String(pr), "--repo", repo, "--squash", "--admin", "--match-head-commit", d.head]);
         if (r.status === 0) {
-          d = { action: "done", reason: `merged at ${d.head}`, head: d.head, note: `merge-main-when-ready: merged at ${d.head}`, askReview: d.askReview };
+          d = { action: "done", reason: `merged at ${d.head}`, head: d.head, note: `merge-main-when-ready: merged at ${d.head}` };
         } else if (isTransient(r)) {
           // The merge may have happened: the next round reads the PR again.
           d = { action: "wait", reason: `merge call did not answer (${r.stderr.trim().split("\n").pop()})`, head: d.head };
@@ -496,11 +491,6 @@ export async function mergeMainWhenReady({
       }
       log(`#${pr} ${d.action}: ${d.reason}`);
       if (d.note) postOnce(gh, { repo, pr, head: d.head, text: d.note, bodies, log });
-      if (d.action === "done" && d.askReview) {
-        if (postOnce(gh, { repo, pr, head: d.head, text: ASK_REVIEW, bodies, log }) === "posted") {
-          log(`#${pr}: CodeRabbit had not reviewed it; asked for a review after the merge`);
-        }
-      }
       if (d.action === "stop") stopped.add(pr);
       if (d.action === "wait") next.push(pr);
     }

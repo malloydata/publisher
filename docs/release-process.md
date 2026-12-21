@@ -71,7 +71,7 @@ branch protection, so the script applies its rules itself. It holds no state: ea
   a thread anyone else resolved without that reply is not answered. Findings CodeRabbit leaves
   only in its review body (nitpicks, outside-diff comments) are not seen: answer them anyway.
 
-A PR CodeRabbit never reviewed merges and gets an `@coderabbitai review` comment after the merge.
+A PR CodeRabbit never reviewed merges without its review, and nothing asks CodeRabbit afterwards.
 Each stop, hold and merge posts one short comment on the PR, never repeated (a hidden marker from
 `markers.mjs`). Exit codes: 0 every PR merged or closed, 1 any stopped, 2 `--once` left one waiting
 or holding, 3 a usage error, 4 an unexpected error, 5 `main`'s rulesets require no checks, so
