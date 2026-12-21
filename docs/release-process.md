@@ -55,7 +55,7 @@ worked from a chat thread or a private list.
 
 **Labels.** One scheme: a source (`page`, `rollout`, `telemetry`, `support`, `customer`, `internal`,
 `community`), a type, one priority, an area, and the working labels `triage`, `needs-info`,
-`regression` and `agent-ok` (and `flaky`, for the [flake quarantine](../.github/workflows/CONTEXT.md#flake-quarantine)). An issue filed through a form starts with its type and `triage`.
+`regression` and `agent-ok` (and `ci:flake`, for the [flake quarantine](../.github/workflows/CONTEXT.md#flake-quarantine)). An issue filed through a form starts with its type and `triage`.
 Every label and its meaning is in [.github/labels.yml](../.github/labels.yml), which
 `bun scripts/sync-labels.ts --apply` syncs to the repository.
 
@@ -504,9 +504,17 @@ Most of the cost was in waiting and in re-running work nobody needed.
 - **CI runners.** No CI on train steps or intermediate merges to `main` (`[skip ci]`). Windows and
   macOS, the scarcest runners, run at checkpoints only, and the gates on `main` reuse the checkpoint
   for an identical tree. The `cross-platform` label goes only on platform-sensitive PRs. Rerun failed
-  jobs only. A test that flakes twice, failing and then passing on a rerun of the same commit, is
-  quarantined: it still runs and reports, but no longer fails required CI, and the agent that saw
-  the second flake opens an issue to fix it
+  jobs only. A flake (a failure that passes on a rerun of the same commit) is a sighting, recorded
+  with `bun scripts/ci/flake.mjs sighting`, which opens or updates the test's `ci:flake` issue. The
+  daily triage agent fixes every open `ci:flake` issue first, overnight. A second sighting within 7
+  days labels the issue `bug` and opens a PR that quarantines the spec, owned by `patch-agent` and
+  expiring 7 days out: it still runs and reports, but no longer fails required CI, while the fix
+  lands. A security test is never quarantined; it stays blocking and is fixed first. A spec that
+  imports a security-path module is quarantined only after a `Security-review: approved` comment,
+  which until #2933 only the maintainer's own session posts; the approver then reruns the failed
+  `Release` check (`gh run rerun <run id> --failed`). On
+  expiry the spec blocks again and the drift tier fails naming the issue, so quarantine is the
+  backstop, not the plan. The fix PR runs `flake.mjs release <issue>`
   ([Flake quarantine](../.github/workflows/CONTEXT.md#flake-quarantine)).
 - **AI tokens.** Agents never wait on CI; a shell watcher resumes them on a failure. Each PR gets one
   full review, then delta reviews of its fixes. After two delta reviews of a PR, a third goes to the
