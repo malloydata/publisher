@@ -30,7 +30,9 @@
 // - Review wait: the PR's first ready-for-review event (its creation, when it
 //   opened ready) → the first comment or review whose body starts with
 //   REVIEW_PREFIX, and → merge. A review posted while the PR was still a draft
-//   waits zero.
+//   waits zero. Only a review posted on the PR as "Independent review summary
+//   at …" counts, so the figure is empty while reviews go only to the session
+//   or the ledger.
 // - CI: the workflow runs GitHub lists for the PR's last head commit, skipped
 //   runs and dynamic runs (CodeQL's "PR #N") left out. Workflows per head
 //   counts distinct workflows. A re-run is an extra attempt of a run
@@ -500,7 +502,7 @@ export function renderMarkdown(m) {
         duration,
       ),
       triple(
-        `Ready → independent review (${rw.reviewedPrs} of ${rw.mergedPrs} PRs)`,
+        `Ready → independent review posted on the PR as "${REVIEW_PREFIX} …"; empty while reviews go only to the session or ledger (${rw.reviewedPrs} of ${rw.mergedPrs} PRs)`,
         rw.readyToReviewHours,
         duration,
       ),
