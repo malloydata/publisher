@@ -485,6 +485,28 @@ describe("flake.mjs agent-ok at creation", () => {
     expect(labels()).toEqual(["ci:flake"]);
   });
 
+  it("does not label it when only the run's page differs from the link", async () => {
+    gh.state.runs[1] = ghRun(1, {
+      html_url: "https://github.com/someone/publisher/actions/runs/1",
+    });
+    await sight(1);
+    expect(labels()).toEqual(["ci:flake"]);
+  });
+
+  it("does not label it when only the run's repository differs", async () => {
+    gh.state.runs[1] = ghRun(1, {
+      repository: { full_name: "someone/publisher" },
+    });
+    await sight(1);
+    expect(labels()).toEqual(["ci:flake"]);
+  });
+
+  it("labels it for a failed scheduled run on main", async () => {
+    gh.state.runs[1] = ghRun(1, { event: "schedule" });
+    await sight(1);
+    expect(labels()).toEqual(["ci:flake", "agent-ok"]);
+  });
+
   it("does not label it when GitHub answers with a different run", async () => {
     gh.state.runs[1] = ghRun(2);
     await sight(1);

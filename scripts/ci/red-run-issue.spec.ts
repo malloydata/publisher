@@ -558,7 +558,7 @@ describe("report", () => {
     const [issue] = gh.issues;
     expect(issue.title).toBe(issueTitle(red.path));
     expect(issue.title).toBe("CI: nightly.yml is red on main");
-    expect(issue.labels.map((l) => l.name)).toEqual(LABELS);
+    expect(issue.labels.map((l) => l.name)).toEqual([...LABELS, AGENT_OK]);
     expect(LABELS).toContain("triage");
     expect(issue.body).toContain(
       "mixed version (main builds, latest release serves)",
@@ -695,9 +695,11 @@ describe("report", () => {
 describe("agent-ok at creation", () => {
   const fork = { head_repository: { full_name: "someone/publisher" } };
 
-  it("admits a push or dispatch on main or a release branch of this repository", () => {
+  it("admits a push, dispatch or schedule on main or a release branch of this repository", () => {
     for (const over of [
       { event: "push" },
+      { event: "schedule" },
+      { event: "schedule", head_branch: "release/0.29" },
       { event: "workflow_dispatch" },
       { event: "push", head_branch: "release/0.29" },
       { event: "workflow_dispatch", head_branch: "release/0.28.7" },
@@ -710,14 +712,18 @@ describe("agent-ok at creation", () => {
     }
   });
 
-  it("does not admit a pull request, a fork, a schedule or another branch", () => {
+  it("does not admit a pull request, a fork, a scan or another branch", () => {
     for (const over of [
       { event: "pull_request" },
       { event: "pull_request", ...fork },
       { event: "pull_request_target" },
       { event: "push", ...fork },
       { event: "workflow_dispatch", ...fork },
-      { event: "schedule" },
+      { event: "schedule", ...fork },
+      { event: "schedule", head_branch: "feature" },
+      { event: "schedule", name: "Security Scan" },
+      { event: "schedule", name: "Image Scan" },
+      { event: "schedule", conclusion: "startup_failure" },
       { event: "push", head_branch: "feature" },
       { event: "push", head_branch: "release/0.29-hotfix" },
       { event: "push", head_branch: "release/next" },
@@ -744,13 +750,34 @@ describe("agent-ok at creation", () => {
     ]);
   });
 
-  it("does not label the issue a scheduled run opens, and a later push does not add it", async () => {
-    useGitHub([run(4, "failure"), run(3, "success")]);
-    await report(run(4, "failure"));
+  it("labels the issue a failed scheduled main run opens", async () => {
+    const red = run(5, "failure");
+    expect(red.event).toBe("schedule");
+    useGitHub([red, run(4, "success")]);
+    expect((await report(red)).action).toBe("open");
+    expect(gh.issues[0].labels.map((l) => l.name)).toEqual([
+      ...LABELS,
+      AGENT_OK,
+    ]);
+  });
+
+  for (const name of ["Security Scan", "Image Scan"]) {
+    it(`does not label the issue a failed scheduled ${name} run opens`, async () => {
+      const red = run(5, "failure", { name });
+      useGitHub([red, run(4, "success", { name })]);
+      expect((await report(red)).action).toBe("open");
+      expect(gh.issues[0].labels.map((l) => l.name)).toEqual(LABELS);
+    });
+  }
+
+  it("a later failed run does not add the label to an issue opened without it", async () => {
+    const startup = run(4, "startup_failure", { event: "push" });
+    useGitHub([startup, run(3, "success")]);
+    await report(startup);
     expect(gh.issues[0].labels.map((l) => l.name)).toEqual(LABELS);
-    const push = run(5, "failure", { event: "push" });
-    useGitHubKeeping([push, run(4, "failure"), run(3, "success")]);
-    expect((await report(push)).action).toBe("update");
+    const red = run(5, "failure");
+    useGitHubKeeping([red, startup, run(3, "success")]);
+    expect((await report(red)).action).toBe("update");
     expect(gh.issues[0].labels.map((l) => l.name)).toEqual(LABELS);
   });
 

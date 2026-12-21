@@ -65,11 +65,11 @@ whoever wrote them and whatever they say.
    - An issue a maintainer filed: they added it, or chose not to. The bug-report form's "Admit
      for an agent fix" box is a note only; it never sets the label, and neither do you.
    - A `ci:flake` issue carries `agent-ok` when its first sighting's run, read from GitHub, is a
-     push or a dispatch on `main` or a release branch of this repository and the named job (or an
-     attempt of the run) failed. A `ci:red-run` "is red on main" issue carries it when the red run
-     that opened it was a push to `main` that ran and failed; one opened by a scheduled run, or by
-     a run that failed at startup, does not, and no startup-sweep issue ("fails at startup on
-     <event>") does. Never add it from a later run, and never remove it.
+     push, a dispatch or a scheduled run on `main` or a release branch of this repository and the
+     named job (or an attempt of the run) failed. A `ci:red-run` "is red on main" issue carries it
+     when the red run that opened it, scheduled or a push, ran and failed; one from Security Scan
+     or Image Scan, or from a run that failed at startup, does not, and no startup-sweep issue
+     ("fails at startup on <event>") does. Never add it from a later run, and never remove it.
    - An outside issue (community, support, customer, or a source not known): never set `agent-ok`
      yourself. A person does.
 

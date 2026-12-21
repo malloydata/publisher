@@ -15,9 +15,9 @@
 //     (flake-security.mjs): then it comments that the test stays blocking and
 //     is fixed first. Only sightings posted by SIGHTERS count. The issue
 //     carries `agent-ok` from creation when the first sighting's run, read
-//     from GitHub, is a push or a dispatch on `main` or a release branch of
-//     this repository and its named job (or one of its attempts) failed
-//     (runAdmitsAgent); a later sighting never adds it.
+//     from GitHub, is a push, a dispatch or a scheduled run on `main` or a
+//     release branch of this repository and its named job (or one of its
+//     attempts) failed (runAdmitsAgent); a later sighting never adds it.
 //   bun scripts/ci/flake.mjs release <issue> [--pr <number>]
 //     Takes the issue off its file's entry in the checked-in quarantine list,
 //     in the fix PR's own commit. The entry goes, and the file blocks again,
@@ -295,8 +295,8 @@ export async function sighting({
         `Each sighting is a comment below. A second sighting within ${WINDOW_DAYS} days labels this \`bug\` and quarantines the spec for at most ${MAX_QUARANTINE_DAYS} days, owned by \`${OWNER}\`, unless it is a security test. The daily triage agent picks up every open \`${LABEL}\` issue first and hands it to the patch agent ([patch-triage](https://github.com/${R}/blob/main/.claude/skills/patch-triage/SKILL.md)); the fix PR runs \`bun scripts/ci/flake.mjs release <this issue>\` to take it out of quarantine.`,
         "",
         labels.includes(AGENT_OK)
-          ? `It carries \`${AGENT_OK}\` because the first sighting is a failed push or dispatched run on \`main\` or a release branch of this repository, read from GitHub. The fix still needs its review tier, an independent review and the markers to merge.`
-          : `The first sighting could not be confirmed as a failed push or dispatched run on \`main\` or a release branch of this repository, so a person decides whether to add \`${AGENT_OK}\`; a later sighting does not add it.`,
+          ? `It carries \`${AGENT_OK}\` because the first sighting is a failed push, dispatched or scheduled run on \`main\` or a release branch of this repository, read from GitHub. The fix still needs its review tier, an independent review and the markers to merge.`
+          : `The first sighting could not be confirmed as a failed push, dispatched or scheduled run on \`main\` or a release branch of this repository, so a person decides whether to add \`${AGENT_OK}\`; a later sighting does not add it.`,
         "",
         "Recorded by `scripts/ci/flake.mjs`.",
       ].join("\n"),

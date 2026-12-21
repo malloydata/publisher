@@ -33,11 +33,12 @@
 // issues open per sweep. red-run-issue.yml runs the sweep whenever a watched
 // workflow completes on `main`.
 //
-// A red-run issue it creates carries `agent-ok` too when the newest red run
-// is a push to this repository's `main` that ran and failed (admitsAgent), so
-// the fix agent may claim it without waiting for a person. A scheduled run, a
-// startup failure (a workflow-file fault, which an automatic patch may not
-// fix) and every startup-sweep issue open without it. Only creation adds the
+// A red-run issue it creates carries `agent-ok` too when the newest red run,
+// scheduled or a push, on this repository's `main`, ran and failed
+// (admitsAgent), so the fix agent may claim it without waiting for a person.
+// Security Scan and Image Scan, a startup failure (a workflow-file fault,
+// which an automatic patch may not fix) and every startup-sweep issue open
+// without it. Only creation adds the
 // label; a reopen or an update leaves the labels as they are.
 //
 // The issue's state follows the workflow's newest counted run, read from its
@@ -66,10 +67,10 @@ export const LABELS = [LABEL, "triage", "internal", "area:ci"];
 export const AGENT_OK = "agent-ok";
 /**
  * The events whose runs ran this repository's own commit on one of its
- * branches. `schedule` is not admitted yet: adding it here is the whole change,
- * and AGENT_OK_EXCLUDED_WORKFLOWS keeps the scans out when it is.
+ * branches. A scheduled run qualifies (maintainer, 2026-12-21);
+ * AGENT_OK_EXCLUDED_WORKFLOWS keeps the scans out.
  */
-export const AGENT_OK_EVENTS = ["push", "workflow_dispatch"];
+export const AGENT_OK_EVENTS = ["push", "workflow_dispatch", "schedule"];
 /**
  * Workflows never admitted, by name: a scan finding's fix is a dependency or
  * an accepted risk, both outside what an automatic patch may change.
@@ -111,10 +112,10 @@ export function counted(run, repository) {
 }
 
 /**
- * Whether an issue opened from `run` carries `agent-ok` at creation: a push or
- * a dispatch, on `main` or a release branch, of this repository itself, that
- * ran and failed, of a workflow not excluded. A pull request's run, a fork's,
- * a scheduled run, a startup failure and any other branch do not. Only an
+ * Whether an issue opened from `run` carries `agent-ok` at creation: a push, a
+ * dispatch or a scheduled run, on `main` or a release branch, of this
+ * repository itself, that ran and failed, of a workflow not excluded. A pull
+ * request's run, a fork's, a startup failure and any other branch do not. Only an
  * issue's creation reads it: a later run never adds the label, and never takes
  * it away.
  */
