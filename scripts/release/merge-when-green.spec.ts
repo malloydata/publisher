@@ -533,7 +533,7 @@ describe("a PR that reads as merged", () => {
     expect(r.lines).toContain(`was merged at ${OLD.slice(0, 10)}, not the pinned ${HEAD.slice(0, 10)}`);
   });
   it("fails when it merged into another base", async () => {
-    const r = await run({ checks: pass, files: ["README.md"], state: "MERGED", base: "release/0.29" });
+    const r = await run({ checks: pass, files: ["README.md"], state: "MERGED", base: "release/0.29" }, { base: "main" });
     expect(r.result).toMatchObject({ merged: [], held: [7] });
     expect(r.lines).toContain("was merged into release/0.29, not main");
   });
@@ -1010,5 +1010,22 @@ describe("the real CODEOWNERS", () => {
     const real = parseCodeowners(text);
     expect(ownersOf(real, ".github/CODEOWNERS")).toEqual(["@kylenesbit"]);
     expect(ownersOf(real, "README.md")).toBeNull();
+  });
+});
+
+describe("a release/* PR still requires DCO, re-read each round", () => {
+  const into = { base: "release/0.29", files: ["README.md"], comments: [reviewed] };
+  const rulesCalls = (calls: string[][]) =>
+    calls.filter((c) => c[0] === "api" && c[2] === "repos/{owner}/{repo}/rules/branches/release%2F0.29");
+  it("waits for DCO, then merges once it passes", async () => {
+    const r = await run({ ...into, checks: [] }, { afterSleep: (fx) => (fx.checks = [dco]) });
+    expect(r.lines).toContain("DCO (not reported)");
+    expect(r.result.merged).toEqual([7]);
+    expect(rulesCalls(r.calls).length).toBe(2);
+  });
+  it("refuses a release/* PR whose DCO failed", async () => {
+    const r = await run({ ...into, checks: [scan("DCO", "fail")] });
+    expect(r.merges).toEqual([]);
+    expect(r.lines).toContain("required check failed: DCO");
   });
 });
