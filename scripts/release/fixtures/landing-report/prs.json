@@ -3,7 +3,7 @@
     "number": 101,
     "title": "fix(server): a docs fix",
     "url": "https://github.com/malloydata/publisher/pull/101",
-    "headRefOid": "aaaaaaaaaa1111111111111111111111111111111",
+    "headRefOid": "aaaaaaaaaa111111111111111111111111111111",
     "files": [
       {
         "path": "packages/server/src/service/package/package.ts"
@@ -12,7 +12,7 @@
     "labels": [],
     "comments": [
       {
-        "body": "Review of the head: no blocker.\n\n<!-- review: pass @aaaaaaaaaa tier: low checks: drift=pass,typecheck=pass,spec:packages/server/src/service/package=pass -->",
+        "body": "Review of the head: no blocker.\n\n<!-- review: pass @aaaaaaaaaa111111111111111111111111111111 tier: low checks: drift=pass,typecheck=pass,spec:packages/server/src/service/package=pass -->",
         "url": "https://github.com/malloydata/publisher/pull/101#c1",
         "author": {
           "login": "kylenesbit"
@@ -30,7 +30,7 @@
     "number": 102,
     "title": "fix(server): tighten the role guard",
     "url": "https://github.com/malloydata/publisher/pull/102",
-    "headRefOid": "bbbbbbbbbb2222222222222222222222222222222",
+    "headRefOid": "bbbbbbbbbb222222222222222222222222222222",
     "files": [
       {
         "path": "packages/server/src/routes/role_guard.ts"
@@ -39,7 +39,7 @@
     "labels": [],
     "comments": [
       {
-        "body": "<!-- review: pass @bbbbbbbbbb tier: high checks: drift=pass,spec:packages/server/src/routes=pass -->",
+        "body": "<!-- review: pass @bbbbbbbbbb222222222222222222222222222222 tier: high checks: drift=pass,spec:packages/server/src/routes=pass -->",
         "url": "https://github.com/malloydata/publisher/pull/102#c1",
         "author": {
           "login": "kylenesbit"
@@ -48,7 +48,7 @@
         "isMinimized": false
       },
       {
-        "body": "The guard still refuses a missing role.\n\n<!-- security-review: pass @bbbbbbbbbb -->",
+        "body": "The guard still refuses a missing role.\n\n<!-- security-review: pass @bbbbbbbbbb222222222222222222222222222222 -->",
         "url": "https://github.com/malloydata/publisher/pull/102#c2",
         "author": {
           "login": "kylenesbit"
@@ -66,7 +66,7 @@
     "number": 103,
     "title": "feat(server): a new MCP tool field",
     "url": "https://github.com/malloydata/publisher/pull/103",
-    "headRefOid": "cccccccccc3333333333333333333333333333333",
+    "headRefOid": "cccccccccc333333333333333333333333333333",
     "files": [
       {
         "path": "packages/server/src/mcp/tools/get_context.ts"
@@ -75,7 +75,7 @@
     "labels": [],
     "comments": [
       {
-        "body": "<!-- review: pass @cccccccccc tier: medium checks: drift=pass -->",
+        "body": "<!-- review: pass @cccccccccc333333333333333333333333333333 tier: medium checks: drift=pass -->",
         "url": "https://github.com/malloydata/publisher/pull/103#c1",
         "author": {
           "login": "kylenesbit"
