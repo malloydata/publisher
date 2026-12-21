@@ -246,15 +246,19 @@
         "note": "draft PR opened against main before release/0.29 existed: retarget with gh pr edit --base release/0.29 and rebase onto release/0.29 after the main sync; migration 0033 renumbers; security path"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
-      "status": "claimed",
+      "status": "blocked",
       "claimedBy": "agent-0290-pr-9a",
       "leaseUntil": "2026-12-21T20:22:00.078Z",
       "outputs": {
-        "pr": 2807
+        "pr": 2807,
+        "head": "d649aa69313c48792060659677ff47a383d8efa3"
       },
       "evidence": [
         {
           "note": "manual claim, apply deferred (Kyle 2026-12-21); brief coord029/briefs/pr-9a.md"
+        },
+        {
+          "note": "blocked: draft #2807 rebased onto release/0.29 (60b586b5cd) at d649aa6931, migration renumbered 0034; awaiting coordinator review (high tier + security review) and one more rebase after sync #2989; plan row 9a Consumers/Rollout/Monitoring cells still TBD (digest)"
         }
       ]
     },
