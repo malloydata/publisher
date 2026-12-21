@@ -9792,7 +9792,9 @@ export class Environment {
                pkg,
                site,
                BindingSources.run(params.database, params.extracts),
-               { at },
+               // As a host's manifest bind: entries a compile reads the
+               // same (only freshness moved) bind without recompiling.
+               { at, ifChanged: true },
             );
          } catch (err) {
             return {
