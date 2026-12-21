@@ -283,6 +283,61 @@ describe("spanForExport", () => {
       expect(exportedText(off)).not.toContain("abc");
    });
 
+   describe("a database error code not of its source's shape reads as plain database error", () => {
+      const values: Record<string, string> = {
+         credentials: "postgres://u:hunter2@h/db",
+         "SQL text": "SELECT 'abc' FROM t",
+         newlines: "08P01\nSELECT 'abc'",
+         "5000 characters": "A".repeat(5000),
+         "a look-alike code": "x (code: 08P01)",
+      };
+      const sources: Record<
+         string,
+         (s: ReturnType<typeof tracer.startSpan>, value: string) => void
+      > = {
+         "db.response.status_code": (s, value) =>
+            s.setAttribute("db.response.status_code", value),
+         "error.type": (s, value) => s.setAttribute("error.type", value),
+         "exception.type": (s, value) =>
+            s.recordException({ code: value, message: "m" }),
+         "pg's sanitized message": (s, value) =>
+            s.recordException(
+               `PostgreSQL error of type 'error' occurred (code: ${value})`,
+            ),
+      };
+      for (const [source, set] of Object.entries(sources)) {
+         for (const [kind, value] of Object.entries(values)) {
+            it(`${source}: ${kind}`, () => {
+               const span = ended((s) => {
+                  s.setAttribute("db.system.name", "postgresql");
+                  set(s, value);
+                  s.setStatus({ code: SpanStatusCode.ERROR, message: value });
+               });
+               const off = spanForExport(span, false);
+               expect(off.status.message).toBe("database error");
+               const text = exportedText(off);
+               expect(text).not.toContain("hunter2");
+               expect(text).not.toContain("abc");
+               expect(text).not.toContain("AAAAAAAAAA");
+               expect(text).not.toContain("(code:");
+            });
+         }
+      }
+   });
+
+   it("keeps a pg SQLSTATE from its sanitized message", () => {
+      const span = ended((s) => {
+         s.setAttribute("db.system.name", "postgresql");
+         s.recordException(
+            "PostgreSQL error of type 'error' occurred (code: 23505)",
+         );
+         s.setStatus({ code: SpanStatusCode.ERROR, message: "dup 'abc'" });
+      });
+      expect(spanForExport(span, false).status.message).toBe(
+         "database error (code: 23505)",
+      );
+   });
+
    it("masks a recorded exception's message and stack", () => {
       const span = ended((s) => {
          s.recordException({

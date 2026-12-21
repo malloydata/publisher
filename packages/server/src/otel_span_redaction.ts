@@ -65,26 +65,55 @@ function databaseErrorText(span: ReadableSpan): string {
    // pg, on its promise path, sets neither attribute: it records the
    // exception as its own sanitized text, `PostgreSQL error of type '<name>'
    // occurred (code: <SQLSTATE>)`, which is where its code is. An exception
-   // recorded from an Error with a `code` carries it as the type.
+   // recorded from an Error with a `code` carries it as the type. The first
+   // source present decides; a value not of its source's shape is dropped.
    const exception = span.events.find(
       (event) => event.name === "exception",
    )?.attributes;
+   const sources: [unknown, RegExp][] = [
+      [span.attributes["db.response.status_code"], STATUS_CODE_SHAPE],
+      [span.attributes["error.type"], ERROR_TYPE_SHAPE],
+      [exception?.["exception.type"], ERROR_TYPE_SHAPE],
+      [sanitizedPgCode(exception?.["exception.message"]), SQLSTATE_SHAPE],
+   ];
+   const [value, shape] = sources.find(([v]) => v !== undefined) ?? [];
    const code =
-      span.attributes["db.response.status_code"] ??
-      span.attributes["error.type"] ??
-      exception?.["exception.type"] ??
-      sanitizedPgCode(exception?.["exception.message"]);
+      shape !== undefined && ofShape(value, shape) ? String(value) : undefined;
    return code === undefined
       ? "database error"
-      : `database error (code: ${String(code)})`;
+      : `database error (code: ${code})`;
+}
+
+/** A Postgres SQLSTATE. */
+const SQLSTATE_SHAPE = /^[0-9A-Z]{5}$/;
+/** `db.response.status_code`: a numeric status or a short upper-case code (`245`, `08P01`, `ORA-17002`). */
+const STATUS_CODE_SHAPE = /^(?:[0-9]{1,6}|[0-9A-Z][0-9A-Z_-]{0,15})$/;
+/** `error.type`, `exception.type`: a numeric status or a short identifier (`ER_DUP_ENTRY`, `ECONNRESET`). */
+const ERROR_TYPE_SHAPE = /^(?:[0-9]{1,6}|[A-Za-z_][A-Za-z0-9_]{0,31})$/;
+
+/** The code attributes a database span may carry, each with its shape. */
+const CODE_ATTRIBUTE_SHAPES: Record<string, RegExp> = {
+   "db.response.status_code": STATUS_CODE_SHAPE,
+   "error.type": ERROR_TYPE_SHAPE,
+};
+
+function ofShape(value: unknown, shape: RegExp): boolean {
+   return (
+      (typeof value === "string" || typeof value === "number") &&
+      shape.test(String(value))
+   );
 }
 
 /** The code in instrumentation-pg's sanitized exception message, and nothing else of it. */
 function sanitizedPgCode(message: unknown): string | undefined {
    if (typeof message !== "string") return undefined;
-   return /^PostgreSQL error of type '[^']*' occurred \(code: ([A-Za-z0-9_]{1,16})\)$/.exec(
-      message,
-   )?.[1];
+   // A message of pg's form whose code is not a SQLSTATE still decides,
+   // and fails the shape check.
+   const match =
+      /^PostgreSQL error of type '[^'\n]{0,64}' occurred \(code: ([^)\n]{0,64})\)$/.exec(
+         message,
+      );
+   return match ? match[1] : undefined;
 }
 
 /** The SQL operation a database span is named for, cut at the first whitespace (some instrumentations cut only at a space). */
@@ -126,9 +155,14 @@ export function spanForExport(
          PARAMETER_ATTRIBUTES.includes(key) ||
          PARAMETER_ATTRIBUTE_PREFIXES.some((prefix) => key.startsWith(prefix));
       const statement = STATEMENT_ATTRIBUTES.includes(key);
-      if (!parameter && !statement) continue;
+      // While statements are dropped, a code attribute is kept only in its shape.
+      const badCode =
+         dropText && key in CODE_ATTRIBUTE_SHAPES
+            ? !ofShape(value, CODE_ATTRIBUTE_SHAPES[key])
+            : false;
+      if (!parameter && !statement && !badCode) continue;
       attributes ??= { ...span.attributes };
-      if (parameter || !keepStatements) delete attributes[key];
+      if (parameter || badCode || !keepStatements) delete attributes[key];
       else attributes[key] = mask(value) as typeof value;
    }
 
@@ -158,6 +192,15 @@ export function spanForExport(
          if (masked === value) continue;
          eventAttributes ??= { ...event.attributes };
          eventAttributes[key] = masked as typeof value;
+      }
+      const type = event.attributes["exception.type"];
+      if (
+         errorText !== undefined &&
+         type !== undefined &&
+         !ofShape(type, ERROR_TYPE_SHAPE)
+      ) {
+         eventAttributes ??= { ...event.attributes };
+         delete eventAttributes["exception.type"];
       }
       if (!eventAttributes) return event;
       eventsChanged = true;
