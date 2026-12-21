@@ -14,8 +14,8 @@ name: Image Scan
 # closure (a superset of what it ships), are seen through dist/bundled-packages.cdx.json.
 #
 # - `image` job: builds the image from this checkout with the same Dockerfile and
-#   build args as the release build and scans it. Runs on PR, on push to main, and
-#   weekly.
+#   build args as the release build and scans it. Runs on a PR into main, on a
+#   push to main or a release/<minor> branch, and weekly.
 # - `published-image` job: scans `ms2data/malloy-publisher:latest` as pulled from
 #   Docker Hub. Runs weekly and on dispatch only, since a PR cannot change it. New
 #   advisories against the base layer land here first, without anyone touching the
@@ -33,7 +33,7 @@ on:
   # DOC_DIRS); Markdown elsewhere, under skills/ or packages/, still scans.
   # Not a required check, so a filter cannot leave one pending.
   push:
-    branches: [main]
+    branches: [main, "release/**"]
     paths-ignore:
       - "*.md"
       - "docs/**/*.md"
@@ -77,7 +77,10 @@ permissions:
 # The weekly scheduled run, the only run that executes `published-image`, has
 # its own group, so a push to main cannot cancel it.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref) || github.run_id }}
+  # A push to a release/** branch is coalesced: one group per branch, never
+  # cancelled, so only the newest waiting push runs next; every merge is
+  # covered by a run.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref) || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/') && github.ref) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 jobs:

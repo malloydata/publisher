@@ -2,19 +2,19 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// The canary: once an hour, when main has moved, the newest commit is
+// The canary: on demand, when a maintainer runs it, the newest commit is
 // published to npm under `canary` and as the Docker image, both under one
 // version (prerelease-versions.mjs).
 //
 //   node scripts/release/canary.mjs plan
-//        what this hour publishes, as GitHub outputs: `sha`, `versions` (every
+//        what this run publishes, as GitHub outputs: `sha`, `versions` (every
 //        package's version, JSON), `dirs` (the packages to publish), `npm`
 //        (true when npm lacks any of them), `server_version` (the image's
 //        version, empty when the server ships nothing new) and `prs` (the
 //        shipping PRs since the commit of the canary npm names now)
 //   node scripts/release/canary.mjs push --before <sha>
 //        sorts the PRs a push carries for their comments: `queued` (they ship,
-//        and the next canary has them) and `not_shipped`
+//        and the next release has them) and `not_shipped`
 
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
@@ -54,6 +54,24 @@ export function sortPrs(commits) {
     (commit.files.some(isShipped) ? queued : notShipped).push(pr);
   }
   return { queued, notShipped };
+}
+
+/**
+ * The newer of two commits on `ref`'s history: the one the other is an
+ * ancestor of. Either may be null; `a` wins when neither contains the other.
+ */
+export function newerCommit(a, b, isAncestor = defaultIsAncestor) {
+  if (!a || !b) return a ?? b ?? null;
+  return isAncestor(a, b) && a !== b ? b : a;
+}
+
+function defaultIsAncestor(older, newer) {
+  try {
+    git("merge-base", "--is-ancestor", older, newer);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -98,10 +116,12 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const npm = publish.some(
       (name) => npmView(`${name}@${versions[name]}`, "version") === "",
     );
-    // The PRs since the canary npm names now, or since the last release.
-    const base =
-      canaryCommit(npmView(SERVER, "dist-tags.canary"), sha) ??
-      lastRelease(LINES[0], { ref: sha })?.base;
+    // The PRs since the canary npm names now or since the last release,
+    // whichever is newer: a release after the canary has already commented.
+    const base = newerCommit(
+      canaryCommit(npmView(SERVER, "dist-tags.canary"), sha),
+      lastRelease(LINES[0], { ref: sha })?.base,
+    );
     const { queued } = base
       ? sortPrs(commitsBetween(base, sha))
       : { queued: [] };

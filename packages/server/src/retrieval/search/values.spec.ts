@@ -17,7 +17,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { AccessDeniedError, QueryCancelledError } from "../../errors";
-import { parseRetrievalConfig } from "../config";
+import { parseRetrievalConfig } from "../../settings/retrieval_config";
 import { Model } from "../../service/package/model";
 import { indexValueFetcherFor } from "../index/values_index";
 import { valueFetcherFor } from "./values";

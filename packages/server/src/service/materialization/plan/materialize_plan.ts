@@ -131,6 +131,7 @@ import {
    leftOutWindowTerms,
 } from "./rolling_window";
 import { sha256Hex, short } from "../../address/digest";
+import { backtickedName } from "../../core/malloy_text";
 
 /**
  * The keys carried as a group of string properties (`freshness.window="24h"`,
@@ -763,7 +764,7 @@ function callerDependentDimensions(
       ) {
          return {
             reason:
-               `inline= names ${quotedName(j)}, through which a given is read, ` +
+               `inline= names ${backtickedName(j)}, through which a given is read, ` +
                "so its stored columns would hold one caller's values; " +
                "reference the join instead",
             refusal: "reads_given",
@@ -820,7 +821,7 @@ function dimensionNotOwnReason(
    reads: "a given" | "the current time",
 ): string {
    return (
-      `the dimension ${quotedName(dimension)} reads ${reads} and is not ` +
+      `the dimension ${backtickedName(dimension)} reads ${reads} and is not ` +
       "declared on this source, so it could not be computed over the " +
       "stored table at read; the source is answered live. To serve it " +
       `from a table, declare the ${reads === "a given" ? "given-reading" : "current-time"} ` +
@@ -925,7 +926,7 @@ function inlinedPathOf(
    own: unknown,
 ): { path: SourceJoin[] } | { reason: string; invalid?: true } {
    const names = entry.split(".");
-   const quoted = quotedName(entry);
+   const quoted = backtickedName(entry);
    // Names no join: invalid, whatever the model is.
    if (names.some((n) => n === "") || !joins.some((j) => j.name === names[0])) {
       return {
@@ -950,7 +951,7 @@ function inlinedPathOf(
          .joins.find((j) => j.name === names[k]);
       if (!next) {
          return {
-            reason: `inline= names ${quoted}, and ${quotedName(names[k])} is not a join of the source ${quotedName(prev.name)} joins`,
+            reason: `inline= names ${quoted}, and ${backtickedName(names[k])} is not a join of the source ${backtickedName(prev.name)} joins`,
             invalid: true,
          };
       }
@@ -969,8 +970,8 @@ function inlinedPathOf(
       if (hidden) {
          return {
             reason:
-               `inline= names ${quoted}, whose ${quotedName(names[k])} is not ` +
-               `public on the source ${quotedName(prev.name)} joins, so no ` +
+               `inline= names ${quoted}, whose ${backtickedName(names[k])} is not ` +
+               `public on the source ${backtickedName(prev.name)} joins, so no ` +
                "source joining it reads through it",
          };
       }
@@ -981,7 +982,7 @@ function inlinedPathOf(
       ) {
          return {
             reason:
-               `inline= names ${quoted}, whose ${quotedName(names[k])} reads ` +
+               `inline= names ${quoted}, whose ${backtickedName(names[k])} reads ` +
                "another connection than the source, so one build query cannot read both",
          };
       }
@@ -991,7 +992,7 @@ function inlinedPathOf(
       if (!through || through.length > 0 || next.condition?.nested) {
          return {
             reason:
-               `inline= names ${quoted}, whose ${quotedName(names[k])} is keyed ` +
+               `inline= names ${quoted}, whose ${backtickedName(names[k])} is keyed ` +
                "on another join than the one before it; inline only a path " +
                "whose every join is keyed on the joined source before it",
          };
@@ -999,13 +1000,13 @@ function inlinedPathOf(
       if (!next.sourceID || !parseSourceID(next.sourceID)) {
          return {
             reason:
-               `inline= names ${quoted}, whose ${quotedName(names[k])} joins a ` +
+               `inline= names ${quoted}, whose ${backtickedName(names[k])} joins a ` +
                "source defined in place; declare it as a source so the served " +
                "copy can read it from the pair table",
          };
       }
       const bound = boundArgumentsRefusal(
-         `inline= names ${quoted}, whose ${quotedName(names[k])}`,
+         `inline= names ${quoted}, whose ${backtickedName(names[k])}`,
          next,
          map,
       );
@@ -1015,10 +1016,6 @@ function inlinedPathOf(
       path.push(next);
    }
    return { path };
-}
-
-function quotedName(name: string): string {
-   return "`" + name + "`";
 }
 
 /**
@@ -1066,7 +1063,7 @@ function inlineRefusal(
       return (
          `inline= names \`${name}\`, whose condition reads ` +
          (through && through.length > 0
-            ? `another join (${through.map(quotedName).join(", ")})`
+            ? `another join (${through.map(backtickedName).join(", ")})`
             : "another join") +
          ", so a source row could be stored once per row of that join; " +
          "inline only a join keyed on the source's own columns"
@@ -1176,7 +1173,7 @@ function stringKeyColumns(
             unread: {
                column: c.column,
                why:
-                  `${quotedName(`${join.name}.${c.column}`)} is not a column ` +
+                  `${backtickedName(`${join.name}.${c.column}`)} is not a column ` +
                   "of a table, whose collation Publisher reads",
             },
          };
@@ -1188,7 +1185,7 @@ function stringKeyColumns(
             unread: {
                column: c.column,
                why:
-                  `${"field" in label ? quotedName(label.field) : "its other side"} ` +
+                  `${"field" in label ? backtickedName(label.field) : "its other side"} ` +
                   "is not a column of a table, whose collation Publisher reads",
             },
          };
@@ -1233,8 +1230,8 @@ function stringKeyRefusal(
    );
    if (strings.length === 0) return undefined;
    const refused = (column: string, why: string) =>
-      `inline= names ${quotedName(name)}, whose key ` +
-      `${quotedName(`${name}.${column}`)} is a string the two sides may ` +
+      `inline= names ${backtickedName(name)}, whose key ` +
+      `${backtickedName(`${name}.${column}`)} is a string the two sides may ` +
       "compare under different collations, so two of its rows can match one " +
       `source row, and ${why}; the join answers live. Key it on a column ` +
       "that is not a string to inline it";
@@ -1276,8 +1273,8 @@ function unprovenGroupingRefusal(
             (t.rawType !== undefined && unproven.native.test(t.rawType)))
       ) {
          return (
-            `inline= names ${quotedName(name)}, whose key ` +
-            `${quotedName(`${name}.${c.column}`)} is ${unproven.what}, which ` +
+            `inline= names ${backtickedName(name)}, whose key ` +
+            `${backtickedName(`${name}.${c.column}`)} is ${unproven.what}, which ` +
             "its uniqueness check may not group as the join compares it; the " +
             "join answers live. Key it on a UTC timestamp to inline it"
          );
@@ -1312,12 +1309,12 @@ function inlineKeyColumns(join: SourceJoin): string[] {
  */
 function keyShapeRefusal(name: string, join: SourceJoin): string | undefined {
    if (join.keyColumn !== undefined) return undefined;
-   const subject = `inline= names ${quotedName(name)}, whose condition`;
+   const subject = `inline= names ${backtickedName(name)}, whose condition`;
    const k = join.keyComponents;
    if ("problem" in k) {
       const reading = (reads: readonly string[]) =>
          reads.length > 0
-            ? ` (reading ${reads.map(quotedName).join(", ")})`
+            ? ` (reading ${reads.map(backtickedName).join(", ")})`
             : "";
       switch (k.problem.shape) {
          case "or":
@@ -1336,7 +1333,7 @@ function keyShapeRefusal(name: string, join: SourceJoin): string | undefined {
             );
          case "joined_expression":
             return (
-               `${subject} compares an expression of ${quotedName(name)} rather ` +
+               `${subject} compares an expression of ${backtickedName(name)} rather ` +
                `than one of its fields${reading(k.problem.reads)}, which its ` +
                "uniqueness check cannot group; the join answers live. Compare " +
                "a field of the joined source, or declare the expression as a " +
@@ -1345,7 +1342,7 @@ function keyShapeRefusal(name: string, join: SourceJoin): string | undefined {
          case "term":
             return (
                `${subject} has a term that is not an equality between a field ` +
-               `of ${quotedName(name)} and a field of this source` +
+               `of ${backtickedName(name)} and a field of this source` +
                `${reading(k.problem.reads)}, so its uniqueness cannot be ` +
                "checked; the join answers live. Move a filter on the joined " +
                "source into a `where:` of its own, or reference the join " +
@@ -1375,9 +1372,9 @@ function compositeKeyRefusal(
    const several = keyColumnsOf(join.keyComponents.components).length > 1;
    for (const c of join.keyComponents.components) {
       if (several && "expression" in c.joining.label) {
-         const key = quotedName(`${name}.${c.column}`);
+         const key = backtickedName(`${name}.${c.column}`);
          return (
-            `inline= names ${quotedName(name)}, whose condition compares ` +
+            `inline= names ${backtickedName(name)}, whose condition compares ` +
             `${key} to an expression; a key of several columns compares each ` +
             "column to a field of this source, or a cast to its type, so the " +
             "two provably compare in one type; the join answers live. Declare " +
@@ -1420,14 +1417,14 @@ function keyTypeRefusal(
    if (keyColumn === undefined || sides === undefined) return undefined;
    const problem = keyTypeProblem(sides.joined, sides.joining.type);
    if (!problem) return undefined;
-   const name = quotedName(join.name);
+   const name = backtickedName(join.name);
    const one = join.relationship === "one";
-   const key = quotedName(`${join.name}.${keyColumn}`);
+   const key = backtickedName(`${join.name}.${keyColumn}`);
    const joinedType = sides.joined
       ? describeKeyType(sides.joined)
       : "of no recorded type";
    const named = hop
-      ? `inline= names ${quotedName(entry)}, whose ${name}`
+      ? `inline= names ${backtickedName(entry)}, whose ${name}`
       : `inline= names ${name},`;
    if (problem.problem === "unsupported") {
       return (
@@ -1441,7 +1438,7 @@ function keyTypeRefusal(
    const { label, type } = sides.joining;
    const other =
       "field" in label
-         ? `${quotedName(label.field)} (${type ? describeKeyType(type) : "of no recorded type"})`
+         ? `${backtickedName(label.field)} (${type ? describeKeyType(type) : "of no recorded type"})`
          : "cast" in label
            ? `a cast to ${type ? describeKeyType(type) : label.cast}`
            : "an expression whose type the model does not record";
@@ -1499,10 +1496,10 @@ function noWidthAdvice(
 ): string {
    const never = "which a `::number` cast never does";
    const cast = `\`::"${nativeBigintCast(at.dialect)}"\``;
-   const joinedSource = quotedName(
+   const joinedSource = backtickedName(
       parseSourceID(at.join.sourceID ?? "")?.name ?? at.join.name,
    );
-   const declare = `declare ${quotedName(at.keyColumn)} in ${joinedSource}`;
+   const declare = `declare ${backtickedName(at.keyColumn)} in ${joinedSource}`;
    const fractional = (name: string, t: KeyType) =>
       `, and ${name} is fractional (${describeKeyType(t)}), which no key is ` +
       "proven on: key the join on integer or string columns";
@@ -1515,7 +1512,7 @@ function noWidthAdvice(
    }
    const otherName =
       "field" in at.label
-         ? quotedName(at.label.field)
+         ? backtickedName(at.label.field)
          : "cast" in at.label
            ? "the cast"
            : "the expression";
@@ -1525,7 +1522,7 @@ function noWidthAdvice(
       if (other && other.type !== "number") {
          return (
             `${head}, and ${otherName} is a ${other.type}: compare it to a ` +
-            `number instead, declaring ${quotedName(at.keyColumn)} in ` +
+            `number instead, declaring ${backtickedName(at.keyColumn)} in ` +
             `${joinedSource} and a dimension of ${at.ownSide} each through the ` +
             `same native integer cast, such as ${cast}`
          );
@@ -1577,10 +1574,10 @@ function boundArgumentsRefusal(
       join.sourceID ? map.node(join.sourceID)?.def : undefined,
    );
    if (bound.length === 0) return undefined;
-   const source = quotedName(
+   const source = backtickedName(
       parseSourceID(join.sourceID ?? "")?.name ?? join.name,
    );
-   const params = bound.map(quotedName).join(", ");
+   const params = bound.map(backtickedName).join(", ");
    return (
       `${subject} joins ${source} with arguments (${params}), and the build ` +
       `checks the uniqueness of its key on ${source} as declared, at its ` +
@@ -1605,7 +1602,7 @@ function pairRefusal(
 ): { pair: MaterializePair } | { reason: string } {
    const join = path[0];
    const names = path.map((j) => j.name);
-   const name = quotedName(names.join("."));
+   const name = backtickedName(names.join("."));
    const parentKey =
       typeof def.primaryKey === "string" ? def.primaryKey : undefined;
    if (!parentKey || !columns.some((c) => c.column === parentKey)) {
@@ -1624,7 +1621,7 @@ function pairRefusal(
             reason:
                `inline= names ${name}, a join_many, and a pair table needs the ` +
                (path.length > 1
-                  ? `primary key of ${quotedName(names[k])}'s joined source, `
+                  ? `primary key of ${backtickedName(names[k])}'s joined source, `
                   : "joined source's primary key, ") +
                "declared and stored (a public dimension), to keep one row per " +
                (k === path.length - 1 ? "child" : "row of that level"),
@@ -1639,8 +1636,8 @@ function pairRefusal(
                   ? `inline= names ${name}, a join_many whose joined source has joins ` +
                     "of its own; a pair table stores one hop, so inline only a " +
                     "join_many to a source with no joins"
-                  : `inline= names ${name}, and ${quotedName(names[k])}'s joined ` +
-                    `source has joins off the path (${others.map((j) => quotedName(j.name)).join(", ")}); ` +
+                  : `inline= names ${name}, and ${backtickedName(names[k])}'s joined ` +
+                    `source has joins off the path (${others.map((j) => backtickedName(j.name)).join(", ")}); ` +
                     "a pair table stores only the joins it names",
          };
       }
@@ -1704,7 +1701,9 @@ function pairBlocksOf(
    columns: readonly MaterializeColumn[],
    connection: unknown,
 ): { blocks: MaterializePairBlocks } | { reason: string } {
-   const listed = paths.map((p) => quotedName(p.map((j) => j.name).join(".")));
+   const listed = paths.map((p) =>
+      backtickedName(p.map((j) => j.name).join(".")),
+   );
    if (typeof connection !== "string") {
       return {
          reason:
@@ -1874,7 +1873,7 @@ export function storedJoinCycleRefusals(
             sourceID,
          },
          `its build reads stored sources that read its own table ` +
-            `(${cycle.map(quotedName).join(" reads ")}), so no order builds ` +
+            `(${cycle.map(backtickedName).join(" reads ")}), so no order builds ` +
             `any of them first; it is not built and is answered live. Break ` +
             `the cycle: drop #(materialize) from one of them, or stop reading ` +
             `one through a join`,
@@ -2071,8 +2070,8 @@ function keyTypeProbeOf(
             // be read, so the join is not inlined.
             if (!("field" in label)) {
                return new Declined(
-                  `inline= names ${quotedName(name)}, whose bigint key ` +
-                     `${quotedName(`${join.name}.${c.column}`)} is compared ` +
+                  `inline= names ${backtickedName(name)}, whose bigint key ` +
+                     `${backtickedName(`${join.name}.${c.column}`)} is compared ` +
                      "to something other than a field, whose native type a " +
                      "build cannot read to rule out a HUGEINT against a " +
                      "UHUGEINT; the join answers live",
@@ -2391,8 +2390,8 @@ function inlinedJoinsOf(
       );
       if (apart) {
          return new Declined(
-            `inline= names two paths through ${quotedName(longest[0].name)} that ` +
-               `part (${quotedName(pathKey(apart))}, ${quotedName(pathKey(longest))}); ` +
+            `inline= names two paths through ${backtickedName(longest[0].name)} that ` +
+               `part (${backtickedName(pathKey(apart))}, ${backtickedName(pathKey(longest))}); ` +
                "a pair table stores one path below each join it inlines",
             { refused: "inline_unsupported" },
          );
@@ -2548,7 +2547,7 @@ function readTermsOf(
    );
    if (timedInline !== undefined) {
       return new Declined(
-         `inline= names ${quotedName(timedInline)}, whose joined rows ` +
+         `inline= names ${backtickedName(timedInline)}, whose joined rows ` +
             "read the current time, so its stored columns would hold the " +
             "rows as of the build; reference the join instead",
          { refused: "current_time" },
@@ -3962,7 +3961,7 @@ export function inlineColumnLiveFinding(
       named.push(
          c.access !== undefined || field?.accessModifier !== undefined
             ? "a hidden column"
-            : `${quotedName(`${c.join}.${c.dimension}`)} (${
+            : `${backtickedName(`${c.join}.${c.dimension}`)} (${
                  typeof raw === "string" ? raw : type
               })`,
       );

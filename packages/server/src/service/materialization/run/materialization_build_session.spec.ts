@@ -911,7 +911,7 @@ describe("IsolatedSessionConnection", () => {
          status: 0,
       });
       const line = child.stdout
-         .split("\n")
+         .split(/\r?\n/)
          .find((l) => l.startsWith("RESULT "));
       type Scenario = {
          secondReadError: string;

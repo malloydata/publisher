@@ -126,7 +126,7 @@ destination connection (`connectionUri: …/connections/<lake>`), and sets
 `PUBLISHER_ALLOW_PROXY_CONNECTIONS=true` (`allow.proxyConnections`). The two GETs on it return the
 host's existing tables, their columns and row counts.
 
-- **Its type.** A proxy resolves only the remote `dialectName` (`server/service/dialects/publisher.ts`),
+- **Its type.** A proxy resolves only the remote `dialectName` (`packages/server/src/service/connections/types/publisher.ts`),
   and a dialect does not tell DuckDB from DuckLake. The remote connection type comes from
   `getConnection`'s `connectionData`, which `server/service/connection_type.ts` records for **every**
   proxy, source or destination ([step 2.1](#1-load-and-plan-predicting-the-host)). DuckLake compares

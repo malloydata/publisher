@@ -30,7 +30,19 @@ export {
    materializationSummary,
    type MaterializationSummary,
 } from "./materialization_summary";
-export { removeStaleBuildDirs } from "./run/materialization_build_session";
+export {
+   applyLoadSessionSettings,
+   CommitOutcomeUnknownError,
+   createLocalDataPaths,
+   inTransaction,
+   isCatalogDestination,
+   type IsolatedSessionConnection,
+   lockDownDestinationSession,
+   lostCreateRace,
+   pinSessionToUTC,
+   removeStaleBuildDirs,
+   withIsolatedSession,
+} from "./run/materialization_build_session";
 export { readDuckLakeTableStats } from "./run/ducklake_table_stats";
 export { MaterializationService } from "./run/materialization_service";
 // A sync's schema is made in the catalog its destination writes.

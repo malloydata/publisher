@@ -45,6 +45,8 @@ import { callerVisibleText } from "../../package_relative_text";
 import { logger } from "../../logger";
 import { outsideQueryPin } from "../extracts/extract_pin";
 import { errorCodeOf } from "../../error_code";
+import { BuildPlanRefreshingError } from "../../errors";
+import { redactSecrets } from "../../redaction";
 import {
    materializationDigest,
    extractBoundKey,
@@ -433,7 +435,14 @@ export class PackageMaterialization {
             inputs,
             fromWorker,
          );
-      } catch {
+      } catch (err) {
+         logger.warn(
+            "Package index reaches could not be recorded; each reads unknown",
+            {
+               packageName: this.owner.packageName(),
+               code: errorCodeOf(err),
+            },
+         );
          this.indexEntries = dimensions.map(
             ({ recorded: _, ...dimension }) => ({
                dimension,
@@ -468,7 +477,28 @@ export class PackageMaterialization {
       const persist = this.plan.buildPlan ?? EMPTY_PLAN;
       try {
          return this.plan.servedBuildPlan(persist);
-      } catch {
+      } catch (err) {
+         // Still being made: expected, and read again once it is. Anything
+         // else is a fault the persist-only plan would otherwise hide.
+         if (!(err instanceof BuildPlanRefreshingError)) {
+            const versionId = this.owner.versionId();
+            const name = err instanceof Error ? err.name : typeof err;
+            // Masked as every other log line's text is.
+            const masked = redactSecrets(
+               err instanceof Error ? err.message : String(err),
+               "operator",
+            );
+            logger.warn(
+               "The served build plan could not be read; indexes are read against the persist plan alone",
+               {
+                  packageName: this.owner.packageName(),
+                  ...(versionId ? { versionId } : {}),
+                  name,
+                  code: errorCodeOf(err),
+                  message: masked,
+               },
+            );
+         }
          return persist;
       }
    }
@@ -552,6 +582,7 @@ export class PackageMaterialization {
          preaggregateEntityIds: () => this.getPreaggregateEntityIds(),
          materializedTables: () => this.verdicts.tableCatalog(),
          reportIncompatible: (handles) => this.binding.onIncompatible(handles),
+         versionId: () => this.owner.versionId(),
       });
    }
 

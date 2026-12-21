@@ -106,7 +106,7 @@ describe("the scaffolder command is pinned wherever it is written down", () => {
          // prose above it, and asserting against itself proves nothing.
          if (file === import.meta.path) continue;
          const rel = repoRelative(file);
-         const lines = fs.readFileSync(file, "utf8").split("\n");
+         const lines = fs.readFileSync(file, "utf8").split(/\r?\n/);
          for (const [i, line] of lines.entries()) {
             if (
                NAMES_THE_BROKEN_FORM_ON_PURPOSE.some((s) => line.includes(s))

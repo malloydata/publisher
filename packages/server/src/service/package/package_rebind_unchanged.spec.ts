@@ -25,7 +25,7 @@ import type { Package } from "./package";
 import { contractFor } from "../../test_helpers/contract_fixture";
 import { installSettings } from "../../test_helpers/settings_env";
 import { PackageLoadTimeoutError } from "../../errors";
-import { packageLoadSignal } from "../core/package_load_deadline";
+import { packageLoadSignal } from "../sessions/package_load_deadline";
 
 const MODEL = `##! experimental.persistence
 source: base is duckdb.sql("SELECT 1 AS a")

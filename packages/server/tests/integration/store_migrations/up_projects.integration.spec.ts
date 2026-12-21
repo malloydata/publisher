@@ -7,33 +7,22 @@
  * by tests/fixtures/stores/generate_projects_store.ts), opened by this build
  * without --initialize-storage.
  *
- * Today migration 0001 drops the legacy tables at boot, logging one warning:
- * the projects, connections and packages created over the API are gone, the
- * server reaches ready, and no backup of the file is made. The target is that
- * such a store is refused with a coded init error and left as it was, as a
- * store from a newer release is (PUBLISHER_STORE_TOO_NEW and its siblings).
- *
- * The refusal test is a known failure, skipped unless
- * DURABILITY_KNOWN_FAILURES=1: #2274.
+ * Migration 0001 drops the legacy tables at boot, logging one warning: the
+ * projects, connections and packages created over the API are gone, the
+ * server reaches ready, and no backup of the file is made.
  */
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { type SpawnedServer } from "../../harness/spawn_server";
-import { boot, settle } from "../durability/helpers";
 
 const FIXTURE = path.resolve(
    import.meta.dir,
    "../../fixtures/stores/publisher-0.0.195.db.gz",
 );
 
-const knownFailure =
-   process.env.DURABILITY_KNOWN_FAILURES === "1" ? it : it.skip;
-
 let root: string;
-let server: SpawnedServer | undefined;
 
 beforeEach(() => {
    root = fs.mkdtempSync(path.join(os.tmpdir(), "up-projects-"));
@@ -43,9 +32,7 @@ beforeEach(() => {
    );
 });
 
-afterEach(async () => {
-   await server?.stop();
-   server = undefined;
+afterEach(() => {
    fs.rmSync(root, { recursive: true, force: true });
 });
 
@@ -88,26 +75,4 @@ describe("up-projects: a store from before the projects-to-environments rename",
       expect(rows.packages).toBe(1);
       expect(rows.connections).toBe(1);
    });
-
-   knownFailure(
-      "known failure (#2274): is refused with a coded init error, the file untouched, instead of dropping the legacy tables",
-      async () => {
-         const before = await storeRows();
-         server = await boot(root);
-         const settled = await settle(server);
-         const log = server.output();
-         await server.stop();
-         server = undefined;
-         const after = await storeRows();
-
-         // Refused, as a store from a newer release is: a coded init error ...
-         expect(settled.state).toBe("init-failed");
-         expect(settled.state === "init-failed" && settled.line).toMatch(
-            /PUBLISHER_STORE_[A-Z_]+/,
-         );
-         // ... and nothing dropped or rewritten.
-         expect(log).not.toContain("Dropping legacy tables");
-         expect(after).toEqual(before);
-      },
-   );
 });

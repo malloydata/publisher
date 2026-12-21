@@ -275,7 +275,7 @@ def compiled_entities(rest_url: str, environment: str,
 
 # A field's own description, and the tag that puts a dimension's values in
 # value search. The server reads both from these annotation lines: INDEX_NOTE
-# is service/annotation_reader.ts's, and a `#(doc)` line is the doc
+# is service/core/annotations/annotation_reader.ts's, and a `#(doc)` line is the doc
 # get_context ranks by (retrieval/model/package_entities.ts, entityDocs).
 DOC_NOTE = re.compile(r"^#\(doc\)(?=\s|$)")
 INDEX_NOTE = re.compile(r"^#\(index\)(?=\s|$)")

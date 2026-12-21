@@ -57,6 +57,14 @@ When the store holds a run the pushing folder does not (two runs written to
 two out folders), the push works the stored facts out again over the whole
 store, so a kept change's number counts every run of the target.
 
+A hosted record is loaded by the host, so R's out folder holds this run's
+rows only: what this computer wrote, and the rows a resume fetched. A fact
+of this run's row that a resume fetched (the run's own row, a step begun on
+another computer) is written again, in a batch of its own, when it changes.
+R never writes a row of another run. So the facts that span runs stay
+pending, and the run's row says `facts_pending`. `fill_facts.py` over the
+whole record fills them.
+
 ## What is stored
 
 The record is the stored tables below, record shape 3 (`record.RECORD_SCHEMA_VERSION`).

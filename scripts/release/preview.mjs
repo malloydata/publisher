@@ -20,6 +20,7 @@
 // a tag on a commit already on main. The workflow's GITHUB_TOKEN writes it.
 
 import { execFileSync } from "node:child_process";
+import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { commitsBetween, lastRelease } from "./git.mjs";
 import { hasToken, repo, request } from "./github.mjs";
@@ -255,6 +256,23 @@ async function findIssue() {
 }
 
 /**
+ * The commits a release could take after `base` up to `head`, newest first, as
+ * many as a release run looks back over. They are main's own first-parent
+ * commits: a release-branch landing is the landing commit, which the gates
+ * mark, not the branch's commits, which only the notes read.
+ */
+export function releaseCandidates(base, head, cwd = process.cwd()) {
+  return commitsBetween(base, head, cwd, { landings: false })
+    .reverse()
+    .slice(0, 200)
+    .map(({ sha, subject, files }) => ({
+      sha,
+      subject,
+      ships: files.some(isShipped),
+    }));
+}
+
+/**
  * The issue body for the checkout's HEAD, which is main's head, and the issue
  * it replaces (null when there is none yet).
  */
@@ -265,15 +283,7 @@ async function render(creator) {
   const publisher = LINES.find((line) => line.id === "publisher");
   const last = lastRelease(publisher, { ref: head });
   if (!last) throw new Error("preview: no Publisher release to count from");
-  // Newest first, as many as a release run looks back over.
-  const commits = commitsBetween(last.base, head)
-    .reverse()
-    .slice(0, 200)
-    .map(({ sha, subject, files }) => ({
-      sha,
-      subject,
-      ships: files.some(isShipped),
-    }));
+  const commits = releaseCandidates(last.base, head);
   const runs = await gateRuns();
   const states = await gateStates(
     commits,

@@ -18,7 +18,7 @@ on:
       - "packages/server/src/service/package/load/package_load_postgres_cancel.spec.ts"
       # What the Postgres cancellation spec exercises: the load deadline, the
       # pool that answers a job's reads under it, and the deadline's setting.
-      - "packages/server/src/service/core/package_load_deadline.ts"
+      - "packages/server/src/service/sessions/package_load_deadline.ts"
       - "packages/server/src/service/package/load/package_load_pool.ts"
       - "packages/server/src/settings/registry/query.ts"
       - "packages/server/src/service/connections/ducklake_catalog_sessions_postgres.spec.ts"
@@ -160,7 +160,7 @@ on:
       - "packages/server/src/service/package/load/package_load_postgres_cancel.spec.ts"
       # What the Postgres cancellation spec exercises: the load deadline, the
       # pool that answers a job's reads under it, and the deadline's setting.
-      - "packages/server/src/service/core/package_load_deadline.ts"
+      - "packages/server/src/service/sessions/package_load_deadline.ts"
       - "packages/server/src/service/package/load/package_load_pool.ts"
       - "packages/server/src/settings/registry/query.ts"
       - "packages/server/src/service/connections/ducklake_catalog_sessions_postgres.spec.ts"
@@ -413,8 +413,8 @@ jobs:
             echo "$BIGQUERY_PUBLIC_DATA_SA" > /tmp/bq-public-data-credentials.json
           fi
           jq . /tmp/bq-public-data-credentials.json > /dev/null
-          echo "BIGQUERY_PUBLIC_DATA_CREDENTIALS=/tmp/bq-public-data-credentials.json" >> $GITHUB_ENV
-          echo "BIGQUERY_PUBLIC_DATA_PROJECT_ID=$(jq -r '.project_id' /tmp/bq-public-data-credentials.json)" >> $GITHUB_ENV
+          echo "BIGQUERY_PUBLIC_DATA_CREDENTIALS=/tmp/bq-public-data-credentials.json" >> "$GITHUB_ENV"
+          echo "BIGQUERY_PUBLIC_DATA_PROJECT_ID=$(jq -r '.project_id' /tmp/bq-public-data-credentials.json)" >> "$GITHUB_ENV"
           echo "BigQuery public-data credentials file written to /tmp/bq-public-data-credentials.json"
 
       - name: Run connection integration tests

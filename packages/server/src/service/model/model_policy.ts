@@ -88,6 +88,8 @@ export interface ModelPolicy {
     * model outside a package reports to nobody.
     */
    reportIncompatible?(handles: readonly string[]): void;
+   /** The package version the model is served as, for a log line. */
+   versionId?(): string | undefined;
 }
 
 /**
@@ -189,6 +191,7 @@ export class PackageModelPolicy {
            preaggregateEntityIds: () => ReadonlySet<string>;
            materializedTables?: () => MaterializedTableCatalog | undefined;
            reportIncompatible?: (handles: readonly string[]) => void;
+           versionId?: () => string | undefined;
         }
       | undefined;
 
@@ -210,6 +213,7 @@ export class PackageModelPolicy {
          materializedTables: () => live().serving?.materializedTables?.(),
          reportIncompatible: (handles: readonly string[]) =>
             live().serving?.reportIncompatible?.(handles),
+         versionId: () => live().serving?.versionId?.(),
       });
    }
 
@@ -264,6 +268,8 @@ export class PackageModelPolicy {
        * bind found them: the drift handler's failed-read trigger.
        */
       reportIncompatible?: (handles: readonly string[]) => void;
+      /** The package version its models are served as, for a log line. */
+      versionId?: () => string | undefined;
    }): void {
       this.serving = resolvers;
    }

@@ -41,7 +41,7 @@ describe("first-boot readiness line", () => {
    const readyLines = () =>
       server
          .stderr()
-         .split("\n")
+         .split(/\r?\n/)
          .filter((line) => line.startsWith("PUBLISHER_READY"));
 
    beforeAll(async () => {

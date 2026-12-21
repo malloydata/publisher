@@ -208,7 +208,7 @@ and package-scoped, run the caller's SQL on a connection through `Connection.run
 | persisted view | `tests/component/r4/persisted_view.component.spec.ts` |
 | persisted query | `tests/component/r4/persisted_query.component.spec.ts` |
 | rollup | `tests/component/r4/gated_rollup.component.spec.ts` |
-| live | `tests/component/authorize/row_level_enforcement.spec.ts`, `tests/component/authorize/gate_semantics.spec.ts` |
+| live | `tests/component/authorize/row_level_enforcement.component.spec.ts`, `tests/component/authorize/gate_semantics.component.spec.ts` |
 | extract read | `tests/integration/extracts/extracts_binding.integration.spec.ts` ("filters a copy's rows per caller by an #(access_filter) on its target's own source"; opt-in, needs Postgres) |
 | extract over a stored source (build) | `tests/component/r4/build_route_governed.component.spec.ts` |
 

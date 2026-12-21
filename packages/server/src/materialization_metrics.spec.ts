@@ -1150,7 +1150,7 @@ function sourceFiles(): Map<string, string> {
          continue;
       }
       const text = readFileSync(path.join(__dirname, file), "utf8")
-         .split("\n")
+         .split(/\r?\n/)
          .filter((line) => !/^\s*(?:\/\/|\/\*|\*)/.test(line))
          // A deprecation register row's id (`id: "persist-origin"`) names the
          // row, not a finding code; its warning codes are still read.

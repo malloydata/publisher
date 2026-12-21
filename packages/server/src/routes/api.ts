@@ -12,7 +12,7 @@ import { requestContractLocation } from "../service/inputs/contract_location";
 import {
    loadLabelOf,
    withRequestLoadDeadline,
-} from "../service/core/package_load_deadline";
+} from "../service/sessions/package_load_deadline";
 import { TABLE_INCLUDES } from "../controller/connection.controller";
 import {
    MODEL_READ_INCLUDES,
