@@ -48,8 +48,9 @@ const packagesGauge = lazyInstrument(() => {
 
 /**
  * `publisher_packages{state}`: how many packages are serving, failed to load,
- * or serving a stale model after a failed reload, read from the store's
- * in-memory state at each scrape. `serving` counts compiled copies in memory:
+ * or serving an older model than their files (a reload failed, or a recompile
+ * kept a file's last good model because a table under it changed), read from
+ * the store's in-memory state at each scrape. `serving` counts compiled copies in memory:
  * each unversioned copy and each loaded published version, so two loaded
  * versions of one package count twice. A package that is both loaded and stale
  * counts under both, matching how /status lists it.
