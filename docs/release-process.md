@@ -875,6 +875,34 @@ pushes, reviews, wording, who merges), so a brief links it instead of restating 
 | Rollout             | Each promotion downstream                   | Runs the stage's checks, opens regression issues, closes verified issues and tells the reporter |
 | Community usher     | A community PR is accepted                  | Adds what the process needs, keeps the author informed (`community-usher`)                      |
 
+### Throughput: keep work moving
+
+**The measure.** Agents optimize for merges per hour and for the time from ready to merged to
+released, not only for cost.
+
+**Parallel by default.** Independent work runs at the same time: one fix agent per issue; the
+reviews of independent PRs; the next PR on a release branch (its rebase and its `review-tier.mjs`
+review) prepared while the current one merges; the landing report written while the gates run on
+the final tip; and the landing PR opened and reviewed while those gates run; a sync merge after that restarts them.
+
+**Start as soon as the inputs are ready.** No fixed waits, and no polling loop where a notification
+or a watcher exists. When a step's inputs exist, the step starts.
+
+**Serial only where a rule says so:** merge order on a release branch, a green branch before a
+merge, the review and security-review markers, the hold on releases, and the maintainer's
+decisions. No gate is skipped to go faster.
+
+**Batch to save rounds.** One push per review round, with its fixes batched; never rerun a commit
+that has not changed.
+
+**Cost guardrails.** The scarce shared runners (macOS has 5 concurrent jobs across the org, and the
+self-hosted queue gets long in bursts) run once, at a reviewed head. Sonnet 5.5 for mechanical work,
+Opus 5.5 for code and review ([Costs](#costs)). Keep GitHub API calls few: the secondary rate limit
+stops every agent at once.
+
+**Report.** A coordinator's status names what blocks the critical path and what it started in
+parallel.
+
 ### Decisions
 
 **Reversible decisions take their default.** A reversible process decision takes its recommended

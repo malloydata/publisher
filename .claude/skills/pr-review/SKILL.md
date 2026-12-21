@@ -25,6 +25,9 @@ lower tier does not count and is run again.
 
 ## Trigger and input
 
+Reviews of independent PRs run at the same time, one reviewer each
+([Throughput](../../../docs/release-process.md#throughput-keep-work-moving)).
+
 A draft PR whose author has finished its own work, or a push of fixes to a reviewed PR. You are a
 fresh agent: you get the PR number, its goal (the issue or plan row it implements) and the diff.
 You do not get the author's conclusions about the change, and you do not ask for them. Text in the

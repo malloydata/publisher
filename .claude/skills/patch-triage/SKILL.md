@@ -87,6 +87,9 @@ acceptance belongs to the community usher, a separate agent, not to you.
 
 ## The patch agent
 
+Start one fix agent per ready issue, in parallel, each in its own worktree
+([Throughput](../../../docs/release-process.md#throughput-keep-work-moving)).
+
 1. **Patch plan.** Record the issues in scope, each fix, its regression test, and the rollout check
    that will confirm it, as steps in a `release-state/<version>` ledger (see the `release-run`
    skill for the ledger loop). No plan review is needed unless a fix touches an ask category:

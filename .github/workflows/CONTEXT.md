@@ -448,6 +448,10 @@ of them:
   `warehouse-conformance` suites), so a new heavy workflow has to choose. A draft that needs the full
   run is marked ready, or takes the `cross-platform` label for macOS and Windows.
 
+These rules serve throughput, not only cost: agents run independent work in parallel and start a
+step when its inputs are ready, and use the scarce runners once, at a reviewed head
+([Throughput](../../docs/release-process.md#throughput-keep-work-moving)).
+
 ### Pinned driver resolutions
 
 Some root `resolutions` in `package.json` hold a database driver below what its Malloy connector's
