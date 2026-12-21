@@ -487,23 +487,29 @@ cut until it lands.
   the fix that turned it green, and needs no flake issue.
 
 **In a reviewer's local run** (`review-tier.mjs --run`, the result block a release-branch PR merges
-on), a failing spec is forgiven only when both hold:
+on), a failing spec is forgiven only when all of these hold:
 
-- **It is unrelated to the change.** The spec is not in the diff (under its name or a previous one),
-  and no changed file is in its area (`areaOf`: one of the server's `src/<area>/` directories, or a
-  whole other package or top-level directory), at the repository root, or in its package outside
-  those areas (a `package.json`, a test helper, fixture or testdata, `packages/server/tests/`). A
-  security test (`flake-security.mjs`) is never unrelated. Any doubt is related: what is left is a
-  spec the derivation reached only through an import from another area or package.
-- **It passes when rerun alone,** with the same command and the timeout CI gives its suite.
+- **The change is not high tier.**
+- **The spec is unrelated to the change** (`relatedSpec`; any doubt is related). It is related when
+  it is in the diff (under its name or a previous one), when any changed file is at the repository
+  root or in the spec's package, when it imports a changed module directly or transitively (or an
+  import cannot be read), when it imports a security-path module other than a hub (the quarantine's
+  backstop rule, `flake-security.mjs`), and when it is a security test.
+- **The failed attempt left the worktree as it found it** (`git status`, ignored files included).
+- **A retry passes**, in a fresh process with the same command and the timeout CI gives its suite.
+  It is a retry in the same worktree, not a clean environment.
 
-The block then records the check `flaky` instead of `pass` (a hyphen-free token, so the marker
-grammar is unchanged), and the run prints the `bun scripts/ci/flake.mjs sighting` command for each;
-the reviewer files the sighting before posting the block. The run does not file it: a sighting needs
-the Actions run that saw the failure, the failing test's name and its error excerpt, which a local
-run does not have, and the gate scripts write nothing to GitHub. `merge-when-green.mjs` reads the diff
-again at the pinned sha and accepts `flaky` only on a spec it finds unrelated; on any other check,
-`flaky` is a failure, whatever the block says.
+Every spec the derivation adds is in the diff, beside a changed module, or imports one, so each is
+related under this rule: today it forgives nothing the derivation produces. It is a guard on what
+`flaky` may mean, not a route around a failing check.
+
+The block records a forgiven check as `flaky` instead of `pass` (a hyphen-free token, so the marker
+grammar is unchanged). The run prints, for each, the `bun scripts/ci/flake.mjs sighting` command
+with `RUN_URL`, `TEST_NAME` and `ERROR_FILE` left for the reviewer, who files the sighting before
+posting the block. The run does not file it: a sighting needs the Actions run that saw the failure,
+which a local run does not have, and the gate scripts write nothing to GitHub. `merge-when-green.mjs`
+reads the diff, the tier and the tree again at the pinned sha and accepts `flaky` only where the
+rules above hold; anywhere else `flaky` is a failure, whatever the block says.
 
 The [branch watcher](#the-branch-watcher) does the same before it treats a red as a break: when an
 open `ci:flake` issue names a failing spec by its full path (from the failed job's annotations), it

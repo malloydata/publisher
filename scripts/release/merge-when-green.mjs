@@ -47,8 +47,8 @@
 //        decides, so a later `fail` voids an earlier `pass`, and a marker that
 //        is not exactly a pass reads as a fail. A check the block records
 //        `flaky` (review-tier.mjs --run: a spec that failed, then passed alone)
-//        counts only on a spec relatedSpec calls unrelated to the diff, read
-//        again here, never on the block's word. And the branch is not red: a
+//        counts only below high tier and on a spec relatedSpec calls
+//        unrelated to the diff, read again here, never on the block's word. And the branch is not red: a
 //        red branch (branch-watch.mjs) holds every PR but a clean sync merge
 //        or one labelled FIX_LABEL, until it is green again. A sync merge is
 //        compared with a clean merge of its parents (syncMergeExtra): equal,
@@ -274,16 +274,17 @@ export { exceptionLogged, markerAtHead, newestMarker };
 /**
  * How a marker's checks differ from the derived list: `{ missing, extra,
  * failed }`, each a list of check names; all empty when they match. A check
- * recorded FLAKY (review-tier.mjs --run: failed, then passed alone) counts as
- * passed only when it is a spec relatedSpec calls unrelated to `files`, the
- * diff read here at the pinned sha; the marker's own word is never taken.
- * With no diff (`files` null) nothing recorded FLAKY counts.
+ * recorded FLAKY (review-tier.mjs --run: failed, then passed a retry) counts
+ * as passed only on a change that is not high tier (`tier`, computed here)
+ * and on a spec relatedSpec calls unrelated to `files`, the diff read here,
+ * in `repo`, the tree at the pinned sha; the marker's own word is never
+ * taken. With no diff or no tree nothing recorded FLAKY counts.
  */
-export function checksDiff(marker, wanted = LOCAL_CHECKS, files = null) {
+export function checksDiff(marker, wanted = LOCAL_CHECKS, { files = null, repo = null, tier = null } = {}) {
   const results = marker?.results ?? {};
   const have = Object.keys(results);
   const forgiven = (c) =>
-    results[c] === FLAKY && c.startsWith("spec:") && !relatedSpec(c.slice(5), files);
+    results[c] === FLAKY && tier !== "high" && c.startsWith("spec:") && !relatedSpec(c.slice(5), files, repo);
   return {
     missing: wanted.filter((c) => !(c in results)),
     extra: have.filter((c) => !wanted.includes(c)),
@@ -755,7 +756,7 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
   const want =
     `"<!-- review: pass @${pinned}${tier ? ` tier: ${tier.tier}` : ""} checks: ${wanted.map((c) => `${c}=pass`).join(",")} -->"` +
     ` (review-tier.mjs --run's result block${tier?.tier === "low" ? "; no agent review" : ""})`;
-  const diffs = checksDiff(review, wanted, changed);
+  const diffs = checksDiff(review, wanted, { files: changed, repo: changed && repoAt(pinned), tier: tier?.tier });
   if (review?.verdict !== "pass") {
     missing.push(`the marker ${want}${review?.why ? ` (${review.why})` : ""}`);
   } else if (tier && !review.tier) {
@@ -769,7 +770,10 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
       diffs.missing.length ? `lacks ${diffs.missing.join(", ")}` : "",
       diffs.extra.length ? `lists ${diffs.extra.join(", ")}, which the diff does not derive` : "",
       diffs.failed.length
-        ? `records ${diffs.failed.join(", ")} as not passed (${FLAKY} counts only on a spec unrelated to the diff)`
+        ? `records ${diffs.failed.join(", ")} as not passed` +
+          (diffs.failed.some((c) => review.results[c] === FLAKY)
+            ? ` (${FLAKY} counts only on a spec unrelated to the diff, in a change below high tier)`
+            : "")
         : "",
     ].filter(Boolean).join("; ");
     missing.push(`a result block matching the checks derived at this sha (the marker ${why}); the form is ${want}`);

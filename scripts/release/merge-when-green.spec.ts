@@ -790,12 +790,21 @@ describe("markerAtHead", () => {
       comments: [member(`<!-- review: pass @${HEAD} checks: ${ALWAYS_PASS},spec:packages/sdk/src/a.spec.ts=flaky -->`)],
     });
     const wanted = [...LOCAL_CHECKS, "spec:packages/sdk/src/a.spec.ts"];
-    // Unrelated to a server-only diff: forgiven. Related (same package), or no diff known: not.
-    expect(checksDiff(flaky, wanted, [{ file: "packages/server/src/service/x/y.ts", status: "modified" }]).failed).toEqual([]);
-    expect(checksDiff(flaky, wanted, [{ file: "packages/sdk/src/b.ts", status: "modified" }]).failed).toEqual([
-      "spec:packages/sdk/src/a.spec.ts",
-    ]);
-    expect(checksDiff(flaky, wanted).failed).toEqual(["spec:packages/sdk/src/a.spec.ts"]);
+    const tree: Record<string, string> = {
+      "packages/sdk/src/a.spec.ts": 'import { b } from "./b";',
+      "packages/sdk/src/b.ts": "export const b = 1;",
+    };
+    const repo = { exists: (f: string) => f in tree, read: (f: string) => tree[f] ?? "" };
+    const server = [{ file: "packages/server/src/service/x/y.ts", status: "modified" }];
+    const sdk = [{ file: "packages/sdk/src/b.ts", status: "modified" }];
+    const refused = ["spec:packages/sdk/src/a.spec.ts"];
+    // Unrelated to a server-only diff below high tier: forgiven.
+    expect(checksDiff(flaky, wanted, { files: server, repo, tier: "medium" }).failed).toEqual([]);
+    // Related (same package), high tier, or no diff or tree known: not.
+    expect(checksDiff(flaky, wanted, { files: sdk, repo, tier: "medium" }).failed).toEqual(refused);
+    expect(checksDiff(flaky, wanted, { files: server, repo, tier: "high" }).failed).toEqual(refused);
+    expect(checksDiff(flaky, wanted, { files: server }).failed).toEqual(refused);
+    expect(checksDiff(flaky, wanted).failed).toEqual(refused);
     const bare = newestMarker({ kind: "review", head: HEAD, comments: [member(`<!-- review: pass @${HEAD} -->`)] });
     expect(bare).toEqual({ verdict: "pass", checks: [], results: {} });
     expect(checksDiff(bare).missing).toEqual(LOCAL_CHECKS);
@@ -1019,11 +1028,12 @@ describe("mergeWhenGreen into a release branch", () => {
     const ok = await run({ ...fx, comments: [reviewedAt("medium", specs)] });
     expect(ok.result.merged).toEqual([7]);
   });
-  it("accepts flaky only on a spec unrelated to the diff, recomputed here", async () => {
+  it("refuses flaky on every spec the diff derives, recomputed here, and names why", async () => {
     const fx = {
       ...into,
       files: ["packages/server/src/service/query/q.ts"],
       repo: {
+        "packages/server/src/service/query/q.ts": "export const q = 1;",
         "packages/server/src/service/query/q.spec.ts": 'import { q } from "./q";',
         "packages/server/src/mcp/tool.spec.ts": 'import { q } from "../service/query/q";',
       },
@@ -1031,13 +1041,16 @@ describe("mergeWhenGreen into a release branch", () => {
     const [own, far] = ["packages/server/src/service/query/q.spec.ts", "packages/server/src/mcp/tool.spec.ts"].map((s) => `spec:${s}`);
     const block = (a: string, b: string) =>
       member(`<!-- review: pass @${HEAD} tier: medium checks: ${ALWAYS_PASS},${far}=${b},${own}=${a} -->`);
-    const related = await run({ ...fx, comments: [block("flaky", "pass")] });
-    expect(related.merges).toEqual([]);
-    expect(related.lines).toContain(`records ${own} as not passed (flaky counts only on a spec unrelated to the diff)`);
-    const unrelated = await run({ ...fx, comments: [block("pass", "flaky")] });
-    expect(unrelated.result.merged).toEqual([7]);
+    const beside = await run({ ...fx, comments: [block("flaky", "pass")] });
+    expect(beside.merges).toEqual([]);
+    expect(beside.lines).toContain(`records ${own} as not passed (flaky counts only on a spec unrelated to the diff`);
+    const importer = await run({ ...fx, comments: [block("pass", "flaky")] });
+    expect(importer.merges).toEqual([]);
+    expect(importer.lines).toContain(`records ${far} as not passed (flaky`);
     const failed = await run({ ...fx, comments: [block("pass", "fail")] });
     expect(failed.merges).toEqual([]);
+    expect(failed.lines).not.toContain("(flaky");
+    expect((await run({ ...fx, comments: [block("pass", "pass")] })).result.merged).toEqual([7]);
   });
   it("derives the same checks as review-tier.mjs for a Playwright-only change: drift, typecheck and lint", async () => {
     const spec = "packages/app/tests/playwright/a.spec.ts";

@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
+import { existsSync } from "node:fs";
+import path from "node:path";
+import { parseArgs } from "node:util";
 import {
   ALWAYS,
   areaOf,
@@ -11,6 +14,7 @@ import {
   deriveChecks,
   containsBase,
   filesFromGit,
+  gitRepo,
   imports,
   importsOf,
   isDoc,
@@ -19,6 +23,7 @@ import {
   relatedSpec,
   resultBlock,
   runChecks,
+  sightingCommand,
 } from "./review-tier.mjs";
 
 const mod = (file: string, patch = "") => ({ file, status: "modified", patch });
@@ -344,60 +349,125 @@ describe("the local checks a diff derives", () => {
   });
 });
 
-describe("a failing spec unrelated to the change is rerun alone", () => {
+describe("a failing spec unrelated to the change is retried", () => {
   const change = [mod("packages/server/src/service/query/q.ts")];
+  const tree: Record<string, string> = {
+    "packages/server/src/service/query/q.ts": "export const q = 1;",
+    "packages/server/src/service/query/q.spec.ts": 'import { q } from "./q";',
+    "packages/server/src/mcp/tool.spec.ts": 'import { q } from "../service/query/q";',
+    "packages/server/tests/integration/a.integration.spec.ts": "export {};",
+    "packages/server/src/service/governance/givens.ts": "export const g = 1;",
+    "packages/server/src/errors.ts": "export const e = 1;",
+    "packages/sdk/src/b.ts": 'import { e } from "../../server/src/errors";',
+    "packages/sdk/src/a.spec.ts": 'import { b } from "./b";',
+    "packages/sdk/src/m.ts": 'import { q } from "../../server/src/service/query/q.js";',
+    "packages/sdk/src/c.spec.ts": 'import { m } from "./m";',
+    "packages/sdk/src/d.spec.ts": 'import { g } from "../../server/src/service/governance/givens";',
+    "packages/sdk/src/e.spec.ts": 'import { x } from "./missing";',
+  };
+  const repo = {
+    exists: (f: string) => f in tree,
+    read: (f: string) => tree[f] ?? "",
+    grep: () => [] as string[],
+  };
+  const far = "spec:packages/sdk/src/a.spec.ts"; // another package, importing nothing changed
   const own = "spec:packages/server/src/service/query/q.spec.ts";
-  const far = "spec:packages/server/src/mcp/tool.spec.ts";
   // `outcomes[check]` are the exit codes of its runs, in order.
   const runner = (outcomes: Record<string, number[]>) => {
     const ran: string[] = [];
-    const fn = (_cwd: string, _cmd: string, args: string[]) => {
-      const check = `spec:packages/server/${args[args.length - 1].slice(2)}`;
-      const key = args[0] === "test" ? check : args[1];
+    const fn = (cwd: string, _cmd: string, args: string[]) => {
+      const key = args[0] === "test" ? `spec:${cwd}/${args[args.length - 1].slice(2)}` : args[1];
       ran.push(key);
       return (outcomes[key] ?? []).shift() ?? 0;
     };
     return { ran, fn };
   };
+  const clean = () => "";
+  const opts = { files: change, repo, tier: "medium", treeState: clean };
   it("reads which specs are related, and treats any doubt as related", () => {
-    expect(relatedSpec(own.slice(5), change)).toBe(true); // the module's own area
-    expect(relatedSpec(far.slice(5), change)).toBe(false); // another area, reached by an import
-    expect(relatedSpec("packages/server/tests/integration/a.integration.spec.ts", change)).toBe(false);
-    expect(relatedSpec(far.slice(5), null)).toBe(true); // no diff known
-    expect(relatedSpec(far.slice(5), [mod(far.slice(5))])).toBe(true); // in the diff
-    expect(relatedSpec(far.slice(5), [{ file: "x/new.spec.ts", status: "renamed", previous: far.slice(5) }])).toBe(true);
-    expect(relatedSpec(far.slice(5), [mod("bun.lock")])).toBe(true); // a root file reaches every spec
-    expect(relatedSpec(far.slice(5), [mod("packages/server/package.json")])).toBe(true);
-    expect(relatedSpec(far.slice(5), [mod("packages/server/tests/helpers/h.ts")])).toBe(true);
-    expect(relatedSpec("packages/sdk/src/a.spec.ts", [mod("packages/sdk/src/x/b.ts")])).toBe(true); // same package
-    expect(relatedSpec("packages/sdk/src/a.spec.ts", change)).toBe(false); // another package
+    const related = (spec: string, files = change) => relatedSpec(spec, files, repo);
+    expect(related(own.slice(5))).toBe(true); // beside the change
+    expect(related("packages/server/src/mcp/tool.spec.ts")).toBe(true); // same package, imports it
+    expect(related("packages/server/tests/integration/a.integration.spec.ts")).toBe(true); // same package
+    expect(related("packages/sdk/src/c.spec.ts")).toBe(true); // imports it transitively, across packages
+    expect(related("packages/sdk/src/d.spec.ts")).toBe(true); // imports a security-path module
+    expect(related("packages/sdk/src/e.spec.ts")).toBe(true); // an import it cannot read
+    expect(related(far.slice(5))).toBe(false); // only a hub import, nothing changed
+    expect(relatedSpec(far.slice(5), null, repo)).toBe(true); // no diff known
+    expect(relatedSpec(far.slice(5), change, null)).toBe(true); // no tree known
+    expect(related(far.slice(5), [mod(far.slice(5))])).toBe(true); // in the diff
+    expect(related(far.slice(5), [{ file: "x/new.spec.ts", status: "renamed", previous: far.slice(5) }])).toBe(true);
+    expect(related(far.slice(5), [mod("bun.lock")])).toBe(true); // a root file reaches every spec
+    expect(related(far.slice(5), [mod("packages/sdk/package.json")])).toBe(true);
     // A security test stays blocking (flake-security.mjs).
-    expect(relatedSpec("packages/server/tests/integration/authorize/a.integration.spec.ts", change)).toBe(true);
+    expect(related("packages/sdk/tests/authorize/a.spec.ts")).toBe(true);
+  });
+  it("calls query_boundary and filter_binding_guard related to a model.ts change", () => {
+    const files = [mod("packages/server/src/service/package/model.ts")];
+    const head = gitRepo("HEAD");
+    for (const spec of [
+      "packages/server/tests/component/query_boundary.component.spec.ts",
+      "packages/server/tests/component/filter_binding_guard.component.spec.ts",
+    ])
+      expect(`${spec}: ${relatedSpec(spec, files, head)}`).toBe(`${spec}: true`);
+  });
+  it("calls every spec the derivation derives related", () => {
+    const grepping = { ...repo, grep: (w: string) => Object.keys(tree).filter((f) => tree[f].includes(w)) };
+    for (const files of [change, [mod("packages/server/src/service/governance/givens.ts")], [mod("packages/server/src/errors.ts")]]) {
+      const derived = deriveChecks(files, grepping).filter((c) => c.startsWith("spec:"));
+      expect(derived.filter((c) => !relatedSpec(c.slice(5), files, grepping))).toEqual([]);
+    }
   });
   it("does not forgive a related failure: it runs once and records fail", () => {
     const { ran, fn } = runner({ [own]: [1, 0] });
-    const results = runChecks([own], fn, { files: change });
-    expect(results).toEqual([{ check: own, result: "fail" }]);
+    expect(runChecks([own], fn, opts)).toEqual([{ check: own, result: "fail" }]);
     expect(ran).toEqual([own]);
   });
-  it("forgives an unrelated failure that passes alone as flaky, and the block passes", () => {
+  it("forgives an unrelated failure that passes a retry as flaky, and the block passes", () => {
     const { ran, fn } = runner({ [far]: [1, 0] });
-    const results = runChecks([...ALWAYS, far], fn, { files: change });
+    const results = runChecks([...ALWAYS, far], fn, opts);
     expect(ran.filter((c) => c === far)).toHaveLength(2);
     expect(results.at(-1)).toEqual({ check: far, result: "flaky" });
     expect(resultBlock({ sha: "abc", tier: "medium", results })).toBe(
       `<!-- review: pass @abc tier: medium checks: drift=pass,typecheck=pass,lint=pass,${far}=flaky -->`,
     );
   });
-  it("does not forgive an unrelated failure that fails alone too", () => {
+  it("does not forgive an unrelated failure that fails the retry too", () => {
     const { fn } = runner({ [far]: [1, 1] });
-    expect(runChecks([far], fn, { files: change })).toEqual([{ check: far, result: "fail" }]);
+    expect(runChecks([far], fn, opts)).toEqual([{ check: far, result: "fail" }]);
+  });
+  it("forgives nothing on a high-tier change, or when the failure left files behind", () => {
+    const high = runner({ [far]: [1, 0] });
+    expect(runChecks([far], high.fn, { ...opts, tier: "high" })).toEqual([{ check: far, result: "fail" }]);
+    expect(high.ran).toEqual([far]);
+    let n = 0;
+    const dirty = runner({ [far]: [1, 0] });
+    expect(runChecks([far], dirty.fn, { ...opts, treeState: () => String(n++) })).toEqual([
+      { check: far, result: "fail" },
+    ]);
+    expect(dirty.ran).toEqual([far]);
   });
   it("forgives nothing without the diff, and never drift, typecheck or lint", () => {
-    expect(runChecks([far], runner({ [far]: [1, 0] }).fn)).toEqual([{ check: far, result: "fail" }]);
+    expect(runChecks([far], runner({ [far]: [1, 0] }).fn, { ...opts, files: null })).toEqual([
+      { check: far, result: "fail" },
+    ]);
     const { ran, fn } = runner({ lint: [1, 0] });
-    expect(runChecks(["lint"], fn, { files: change })).toEqual([{ check: "lint", result: "fail" }]);
+    expect(runChecks(["lint"], fn, opts)).toEqual([{ check: "lint", result: "fail" }]);
     expect(ran).toEqual(["lint"]);
+  });
+  it("prints a sighting command flake.mjs parses", () => {
+    const cmd = sightingCommand(far);
+    const words = [...cmd.matchAll(/"([^"]*)"|(\S+)/g)].map((m) => m[1] ?? m[2]);
+    expect(words[0]).toBe("bun");
+    expect(existsSync(words[1]) && words[1].endsWith(path.join("ci", "flake.mjs"))).toBe(true);
+    expect(words[2]).toBe("sighting");
+    const { values, positionals } = parseArgs({
+      args: words.slice(2),
+      allowPositionals: true,
+      options: { spec: { type: "string" }, test: { type: "string" }, "error-file": { type: "string" } },
+    });
+    expect(positionals).toEqual(["sighting", "$RUN_URL"]);
+    expect(values).toEqual({ spec: far.slice(5), test: "$TEST_NAME", "error-file": "$ERROR_FILE" });
   });
 });
 
