@@ -40,13 +40,14 @@
       "leaseUntil": null,
       "outputs": {
         "pr": 2990,
-        "commit": "c54ef5e7c9923db5d02ad94d81d8282fa8a16503"
+        "commit": "a417e13ca4fad285f5791bad441d9c43c36663d8"
       },
       "evidence": [
         {
           "note": "2026-12-21: ledger initialized by hand in plan-check --generate shape (pr-<order> ids, blocked rows) because plan-check.mjs exits 2 on this plan: Part 4 lacks the template columns. A later --generate --apply refreshes the unstarted rows and opens their issues."
         },
-        "plan-check docs/plans/0.29.0-plan.md at c54ef5e7c9: exit 1 (parses; was exit 2), 24 PR rows, 14 ready to start, 0 ready to land; --generate dry run against release-state/0290 exit 0, adds s1b/s1c/s1d/s10-s14, unblocks 14 rows, removes nothing; https://github.com/malloydata/publisher/pull/2990"
+        "plan-check docs/plans/0.29.0-plan.md at c54ef5e7c9: exit 1 (parses; was exit 2), 24 PR rows, 14 ready to start, 0 ready to land; --generate dry run against release-state/0290 exit 0, adds s1b/s1c/s1d/s10-s14, unblocks 14 rows, removes nothing; https://github.com/malloydata/publisher/pull/2990",
+        "plan-check at a417e13ca4: exit 1, 25 PR rows, 14 ready to start, 0 ready to land; adds row 31 (#2915), reserves the row 3/30 codes, proposes migrations 0034-0037"
       ]
     },
     {
