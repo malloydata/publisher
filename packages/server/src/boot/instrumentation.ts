@@ -82,10 +82,23 @@ const INSTRUMENTATION_REDACTED_QUERY_PARAMS = [
    "X-Amz-Security-Token",
 ];
 
+/**
+ * SEAM, awaiting a decision: the runtime-node instrumentation, enabled as the
+ * auto set enables it. Its `v8js_memory_heap_*` callback calls
+ * `v8.getHeapSpaceStatistics()` at every scrape, which under Bun counts every
+ * live object on the main thread and stalls every request for the length of
+ * the call (about 0.7 s at a 1.3 GiB heap; about 0.1 ms under Node). Turning
+ * it off under Bun ends that stall, and also drops every `v8js_*` and
+ * `nodejs_*` series it exports, so it is left on here until that is decided.
+ */
+export const RUNTIME_NODE_INSTRUMENTATION = { enabled: true };
+
 /** The instrumentations the SDK registers: the auto set (which already includes Express; a second instance would patch it twice), with a download's signed URL kept out of its spans. */
 export function autoInstrumentations() {
    return [
       getNodeAutoInstrumentations({
+         "@opentelemetry/instrumentation-runtime-node":
+            RUNTIME_NODE_INSTRUMENTATION,
          "@opentelemetry/instrumentation-express": {
             ignoreLayersType: [ExpressLayerType.MIDDLEWARE],
             ignoreLayers: [/\/health/, /\/metrics/],

@@ -1,7 +1,16 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import {
+   afterEach,
+   beforeEach,
+   describe,
+   expect,
+   it,
+   mock,
+   spyOn,
+} from "bun:test";
+import * as v8 from "v8";
 
 import {
    checkHeapConfiguration,
@@ -125,7 +134,40 @@ describe("checkHeapConfiguration", () => {
          expect(value).toBeGreaterThan(0);
       });
 
-      it("publisher_heap_used_bytes reports the live V8 used_heap_size", async () => {
+      it("a scrape never walks the heap: no v8 heap statistics call per collection", async () => {
+         // Under Bun both v8 calls count every live object on the main
+         // thread, seconds at a large heap: one per scrape stalls the server.
+         checkHeapConfiguration({ log: makeLogStub() });
+         const stats = spyOn(v8, "getHeapStatistics");
+         const spaces = spyOn(v8, "getHeapSpaceStatistics");
+         try {
+            for (let i = 0; i < 3; i++) {
+               expect(
+                  await harness.collectGauge("publisher_heap_size_limit_bytes"),
+               ).toBeGreaterThan(0);
+               expect(
+                  await harness.collectGauge("publisher_heap_used_bytes"),
+               ).toBeGreaterThan(0);
+            }
+            expect(stats).not.toHaveBeenCalled();
+            expect(spaces).not.toHaveBeenCalled();
+         } finally {
+            stats.mockRestore();
+            spaces.mockRestore();
+         }
+      });
+
+      it("publisher_heap_size_limit_bytes is the limit read at startup", async () => {
+         checkHeapConfiguration({
+            getHeapStatistics: () => ({ heap_size_limit: 3 * 1024 ** 3 }),
+            log: makeLogStub(),
+         });
+         expect(
+            await harness.collectGauge("publisher_heap_size_limit_bytes"),
+         ).toBe(3 * 1024 ** 3);
+      });
+
+      it("publisher_heap_used_bytes reports the live JS heap in use", async () => {
          const log = makeLogStub();
          checkHeapConfiguration({ log });
          const value = await harness.collectGauge("publisher_heap_used_bytes");
