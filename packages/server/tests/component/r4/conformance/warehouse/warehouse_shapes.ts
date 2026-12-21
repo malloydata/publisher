@@ -307,13 +307,13 @@ function leaf(text: string): string {
 }
 
 /**
- * Render a shape's files for one variant on one warehouse. `tag` names the
- * case, so two cases' tables in the one scratch area never meet. As
- * shapes.ts renders them, but every table is named into the scratch area.
+ * Render a shape's files on one warehouse. `tag` names the case, so two
+ * cases' tables in the one scratch area never meet. As shapes.ts renders
+ * `database`, but every table is named into the scratch area, so the
+ * corpus's variants render alike here.
  */
 export function renderWarehouseFiles(
    shape: Shape,
-   variant: Variant,
    scratch: Scratch,
    tag: string,
 ): Record<string, string> {
@@ -347,14 +347,16 @@ export function renderWarehouseFiles(
          )
          .replace(
             /@PERSIST_SPLIT\(([^)]*)\)/g,
-            (_m, name: string) => `#@ persist\n#@ name="${named(name)}"`,
+            (_m, name: string) => `#(materialize)\n#@ name="${named(name)}"`,
          )
-         .replace(/@PERSIST\(([^)]*)\)/g, (_m, name: string) => {
-            const qualified = named(name || `p${++unnamed}`);
-            return variant === "database"
-               ? `#@ persist name="${qualified}"`
-               : `#(materialize) name="${qualified}"`;
-         });
+         // Both variants write `#(materialize) name=`, as shapes.ts renders
+         // `database`: a warehouse table is always placed in the scratch
+         // area, so `materialize_database`'s unnamed form is named here too.
+         .replace(
+            /@PERSIST\(([^)]*)\)/g,
+            (_m, name: string) =>
+               `#(materialize) name="${named(name || `p${++unnamed}`)}"`,
+         );
    }
    return out;
 }
@@ -362,7 +364,7 @@ export function renderWarehouseFiles(
 /**
  * A shape's own materialization annotations, written as text rather than a
  * marker, placed in the scratch area too: an unqualified `name="x"` becomes
- * the case's `named(x)`, and a bare `#(materialize)` or `#@ persist` line
+ * the case's `named(x)`, and a bare `#(materialize)` line
  * (with no `#@ name=` on the next line) gets a name. BigQuery has no default
  * dataset, so an unplaced table there would refuse its build. Runs before the
  * markers are rendered, so it sees only the shape's literal annotations.
@@ -375,7 +377,7 @@ function qualifyLiteralNames(
    const lines = text.split("\n");
    return lines
       .map((line, i) => {
-         if (!/^\s*#(\(materialize\)|@ persist\b|\(rollup\))/.test(line)) {
+         if (!/^\s*#(\(materialize\)|\(rollup\))/.test(line)) {
             return line;
          }
          if (/\bname="[^".]*"/.test(line)) {
