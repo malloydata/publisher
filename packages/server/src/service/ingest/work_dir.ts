@@ -482,7 +482,7 @@ async function inUseByLiveProcess(
    if (owner === undefined) return false;
    const stat = await fs.lstat(child).catch(() => undefined);
    if (!stat?.isDirectory() || stat.uid !== process.getuid?.()) return false;
-   return ownerAlive(Number(owner), stat.mtimeMs, startedAtMs);
+   return ownerAlive(Number(owner), () => stat.mtimeMs, startedAtMs);
 }
 
 /** Whether `child` in the sticky staging root belongs to another user, whose removal Publisher cannot do: the supervisor wipes what the child made there before the next one runs. */

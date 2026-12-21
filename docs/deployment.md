@@ -581,10 +581,11 @@ which the parent shares. On a pod stop it kills and reaps the same way and exits
 **When PID 1 dies with the child.** An abrupt end of the supervisor (an OOM kill under cgroup v2 kills the container's
 whole group) skips its after-run step, so a directory the child made 0700 under its staging `dlt/` or `out/` stays, and
 nothing the supervisor does at its restart reaches it. Publisher cannot remove that directory: its cleanup of the run fails,
-the work directory closes (every sync of that Publisher then fails `ingest-child-unavailable`, and the log says the staging could not be emptied),
+the work directory closes (the killed run and every later sync of that Publisher fail `ingest-child-unavailable`, and the log says the staging could not be emptied),
 and the startup sweep closes it again after a restart. To recover, open what the child's uid owns in staging from the
-`-dlt` container, which runs as that uid, then restart Publisher, whose startup sweep empties staging:
-`kubectl exec <pod> -c <dlt container> -- find <sync.workDir>/staging -mindepth 1 -user 10003 -type d -exec chmod 2770 {} +`.
+`-dlt` container, which runs as that uid, then restart Publisher, whose startup sweep empties staging. Name the work
+directory by its absolute path, and keep `\;`, which opens each directory before `find` reads it:
+`kubectl exec <pod> -c <dlt container> -- find /abs/sync/workDir/staging -mindepth 1 -user 10003 -type d -exec chmod 2770 {} \;`.
 
 The supervisor must be PID 1, which it needs in order to reap and signal every process in the container, and
 refuses to serve otherwise. Do not run the pod with `shareProcessNamespace: true`, and do not add `--init`: either puts

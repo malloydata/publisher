@@ -120,6 +120,7 @@ interface Run {
    outcome: ChildOutcome;
    events: RunEvent[];
    ms: number;
+   dirs: RunDirs;
 }
 
 async function run(
@@ -128,14 +129,15 @@ async function run(
 ): Promise<Run> {
    const events: RunEvent[] = [];
    const started = Date.now();
-   const outcome = await runChild(input, await dirsFor(), {
+   const dirs = await dirsFor();
+   const outcome = await runChild(input, dirs, {
       signal: options.signal ?? new AbortController().signal,
       graceMs: options.graceMs,
       onEvent: async (event) => {
          events.push(event);
       },
    });
-   return { outcome, events, ms: Date.now() - started };
+   return { outcome, events, ms: Date.now() - started, dirs };
 }
 
 function alive(pid: number): boolean {
@@ -471,9 +473,11 @@ describe("runChild over a command", () => {
       // A source the child imports must come from a package it is installed in, never from a directory Publisher's own environment names.
       process.env.PYTHONPATH = "/ops/sources";
       process.env.HOME = "/home/fixture";
+      let dirs: RunDirs;
       try {
-         const { outcome } = await run();
-         expect(outcome).toEqual({ kind: "done" });
+         const done = await run();
+         expect(done.outcome).toEqual({ kind: "done" });
+         dirs = done.dirs;
       } finally {
          if (previous === undefined) delete process.env.PUBLISHER_TEST_LEAK;
          else process.env.PUBLISHER_TEST_LEAK = previous;
@@ -511,6 +515,7 @@ describe("runChild over a command", () => {
          runId: "run-1",
          protocol: 3,
          secrets: { api_key: "DLT_SECRET_0" },
+         staging: { dir: dirs.staging, maxBytes: 1 << 30 },
       });
    });
 

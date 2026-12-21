@@ -9,11 +9,11 @@
  */
 export function ownerAlive(
    pid: number,
-   mtimeMs: number,
+   mtimeMs: () => number,
    startedAtMs: number,
    ownPid: number = process.pid,
 ): boolean {
-   if (pid === ownPid) return mtimeMs >= startedAtMs;
+   if (pid === ownPid) return mtimeMs() >= startedAtMs;
    try {
       process.kill(pid, 0);
       return true;

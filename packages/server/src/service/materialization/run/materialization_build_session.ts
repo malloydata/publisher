@@ -243,7 +243,9 @@ export function removeStaleBuildDirs(
          if (owner === undefined) continue;
          const pid = Number(owner);
          try {
-            if (ownerAlive(pid, statSync(dir).mtimeMs, startedAtMs, ownPid)) {
+            if (
+               ownerAlive(pid, () => statSync(dir).mtimeMs, startedAtMs, ownPid)
+            ) {
                continue;
             }
             rmSync(dir, { recursive: true, force: true });

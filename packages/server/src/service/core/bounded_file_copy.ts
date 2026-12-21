@@ -66,7 +66,7 @@ export async function copyBoundedFile(
          }
       }
    } catch (error) {
-      // Closed first: Windows cannot delete a file that is still open.
+      // Closed first: on Windows an open handle can hold the unlink back.
       closed = true;
       await out.close().catch(() => undefined);
       await fs.promises.unlink(target).catch(() => undefined);
