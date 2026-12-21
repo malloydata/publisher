@@ -44,12 +44,15 @@ function childAvailable(): boolean {
       encoding: "utf8",
       timeout: 120_000,
    });
-   // No uv on this machine: nothing to say. uv present but the child will not start (offline, no cache) is worth saying; the dlt child contract job in CI is what fails then.
-   if (probe.error) return false;
    const started =
+      !probe.error &&
       probe.status === 0 &&
       probe.stdout.startsWith('{"type":"started","version":3}');
    if (!started) {
+      // CI's dlt child contract job sets this: a child that cannot start there is a failure, not a skip.
+      if (process.env.DLT_CONTRACT_REQUIRED === "1") {
+         throw new Error("`uv run` could not start the dlt child");
+      }
       console.warn(
          "child_dlt.spec.ts is skipped: `uv run` could not start the dlt child",
       );
