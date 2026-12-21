@@ -187,11 +187,18 @@
       ],
       "inputs": {},
       "doneCheck": "release gate marks on main's head 915dbeb8b1 (run 50700575476), or a maintainer waiver recorded",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "commit": "915dbeb8b1eb62e793f619b97b182fff4a34fb6b",
+        "run": "50700575476"
+      },
+      "evidence": [
+        "publisher/upgrade=success",
+        "publisher/main-thread=success",
+        "publisher/cross-platform=success (macOS and Windows green) \u2014 run 50700575476; no waiver needed"
+      ]
     },
     {
       "id": "announce",
@@ -202,11 +209,17 @@
         "issue": 2227
       },
       "doneCheck": "hold-release set; comment on #2227 that 0.28.4 releases in two hours unless held",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "comment": "https://github.com/malloydata/publisher/issues/2227#issuecomment-7898104746",
+        "releaseAfter": "2026-12-21T02:57Z"
+      },
+      "evidence": [
+        "hold-release set",
+        "announced 2026-12-21T00:55:36Z; maintainer-read line for #2883 at 37f97b9b85 (merged head confirmed)"
+      ]
     },
     {
       "id": "release",
