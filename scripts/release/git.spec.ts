@@ -206,6 +206,24 @@ describe("a patch line's release branch landing on main", () => {
   });
 });
 
+describe("git's subject for a merge into another branch", () => {
+  it("is a landing candidate, read through the same checks", () => {
+    const start = git("rev-parse", "HEAD");
+    releaseBranch("release/0.34", 431, "packages/server/src/n.ts");
+    fetched("release/0.34");
+    merge("Merge branch 'release/0.34' into main", "release/0.34");
+    expect(prs(start)).toEqual([431]);
+
+    // The same subject on a merge that fails a check stops a release path.
+    const next = git("rev-parse", "HEAD");
+    releaseBranch("release/0.35", 441, "packages/server/src/o.ts");
+    merge("Merge branch 'release/0.35' into main", "release/0.35");
+    expect(() => strict(() => commitsBetween(next, "HEAD", dir))).toThrow(
+      /names release\/0\.35 but is not its landing: origin\/release\/0\.35 is not fetched/,
+    );
+  });
+});
+
 describe("a merge that names a release branch but is not its landing", () => {
   it("P1: one whose second parent is already on main keeps its own changeset", () => {
     const start = git("rev-parse", "HEAD");

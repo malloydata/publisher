@@ -80,10 +80,11 @@ export function lastRelease(
 
 // A release branch lands on main as a merge commit (docs/release-process.md,
 // section 3): GitHub's "Merge pull request #N from malloydata/release/<x.y>" or
-// git's "Merge branch 'release/<x.y>'". Its PRs are squashes on the branch's own
+// git's "Merge branch 'release/<x.y>'" (with " into <branch>" when merged into
+// a branch other than main). Its PRs are squashes on the branch's own
 // first-parent line, not on main's.
 const LANDING_SUBJECT =
-  /^Merge (?:pull request #\d+ from malloydata\/(\S+)|branch '([^']+)')$/;
+  /^Merge (?:pull request #\d+ from malloydata\/(\S+)|branch '([^']+)'(?: into \S+)?)$/;
 
 const succeeds = (args, cwd) => {
   try {
@@ -115,8 +116,13 @@ function landingProblem(sha, parents, version, cwd) {
     merged = git(["merge-tree", "--write-tree", main, branch], cwd).split(
       "\n",
     )[0];
-  } catch {
-    return "its parents do not merge cleanly";
+  } catch (error) {
+    // Exit 1 is a conflict; anything else is git refusing the command, which
+    // a git older than 2.38 does for --write-tree.
+    if (error.status === 1) return "its parents do not merge cleanly";
+    throw new Error(
+      `release: cannot check ${sha} as a landing of release/${version}: \`git merge-tree --write-tree\` failed, and it needs git 2.38 or newer (${String(error.stderr ?? error.message).trim()})`,
+    );
   }
   if (merged !== git(["rev-parse", `${sha}^{tree}`], cwd).trim())
     return "its tree is not the clean merge of its parents";
