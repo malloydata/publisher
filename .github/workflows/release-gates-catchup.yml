@@ -33,7 +33,7 @@ name: Release gates catch-up
 
 on:
   schedule:
-    # Off the hour, clear of release.yml's hourly canary (:07).
+    # Off the hour.
     - cron: "37 * * * *"
   workflow_dispatch:
 

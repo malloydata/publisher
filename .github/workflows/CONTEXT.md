@@ -549,7 +549,7 @@ it is the merge base and not the tag.
   |---|---|
   | push to `main` | `push-comment` (the status comment on every PR in the push: queued, or ships nothing), `preview` (the "Next release" issue) |
   | schedule (`21 7 * * *` today) | `plan`, then `deprecation-gate`, then `stage-npm`, `stage-docker` and `stage-draft`, then `tag`, then `publish-npm`, `publish-docker`, `github-release` and `mark-release`, from the marks `release-gates.yml` left |
-  | hourly | `canary-plan`; then `canary-build` (no key), `canary-npm` (publishes, installs nothing) and `canary-image` (`docker-image.yml`); then `canary-image-tag` (moves the image's `canary` only when `canary-npm` gave npm's `canary` the same version), `canary-comment` and `mark-canary` (`publisher/canary`) |
+  | `workflow_dispatch` with `task=canary` | `canary-plan`; then `canary-build` (no key), `canary-npm` (publishes, installs nothing) and `canary-image` (`docker-image.yml`); then `canary-image-tag` (moves the image's `canary` only when `canary-npm` gave npm's `canary` the same version), `canary-comment` and `mark-canary` (`publisher/canary`) |
   | `workflow_dispatch` | `release` (the scheduled chain, now; with `skip_gates`, a repository admin releases `main`'s newest commit without its gate marks, and the notes say so; with `version`, a repository admin numbers the Publisher line by hand, checked by `overrideProblems` and recorded in the plan, the job summary and the tags' record; with `commit`, a repository admin releases that commit instead of the newest marked one, which `chooseCandidate` refuses unless it is on `main`'s first-parent line since the last release and carries every gate mark), `canary`, `abandon` (delete an unfinished release of which nothing shipped, so the next release moves past it), or `set-latest` (point the latest names at a finished release, and hold releases when that moves them back) |
 
 The release chain, in three phases: stage (nothing public), commit (the tags), publish (only what
@@ -706,7 +706,7 @@ No branch ruleset requires a mark, so a gate never holds up a merge.
 - **A floating name only moves forward,** except when `set-latest` moves it, on purpose. Canary runs do not wait for one another, and a release can
   be re-run after a newer one, so `publish-npm.mjs --forward-only` reads where the dist-tag points
   right before publishing, and publishes an older version under the `build` dist-tag instead. Two
-  runs racing through that check can leave `canary` one prerelease behind until the next hour. The
+  runs racing through that check can leave `canary` one prerelease behind until the next one is built. The
   Docker `latest` and `0.N` tags and GitHub's latest release follow `forward.mjs`: only a version
   newer than every `v` tag moves them. The image's `canary` follows npm's: `canary-image-tag` moves it
   only when `canary-npm` gave npm's `canary` the image's version, which `publish-npm.mjs` reports as
