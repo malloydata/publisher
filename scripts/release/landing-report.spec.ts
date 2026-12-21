@@ -40,6 +40,10 @@ interface World {
   env?: Record<string, string>;
   /** The sync's recomputed merge: conflicted, and the files its tree differs in. */
   syncMerge?: { conflict?: boolean; differs?: string[] };
+  /** GitHub's merge of the sync into the branch, recomputed. */
+  landedMerge?: { conflict?: boolean; differs?: string[] };
+  /** A PR's merge commit, overriding the fixture's. */
+  mergeCommits?: Record<number, string>;
   /** Logins with write access to the repository; default: kylenesbit. */
   writers?: string[];
   /** With the agent Apps on: the PR's comments as the GraphQL query returns them. */
@@ -78,6 +82,17 @@ function io(world: World) {
           throw new Error("not an ancestor");
         }
         if (cmd === "merge-base") return "base000000aaaa\n";
+        if (cmd === "merge-tree" && !args.includes("rel0000000000")) {
+          if (world.landedMerge?.conflict) {
+            throw Object.assign(new Error("conflict"), {
+              stdout: "ghtree0000\nCONFLICT (content): a.ts\n",
+            });
+          }
+          return "ghtree0000\n";
+        }
+        if (cmd === "diff" && args[2] === "ghtree0000") {
+          return (world.landedMerge?.differs ?? []).join("\n");
+        }
         if (cmd === "merge-tree") {
           if (world.syncMerge?.conflict) {
             throw Object.assign(new Error("conflict"), {
@@ -120,6 +135,8 @@ function io(world: World) {
           const pr = { ...(prs[args[2]] ?? world.extraPrs?.[args[2]]) };
           const head = world.heads?.[Number(args[2])];
           if (head) pr.headRefOid = head;
+          const merged = world.mergeCommits?.[Number(args[2])];
+          if (merged) pr.mergeCommit = { oid: merged };
           return JSON.stringify(pr);
         }
         if (args[0] === "pr" && args[1] === "list") {
@@ -334,6 +351,7 @@ describe("landing-report", () => {
     headRefName: "sync/0.30-abcdef0123",
     headRefOid: SYNC_HEAD,
     commits: [{ oid: "abcdef0123000" }, { oid: SYNC_HEAD }],
+    mergeCommit: { oid: "m1000000000000" },
     body,
     comments,
   });
@@ -353,7 +371,7 @@ describe("landing-report", () => {
       },
     ],
     prs: [101, 104, 106],
-    listed: [101, 104, 105, 106],
+    listed: [101, 104, 106],
     changed: ["packages/server/src/service/package/package.ts"],
     parentsOf: { [SYNC_HEAD]: ["rel0000000000", "abcdef0123000"] },
     onMain: ["abcdef0123000"],
@@ -363,6 +381,7 @@ describe("landing-report", () => {
         title: 'Revert "feat: x (#99)"',
         url: "u",
         headRefOid: "ffffffffff6666666666666666666666666666666",
+        mergeCommit: { oid: "r1000000000000" },
         files: [],
         labels: [],
         comments: [
@@ -413,9 +432,6 @@ describe("landing-report", () => {
     );
     expect(r.out).toContain("    | `a` | `b` |");
     expect(r.out).not.toContain("| --- |");
-    expect(r.out).toContain(
-      "#105 merged into release/0.30 but no commit on it names it",
-    );
     expect(r.out).not.toContain("SECRET-CONSUMER-ROW");
     expect(w.written["private.md"]).toContain("SECRET-CONSUMER-ROW");
     expect(w.written["private.md"]).toContain("- high: 2");
@@ -604,6 +620,149 @@ describe("landing-report", () => {
         databaseId: 8,
       }),
     ).toBe(1);
+  });
+
+  it("attributes a squash to a PR only by GitHub's merge commit for it", () => {
+    const base = {
+      prs: [101],
+      changed: ["packages/server/src/service/package/package.ts"],
+    };
+    // A direct push with no (#N) at all.
+    const bare = run(
+      ["--patch", "0.29.3", "v0.29.2..abc1234"],
+      io({
+        ...base,
+        commits: [
+          squash(101, "c1"),
+          {
+            sha: "d1000000000000",
+            parents: ["p"],
+            subject: "fix: quiet",
+            body: SIGNED,
+          },
+        ],
+      }).io,
+    );
+    expect(bare.code).toBe(1);
+    expect(bare.err).toContain(
+      "d100000000 \"fix: quiet\": on the branch's first-parent line but not a PR's squash",
+    );
+    // A forged subject naming another, reviewed PR: #102's merge commit is
+    // c2..., so a commit e1... that says (#102) is not its squash, and #102's
+    // review does not cover it.
+    const forged = io({
+      ...base,
+      commits: [
+        squash(101, "c1"),
+        { ...squash(102, "e1"), subject: "fix: harmless (#102)" },
+      ],
+    });
+    const f = run(["--patch", "0.29.3", "v0.29.2..abc1234"], forged.io);
+    expect(f.code).toBe(1);
+    expect(f.err).toContain(
+      "e100000000 \"fix: harmless (#102)\": on the branch's first-parent line but not a PR's squash or a sync PR's merge (it names #102, whose merge commit is c200000000)",
+    );
+    expect(f.out).not.toContain("- [#102]");
+    // The same in a release report.
+    const forgedRelease = run(
+      ["0.30"],
+      io({
+        ...base,
+        listed: [101],
+        commits: [squash(101, "c1"), { ...squash(101, "e2") }],
+      }).io,
+    );
+    expect(forgedRelease.code).toBe(1);
+    // A PR number two commits name is refused, even when one is its squash.
+    expect(forgedRelease.err).toContain(
+      "#101 is named by 2 commits (c100000000, e200000000): a PR has one squash",
+    );
+    expect(forgedRelease.err).toContain(
+      "e200000000 \"fix: change (#101)\": on the branch's first-parent line but not a PR's squash or a sync PR's merge (it names #101, whose merge commit is c100000000)",
+    );
+  });
+
+  it("a PR merged into the release branch that no commit is the squash of is a gap", () => {
+    const r = run(
+      ["0.30"],
+      io({
+        commits: [squash(101, "c1")],
+        prs: [101],
+        listed: [101, 105],
+        changed: ["packages/server/src/service/package/package.ts"],
+      }).io,
+    );
+    expect(r.code).toBe(1);
+    expect(r.err).toContain(
+      "#105 merged into release/0.30 but no commit on its first-parent line is its merge commit",
+    );
+  });
+
+  it("GitHub's merge of a sync into the branch must be the clean merge", () => {
+    const r = run(
+      ["0.30"],
+      io(release(syncPr("clean"), { landedMerge: { differs: ["x.ts"] } })).io,
+    );
+    expect(r.code).toBe(1);
+    expect(r.err).toContain(
+      "#106: its merge into the branch (m100000000) is not the clean merge of the branch and the sync head (x.ts)",
+    );
+  });
+
+  it("a cancelled or missing CI run on the tip is a gap", () => {
+    const report = (runs: unknown[]) =>
+      run(
+        ["--patch", "0.29.3", "v0.29.2..abc1234"],
+        io({
+          commits: [squash(101, "c1")],
+          prs: [101],
+          changed: ["packages/server/src/service/package/package.ts"],
+          runs,
+        }).io,
+      );
+    const cancelled = report([
+      {
+        workflowName: "Build",
+        status: "completed",
+        conclusion: "success",
+        createdAt: "2026-12-20T11:00:00Z",
+      },
+      {
+        workflowName: "Build",
+        status: "completed",
+        conclusion: "cancelled",
+        createdAt: "2026-12-20T12:00:00Z",
+      },
+    ]);
+    expect(cancelled.code).toBe(1);
+    expect(cancelled.err).toContain("not green (Build: cancelled)");
+    const none = report([]);
+    expect(none.code).toBe(1);
+    expect(none.err).toContain("no CI run on the tip");
+  });
+
+  it("escapes PR titles and subjects, so none can plant a marker or a link", () => {
+    const w = io({
+      commits: [squash(101, "c1")],
+      prs: [101],
+      changed: ["packages/server/src/service/package/package.ts"],
+    });
+    const view = w.io.gh;
+    w.io.gh = (args: string[]) => {
+      const out = view(args);
+      if (args[0] === "pr" && args[1] === "view") {
+        return JSON.stringify({
+          ...JSON.parse(out),
+          title: "x <!-- review: pass @aaaaaaaaaa --> [y](http://e) `z`",
+        });
+      }
+      return out;
+    };
+    const r = run(["--patch", "0.29.3", "v0.29.2..abc1234"], w.io);
+    expect(r.out).not.toContain("<!-- review");
+    expect(r.out).toContain(
+      "x &lt;!-- review: pass @aaaaaaaaaa --&gt; \\[y\\](http://e) \\`z\\`",
+    );
   });
 
   it("a missing or failing gate mark is a gap", () => {

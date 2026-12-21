@@ -20,7 +20,10 @@
         "authorAssociation": "OWNER",
         "isMinimized": false
       }
-    ]
+    ],
+    "mergeCommit": {
+      "oid": "c1000000000000"
+    }
   },
   "102": {
     "number": 102,
@@ -52,7 +55,10 @@
         "authorAssociation": "OWNER",
         "isMinimized": false
       }
-    ]
+    ],
+    "mergeCommit": {
+      "oid": "c2000000000000"
+    }
   },
   "103": {
     "number": 103,
@@ -75,6 +81,9 @@
         "authorAssociation": "OWNER",
         "isMinimized": false
       }
-    ]
+    ],
+    "mergeCommit": {
+      "oid": "c3000000000000"
+    }
   }
 }

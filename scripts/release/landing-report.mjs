@@ -40,11 +40,19 @@
 // sync from review; a clean one needs no review, and any other needs a
 // passing review marker at its head. The PR body is never read for this.
 //
+// A squash counts as a PR's only when GitHub's `mergeCommit` for the PR its
+// subject names is that very commit: the `(#N)` in a subject is a claim, and
+// the merge commit is the check, in both modes. A sync's own merge commit on
+// the branch (GitHub's) must also be the clean merge of its parents.
+//
 // Exit 1 lists the gaps: a PR without a passing review marker naming its
 // merged head, a security-path PR without a security-review marker naming it, a
-// conflicted sync without a review, a first-parent commit that is neither a
-// PR's squash nor a sync PR's merge, a commit without a DCO sign-off, a tip
-// whose latest CI is not green, or a gate mark missing or failing.
+// conflicted sync without a review, a sync whose merge into the branch is not
+// the clean merge, a first-parent commit that is neither a PR's squash (by its
+// merge commit) nor a sync PR's merge, a PR number two commits name, a PR
+// merged into the release branch that no commit is the squash of, a commit
+// without a DCO sign-off, a tip whose latest CI is not green, or a gate mark
+// missing or failing.
 // Otherwise exit 3 ("flagged for the maintainer") when anything is flagged,
 // and 0 ("nothing flagged") when nothing is. Either way the maintainer's read
 // is still recorded before a patch releases (docs/release-process.md, the
@@ -166,8 +174,54 @@ function parseLog(text) {
     });
 }
 
+/**
+ * Text from a PR title, commit subject or other outside source, made inert in
+ * Markdown: no HTML (so no `<!--` that could plant a marker), no link, code
+ * span or emphasis, no line break.
+ */
+export function mdText(s) {
+  const entity = { "<": "&lt;", ">": "&gt;", "&": "&amp;" };
+  return String(s ?? "")
+    .replace(/[\\`*_[\]<>&|]/g, (ch) => entity[ch] ?? `\\${ch}`)
+    .replace(/\s*[\r\n]+\s*/g, " ");
+}
+
 function json(io, args) {
   return JSON.parse(io.gh(args));
+}
+
+/**
+ * Whether `commit` is the clean merge of `ours` and `theirs`: `git merge-tree`
+ * has no conflict and its tree is the commit's. `differs` names the files
+ * the commit's tree differs in (or why it could not be recomputed).
+ */
+function cleanMerge(io, ours, theirs, commit) {
+  let tree = null;
+  let conflicted = false;
+  try {
+    tree = io
+      .git(["merge-tree", "--write-tree", ours, theirs])
+      .split("\n")[0]
+      .trim();
+  } catch (e) {
+    conflicted = true;
+    tree =
+      String(e.stdout ?? "")
+        .split("\n")[0]
+        .trim() || null;
+  }
+  if (!tree) {
+    return {
+      clean: false,
+      conflicted,
+      differs: ["(the merge could not be recomputed)"],
+    };
+  }
+  const differs = io
+    .git(["diff", "--name-only", tree, commit])
+    .split("\n")
+    .filter(Boolean);
+  return { clean: !conflicted && differs.length === 0, conflicted, differs };
 }
 
 /** Read everything the report needs. `io.git` and `io.gh` take an argument list and return stdout. */
@@ -243,13 +297,17 @@ export function collect(opts, io) {
     return permission.get(who);
   };
   const minor = releaseMinor(branch);
-  const numbers = [];
+  const squashes = [];
   const syncs = [];
   const unattributed = [];
+  const named = new Map();
+  const gapsFound = [];
   for (const c of firstParent) {
     const squash = /\(#(\d+)\)\s*$/.exec(c.subject);
     if (c.parents.length === 1 && squash) {
-      numbers.push(Number(squash[1]));
+      const n = Number(squash[1]);
+      named.set(n, [...(named.get(n) ?? []), c.sha]);
+      squashes.push({ n, commit: c });
       continue;
     }
     // A sync PR merged as a merge commit: its head branch is this release
@@ -260,7 +318,7 @@ export function collect(opts, io) {
     if (c.parents.length === 2 && merged) {
       const p = view(
         merged[1],
-        "number,title,url,headRefName,headRefOid,commits,body,comments",
+        "number,title,url,headRefName,headRefOid,commits,comments,mergeCommit",
       );
       const head = p.headRefOid;
       const headParents = io
@@ -276,6 +334,7 @@ export function collect(opts, io) {
         sync &&
         minor !== null &&
         sync.minor === minor &&
+        p.mergeCommit?.oid === c.sha &&
         c.parents[1] === head &&
         own.length === 1 &&
         own[0] === head &&
@@ -287,40 +346,23 @@ export function collect(opts, io) {
         // sync commit's parents; it is clean only when that merge has no
         // conflict and its tree is the sync commit's tree (the check
         // merge-when-green.mjs's syncMergeExtra makes before it merges one).
-        let autoTree = null;
-        let conflicted = false;
-        try {
-          autoTree = io
-            .git(["merge-tree", "--write-tree", headParents[1], second])
-            .split("\n")[0]
-            .trim();
-        } catch (e) {
-          conflicted = true;
-          autoTree =
-            String(e.stdout ?? "")
-              .split("\n")[0]
-              .trim() || null;
-        }
-        let resolved = [];
-        if (autoTree) {
-          resolved = io
-            .git(["diff", "--name-only", autoTree, head])
-            .split("\n")
-            .filter(Boolean);
-        }
-        if (conflicted && resolved.length === 0 && !autoTree) {
-          resolved = ["(the merge could not be recomputed)"];
-        }
+        const resolution = cleanMerge(io, headParents[1], second, head);
+        // GitHub's own merge of the sync into the branch: it too must be
+        // the clean merge of its parents, or the branch carries an edit no
+        // review saw.
+        const landed = cleanMerge(io, c.parents[0], c.parents[1], c.sha);
         syncs.push({
+          landedClean: landed.clean,
+          landedDiffers: landed.differs,
           number: p.number,
           title: p.title,
           url: p.url,
           head: p.headRefOid,
           mergeSha: c.sha,
           mainSha: second,
-          clean: !conflicted && resolved.length === 0,
-          conflicted,
-          resolved,
+          clean: resolution.clean,
+          conflicted: resolution.conflicted,
+          resolved: resolution.clean ? [] : resolution.differs,
           comments: commentsOf(p.number, p.comments),
         });
         continue;
@@ -328,7 +370,46 @@ export function collect(opts, io) {
     }
     unattributed.push(c);
   }
-  const notes = [];
+  for (const [n, shas] of named) {
+    if (shas.length > 1) {
+      gapsFound.push(
+        `#${n} is named by ${shas.length} commits (${shas.map(short).join(", ")}): a PR has one squash`,
+      );
+    }
+  }
+  const prs = [];
+  const viewed = new Map();
+  for (const { n, commit } of squashes) {
+    if (!viewed.has(n)) {
+      viewed.set(
+        n,
+        view(
+          n,
+          "number,title,url,headRefOid,files,labels,comments,mergeCommit",
+        ),
+      );
+    }
+    const p = viewed.get(n);
+    if (p.mergeCommit?.oid !== commit.sha) {
+      unattributed.push({
+        ...commit,
+        why: `names #${n}, whose merge commit is ${p.mergeCommit?.oid ? short(p.mergeCommit.oid) : "none"}`,
+      });
+      continue;
+    }
+    prs.push({
+      number: p.number,
+      title: p.title,
+      url: p.url,
+      head: p.headRefOid,
+      files: (p.files ?? []).map((f) => f.path),
+      labels: (p.labels ?? []).map((l) => l.name),
+      comments: commentsOf(p.number, p.comments),
+    });
+  }
+  // In patch mode every first-parent commit in the range must be some PR's
+  // squash by its merge commit (else it is unattributed), which is the same
+  // cross-check: a PR merged into main in the range is named, or a gap.
   if (!opts.patch) {
     const listed = json(io, [
       "pr",
@@ -345,33 +426,16 @@ export function collect(opts, io) {
       "number",
     ]).map((p) => p.number);
     for (const n of listed) {
-      if (!numbers.includes(n) && !syncs.some((x) => x.number === n)) {
-        notes.push(
-          `#${n} merged into ${branch} but no commit on it names it (squashed under another title, or reverted by a force-push)`,
-        );
-      }
-    }
-    for (const n of numbers) {
-      if (!listed.includes(n)) {
-        notes.push(
-          `#${n} is named by a commit but did not merge into ${branch}`,
+      if (
+        !prs.some((x) => x.number === n) &&
+        !syncs.some((x) => x.number === n)
+      ) {
+        gapsFound.push(
+          `#${n} merged into ${branch} but no commit on its first-parent line is its merge commit (squashed under another title, or dropped by a force-push)`,
         );
       }
     }
   }
-
-  const prs = numbers.map((n) => {
-    const p = view(n, "number,title,url,headRefOid,files,labels,comments");
-    return {
-      number: p.number,
-      title: p.title,
-      url: p.url,
-      head: p.headRefOid,
-      files: (p.files ?? []).map((f) => f.path),
-      labels: (p.labels ?? []).map((l) => l.name),
-      comments: commentsOf(p.number, p.comments),
-    };
-  });
 
   const changed = io
     .git(["diff", "--name-only", base, tip])
@@ -451,7 +515,7 @@ export function collect(opts, io) {
     env,
     canWrite,
     prs,
-    notes,
+    collectGaps: gapsFound,
     changed,
     migrations,
     changesets,
@@ -557,10 +621,19 @@ export function assess(data) {
       );
     }
   }
-  // Fail closed: every first-parent commit is a PR's squash or a sync PR's merge.
+  for (const x of syncs) {
+    if (!x.landedClean) {
+      gaps.push(
+        `#${x.number}: its merge into the branch (${short(x.mergeSha)}) is not the clean merge of the branch and the sync head (${x.landedDiffers.join(", ") || "it conflicts"})`,
+      );
+    }
+  }
+  gaps.push(...(data.collectGaps ?? []));
+  // Fail closed: every first-parent commit is a PR's squash (by GitHub's
+  // merge commit for it) or a sync PR's merge.
   for (const c of data.unattributed) {
     gaps.push(
-      `${short(c.sha)} "${c.subject}": on the branch's first-parent line but not a PR's squash or a sync PR's merge`,
+      `${short(c.sha)} "${c.subject}": on the branch's first-parent line but not a PR's squash or a sync PR's merge${c.why ? ` (it ${c.why})` : ""}`,
     );
   }
   for (const c of data.commits) {
@@ -605,7 +678,7 @@ export function assess(data) {
 }
 
 function prLine(pr) {
-  return `- [#${pr.number}](${pr.url}) ${pr.title} (head \`${short(pr.head)}\`)`;
+  return `- [#${pr.number}](${pr.url}) ${mdText(pr.title)} (head \`${short(pr.head)}\`)`;
 }
 
 /** A PR's review marker at its head: verdict, tier and the checks it names. */
@@ -641,7 +714,7 @@ export function renderMarkdown(r) {
     ),
     ...r.flagged.migrations.map((m) => `- Migration: \`${m}\``),
     ...r.flagged.infra.map((f) => `- Infrastructure: \`${f}\``),
-    ...r.flagged.exceptions.map((e) => `- Named exception: ${e}`),
+    ...r.flagged.exceptions.map((e) => `- Named exception: ${mdText(e)}`),
   ];
   const out = [
     title,
@@ -654,7 +727,7 @@ export function renderMarkdown(r) {
     "",
   ];
   if (r.gaps.length) {
-    out.push("## Gaps", "", list(r.gaps.map((g) => `- ${g}`)), "");
+    out.push("## Gaps", "", list(r.gaps.map((g) => `- ${mdText(g)}`)), "");
   }
   out.push(
     "## 1. Security-path PRs",
@@ -686,7 +759,9 @@ export function renderMarkdown(r) {
     "## 4. Reverts and fix-forwards",
     "",
     list([
-      ...r.reverts.map((c) => `- Revert \`${short(c.sha)}\`: ${c.subject}`),
+      ...r.reverts.map(
+        (c) => `- Revert \`${short(c.sha)}\`: ${mdText(c.subject)}`,
+      ),
       ...r.fixForwards.map((p) => `- Fix-forward: ${prLine(p).slice(2)}`),
       ...r.syncs.map(
         (x) =>
@@ -705,7 +780,9 @@ export function renderMarkdown(r) {
     "## 6. Changesets and upgrade rows",
     "",
     list(
-      r.changesets.map((c) => `- \`${c.file}\` (${c.level}): ${c.note}`),
+      r.changesets.map(
+        (c) => `- \`${c.file}\` (${c.level}): ${mdText(c.note)}`,
+      ),
       "- No changesets.",
     ),
     "",
@@ -729,9 +806,6 @@ export function renderMarkdown(r) {
     list(Object.entries(r.marks).map(([g, s]) => `- \`${g}\`: ${s}`)),
     "",
   );
-  if (r.notes.length) {
-    out.push("## Notes", "", list(r.notes.map((n) => `- ${n}`)), "");
-  }
   return out.join("\n");
 }
 
@@ -820,8 +894,8 @@ export function run(argv, io) {
             clean: x.clean,
             resolved: x.resolved,
             reviewed: x.reviewed,
+            landedClean: x.landedClean,
           })),
-          notes: report.notes,
         },
         null,
         2,

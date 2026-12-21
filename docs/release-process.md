@@ -219,6 +219,14 @@ follow the base's highest, updating each file's `id`, its name, `index.ts` and `
 refuses to move one a `v*` tag holds. Its `--check` form runs in `bun run test:drift`, so a shared or
 skipped number fails locally and in the lint job.
 
+It does not stage or commit, and nothing is pushed to the release branch directly: every
+first-parent commit there must be a PR's squash or a sync's merge, or the landing report fails. A
+renumber after a PR merges goes out as its own PR into `release/<minor>` (one signed-off commit,
+reviewed like any PR, at the high tier because migrations are a security path), and merges before
+the next PR that adds a migration. A renumber after `main` is merged in joins the sync's merge
+commit (`sync-release-branch.mjs` does this), which makes that sync differ from the clean merge, so
+its PR needs the review of a resolution.
+
 **The `release-branches` ruleset** (id 30069080, on `refs/heads/release/*`) requires the `DCO` check
 only. Its other required checks (`Lint and check formatting`, `npx test`, `Typecheck`,
 `Cross Platform Tests / Platform: (ubuntu-latest)`, `Docker smoke test`,
@@ -543,10 +551,14 @@ the merge guard's markers (`markers.mjs`), from the same authors: a PR needs a p
 for this branch's minor and its shape (one commit of its own, a merge whose second parent is that
 main commit), and is clean when `git merge-tree` of its two parents gives its tree, the same check
 `merge-when-green.mjs` makes before it exempts one; the PR body is never read for this. A clean sync
-needs no review; any other needs a passing review marker at its head. The report exits 1 listing the
-gaps (a PR without its markers, a sync with an unreviewed resolution, a first-parent commit that is
-neither a PR's squash nor a sync's merge, a commit without a DCO sign-off, a tip whose latest CI is
-not green, a gate mark missing or failing); otherwise 3 (`flagged for the maintainer`) when anything
+needs no review; any other needs a passing review marker at its head. A commit is a PR's squash
+only when GitHub's merge commit for the PR its subject names (`(#N)`) is that commit; the subject
+alone is a claim. PR titles and commit subjects are escaped in the output, so none can plant a marker. The
+report exits 1 listing the gaps (a PR without its markers, a sync with an unreviewed resolution, a
+sync whose merge into the branch is not the clean merge, a first-parent commit that is neither a
+PR's squash nor a sync's merge, a PR number two commits name, a PR merged into the release branch
+that no first-parent commit is the squash of, a commit without a DCO sign-off, a tip whose latest
+CI is not green, a gate mark missing or failing); otherwise 3 (`flagged for the maintainer`) when anything
 is flagged and 0 (`nothing flagged`) when nothing is. The output is public. `--private-out <path>`
 writes a private appendix, the consumer rows (`--consumer-rows <path>`) and scan counts, to a local
 file only, never to GitHub.
@@ -690,10 +702,14 @@ once, labels the issue `needs-info`, and closes it after 14 days without a reply
    `origin/main` into it with `git merge --no-ff` (never a rebase), runs
    `renumber-migrations.mjs --base origin/main`, `bun run test:drift` and `bun run typecheck`,
    pushes with an explicit refspec, and opens a PR into `release/<minor>` titled `chore(release):
-merge main (<patch version>) into release/<minor>`. A clean merge's PR is marked "clean merge, no
-   review needed". On a conflict the script stops (exit 4) and leaves the conflicted merge in the
-   working tree; the agent resolves and stages it and runs the script again with `--finish`, and
-   that PR lists the resolved files, marked "independent review of the resolutions required". The
+merge main (<patch version>) into release/<minor>`. The body says what the gates will: it is
+   marked "clean merge, no review needed" only when the merge commit is the clean merge of its
+   parents (`git merge-tree`); otherwise (a renumber, a resolution) it is marked "independent
+   review of the resolutions required" and lists every file the commit differs from that merge in
+   (`git diff <merge-tree> HEAD`). On a conflict the script stops (exit 4) and leaves the
+   conflicted merge in the working tree; the agent resolves and stages it and runs the script again
+   with `--finish`, which refuses unless `MERGE_HEAD` is still the main commit the sync started
+   from, and that PR also lists the conflicted files. The
    step is done with the PR's number (`ledger.mjs done sync-release-branch --pr <n>`). The script
    refuses to start while the repository's `allow_merge_commit` setting is off, and its branch has
    no upstream. A fix to a sync goes in the merge commit itself, amended before the first push

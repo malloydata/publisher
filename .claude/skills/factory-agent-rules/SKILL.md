@@ -18,8 +18,9 @@ name the blocked step in your report.
 - **Work only in a scratch worktree.** Make one under your scratchpad, never in the maintainer's
   checkout: `git worktree add -b <branch> --no-track <dir> origin/<base>`. `--no-track` matters:
   a branch that tracks `origin/main` can push to `main`.
-- **Bootstrap it** before running anything: `scripts/dev/worktree-bootstrap.sh`. It installs the
-  dependencies, the generated types and the clone's pre-push checks.
+- **Bootstrap it** before running anything: `scripts/dev/worktree-bootstrap.sh --pre-push`. It
+  installs the dependencies and the generated types, and `--pre-push` opts this worktree alone in to
+  the pre-push checks (never the clone's shared hooks).
 - **Never `git stash`.** The stash is shared by every worktree of the clone, including the
   maintainer's; pop the wrong entry and their work is gone. Use a temporary commit or a patch file.
 - **Base on `main`.** Do not stack a draft on an unmerged release PR unless the code cannot compile

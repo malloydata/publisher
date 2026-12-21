@@ -16,11 +16,12 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-// install-pre-push.sh writes a shim into the clone's hooks directory that runs
-// the pushing worktree's own scripts/dev/pre-push.sh. These run both scripts
-// in a scratch repository: the install is idempotent, shared by worktrees,
-// never clobbers a hook it did not write, and the checks skip when asked to
-// and when a push only deletes refs. They never run the real suites.
+// install-pre-push.sh opts one worktree in: a shim under its own git dir,
+// named by a worktree-level core.hooksPath, that runs the pushing worktree's
+// scripts/dev/pre-push.sh. These run both scripts in a scratch repository: the
+// install is idempotent, touches no other worktree and never the shared hooks
+// directory, and the checks skip when asked to and when a push only deletes
+// refs. They never run the real suites.
 
 const INSTALL = path.join(import.meta.dir, "install-pre-push.sh");
 const PRE_PUSH = path.join(import.meta.dir, "pre-push.sh");
@@ -67,46 +68,76 @@ function repo(): string {
   return dir;
 }
 
-const hookOf = (dir: string) => path.join(dir, ".git", "hooks", "pre-push");
+const git = (dir: string, ...args: string[]) =>
+  run("git", args, dir).out.trim();
+const hookOf = (dir: string) =>
+  path.join(
+    git(dir, "rev-parse", "--absolute-git-dir"),
+    "publisher-hooks",
+    "pre-push",
+  );
+const sharedHook = (dir: string) => path.join(dir, ".git", "hooks", "pre-push");
 
 describe.skipIf(process.platform === "win32")("install-pre-push.sh", () => {
-  it("installs an executable shim, and a second run changes nothing", () => {
+  it("opts this worktree in through its own core.hooksPath, and a second run changes nothing", () => {
     const dir = repo();
     expect(run("bash", [INSTALL], dir).code).toBe(0);
     const hook = hookOf(dir);
     const text = readFileSync(hook, "utf8");
     expect(text).toContain(MARKER);
     expect(statSync(hook).mode & 0o111).not.toBe(0);
+    expect(git(dir, "config", "--worktree", "--get", "core.hooksPath")).toBe(
+      path.dirname(hook),
+    );
+    // Never the shared hooks directory.
+    expect(existsSync(sharedHook(dir))).toBe(false);
     const again = run("bash", [INSTALL], dir);
     expect(again.code).toBe(0);
     expect(again.out).toContain("is current");
     expect(readFileSync(hook, "utf8")).toBe(text);
   });
 
-  it("installs into the shared hooks directory from a linked worktree", () => {
+  it("from a linked worktree, opts in that worktree only", () => {
     const dir = repo();
     const wt = path.join(dir, "..", `${path.basename(dir)}-wt`);
     run("git", ["worktree", "add", "-q", "-b", "side", wt], dir);
     expect(run("bash", [INSTALL], wt).code).toBe(0);
-    expect(readFileSync(hookOf(dir), "utf8")).toContain(MARKER);
+    expect(readFileSync(hookOf(wt), "utf8")).toContain(MARKER);
+    expect(existsSync(sharedHook(dir))).toBe(false);
+    // The main checkout runs no hook.
+    expect(
+      run("git", ["config", "--get", "core.hooksPath"], dir).out.trim(),
+    ).toBe("");
   });
 
-  it("leaves a hook it did not write alone, even on --uninstall", () => {
+  it("leaves a worktree's own core.hooksPath alone", () => {
     const dir = repo();
-    const hook = hookOf(dir);
-    writeFileSync(hook, "#!/bin/sh\necho mine\n");
+    git(dir, "config", "extensions.worktreeConfig", "true");
+    git(dir, "config", "--worktree", "core.hooksPath", "/elsewhere");
     const r = run("bash", [INSTALL], dir);
     expect(r.code).toBe(0);
     expect(r.out).toContain("left alone");
-    expect(run("bash", [INSTALL, "--uninstall"], dir).code).toBe(0);
-    expect(readFileSync(hook, "utf8")).toBe("#!/bin/sh\necho mine\n");
+    expect(git(dir, "config", "--worktree", "--get", "core.hooksPath")).toBe(
+      "/elsewhere",
+    );
   });
 
-  it("removes its own hook on --uninstall", () => {
+  it("--uninstall opts out, and removes an older shared shim but no other hook", () => {
     const dir = repo();
     run("bash", [INSTALL], dir);
+    mkdirSync(path.dirname(sharedHook(dir)), { recursive: true });
+    writeFileSync(sharedHook(dir), `#!/bin/sh\n${MARKER}\n`);
     expect(run("bash", [INSTALL, "--uninstall"], dir).code).toBe(0);
     expect(existsSync(hookOf(dir))).toBe(false);
+    expect(existsSync(sharedHook(dir))).toBe(false);
+    expect(
+      run("git", ["config", "--worktree", "--get", "core.hooksPath"], dir).code,
+    ).not.toBe(0);
+    writeFileSync(sharedHook(dir), "#!/bin/sh\necho mine\n");
+    expect(run("bash", [INSTALL, "--uninstall"], dir).code).toBe(0);
+    expect(readFileSync(sharedHook(dir), "utf8")).toBe(
+      "#!/bin/sh\necho mine\n",
+    );
   });
 
   it("the shim runs the worktree's pre-push.sh with git's stdin, and is a no-op without one", () => {

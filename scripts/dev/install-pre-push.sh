@@ -2,19 +2,27 @@
 # Copyright (c) Credible Data Inc.
 # SPDX-License-Identifier: MIT
 
-# Installs the pre-push hook that runs scripts/dev/pre-push.sh (test:scripts,
-# and prettier on changed packages/ TypeScript) before every push.
+# Opts this worktree in to the pre-push hook that runs scripts/dev/pre-push.sh
+# (test:scripts, test:drift and prettier on changed packages/ TypeScript)
+# before every push from it.
 #
-#   scripts/dev/install-pre-push.sh              install, or confirm installed
-#   scripts/dev/install-pre-push.sh --uninstall  remove it
+#   scripts/dev/install-pre-push.sh              opt this worktree in
+#   scripts/dev/install-pre-push.sh --uninstall  opt it out again
 #
-# The hook goes in the repository's hooks directory (`git rev-parse --git-path
-# hooks`, which honours core.hooksPath), so every worktree of the clone shares
-# it. It is a small shim that runs the pushing worktree's own pre-push.sh, and
-# does nothing in a worktree without one (an older branch, release-state/*).
-# Idempotent. A hook it did not write is left alone and reported.
+# Per worktree, never the clone: the hook goes in a directory under this
+# worktree's own git dir (`git rev-parse --absolute-git-dir`/publisher-hooks),
+# and `core.hooksPath` points at it in this worktree's config only (`git config
+# --worktree`, which needs `extensions.worktreeConfig`; the script turns that
+# on). The shared `.git/hooks` is never written, so other worktrees and the
+# maintainer's checkout are untouched. A worktree that already sets its own
+# core.hooksPath, or a clone with a shared one, is left alone and reported.
 #
-# To skip the checks for one push: SKIP_PREPUSH=1 git push ...
+# --uninstall also removes a shim an older version of this script wrote into
+# the shared hooks directory (it carries the marker line below; a hook without
+# it is never touched).
+#
+# Nothing runs this for you: worktree-bootstrap.sh installs it only when given
+# --pre-push. To skip the checks for one push: SKIP_PREPUSH=1 git push ...
 
 set -euo pipefail
 
@@ -24,38 +32,55 @@ uninstall=0
 for arg in "$@"; do
   case "$arg" in
     --uninstall) uninstall=1 ;;
-    -h | --help) sed -n '/^# Installs/,/^set /{/^set /!p;}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h | --help) sed -n '/^# Opts/,/^set /{/^set /!p;}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "install-pre-push: unknown argument $arg" >&2; exit 2 ;;
   esac
 done
 
-# --git-path is relative to the current directory on git before 2.31.
-hooks=$(git rev-parse --git-path hooks)
-case "$hooks" in
-  /*) ;;
-  *) hooks="$PWD/$hooks" ;;
-esac
-hook="$hooks/pre-push"
+dir="$(git rev-parse --absolute-git-dir)/publisher-hooks"
+hook="$dir/pre-push"
 
-ours() { [ -f "$hook" ] && grep -qxF "$MARKER" "$hook"; }
+worktree_path() {
+  # Only this worktree's own setting; empty when unset or when the extension is off.
+  if [ "$(git config --bool --get extensions.worktreeConfig || true)" = "true" ]; then
+    git config --worktree --get core.hooksPath || true
+  fi
+}
 
 if [ "$uninstall" = 1 ]; then
-  if ours; then
+  if [ "$(worktree_path)" = "$dir" ]; then
+    git config --worktree --unset core.hooksPath
+    echo "install-pre-push: this worktree no longer runs the pre-push checks"
+  fi
+  if [ -f "$hook" ] && grep -qxF "$MARKER" "$hook"; then
     rm -f "$hook"
-    echo "install-pre-push: removed $hook"
-  elif [ -e "$hook" ]; then
-    echo "install-pre-push: $hook was not installed by this script; left alone" >&2
+    rmdir "$dir" 2> /dev/null || true
+  fi
+  # A shim an older version installed into the shared hooks directory.
+  shared="$(git rev-parse --git-common-dir)"
+  case "$shared" in
+    /*) ;;
+    *) shared="$PWD/$shared" ;;
+  esac
+  legacy="$shared/hooks/pre-push"
+  if [ -f "$legacy" ] && grep -qxF "$MARKER" "$legacy"; then
+    rm -f "$legacy"
+    echo "install-pre-push: removed the shared $legacy an older version installed"
   fi
   exit 0
 fi
 
-if [ -e "$hook" ] && ! ours; then
-  echo "install-pre-push: $hook exists and was not installed by this script; left alone." >&2
-  echo "install-pre-push: to run the checks from it, make its last line: exec \"\$(git rev-parse --show-toplevel)/scripts/dev/pre-push.sh\" \"\$@\" (it reads git's stdin)" >&2
+current=$(worktree_path)
+if [ -n "$current" ] && [ "$current" != "$dir" ]; then
+  echo "install-pre-push: this worktree already sets core.hooksPath=$current; left alone." >&2
+  exit 0
+fi
+if [ -z "$current" ] && git config --get core.hooksPath > /dev/null; then
+  echo "install-pre-push: the clone sets core.hooksPath=$(git config --get core.hooksPath), whose hooks this would bypass in this worktree; left alone." >&2
   exit 0
 fi
 
-mkdir -p "$hooks"
+mkdir -p "$dir"
 tmp="$hook.tmp.$$"
 cat > "$tmp" << EOF
 #!/bin/sh
@@ -66,10 +91,12 @@ check="\$(git rev-parse --show-toplevel)/scripts/dev/pre-push.sh"
 exec "\$check" "\$@"
 EOF
 chmod +x "$tmp"
-if [ -f "$hook" ] && cmp -s "$tmp" "$hook"; then
+if [ -f "$hook" ] && cmp -s "$tmp" "$hook" && [ "$current" = "$dir" ]; then
   rm -f "$tmp"
   echo "install-pre-push: $hook is current"
-else
-  mv "$tmp" "$hook"
-  echo "install-pre-push: installed $hook (SKIP_PREPUSH=1 skips it for one push)"
+  exit 0
 fi
+mv "$tmp" "$hook"
+git config extensions.worktreeConfig true
+git config --worktree core.hooksPath "$dir"
+echo "install-pre-push: this worktree runs $hook before a push (SKIP_PREPUSH=1 skips it for one push)"

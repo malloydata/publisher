@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { CLEAN, RESOLVED, run } from "./sync-release-branch.mjs";
+import { CLEAN, prBody, RESOLVED, run } from "./sync-release-branch.mjs";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -141,10 +141,23 @@ describe("sync-release-branch", () => {
     expect(elsewhere.message).toContain(
       `the sync in progress is on sync/other, but HEAD is ${state.branch}`,
     );
+    // And finishing a merge of another main commit than the sync's.
+    writeFileSync(
+      statePath,
+      JSON.stringify({ ...state, mainSha: "0".repeat(40) }),
+    );
+    const otherMain = run(["0.30", "--finish"], r.io);
+    expect(otherMain.code).toBe(2);
+    expect(otherMain.message).toContain(
+      "the merge in progress is not of main at 0000000000",
+    );
     writeFileSync(statePath, JSON.stringify(state));
 
     writeFileSync(path.join(r.work, "a.txt"), "one\nPATCH\nRELEASE\nthree\n");
     r.git(r.work, "add", "a.txt");
+    // A staged edit to a file that did not conflict is listed too.
+    writeFileSync(path.join(r.work, "extra.txt"), "slipped in\n");
+    r.git(r.work, "add", "extra.txt");
     const finished = run(["0.30", "--finish"], r.io);
     expect(finished.message).toContain(RESOLVED);
     expect(finished.code).toBe(0);
@@ -159,11 +172,34 @@ describe("sync-release-branch", () => {
     const body = r.flag(r.ghCalls[0], "--body");
     expect(body).toContain(`**${RESOLVED}.**`);
     expect(body).toContain("conflicts: `a.txt`");
+    expect(body).toContain("edited: `a.txt`, `extra.txt`");
     // One commit of its own: the merge, its first parent the release branch.
     expect(r.git(r.origin, "rev-parse", `${pushed}^1`)).toBe(
       r.git(r.origin, "rev-parse", "release/0.30"),
     );
     expect(body).not.toContain(CLEAN);
+  });
+
+  it("marks a body clean only when the commit is the clean merge: a renumber needs a review", () => {
+    const args = {
+      minor: "0.30",
+      version: "0.29.3",
+      mainSha: "abcdef0123456789",
+      resolved: [],
+    };
+    const clean = prBody({ ...args, edited: [], renumbered: [] });
+    expect(clean).toContain(`**${CLEAN}.**`);
+    const renumbered = prBody({
+      ...args,
+      edited: ["packages/server/src/storage/migrations/0035_x.ts"],
+      renumbered: ["renumbered 0034_x -> 0035_x"],
+    });
+    expect(renumbered).not.toContain(CLEAN);
+    expect(renumbered).toContain(`**${RESOLVED}.**`);
+    expect(renumbered).toContain(
+      "edited: `packages/server/src/storage/migrations/0035_x.ts`",
+    );
+    expect(renumbered).not.toContain("conflicts:");
   });
 
   it("refuses loudly when the repository does not allow merge commits", () => {

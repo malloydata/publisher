@@ -17,14 +17,20 @@
 // merge commit, so the PR has one commit of its own: a merge whose second
 // parent is main. Then `bun run test:drift` and `bun run typecheck`, a push
 // with an explicit refspec, and a PR into `release/<minor>` titled
-// `chore(release): merge main (<version>) into release/<minor>`, its body
-// marked "clean merge, no review needed".
+// `chore(release): merge main (<version>) into release/<minor>`.
+//
+// The body says what the gates will: it is marked "clean merge, no review
+// needed" only when the commit's tree is the clean merge of its parents
+// (`git merge-tree`, the check merge-when-green.mjs and landing-report.mjs
+// make). Otherwise, after a renumber or a resolution, it is marked
+// "independent review of the resolutions required" and lists every file the
+// commit differs from that merge in (`git diff <merge-tree> HEAD`).
 //
 // On a conflict it stops (exit 4) and leaves the conflicted merge in the
 // working tree. The agent resolves it, stages the files, and runs `--finish`
-// on the sync branch, which renumbers, commits the merge and goes on as above;
-// that PR's body lists the resolved files on a `conflicts:` line, marked
-// "independent review of the resolutions required".
+// on the sync branch, which checks that MERGE_HEAD is still the main commit
+// the sync started from, renumbers, commits the merge and goes on as above;
+// that PR's body also lists the conflicted files on a `conflicts:` line.
 //
 // `--version` defaults to the newest `v*` tag on `origin/main`. `--dry-run`
 // reports whether the merge is clean (`git merge-tree`) and changes nothing.
@@ -73,19 +79,38 @@ export function prTitle(minor, version) {
   return `chore(release): merge main (${version}) into release/${minor}`;
 }
 
-export function prBody({ minor, version, mainSha, resolved, renumbered }) {
+/**
+ * `resolved`: the files that conflicted. `edited`: every file the merge
+ * commit differs from the clean merge of its parents in (`git diff
+ * <merge-tree> HEAD`): the resolutions, any other staged edit, and a
+ * renumber. Clean only when `edited` is empty, as the gates decide.
+ */
+export function prBody({
+  minor,
+  version,
+  mainSha,
+  resolved,
+  edited,
+  renumbered,
+}) {
   const lines = [
     `Merges \`main\` at \`${mainSha.slice(0, 10)}\` (${version}) into \`release/${minor}\`, with \`git merge --no-ff\`.`,
     "",
   ];
-  if (resolved.length === 0) {
+  if (edited.length === 0) {
     lines.push(`**${CLEAN}.**`);
   } else {
     lines.push(
-      `**${RESOLVED}.** The merge conflicted; these files were resolved by hand, and only the resolutions need the review:`,
+      `**${RESOLVED}.** ${resolved.length ? "The merge conflicted. " : ""}The merge commit is not the clean merge of its parents; it differs from \`git merge-tree\` of them in these files, and only these need the review:`,
       "",
-      `conflicts: ${resolved.map((f) => `\`${f}\``).join(", ")}`,
+      `edited: ${edited.map((f) => `\`${f}\``).join(", ")}`,
     );
+    if (resolved.length) {
+      lines.push(
+        "",
+        `conflicts: ${resolved.map((f) => `\`${f}\``).join(", ")}`,
+      );
+    }
   }
   lines.push(
     "",
@@ -162,6 +187,20 @@ export function run(argv, io) {
         return {
           code: 2,
           message: `the sync in progress is on ${state.branch}, but HEAD is ${current || "detached"}; check out ${state.branch} first`,
+        };
+      }
+      // The merge in progress must still be of the main commit the sync
+      // branch is named for, not one restarted against another.
+      const mergeHead = io.sh("git", [
+        "rev-parse",
+        "-q",
+        "--verify",
+        "MERGE_HEAD",
+      ]);
+      if (mergeHead.status !== 0 || mergeHead.stdout.trim() !== state.mainSha) {
+        return {
+          code: 2,
+          message: `the merge in progress is not of main at ${state.mainSha.slice(0, 10)} (MERGE_HEAD is ${mergeHead.stdout.trim().slice(0, 10) || "missing"}); abort it and start the sync again`,
         };
       }
       const unmerged = git("diff", "--name-only", "--diff-filter=U");
@@ -265,6 +304,22 @@ export function run(argv, io) {
       "-m",
       prTitle(opts.minor, state.version),
     );
+    // What the gates will see: the commit against the clean merge of its
+    // parents. Exit 1 from merge-tree is a conflict; its first line is
+    // still the tree, with the conflict markers in it.
+    const auto = io.sh("git", [
+      "merge-tree",
+      "--write-tree",
+      "HEAD^1",
+      "HEAD^2",
+    ]);
+    const autoTree = auto.stdout.split("\n")[0].trim();
+    if (auto.status > 1 || !autoTree) {
+      throw new Error(`git merge-tree HEAD^1 HEAD^2: ${auto.stderr}`);
+    }
+    const edited = git("diff", "--name-only", autoTree, "HEAD")
+      .split("\n")
+      .filter(Boolean);
     for (const [cmd, args] of io.checks ?? DEFAULT_CHECKS) {
       log(`running ${cmd} ${args.join(" ")}`);
       const r = io.sh(cmd, args);
@@ -287,12 +342,12 @@ export function run(argv, io) {
         "--title",
         prTitle(opts.minor, state.version),
         "--body",
-        prBody({ ...state, renumbered }),
+        prBody({ ...state, edited, renumbered }),
       ])
       .trim();
     return {
       code: 0,
-      message: `${state.resolved.length ? RESOLVED : CLEAN}: ${url}`,
+      message: `${edited.length ? RESOLVED : CLEAN}: ${url}`,
       url,
     };
   } catch (e) {

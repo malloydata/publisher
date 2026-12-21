@@ -134,6 +134,7 @@ export const SECURITY_PATHS = [
   "/.claude/skills/security-review/", // the security reviewer's brief
   "/scripts/release/landing-report.mjs", // what the maintainer reads at landing
   "/scripts/release/sync-release-branch.mjs", // merges main into a release branch
+  "/scripts/release/renumber-migrations.mjs", // rewrites migrations on a sync
 ];
 
 /**
