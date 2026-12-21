@@ -81,7 +81,12 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { releaseMinor } from "./markers.mjs";
-import { ghRun, isGitTransient, isTransient, TransientError } from "./required-checks.mjs";
+import {
+  ghRun,
+  isGitTransient,
+  isTransient,
+  TransientError,
+} from "./required-checks.mjs";
 import { fromCheckRun, fromStatus, newestByName } from "./watch-ci.mjs";
 
 /** Minutes from the culprit being named in which a fix-forward PR may land, before the revert. */
@@ -99,8 +104,17 @@ export const FLAKE_LABEL = "ci:flake";
 /** The label of a fix-forward or revert PR: the one kind that merges into a red branch. */
 export const FIX_LABEL = "branch-fix";
 
-/** Checks that never decide the branch's state. */
-export const IGNORED = [/coderabbit/i, /\(not required\)/i];
+/**
+ * Checks that never decide the branch's state. The landing dry run
+ * (landing-dry-run.yml) is advisory: it fails only on a conflict with main,
+ * which no revert on the branch fixes, so neither the watcher nor
+ * merge-when-green.mjs reads it.
+ */
+export const IGNORED = [
+  /coderabbit/i,
+  /\(not required\)/i,
+  /^Landing dry run$/,
+];
 
 /** Check conclusions that are no verdict: a coalesced run dropped, a job not run. */
 const NO_VERDICT = new Set(["cancelled", "skipped"]);
@@ -178,7 +192,9 @@ function rethrowOutage(error) {
 export function defaultGh(args, run = ghRun) {
   const r = run(args);
   if (isTransient(r))
-    throw new TransientError(`gh ${args.slice(0, 2).join(" ")}: ${r.stderr.trim().split("\n").pop()}`);
+    throw new TransientError(
+      `gh ${args.slice(0, 2).join(" ")}: ${r.stderr.trim().split("\n").pop()}`,
+    );
   if (r.status !== 0)
     throw new Error(`gh ${args.join(" ")}: ${(r.stderr ?? "").trim()}`);
   return r.stdout;
@@ -642,7 +658,9 @@ export function defaultGit(dir, spawn = spawnSync) {
   return (args) => {
     const r = spawn("git", ["-C", dir, ...args], { encoding: "utf8" });
     if (isGitTransient(r))
-      throw new TransientError(`git ${args[0]}: ${(r.stderr ?? "").trim().split("\n").pop()}`);
+      throw new TransientError(
+        `git ${args[0]}: ${(r.stderr ?? "").trim().split("\n").pop()}`,
+      );
     if (r.status !== 0)
       throw new Error(`git ${args.join(" ")}: ${(r.stderr ?? "").trim()}`);
     return r.stdout;

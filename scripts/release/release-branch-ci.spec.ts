@@ -218,3 +218,68 @@ describe("release branch CI", () => {
     );
   });
 });
+
+// The landing dry run (docs/release-process.md, "The landing dry run"): on each
+// push to a release branch, the landing report against main, reading the
+// branch's own runs and gate record; it runs no suite and dispatches nothing.
+describe("the landing dry run", () => {
+  type Step = { name?: string; run?: string; uses?: string };
+  const dry = Bun.YAML.parse(
+    readFileSync(path.join(WORKFLOWS, "landing-dry-run.yml"), "utf8"),
+  ) as {
+    concurrency: { group: string; "cancel-in-progress": unknown };
+    jobs: Record<
+      string,
+      { name: string; permissions: Record<string, string>; steps: Step[] }
+    >;
+  };
+
+  it("runs on each push to a release branch, a minor's or a patch line's, and nothing else", () => {
+    expect(on("landing-dry-run.yml")).toEqual({
+      push: { branches: ["release/[0-9]*"] },
+    });
+  });
+
+  it("keeps one group per branch and never cancels a started run", () => {
+    expect(dry.concurrency).toEqual({
+      group: "landing-dry-run-${{ github.ref_name }}",
+      "cancel-in-progress": false,
+    });
+  });
+
+  it("runs only the report: no suite, no gate dispatch, no write permission", () => {
+    expect(Object.keys(dry.jobs)).toEqual(["report"]);
+    const job = dry.jobs.report;
+    expect(Object.values(job.permissions).every((p) => p === "read")).toBe(
+      true,
+    );
+    const script = job.steps.map((s) => s.run ?? "").join("\n");
+    expect(script).not.toContain("workflow run");
+    expect(script).not.toContain("bun test");
+    expect(
+      job.steps.every(
+        (s) => !s.uses || /^actions\/(checkout|setup-node)@/.test(s.uses),
+      ),
+    ).toBe(true);
+    expect(script).toContain(
+      'git update-ref "refs/remotes/origin/$GITHUB_REF_NAME" "$GITHUB_SHA"',
+    );
+    expect(script).toContain(
+      'landing-report.mjs "$line" --dry-run \\\n  --skip-run "$GITHUB_RUN_ID"',
+    );
+    expect(script).toContain('>>"$GITHUB_STEP_SUMMARY"');
+    // Exit 3 (gaps, or flagged for the maintainer) passes; 1 and 2 fail.
+    expect(script).toContain("0 | 3) exit 0 ;;");
+  });
+
+  it("is advisory: the watcher and merge-when-green leave its check out", async () => {
+    const { IGNORED } = await import("./branch-watch.mjs");
+    const ignored = (name: string) =>
+      (IGNORED as RegExp[]).some((re) => re.test(name));
+    expect(ignored(dry.jobs.report.name)).toBe(true);
+    expect(ignored("Build")).toBe(false);
+    expect(ignored("Cross Platform Tests / Platform: (macOS, Windows)")).toBe(
+      false,
+    );
+  });
+});

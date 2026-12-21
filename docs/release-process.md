@@ -443,6 +443,7 @@ describes, never on a release branch.
 | Local    | Drift, typecheck, lint, targeted specs, by the independent reviewer     | Each PR into a release branch, at the head it reviews                       | minutes on a dev box, no runner                      |
 | Branch   | Full Linux CI, Playwright, the security scans, path-filtered suites     | Pushes to a release branch, coalesced: every merge covered, never cancelled | about 135 Linux minutes                              |
 | Nightly  | Windows and macOS                                                       | Nightly on each open release branch's tip, when it has no passing run       | about 150 Windows and macOS minutes                  |
+| Dry run  | The landing report against `main`, advisory; no suite and no gate       | Each push to a release branch                                               | a few Linux minutes                                  |
 | Heavy    | Windows and macOS, the upgrade test, the hammer                         | After a risky PR merges, and at release (by hand)                           | about 150 Windows and macOS minutes, plus the hammer |
 | Consumer | The consumer's load test and plan-diff against the release branch       | At the last heavy run before release                                        | about 20 minutes on a dev box                        |
 | Release  | The release gates on the branch's tip, reused on `main` for the landing | At release                                                                  | the gates' own run                                   |
@@ -743,10 +744,37 @@ report exits 1 listing the gaps (a PR without its markers, a sync with an unrevi
 sync whose merge into the branch is not the clean merge, a first-parent commit that is neither a
 PR's squash nor a sync's merge, a PR number two commits name, a PR merged into the release branch
 that no first-parent commit is the squash of, a commit without a DCO sign-off, a tip whose latest
-CI is not green, a gate mark missing or failing); otherwise 3 (`flagged for the maintainer`) when anything
-is flagged and 0 (`nothing flagged`) when nothing is. The output is public. `--private-out <path>`
+CI is not green, a gate mark missing or failing, a release branch's tip that does not merge cleanly
+into `main`); otherwise 3 (`flagged for the maintainer`) when anything
+is flagged and 0 (`nothing flagged`) when nothing is. For a release branch it also names the open
+landing PR, or says none is open, and says when the release gates have not been dispatched for the
+tip. A gate run is never CI to the report: its verdict is its marks. The output is public. `--private-out <path>`
 writes a private appendix, the consumer rows (`--consumer-rows <path>`) and scan counts, to a local
 file only, never to GitHub.
+
+**The landing dry run.** Each push to a release branch, `release/<minor>` or a patch line's
+`release/<x.y.z>`, runs [`landing-dry-run.yml`](../.github/workflows/landing-dry-run.yml): the
+landing report for that branch, `landing-report.mjs <line> --dry-run`, so a problem surfaces at the
+merge that caused it rather than at the landing. Decided by the maintainer on 2026-12-21, in place
+of a push trigger on the release gates.
+
+- **It runs no gate and no suite.** The branch's own CI runs its suites, macOS and Windows among
+  them on an OS-sensitive push ([Windows hazards](#windows-hazards)) and nightly; the dry run reads those runs at the tip as they
+  stand, still going or done, and never reruns or waits for one. It reads the release gates' record
+  the same way and never dispatches them: until they are dispatched for the candidate, the report
+  says so and lists the marks as missing.
+- **Against the landing PR, or the tip.** It names the branch's open landing PR into `main`, or
+  says none is open, and checks that the tip merges into `main` cleanly (`git merge-tree`); a
+  conflict is resolved by a sync merge before the landing.
+- **The report goes to the job summary.** The job fails only for what blocks the landing now: a
+  conflict with `main` (exit 1), or a report that did not run. Every other gap (a marker missing,
+  CI still running, the gates not yet dispatched) and anything flagged exits 3, and passes; nothing
+  at all exits 0. It posts no commit status.
+- **It is advisory.** No ruleset requires it, and the branch watcher and `merge-when-green.mjs`
+  leave its check out (`IGNORED` in `branch-watch.mjs`): no revert on the branch fixes a conflict
+  with `main`. The landing still needs its own green tip, gates and report (above).
+- **One group per branch.** A started run is never cancelled, as for the branch's other push runs;
+  a newer push replaces only a run still waiting, so the newest tip is always reported.
 
 The rules that keep this safe:
 

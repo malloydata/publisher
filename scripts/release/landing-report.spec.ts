@@ -57,6 +57,10 @@ interface World {
   gateRecord?: { tree: string; marks: unknown[] } | null;
   /** The runs of release-gates.yml on the tip; default: the listed runs named "Release gates". */
   gateRuns?: { workflowName?: string; [k: string]: unknown }[];
+  /** The tip's merge into origin/main: the files that conflict, or none (clean). */
+  mainConflicts?: string[];
+  /** The open landing PR of the release branch into main. */
+  landingPr?: { number: number; url: string; headRefOid: string };
 }
 
 const CODEOWNERS = `# owned
@@ -92,6 +96,14 @@ function io(world: World) {
           throw new Error("not an ancestor");
         }
         if (cmd === "merge-base") return "base000000aaaa\n";
+        if (cmd === "merge-tree" && args.includes("origin/main")) {
+          if (world.mainConflicts) {
+            throw Object.assign(new Error("conflict"), {
+              stdout: ["maintree00", ...world.mainConflicts, ""].join("\n"),
+            });
+          }
+          return "maintree00\n";
+        }
         if (cmd === "merge-tree" && !args.includes("rel0000000000")) {
           if (world.landedMerge?.conflict) {
             throw Object.assign(new Error("conflict"), {
@@ -150,6 +162,9 @@ function io(world: World) {
           const merged = world.mergeCommits?.[Number(args[2])];
           if (merged) pr.mergeCommit = { oid: merged };
           return JSON.stringify(pr);
+        }
+        if (args[0] === "pr" && args[1] === "list" && args.includes("--head")) {
+          return JSON.stringify(world.landingPr ? [world.landingPr] : []);
         }
         if (args[0] === "pr" && args[1] === "list") {
           return JSON.stringify(
@@ -1011,6 +1026,130 @@ describe("landing-report", () => {
     );
   });
 
+  it("names the open landing PR, or none, and the tip's merge into main", () => {
+    const base = () =>
+      release(syncPr("**clean merge, no review needed.**"), {});
+    const none = io(base());
+    const r = run(["0.30"], none.io);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain(
+      "No landing PR is open: this is `release/0.30`'s tip against `main`.",
+    );
+    expect(r.out).toContain("The tip merges into `main` cleanly.");
+    expect(none.calls).toContainEqual([
+      "git",
+      "merge-tree",
+      "--write-tree",
+      "--name-only",
+      "--no-messages",
+      "origin/main",
+      "tip0000000aaaa",
+    ]);
+    const open = run(
+      ["0.30"],
+      io({
+        ...base(),
+        landingPr: { number: 300, url: "u300", headRefOid: "tip0000000aaaa" },
+      }).io,
+    );
+    expect(open.out).toContain("Landing PR: [#300](u300) at `tip0000000`.");
+    // A patch on main has no landing PR and no merge to check.
+    const patch = io({
+      commits: [squash(101, "c1")],
+      prs: [101],
+      changed: ["packages/server/src/service/package/package.ts"],
+    });
+    const p = run(["--patch", "0.29.3", "v0.29.2..abc1234"], patch.io);
+    expect(p.out).not.toContain("Landing PR");
+    expect(
+      patch.calls.some(
+        (c) => c.includes("origin/main") && c[1] === "merge-tree",
+      ),
+    ).toBe(false);
+  });
+
+  it("a tip that conflicts with main is a gap, naming the files", () => {
+    const r = run(
+      ["0.30", "--json"],
+      io(
+        release(syncPr("**clean merge, no review needed.**"), {
+          mainConflicts: ["a.ts", "docs/b.md"],
+        }),
+      ).io,
+    );
+    expect(r.code).toBe(1);
+    expect(r.err).toContain(
+      "does not merge cleanly into main (a.ts, docs/b.md); merge main into the branch with a sync PR",
+    );
+    expect(JSON.parse(r.out).mainMerge).toEqual({
+      clean: false,
+      conflicts: ["a.ts", "docs/b.md"],
+    });
+  });
+
+  it("says when the release gates have not been dispatched for the tip, and never counts a gate run as CI", () => {
+    const world = () =>
+      release(syncPr("**clean merge, no review needed.**"), { statuses: [] });
+    const none = run(["0.30"], io({ ...world(), gateRuns: [] }).io);
+    expect(none.out).toContain(
+      "The release gates have not been dispatched for this tip: `gh workflow run release-gates.yml --ref release/0.30` when it is the candidate.",
+    );
+    const ran = run(["0.30"], io(world()).io);
+    expect(ran.out).not.toContain("have not been dispatched");
+    // The gate run (id 4) is listed by its file and reported by its marks only.
+    expect(ran.out).not.toContain("- Release gates:");
+    expect(ran.out).toContain("- Build: success");
+  });
+
+  it("--dry-run exits 1 only for a conflict with main, 3 for any other gap, and leaves its own run out of CI", () => {
+    const world = (extra: Partial<World> = {}) =>
+      release(syncPr("**clean merge, no review needed.**"), {
+        statuses: [],
+        ...extra,
+      });
+    const clean = run(["0.30", "--dry-run"], io(world()).io);
+    expect(clean.code).toBe(0);
+    expect(clean.err).toBe("nothing flagged");
+
+    // The gates not dispatched, and CI still running: reported, not blocking.
+    const running = {
+      databaseId: 77,
+      workflowName: "Landing dry run",
+      event: "push",
+      status: "in_progress",
+      conclusion: "",
+      createdAt: "2026-12-20T13:00:00Z",
+    };
+    const build = {
+      databaseId: 78,
+      workflowName: "Build",
+      event: "push",
+      status: "in_progress",
+      conclusion: "",
+      createdAt: "2026-12-20T13:00:00Z",
+    };
+    const gaps = run(
+      ["0.30", "--dry-run", "--skip-run", "77"],
+      io(world({ gateRuns: [], runs: [running, build] })).io,
+    );
+    expect(gaps.code).toBe(3);
+    expect(gaps.err).toMatch(
+      /^landing dry run: \d+ gap\(s\) to close before the landing$/,
+    );
+    expect(gaps.out).toContain("- Build: in_progress");
+    expect(gaps.out).not.toContain("Landing dry run:");
+    expect(gaps.out).toContain("gate mark publisher/upgrade is missing");
+
+    const conflict = run(
+      ["0.30", "--dry-run"],
+      io(world({ mainConflicts: ["a.ts"] })).io,
+    );
+    expect(conflict.code).toBe(1);
+    expect(conflict.err).toBe(
+      "landing blocked: the tip does not merge cleanly into main (a.ts)",
+    );
+  });
+
   it("refuses a malformed command line (exit 2)", () => {
     const w = io({ commits: [], prs: [], changed: [] });
     expect(run([], w.io).code).toBe(2);
@@ -1019,5 +1158,7 @@ describe("landing-report", () => {
     expect(run(["0.30.1.2"], w.io).code).toBe(2);
     expect(run(["release/0.30"], w.io).code).toBe(2);
     expect(run(["0.30", "0.31"], w.io).code).toBe(2);
+    expect(run(["--patch", "0.29.3", "a..b", "--dry-run"], w.io).code).toBe(2);
+    expect(run(["0.30", "--skip-run", "x"], w.io).code).toBe(2);
   });
 });
