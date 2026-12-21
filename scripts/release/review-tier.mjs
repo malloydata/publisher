@@ -41,27 +41,71 @@
 // block, the marker the reviewer posts. Each spec runs with the timeout CI
 // gives its suite, read from its package's scripts:
 //
-//   <!-- review: pass @<full head sha> tier: <tier> checks: drift=pass,typecheck=pass,lint=pass,spec:<path>=pass -->
+//   <!-- review: pass @<full head sha> tier: <tier> scripts: <version> checks: drift=pass,typecheck=pass,lint=pass,spec:<path>=pass -->
 //
 // merge-when-green.mjs computes the tier and the check list again at the
 // pinned sha, and refuses a marker that claims a lower tier, lists other
 // checks, or records a check that did not pass. A low-tier PR merges on that
 // block alone, with no agent review.
+//
+// It always runs from a checkout of `main`, whatever the target branch
+// (main, release/x.y or release/x.y.z), and so does merge-when-green.mjs: a
+// fix to how checks are derived applies to every branch once it merges.
+// `scripts: <version>` is scriptsVersion(), the version of the deriving
+// scripts (DERIVING_SCRIPTS) that wrote the block; merge-when-green.mjs
+// refuses a block from another version. The rules it reads beside the diff,
+// the security paths and .github/CODEOWNERS, are main's too, read from the
+// checkout it runs from, never from the target branch: a PR cannot change
+// the rules it is judged by. Only the head's own tree is read from git (the
+// specs deriveChecks finds). From a worktree of the head:
+//
+//   node <main checkout>/scripts/release/review-tier.mjs origin/<target>...HEAD --run
 
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import {
-  ownersOf,
-  parseCodeowners,
-  patternToRegex,
-} from "./merge-when-green.mjs";
+import { ownersOf, parseCodeowners, patternToRegex } from "./codeowners.mjs";
 import { formatMarker } from "./markers.mjs";
 import { ALL_SECURITY_PATHS as SECURITY_PATHS } from "./security-paths.mjs";
 
 export const TIERS = ["low", "medium", "high"];
+
+/**
+ * The scripts whose code derives a review's tier and checks: this file and
+ * the modules its derivation imports (markers.mjs only writes the block). A
+ * spec fails when this file imports another local module without it being
+ * listed here or named as not deriving.
+ */
+export const DERIVING_SCRIPTS = [
+  "review-tier.mjs",
+  "codeowners.mjs",
+  "security-paths.mjs",
+];
+
+/**
+ * The version of the deriving scripts in the checkout this runs from: the
+ * first 12 hex of a sha256 over each file's name and git blob sha (line
+ * endings read as LF), so a commit to main that leaves them alone keeps the
+ * version, and markers made before it still count. `read(name)` gives a
+ * file's bytes.
+ */
+export function scriptsVersion(
+  read = (f) => readFileSync(new URL(`./${f}`, import.meta.url)),
+) {
+  const h = createHash("sha256");
+  for (const f of DERIVING_SCRIPTS) {
+    const text = Buffer.from(String(read(f)).replace(/\r\n/g, "\n"), "utf8");
+    const blob = createHash("sha1")
+      .update(`blob ${text.length}\0`)
+      .update(text)
+      .digest("hex");
+    h.update(`${f} ${blob}\n`);
+  }
+  return h.digest("hex").slice(0, 12);
+}
 
 /** The contract surfaces the patch gate reads (patch-gate.mjs PATHS); "/" ends a directory. */
 const SURFACES = [
@@ -358,13 +402,19 @@ export function missingBuild(exists = existsSync) {
 }
 
 /** The result block: the marker the reviewer posts. */
-export function resultBlock({ sha, tier, results }) {
+export function resultBlock({
+  sha,
+  tier,
+  results,
+  scripts = scriptsVersion(),
+}) {
   const pass = results.every((r) => r.result === "pass");
   return formatMarker({
     kind: "review",
     verdict: pass ? "pass" : "fail",
     sha,
     tier,
+    scripts,
     checks: results.map((r) => `${r.check}=${r.result}`),
   });
 }
@@ -466,6 +516,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const head = defaultGit(["rev-parse", parsed.head]).trim();
   const r = {
     ...computeTier(files),
+    scripts: scriptsVersion(),
     checks: deriveChecks(files, gitRepo(head)),
   };
   if (args.includes("--run")) {
@@ -479,6 +530,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       : [
           `tier: ${r.tier}`,
           ...r.reasons.map((x) => `  ${x}`),
+          `scripts: ${r.scripts}`,
           `checks: ${r.checks.join(", ")}`,
         ].join("\n"),
   );

@@ -79,11 +79,13 @@ never taking the author's word for them (every agent pushes as the maintainer, s
 self-reported): in a scratch worktree of the head you reviewed (`git worktree add <dir> <sha>` under your scratchpad, then
 `bun install`), run `bun run test:drift`, the typecheck, lint and prettier on the
 touched files, and the specs for what changed (not the full suites, which run on the branch). Run
-them as `node scripts/release/review-tier.mjs <base>..<head> --run` in that worktree: it derives the
+them as `node <main checkout>/scripts/release/review-tier.mjs origin/<base>...HEAD --run` in that worktree, with the script
+from an up-to-date checkout of `main` whatever the base, never the head's own copy
+([Where the gate scripts run](../../../docs/release-process.md#where-the-gate-scripts-run)): it derives the
 list from the diff (drift, typecheck and lint; the specs the diff touches; each changed module's
 own spec; the specs importing a changed module, one hop out) and prints the result block,
-`<!-- review: pass @<full head sha> tier: <tier> checks: drift=pass,typecheck=pass,lint=pass,spec:<path>=pass -->`.
-The block names the head by its full 40-character sha, as printed: a shorter prefix reads as a fail. The block is your run, never the author's claim: do not accept one the author pasted. Put the block in your report, as printed, with `fail` in place of `pass` while a major finding
+`<!-- review: pass @<full head sha> tier: <tier> scripts: <version> checks: drift=pass,typecheck=pass,lint=pass,spec:<path>=pass -->`.
+The merge check refuses a block whose `scripts:` version is not its own. The block names the head by its full 40-character sha, as printed: a shorter prefix reads as a fail. The block is your run, never the author's claim: do not accept one the author pasted. Put the block in your report, as printed, with `fail` in place of `pass` while a major finding
 remains. Whoever started you posts it on the PR as the end of your verdict's comment: the one marker
 `merge-when-green.mjs` needs to merge it, with no human approval. The merge check derives the list
 again at the pinned sha, so a block with a check missing, added or not passed holds the PR. A PR that
