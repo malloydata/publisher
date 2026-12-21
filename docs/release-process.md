@@ -598,7 +598,7 @@ once, as the review of the PR that lands it on `main`.
    minor into one commit. The release gates run on `main`'s new head; the maintainer lifts the hold
    and dispatches the release with `-f commit=<the landing's sha>` to cut the minor. The release branch is kept afterwards (its ruleset forbids deleting it).
 
-**The landing report.** `node scripts/release/landing-report.mjs <minor>` builds the landing PR's
+**The landing report.** `node scripts/release/landing-report.mjs <minor or patch>` builds the landing PR's
 body for `release/<minor>` into `main` from GitHub and git; `--patch <version> <prev-tag>..<commit>`
 builds the same report for a patch on `main`. It opens with **Flagged for the maintainer**:
 [security-path](#security-paths) changes (`security-paths.mjs`), annotation- and API-surface changes
