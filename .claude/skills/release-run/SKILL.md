@@ -223,16 +223,18 @@ When the plan PR merges (it merges once, at kickoff, on the maintainer's review)
    writes one ledger step per row, `blocked` when the row is not ready to start, plus part 16's
    steps, and prints the commit command; push as [Every ledger write](#every-ledger-write) says.
    The ledger is validated first, and written again after each issue. Exit 1 means it stopped
-   part way: every issue made so far is recorded, so run it again. Exit 2 means nothing was touched:
-   the plan does not parse, every row is skipped, the steps form a cycle, or the existing
-   `ledger.json` is not a valid ledger; fix it (a plan edit is reviewed).
+   part way: every issue made so far is recorded, so run it again. Exit 2 means it stopped before any
+   change on GitHub: the plan does not parse, every row is skipped, the steps form a cycle, the
+   existing `ledger.json` is not a valid ledger, or an issue the ledger or plan names is not your
+   own open issue; fix it (a plan edit is reviewed).
 3. After any later plan edit, run the same two commands: new rows are added, and a `blocked` row the
    edit made ready becomes `pending` (its issue gets the new brief), and an unstarted step whose
    row the edit deferred becomes `deferred`. No step is removed, and a started one is never reset.
    Each row's issue carries `<!-- plan-row: <release> <order> -->`, so a re-run reuses it rather
-   than opening another: an issue the ledger or the plan names is read back first and kept only
-   if it is open and your own account opened it (otherwise the run warns and never edits or reuses
-   it), then the search takes only such an issue with that marker. A row the plan takes out of deferral returns to `blocked` or
+   than opening another: an issue the ledger or the plan names is read back first and must be an
+   open issue, not a PR, that your own account opened; if it is not, or is gone, the run stops
+   (exit 2) naming the issue and row: fix the plan cell or the ledger, never work around it. The
+   search then takes only such an issue with that marker. A row the plan takes out of deferral returns to `blocked` or
    `pending`; an unblocked row turns `pending` only once its issue edit succeeds.
 
 A row's PR merges into the release branch only once

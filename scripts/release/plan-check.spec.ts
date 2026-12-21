@@ -36,7 +36,10 @@ function fakeGh(opts: { failCreateAfter?: number; failList?: boolean } = {}) {
     }[],
     failEdit: false,
     /** What `gh issue view` says of an issue, by number; default: mine, open. */
-    issues: {} as Record<number, { author?: string; state?: string }>,
+    issues: {} as Record<
+      number,
+      { author?: string; state?: string; pr?: boolean; gone?: boolean }
+    >,
     failCreateAfter: opts.failCreateAfter ?? Infinity,
     next: 5000,
     creates: () => fake.calls.filter((c) => c[1] === "create"),
@@ -44,12 +47,21 @@ function fakeGh(opts: { failCreateAfter?: number; failList?: boolean } = {}) {
       fake.calls.push(args);
       if (args[0] === "api") return { status: 0, stdout: "me\n", stderr: "" };
       if (args[1] === "view") {
+        const n = Number(args[2]);
+        if (fake.issues[n]?.gone) {
+          return {
+            status: 1,
+            stdout: "",
+            stderr: `GraphQL: Could not resolve to an issue or pull request with the number of ${n}.`,
+          };
+        }
         return {
           status: 0,
           stdout: JSON.stringify({
             number: Number(args[2]),
             state: fake.issues[Number(args[2])]?.state ?? "OPEN",
             author: { login: fake.issues[Number(args[2])]?.author ?? "me" },
+            url: `https://github.com/o/r/${fake.issues[n]?.pr ? "pull" : "issues"}/${n}`,
           }),
           stderr: "",
         };
@@ -61,6 +73,7 @@ function fakeGh(opts: { failCreateAfter?: number; failList?: boolean } = {}) {
         const listed = fake.listed.map((i) => ({
           author: { login: "me" },
           state: "OPEN",
+          url: `https://github.com/o/r/issues/${i.number}`,
           ...i,
         }));
         return opts.failList
@@ -521,11 +534,17 @@ describe("--generate", () => {
     expect(pr3(readLedger(dir))).toBe("pending");
   });
 
-  it("never edits or reuses a named issue that is not this account's open one", () => {
+  it("stops, editing and creating nothing, when a named issue is not this account's open issue", () => {
     const fixed = text.replace(/\| to confirm( *)\|/, "| D7         $1|");
-    const cases: [string, number, { author?: string; state?: string }][] = [
+    const cases: [
+      string,
+      number,
+      { author?: string; state?: string; pr?: boolean; gone?: boolean },
+    ][] = [
       ["a recorded issue by another author", 42, { author: "someone-else" }],
       ["a recorded closed issue", 42, { state: "CLOSED" }],
+      ["a recorded number that is the run's own PR", 42, { pr: true }],
+      ["a recorded issue that no longer exists", 42, { gone: true }],
       ["a plan-cell issue by another author", 2893, { author: "someone-else" }],
     ];
     for (const [what, n, view] of cases) {
@@ -534,32 +553,36 @@ describe("--generate", () => {
         first.steps.find((s: { id: string }) => s.id === "pr-3").inputs.issue =
           42;
       }
-      const gen = generate(fixed, PLAN, first);
       const dir = mkdtempSync(path.join(tmpdir(), "plan-check-"));
+      writeFileSync(path.join(dir, "plan.md"), n === 42 ? fixed : text);
+      writeFileSync(
+        path.join(dir, "ledger.json"),
+        `${JSON.stringify(first, null, 2)}\n`,
+      );
       const fake = fakeGh();
       fake.issues[n] = view;
-      // The search would offer the same issue back; it must not be taken.
-      fake.listed = [
-        {
-          number: n,
-          body: `${rowMarker("0.99.0", n === 42 ? "3" : "C1")}\nx`,
-          author: { login: view.author ?? "me" },
-          state: view.state ?? "OPEN",
-        },
-      ];
-      const res = applyRun(gen, dir, { repo: "o/r", runGh: fake.run });
-      expect(res.failure, what).toBe(null);
-      expect(res.warnings.join(" "), what).toContain(`#${n}`);
+      const logs: string[] = [];
+      const code = main(
+        [
+          path.join(dir, "plan.md"),
+          "--generate",
+          "--apply",
+          "--ledger-dir",
+          dir,
+        ],
+        { runGh: fake.run, log: () => {}, err: (s: string) => logs.push(s) },
+      );
+      expect(code, what).toBe(2);
+      expect(logs.join(" "), what).toContain(`#${n}`);
+      expect(logs.join(" "), what).toContain(n === 42 ? "row 3" : "row C1");
       expect(
-        fake.calls.some((c) => c[1] === "edit" && c[2] === String(n)),
+        fake.calls.filter((c) => ["edit", "create", "list"].includes(c[1])),
         what,
-      ).toBe(false);
-      expect(res.reused, what).toEqual([]);
+      ).toEqual([]);
       const step = readLedger(dir).steps.find(
         (s: { id: string }) => s.id === (n === 42 ? "pr-3" : "pr-c1"),
       );
-      expect(step.inputs.issue, what).not.toBe(n);
-      expect(step.inputs.issue, what).toBeGreaterThan(5000);
+      expect(step.inputs.issue, what).toBe(n);
     }
   });
 

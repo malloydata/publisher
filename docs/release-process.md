@@ -180,8 +180,9 @@ The draft, the dry run and the three design reviews are design review, so they r
    validated by `ledger.mjs` before anything is written; a cycle or an invalid existing ledger
    stops it (exit 2) with nothing touched. Each issue carries `<!-- plan-row: <release> <order> -->`,
    and the ledger is written after each, so a re-run reuses issues rather than duplicating them: an issue the ledger or the plan names is read
-   back first and kept only if it is an open issue the same account opened (otherwise it is never
-   edited or reused, and the run warns), then the search takes only such issues with the marker. It
+   back first and must be an open issue, not a PR, that the same account opened; if it is not, or
+   is gone, the run stops (exit 2) naming the issue and row, with nothing edited or created for it.
+   The search then takes only such issues with the marker. It
    prints the commit command; it never pushes.
 
 **Kickoff is gated per PR row, not per plan.** `plan-check.mjs` reports each row of part 4:

@@ -38,7 +38,10 @@
 //             Part 16 step that does not resolve, a generated ledger that
 //             does not validate (a dependency cycle, say), an existing
 //             ledger.json that is not a valid ledger or is for another
-//             release (never overwritten), or bad arguments.
+//             release (never overwritten), an issue the ledger or the plan
+//             names that is not this account's open issue or is gone (the
+//             run stops before editing or creating anything for it), or bad
+//             arguments.
 //
 // It fails closed: a plan without Part 4, without a table there, missing one
 // of the template's columns, with a row of the wrong width, or with an order
@@ -53,12 +56,13 @@
 // the `gh issue create` commands and the briefs. The ledger is validated by
 // ledger.mjs before anything is printed or written. With --apply it writes
 // ledger.json and SUMMARY.md into --ledger-dir (a worktree of
-// `release-state/<v>`), reads back each issue the ledger already records,
-// then gives each row without one the open issue that the account running it
-// opened with the row's `<!-- plan-row: <release> <order> -->` marker (another
-// author's issue, or a closed one, is never taken), or a new one, writing the
+// `release-state/<v>`) and reads back each issue the ledger or the plan
+// already names: each must be an open issue, not a PR, that the account
+// running it opened, or the run stops with exit 2. It then gives each row
+// without one the open issue that account opened with the row's
+// `<!-- plan-row: <release> <order> -->` marker, or a new one, writing the
 // ledger again after each. A row it unblocks becomes pending only once its
-// issue carries the new brief, prints the commit command, and never
+// issue carries the new brief. It prints the commit command, and never
 // commits, pushes or labels. An existing ledger keeps every step it holds:
 // new steps are added, unstarted ones get their dependencies refreshed, a
 // blocked one the plan made ready becomes pending, and an unstarted one whose
@@ -746,9 +750,16 @@ export function ownTrackingIssue(issue, login) {
     issue !== null &&
     typeof issue === "object" &&
     issue.author?.login === login &&
-    issue.state === "OPEN"
+    issue.state === "OPEN" &&
+    // `gh issue view` answers for a pull request too; a PR is never one.
+    issue.isPullRequest !== true &&
+    typeof issue.url === "string" &&
+    /\/issues\/\d+$/.test(issue.url)
   );
 }
+
+/** A named issue that cannot be this run's: the run stops (exit 2). */
+export class IssueRefused extends PlanError {}
 
 function existingIssues(repo, release, login, runGh) {
   const out = gh(
@@ -765,7 +776,7 @@ function existingIssues(repo, release, login, runGh) {
       "--search",
       `"plan-row: ${release}" in:body`,
       "--json",
-      "number,body,author,state",
+      "number,body,author,state,url",
       "--limit",
       "1000",
     ],
@@ -786,21 +797,23 @@ function existingIssues(repo, release, login, runGh) {
   return found;
 }
 
-/** Read an issue back: its number, state and author. */
+/** Read an issue back: its number, state, author and URL; null if gone. */
 function viewIssue(repo, n, order, runGh) {
-  const out = gh(
-    runGh,
-    [
-      "issue",
-      "view",
-      String(n),
-      "--repo",
-      repo,
-      "--json",
-      "number,state,author",
-    ],
-    `issue view #${n} for ${order}`,
-  );
+  const r = runGh([
+    "issue",
+    "view",
+    String(n),
+    "--repo",
+    repo,
+    "--json",
+    "number,state,author,url",
+  ]);
+  if (r.status !== 0) {
+    const why = (r.stderr || r.stdout || "").trim();
+    if (/could not resolve|not found/i.test(why)) return null;
+    throw new PlanError(`gh issue view #${n} for ${order} failed: ${why}`);
+  }
+  const out = r.stdout ?? "";
   try {
     const v = JSON.parse(out);
     return v?.number === n ? v : null;
@@ -845,10 +858,11 @@ function writeLedger(dir, ledger) {
 
 /**
  * Apply a generated run (already validated by generate). Every issue the
- * ledger or the plan already names is read back first, and kept only when it
- * is an open issue the running account opened (ownTrackingIssue); one that is
- * not is never edited or reused, and its row falls back, with a warning, to
- * the search-or-create path. A row without an issue then takes the open issue
+ * ledger or the plan already names is read back first, and must be an open
+ * issue, not a PR, that the running account opened (ownTrackingIssue); one
+ * that is not, or that no longer exists, stops the run (`stop`, exit 2)
+ * before anything is edited or created, so it never falls back to a search
+ * that could duplicate it. A row without an issue then takes the open issue
  * this account opened with its marker, or a new one. The ledger is written
  * before anything and again after each issue, so a failure part way leaves
  * every issue made so far recorded. A row this run unblocked stays blocked
@@ -872,12 +886,13 @@ export function applyRun(gen, dir, { repo, runGh = defaultGh } = {}) {
       if (!it.issue) continue;
       const v = viewIssue(repo, it.issue, it.order, runGh);
       if (ownTrackingIssue(v, login)) continue;
-      warnings.push(
-        `#${it.issue} for row ${it.order} is not an open issue opened by ${login}: not edited or reused`,
+      throw new IssueRefused(
+        `#${it.issue}, named for row ${it.order} by the ${it.recorded ? "ledger" : "plan"}, ${
+          v
+            ? `is not an open issue (not a PR) opened by ${login}`
+            : "no longer exists"
+        }: stopping, nothing edited or created for it; fix the plan cell or the ledger by hand`,
       );
-      it.issue = null;
-      stepOf(it.step).inputs.issue = null;
-      writeLedger(dir, gen.ledger);
     }
     const missing = gen.items.filter((it) => !it.issue);
     const found = missing.length
@@ -920,7 +935,14 @@ export function applyRun(gen, dir, { repo, runGh = defaultGh } = {}) {
     }
   } catch (e) {
     if (!(e instanceof PlanError)) throw e;
-    return { created, reused, updated, warnings, failure: e.message };
+    return {
+      created,
+      reused,
+      updated,
+      warnings,
+      failure: e.message,
+      stop: e instanceof IssueRefused,
+    };
   }
   return { created, reused, updated, warnings, failure: null };
 }
@@ -1033,7 +1055,7 @@ export function main(
       for (const c of res.updated) log(`updated #${c.issue} for ${c.step}`);
       if (res.failure) {
         err(`plan-check: ${res.failure}`);
-        return 1;
+        return res.stop ? 2 : 1;
       }
       log(`wrote ${lj} and SUMMARY.md: added ${gen.added.length} steps`);
       log(commitCommand(gen.ledger, dir, `generate the run from ${rel}`));
