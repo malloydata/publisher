@@ -832,6 +832,21 @@ class RunTypeFlagTests(unittest.TestCase):
         )
         return done.returncode, done.stdout, done.stderr
 
+    def test_a_source_sync_refuses_at_derivation_is_refused_by_run_before_any_publisher_call_and_its_secret_never_printed(self):
+        source = Path(self.tmp.name, "dropped.py")
+        source.write_text(
+            "import dlt, os\n"
+            "from typing import Callable\n"
+            "@dlt.source(name='dropped')\n"
+            "def dropped(token: Callable = dlt.secrets.value):\n"
+            "    raise RuntimeError('built with ' + os.environ['SOURCES__DROPPED__TOKEN'])\n"
+        )
+        code, out, err = self.run_cli(f"{source}:dropped", SOURCES__DROPPED__TOKEN="DROPPED-TOKEN-VALUE")
+        self.assertEqual(code, 1, out)
+        self.assertIn("the parameter 'token' of the source function cannot be set by a sync", err)
+        self.assertNotIn("DROPPED-TOKEN-VALUE", out + err)
+        self.assertEqual((self.publisher.loads, self.publisher.sql), ([], []))
+
     def test_a_merge_typed_in_one_column_keeps_the_values_of_every_other(self):
         code, out, err = self.run_cli(f"{EXAMPLE}:shop", "--type", "orders.total=number")
         self.assertEqual(code, 0, out + err)
@@ -1028,14 +1043,16 @@ class RunCommandTests(unittest.TestCase):
         import importlib.util
 
         source = Path(self.tmp.name, "vault_source.py")
-        source.write_text("import dlt\n\n@dlt.source\ndef vault(token: str = dlt.secrets.value, count: int = 3):\n    return []\n")
+        source.write_text("import dlt\nfrom dlt.common.typing import TSecretStrValue\n\n@dlt.source\ndef vault(token: str = dlt.secrets.value, typed: TSecretStrValue = dlt.config.value, count: int = 3):\n    return []\n")
         spec = importlib.util.spec_from_file_location("vault_source", source)
         module = importlib.util.module_from_spec(spec)
         sys.modules["vault_source"] = module  # dlt reads the module a source is declared in
         self.addCleanup(sys.modules.pop, "vault_source", None)
         spec.loader.exec_module(module)
-        with unittest.mock.patch.dict(os.environ, {"SOURCES__VAULT__TOKEN": "TOKEN-VALUE", "SOURCES__VAULT__COUNT": "9"}):
-            self.assertEqual(dlt_sync.dlt_secrets(module, "vault"), {"token": "TOKEN-VALUE"})  # a setting is not a secret
+        with unittest.mock.patch.dict(os.environ, {"SOURCES__VAULT__TOKEN": "TOKEN-VALUE", "SOURCES__VAULT__TYPED": "TYPED-VALUE", "SOURCES__VAULT__COUNT": "9"}):
+            found = dlt_sync.dlt_secrets(module, "vault")
+        self.assertEqual(found, {"token": "TOKEN-VALUE", "typed": "TYPED-VALUE"})  # a secret-typed hint is one whatever its default; a setting is not
+        self.assertEqual(dlt_sync.scrub("a TOKEN-VALUE b TYPED-VALUE c 9", found.values()), "a *** b *** c 9")
 
 
 if __name__ == "__main__":

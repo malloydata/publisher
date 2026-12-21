@@ -246,7 +246,7 @@ when a manifest names the next snapshot.*
 
 ## 6. The skill: dlt's external-run path
 
-This delivery makes Publisher's `skills/dlt-sync/` the external-run path. It adds `check` and
+This delivery makes Publisher's `skills/dlt-sync/` the external-run path. It adds `check`, the built-in sources and
 the child's core, and its `run` driver becomes a writer of the builder's table through the builder's primitive
 (Appendix B): it reads progress from the table, keeps no state of its own, and sends one admin load per range under an
 `Idempotency-Key`, with no server change, so it cannot make the table's count and its load one step: the skill holds a lock per sync on its own machine, so one `run` of a sync at a time, and a writer outside it can still load a table between the count and the load. `run` checks once that its serving connection reads the catalog it writes. The skill writes only while the
@@ -516,7 +516,7 @@ no run has a time limit.
 | `planned` | `stream`, `mode`, `cursor`, `key`, `ranges[{range, from, to}]` | the stream's plan, a pure function of the request |
 | `range_complete` | `stream`, `range`, `from`, `to`, `objects[{path, rows, bytes}]` | the range is staged as Parquet |
 | `stream_failed` | `stream`, `range`, `code` | the stream ends: `config-rejected`, `credential-rejected`, `source-error`, `stream-unknown`, `stream-too-large`, `staging-full`, `type-mismatch`, each mapped to its `ingest-*` code, an unknown one to `ingest-source-error`. The child's codes are a new family under [annotation rules §2](annotation-rules.md#2-casing), so kebab-case |
-| `finished` | `outcome`, and `code` when the run can't go on | a cancel ends `{"type":"finished","outcome":"cancelled"}`; a child that ends without it, relay or direct, ends its own run's remaining syncs `ingest-child-lost` too, and nothing latches past the run |
+| `finished` | `outcome`, `code` when the run can't go on, and `detail` for a manifest or key-name refusal | a cancel ends `{"type":"finished","outcome":"cancelled"}`; a child that ends without it, relay or direct, ends its own run's remaining syncs `ingest-child-lost` too, and nothing latches past the run. `detail` is the refusal's text, which names the key and never a value; the host redacts it and writes it to its debug log only |
 
 **Rules.**
 - Stateless and pure: nothing is held between runs, and a rerun of one request plans the same ranges.
@@ -537,7 +537,7 @@ no run has a time limit.
   unchanged, and a run's outcome is its last `finished` event, whatever the relay's exit code (for operators) says.
 - **SIGTERM.** A child can stop its own build's container: its SIGTERM reaches the supervisor, which kills and reaps and
   exits. Accepted: it ends only that build's pod.
-- **No message.** A dlt code carries no text; the host writes a fixed string per code.
+- **No message.** A dlt code carries no text; the host writes a fixed string per code. The one text that rides is a refusal in `finished.detail`: a source's manifest check, which every run makes (an undeclared key, a key sent on both sides, two keys that name one variable, a missing or malformed setting, each `config-rejected`, or a missing required secret, `credential-rejected`). It names the key and never a value; the host redacts it and logs it for operators, and no event it forwards carries it ([the protocol](dlt-child-protocol.yaml)).
 - **What a killed child leaves** (Decision 2 there): nothing past the last commit; the host removes `staging.dir`.
 - **Write confinement** (Decision 4 there): the child holds no lake credential and writes only its `staging.dir`; the
   host checks and commits, collecting from `staging.dir/out` alone: an object in `dlt/` or beside it is
@@ -572,7 +572,7 @@ no run has a time limit.
 | a multi-range plan or a cursor stream with no key; sources over 50 MiB; a staged path outside staging | `ingest-plan-rejected`; `ingest-sources-too-large`; `ingest-path-outside-staging` | false |
 | the sync missing at run start | `ingest-sync-unknown` | false |
 | the run's version is not the package's latest | `ingest-version-not-latest` | false |
-| `sync.sourcesDir` unset, or no such source file in it (the message says which; a write checks neither) | `ingest-source-unavailable` | false |
+| the runner cannot provide the sync's source (the child's `source-unavailable`: a name it lacks, a registry fault, a manifest it cannot derive, a module that will not import) | `ingest-source-unavailable`, since a later image may carry it | true |
 | another environment's mark on a table the builder would write | `ingest-table-owned-elsewhere` | false |
 | the sync's schema missing at build (defensive, since the load checks the landing) | `ingest-landing-missing`, cleared by a `syncs` change | false |
 | the sync's record could not be read | `ingest-sync-unreadable` | true |

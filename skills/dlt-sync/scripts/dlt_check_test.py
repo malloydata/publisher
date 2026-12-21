@@ -48,6 +48,17 @@ SMALL_BUDGET = (
     "module.CHECK_MAX_BYTES = 1 << 20\n"
     "sys.exit(module.main(sys.argv[2:]))\n"
 )
+# The same, with `requests` answering every GET with the bytes of the file at $URL_FIXTURE: a built-in runs offline.
+SERVED_FILE = (
+    "import os, requests\n"
+    "class Reply:\n"
+    "    status_code, headers, is_redirect = 200, {}, False\n"
+    "    def __init__(self): self.body = open(os.environ['URL_FIXTURE'], 'rb').read(); self.raw = type('Raw', (), {'tell': lambda s, n=len(self.body): n})()\n"
+    "    def __enter__(self): return self\n"
+    "    def __exit__(self, *exc): return False\n"
+    "    def iter_content(self, size): yield self.body\n"
+    "requests.adapters.HTTPAdapter.send = lambda self, request, **kwargs: Reply()\n"
+) + NO_NETWORK
 MISMATCH = "The staged data does not match the declared type."
 
 
@@ -149,6 +160,20 @@ class CheckTests(unittest.TestCase):
         cause = "stream things: Refusal: column 'rowid' is a name Publisher's keyed merge reserves (fix: rename the field in the source)"
         self.assertIn(f"{cause}\nerror: stream things: type-mismatch: {MISMATCH}", err)
 
+    def test_a_built_in_with_a_check_of_its_settings_gets_past_it(self):
+        (self.root / "orders.csv").write_bytes(b"id,name\n1,a\n2,b\n")
+        code, out, err = self.check("builtin:url", bootstrap=SERVED_FILE, URL_FIXTURE=str(self.root / "orders.csv"), SOURCES__URL__URL="https://example.test/orders.csv", SOURCES__URL__FORMAT="csv")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("stream file: replace, keyless, 1 range(s)", out)
+        self.assertEqual(self.rows(out, "file"), [2])
+
+    def test_a_built_in_the_settings_refuse_prints_an_error_line_and_no_traceback(self):
+        code, out, err = self.check("builtin:url", SOURCES__URL__URL="http://127.0.0.1:1/orders.csv", SOURCES__URL__FORMAT="csv")
+        self.assertEqual((code, out), (1, ""))
+        self.assertNotIn("Traceback", err)
+        self.assertIn("error: the source could not be built: a url source needs an https url", err)
+        self.assertIn("fix:", err)
+
     def test_a_bug_in_an_authors_source_is_reported_with_its_file_and_line(self):
         source = self.root / "broken.py"
         source.write_text(
@@ -225,6 +250,20 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertNotIn("CONFIGURED-TOKEN-VALUE", out + err)
         self.assertIn("upstream refused ***", err)
+
+    def test_a_source_sync_refuses_at_derivation_is_refused_by_check_and_its_secret_never_printed(self):
+        source = self.root / "dropped.py"
+        source.write_text(
+            "import dlt, os\n"
+            "from typing import Callable\n"
+            "@dlt.source(name='dropped')\n"
+            "def dropped(token: Callable = dlt.secrets.value):\n"
+            "    raise RuntimeError('built with ' + os.environ['SOURCES__DROPPED__TOKEN'])\n"
+        )
+        code, out, err = self.check(f"{source}:dropped", SOURCES__DROPPED__TOKEN="DROPPED-TOKEN-VALUE")
+        self.assertEqual(code, 1, out)
+        self.assertIn("the parameter 'token' of the source function cannot be set by a sync", err)
+        self.assertNotIn("DROPPED-TOKEN-VALUE", out + err)
 
     def local_source(self, answers):
         """A source that GETs a server on loopback, which answers `answers` as JSON: its source file's path."""

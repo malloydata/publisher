@@ -307,8 +307,9 @@ jobs:
       - name: Run skills Python tests
         run: bun run test:skills-python
   # The dlt child (skills/dlt-sync/scripts/dlt_sync.py sync) against its contract
-  # (docs/dlt-child-protocol.yaml), `run` against a fake Publisher, and `check` end to end.
-  # All need dlt and pyarrow at their pins, which `uv run` installs; the same
+  # (docs/dlt-child-protocol.yaml), `run` against a fake Publisher, the built-in sources
+  # (skills/dlt-sync/scripts/sources) against mocks of their upstreams, and `check` end to end.
+  # All need dlt, pyarrow and the built-ins' own pins, which `uv run` installs; the same
   # tests skip in `test:skills-python`, which has none.
   skills_dlt:
     name: dlt child contract
@@ -318,6 +319,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          # The manifest golden rule below reads the merge base.
+          fetch-depth: 0
       - name: Setup uv
         uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
         with:
@@ -326,7 +331,7 @@ jobs:
       - name: Check the script's lock holds its header's pins
         working-directory: skills/dlt-sync/scripts
         run: uv lock --check --script dlt_sync.py
-      - name: Run the dlt child contract, run, check, behaviour, unit and lock tests
+      - name: Run the dlt child contract, run, built-in source, check, behaviour, unit and lock tests
         working-directory: skills/dlt-sync/scripts
         # A skipped test must not pass here: this job is the only place the child runs against its contract.
         env:
@@ -334,7 +339,30 @@ jobs:
         # The lock is what the -dlt image installs. pydantic and pandas are what a source may yield items of; the tests need them, the child never does.
         run: >-
           uv run --with-requirements ../requirements.lock.txt --with pydantic==2.14.4 --with pandas==3.1.2
-          python -m unittest dlt_child_contract_test dlt_run_test dlt_check_test dlt_behavior_test dlt_sync_test dlt_lock_test
+          python -m unittest dlt_child_contract_test dlt_run_test dlt_builtin_sources_test dlt_check_test dlt_behavior_test dlt_sync_test dlt_lock_test
+      # A break in the built-ins' manifest against the merge base's golden fails the pull request unless its title carries `!`, as RELEASING.md calls a breaking change.
+      - name: The manifest golden rule
+        if: github.event_name == 'pull_request'
+        working-directory: skills/dlt-sync/scripts
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          golden=skills/dlt-sync/scripts/source_tests/manifest_golden.json
+          base="$(git merge-base HEAD "origin/$BASE_REF")"
+          if git cat-file -e "$base:$golden" 2>/dev/null; then
+            git show "$base:$golden" > "$RUNNER_TEMP/manifest_base.json"
+            status=0
+            uv run --with-requirements ../requirements.lock.txt --with pydantic==2.14.4 --with pandas==3.1.2 python dlt_sync.py manifest --against "$RUNNER_TEMP/manifest_base.json" || status=$?
+            # Exit 1 is a break, which a breaking title (scripts/release/titles.mjs) declares; 2 is a comparison that failed.
+            if [ "$status" -eq 1 ] && [[ "$PR_TITLE" =~ ^[a-z]+(\([^()]+\))?!:\  ]]; then
+              echo "The title carries '!': these breaks are declared."
+            elif [ "$status" -ne 0 ]; then
+              exit "$status"
+            fi
+          else
+            echo "No manifest golden at the merge base: nothing to compare."
+          fi
   # The -dlt image (Dockerfile target `dlt`) against its contract: the entrypoint, the
   # read-only hashed venv, and the supervisor and its child over a socket. CI builds it; no release publishes it yet.
   dlt_image:

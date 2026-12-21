@@ -1,0 +1,7 @@
+stripe_analytics/ is the dlt verified source of that name, copied from
+https://github.com/dlt-hub/verified-sources at commit 952bf8df696ebe285353a183f92be2a633a538ba
+(sources/stripe_analytics/__init__.py, helpers.py, settings.py), under the Apache License 2.0 in the LICENSE file beside this one.
+
+One change is ours, in helpers.py `pagination`: an empty page that says `has_more` raises, where the original repeated the same request for ever (an empty page that says nothing more ends the listing as before). It is marked there for upstream.
+
+Dependency scanners do not see it: patch it here, and record a new commit SHA in this file when it is re-copied (and carry the change over unless upstream has it).

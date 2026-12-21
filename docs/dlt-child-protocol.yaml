@@ -3,9 +3,8 @@ info:
   title: Publisher's dlt child protocol
   version: "2"
   description: |
-    Status: the contract between Publisher and the hosted dlt child. Publisher's transport for it is built (`sync.command` starts the child), and no run of a sync starts one yet; the `dlt-sync` skill's
-    `run` speaks it too. The built-in sources (`builtin:<name>`) come in a follow-up; the skill's child resolves
-    `<file>:<source>` only until then.
+    Status: the contract between Publisher and the hosted dlt child, which a later release adds; the `dlt-sync` skill's
+    `run` already speaks it.
 
     Internal. The contract between Publisher (the host) and the dlt child that pulls a sync's streams and stages
     them as Parquet. It is a stream, not an HTTP API; OpenAPI 3.1 only describes the messages. `protocol` is `2`: a protocol 1 child took `secrets` as values, so it fails the handshake instead of
@@ -40,9 +39,9 @@ info:
       protocol violation, and every text a status row or a reader sees is the host's own for the code. A tool's own
       message may ride in `detail` (at most 1024 characters), which is for operators: the host redacts it, writes it only
       to its debug log, and never puts it in an event it forwards. `stream_failed.code` and `finished.code` are an open set; the host maps
-      `config-rejected`, `credential-rejected`, `source-error`, `staging-full`, `stream-too-large`, `stream-unknown` and `type-mismatch` to its
-      `ingest-*` build-failure codes (`type-mismatch` to `ingest-type-mismatch`) and any other to `ingest-source-error`. The host's own verdicts
-      (`ingest-plan-rejected`, `ingest-sources-too-large`, `ingest-source-unavailable`, `ingest-path-outside-staging`) are never read from a child.
+      `config-rejected`, `credential-rejected`, `source-error`, `source-unavailable`, `staging-full`, `stream-too-large`, `stream-unknown` and `type-mismatch` to its
+      `ingest-*` build-failure codes (`type-mismatch` to `ingest-type-mismatch`, `source-unavailable` (draft, see `ChildCode`) to `ingest-source-unavailable`, retryable) and any other to `ingest-source-error`. The host's own verdicts
+      (`ingest-sources-too-large`, `ingest-path-outside-staging`) are never read from a child.
     - The host never rewrites a field it keeps. An event whose bound or path holds
       a secret value it set in the child's environment (at any length: a sync's secrets are at least 8 characters) is refused, a `planned` as a plan that breaks the protocol (`ingest-plan-rejected`). A `detail` has every secret masked, longest first and
       across overlaps. The host keeps none of the child's stderr. That catches a secret printed as it is, not one the
@@ -154,20 +153,28 @@ components:
           type: boolean
         source:
           description: >-
-            `<file>:<source>`, resolved inside `sources.dir`; or `builtin:<name>` (`stripe`, `github` or `url`), one of the
-            child's own sources, which `sources.dir` never shadows. An unknown or path-like name fails the run
-            `source-error` before any stream is planned. The host enforces the grammar when a sync is written: `builtin:<name>`
-            (`[a-z][a-z0-9_]*`) or `<name>.py:<function>`, and the transport's copy of a run resolves the file inside the operator's `sync.sourcesDir`.
+            `<file>:<source>`, resolved inside `sources.dir`; or `builtin:<name>`, one of the child's own sources (`stripe`,
+            `github` or `url`, or one an installed package registers under the entry-point group `malloy_publisher.dlt_sources`),
+            which `sources.dir` never shadows. An unknown or path-like name, a name that is not a source function, a source whose module will not import, a
+            manifest the runner cannot derive (a source function parameter dlt never reads from config, a malformed `MANIFEST`), and a
+            registry fault (a name defined twice, a name outside `[a-z][a-z0-9_]*`, an editable install, an install with
+            no `RECORD` rows, a source module its `RECORD` does not list, unreadable distribution metadata, a distribution installed more
+            than once that declares a source) fail the run `source-unavailable` (draft, see `ChildCode`) before any stream is planned. The host enforces the grammar before a run: `builtin:<name>`
+            (`[a-z][a-z0-9_]*`) or `<name>.py:<function>`, the file resolving inside the operator's `sync.sourcesDir` (planned).
           type: string
         settings:
-          description: The source's parameters.
+          description: >-
+            The source's parameters. Every run checks them against the manifest its source's signature and `MANIFEST`
+            declare: a key the source does not declare as a setting fails the run `config-rejected`, and so does a name
+            sent here and in `secrets` that the source declares on both sides.
           type: object
           additionalProperties: true
         secrets:
           description: >-
             Each secret's name, and the environment variable of the child that holds its value:
             `DLT_SECRET_<n>`. The host sets the values in the child's environment when it starts it and never writes
-            one on stdin; the child reads them from there, and redacts them from anything it keeps. Never logged.
+            one on stdin; the child reads them from there, and redacts them from anything it keeps. Never logged. A name the
+            source does not declare as a secret fails the run `config-rejected`.
           type: object
           additionalProperties:
             type: string
@@ -233,7 +240,7 @@ components:
         to:
           $ref: "#/components/schemas/Bound"
     PlannedEvent:
-      description: The stream's plan, a pure function of the input.
+      description: The stream's plan, a pure function of the input and, for a built-in, of `codeVersion`.
       type: object
       required: [type, stream, mode, cursor, key, ranges]
       properties:
@@ -241,6 +248,12 @@ components:
           const: planned
         stream:
           type: string
+        codeVersion:
+          description: >-
+            Draft, pending Nathan's hand review. The running built-in's `codeVersion` (the one `dlt_sync.py manifest`
+            prints for it): a sha256 of the environment it runs in and its own code. Absent for a `<file>:<source>` source.
+          type: string
+          pattern: "^[0-9a-f]{64}$"
         mode:
           type: string
           enum: [merge, replace]
@@ -334,6 +347,8 @@ components:
         An open set. The host maps config-rejected (the sync's settings are missing or malformed; a retry will not
         change it) to ingest-config-rejected, and credential-rejected, source-error, stream-unknown and type-mismatch to
         ingest-credential-rejected, ingest-source-error, ingest-stream-unknown and ingest-type-mismatch,
+        source-unavailable (draft, pending Nathan's hand review: the runner cannot provide the source, as a name it lacks,
+        a registry fault, a manifest it cannot derive, or a module that will not import) to ingest-source-unavailable, retryable,
         staging-full to ingest-staging-full and stream-too-large (the stream's data, or the memory to read it, is
         past what one run takes; deterministic, so a retry will not change it) to ingest-stream-too-large; any other to
         ingest-source-error. Codes the host decides itself
