@@ -1,17 +1,25 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// Which specs the flake quarantine must never list: a flaky security test stays
-// blocking and is fixed first. quarantine.mjs refuses a list holding one, and
-// flake.mjs comments instead of opening a quarantine PR. A spec is a security
-// test when any of these holds (securityReason):
+// Which specs the flake quarantine must never list, and which it lists only
+// with a security review. Two tiers:
 //
+// Refused (securityReason): a flaky security test stays blocking and is fixed
+// first. quarantine.mjs refuses a list holding one, and flake.mjs comments
+// instead of opening a quarantine PR. A spec is refused when
 //   1. it is under SECURITY_TEST_PATHS, the server's security test suites;
-//   2. it is the spec for a security path: it lies under a listed directory,
-//      or sits next to a listed file and is named for it (`redaction.spec.ts`,
+//   2. it lies under a security path (a listed directory, or a listed file);
+//   3. it sits next to a listed file and is named for it (`redaction.spec.ts`,
 //      `redaction.unit.spec.ts` or `redaction_x.spec.ts` beside `redaction.ts`);
-//   3. it imports a security-path module: a static scan of its relative
-//      `import`, `export … from`, `import()` and `require()` specifiers, one hop.
+//   4. its path holds one of SECURITY_KEYWORDS (`authorize_gate_walk`,
+//      `plain_given_gate`). Paths only: describe and test names are not read.
+//
+// Backstop (backstopReason): a spec that directly imports a security-path
+// module, other than the HUB_MODULES nearly every spec imports, is
+// quarantined only with a `Security-review: approved` line from a security
+// reviewer on the quarantine PR. quarantine-review.mjs enforces it in the
+// Release check, at merge time too. The import scan is static: relative
+// `import`, `export … from`, `import()` and `require()` specifiers, one hop.
 //
 // Paths are from the repository root, a trailing slash marking a directory
 // that covers everything under it.
@@ -134,6 +142,45 @@ export const SECURITY_TEST_PATHS = [
   "packages/server/tests/component/r4/served_copy_base_givens_adversarial.component.spec.ts",
 ];
 
+/** Path fragments that mark a spec as a security test: the one list. */
+export const SECURITY_KEYWORDS = [
+  "authoriz",
+  "governance",
+  "given",
+  "redact",
+  "secret",
+  "credential",
+  "impersonation",
+  "lockdown",
+  "sandbox",
+  "path_safety",
+  "traversal",
+  "confinement",
+  "access_record",
+  "access_filter",
+  "row_level",
+  "rate_limit",
+  "frame_ancestors",
+  "host_origin",
+  "role_guard",
+  "bypass",
+  "mcp_config",
+  "package_scope",
+];
+
+/**
+ * Security-path modules so widely imported that importing one says nothing
+ * about the spec: they do not trigger the backstop.
+ */
+export const HUB_MODULES = [
+  "packages/server/src/errors.ts",
+  "packages/server/src/logger.ts",
+  "packages/server/src/telemetry.ts",
+  "packages/server/src/config.ts",
+  "packages/server/src/service/environment/environment.ts",
+  "packages/server/src/service/governance/access_record",
+];
+
 /** The listed path that covers `repoPath`, or null. */
 export function coveringPath(repoPath, paths = SECURITY_PATHS) {
   for (const p of paths) {
@@ -180,15 +227,14 @@ export function importsOf(repoPath, root) {
 }
 
 /**
- * Why `repoPath` (a spec, from the repository root) is a security test, or
- * null when it is not. `root` is the repository root, for the import scan;
- * without it, or when the file is missing, the scan is skipped.
+ * Why `repoPath` (a spec, from the repository root) is a security test that
+ * is never quarantined, or null.
  */
 export function securityReason(
   repoPath,
-  root = null,
   paths = SECURITY_PATHS,
   testPaths = SECURITY_TEST_PATHS,
+  keywords = SECURITY_KEYWORDS,
 ) {
   const suite = coveringPath(repoPath, testPaths);
   if (suite) return `under the security test path ${suite}`;
@@ -196,11 +242,33 @@ export function securityReason(
   if (covered) return `on the security path ${covered}`;
   const named = specFor(repoPath, paths);
   if (named) return `the spec for the security path ${named}`;
-  if (root && existsSync(join(root, repoPath))) {
-    for (const imported of importsOf(repoPath, root)) {
-      const hit = coveringPath(imported, paths);
-      if (hit) return `imports ${imported}, on the security path ${hit}`;
-    }
+  const lower = repoPath.toLowerCase();
+  const keyword = keywords.find((k) => lower.includes(k));
+  if (keyword) return `its path holds the security keyword "${keyword}"`;
+  return null;
+}
+
+/** Whether an imported path is one of the HUB_MODULES (with or without extension). */
+function isHub(imported) {
+  return HUB_MODULES.some(
+    (hub) =>
+      imported === hub ||
+      imported.replace(/\.(ts|tsx|js|mjs)$/, "") ===
+        hub.replace(/\.(ts|tsx|js|mjs)$/, ""),
+  );
+}
+
+/**
+ * Why a spec that is not refused still needs a security review to be
+ * quarantined: the security-path module it imports directly, other than a
+ * hub. Null when it needs none. `root` is the repository root.
+ */
+export function backstopReason(repoPath, root, paths = SECURITY_PATHS) {
+  if (!existsSync(join(root, repoPath))) return null;
+  for (const imported of importsOf(repoPath, root)) {
+    if (isHub(imported)) continue;
+    const hit = coveringPath(imported, paths);
+    if (hit) return `imports ${imported}, on the security path ${hit}`;
   }
   return null;
 }

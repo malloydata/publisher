@@ -29,7 +29,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { repo, request } from "../release/github.mjs";
-import { securityReason } from "./flake-security.mjs";
+import { backstopReason, securityReason } from "./flake-security.mjs";
 import {
   existsExactly,
   MAX_QUARANTINE_DAYS,
@@ -53,6 +53,11 @@ export const QUARANTINE_REPO_PATH = "packages/server/tests/quarantine.json";
 // it. Until then: the repository's maintainer and the workflow bot.
 /** The accounts whose sighting comments count. */
 export const SIGHTERS = ["kylenesbit", "github-actions[bot]"];
+/** The line a security reviewer comments to approve a backstop quarantine. */
+export const SECURITY_REVIEW_LINE = "Security-review: approved";
+// TODO(#2933): read the security reviewer accounts from identities.mjs.
+/** The accounts whose `Security-review: approved` counts. */
+export const SECURITY_REVIEWERS = ["kylenesbit"];
 const RUN_URL =
   /^https:\/\/github\.com\/malloydata\/publisher\/actions\/runs\/\d+(\/job\/\d+)?$/;
 const SIGHTING = /^<!-- ci:flake sighting run=(\S+) at=(\S+) -->/;
@@ -257,7 +262,7 @@ export async function sighting({
     });
   }
 
-  const security = securityReason(repoPath, root);
+  const security = securityReason(repoPath);
   if (security) {
     await upsertComment(
       n,
@@ -283,6 +288,7 @@ export async function sighting({
       test,
       now,
       identity,
+      backstop: backstopReason(repoPath, root),
     })),
   };
 }
@@ -294,6 +300,7 @@ async function openQuarantinePr({
   test,
   now,
   identity,
+  backstop,
 }) {
   const R = repo();
   const owner = R.split("/")[0];
@@ -369,6 +376,12 @@ async function openQuarantinePr({
       "",
       `${listed ? "Adds the issue to the entry for" : "Adds"} ${codeSpan(serverPath)} in \`${QUARANTINE_REPO_PATH}\`, owned by \`${OWNER}\` and expiring on ${expiresAt}. Until then it runs in \`Linux: quarantined tests (not required)\` and no longer fails required CI. On ${expiresAt} it blocks again and the drift tier fails naming #${issue}, unless the fix has merged and released it (\`bun scripts/ci/flake.mjs release ${issue}\`).`,
       "",
+      ...(backstop && !listed
+        ? [
+            `**Needs a security review.** This spec ${noMentions(backstop)}. It merges only once a security reviewer comments a line reading exactly \`${SECURITY_REVIEW_LINE}\` on this PR; the \`Release\` check (\`scripts/ci/quarantine-review.mjs\`) refuses it until then, at merge time too.`,
+            "",
+          ]
+        : []),
       "Opened by `scripts/ci/flake.mjs sighting`.",
     ].join("\n"),
   });
@@ -377,7 +390,11 @@ async function openQuarantinePr({
     "<!-- ci:flake quarantine -->",
     `Second sighting in ${WINDOW_DAYS} days: #${pr.number} quarantines ${codeSpan(serverPath)} until ${expiresAt}, owned by \`${OWNER}\`. The daily triage agent fixes it first; quarantine is the backstop.`,
   );
-  return { action: "quarantine-pr-opened", pr: pr.number };
+  return {
+    action: "quarantine-pr-opened",
+    pr: pr.number,
+    needsSecurityReview: Boolean(backstop && !listed),
+  };
 }
 
 /** Whether a GitHub issue is closed. */

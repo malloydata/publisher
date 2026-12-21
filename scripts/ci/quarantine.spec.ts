@@ -15,8 +15,12 @@ import {
   SECURITY_PATHS,
   SECURITY_PATHS_TEXT,
   SECURITY_TEST_PATHS,
+  backstopReason,
+  HUB_MODULES,
+  SECURITY_KEYWORDS,
   securityReason,
 } from "./flake-security.mjs";
+import { approves, needingReview } from "./quarantine-review.mjs";
 import {
   ignoreArgs,
   inForce,
@@ -48,6 +52,11 @@ const FILES: Record<string, string> = {
     'import { run } from "../../src/service/query/query_execution";\n',
   "tests/component/imports_dynamic.spec.ts":
     'const m = await import("../../src/redaction.ts");\n',
+  "src/service/package/authorize_gate_walk.spec.ts": "",
+  "src/service/query/plain_given_gate.spec.ts": "",
+  "src/errors.ts": "",
+  "tests/component/imports_logger.spec.ts":
+    'import { logger } from "../../src/logger";\nimport { X } from "../../src/errors.js";\n',
   "tests/component/imports_plain.spec.ts":
     'import { x } from "../../src/service/a.spec";\nimport "bun:test";\n',
   "tests/integration/authorize/x.integration.spec.ts": "",
@@ -212,18 +221,75 @@ describe("security tests are never quarantined", () => {
     ["src/service/governance/g.spec.ts", /on the security path/],
     ["src/redaction.spec.ts", /spec for the security path/],
     ["src/logger_format.spec.ts", /spec for the security path/],
-    ["tests/component/imports_query.spec.ts", /imports .*query_execution\.ts/],
-    ["tests/component/imports_dynamic.spec.ts", /imports .*redaction\.ts/],
+    ["src/service/package/authorize_gate_walk.spec.ts", /keyword "authoriz"/],
+    ["src/service/query/plain_given_gate.spec.ts", /keyword "given"/],
   ])("refuses %s", (path, why) => {
     const { list, server } = fixture([entry(path)]);
     expect(() => readQuarantine(list, server)).toThrow(why);
   });
 
-  it("lists a spec that only imports ordinary modules", () => {
+  it("lists a spec that only imports ordinary modules or hub modules, with no review", () => {
+    for (const path of [
+      "tests/component/imports_plain.spec.ts",
+      "tests/component/imports_logger.spec.ts",
+    ]) {
+      const { list, server } = fixture([entry(path)]);
+      expect(() => readQuarantine(list, server)).not.toThrow();
+      expect(
+        backstopReason(`packages/server/${path}`, join(server, "..", "..")),
+      ).toBeNull();
+    }
+  });
+
+  it("lists a spec that directly imports a security path only with a security review", () => {
     const { list, server } = fixture([
-      entry("tests/component/imports_plain.spec.ts"),
+      entry("tests/component/imports_query.spec.ts"),
+      entry("tests/component/imports_dynamic.spec.ts", 2),
+      entry("tests/component/imports_logger.spec.ts", 3),
     ]);
-    expect(() => readQuarantine(list, server)).not.toThrow();
+    const root = join(server, "..", "..");
+    const files = readQuarantine(list, server);
+    const pending = needingReview(files, new Set<string>(), root);
+    expect(pending.map((p) => p.path)).toEqual([
+      "tests/component/imports_query.spec.ts",
+      "tests/component/imports_dynamic.spec.ts",
+    ]);
+    expect(pending[0].reason).toMatch(/imports .*query_execution\.ts/);
+    expect(pending[1].reason).toMatch(/imports .*redaction\.ts/);
+    // An entry already on the base branch was reviewed when it was added.
+    expect(
+      needingReview(
+        files,
+        new Set([
+          "tests/component/imports_query.spec.ts",
+          "tests/component/imports_dynamic.spec.ts",
+        ]),
+        root,
+      ),
+    ).toEqual([]);
+
+    const by = (login: string, body: string) => ({ user: { login }, body });
+    expect(approves([])).toBe(false);
+    expect(approves([by("kylenesbit", "Looks fine")])).toBe(false);
+    expect(approves([by("mallory", "Security-review: approved")])).toBe(false);
+    expect(
+      approves([by("kylenesbit", "Read it.\nSecurity-review: approved-ish")]),
+    ).toBe(false);
+    expect(
+      approves([by("kylenesbit", "Read it.\nSecurity-review: approved\n")]),
+    ).toBe(true);
+  });
+
+  it("keeps the keywords and hubs in one place", () => {
+    expect(SECURITY_KEYWORDS).toContain("authoriz");
+    expect(SECURITY_KEYWORDS).toContain("given");
+    for (const hub of HUB_MODULES) {
+      expect(
+        existsSync(join(REPO_ROOT, hub)) ||
+          existsSync(join(REPO_ROOT, `${hub}.ts`)),
+        hub,
+      ).toBe(true);
+    }
   });
 
   it("carries the maintainer's 81 security paths, and every one names something in the tree", () => {

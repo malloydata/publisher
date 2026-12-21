@@ -177,10 +177,7 @@ export function readQuarantine(path = QUARANTINE_FILE, serverDir = SERVER_DIR) {
         `${where}: "expiresAt" must be 1 to ${MAX_QUARANTINE_DAYS} days after "quarantinedAt"`,
       );
     }
-    const security = securityReason(
-      `packages/server/${entry.path}`,
-      join(serverDir, "..", ".."),
-    );
+    const security = securityReason(`packages/server/${entry.path}`);
     if (security) {
       throw new Error(
         `${where}: ${security}; a flaky security test stays blocking and is fixed first`,

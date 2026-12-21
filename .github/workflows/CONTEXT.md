@@ -108,8 +108,13 @@ A test flakes when it fails and then passes on a rerun of the same commit. The s
    entry, with the expiry unchanged. A security test is never quarantined: the script comments
    that it stays blocking and is fixed first, and the list refuses such an entry. A spec is a
    security test ([`scripts/ci/flake-security.mjs`](../../scripts/ci/flake-security.mjs)) when it
-   is under `SECURITY_TEST_PATHS`, lies under or is named for a `SECURITY_PATHS` entry, or
-   imports a security-path module (a static scan, one hop).
+   is under `SECURITY_TEST_PATHS`, lies under or is named for a `SECURITY_PATHS` entry, or its
+   path holds one of `SECURITY_KEYWORDS` (`authoriz`, `given`, `secret` and the rest; describe
+   names are not read). A spec that directly imports a security-path module other than the
+   `HUB_MODULES` (`errors.ts`, `logger.ts` and the like) can be quarantined only with a comment
+   reading `Security-review: approved` from a security reviewer on the quarantine PR, which says
+   so; the `Release` check (`scripts/ci/quarantine-review.mjs`) refuses the PR until then, and
+   again in the merge queue. A comment does not rerun the check: rerun it after approving.
 4. **Quarantine plus the overnight fix.** The fix PR follows red first (the spec flaking at its base
    under a stress run, passing every run at its head) and runs
    `bun scripts/ci/flake.mjs release <issue>`, which takes the issue off the entry in the fix's own

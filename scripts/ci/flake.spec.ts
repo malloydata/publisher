@@ -163,10 +163,15 @@ beforeEach(() => {
     SPEC,
     "packages/server/src/service/governance/gate.spec.ts",
     "packages/sdk/src/x.spec.ts",
+    "packages/server/src/service/query/query_execution.ts",
   ]) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), "");
   }
+  writeFileSync(
+    join(root, "packages/server/tests/component/q.spec.ts"),
+    'import { run } from "../../src/service/query/query_execution";\n',
+  );
 });
 afterEach(() => {
   globalThis.fetch = realFetch;
@@ -309,6 +314,26 @@ describe("flake.mjs sighting", () => {
     expect(
       gh.issues[0].comments.some((c) => /stays blocking/.test(c.body)),
     ).toBe(true);
+  });
+
+  it("asks for a security review on the quarantine PR of a spec that imports a security path", async () => {
+    const spec = "packages/server/tests/component/q.spec.ts";
+    await sight(1, { spec });
+    const result = await sight(2, { spec });
+    expect(result).toMatchObject({
+      action: "quarantine-pr-opened",
+      needsSecurityReview: true,
+    });
+    const body = gh.calls.find(
+      (c) => c.method === "POST" && c.path === "/pulls",
+    )!.body.body as string;
+    expect(body).toContain("`Security-review: approved`");
+    expect(body).toContain("query_execution.ts");
+  });
+
+  it("does not ask for a review when the spec imports no security path", async () => {
+    await sight(1);
+    expect((await sight(2)).needsSecurityReview).toBe(false);
   });
 
   it("does not quarantine a spec outside the server suites", async () => {
