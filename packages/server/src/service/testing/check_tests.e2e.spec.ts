@@ -58,7 +58,7 @@ describe("publisher --check --check-tests (e2e)", () => {
       if (run.exitCode !== 0) console.error(run.stdout, run.stderr);
       expect(run.exitCode).toBe(0);
       expect(run.stderr).toContain("PUBLISHER_TESTS ok");
-      expect(run.stderr).toContain("passed=19");
+      expect(run.stderr).toContain("passed=20");
       expect(run.stderr).toContain("xfailed=1");
       expect(run.stderr).toContain("seed=7");
       expect(run.stderr).toContain("PUBLISHER_CHECK_OK");
@@ -136,7 +136,7 @@ describe("publisher --check --check-tests (e2e)", () => {
       );
       expect(run.stdout).toContain("(test-fixture-set-incomplete)");
       // The file's other sources still run on the set.
-      expect(run.stderr).toContain("passed=19");
+      expect(run.stderr).toContain("passed=20");
       expect(run.stderr).toContain("xfailed=1");
    }, 120000);
 

@@ -54,6 +54,7 @@ describe("the gate's carry-forward", () => {
          { id: "run-2", packageName: "p", orchestrated: opts.orchestrated },
          {
             environmentId: "env-1",
+            environment: {},
             reader: {},
             pkg: {
                boundTables: () => ({

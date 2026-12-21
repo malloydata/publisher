@@ -367,14 +367,18 @@ source: uev_n is ev -> { aggregate: n is count() }
       // Both sources, so the run builds one while the gate refuses the
       // other: a run that builds nothing fails whole, and its host keeps
       // the manifest it bound before.
-      const instruct = (table: string) =>
-         service
+      // Each instructed run builds the next generation, as a host's does.
+      let generation = 0;
+      const instruct = (table: string) => {
+         generation += 1;
+         return service
             .createMaterialization(ENV, PKG, {
                buildInstructions: [
                   {
                      sourceEntityId: planned.sourceEntityId,
                      sourceID,
                      materializedTableId: `mt-${table}`,
+                     generation,
                      physicalTableName: table,
                      realization: "COPY",
                   },
@@ -382,12 +386,14 @@ source: uev_n is ev -> { aggregate: n is count() }
                      sourceEntityId: counted.sourceEntityId,
                      sourceID: countID,
                      materializedTableId: `mt-n-${table}`,
+                     generation,
                      physicalTableName: `${table}_n`,
                      realization: "COPY",
                   },
                ],
             } as never)
             .then((created) => settled(created.id));
+      };
       return { planned, instruct };
    }
 
