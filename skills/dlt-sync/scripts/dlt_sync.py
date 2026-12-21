@@ -653,7 +653,8 @@ def installed_copies() -> list[Installed]:
         if not name:
             raise Refusal(f"the distribution at {dist_info(dist)} has no Name in its metadata", "repair or remove that distribution from the runner's environment", UNAVAILABLE)
         located = getattr(dist, "_path", None)
-        copies.setdefault(os.path.realpath(located) if located else id(dist), Installed(re.sub(r"[-_.]+", "-", name).lower(), name, version, dist))
+        # str(): a zipped dist-info's `_path` is a zipfile.Path, which realpath refuses
+        copies.setdefault(os.path.realpath(str(located)) if located else id(dist), Installed(re.sub(r"[-_.]+", "-", name).lower(), name, version, dist))
     return sorted(copies.values(), key=lambda copy: (copy.key, dist_info(copy.dist)))
 
 
@@ -3011,6 +3012,7 @@ def child_main(stdin: BinaryIO, stdout: TextIO) -> int:
         os.environ.update(UV_OFFLINE="1", PIP_NO_INDEX="1")  # the child installs nothing, and neither may a source it runs
         apply_network(run.network)
         os.environ.update(settings_env(run.settings, run.secrets))
+        environment_digest()  # before dlt and pyarrow import, as `manifest` takes it
         for message in check_pins(*versions()):
             warn(message)
         budget = Budget(run.max_bytes, scratch=workdir)

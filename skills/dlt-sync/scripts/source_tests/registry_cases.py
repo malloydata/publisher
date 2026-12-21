@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib
 import sys
 import warnings
+import zipfile
 
 import dlt_sync
 from dlt_builtin_testing import Support
@@ -171,6 +172,16 @@ class RegistryTests(Support):
             return result
 
         self.assertEqual(digest("X = 1\n", "X = 2\n"), digest("X = 2\n", "X = 1\n"))
+
+    def test_a_distribution_inside_a_zip_on_the_path_is_one_copy_and_no_fault(self):
+        archive = self.tmp_path() / "zipped.zip"
+        with zipfile.ZipFile(archive, "w") as zipped:
+            zipped.writestr("zdist-1.dist-info/METADATA", "Metadata-Version: 2.1\nName: zdist\nVersion: 1\n")
+            zipped.writestr("zdist-1.dist-info/RECORD", "zdist-1.dist-info/METADATA,,\n")
+        self.on_path(archive)
+        self.assertEqual(sorted(dlt_sync.builtin_registry()), EXPECTED_SKILL)
+        self.assertEqual([copy.name for copy in dlt_sync.installed_copies() if copy.key == "zdist"], ["zdist"])
+        dlt_sync.environment_digest()
 
     def test_a_distribution_the_runner_cannot_place_is_still_read_through_its_own_object(self):
         self.site(("acme_dlt", "1", {"acme_fixture": "acme_mod:fixture"}, {"acme_mod": SOURCE}))
