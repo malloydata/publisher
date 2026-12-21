@@ -5,19 +5,30 @@
 # package's own CI runs them (docs/testing.md, "In CI"): check mode on the
 # example's fixture set, with no warehouse and no credentials. A failing test
 # fails the check, and GitHub annotates the note that declares it.
+#
+# Advisory and path-filtered: the server unit suite already runs the same
+# example end to end on every pull request and push
+# (packages/server/src/service/testing/check_tests.e2e.spec.ts); this run is
+# the CI recipe itself, with its annotations and JUnit report.
 
 name: Malloy tests
 
 on:
+  # A draft runs none of this (build.yml, "The draft tier"); `ready_for_review`
+  # starts it.
   pull_request:
-  push:
-    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "packages/server/src/**"
+      - "examples/tested-shop/**"
+      - "bun.lock"
+      - ".github/workflows/malloy-tests.yml"
+      - "!**/*.md"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
-# A pull request's newer push cancels its older run; any other event keeps a
-# group of its own, as in build.yml.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -28,6 +39,7 @@ env:
 jobs:
   tested-shop:
     name: Malloy tests (examples/tested-shop)
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

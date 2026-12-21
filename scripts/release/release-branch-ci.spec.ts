@@ -75,6 +75,7 @@ describe("release branch CI", () => {
       "connection-integration-tests.yml",
       "cross-platform-nightly.yml",
       "main-thread-regression.yml",
+      "malloy-tests.yml",
       "release-check.yml",
       "skills-npm.yml",
       "store-migrations.yml",

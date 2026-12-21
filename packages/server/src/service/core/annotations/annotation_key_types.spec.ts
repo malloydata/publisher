@@ -43,13 +43,23 @@ import {
 import { readColumnNote } from "./column_note";
 import { dbmetaNoteFindings } from "./dbmeta_note";
 
+/**
+ * Closed tag routes whose keys are not typed yet. `#(test)` reads its keys by
+ * placement (an expectation only on a named query, `unique=[…]` on a source
+ * and a bare `unique` on a field), which one `keyTypes` entry per key cannot
+ * say; it is typed when the route adopts the 0.29.0 annotation decisions D1
+ * and D3 for 0.30.0 (docs/plans/0.30.0-plan.md, row TS-a). Shrink only.
+ */
+const UNTYPED_ROUTES: ReadonlySet<string> = new Set(["test"]);
+
 /** Every route whose payload is a closed tag, but for retired spellings. */
 const TYPED_ROUTES = Object.entries(PUBLISHER_ROUTES).filter(
-   ([, spec]) =>
+   ([route, spec]) =>
       spec.payload === "tag" &&
       spec.keys !== undefined &&
       !spec.reserved &&
-      !spec.retired,
+      !spec.retired &&
+      !UNTYPED_ROUTES.has(route),
 );
 
 describe("every closed tag route types its keys", () => {

@@ -319,6 +319,7 @@ const DRAFT_SKIPS: Record<string, string[]> = {
   "connection-integration-tests.yml": ["connection-integration-tests"],
   "image-scan.yml": ["published-image"],
   "main-thread-regression.yml": [],
+  "malloy-tests.yml": [],
   "skills-npm.yml": [],
   "store-migrations.yml": [],
 };
