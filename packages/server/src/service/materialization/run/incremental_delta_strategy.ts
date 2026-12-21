@@ -15,11 +15,15 @@
 import { readBuildStamp } from "./table_ownership";
 import { databaseTableSite } from "./table_site";
 import { transactsInScriptingBlock } from "./warehouse_sql";
+import { enforceBuildGate, ROW_LOCAL_CHECKS } from "../../testing/build_gate";
 import { TablePath } from "../../core/quoting";
 import { ManifestEntry } from "../domain/types";
 import type { DatabaseBuildRequest } from "./tier";
 import { warehouseDeltaTarget } from "./incremental_apply";
 import { refreshOneSourceIncrementally } from "./incremental_build";
+import { stagingNameOf } from "./build_table_names";
+import { dropStagingAfterFailure } from "./staging_table";
+import { BuildCancelledError } from "../domain/build_cancelled";
 
 /**
  * Incremental refresh of a database table: a source with
@@ -43,6 +47,77 @@ export async function buildDatabaseDelta(
    } = request;
    if (!incrementalRefresh) return undefined;
    const dialect = persistSource.dialectName;
+   // The build gate on a delta: the checks one row answers alone, over the
+   // delta's rows, before they reach the table that serves. A key, a row
+   // count or recency is a question of the whole table, which a delta writes
+   // in place: a data run answers it.
+   const rowChecks = request.testGate?.filter((t) =>
+      ROW_LOCAL_CHECKS.has(t.check.kind),
+   );
+   const read = async (sql: string) => {
+      const result = await connection.runSQL(sql, {
+         ...runOptions,
+         ...(request.signal ? { abortSignal: request.signal } : {}),
+         rowLimit: 1,
+      });
+      return { rows: result.rows as Record<string, unknown>[] };
+   };
+   // Gated, the delta is staged as a full build stages its table: written
+   // once under the staging name, then gated and applied from there, so the
+   // gate checks the rows the apply writes. Dropped whatever the outcome.
+   const stagingTableName = stagingNameOf(
+      instruction.physicalTableName,
+      instruction.sourceEntityId,
+   );
+   const dropStaging = () =>
+      dropStagingAfterFailure({
+         connection,
+         runOptions,
+         dialect,
+         stagingTableName,
+         connectionName: persistSource.connectionName,
+      });
+   const gated =
+      rowChecks && rowChecks.length > 0
+         ? {
+              stageDelta: async (deltaSQL: string) => {
+                 const quotedStaging = TablePath.renderManifest(
+                    stagingTableName,
+                    dialect,
+                 );
+                 await connection.runSQL(
+                    `DROP TABLE IF EXISTS ${quotedStaging}`,
+                    runOptions,
+                 );
+                 try {
+                    if (request.signal?.aborted)
+                       throw new BuildCancelledError();
+                    await connection.runSQL(
+                       `CREATE TABLE ${quotedStaging} AS (${deltaSQL})`,
+                       request.signal
+                          ? { ...runOptions, abortSignal: request.signal }
+                          : runOptions,
+                    );
+                    if (request.signal?.aborted)
+                       throw new BuildCancelledError();
+                 } catch (err) {
+                    await dropStaging();
+                    throw err;
+                 }
+                 return {
+                    rowsSQL: `SELECT * FROM ${quotedStaging}`,
+                    drop: dropStaging,
+                 };
+              },
+              beforeApply: (rowsSQL: string) =>
+                 enforceBuildGate(persistSource.name, rowChecks, {
+                    table: `(${rowsSQL}) AS __gate_delta`,
+                    dialect,
+                    read,
+                    ...(request.signal ? { signal: request.signal } : {}),
+                 }),
+           }
+         : {};
    return refreshOneSourceIncrementally({
       ...incrementalRefresh,
       persistSource,
@@ -95,6 +170,8 @@ export async function buildDatabaseDelta(
                     }),
               }
             : {}),
+         // The build gate on the delta (staged, then gated before apply).
+         ...gated,
       },
       manifest,
       upstreamReuse: request.upstreamReuse,

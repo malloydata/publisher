@@ -115,5 +115,7 @@ export function criteriaOf(test: TestDeclaration): Criteria {
          return test.name.split(".").includes(c.target)
             ? plain()
             : plain({ label: "View", value: c.target });
+      case "join_fanout":
+         return plain();
    }
 }

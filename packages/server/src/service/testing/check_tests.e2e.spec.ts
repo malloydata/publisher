@@ -18,7 +18,9 @@ afterAll(() => {
 });
 
 async function checkTests(config: string, seed = 7, extra: string[] = []) {
-   // None of the developer's test-run settings.
+   // Its own state file, and none of the developer's test-run settings.
+   const state = fs.mkdtempSync(path.join(os.tmpdir(), "check-tests-state-"));
+   temps.push(state);
    const env = Object.fromEntries(
       Object.entries(process.env).filter(
          ([name]) => !name.startsWith("PUBLISHER_CHECK_TESTS_"),
@@ -34,6 +36,8 @@ async function checkTests(config: string, seed = 7, extra: string[] = []) {
          config,
          "--check-tests-seed",
          String(seed),
+         "--check-tests-state",
+         path.join(state, "state.json"),
          ...extra,
       ],
       { cwd: SERVER_DIR, stdout: "pipe", stderr: "pipe", env },
@@ -82,6 +86,30 @@ describe("publisher --check --check-tests (e2e)", () => {
       expect(run.exitCode).toBe(1);
       expect(run.stdout).toContain("test orders.unique failed");
       expect(run.stderr).toContain("PUBLISHER_TESTS failed");
+   }, 120000);
+
+   it("fails the generated join test when a joined key repeats: a second customer c1", async () => {
+      const root = fs.mkdtempSync(
+         path.join(os.tmpdir(), "publisher-check-tests-e2e-"),
+      );
+      temps.push(root);
+      const copy = path.join(root, "tested-shop");
+      fs.cpSync(EXAMPLE, copy, { recursive: true });
+      fs.appendFileSync(
+         path.join(copy, "tests/fixtures/small_shop/shop.customers.csv"),
+         "c1,Ada Again,consumer\n",
+      );
+      const configPath = path.join(copy, "ci/publisher.config.json");
+      const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
+      config.environments[0].packages[0].location = copy;
+      fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
+
+      const run = await checkTests(configPath);
+      expect(run.exitCode).toBe(1);
+      // At the join_one line, naming what the fan-out does to its measures.
+      expect(run.stdout).toMatch(
+         /models[\\/]orders\.malloy:\d+:\d+: error: test orders\.customer\.join_one failed: join_one customer repeats rows of orders/,
+      );
    }, 120000);
 
    it("a source its set does not cover is a setup error, and the covered ones in its file still run", async () => {
@@ -135,6 +163,23 @@ describe("publisher --check --check-tests (e2e)", () => {
       );
       expect(run.stdout).toContain("(test-import-invalid)");
    }, 120000);
+
+   it("plants bugs and reports which ones the tests miss (mutation testing)", async () => {
+      const run = await checkTests(
+         "../../examples/tested-shop/ci/publisher.config.json",
+         7,
+         ["--check-tests-mutate", "3"],
+      );
+      expect(run.exitCode).toBe(0);
+      // The access lines come first: deleting either is caught.
+      expect(run.stderr).toMatch(
+         /caught\s+models\/orders\.malloy:\d+\s+deleted `#\(authorize\)/,
+      );
+      expect(run.stderr).toMatch(
+         /caught\s+models\/orders\.malloy:\d+\s+deleted `#\(access_filter\)/,
+      );
+      expect(run.stderr).toMatch(/PUBLISHER_MUTATION caught=\d+ survived=\d+/);
+   }, 240000);
 });
 
 // Plain `publisher --check`, with no --check-tests: a test file's notes are

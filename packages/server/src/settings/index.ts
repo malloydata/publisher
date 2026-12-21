@@ -25,6 +25,7 @@ export {
    type SettingSource,
 } from "./errors";
 export {
+   childEnvironmentWithout,
    externalEnv,
    referencedVariable,
    type ExternalVariable,

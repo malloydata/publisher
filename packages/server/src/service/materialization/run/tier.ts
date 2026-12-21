@@ -13,6 +13,7 @@
  * Types only.
  */
 
+import type { GateTest } from "../../testing/build_gate";
 import type {
    Connection as MalloyConnection,
    Manifest,
@@ -104,4 +105,6 @@ export interface DatabaseBuildRequest {
       /** A host instructed the build: its stamp says so (`:h`). */
       host?: boolean;
    };
+   /** The source's gated data tests, run on the new table before it serves. */
+   testGate?: readonly GateTest[];
 }

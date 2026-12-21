@@ -199,6 +199,14 @@ export function checkQueries(
          return {
             scalar: `run: ${S} -> { ${scope}aggregate: newest is max(${quotedPath(check.field)}) }`,
          };
+      case "join_fanout": {
+         const through = `${quotedIdentifier(check.join)}.${quotedIdentifier(check.field)}`;
+         return {
+            scalar: `run: ${S} -> { aggregate: n is count() }`,
+            count: `run: ${S} -> { select: ${through} } -> { aggregate: failures is count() }`,
+            rows: `run: ${S} -> { select: ${through} }`,
+         };
+      }
       case "use": {
          const view = quotedIdentifier(check.target);
          // A view runs over the source as written, so a where= filters the

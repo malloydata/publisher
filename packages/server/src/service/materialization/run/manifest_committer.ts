@@ -396,6 +396,8 @@ export class ManifestCommitter {
                // An incremental delta's late-row check, which the package
                // warning names (`incremental-late-rows`).
                ...(entry.lateRows ? { lateRows: entry.lateRows } : {}),
+               // Built past the build gate (`skipTestGate`): warned while bound.
+               ...(entry.testGateSkipped ? { testGateSkipped: true } : {}),
                // A repeated merge_key=, which the package warning names
                // (`incremental-merge-key-not-unique`) on every replica.
                ...(entry.mergeKeyNotUnique
@@ -644,33 +646,23 @@ export class ManifestCommitter {
    }
 
    /**
-    * Seed upstream reuse from the package's BOUND manifest, so a worker that
-    * never built an upstream can still reuse its table. A manifest bound from
-    * a signed link is recorded without its signature and cannot be read again,
-    * so it seeds from `snapshot`, the manifest the bind fetched; any other
-    * location, an ordinary https one included, is read again (and so is a
-    * signed one with no snapshot), and the snapshot stands in for a read that
-    * fails or holds an entry the bind refuses. A package whose content names a
-    * manifest this server may not read has none to seed from
-    * (Package.getReadableManifestLocation). Adds bound upstreams not already carried and fills gaps in thin
-    * references; an explicit `referenceManifest` field always wins. Sources
-    * this build produces are skipped, and so are the addresses in `declined`
-    * (a reference the run declined, which the bound entry never stands in
-    * for) and a bound entry whose `builtAddress` is not its key
-    * (`address_moved`). Best-effort. Mutates `carried`.
+    * The package's bound manifest as entries by address, or undefined when
+    * it has none, names one this server may not read
+    * (Package.getReadableManifestLocation), or the read fails: what a host
+    * distributed, which serves now. A manifest bound from a signed link is
+    * recorded without its signature and cannot be read again, so it is read
+    * from `snapshot`, the manifest the bind fetched; any other location is
+    * read again, and the snapshot stands in for a read that fails.
     */
-   async seedFromBoundManifest(
-      carried: Record<string, ManifestEntry>,
+   async boundManifestEntries(
       pkg: { getReadableManifestLocation(): string | null },
-      snapshot: FetchedManifest | undefined,
-      instructions: BuildInstruction[],
-      declined: ReadonlySet<string> = new Set(),
-   ): Promise<void> {
+      snapshot?: FetchedManifest,
+   ): Promise<Record<string, ManifestEntry> | undefined> {
       const manifestLocation = pkg.getReadableManifestLocation();
-      if (!manifestLocation) return;
+      if (!manifestLocation) return undefined;
       let fetched = snapshot?.credentialed ? snapshot : undefined;
       fetched ??= (await rereadBound(manifestLocation)) ?? snapshot;
-      if (!fetched) return;
+      if (!fetched) return undefined;
       // Storage entries carry their full shape; database ones are rebuilt from
       // the tableName manifest.
       const bound: Record<string, ManifestEntry> = {
@@ -710,6 +702,29 @@ export class ManifestCommitter {
             };
          }
       }
+      return bound;
+   }
+
+   /**
+    * Seed upstream reuse from the package's BOUND manifest, so a worker that
+    * never built an upstream can still reuse its table. The manifest is read
+    * as boundManifestEntries reads it, `snapshot` standing in for a signed
+    * link or a read that fails. Adds bound upstreams not already carried and
+    * fills gaps in thin references; an explicit `referenceManifest` field
+    * always wins. Sources this build produces are skipped, and so are the
+    * addresses in `declined` (a reference the run declined, which the bound
+    * entry never stands in for) and a bound entry whose `builtAddress` is not
+    * its key (`address_moved`). Best-effort. Mutates `carried`.
+    */
+   async seedFromBoundManifest(
+      carried: Record<string, ManifestEntry>,
+      pkg: { getReadableManifestLocation(): string | null },
+      snapshot: FetchedManifest | undefined,
+      instructions: BuildInstruction[],
+      declined: ReadonlySet<string> = new Set(),
+   ): Promise<void> {
+      const bound = await this.boundManifestEntries(pkg, snapshot);
+      if (!bound) return;
       const building = new Set(instructions.map((i) => i.sourceEntityId));
       for (const [eid, entry] of Object.entries(bound)) {
          if (building.has(eid) || declined.has(eid)) continue;

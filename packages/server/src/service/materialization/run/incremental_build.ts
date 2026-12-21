@@ -64,6 +64,7 @@ import {
    applyDeltaScript,
    countLateRows,
    deltaHoldsNullKey,
+   overStagedRows,
    isMergeKeyGuardFailure,
    isMergeKeyNullFailure,
    MergeKeyNullError,
@@ -1147,56 +1148,77 @@ export async function applyIncrementalStep(params: {
       };
    }
 
-   if (
-      step.nullKeyProbe &&
-      (await deltaHoldsNullKey(target.runner, step.nullKeyProbe))
-   ) {
-      throw new MergeKeyNullError(params.sourceName, lineage.mergeKeys);
-   }
-   // Last check before the table changes, as a full build checks before its
-   // swap (database_build_strategy.ts): an abort that arrived while the delta
-   // was planned or probed stops the run here, with the table and its boundary
-   // as they were. One that arrives while the script runs can still commit.
-   throwIfCancelled(target.runSignal ?? target.abortSignal);
-   await target.beforeDelta?.({ start: step.start, end: step.end });
-   // Again after the awaited checkpoint: a Snowflake script takes no abort
-   // signal, so one that arrived during the write must stop it here.
-   throwIfCancelled(target.runSignal ?? target.abortSignal);
+   // A staged delta is read once, into a table of its own, and every later
+   // read takes its rows from there: the gate checks the rows the apply
+   // writes, even when the source changes between the two.
+   const deltaSQL = step.deltaSQL;
+   const staged =
+      deltaSQL !== undefined && target.stageDelta
+         ? await target.stageDelta(deltaSQL)
+         : undefined;
+   const overRows = (sql: string) =>
+      staged && deltaSQL !== undefined
+         ? overStagedRows(sql, deltaSQL, staged.rowsSQL)
+         : sql;
    const startTime = performance.now();
-   // One call, so the range replace's DELETE and INSERT commit or roll back
-   // together (see deltaScript). A failure leaves the table and the boundary
-   // as they were; the next run recomputes the same range.
    try {
-      await applyDeltaScript(
-         target.runner,
-         target.dialect,
-         step.statements,
-         target.abortSignal,
-      );
-   } catch (err) {
-      if (lineage.strategy === "merge" && isMergeKeyNullFailure(err)) {
+      if (
+         step.nullKeyProbe &&
+         (await deltaHoldsNullKey(target.runner, overRows(step.nullKeyProbe)))
+      ) {
          throw new MergeKeyNullError(params.sourceName, lineage.mergeKeys);
       }
-      const rolledBack = guardedSeed(err, lineage);
-      if (!rolledBack) throw err;
-      reportIncrementalStep({
-         step: rolledBack,
-         sourceName: params.sourceName,
-         packageName: context.packageName,
-         physicalTableName: lineage.physicalTableName,
-      });
-      if (rolledBack.reasonCode === "merge_key_not_unique") {
-         judgeMergeKey(
-            { repeated: true },
-            {
-               context,
-               lineage,
-               phase: "rolled_back",
-               sourceName: params.sourceName,
-            },
-         );
+      if (deltaSQL !== undefined) {
+         await target.beforeApply?.(staged?.rowsSQL ?? deltaSQL);
       }
-      return { applied: false };
+      // Last check before the table changes, as a full build checks before its
+      // swap (database_build_strategy.ts): an abort that arrived while the
+      // delta was staged, probed or gated stops the run here, with the table
+      // and its boundary as they were. One that arrives while the script runs
+      // can still commit.
+      throwIfCancelled(target.runSignal ?? target.abortSignal);
+      await target.beforeDelta?.({ start: step.start, end: step.end });
+      // Again after the awaited checkpoint: a Snowflake script takes no abort
+      // signal, so one that arrived during the write must stop it here.
+      throwIfCancelled(target.runSignal ?? target.abortSignal);
+      // One call, so the range replace's DELETE and INSERT commit or roll
+      // back together (see deltaScript). A failure leaves the table and the
+      // boundary as they were; the next run recomputes the same range.
+      try {
+         await applyDeltaScript(
+            target.runner,
+            target.dialect,
+            step.statements.map(overRows),
+            target.abortSignal,
+         );
+      } catch (err) {
+         if (lineage.strategy === "merge" && isMergeKeyNullFailure(err)) {
+            throw new MergeKeyNullError(params.sourceName, lineage.mergeKeys);
+         }
+         const rolledBack = guardedSeed(err, lineage);
+         if (!rolledBack) throw err;
+         reportIncrementalStep({
+            step: rolledBack,
+            sourceName: params.sourceName,
+            packageName: context.packageName,
+            physicalTableName: lineage.physicalTableName,
+         });
+         if (rolledBack.reasonCode === "merge_key_not_unique") {
+            judgeMergeKey(
+               { repeated: true },
+               {
+                  context,
+                  lineage,
+                  phase: "rolled_back",
+                  sourceName: params.sourceName,
+               },
+            );
+         }
+         return { applied: false };
+      }
+   } finally {
+      // Applied, refused or cancelled: the staged rows are dropped.
+      await staged?.drop();
    }
    // Committed: the reads after it finish, a stop no longer ending their
    // wait for a session (the scope's `waitSignal`), as a full build's after

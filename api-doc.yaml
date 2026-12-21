@@ -9826,8 +9826,12 @@ components:
             no count of a source gated by `#(authorize)` or
             `#(access_filter)`, which a warning would show every reader. A
             test written wrong fails the load instead (`test-invalid`,
-            `test-unknown-key`, `test-unparseable`). The message wording may
-            change; the code does not.
+            `test-unknown-key`, `test-unparseable`).
+            `test-gate-skipped`: a source served from a table a run built with
+            `skipTestGate` (`ManifestEntry.testGateSkipped`), so its
+            `error`-severity data tests have not passed on it; one per source
+            or extract while the entry is bound, `model` its file, `subject` the
+            source or the extract's query (`warn`). The message wording may change; the code does not.
         reason:
           type: string
           description: >-
@@ -15580,6 +15584,17 @@ components:
             provided — the caller derived these instructions from
             `GET …/packages/{packageName}/build-plan` up front. Omit for auto-run (the publisher
             self-assigns names and builds all persist sources).
+        skipTestGate:
+          type: boolean
+          default: false
+          description: >-
+            Build without the build gate for this run: no source's
+            `error`-severity data tests run on its new table before it serves
+            (docs/testing.md, "The build gate"). The way past a blocking test
+            without a new package version. It is an operator's switch, as
+            this route is: a gateway that restricts this route restricts it
+            too. The run records it in `metadata.testGateSkipped` (`true`),
+            and the server logs a warning naming the package and version.
         forceRefresh:
           type: boolean
           default: false
@@ -16023,6 +16038,8 @@ components:
             to know them. Promoting any such field to a
             top-level `Materialization` property is a breaking schema change
             that orchestrated clients must adopt first; do not do it casually.
+            `testGateSkipped` (`true`) is set on a run created with
+            `skipTestGate`, which built without the build gate.
             `errorRetryable` (boolean) is set on a FAILED run that built
             nothing, the whole run's answer beside each source's own in
             `manifest.failures`: `false` when every source failed
@@ -18298,7 +18315,14 @@ components:
             `cause` one of `queue_full`, `cap`, `breaker`, `login_rate` or
             `total`; `retryable`, with
             `retryAfterSeconds` saying when, as the 503's `Retry-After` does).
-            An open set; absent for a failure that has none.
+            `tests_failed` (the build wrote its table and one of the source's
+            `error`-severity data tests failed on it, the build gate in
+            docs/testing.md; `failedTests` names each failing test with its
+            counts, and the previous table or generation keeps serving, since
+            the gate runs before the swap or the commit; not `retryable`: the
+            same rows fail the same way until the data or the test changes).
+            It stays snake_case like the codes before it. An open set; absent
+            for a failure that has none.
         retryAfterSeconds:
           type: integer
           description: >-
@@ -18331,6 +18355,24 @@ components:
             cause:
               type: string
               enum: [queue_full, cap, breaker, login_rate, total]
+        failedTests:
+          type: array
+          description: >-
+            With `code` `tests_failed`: each test that failed the build gate,
+            by name and counts, never a row value. Absent otherwise.
+          items:
+            type: object
+            required: [name, failures, maxFailures]
+            properties:
+              name:
+                type: string
+                description: The test's stable name, as `get-test-results` names it.
+              failures:
+                type: integer
+                description: The failing rows or values, or 1 for a row count or age outside its bound.
+              maxFailures:
+                type: integer
+                description: The failures the test allows (`max_failures=`).
         refused:
           type: boolean
           description: >-
@@ -18784,6 +18826,15 @@ components:
             `refresh="full"`, or one whose declaration the delta path cannot act
             on at all (an unsupported source dialect), which the publish
             gate rejects anyway.
+        testGateSkipped:
+          type: boolean
+          description: >-
+            True on an entry whose table a run built with `skipTestGate`, for a
+            source with `error`-severity data tests the build gate would have
+            run: the table serves without its tests having passed on it. The
+            package warns `test-gate-skipped` while the entry is bound, and the
+            flag rides an unchanged entry a later run carries, until a build
+            with the gate replaces the table. Absent otherwise.
         lateRows:
           type: object
           required: [count, from, to]

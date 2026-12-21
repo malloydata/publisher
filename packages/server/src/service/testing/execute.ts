@@ -873,6 +873,26 @@ async function runFieldTest(
             details: [],
          });
       }
+      case "join_fanout": {
+         // Each row of the source, selected through the join: one row each,
+         // unless the join matches more than one row of its target.
+         const base = await scalar("n");
+         if ("outcome" in base) return base.outcome;
+         const selected = await run(queries.count!);
+         const r = refused(selected);
+         if (r) return r;
+         const extra = Math.max(0, countOf(selected) - Number(base.value ?? 0));
+         const reproduce = `${queries.rows!}  -- ${Number(base.value ?? 0)} ${source} rows; more here is a fan-out`;
+         return judge(test, extra, {
+            actual: String(extra),
+            reproduce,
+            message:
+               extra === 0
+                  ? ""
+                  : `join_one ${check.join} repeats rows of ${source}: ${rows(extra)} more through it than without it, so a measure read through ${check.join} counts them twice: the key it joins ${check.target} on is not unique`,
+            details: [],
+         });
+      }
       case "use":
          return counted(
             (n) =>

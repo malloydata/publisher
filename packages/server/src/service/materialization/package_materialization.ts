@@ -1355,6 +1355,13 @@ export class PackageMaterialization {
          ...this.gateJoinFreshnessWarnings(),
          ...this.repeatedJoinOneKeyWarnings(),
          ...this.lateRowWarnings(),
+         ...warnings.testGateSkippedWarnings(
+            // The plan bindings match against: a failed refresh keeps a
+            // marked table bound, and its warning with it.
+            this.plan.servingPlan() ?? this.plan.buildPlan,
+            this.binding.boundTestGateSkipped(),
+            this.plan.extractPlan,
+         ),
          ...this.simulationManifestWarnings(),
          ...this.contentManifestWarnings(),
          ...this.incrementalCheckWarnings(),

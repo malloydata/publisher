@@ -49,6 +49,15 @@ import { QuerySlots } from "../../query/query_concurrency";
 import { QueryUseCase, REST_QUERY_OPTIONS } from "../../../usecases/query";
 import { modelTestInventory, type ModelTestInventory } from "../model_tests";
 import { criteriaOf } from "../criteria";
+import {
+   CHANGED,
+   contentAddress,
+   inShard,
+   LAST_FAILED,
+   selectsByState,
+   stateKey,
+   type TestState,
+} from "../selection";
 import type { Row } from "../compare";
 import {
    executeTest,
@@ -117,6 +126,10 @@ export interface TestRunOptions {
     * id, and the caller who started it, when one is known.
     */
    identity?: { caller?: string; testRunId?: string };
+   /** The last run's addresses and outcomes, for `changed` and `last-failed`. */
+   state?: TestState;
+   /** Run one slice of the selected tests (`--check-tests-shard i/n`). */
+   shard?: { index: number; count: number };
 }
 
 /** A package the config names, as the runner reads it. */
@@ -159,6 +172,8 @@ interface PackagePlan {
     * tests that run as the caller; a system test never reads them (D6).
     */
    requestGivens?: Record<string, GivenValue>;
+   /** Each picked test's content address, by name (T6). */
+   addresses: Map<string, string>;
    /** Tests that run, each with its group key. */
    planned: { test: TestDeclaration; model: DiscoveredModel; group: string }[];
    results: TestResult[];
@@ -179,6 +194,8 @@ interface DiscoveredModel {
 /** `publisher.json`'s `tests` block: defaults a deployment sets without editing the model. */
 interface TestsManifest {
    fixtures?: string;
+   /** `false`: no generated join-integrity tests (T5). */
+   joins?: boolean;
    givens: Record<string, TestScalar>;
    overrides: Record<
       string,
@@ -361,23 +378,34 @@ function readManifest(
          severity: "error",
          code: "test-config-invalid",
          message:
-            "publisher.json `tests` holds { fixtures, givens, overrides }",
+            "publisher.json `tests` holds { fixtures, givens, overrides, joins }",
          ...where,
       });
       return manifest;
    }
    const t = tests as Record<string, unknown>;
    for (const key of Object.keys(t)) {
-      if (!["fixtures", "givens", "overrides"].includes(key)) {
+      if (!["fixtures", "givens", "overrides", "joins"].includes(key)) {
          problems.push({
             severity: "error",
             code: "test-config-invalid",
-            message: `publisher.json tests.${key} is not read (it reads fixtures, givens and overrides)`,
+            message: `publisher.json tests.${key} is not read (it reads fixtures, givens, overrides and joins)`,
             ...where,
          });
       }
    }
    if (typeof t.fixtures === "string") manifest.fixtures = t.fixtures;
+   if (t.joins !== undefined) {
+      if (typeof t.joins !== "boolean") {
+         problems.push({
+            severity: "error",
+            code: "test-config-invalid",
+            message:
+               "publisher.json tests.joins is true or false: whether each join_one gets a generated join-integrity test",
+            ...where,
+         });
+      } else manifest.joins = t.joins;
+   }
    if (t.givens && typeof t.givens === "object") {
       manifest.givens = t.givens as Record<string, TestScalar>;
    }
@@ -450,6 +478,8 @@ function discovered(
    modelPath: string,
    inventory: ModelTestInventory,
 ): DiscoveredModel {
+   // A model file's own joins get their generated tests; a test file's
+   // sources are the tests' own.
    const inTestFile = isTestPath(modelPath);
    const ordered = new Set(inventory.ordered);
    const affects = new Map(inventory.affects);
@@ -457,7 +487,9 @@ function discovered(
    return {
       path: modelPath,
       inTestFile,
-      tests: inventory.written,
+      tests: inTestFile
+         ? inventory.written
+         : [...inventory.written, ...inventory.joins],
       ordered: (name) => ordered.has(name),
       affects: (subject) => affects.get(subject) ?? [],
       secureGivens: new Set(inventory.secureGivens),
@@ -825,6 +857,7 @@ export async function planRun(
             sets: new Map(),
             models: [],
             planned: [],
+            addresses: new Map(),
             results: [],
          };
          if (options.on === "fixtures") {
@@ -947,10 +980,13 @@ export async function planRun(
                },
             ],
          ]);
-         const duplicates = planNames(plan.models);
+         const { duplicates, skip } = planNames(
+            plan.models,
+            plan.manifest.joins,
+         );
          for (const model of plan.models) {
             for (const test of model.tests) {
-               if (!runsOn(test, "fixtures")) continue;
+               if (!runsOn(test, "fixtures") || skip.has(test)) continue;
                const dupFiles = duplicates.get(test.name);
                if (dupFiles) {
                   plan.results.push(
@@ -989,7 +1025,7 @@ export async function planRun(
                   );
                   continue;
                }
-               if (!picked(options, test, model)) continue;
+               if (!picked(options, plan, test, model, set?.dir)) continue;
                const now = test.setup.now ?? set?.now;
                const timezone = test.setup.timezone ?? set?.timezone;
                const key = groupKey(set, test.setup.fixtureRows, now, timezone);
@@ -1014,18 +1050,60 @@ export async function planRun(
    return { plans, groups, problems };
 }
 
-/** Whether the run picks `test`: any selector, when one is given. */
+/**
+ * Whether the run picks `test`: a selector (a name, `tag:`, `path:`,
+ * `source:`, `changed` or `last-failed`) when any is given, then the shard.
+ * Records the test's content address on the plan, for the state.
+ */
 function picked(
    options: TestRunOptions,
+   plan: PackagePlan,
    test: TestDeclaration,
    model: DiscoveredModel,
+   fixtureDir?: string,
 ): boolean {
-   return (
-      options.select.length === 0 ||
-      options.select.some((s) =>
-         selects(s, test, model.path, model.querySource),
+   // Only a run with state (the CLI's) or a shard reads an address: a
+   // server run does not read every model file the test reaches.
+   if (!options.state && !options.shard) {
+      return (
+         options.select.length === 0 ||
+         options.select.some((s) =>
+            selects(s, test, model.path, model.querySource),
+         )
+      );
+   }
+   // The address covers what decides the verdict, an override included.
+   const address = contentAddress({
+      test: effectiveTest(test, plan),
+      packageDir: plan.dir,
+      modelPath: model.path,
+      ...(fixtureDir ? { fixtureDir } : {}),
+      // A data run reads the package's givens (execute.ts): a change to
+      // one is a change to the test.
+      ...(options.on === "data"
+         ? {
+              givens: plan.manifest.givens,
+              ...(plan.connectionSettings !== undefined
+                 ? { connections: plan.connectionSettings }
+                 : {}),
+           }
+         : {}),
+   });
+   plan.addresses.set(test.name, address);
+   const entry =
+      options.state?.tests[
+         stateKey(options.on, plan.environment, plan.name, test.name)
+      ];
+   if (
+      options.select.length > 0 &&
+      !options.select.some(
+         (s) =>
+            selectsByState(s, address, entry) ??
+            selects(s, test, model.path, model.querySource),
       )
-   );
+   )
+      return false;
+   return !options.shard || inShard(address, options.shard);
 }
 
 /** A test with `publisher.json`'s override for it applied. */
@@ -1041,26 +1119,65 @@ function effectiveTest(
    };
 }
 
+/** A generated join-integrity test (T5), by what it checks, not by a tag an author may also write. */
+export function isGeneratedJoinTest(test: TestDeclaration): boolean {
+   return (
+      test.check.kind === "field" && test.check.check.kind === "join_fanout"
+   );
+}
+
 /**
- * Which names collide among a package's tests. A name is a test's key in the
- * results, so two declarations under one name would keep one result: each
- * such name maps to the files that declare it, one file twice included.
+ * Which of a package's tests a run considers, and which names collide. A
+ * name is a test's key in the state and the results, so two declarations
+ * under one name would keep one result: each such name maps to the files
+ * that declare it, one file twice included (an authored test that takes a
+ * generated join test's name). Generated join tests are left out when
+ * `tests.joins` is false, before names are compared; one join declaration
+ * a model re-exports from another counts once, run from the first file in
+ * path order (`skip` holds its other copies).
  */
-function planNames(models: readonly DiscoveredModel[]): Map<string, string[]> {
+function planNames(
+   models: readonly DiscoveredModel[],
+   joins: boolean | undefined,
+): {
+   duplicates: Map<string, string[]>;
+   skip: Set<TestDeclaration>;
+} {
+   const skip = new Set<TestDeclaration>();
+   const owners = new Map<string, TestDeclaration>();
    const declarations = new Map<string, { files: string[]; count: number }>();
    for (const m of [...models].sort((a, b) => a.path.localeCompare(b.path))) {
       for (const t of m.tests) {
+         if (isGeneratedJoinTest(t)) {
+            if (joins === false) {
+               skip.add(t);
+               continue;
+            }
+            const identity = t.at
+               ? JSON.stringify([t.name, t.at.url, t.at.range.start])
+               : undefined;
+            if (identity !== undefined) {
+               if (owners.has(identity)) {
+                  skip.add(t);
+                  continue;
+               }
+               owners.set(identity, t);
+            }
+         }
          const d = declarations.get(t.name) ?? { files: [], count: 0 };
          d.count++;
          if (!d.files.includes(m.path)) d.files.push(m.path);
          declarations.set(t.name, d);
       }
    }
-   return new Map(
-      [...declarations]
-         .filter(([, d]) => d.count > 1)
-         .map(([name, d]) => [name, [...d.files].sort()]),
-   );
+   return {
+      duplicates: new Map(
+         [...declarations]
+            .filter(([, d]) => d.count > 1)
+            .map(([name, d]) => [name, [...d.files].sort()]),
+      ),
+      skip,
+   };
 }
 
 /** The result of a test whose name another file of its package also declares. */
@@ -1401,10 +1518,13 @@ export async function runPlanned(
                problems.push(...modelFileProblems(plan, rel, modelDef));
             }
          }
-         const duplicates = planNames(plan.models);
+         const { duplicates, skip } = planNames(
+            plan.models,
+            plan.manifest.joins,
+         );
          for (const model of plan.models) {
             for (const test of model.tests) {
-               if (!runsOn(test, "data")) continue;
+               if (!runsOn(test, "data") || skip.has(test)) continue;
                const dupFiles = duplicates.get(test.name);
                if (dupFiles) {
                   plan.results.push(
@@ -1412,7 +1532,7 @@ export async function runPlanned(
                   );
                   continue;
                }
-               if (!picked(options, test, model)) continue;
+               if (!picked(options, plan, test, model)) continue;
                work.push({ plan, test, model, environment: plan.environment });
             }
          }
@@ -1522,6 +1642,8 @@ export async function runPlanned(
          result.measure = c.measure;
          result.actual ??= String(result.failures);
       }
+      const address = plan.addresses.get(test.name);
+      if (address !== undefined) result.address = address;
       // The source it reads, whose gate a shared record answers to (D6).
       const source =
          test.placement === "query"
@@ -1532,7 +1654,9 @@ export async function runPlanned(
       const alsoReads =
          check?.kind === "relationships"
             ? check.to.map((t) => t.split(".")[0])
-            : [];
+            : check?.kind === "join_fanout" && check.target
+              ? [check.target]
+              : [];
       if (alsoReads.length > 0) result.alsoReads = [...new Set(alsoReads)];
       plan.results.push(result);
    }
@@ -1609,8 +1733,13 @@ export async function runPlanned(
 
    const results = plans.flatMap((p) => p.results);
    // A selection that picks nothing checked nothing: a typo ("tags:x") must
-   // not pass green.
-   if (results.length === 0 && options.select.length > 0) {
+   // not pass green. `changed` and `last-failed` may rightly pick nothing,
+   // and so may one shard of a run.
+   if (
+      results.length === 0 &&
+      !options.shard &&
+      options.select.some((s) => s !== CHANGED && s !== LAST_FAILED)
+   ) {
       problems.push({
          severity: "error",
          code: "test-selection-empty",
@@ -1749,6 +1878,7 @@ export async function runDataTests(
       sets: new Map(),
       models: [],
       planned: [],
+      addresses: new Map(),
       results: [],
       ...(request.versionId !== undefined
          ? { versionId: request.versionId }

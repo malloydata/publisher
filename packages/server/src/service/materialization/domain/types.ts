@@ -106,6 +106,7 @@ export const SOURCE_FAILURE_CODES = [
    "incremental_merge_key_null",
    "cut_swap_unsettled",
    "extract_finding",
+   "tests_failed",
 ] as const;
 
 export type SourceFailureCode = (typeof SOURCE_FAILURE_CODES)[number];
@@ -232,6 +233,11 @@ export interface FreshnessAwareManifestEntry {
     * an incremental delta, raised as a package warning while it is bound.
     */
    lateRows?: LateRows;
+   /**
+    * The wire entry's `testGateSkipped`: built past the build gate, raised as
+    * a package warning while it is bound.
+    */
+   testGateSkipped?: boolean;
    /**
     * The wire entry's `mergeKeyNotUnique`: the newest check of an incremental
     * source's `merge_key=` found a key repeated, raised as a package warning

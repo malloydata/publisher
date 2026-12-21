@@ -97,7 +97,12 @@ export type FieldCheck =
    | { kind: "range"; min?: number; max?: number }
    | { kind: "rows"; min?: number; max?: number }
    | { kind: "recency"; field: string; maxAgeMs: number; maxAge: string }
-   | { kind: "use"; target: string };
+   | { kind: "use"; target: string }
+   /**
+    * Generated, never written (T5): a `join_one` that repeats no row of its
+    * source. `field` is a field of the joined source to select through it.
+    */
+   | { kind: "join_fanout"; join: string; field: string; target: string };
 
 /** Options a case may set over its test's defaults. */
 export interface TestSetup {

@@ -104,6 +104,8 @@ export interface TestResult {
    affects: string[];
    /** Malloy that shows the failing rows, to run by hand. */
    reproduce?: string;
+   /** Its content address (T6): the state `changed` compares against. */
+   address?: string;
    /** The settings its name does not say ("Columns order_id"). */
    settings?: { label: string; value: string }[];
    /** The value it allows ("0", "≥ 1", "≤ 24h"). */
@@ -562,7 +564,7 @@ export function junitXml(summary: RunSummary): string {
 export interface SharedTestResult {
    name: string;
    subject: string;
-   /** `query`, or the check. An open set. */
+   /** `query`, or the check. An open set: a generated join test is `join_fanout`. */
    kind: string;
    status: TestStatus;
    code?: string;

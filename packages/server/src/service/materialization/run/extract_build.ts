@@ -35,6 +35,7 @@ import {
    type RunTargets,
    type TargetCheckpoint,
 } from "./target_checkpoints";
+import type { GatedOrder } from "./extract_catalog";
 import type { Connection } from "@malloydata/malloy";
 import {
    mergeQueryMetadata,
@@ -435,9 +436,13 @@ async function recordWritten(
 }
 
 /** `order` as a full generation of the same number: what a standalone run reseeds with. */
-function asFullGeneration(order: ExtractBuildOrder): ExtractBuildOrder {
+function asFullGeneration(
+   order: ExtractBuildOrder & GatedOrder,
+): ExtractBuildOrder & GatedOrder {
    const table = generationTable(order.planned.address, order.generation);
    return {
+      // The build gate goes with it: a reseed is a full generation, gated.
+      ...(order.testGate ? { testGate: order.testGate } : {}),
       instruction: {
          ...order.instruction,
          physicalTableName: table,

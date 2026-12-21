@@ -21,6 +21,7 @@ This guide lists every change by who has to act:
 | --------- | ------ | ------ | ---------- |
 | A `*.test.malloy` file anywhere in the package, or any file under its root `tests/` directory (#2447) | Loaded as a model (a `.malloy` file under `tests/` too), its sources and queries in discovery; a data file there was listed as a database path | Skipped by every load, never in discovery or `search_database_schema`. A test run loads test files; a server data run names each one that holds a `#(test)` note as `test-file-not-run` | Move a model you serve out of `tests/` and rename a served `*.test.malloy` file. Keep only tests, fixtures and golden files there |
 | A `#(test)` note (#2447) | Reserved: read by nothing, any shape loaded | A route checked at load: one that does not parse, writes a key the route does not read, or sits where a test cannot attach (a view, a join, the model, a given) fails the load as `test-unparseable`, `test-unknown-key` or `test-invalid`; so does a near miss such as `#(tests)`, as `test-near-miss` | Fix or remove each note the load names ([testing.md](testing.md#codes)) |
+| A stored table (`#(materialize)`) or an extract whose source has `error`-severity `#(test)` data tests (#2447) | Built and served whatever its rows held | Its tests run on the new table before it serves; a failure refuses that source's build, and its previous table or generation keeps serving ([the build gate](testing.md#the-build-gate)). A run that built before can now fail | Before the first build on 0.30.0, run `publisher --check --check-tests --check-tests-on data` with 0.30.0 to see which tests fail on today's data. To build past a blocking test once, create the run with `"skipTestGate": true`, which its metadata records |
 
 ## 2. API clients and hosts
 
@@ -30,7 +31,7 @@ This guide lists every change by who has to act:
 | The MCP tool list (#2447) | No `run_tests` | `run_tests` starts a package's data tests and waits up to 60 seconds; it never carries the bypass | A host that allow-lists tools decides whether to offer `run_tests` |
 | A package's `warnings` (#2447) | No test codes | `test-failed` and `test-not-run`, from the latest recorded run, at the test's own severity, which can be `error`, on a package that loaded and serves | Do not read a warning with severity `error` as a load failure: the load's own failures are in `loadErrors` |
 | The access record (#2447) | No test field | `testRunId` on each query a test run issues; absent on every other query | Nothing, unless a reader of the record refuses unknown fields |
-
+| `SourceFailure.code` (#2447) | No `tests_failed` | `tests_failed`, with `failedTests` (each failing test's `name`, `failures` and `maxFailures`), when the build gate refuses a source: one of its `error`-severity data tests failed on the new table, which then does not serve. Not `retryable` | Treat `code` as an open set. On `tests_failed`, fix the data or the test, or build once past the gate with `skipTestGate` |
 
 ## 3. Operators
 
@@ -47,3 +48,5 @@ This guide lists every change by who has to act:
    `find . -name '*.test.malloy' -o -path '*/tests/*.malloy'` and `grep -rn '#(test' --include='*.malloy' .`
    in each package. Then run `publisher --check --check-tests` with 0.30.0, which fails on a note
    the load refuses.
+2. **Find the builds the gate would refuse**: run `publisher --check --check-tests --check-tests-on data`
+   with 0.30.0 against each package's real connections.

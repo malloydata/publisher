@@ -2567,6 +2567,54 @@ export class ContractCaptureFailedError extends Error {
 }
 
 /**
+ * A build wrote its table, and one of the source's `error`-severity data
+ * tests failed on it (the build gate, D8 in docs/testing-design.md). The
+ * source fails with SourceFailure code `tests_failed`, and its previous
+ * table or generation keeps serving: the gate runs before the swap or the
+ * commit. Not retryable: the same rows fail the same way, so the data or the
+ * test must change first. The message carries test names and counts, never
+ * a row value.
+ */
+export class BuildTestsFailedError extends Error {
+   get kind(): "tests_failed" {
+      return "tests_failed";
+   }
+
+   /** The SourceFailure `code`. */
+   readonly code = "tests_failed";
+
+   constructor(
+      sourceName: string,
+      readonly failed: ReadonlyArray<{
+         name: string;
+         message: string;
+         failures: number;
+         maxFailures: number;
+      }>,
+   ) {
+      super(
+         `The build of ${sourceName} failed ${failed.length === 1 ? "its test" : `${failed.length} of its tests`} ` +
+            `(${failed.map((f) => `${f.name}: ${f.message}`).join("; ")}), so the new table does not serve: ` +
+            `the previous table, if any, keeps serving. Fix the data or the test, then build again.`,
+      );
+      this.name = "BuildTestsFailedError";
+   }
+
+   /** `SourceFailure.failedTests`: each failing test's name and counts. */
+   get failedTests(): {
+      name: string;
+      failures: number;
+      maxFailures: number;
+   }[] {
+      return this.failed.map(({ name, failures, maxFailures }) => ({
+         name,
+         failures,
+         maxFailures,
+      }));
+   }
+}
+
+/**
  * A build's upstream table is not what the plan it was planned from recorded
  * for it (its stored columns read otherwise than the plan's proof assumed):
  * the plan is stale, or the upstream incompatible. The source fails with
@@ -4270,6 +4318,7 @@ interface ErrorByKind {
    chained_shape_not_carried: ChainedShapeNotCarriedError;
    contract_capture_failed: ContractCaptureFailedError;
    cut_swap_unsettled: CutSwapUnsettledError;
+   tests_failed: BuildTestsFailedError;
    schema_incompatible: SchemaIncompatibleError;
    definition_changed: DefinitionChangedError;
    upstream_connection_unproven: UpstreamConnectionUnprovenError;
@@ -4413,6 +4462,7 @@ const ERROR_CLASSES: {
    chained_shape_not_carried: ChainedShapeNotCarriedError,
    contract_capture_failed: ContractCaptureFailedError,
    cut_swap_unsettled: CutSwapUnsettledError,
+   tests_failed: BuildTestsFailedError,
    schema_incompatible: SchemaIncompatibleError,
    definition_changed: DefinitionChangedError,
    upstream_connection_unproven: UpstreamConnectionUnprovenError,
@@ -5971,6 +6021,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    chained_shape_not_carried: UNHANDLED,
    contract_capture_failed: UNHANDLED,
    cut_swap_unsettled: UNHANDLED,
+   tests_failed: UNHANDLED,
    schema_incompatible: UNHANDLED,
    definition_changed: UNHANDLED,
    upstream_connection_unproven: UNHANDLED,

@@ -9,6 +9,7 @@
  */
 
 import type { BoundBuild } from "./domain/types";
+import type { GateTest } from "../testing/build_gate";
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import type {
    Materialization,
@@ -126,6 +127,12 @@ export interface MaterializationPackage extends BuildPlanPackage {
     * passthrough is built.
     */
    describeExtractOrigin?: OriginDescribe;
+   /**
+    * Each source's gated data tests, by source name (the build gate, D8 in
+    * docs/testing-design.md): what a build runs on its new table before it
+    * serves. Absent in test doubles: nothing is gated.
+    */
+   buildTestGates?(): ReadonlyMap<string, readonly GateTest[]>;
    /**
     * The first package-file pattern `planned` reads whose files are not,
     * now, the ones the package's load hashed into its address; undefined

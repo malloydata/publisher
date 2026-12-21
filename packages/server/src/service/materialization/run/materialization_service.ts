@@ -27,6 +27,7 @@ import {
    type ResumedTargets,
 } from "./run_resume";
 import { isGeneration } from "../domain/generation";
+import { gateTestsFor } from "../../testing/build_gate";
 import { trackBackgroundWork } from "../../core/background_work";
 import { errorCodeOf } from "../../../error_code";
 import { BuildCancelledError } from "../domain/build_cancelled";
@@ -199,6 +200,12 @@ export interface RunBuildOptions {
    version: string | null;
    /** The interrupted run this run resumes (run_resume.ts). */
    resumeOf?: string;
+   /**
+    * Build without the build gate: no source's tests run on its new table
+    * (`skipTestGate`, recorded as `metadata.testGateSkipped`). Absent: the
+    * gate runs.
+    */
+   skipTestGate?: boolean;
 }
 
 /**
@@ -248,6 +255,12 @@ export type RunCollaboratorOverrides =
 /** What a create may ask of a run (see MaterializationService.createMaterialization). */
 interface CreateMaterializationOptions {
    forceRefresh?: boolean;
+   /**
+    * Skip the build gate for this run: the way past a blocking test without
+    * a new package version. The route is an operator's, and so is this; the
+    * run records it in its metadata and the server logs it.
+    */
+   skipTestGate?: boolean;
    /**
     * Rebuild the in-scope incremental sources from scratch, ignoring their
     * recorded boundaries. Distinct from `forceRefresh`, which only defeats
@@ -734,6 +747,11 @@ export class MaterializationService {
     * run, so a retired run's drop keeps a table another run may have
     * rewritten since (Reclaimer.reclaimRetiredRunTables).
     */
+   /** {@link gatePrevious}, read once per run, forgotten with it. */
+   private readonly gatePreviousByRun = new WeakMap<
+      RunScope,
+      Promise<(address: string) => ManifestEntry | undefined>
+   >();
    private readonly buildsInFlight = new Map<
       string,
       { environmentName: string; packageName: string; tables: string[] }
@@ -1192,6 +1210,8 @@ export class MaterializationService {
          mode: orchestrated ? "orchestrated" : "auto",
          trigger,
          ...(options.resumeOf ? { [RESUME_OF_KEY]: options.resumeOf } : {}),
+         // The build gate was skipped for this run, on its request.
+         ...(options.skipTestGate ? { testGateSkipped: true } : {}),
          // The wire Materialization has no version field, so the version a
          // run built rides its metadata, beside the scope that decided whose
          // tables it builds.
@@ -1209,6 +1229,16 @@ export class MaterializationService {
               }
             : {}),
       };
+
+      if (options.skipTestGate) {
+         // An operator's call to build past a blocking test: on the record.
+         logger.warn("Materialization run skips the build gate", {
+            environmentName,
+            packageName,
+            ...(version !== null ? { versionId: version } : {}),
+            mode: metadata.mode,
+         });
+      }
 
       const start = (): Promise<Materialization> =>
          this.startRun({
@@ -1625,6 +1655,7 @@ export class MaterializationService {
                         forceRefresh,
                         reseed,
                         buildInstructions,
+                        ...(options.skipTestGate ? { skipTestGate: true } : {}),
                         // Orchestrated-only: an auto-run reads its
                         // boundaries off its own committed manifests.
                         ledger: orchestrated ? options.ledger : undefined,
@@ -1713,38 +1744,11 @@ export class MaterializationService {
 
          const target = await this.loadRunPackage(run, state);
          state.target = target;
-         const { environmentId, pkg, compiled } = target;
+         const { pkg, compiled } = target;
 
          // Assembled BEFORE the instructions because skip-if-unchanged consults
          // it: an incremental source is exempt from the carry-forward below.
-         const incremental = this.collaborators.incrementalRunContext(
-            compiled,
-            {
-               environmentId,
-               packageName,
-               materializationId: id,
-               // Never `forceRefresh`: every scheduled fire sets it, which
-               // would make a schedule all full rebuilds.
-               reseed: opts.reseed ?? false,
-               now: new Date(startedAt),
-               ledger: opts.ledger,
-               ...(opts.malformedLedger
-                  ? { malformedLedger: opts.malformedLedger }
-                  : {}),
-            },
-         );
-         if (incremental) {
-            withBoundTables(incremental, pkg, {
-               echoed: opts.ledger !== undefined,
-               orchestrated,
-               referenceManifest: opts.referenceManifest,
-            });
-            await this.withReseedRecords(incremental, {
-               environmentId,
-               packageName,
-               id,
-            });
-         }
+         const incremental = await this.incrementalContextOf(run, target);
 
          const derived = await this.withUntouchedCarried(
             run,
@@ -1790,12 +1794,28 @@ export class MaterializationService {
             instructions.map((instruction) => instruction.sourceEntityId),
          );
 
-         const built = await this.runInstructedBuild(
+         // The build gate's refusals keep their previous tables (an extract
+         // over one reads it in the walk), and a run past the gate marks
+         // what it built.
+         const built = await this.withGateRefusalsCarried(
             run,
             target,
             derived,
-            incremental,
-            state,
+            await this.runInstructedBuild(
+               run,
+               target,
+               derived,
+               incremental,
+               state,
+            ).then((result) => ({
+               ...result,
+               entries: this.markGateSkipped(
+                  run,
+                  target,
+                  derived,
+                  result.entries,
+               ),
+            })),
          );
          await this.replanWhereDefinitionChanged(run, target, built.failures);
          // The warehouse may have moved since the package's plan was
@@ -1863,6 +1883,42 @@ export class MaterializationService {
       } finally {
          this.buildsInFlight.delete(id);
       }
+   }
+
+   /**
+    * The incremental context a run's instructions and builds read: the
+    * ledger, and what the manifest bound now says about earlier deltas, with
+    * the reseeds the store records.
+    */
+   private async incrementalContextOf(run: RunScope, target: RunTarget) {
+      const { id, packageName, opts, startedAt, orchestrated } = run;
+      const { environmentId, pkg, compiled } = target;
+      const incremental = this.collaborators.incrementalRunContext(compiled, {
+         environmentId,
+         packageName,
+         materializationId: id,
+         // Never `forceRefresh`: every scheduled fire sets it, which
+         // would make a schedule all full rebuilds.
+         reseed: opts.reseed ?? false,
+         now: new Date(startedAt),
+         ledger: opts.ledger,
+         ...(opts.malformedLedger
+            ? { malformedLedger: opts.malformedLedger }
+            : {}),
+      });
+      if (incremental) {
+         withBoundTables(incremental, pkg, {
+            echoed: opts.ledger !== undefined,
+            orchestrated,
+            referenceManifest: opts.referenceManifest,
+         });
+         await this.withReseedRecords(incremental, {
+            environmentId,
+            packageName,
+            id,
+         });
+      }
+      return incremental;
    }
 
    /**
@@ -2496,7 +2552,18 @@ export class MaterializationService {
       targets: RunTargets,
    ): MechanismBuilder {
       const { environment } = target;
-      const builder = extractBuilder(derived.extracts, {
+      // An extract with gated tests is built through the gate, unless
+      // the run skips it.
+      const gates = run.opts.skipTestGate
+         ? undefined
+         : target.pkg.buildTestGates?.();
+      const orders = gates
+         ? derived.extracts.map((order) => {
+              const testGate = gateTestsFor(gates, order.planned.sourceID);
+              return testGate ? { ...order, testGate } : order;
+           })
+         : derived.extracts;
+      const builder = extractBuilder(orders, {
          targets,
          owner: packageOwner(run.environmentName, run.packageName),
          environment,
@@ -2523,11 +2590,25 @@ export class MaterializationService {
          // auto mode reseeds an incremental build that cannot extend its
          // base; a host's run fails it, and the host reseeds.
          reseedInRun: !run.orchestrated,
-         storedRead: (order) =>
-            storedReadFor(order, run, target, derived, {
-               entries: { ...derived.untouched, ...stored.entries() },
+         // A stored upstream the build gate refused in this walk is read
+         // at its previous table, the one that keeps serving.
+         storedRead: async (order) => {
+            const refused = [...(stored.refusedByGate?.() ?? [])];
+            const previousOf =
+               refused.length > 0
+                  ? await this.gatePrevious(run, target)
+                  : undefined;
+            const kept = Object.fromEntries(
+               refused.flatMap((address) => {
+                  const entry = previousOf?.(address);
+                  return entry ? [[address, entry]] : [];
+               }),
+            );
+            return storedReadFor(order, run, target, derived, {
+               entries: { ...derived.untouched, ...kept, ...stored.entries() },
                readFrom: stored.readFrom(),
-            }),
+            });
+         },
          buildMetadata: {
             packageMaterialization: target.pkg.getMaterializationConfig(),
             context: runQueryContext(run),
@@ -2633,6 +2714,143 @@ export class MaterializationService {
       return built;
    }
 
+   /**
+    * `entries` with each table this run built past the build gate
+    * (`skipTestGate`) marked `testGateSkipped`, where its source has gated
+    * tests the gate would have run: the package warns while it is bound,
+    * and an unchanged entry a later run carries keeps the mark.
+    */
+   private markGateSkipped(
+      run: RunScope,
+      target: RunTarget,
+      derived: RunInstructions,
+      entries: Record<string, ManifestEntry>,
+   ): Record<string, ManifestEntry> {
+      if (!run.opts.skipTestGate) return entries;
+      const gates = target.pkg.buildTestGates?.();
+      if (!gates || gates.size === 0) return entries;
+      // What this run wrote: every entry it neither carried nor left
+      // untouched, by every source on its address in the package's plans
+      // (sources of one SQL share a table, and its gate is all of theirs).
+      const sourceIDsOf = new Map<string, string[]>();
+      for (const [address, sourceID] of [
+         ...Object.entries(
+            target.pkg.getBuildPlan({ mechanism: "stored" })?.sources ?? {},
+         ).map(([sourceID, s]): [string, string] => [
+            s.sourceEntityId,
+            sourceID,
+         ]),
+         ...derived.extracts.map((e): [string, string] => [
+            e.planned.sourceEntityId,
+            e.planned.sourceID,
+         ]),
+      ]) {
+         const list = sourceIDsOf.get(address);
+         if (list) list.push(sourceID);
+         else sourceIDsOf.set(address, [sourceID]);
+      }
+      const marked = { ...entries };
+      for (const [address, entry] of Object.entries(entries)) {
+         if (address in derived.carried || address in (derived.untouched ?? {}))
+            continue;
+         const gated = (sourceIDsOf.get(address) ?? []).some(
+            (sourceID) => (gateTestsFor(gates, sourceID)?.length ?? 0) > 0,
+         );
+         if (!gated) continue;
+         marked[address] = { ...entry, testGateSkipped: true };
+      }
+      return marked;
+   }
+
+   /**
+    * The previous entry of each address the build gate may refuse in this
+    * run, read once per run: on a host's run the manifest the host bound
+    * first (this worker may never have built the source), then what the
+    * package serves now, then this worker's history; this worker's history
+    * first otherwise.
+    */
+   private gatePrevious(
+      run: RunScope,
+      target: RunTarget,
+   ): Promise<(address: string) => ManifestEntry | undefined> {
+      let cached = this.gatePreviousByRun.get(run);
+      if (!cached) {
+         cached = (async () => {
+            const prior = await this.committer.mostRecentEntries(
+               target.environmentId,
+               run.packageName,
+               run.id,
+               target.reader,
+            );
+            const bound = run.orchestrated
+               ? await this.committer.boundManifestEntries(
+                    target.pkg,
+                    target.environment.boundManifestSnapshot?.(target.pkg),
+                 )
+               : undefined;
+            // What the package serves now, however the host bound it (a
+            // manifest it posted, with no location to read again).
+            const serving = servedEntries(target.pkg);
+            return (address: string) => {
+               const previous = run.orchestrated
+                  ? (bound?.[address] ?? serving[address] ?? prior[address])
+                  : (prior[address] ?? serving[address]);
+               return previous;
+            };
+         })();
+         this.gatePreviousByRun.set(run, cached);
+      }
+      return cached;
+   }
+
+   /**
+    * A source the build gate refused (`tests_failed`) keeps serving its
+    * previous table: its most recent entry at the same address is carried
+    * into this run's manifest, beside its failure. An ordinary
+    * run carries an unchanged source without building it; this is for the
+    * runs that rebuild one anyway (`forceRefresh`, a table stored as of its
+    * build), so the gate is never a new route to a live answer (D8: a test
+    * never takes a serving table away). The gate runs before the swap or
+    * the commit, so that table is still there. A host's (orchestrated) run
+    * carries it too, into the manifest it hands the host, from the package's
+    * most recent run at that address, so binding the run never drops the
+    * source to live. A source with no entry at that address (its first
+    * build, or a definition that changed its address) has nothing to carry:
+    * it is refused, and answers by its tier's rule for an unbuilt table.
+    */
+   private async withGateRefusalsCarried(
+      run: RunScope,
+      target: RunTarget,
+      derived: RunInstructions,
+      built: InstructedBuildResult,
+   ): Promise<InstructedBuildResult> {
+      const refused = Object.values(built.failures ?? {}).filter(
+         (f) =>
+            f.code === "tests_failed" && !(f.sourceEntityId in derived.carried),
+      );
+      if (refused.length === 0) return built;
+      const previousOf = await this.gatePrevious(run, target);
+      const entries = { ...built.entries };
+      const kept: string[] = [];
+      for (const failure of refused) {
+         const previous = previousOf(failure.sourceEntityId);
+         if (!previous) continue;
+         entries[failure.sourceEntityId] = previous;
+         // Carried, as the run's other kept tables are: the commit keeps its
+         // `dataAsOf` rather than stamping this run's start on rows it
+         // did not write.
+         derived.carried[failure.sourceEntityId] = previous;
+         kept.push(failure.sourceName ?? failure.sourceEntityId);
+      }
+      if (kept.length === 0) return built;
+      logger.info("Build gate refused a rebuild: the previous table serves", {
+         materializationId: run.id,
+         packageName: run.packageName,
+         sources: kept,
+      });
+      return { ...built, entries };
+   }
+
    /** The instructed build of the run's tables (InstructedBuild.run). */
    private async executeInstructedBuild(
       run: RunScope,
@@ -2661,9 +2879,13 @@ export class MaterializationService {
          pkg.getBuildPlan({ mechanism: "stored" })?.sources ?? {},
          target.planRefusals,
       );
+      const testGates = run.opts.skipTestGate
+         ? undefined
+         : pkg.buildTestGates?.();
       return await this.collaborators.executeInstructedBuild({
          refusedAtPlan,
          compiled,
+         ...(testGates && testGates.size > 0 ? { testGates } : {}),
          environment: withPackageScope(environment, pkg),
          instructions,
          seedEntries: carried,
@@ -2899,6 +3121,8 @@ export class MaterializationService {
             sourceNames: opts.sourceNames ?? null,
             mode,
             trigger: opts.trigger,
+            // The build gate was skipped for this run, on its request.
+            ...(opts.skipTestGate ? { testGateSkipped: true } : {}),
             sourcesBuilt,
             sourcesReused,
             ...(sourcesRefused > 0 ? { sourcesRefused } : {}),
@@ -3639,6 +3863,35 @@ function authorNameOfBuildSource(name: string): string | undefined {
  * Dropping refused extracts here would refuse it, as a run of every source
  * does.
  */
+/**
+ * The entries a package serves now, from its binding: each bound database
+ * table as a manifest entry (its name as the binding holds it, quoted for
+ * its dialect, which a manifest entry may carry), and each bound extract
+ * generation as it was bound. The last place a refused source's previous table is found, for a
+ * host's run on a worker that neither built it nor can read the manifest
+ * again.
+ */
+function servedEntries(pkg: RunTarget["pkg"]): Record<string, ManifestEntry> {
+   const tables = pkg.boundTables?.();
+   if (!tables) return {};
+   const served: Record<string, ManifestEntry> = {};
+   for (const [eid, e] of Object.entries(tables.boundDatabaseEntries() ?? {})) {
+      served[eid] = {
+         sourceEntityId: eid,
+         physicalTableName: e.tableName,
+         connectionName: e.connectionName,
+         ...(e.builtAt ? { builtAt: e.builtAt } : {}),
+         ...(e.ledger ? { ledger: e.ledger } : {}),
+         ...(e.dataAsOf ? { dataAsOf: e.dataAsOf } : {}),
+         ...(e.testGateSkipped ? { testGateSkipped: true } : {}),
+      };
+   }
+   for (const entry of tables.boundExtractEntries()) {
+      served[entry.sourceEntityId] ??= entry;
+   }
+   return served;
+}
+
 function untouchedEntries(
    prior: Readonly<Record<string, ManifestEntry>>,
    carried: Readonly<Record<string, ManifestEntry>>,

@@ -6,6 +6,7 @@ import {
    mkSourceID,
    parseRelativeSourceID,
    parseSourceID,
+   relativeSourceIDSplits,
    sourceIDNamed,
    sourceNameIn,
 } from "./source_identity";
@@ -125,5 +126,13 @@ describe("routed sites keep their answers", () => {
       expect(names(`a@b@${url}`, "a")).toBe(false);
       // A name holding `@` and a scheme-like tail is still matched whole.
       expect(names(`x@http://y@${url}`, "x@http://y")).toBe(true);
+   });
+});
+
+describe("relativeSourceIDSplits", () => {
+   it("keeps a name that starts with @", () => {
+      expect(relativeSourceIDSplits("@orders@models/a.malloy")).toEqual([
+         { name: "@orders", url: "models/a.malloy" },
+      ]);
    });
 });

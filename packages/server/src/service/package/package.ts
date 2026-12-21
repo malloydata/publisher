@@ -3,8 +3,10 @@
 
 import { gitHubTreeRef } from "../package_sources/github_url";
 import type { FetchedManifest } from "../materialization";
-import { testResults } from "../testing/results_store";
+import { testResults, testsConfigSha } from "../testing/results_store";
 import { testWarningMessage, withholdCounts } from "../testing/results";
+import { gateTestsOf, type GateTest } from "../testing/build_gate";
+import type { TestDeclaration } from "../testing/test_note";
 import { rawTableFacts } from "./raw_table_facts";
 import { readableManifestLocation } from "../package_sources/https_fetch";
 import { recordInputCheckIncomplete } from "../inputs/inputs_metrics";
@@ -860,6 +862,11 @@ export class Package implements LoadGatedPackage {
    private indexReachMs = 0;
    private packagePath: string;
    private malloyConfig: MalloyConfig;
+   private testGateMemo?: {
+      forModels: Package["models"];
+      testsSha: string;
+      value: ReadonlyMap<string, readonly GateTest[]>;
+   };
    /**
     * Loaded by a dry run, to check and discard: its load records no
     * per-package or deprecated-usage metrics. See {@link Package.create}.
@@ -4020,6 +4027,28 @@ export class Package implements LoadGatedPackage {
    /** How this package is searched and indexed (publisher.json `retrieval`). */
    public getRetrievalSettings(): PackageRetrievalSettings {
       return this.retrievalSettings;
+   }
+
+   /**
+    * Each source's gated data tests, by source and model file (gateKey):
+    * what a build of its table runs before the table serves (the build gate,
+    * D8). Memoized per models map and `publisher.json` `tests` block: an
+    * override edit, which reloads no model, changes the gate too.
+    */
+   public buildTestGates(): ReadonlyMap<string, readonly GateTest[]> {
+      const memo = this.testGateMemo;
+      const testsSha = testsConfigSha(this.packagePath);
+      if (memo?.forModels === this.models && memo.testsSha === testsSha) {
+         return memo.value;
+      }
+      const written: (readonly TestDeclaration[])[] = [];
+      for (const model of this.models.values()) {
+         const inventory = model.testInventory();
+         if (inventory) written.push(inventory.written);
+      }
+      const value = gateTestsOf(written, this.packagePath);
+      this.testGateMemo = { forModels: this.models, testsSha, value };
+      return value;
    }
 
    /**

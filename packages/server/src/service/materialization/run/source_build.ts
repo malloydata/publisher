@@ -12,6 +12,7 @@
  * strict miss by the author's source.
  */
 
+import type { GateTest } from "../../testing/build_gate";
 import { parseSourceID } from "../../core/source_identity";
 import { errorCodeOf } from "../../../error_code";
 import { plannedModelDefOf } from "../../model/ir/compiled_model";
@@ -733,6 +734,11 @@ export interface SourceBuildOptions {
    checkpoint?: TargetCheckpoint;
    /** Who the built table is stamped as built by (tier.ts). */
    stampAs?: DatabaseBuildRequest["stampAs"];
+   /**
+    * The source's gated data tests (the build gate, D8): run on the new
+    * table before it serves; one that fails refuses the build.
+    */
+   testGate?: readonly GateTest[];
 }
 
 /**
@@ -762,6 +768,7 @@ export async function buildSource(
       signal,
       builtThisRun,
       overStoredUpstreams,
+      testGate,
    } = options;
    const physicalTableName = instruction.physicalTableName;
    const reach = persistedReach(persistSource, environment, planFacts);
@@ -847,6 +854,7 @@ export async function buildSource(
       ...(signal ? { signal } : {}),
       ...(options.checkpoint ? { checkpoint: options.checkpoint } : {}),
       ...(options.stampAs ? { stampAs: options.stampAs } : {}),
+      ...(testGate && testGate.length > 0 ? { testGate } : {}),
    };
    // A managed DuckLake catalog's serve attach is read-only: its build runs
    // on a session of its own that holds the catalog read-write, with the

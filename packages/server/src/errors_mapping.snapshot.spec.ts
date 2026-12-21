@@ -17,6 +17,7 @@ import {
    SkillSetsUnavailableError,
    SkillSetNotFoundError,
    ChainedShapeNotCarriedError,
+   BuildTestsFailedError,
    ContractCaptureFailedError,
    CutSwapUnsettledError,
    SchemaIncompatibleError,
@@ -556,6 +557,18 @@ const CASES: Array<[string, () => unknown]> = [
    [
       "ChainedShapeNotCarriedError",
       () => new ChainedShapeNotCarriedError("shape not carried"),
+   ],
+   [
+      "BuildTestsFailedError",
+      () =>
+         new BuildTestsFailedError("orders", [
+            {
+               name: "orders.order_id.unique",
+               message: "2 failing rows, 0 allowed",
+               failures: 2,
+               maxFailures: 0,
+            },
+         ]),
    ],
    [
       "ContractCaptureFailedError",

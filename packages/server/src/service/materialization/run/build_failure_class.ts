@@ -35,6 +35,7 @@ import {
    MaterializationEligibilityError,
    ModelCompilationError,
    UnconfiguredConnectionError,
+   BuildTestsFailedError,
    ContractCaptureFailedError,
    CutSwapUnsettledError,
    SchemaIncompatibleError,
@@ -195,6 +196,9 @@ export function classifyBuildError(err: unknown): BuildRetryable {
    // Dispatched for an address its definition no longer compiles to: the
    // same instruction fails the same way until the host reads the plan.
    if (err instanceof DefinitionChangedError) return false;
+   // The build gate: the same rows fail the same tests until the data or a
+   // test changes.
+   if (err instanceof BuildTestsFailedError) return false;
    // A table's contract did not read back: a retry reads it again.
    if (err instanceof ContractCaptureFailedError) return true;
    // A swap another runner cut short, not yet settled: a retry, once it is.

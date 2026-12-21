@@ -34,12 +34,13 @@ function modelsOf(pkg: Package): Map<string, Model> {
 }
 
 describe("the load worker's test inventory", () => {
-   it("is read by the worker, so a run's discovery walks no model on this thread", async () => {
+   it("is read by the worker, so the gate and a run's discovery walk no model on this thread", async () => {
       const spy = spyOn(inventoryModule, "modelTestInventory");
       const loaded = await loadTempPackage({ "shop.malloy": MODEL });
       try {
          const model = modelsOf(loaded.pkg).get("shop.malloy")!;
          const fromWorker = model.testInventory();
+         const gates = loaded.pkg.buildTestGates();
          expect(spy).not.toHaveBeenCalled();
          spy.mockRestore();
 
@@ -54,12 +55,19 @@ describe("the load worker's test inventory", () => {
             "orders.amount.range",
             "orders.order_ref.not_null",
          ]);
+         expect(fromWorker!.joins.length).toBeGreaterThan(0);
          expect(fromWorker!.ordered).toEqual(["top_orders"]);
          expect(fromWorker!.secureGivens).toEqual(["REGION"]);
          expect(fromWorker!.querySources).toEqual([["top_orders", "orders"]]);
          expect(new Map(fromWorker!.affects).get("orders.amount")).toContain(
             "orders.revenue",
          );
+         expect(
+            [...gates.values()]
+               .flat()
+               .map((g) => g.name)
+               .sort(),
+         ).toEqual(["orders.amount.range", "orders.order_ref.not_null"]);
       } finally {
          spy.mockRestore();
          await loaded.cleanup();

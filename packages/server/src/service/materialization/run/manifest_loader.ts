@@ -662,6 +662,7 @@ export function splitManifestEntries(
          ...boundSchemaOf(entry.schema),
          ...boundNativeSchemaOf(entry.nativeSchema),
          ...(entry.lateRows ? { lateRows: entry.lateRows } : {}),
+         ...(entry.testGateSkipped ? { testGateSkipped: true } : {}),
          ...(entry.mergeKeyNotUnique
             ? { mergeKeyNotUnique: entry.mergeKeyNotUnique }
             : {}),

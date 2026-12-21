@@ -163,6 +163,7 @@ with the same build, drop and key check.
 | `already_built.ts`           | A re-sent instruction for a build that already happened: its entry from the run store or the table's build stamp                                                        |
 | `cut_swap.ts`                | Settling a two-rename swap cut short at a table                                                                                                                         |
 | `build_table_names.ts`       | The staging and backup names a build writes beside its table, and an auto-run's table name                                                                              |
+| `staging_table.ts`           | A build's staging table dropped after a failure, never throwing: the full build's CTAS and a gated delta's staged rows                                                  |
 | `database_column_read.ts`    | Batched, bounded, timed reads of each table's columns from its warehouse                                                                                                |
 | `database_schema_capture.ts` | The `schema` a built or carried database entry carries                                                                                                                  |
 | `database_native_types.ts`   | A database table's columns as the warehouse's catalog types them                                                                                                        |

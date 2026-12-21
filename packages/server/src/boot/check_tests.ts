@@ -8,7 +8,26 @@
  * 1 when either does not, and 2 when it could not run.
  */
 
+import { coverageLines, coverageOf } from "../service/testing/coverage";
+import {
+   mutationLines,
+   mutationSummaryLine,
+   runMutation,
+   type ChildResult,
+   type MutationReport,
+} from "../service/testing/run/mutation";
 import { loadErrorKey } from "../service/testing/run/runner";
+import {
+   CHANGED,
+   defaultStatePath,
+   LAST_FAILED,
+   parseShard,
+   readState,
+   stateKey,
+   writeState,
+   type StateEntry,
+} from "../service/testing/selection";
+import { spawn } from "child_process";
 import fs from "fs";
 import path from "path";
 import {
@@ -28,7 +47,11 @@ import {
 } from "./check";
 import { CHECK_COULD_NOT_RUN } from "./check_signals";
 import { withTemporaryLoad } from "./load_and_exit";
-import { externalEnv, type Settings } from "../settings";
+import {
+   childEnvironmentWithout,
+   externalEnv,
+   type Settings,
+} from "../settings";
 import {
    junitXml,
    resultLines,
@@ -82,6 +105,23 @@ export async function runCheckWithTests(
       cwd,
       identity: { testRunId: id },
    };
+   // T6: the last run's state, for `changed` and `last-failed`, and a shard.
+   const statePath =
+      loaded.get("checkTestsState") ?? defaultStatePath(configPath);
+   options.state = readState(statePath);
+   const shardText = loaded.get("checkTestsShard");
+   if (shardText !== undefined) {
+      try {
+         options.shard = parseShard(shardText);
+      } catch (error) {
+         return printCheckReport(
+            couldNotCheck(
+               error instanceof Error ? error.message : String(error),
+            ),
+            checkOptions,
+         );
+      }
+   }
    if (options.update && ci) {
       return printCheckReport(
          couldNotCheck(
@@ -192,6 +232,31 @@ export async function runCheckWithTests(
    }
    await write(process.stdout, lines.map((l) => `${l}\n`).join(""));
 
+   // What this run learned, kept beside what it did not run.
+   const now = new Date().toISOString();
+   const learned: Record<string, StateEntry> = {};
+   for (const r of summary.results) {
+      if (r.address === undefined) continue;
+      learned[stateKey(options.on, r.environment, r.package, r.name)] = {
+         address: r.address,
+         status: r.status,
+         ranAt: now,
+      };
+   }
+   try {
+      writeState(statePath, learned);
+   } catch (error) {
+      await write(
+         process.stderr,
+         `publisher: warning: the test state did not write to ${statePath}: ${error instanceof Error ? error.message : String(error)}\n`,
+      );
+   }
+
+   // Which sources and named queries no test is written on (T4).
+   const coverage = planned.plans.map((p) =>
+      coverageOf(p.environment, p.name, p.models),
+   );
+
    const writeReport = async (
       setting: string | undefined,
       text: () => string,
@@ -206,7 +271,8 @@ export async function runCheckWithTests(
       await writeReport(loaded.get("checkTestsJunit"), () => junitXml(summary));
       await writeReport(
          loaded.get("checkTestsJson"),
-         () => `${JSON.stringify(resultsDocument(summary, id), null, 2)}\n`,
+         () =>
+            `${JSON.stringify({ ...resultsDocument(summary, id), coverage }, null, 2)}\n`,
       );
    } catch (error) {
       reportProblems.push({
@@ -226,16 +292,224 @@ export async function runCheckWithTests(
       process.stderr,
       [
          ...summaryBlock(summary, color),
+         ...coverageLines(coverage),
          testsSummaryLine(summary),
          checkSummaryLine(report, checkOptions),
       ]
          .map((l) => `${l}\n`)
          .join(""),
    );
+   await mutate(loaded, options, summary, planned.plans, configPath, color);
    if (report.couldNotCheck !== undefined) return CHECK_COULD_NOT_RUN;
    const ok =
       checkPassed(report, checkOptions) &&
       runPassed(summary) &&
       reportProblems.length === 0;
    return ok ? 0 : 1;
+}
+
+/**
+ * `--check-tests-mutate N` (T4): after a passing fixture run, plant up to N
+ * small bugs in each package's models, one per check, and report the ones
+ * no test caught. Informational: the exit code stays the tests' own.
+ */
+async function mutate(
+   loaded: Settings,
+   options: TestRunOptions,
+   summary: RunSummary,
+   plans: { environment: string; name: string; dir: string }[],
+   configPath: string,
+   color: boolean,
+): Promise<void> {
+   const count = loaded.get("checkTestsMutate");
+   if (!count) return;
+   if (options.on !== "fixtures" || !runPassed(summary)) {
+      await write(
+         process.stderr,
+         `publisher: note: mutation testing runs after a passing fixture run, so it did not run\n`,
+      );
+      return;
+   }
+   let raw: { environments?: { name: string }[] };
+   try {
+      raw = JSON.parse(fs.readFileSync(configPath, "utf8")) as typeof raw;
+   } catch (error) {
+      // Informational: a config that no longer reads leaves the tests'
+      // verdict as it is.
+      await write(
+         process.stderr,
+         `publisher: note: mutation testing did not run: ${configPath} did not read again (${error instanceof Error ? error.message : String(error)})\n`,
+      );
+      return;
+   }
+   const reports: MutationReport[] = [];
+   for (const plan of plans) {
+      const environmentConfig = (raw.environments ?? []).find(
+         (e) => e.name === plan.environment,
+      );
+      if (!environmentConfig) continue;
+      const own = summary.results.filter(
+         (r) => r.environment === plan.environment && r.package === plan.name,
+      );
+      // A mutant runs the suite the baseline ran: a selected or sharded
+      // baseline is replayed by its tests' names, so a test the baseline
+      // never ran cannot be credited with a catch.
+      const narrowed = options.select.length > 0 || options.shard !== undefined;
+      const names = [...new Set(own.map((r) => r.name))];
+      // The baseline ran none of this package's tests: nothing to replay.
+      if (narrowed && names.length === 0) continue;
+      if (narrowed && names.some((n) => !replayable(n))) {
+         await write(
+            process.stderr,
+            `publisher: note: mutation testing of ${plan.environment}/${plan.name} did not run: a selected test's name reads as a selector (it holds * ? or , or is changed, last-failed, tag:, path: or source:), so its selection cannot be replayed\n`,
+         );
+         continue;
+      }
+      let report: MutationReport;
+      try {
+         report = await runMutation(
+            {
+               environment: plan.environment,
+               packageName: plan.name,
+               packageDir: plan.dir,
+               environmentConfig: {
+                  ...environmentConfig,
+                  connections: (
+                     environmentConfig as { connections?: unknown[] }
+                  ).connections?.map((c) => resolveRelative(c, configPath)),
+               },
+               baselineFailed: new Set(
+                  own.filter((r) => r.status === "failed").map((r) => r.name),
+               ),
+            },
+            count,
+            options.seed,
+            (mutantConfig) =>
+               checkOnce(mutantConfig, options.seed, narrowed ? names : []),
+         );
+      } catch (error) {
+         // Informational: a failure here never changes the tests' verdict.
+         report = {
+            seed: options.seed,
+            possible: 0,
+            results: [],
+            problem: error instanceof Error ? error.message : String(error),
+         };
+      }
+      reports.push(report);
+      await write(
+         process.stderr,
+         mutationLines(`${plan.environment}/${plan.name}`, report, color)
+            .map((l) => `${l}\n`)
+            .join(""),
+      );
+   }
+   await write(process.stderr, `${mutationSummaryLine(reports)}\n`);
+}
+
+/**
+ * Whether `--check-tests-select <name>` selects exactly the test `name`:
+ * not a glob, a list, a state selector or a prefixed selector.
+ */
+function replayable(name: string): boolean {
+   return (
+      !/[*?,]/.test(name) &&
+      name !== CHANGED &&
+      name !== LAST_FAILED &&
+      !/^(tag|path|source):/.test(name)
+   );
+}
+
+/** A connection whose config names a relative file path keeps reading it. */
+function resolveRelative(connection: unknown, configPath: string): unknown {
+   const base = path.dirname(path.resolve(configPath));
+   const walk = (v: unknown, key?: string): unknown => {
+      if (typeof v === "string") {
+         return key &&
+            /path$/i.test(key) &&
+            !path.isAbsolute(v) &&
+            !v.includes("://")
+            ? path.resolve(base, v)
+            : v;
+      }
+      if (Array.isArray(v)) return v.map((x) => walk(x));
+      if (v && typeof v === "object") {
+         return Object.fromEntries(
+            Object.entries(v).map(([k, x]) => [k, walk(x, k)]),
+         );
+      }
+      return v;
+   };
+   return walk(connection);
+}
+
+/**
+ * One mutant's check: this same server, as a child process. Through
+ * `node:child_process` and the running entry point, so it works under the
+ * published Node build as under Bun.
+ */
+function checkOnce(
+   configPath: string,
+   seed: number,
+   select: readonly string[],
+): Promise<{
+   exitCode: number;
+   stdout: string;
+   stderr: string;
+   results?: ChildResult[];
+}> {
+   const dir = path.dirname(configPath);
+   const state = path.join(dir, "state.json");
+   const json = path.join(dir, "results.json");
+   return new Promise((resolve, reject) => {
+      const child = spawn(
+         process.execPath,
+         [
+            process.argv[1],
+            "--check",
+            "--check-tests",
+            "--config",
+            configPath,
+            "--check-tests-seed",
+            String(seed),
+            "--check-tests-state",
+            state,
+            "--check-tests-json",
+            json,
+            "--check-tests-mutate",
+            "0",
+            ...select.flatMap((name) => ["--check-tests-select", name]),
+         ],
+         {
+            stdio: ["ignore", "pipe", "pipe"],
+            // The child is told what to run by its arguments: a selection,
+            // shard or report path the parent was launched with stays the
+            // parent's, so no mutant overwrites the parent's reports.
+            env: childEnvironmentWithout("PUBLISHER_CHECK_TESTS_"),
+         },
+      );
+      let stdout = "";
+      let stderr = "";
+      child.stdout.setEncoding("utf8").on("data", (d: string) => (stdout += d));
+      child.stderr.setEncoding("utf8").on("data", (d: string) => (stderr += d));
+      child.on("error", reject);
+      child.on("close", (code) => {
+         let results: ChildResult[] | undefined;
+         try {
+            results = (
+               JSON.parse(fs.readFileSync(json, "utf8")) as {
+                  results: ChildResult[];
+               }
+            ).results;
+         } catch {
+            // No report (the check stopped before writing one): the output decides.
+         }
+         resolve({
+            exitCode: code ?? 2,
+            stdout,
+            stderr,
+            ...(results ? { results } : {}),
+         });
+      });
+   });
 }

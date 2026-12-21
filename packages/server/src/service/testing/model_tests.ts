@@ -3,25 +3,28 @@
 
 /**
  * What a test run and a build read of one compiled model's tests, in one
- * walk of its IR: the tests its notes declare, and the facts a run needs
- * about the model (which named queries order their
+ * walk of its IR: the tests its notes declare, its generated join tests, and
+ * the facts a run needs about the model (which named queries order their
  * rows, what a failure on each subject affects, its `#(secure)` givens, the
  * source each named query runs over, and what it exports).
  *
  * The package load worker reads this as it compiles each model
- * (`SerializedModel.testInventory`), so a server run reads
+ * (`SerializedModel.testInventory`), so a server run and a build gate read
  * plain data and never walk a model on the serving thread. A model loaded
  * without the worker (a unit test's) reads it on first use (Model.testInventory).
  */
 
 import type { ModelDef } from "@malloydata/malloy";
 import { affectsReader } from "./affects";
+import { joinIntegrityTests } from "./join_integrity";
 import { readTestNotes, secureGivenNames } from "./test_discovery";
 import type { TestDeclaration } from "./test_note";
 
 export interface ModelTestInventory {
    /** The tests the model's own notes declare (never an inherited note's). */
    written: TestDeclaration[];
+   /** The generated join-integrity tests of its exported sources (T5). */
+   joins: TestDeclaration[];
    /** The named queries that write their own `order_by:`. */
    ordered: string[];
    /** What a failure on each tested subject affects, as `[subject, affected]`. */
@@ -55,6 +58,7 @@ export function modelTestInventory(
    notes: Parameters<typeof readTestNotes>[0],
 ): ModelTestInventory {
    const written = readTestNotes(notes).tests;
+   const joins = joinIntegrityTests(modelDef);
    const contents = (modelDef.contents ?? {}) as Contents;
 
    const ordered: string[] = [];
@@ -76,7 +80,7 @@ export function modelTestInventory(
    }
 
    const affectsOf = affectsReader(modelDef);
-   const subjects = new Set(written.map((t) => t.subject));
+   const subjects = new Set([...written, ...joins].map((t) => t.subject));
    const affects: [string, string[]][] = [...subjects].map((s) => [
       s,
       affectsOf(s),
@@ -94,6 +98,7 @@ export function modelTestInventory(
 
    return {
       written,
+      joins,
       ordered,
       affects,
       secureGivens,

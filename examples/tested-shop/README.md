@@ -26,6 +26,11 @@ never set. A fixture run replaces it with DuckDB over
 | `tests/expected/` | the golden file |
 | `publisher.json` | the default fixture set, and an override that turns `orders.recency` into a warning |
 
+Add `--check-tests-mutate 25` to plant small bugs in the model and see which
+ones the tests catch: deleting either access line is caught, and one
+boundary (`< 0` against `<= 0`) is not, since no fixture order totals exactly
+0.
+
 To see the tests catch something, add a duplicate order to
 `tests/fixtures/small_shop/shop.orders.csv`, or delete the `#(access_filter)`
 line in `models/orders.malloy`, and run again.
