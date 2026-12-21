@@ -15,10 +15,8 @@ import fs from "fs/promises";
 import path from "path";
 import { Client } from "pg";
 import { components } from "../../../src/api";
-import {
-   createEnvironmentConnections,
-   testConnectionConfig,
-} from "../../../src/service/connections/connection";
+import { testConnectionConfig } from "../../../src/service/connections/connection";
+import { createEnvironmentConnections } from "../../../src/test_helpers/environment_connections";
 import {
    getSchemasForConnection,
    listTablesForSchema,

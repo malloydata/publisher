@@ -68,6 +68,7 @@ import type { QueryMetadata } from "../../connections/query_metadata";
 import { resolveEnvironmentId } from "./resolve_environment";
 import { refuseUnderSimulation, simulationActive } from "../../core/simulation";
 import {
+   committedAt,
    isVersionOwnedRun,
    newestServingEntries,
    readsRun,
@@ -95,7 +96,7 @@ import {
 } from "../domain/types";
 import { DatabaseTier } from "./database_build_strategy";
 import {
-   dropStorageTable as dropDestinationTableSql,
+   dropStorageTable,
    expireGenerationSnapshots,
    listStorageTables,
 } from "./storage_admin";
@@ -268,11 +269,6 @@ function renamedKey(
       storageDestinationName: previousDestinationOf(t),
       physicalTableName: t.previousName,
    });
-}
-
-/** When a committed run committed; the serving line is ordered by it. */
-function committedAt(m: Materialization): number {
-   return (m.completedAt ?? m.createdAt).getTime();
 }
 
 /**
@@ -623,7 +619,7 @@ function dropReach(
  * the destination is no longer configured or the drop failed, which is
  * logged.
  */
-async function dropStorageTable(
+async function reclaimStorageTable(
    environment: BuildEnvironment,
    destinationName: string,
    table: { physicalTableName: string; leftoversOf?: string },
@@ -641,7 +637,7 @@ async function dropStorageTable(
       destinationName,
    };
    try {
-      await dropDestinationTableSql({
+      await dropStorageTable({
          destinationName,
          destinationConnection,
          physicalTableName: table.physicalTableName,
@@ -2215,7 +2211,7 @@ export class Reclaimer {
                if (exists === false) return "absent";
                throw notFound();
             }
-            const dropped = await dropStorageTable(
+            const dropped = await reclaimStorageTable(
                request.environment,
                destinationName,
                { physicalTableName, leftoversOf: recorded.sourceEntityId },
@@ -3202,7 +3198,7 @@ export class Reclaimer {
             continue;
          }
          if (destination) {
-            const dropped = await dropStorageTable(
+            const dropped = await reclaimStorageTable(
                environment,
                destination,
                {

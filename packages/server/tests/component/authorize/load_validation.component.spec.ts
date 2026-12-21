@@ -7,7 +7,7 @@
  * givens (G4), misplaced / file-level / legacy / near-miss annotations, and
  * the shapes that must still load. A refusal here is the whole contract: a
  * gate that loads unvalidated is a source serving rows its author reads as
- * locked. Query-time semantics live in `gate_semantics.spec.ts`.
+ * locked. Query-time semantics live in `gate_semantics.component.spec.ts`.
  *
  * The parser itself is unit-tested in `src/service/governance/authorize_grammar.spec.ts`;
  * the table below proves each shape reaches it from a real load, with the

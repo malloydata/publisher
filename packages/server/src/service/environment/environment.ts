@@ -451,7 +451,7 @@ type TransientWork = "load" | "rebind" | "bind";
 
 /** An error's text, its credentials masked: it reaches `/status`. */
 function errorText(error: unknown): string {
-   return redactSecrets(error instanceof Error ? error.message : String(error));
+   return redactSecrets(errMessage(error));
 }
 
 /** The earlier of two times, either of which may be absent. */
@@ -2649,9 +2649,7 @@ export class Environment {
          // connection string (keyword `password=` or URI userinfo).
          this.transition(packageName, {
             type: "recordLoadError",
-            message: redactSecrets(
-               error instanceof Error ? error.message : String(error),
-            ),
+            message: redactSecrets(errMessage(error)),
             ...extractFindingsOf(error),
          });
          return undefined;
@@ -3929,7 +3927,7 @@ export class Environment {
          logger.warn("Package-loaded hook failed", {
             environmentName: this.environmentName,
             packageName: pkg.getPackageName(),
-            error: error instanceof Error ? error.message : String(error),
+            error: errMessage(error),
          });
       }
    }
@@ -4302,7 +4300,7 @@ export class Environment {
             "Failed to rebind serve bindings from local store on load",
             {
                packageName,
-               error: err instanceof Error ? err.message : String(err),
+               error: errMessage(err),
             },
          );
       }
@@ -4735,7 +4733,7 @@ export class Environment {
       } catch (error) {
          logger.error("Could not read package versions for /status", {
             environmentName: this.environmentName,
-            error: error instanceof Error ? error.message : String(error),
+            error: errMessage(error),
          });
          this.scheduleStatusVersionsRetry();
       }
@@ -7642,7 +7640,7 @@ export class Environment {
             {
                packageName,
                versionId,
-               error: error instanceof Error ? error.message : String(error),
+               error: errMessage(error),
             },
          );
          return true;
@@ -8073,9 +8071,9 @@ export class Environment {
          } catch (error) {
             // A package with no folder (an unload under way) binds nothing.
             if ((error as { code?: unknown } | null)?.code !== "ENOENT") {
-               unreadable = `its publisher.json could not be read (${
-                  error instanceof Error ? error.message : String(error)
-               })`;
+               unreadable = `its publisher.json could not be read (${errMessage(
+                  error,
+               )})`;
             }
          }
          const slot = {
@@ -8588,9 +8586,7 @@ export class Environment {
                   this.transition(packageName, { type: "restored" });
                   throw error;
                }
-               const message = redactSecrets(
-                  error instanceof Error ? error.message : String(error),
-               );
+               const message = redactSecrets(errMessage(error));
                // A reload that only ran out of time found nothing wrong with
                // the files: reported, but it refuses no build, unless an
                // earlier reload's refusal still stands.
@@ -10309,7 +10305,7 @@ export class Environment {
                manifestLocation,
                timedOut,
                transient,
-               error: err instanceof Error ? err.message : String(err),
+               error: errMessage(err),
             },
          );
          if (onFailure === "refuse") {
@@ -11700,9 +11696,7 @@ export class Environment {
             if (!this.noteConfiguredPublishFailure(packageName, error)) {
                this.transition(packageName, {
                   type: "recordLoadError",
-                  message: redactSecrets(
-                     error instanceof Error ? error.message : String(error),
-                  ),
+                  message: redactSecrets(errMessage(error)),
                   ...extractFindingsOf(error),
                });
             }
@@ -12729,7 +12723,7 @@ export class Environment {
          // `{ error }` alone serializes an Error to `{}`.
          logger.error(
             `Error closing storage destinations for environment ${this.environmentName}`,
-            { error: error instanceof Error ? error.message : String(error) },
+            { error: errMessage(error) },
          );
       }
 
@@ -12865,44 +12859,6 @@ export class Environment {
          await removeMoved();
       };
    }
-}
-
-/**
- * Extracts the preamble from a Malloy model file — the leading block of
- * `##!` pragmas, `import` statements, blank lines, and comments that appear
- * before any `source:`, `query:`, or `run:` definition. This allows a
- * submitted query to inherit the model's import context.
- */
-export async function extractPreamble(modelPath: string): Promise<string> {
-   try {
-      const content = await fs.promises.readFile(modelPath, "utf8");
-      return extractPreambleFromSource(content);
-   } catch {
-      // Unreadable: the compile surfaces any import errors.
-      return "";
-   }
-}
-
-/**
- * Extracts the preamble from Malloy source text. Exported for testing.
- */
-export function extractPreambleFromSource(content: string): string {
-   const lines = content.split("\n");
-   const preambleLines: string[] = [];
-
-   for (const line of lines) {
-      const trimmed = line.trim();
-      if (
-         trimmed.startsWith("source:") ||
-         trimmed.startsWith("query:") ||
-         trimmed.startsWith("run:")
-      ) {
-         break;
-      }
-      preambleLines.push(line);
-   }
-
-   return preambleLines.join("\n").trimEnd();
 }
 
 /**

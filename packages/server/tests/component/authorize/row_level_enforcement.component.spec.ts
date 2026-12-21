@@ -4,8 +4,8 @@
  * stay fail-closed around it (an unresolvable graft target, an unreachable
  * given, a malformed lifted condition, the gate-shape cache, storage routing,
  * notebook cells, the `/compile` primitives, the bypass). What each shape does
- * to rows end to end is `gate_semantics.spec.ts`; what loads is
- * `load_validation.spec.ts`.
+ * to rows end to end is `gate_semantics.component.spec.ts`; what loads is
+ * `load_validation.component.spec.ts`.
  *
  * Most tests use the fixture's `buildGatedModel`: real compiled Malloy IR that
  * skips `Model.create`'s load-time validation, so a gate deliberately

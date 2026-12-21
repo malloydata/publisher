@@ -78,6 +78,7 @@ import { logger } from "../../../logger";
 import { externalEnv } from "../../../settings/external";
 import type { Materialization } from "../../../storage/DatabaseInterface";
 import { errMessage } from "../../../utils";
+import { field } from "./sql/port";
 import { isContainerGone } from "../../../relation_errors";
 import { deriveAnnotationFields, type RunPlan } from "./run_plan";
 import { type ManifestEntry, entryDestination } from "../domain/types";
@@ -373,13 +374,6 @@ export function markedFor(
       }
    }
    return holder;
-}
-
-/** A column of a result row, whatever case the driver reports it in. */
-function field(row: Record<string, unknown>, name: string): unknown {
-   if (name in row) return row[name];
-   const key = Object.keys(row).find((k) => k.toLowerCase() === name);
-   return key === undefined ? undefined : row[key];
 }
 
 /** Where a table lives, as a manifest entry or an instruction says. */

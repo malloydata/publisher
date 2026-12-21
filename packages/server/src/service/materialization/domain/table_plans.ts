@@ -1199,7 +1199,7 @@ export function pairLeavesOf(
 }
 
 /** A plan's pair paths: its blocks', else its one pair's. */
-function pairPathsOf(plan: MaterializePlan): MaterializePair[] {
+export function pairPathsOf(plan: MaterializePlan): MaterializePair[] {
    return plan.pairBlocks?.blocks ?? (plan.pair ? [plan.pair] : []);
 }
 

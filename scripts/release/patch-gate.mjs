@@ -68,6 +68,9 @@ const MESSAGE_FILES = [
   `${SRC}duckdb_fatal.ts`,
   `${SRC}http_retry.ts`,
   `${SRC}test_helpers/entities_support.ts`,
+  // Moved from service/connections/connection.ts in 0.28.5 (no production
+  // caller), so its log line is seen to move, not to vanish.
+  `${SRC}test_helpers/environment_connections.ts`,
 ];
 const MESSAGE_DIRS = [`${SRC}service/`, `${SRC}usecases/`];
 

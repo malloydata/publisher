@@ -3,7 +3,7 @@
 
 /**
  * `#(authorize)` / `#(access_filter)` enforcement on the query path, beyond
- * the per-shape semantics in `gate_semantics.spec.ts`: which source a request
+ * the per-shape semantics in `gate_semantics.component.spec.ts`: which source a request
  * is gated on (named queries, decoys, quoted names, derivations, composites,
  * caller joins, notebooks), the pre-compile lock that keeps a denied caller's
  * compile errors from being a schema oracle, the caller-text forgery guard,
@@ -1177,7 +1177,7 @@ describe("cross-file joins are not gated either (Q16)", () => {
       // enters `c_entry`'s `modelDef.contents` at all — the load-time legacy
       // string sweep (`findLegacyStringGates`) never sees it, unlike the
       // top-level and single-hop `extend {}` cases this file's other quoted
-      // fixtures cover (see load_validation.spec.ts's legacy-form tests).
+      // fixtures cover (see load_validation.component.spec.ts's legacy-form tests).
       // Do not migrate this one to the unquoted form — it would stop exercising that boundary.
       await writeModel(
          "c_base.malloy",
