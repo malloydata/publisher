@@ -34,7 +34,7 @@ import {
    isServed,
    readPackageCatalog,
    type CatalogEnvironment,
-} from "../../retrieval/model/package_catalog";
+} from "../package_catalog";
 import { isBuiltinEnvironment } from "../../service/logs/builtin_environment";
 
 export type LevelOutcome =

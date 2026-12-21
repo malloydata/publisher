@@ -16,7 +16,7 @@ const STALE = { message: "boom", failedAt: "2026-01-01T00:00:00.000Z" };
 describe("PackageLifecycle", () => {
    afterEach(() => setPackageLifecycleStrictForTesting(undefined));
 
-   it("walks configured -> loading -> serving and reports SERVING for both ends", () => {
+   it("walks configured -> loading", () => {
       const life = new PackageLifecycle("e");
       expect(life.phaseOf("p")).toBe("absent");
       life.apply("p", { type: "configure" });

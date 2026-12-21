@@ -6,10 +6,7 @@ import {
    DEFAULT_METADATA_STATEMENT_TIMEOUT_MS,
    DEFAULT_QUERY_POOL_SIZE,
 } from "../../constants";
-import {
-   MAX_STATEMENT_TIMEOUT_MS,
-   statementTimeoutFor,
-} from "../../service/sessions/timeouts";
+import { MAX_STATEMENT_TIMEOUT_MS, statementTimeoutFor } from "./timeouts";
 import { setting } from "../setting";
 import { boolean, integer, number } from "../types";
 

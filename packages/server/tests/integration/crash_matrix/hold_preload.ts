@@ -4,7 +4,7 @@
 /**
  * Test-only crash hold for crash_matrix.integration.spec.ts. Preloaded into a
  * server process the spec starts from source (`bun --preload <this>
- * src/server.ts`); production code is untouched and nothing here loads in a
+ * src/boot/server.ts`); production code is untouched and nothing here loads in a
  * server that is not started this way.
  *
  * It patches the method at one persistence boundary (the boundary named by

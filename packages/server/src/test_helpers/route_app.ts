@@ -15,7 +15,7 @@ import {
    isQuerySlotMiddleware,
    QuerySlots,
 } from "../query_concurrency";
-import type { AppServices } from "../app_services";
+import type { AppServices } from "../routes/app_services";
 import { createMainApp, type MainAppOptions } from "../routes/main_app";
 import { VersionRef } from "../service/identity";
 

@@ -23,7 +23,7 @@ import {
 import { resetInstrumentsForTesting } from "../telemetry";
 import { startMetricsHarness } from "../test_helpers/metrics_harness";
 import { threadCount } from "../test_helpers/thread_count";
-import { duckDBKillerOf } from "./duckdb_fatal";
+import { duckDBKillerOf } from "../duckdb_fatal";
 import * as lockdown from "./duckdb_lockdown";
 import {
    abandonedDuckDBInstanceCount,

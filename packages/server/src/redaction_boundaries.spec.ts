@@ -14,8 +14,8 @@ import * as fs from "fs";
 import * as path from "path";
 import { Writable } from "stream";
 import winston from "winston";
-import { formatFinding, githubAnnotation } from "./check";
-import { checkErrorLine, githubErrorCommand } from "./check_signals";
+import { formatFinding, githubAnnotation } from "./boot/check";
+import { checkErrorLine, githubErrorCommand } from "./boot/check_signals";
 import {
    BadRequestError,
    ConnectionError,

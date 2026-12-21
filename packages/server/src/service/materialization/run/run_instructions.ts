@@ -18,7 +18,7 @@ import {
    isGeneration,
    sameBuild,
 } from "../domain/generation";
-import { parseSourceID } from "../../source_identity";
+import { parseSourceID } from "../../core/source_identity";
 import { contractDigest } from "../../address/contract_digest";
 import {
    parseContract,

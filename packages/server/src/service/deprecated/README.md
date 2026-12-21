@@ -44,7 +44,7 @@ checks: the files it puts on the curated surface beside `index.malloy`, and
 the wording of a refusal whose fix goes through a file it lists.
 
 Every use lands in `publisher_deprecated_usage_total{feature}` through
-`src/deprecated_usage_metrics.ts`. The module holds no state and takes no lock.
+`src/deprecations/deprecated_usage_metrics.ts`. The module holds no state and takes no lock.
 Everything here is a pure function over a parsed manifest or the package's
 compiled models.
 

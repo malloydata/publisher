@@ -25,7 +25,7 @@
  */
 
 import { buildTargetsOf } from "../../build_statement";
-import { parseSourceID } from "../../source_identity";
+import { parseSourceID } from "../../core/source_identity";
 import {
    boundInvocationReason,
    readsBoundArgument,

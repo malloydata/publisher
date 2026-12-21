@@ -22,7 +22,7 @@
  */
 
 import { fieldNameOf } from "../../governance/ir/fields";
-import { parseSourceID } from "../../source_identity";
+import { parseSourceID } from "../../core/source_identity";
 import { isSourceDef, type ModelDef, type SourceDef } from "@malloydata/malloy";
 import { embeddedStructs } from "../../governance/ir/sql_embeds";
 import {

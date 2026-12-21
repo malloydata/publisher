@@ -62,7 +62,10 @@ import {
    startSshServer,
 } from "../test_helpers/ssh_tunnel_harness";
 import type { ProxyEndpoint } from "./proxy";
-import { isStreamingConnection, streamSqlWithBudget } from "../stream_helpers";
+import {
+   isStreamingConnection,
+   streamSqlWithBudget,
+} from "../controller/stream_helpers";
 import {
    startClosingListener,
    type ClosingListener,

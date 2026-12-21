@@ -84,7 +84,7 @@
  * `persisted_view_compile.ts`.
  */
 
-import { mkSourceID, parseSourceID } from "../../source_identity";
+import { mkSourceID, parseSourceID } from "../../core/source_identity";
 import { refusalKey, type QueryRefusal, type ViewRefusal } from "./refusal";
 import { type AnnotationNote, type AnnotationsDef } from "../../annotations";
 import {

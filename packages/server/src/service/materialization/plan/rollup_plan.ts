@@ -74,7 +74,7 @@
  * readers are `governance/ir/source_graph.ts`'s single walk).
  */
 
-import { mkSourceID, parseSourceID } from "../../source_identity";
+import { mkSourceID, parseSourceID } from "../../core/source_identity";
 import { refusalKey, type RollupRefusal } from "./refusal";
 import { keyCheckPipeline } from "../text/key_check_text";
 import {

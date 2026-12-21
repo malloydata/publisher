@@ -22,7 +22,7 @@ import type { Environment } from "../service/environment";
 import type { EnvironmentCatalog } from "../service/environment_ports";
 import { RetrievalRegistry } from "../retrieval/registry";
 import { RetrievalService } from "../retrieval/service";
-import type { RetryPolicy } from "../service/http_retry";
+import type { RetryPolicy } from "../http_retry";
 import { DuckDBConnection } from "../storage/duckdb/DuckDBConnection";
 import {
    createCatalogTables,

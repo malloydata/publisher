@@ -51,7 +51,7 @@ import {
    storeFailureFallbackOf,
 } from "./domain/freshness";
 import { heldRefused } from "./domain/never_live";
-import { noteDeprecated } from "../../deprecation_notes";
+import { noteDeprecated } from "../../deprecations/deprecation_notes";
 import { type BuildCarrier, buildIdentity } from "./domain/generation";
 import { recordScopeFacts } from "./serve/scope_facts";
 import type { Connection, MalloyConfig } from "@malloydata/malloy";

@@ -585,7 +585,7 @@ describe("import-direction rule: fixtures", () => {
       ).toEqual([]);
    });
 
-   it("R15 (SD-R13): service/core imports only core, materialization/domain, settings and root leaves", () => {
+   it("R15 (SD-R13): service/core imports only core, materialization/domain, settings, locks, deprecations, the hash primitives and root leaves", () => {
       const at = "service/core/x.ts";
       for (const code of [
          `import { p } from "../package";`,
@@ -593,6 +593,7 @@ describe("import-direction rule: fixtures", () => {
          `import { s } from "../../storage/StorageManager";`,
          `import { m } from "../../main_server";`,
          `import { r } from "../materialization/run/table_claims";`,
+         `import { a } from "../address/stored_address";`,
       ]) {
          expect({ code, ids: ruleIds(lint(at, code)) }).toEqual({
             code,
@@ -608,6 +609,9 @@ describe("import-direction rule: fixtures", () => {
                `import { settings } from "../../settings/settings";`,
                `import { logger } from "../../logger";`,
                `import type { components } from "../../api";`,
+               `import { Lock } from "../locks";`,
+               `import { noteDeprecated } from "../../deprecations/registry";`,
+               `import { sha256 } from "../address/digest";`,
             ].join("\n"),
          ),
       ).toEqual([]);

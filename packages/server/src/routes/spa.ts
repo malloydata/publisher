@@ -4,7 +4,7 @@
 import type express from "express";
 import * as path from "path";
 import type { LoadedEnvironmentsReader } from "../service/environment_ports";
-import { resolveSpaFallback, type LoadedRoutes } from "../spa_fallback";
+import { resolveSpaFallback, type LoadedRoutes } from "./spa_fallback";
 import { withRequestQuery } from "./data_apps";
 
 /**

@@ -8,7 +8,7 @@ import {
    type ManifestRequest,
    versionManifestRequest,
    MANIFEST_LOCATION_FORMS,
-} from "./manifest_location";
+} from "../service/versions/manifest_location";
 import { components } from "../api";
 import {
    BadRequestError,

@@ -15,7 +15,7 @@
  * Pure.
  */
 
-import { mkSourceID } from "../../source_identity";
+import { mkSourceID } from "../../core/source_identity";
 import { components } from "../../../api";
 
 type OmittedSource = components["schemas"]["OmittedSource"];

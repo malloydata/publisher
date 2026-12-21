@@ -73,7 +73,7 @@ import {
 } from "../transient_database_errors";
 import { withMetrics } from "../telemetry";
 import type { PlanDiagnostic } from "../service/materialization/domain/plan_diagnostic";
-import { reportUnreturnedPlanFindings } from "./unreturned_plan_findings";
+import { reportUnreturnedPlanFindings } from "../service/materialization/domain/unreturned_plan_findings";
 import { ImportOutsidePackageError, errMessage } from "../utils";
 import { Settings, settings } from "../settings";
 import { plansProxiesAsHost } from "../service/simulation";
@@ -132,11 +132,7 @@ import {
    remoteConnectionTypeOf,
 } from "../service/connection_type";
 import { SchemaRefetches } from "./schema_refetch";
-import {
-   backoffDelayMs,
-   DEFAULT_RETRY,
-   type RetryPolicy,
-} from "../service/http_retry";
+import { backoffDelayMs, DEFAULT_RETRY, type RetryPolicy } from "../http_retry";
 import { sqlKey } from "@malloydata/malloy";
 import {
    inMetadataLane,

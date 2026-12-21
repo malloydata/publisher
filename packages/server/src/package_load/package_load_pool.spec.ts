@@ -43,7 +43,7 @@ import {
    jobCutoffOf,
 } from "./package_load_pool";
 import { PACKAGE_LOAD_PROTOCOL_VERSION } from "./protocol";
-import { observeUnreturnedPlanFindings } from "./unreturned_plan_findings";
+import { observeUnreturnedPlanFindings } from "../service/materialization/domain/unreturned_plan_findings";
 import { PackageLoadProtocolError } from "./protocol_decode";
 import { failsFirstStartMarker } from "./test_fixtures/fails_first_start_marker";
 import {

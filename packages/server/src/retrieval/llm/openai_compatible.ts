@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { malformedReply } from "../../service/http_retry";
+import { malformedReply } from "../../http_retry";
 import { postJson } from "./http";
 import { tokenCount, type RawChat, type RawChatRequest } from "./chat_model";
 import { isVector, type EmbedChunkFn } from "./embedding_http";

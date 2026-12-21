@@ -16,7 +16,7 @@
  * Pure.
  */
 
-import { mkSourceID, parseSourceID } from "../../source_identity";
+import { mkSourceID, parseSourceID } from "../../core/source_identity";
 import * as path from "path";
 import { fileURLToPath } from "url";
 import { annotationTexts, type AnnotationsDef } from "../../annotations";

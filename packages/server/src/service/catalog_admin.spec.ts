@@ -7,7 +7,7 @@ import { readdirSync, readFileSync } from "fs";
 import { join, resolve } from "path";
 import { parse } from "yaml";
 import { BadRequestError, ConflictError } from "../errors";
-import { REFUSAL_REASONS } from "../host_origin_guard";
+import { REFUSAL_REASONS } from "../routes/host_origin_guard";
 import { logger } from "../logger";
 import { resetInstrumentsForTesting } from "../telemetry";
 import {

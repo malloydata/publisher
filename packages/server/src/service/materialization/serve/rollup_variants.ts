@@ -90,7 +90,7 @@
 import { compileFacts } from "../../compile_facts";
 import { surfaceOf } from "../../surface_view";
 import { activeName, fieldNameOf } from "../../governance/ir/fields";
-import { mkSourceID, parseSourceID } from "../../source_identity";
+import { mkSourceID, parseSourceID } from "../../core/source_identity";
 import type { RollupQuery } from "./rollup_gates";
 import type {
    DerivedMeasure,
