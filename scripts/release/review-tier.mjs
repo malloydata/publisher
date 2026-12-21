@@ -275,9 +275,12 @@ export function commandOf(check) {
   if (check === "lint") return [".", "bun", ["run", "lint"], {}];
   const spec = check.replace(/^spec:/, "");
   const pkg = spec.match(/^(packages\/[^/]+)\/(.+)$/);
+  // The per-test limit CI's suites pass (`test:component` in the server's
+  // package.json): Bun's 5 s default fails specs that wait out a load timeout.
+  const timeout = ["--timeout", "200000"];
   return pkg
-    ? [pkg[1], "bun", ["test", `./${pkg[2]}`], { NODE_ENV: "test" }]
-    : [".", "bun", ["test", `./${spec}`], {}];
+    ? [pkg[1], "bun", ["test", ...timeout, `./${pkg[2]}`], { NODE_ENV: "test" }]
+    : [".", "bun", ["test", ...timeout, `./${spec}`], {}];
 }
 
 /** The result block: the marker the reviewer posts. */
