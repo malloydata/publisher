@@ -444,8 +444,6 @@ export const MODULE_PUBLIC_ALLOWLIST = {
       "reorg",
    "service/materialization/run/materialization_build_session.ts -> service/duckdb/duckdb_instance_caps":
       "reorg",
-   "service/materialization/run/materialization_build_session.ts -> service/duckdb/duckdb_open_transaction":
-      "reorg",
    "service/materialization/run/materialization_build_session.ts -> service/duckdb/duckdb_statement_gate":
       "reorg",
    "service/materialization/run/materialization_service.ts -> storage/duckdb/MaterializationRepository":

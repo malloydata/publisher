@@ -63,7 +63,6 @@ export const MODULE_STATE_ALLOWLIST = {
    "service/duckdb/duckdb_hard_close.ts -> failedDisconnects": "SD-P8",
    "service/duckdb/duckdb_hard_close.ts -> handleInstance": "SD-P8",
    "service/duckdb/duckdb_hard_close.ts -> inFlight": "SD-P8",
-   "service/duckdb/duckdb_hard_close.ts -> invalidationOff": "SD-P8",
    "service/duckdb/duckdb_hard_close.ts -> lastDetachedHandle": "SD-P8",
    "service/duckdb/duckdb_hard_close.ts -> liveStreams": "SD-P8",
    "service/duckdb/duckdb_hard_close.ts -> onDrained": "SD-P8",
