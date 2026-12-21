@@ -1,6 +1,7 @@
 ---
 name: security-review
 description: The agent security review a pull request into a release/<minor> branch needs when it touches a security path (scripts/release/security-paths.mjs) - listener auth, #(authorize), #(access_filter), givens, #(secure), #(carries), secrets and connection credentials, the access record, CI and the release tooling. Fresh agent, threat-focused, one verdict per head; its marker is what lets merge-when-green.mjs merge the PR. Use when such a PR is ready, or when fixes to it need a delta check. Not the ordinary independent review (pr-review), not for PRs into main, and not for a reported vulnerability, which a person handles privately (SECURITY.md).
+model: claude-opus-5-5
 ---
 
 <!--
@@ -22,7 +23,8 @@ finding, once.
 
 ## Model
 
-Opus 5.5, full and delta reviews alike.
+**Model:** Opus 5.5 (`claude-opus-5-5`), full and delta reviews alike, per [Models](../../../docs/release-process.md#models). A review run on a
+lower tier does not count and is run again.
 
 ## Trigger and input
 
@@ -77,10 +79,11 @@ and line. The verdict is `pass` only with no blocking finding. Whoever started y
 PR as a comment ending in the marker, exactly:
 
 ```
-<!-- security-review: pass @<first 10 or more characters of the head sha> -->
+<!-- security-review: pass @<the full 40-character head sha> -->
 ```
 
-or `fail` in place of `pass`. The newest marker naming the head decides; a new push needs a new
+or `fail` in place of `pass`. The marker names the head by its full 40-character sha: a shorter
+prefix reads as a fail. The newest marker naming the head decides; a new push needs a new
 review (a delta review: only the commits since the head you passed). After two delta reviews a
 third goes to the maintainer, as `pr-review` says.
 

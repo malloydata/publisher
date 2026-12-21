@@ -74,10 +74,10 @@ it was tested with. A canary fetches `main`'s, which is what it is built from.
 
 ## Channels
 
-| Channel | npm dist-tag | Docker tags | GitHub Release | Published when | Version looks like |
-|---|---|---|---|---|---|
-| Canary | `canary` | `canary`, plus the exact version | No | On demand, by a maintainer, from `main`'s newest commit | `0.19.5-canary.20261215183012.g3f2a9c1` |
-| Latest | `latest` | `latest`, `0.19`, `0.19.4` | Yes, `v0.19.4` | When a repository admin dispatches it, from the pinned commit whose release gates passed | `0.19.4` |
+| Channel | npm dist-tag | Docker tags                      | GitHub Release | Published when                                                                           | Version looks like                      |
+| ------- | ------------ | -------------------------------- | -------------- | ---------------------------------------------------------------------------------------- | --------------------------------------- |
+| Canary  | `canary`     | `canary`, plus the exact version | No             | On demand, by a maintainer, from `main`'s newest commit                                  | `0.19.5-canary.20261215183012.g3f2a9c1` |
+| Latest  | `latest`     | `latest`, `0.19`, `0.19.4`       | Yes, `v0.19.4` | When a repository admin dispatches it, from the pinned commit whose release gates passed | `0.19.4`                                |
 
 A prerelease version is the version the next release will have, then the commit's merge time and its
 short hash. It sorts below the release it leads to, and prereleases sort in the order their commits
@@ -115,12 +115,19 @@ The repository squash-merges, so a PR's title becomes the commit on `main`, and 
 [conventional](https://www.conventionalcommits.org) type decides two things: whether the change is
 breaking, and where its entry goes in the notes.
 
-| PR title                                     | Level           | In the notes            | Examples                                                                                                 |
-| -------------------------------------------- | --------------- | ----------------------- | -------------------------------------------------------------------------------------------------------- |
-| `feat: …`                                    | patch           | Features                | A new connection type, endpoint, MCP tool, response field, config key, or opt-in behavior; a deprecation |
-| `fix: …`, `perf: …`                          | patch           | Fixes                   | A wrong status code corrected to match the docs; a faster query path                                     |
-| `refactor: …`, `chore: …`, or any other type | patch           | Other changes           | A dependency bump; an internal restructuring                                                             |
-| Any type with `!`, such as `feat!: …`        | minor, breaking | Breaking changes, first | Defined [below](#what-counts-as-breaking)                                                                |
+| PR title                                     | Level           | In the notes            | Examples                                                                                                                                      |
+| -------------------------------------------- | --------------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `feat: …`                                    | patch           | Features                | A new connection type or opt-in behavior that changes no API surface; in a minor, also a new endpoint, MCP tool, response field or config key |
+| `fix: …`, `perf: …`                          | patch           | Fixes                   | A wrong status code corrected to match the docs; a faster query path                                                                          |
+| `refactor: …`, `chore: …`, or any other type | patch           | Other changes           | A dependency bump; an internal restructuring                                                                                                  |
+| Any type with `!`, such as `feat!: …`        | minor, breaking | Breaking changes, first | Defined [below](#what-counts-as-breaking)                                                                                                     |
+
+**Which release a feature rides.** The level is the same either way; the vehicle is not. A feature
+that changes no surface the [patch gates](docs/release-process.md#limits) check ships in the next
+patch. One that adds or changes API (an endpoint, a wire field, an MCP tool, a setting or its
+default, an error code, a reason value, a message text) waits for the next minor's plan, as one of
+its PR rows, and ships in that minor with its `feat:` title
+([How features ship](docs/release-process.md#1-plan-the-release)).
 
 The level only applies when the PR changes shipped code; a PR that touches only tests releases
 nothing. Choose the type by what users experience, not by how much code moved: a large refactor

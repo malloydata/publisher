@@ -28,22 +28,22 @@
 //        `.github/CODEOWNERS` pattern (gitignore-style globs, the last match
 //        wins), the owner's approval: an APPROVED review whose commit is the
 //        head, or a PR comment by the owner whose first line is exactly
-//        "Maintainer review (YYYY-MM-DD): approved at head <first 10 of the sha>",
-//        for example "Maintainer review (2026-12-20): approved at head a1b2c3d4e5". The comment
+//        "Maintainer review (YYYY-MM-DD): approved at head <the full 40-character sha>",
+//        for example "Maintainer review (2026-12-20): approved at head a1b2c3d4e5f60718293a4b5c6d7e8f9012345678". The comment
 //        form exists because agents open PRs from the owner's account and GitHub
 //        takes no review from a PR's author;
 //      - into `release/<minor>`: no human approval. The independent reviewer's
 //        marker, review-tier.mjs --run's result block,
-//        `<!-- review: pass @<sha> tier: <tier> checks: drift=pass,typecheck=pass,lint=pass,spec:<path>=pass -->`,
+//        `<!-- review: pass @<full sha> tier: <tier> checks: drift=pass,typecheck=pass,lint=pass,spec:<path>=pass -->`,
 //        whose tier is not below what review-tier.mjs computes from the diff
 //        and whose checks are exactly the ones it derives at that sha, each
 //        passed, run by the REVIEWER on a scratch worktree of that head (an
 //        author's own run counts for nothing: every agent pushes as the
 //        maintainer; a low-tier PR merges on the block alone); and when a changed
 //        file is on the SECURITY_PATHS list (security-paths.mjs) an agent
-//        security review marker, `<!-- security-review: pass @<sha> -->`, each
-//        in a comment by a member with write access naming the head (10 or
-//        more characters of it), not hidden. The newest marker of a kind naming the head
+//        security review marker, `<!-- security-review: pass @<full sha> -->`, each
+//        in a comment by a member with write access naming the head by its
+//        full 40-character sha (a prefix reads as a fail), not hidden. The newest marker of a kind naming the head
 //        decides, so a later `fail` voids an earlier `pass`, and a marker that
 //        is not exactly a pass reads as a fail. And the branch is not red: a
 //        red branch (branch-watch.mjs) holds every PR but a clean sync merge
@@ -241,7 +241,7 @@ const login = (s) => String(s ?? "").replace(/^@/, "").toLowerCase();
 /**
  * Whether `owners` approved `head`: an APPROVED review on that commit, or a
  * comment whose first line is exactly
- * "Maintainer review (YYYY-MM-DD): approved at head <first ten of the head>".
+ * "Maintainer review (YYYY-MM-DD): approved at head <the full head sha>".
  * Team owners (`@org/team`) cannot be checked here and never count.
  */
 export function approvedAtHead({ owners, head, reviews, comments, env = process.env }) {
@@ -647,7 +647,7 @@ export function decide({
         why:
           `touches code-owned paths (${shown}${unapproved.length > 3 ? ", ..." : ""}): needs ${owners.join(" or ")}'s ` +
           `approval at ${pinned.slice(0, 10)} (a review on that commit, or a comment whose first line is ` +
-          `"Maintainer review (YYYY-MM-DD): approved at head ${pinned.slice(0, 10)}"); not merged`,
+          `"Maintainer review (YYYY-MM-DD): approved at head ${pinned}"); not merged`,
       };
     }
   }
@@ -672,7 +672,6 @@ function defaultBranchState(gh) {
  * clean local run, and a branch that is not red. No human approval, no CI.
  */
 function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, repoAt, env, mergeExtra }) {
-  const short = pinned.slice(0, 10);
   // The reviewer's checks ran on the head's tree; a squash onto a base tip the
   // head lacks lands another tree. `behind_by` counts the base's commits the
   // head lacks. A sync merge must sit on the tip; any other PR is refused only
@@ -740,11 +739,11 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
   // With the agent Apps on, the block counts only from the reviewer identity (markerSource).
   const review = newestMarker({ kind: "review", head: pinned, comments, canWrite, env });
   const want =
-    `"<!-- review: pass @${short}${tier ? ` tier: ${tier.tier}` : ""} checks: ${wanted.map((c) => `${c}=pass`).join(",")} -->"` +
+    `"<!-- review: pass @${pinned}${tier ? ` tier: ${tier.tier}` : ""} checks: ${wanted.map((c) => `${c}=pass`).join(",")} -->"` +
     ` (review-tier.mjs --run's result block${tier?.tier === "low" ? "; no agent review" : ""})`;
   const diffs = checksDiff(review, wanted);
   if (review?.verdict !== "pass") {
-    missing.push(`the marker ${want}`);
+    missing.push(`the marker ${want}${review?.why ? ` (${review.why})` : ""}`);
   } else if (tier && !review.tier) {
     missing.push(`a tier in the review marker (${tier.tier}: ${tier.reasons.slice(0, 3).join("; ")}); the form is ${want}`);
   } else if (tier && below(review.tier, tier.tier)) {
@@ -763,11 +762,14 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
   // state, which the PR's own file list no longer shows.
   const secure = securityFiles([...new Set([...files, ...extra.flatMap((f) => [f.file, f.previous].filter(Boolean))])]);
   const high = tier?.tier === "high" || (review?.tier === "high");
-  if ((secure.length || high) && !markerAtHead({ kind: "security-review", head: pinned, comments, canWrite, env })) {
+  const security = newestMarker({ kind: "security-review", head: pinned, comments, canWrite, env });
+  if ((secure.length || high) && security?.verdict !== "pass") {
     const shown = secure.length
       ? `security paths: ${secure.slice(0, 3).join(", ")}${secure.length > 3 ? ", ..." : ""}`
       : "a high-tier change";
-    missing.push(`an agent security review marker "<!-- security-review: pass @${short} -->" (${shown})`);
+    missing.push(
+      `an agent security review marker "<!-- security-review: pass @${pinned} -->" (${shown}${security?.why ? `; ${security.why}` : ""})`,
+    );
   }
   if (missing.length) {
     return {
@@ -931,7 +933,8 @@ function decideLanding({ gh, rules, pr, pinned, now, env }) {
   const maintainers = ownersOf(rules, ".github/CODEOWNERS") ?? [];
   const marks = markerSource(gh, pr, env);
   const maintainer = approvedAtHead({ owners: maintainers, head: pinned, reviews, comments: marks, env });
-  const reviewed = markerAtHead({ kind: "review", head: pinned, comments: marks, canWrite, env });
+  const marker = newestMarker({ kind: "review", head: pinned, comments: marks, canWrite, env });
+  const reviewed = marker?.verdict === "pass";
   let logged = false;
   if (maintainer && reviewed) {
     const doc = ghCall(gh, [
@@ -952,8 +955,8 @@ function decideLanding({ gh, rules, pr, pinned, now, env }) {
       `landing ${now.headRefName}: needs an approving review at ${short} by a member with write access who wrote ` +
       `no commit on it (authors: ${[...authors].join(", ") || "none"}` +
       `${unattributed ? "; a co-author with no GitHub login, so none counts" : ""}), or the maintainer's approval at ${short} with ` +
-      `"<!-- review: pass @${short} -->" and #${pr} in the Exceptions log of ${PROCESS_DECISIONS} on main` +
-      ` (maintainer approval: ${maintainer ? "yes" : "no"}, review marker: ${reviewed ? "yes" : "no"}, logged: ${logged ? "yes" : "no"}); not merged`,
+      `"<!-- review: pass @${pinned} -->" and #${pr} in the Exceptions log of ${PROCESS_DECISIONS} on main` +
+      ` (maintainer approval: ${maintainer ? "yes" : "no"}, review marker: ${reviewed ? "yes" : marker?.why ?? "no"}, logged: ${logged ? "yes" : "no"}); not merged`,
   };
 }
 

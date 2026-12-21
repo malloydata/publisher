@@ -15,8 +15,8 @@ issue states at its top, then sections 4 and 5. This
 skill has two roles: the daily triage agent, and the patch agent it hands reproduced issues to. A
 person can stop any patch, but does not have to start one.
 
-**Model:** the daily triage agent, and CI-failure triage, run on Sonnet 5.5. The patch agent is a
-fix agent and runs on Opus 5.5; its PR's review tier is set by `pr-review`. Watchers and gate
+**Model:** per [Models](../../../docs/release-process.md#models): the triage's data gathering (labels, duplicates, CI-failure logs) on Sonnet 5.5;
+the reproduction's code, the patch agent's fix and every review of it on Opus 5.5. Watchers and gate
 checks are scripts, with no model.
 
 ## The triage agent (daily)
@@ -73,6 +73,12 @@ drift gets the owner's area label. Keep `ci:red-run` on it.
 | A security problem                              | Stop. A person handles it privately, per `SECURITY.md`. Do not discuss it in public |
 | Does not reproduce                              | `needs-info`, then close if no reply comes                                          |
 
+**A feature request** routes by the same gates: a feature that changes none of the surfaces
+`patch-gate.mjs` checks (the API specs, MCP tools, settings and defaults, error codes, reason values,
+message texts, migrations, deprecations) ships as a patch fix would; one that adds or changes any of
+them waits for the next minor's plan, as a PR row. A named exception is for a fix, never a feature
+([How features ship](../../../docs/release-process.md#1-plan-the-release)).
+
 **Community PRs.** You do the intake that [CONTRIBUTING.md](../../../CONTRIBUTING.md) promises the
 author: the thank-you, the DCO check and the summary, within two business days. The labelling
 workflow already applied `community` and requested the maintainer's review. Never approve a fork's
@@ -122,11 +128,23 @@ acceptance belongs to the community usher, a separate agent, not to you.
    window, and the hold goes back on as soon as the release is confirmed. `release.yml` has no
    schedule, so nothing releases without that dispatch, and a dispatch naming a commit fails while
    the hold is on. Record the pinned commit's sha as the `outputs.commit` of the ledger's
-   `gates-on-main` step ([patch flow](../../../docs/release-process.md#the-patch-flow)). If someone
+   `gates-on-main` step ([patch flow](../../../docs/release-process.md#the-patch-flow)). Before the
+   maintainer's read, run
+   `node scripts/release/landing-report.mjs --patch <version> <prev-tag>..<sha>` on that commit and
+   post its output on the "Next release" issue. Exit 1: close the gaps it lists first. Exit 3: the
+   read covers what it flags. Exit 0: nothing is flagged. Either way the read is recorded as the
+   maintainer's `Maintainer read (<date>): read at head <sha10>` naming that commit. If someone
    objects before the dispatch, do not release, and stop.
 6. **Confirm.** The rollout checks for the fixed issues run as for a minor. When they pass, hand
    each issue to the rollout agent, which closes it with a link to the release and tells the
    reporter.
+7. **Sync the release branch.** If a minor's release branch is open, your last ledger step is
+   `sync-release-branch`: run `node scripts/release/sync-release-branch.mjs <minor>`. A clean merge
+   opens a PR marked "clean merge, no review needed". On a conflict (exit 4) resolve the files it
+   lists, stage them, run it again with `--finish`, and get one independent review of the
+   resolutions on that PR. The PR is merged as a merge commit, never squashed
+   (`merge-when-green.mjs` does so for a pure merge of `main` on a `sync/<minor>-<sha10>` head). Record the PR with `ledger.mjs done sync-release-branch --pr <n>`
+   ([the patch flow](../../../docs/release-process.md#the-patch-flow)).
 
 ### Limits
 
@@ -142,6 +160,5 @@ acceptance belongs to the community usher, a separate agent, not to you.
 Never wait on CI; the [ledger section](../../../docs/release-process.md#the-ledger) says who
 watches it. One full review per PR, then delta
 reviews of its fixes, up to the cap in the process doc's
-[Costs](../../../docs/release-process.md#costs); a review past it goes to the maintainer. Costs also gives the triage and fix agents' model
-tiers and the rule for a test that flakes twice. Rerun failed jobs only. Request CodeRabbit once and
+[Costs](../../../docs/release-process.md#costs); a review past it goes to the maintainer. [Models](../../../docs/release-process.md#models) gives the triage and fix agents' models; Costs gives the rule for a test that flakes twice. Rerun failed jobs only. Request CodeRabbit once and
 never wait for it.
