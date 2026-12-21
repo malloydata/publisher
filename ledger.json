@@ -1,0 +1,240 @@
+{
+  "release": "0.28.4",
+  "plan": "this ledger (patch plan). 0.28.4 = main at 915dbeb8b1: #2872, #2874, #2855 and #2883 (maintainer-approved at 37f97b9b85). Split 0.28.3/0.28.4/0.28.5 (maintainer, 2026-12-20).",
+  "previous": "0.28.3",
+  "patchGates": "API spec unchanged; no error code, reason value, message text or default changes, except the named exceptions; consumer plan-diff clean",
+  "caps": {
+    "fixes": 5,
+    "patchesPerDay": 1
+  },
+  "spent": {
+    "linuxMinutes": 0,
+    "crossPlatformMinutes": 0,
+    "toolCalls": 0
+  },
+  "steps": [
+    {
+      "id": "fix-2872",
+      "dependsOn": [
+        "0.28.3/release"
+      ],
+      "inputs": {
+        "pr": 2872,
+        "title": "count published versions in publisher_packages{state=\"serving\"}"
+      },
+      "doneCheck": "merged on main with required checks green; patch gates pass on main's head",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "regressionTest": "package_state_metrics_versions.spec: published versions are counted in the serving gauge",
+      "rolloutCheck": "the serving gauge counts published versions after deploy",
+      "outputs": {
+        "pr": 2872
+      },
+      "evidence": [
+        "merged at head 3fb675a7b4"
+      ]
+    },
+    {
+      "id": "merge-2872",
+      "dependsOn": [
+        "fix-2872"
+      ],
+      "inputs": {
+        "pr": 2872
+      },
+      "doneCheck": "squash-merged at the reviewed head; main moved",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "mergeCommit": "5a14f81d35"
+      },
+      "evidence": [
+        "squash-merged; merge commit 5a14f81d35"
+      ]
+    },
+    {
+      "id": "fix-2874",
+      "dependsOn": [
+        "0.28.3/release"
+      ],
+      "inputs": {
+        "pr": 2874,
+        "title": "trace spans mask credentials in recorded error messages, as logs already do"
+      },
+      "doneCheck": "merged on main with required checks green; patch gates pass on main's head",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "regressionTest": "telemetry.spec: recorded span error messages are masked as logs are",
+      "rolloutCheck": "no unmasked error messages in recorded spans after deploy",
+      "outputs": {
+        "pr": 2874
+      },
+      "evidence": [
+        "merged at head 26702b2eef"
+      ]
+    },
+    {
+      "id": "merge-2874",
+      "dependsOn": [
+        "fix-2874"
+      ],
+      "inputs": {
+        "pr": 2874
+      },
+      "doneCheck": "squash-merged at the reviewed head; main moved",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "mergeCommit": "6d73718ab6"
+      },
+      "evidence": [
+        "squash-merged; merge commit 6d73718ab6"
+      ]
+    },
+    {
+      "id": "fix-2855",
+      "dependsOn": [
+        "0.28.3/release"
+      ],
+      "inputs": {
+        "pr": 2855,
+        "title": "a given's helper text reads #(doc)"
+      },
+      "doneCheck": "merged on main with required checks green; patch gates pass on main's head",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "regressionTest": "GivenInput.spec and ReportBuilder specs: helper text reads #(doc)",
+      "rolloutCheck": "a given's helper text shows its #(doc) in the Console",
+      "outputs": {
+        "pr": 2855
+      },
+      "evidence": [
+        "merged at head d7780840c7"
+      ]
+    },
+    {
+      "id": "merge-2855",
+      "dependsOn": [
+        "fix-2855"
+      ],
+      "inputs": {
+        "pr": 2855
+      },
+      "doneCheck": "squash-merged at the reviewed head; main moved",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "mergeCommit": "2cd95b924e"
+      },
+      "evidence": [
+        "squash-merged; merge commit 2cd95b924e"
+      ]
+    },
+    {
+      "id": "fix-2883",
+      "dependsOn": [
+        "0.28.3/release"
+      ],
+      "inputs": {
+        "pr": 2883,
+        "title": "type each annotation key in the route registry, and generate the reference's key list from it"
+      },
+      "doneCheck": "merged on main with required checks green; patch gates pass on main's head; maintainer approval at head (annotation surface)",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "regressionTest": "annotation_key_types.spec: each annotation key is typed in the route registry",
+      "rolloutCheck": "no change in annotation load results after deploy",
+      "outputs": {
+        "pr": 2883
+      },
+      "evidence": [
+        "merged at head 37f97b9b85; maintainer approval at 37f97b9b85"
+      ]
+    },
+    {
+      "id": "merge-2883",
+      "dependsOn": [
+        "fix-2883"
+      ],
+      "inputs": {
+        "pr": 2883
+      },
+      "doneCheck": "squash-merged at the reviewed head; main moved",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "mergeCommit": "915dbeb8b1"
+      },
+      "evidence": [
+        "squash-merged; merge commit 915dbeb8b1"
+      ]
+    },
+    {
+      "id": "gates-on-main",
+      "dependsOn": [
+        "merge-2872",
+        "merge-2874",
+        "merge-2855",
+        "merge-2883"
+      ],
+      "inputs": {},
+      "doneCheck": "release gate marks on main's head 915dbeb8b1 (run 50700575476), or a maintainer waiver recorded",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "announce",
+      "dependsOn": [
+        "gates-on-main"
+      ],
+      "inputs": {
+        "issue": 2227
+      },
+      "doneCheck": "hold-release set; comment on #2227 that 0.28.4 releases in two hours unless held",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "release",
+      "dependsOn": [
+        "announce"
+      ],
+      "inputs": {},
+      "doneCheck": "window passed with no objection; hold lifted; 0.28.4 on npm and Docker; hold set again if another patch is queued",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "confirm",
+      "dependsOn": [
+        "release"
+      ],
+      "inputs": {},
+      "doneCheck": "each fix's rollout check passed downstream; issues handed to the rollout agent",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    }
+  ],
+  "routedOut": [],
+  "namedExceptions": []
+}
