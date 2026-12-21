@@ -526,21 +526,21 @@ such as the scaffolder, shell scripts and compared fixtures, and patterns over t
 files: paths compared as text, file URLs, links, processes and signals, permissions, renames and syncs,
 DuckDB `ATTACH`, wall-clock limits; each rule names the release-gate failures it comes from).
 
-- **A PR into `main`.** The workflow's `select` job labels a ready PR whose diff the rule matches
-  `cross-platform`; a person may add the label too, to the same effect, and a person who removes it
-  opts the PR out. The macOS and Windows suite does not run on the PR's pushes. It runs once, on the
-  final reviewed head: `merge-when-green.mjs` pins the head and, for a labelled PR, finds
+- **A PR into `main`.** On each push of a ready PR, the workflow's `select` job runs the rule over
+  its diff and, on a match (or a `cross-platform` label a person added), starts the macOS and
+  Windows suite beside the Linux run; a newer push cancels it and starts again. It labels a match
+  `cross-platform`, for display only: removing the label opts nothing out. What must pass is the
+  final reviewed head: `merge-when-green.mjs` pins the head, runs the same rule on the PR's diff
+  (refusing the merge when it cannot), and for a match or a label finds
   `Cross Platform Tests / Platform: (macOS, Windows)` on that commit. With none, it dispatches
-  `cross-platform-nightly.yml` on the PR's branch and waits; it merges only on a pass at the pinned
-  head, refuses on a failure (a cancelled run included), and a pass at an older head counts for
-  nothing. The label, the check's name and its verdict on one commit are `markers.mjs`'s
+  `cross-platform-nightly.yml` on the PR's branch and waits, timing out `--wait-timeout` after the
+  dispatch if no run starts; it merges only on a pass at the pinned head, refuses on a failure (a
+  cancelled run included), and a pass at an older head counts for nothing. The label, the check's name and its verdict on one commit are `markers.mjs`'s
   (`PLATFORM_LABEL`, `PLATFORM_CHECK`, `platformAtHead`, through the shared `checksVerdict`). A
   fork's branch cannot be dispatched: push its head to a branch here first.
 - **A release branch.** A push run whose coalesced diff, from the last push run's commit, the rule
-  matches also runs the macOS and Windows suites. Every night (once `NIGHTLY_CROSS_PLATFORM` is
-  `true`), each open release branch whose tip changed since its last platform run gets the full
-  macOS and Windows run; an unchanged tip is skipped unless that run was cancelled, timed out or
-  never started.
+  matches also runs the macOS and Windows suites. The landing's platform run on the tip is
+  dispatched by hand (section 3).
 
 And the drift tier (`bun run test:drift`) runs `scripts/ci/windows-hazards.mjs` over `packages/*/src`
 and the specs. It flags a `path.relative` or `path.join` result compared with a `"/"` string without
@@ -588,7 +588,8 @@ Runners are shared by every PR, `main` and the gates, so CI spends them only on 
 - Stack a PR on another only when it needs that code.
 - Batch fixes into one push: each push voids the review markers, and needs a delta review.
 - The `cross-platform` label comes from the rule; add it yourself for a platform-sensitive change it
-  misses (processes, signals, file paths, links or locks). macOS and Windows then run once, at merge.
+  misses (processes, signals, file paths, links or locks). macOS and Windows then run beside Linux,
+  and must pass on the head that merges.
 - A change to a wire field, reason value, message text or default needs a row in the plan's
   Consumers part, even when it looks harmless. A consumer may classify some failures by message text
   and forward only known reason values.
@@ -1086,7 +1087,7 @@ Most of the cost was in waiting and in re-running work nobody needed.
 
 - **CI runners.** A PR's CI runs once on its own head; a merge into the release branch runs the
   branch tier once. Windows and macOS, the scarcest runners, run in the heavy tier only. The
-  `cross-platform` label goes only on platform-sensitive PRs, and runs them once, at merge. Rerun failed jobs only, and only after
+  macOS and Windows run only on platform-sensitive PRs, and must pass on the head that merges. Rerun failed jobs only, and only after
   the flake is recorded ([Flakes](#flakes-are-diagnosed-before-a-rerun)). A flake (a failure that
   passes on a rerun of the same commit) is a sighting, recorded with
   `bun scripts/ci/flake.mjs sighting`, which opens or updates the test's `ci:flake` issue. The

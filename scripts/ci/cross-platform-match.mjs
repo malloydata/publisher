@@ -4,13 +4,15 @@
 
 // Whether a change touches platform-sensitive code, so it should run the suite
 // on macOS and Windows: a pull request into main (cross-platform-nightly.yml
-// labels it `cross-platform`, and merge-when-green.mjs runs the suite once on
-// the head that merges), and the merges a release-branch push run covers. One
+// starts the suite and labels it `cross-platform`; merge-when-green.mjs runs
+// this rule again and needs the suite passed on the head that merges), and the
+// merges a release-branch push run covers. One
 // rule for both lanes, as data, in cross-platform-rules.json:
 // a changed file that matches a path glob, or a changed line (added or
 // removed) of a code file that matches a content pattern; a content rule with
 // `inFile` also needs another changed line of that file to match `inFile`. Each rule says which
-// release-gate failures it comes from.
+// release-gate failures it comes from. A code file whose diff GitHub left out
+// (too large to show) matches, since its lines cannot be read.
 //
 //   node scripts/ci/cross-platform-match.mjs --pr-files <files.json>
 //       the GitHub "list pull request files" response (an array, or the
@@ -107,7 +109,12 @@ export function parseUnifiedDiff(diff) {
   return files;
 }
 
-/** The files of GitHub's "list pull request files" response, as parseUnifiedDiff gives them. */
+/**
+ * The files of GitHub's "list pull request files" response, as parseUnifiedDiff
+ * gives them. GitHub leaves out the patch of a binary file and of a diff too
+ * large to show: a file with changed lines (`changes`, read as some when
+ * absent) and no patch is marked `noPatch`, since its lines cannot be read.
+ */
 export function fromPullRequestFiles(entries) {
   return entries.flat().map((e) => ({
     path: e.filename,
@@ -116,8 +123,15 @@ export function fromPullRequestFiles(entries) {
       .split("\n")
       .filter((l) => /^[+-]/.test(l))
       .map((l) => l.slice(1)),
+    ...(e.patch == null && (e.changes ?? 1) > 0 ? { noPatch: true } : {}),
   }));
 }
+
+/** The reason a code file whose diff GitHub left out matches: its lines cannot be checked. */
+export const NO_PATCH_RULE = {
+  pattern: "(diff not shown)",
+  why: "GitHub left out this code file's diff (too large to show), so its changed lines cannot be checked against the rules.",
+};
 
 /**
  * Whether the change is platform-sensitive, and why: one reason per rule that
@@ -142,6 +156,7 @@ export function match(files, rules = loadRules()) {
       for (const rule of r.paths) if (rule.re.test(path)) note(rule, path);
     }
     if (!r.code.some((re) => re.test(f.path))) continue;
+    if (f.noPatch) note(NO_PATCH_RULE, f.path);
     for (const rule of r.content) {
       // A rule with inFile counts only beside another changed line of the same file.
       if (rule.inFileRe && !f.lines.some((l) => rule.inFileRe.test(l)))

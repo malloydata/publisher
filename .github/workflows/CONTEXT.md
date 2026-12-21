@@ -47,12 +47,13 @@ integration and scaffolder e2e suites. Its callers pick one of two shapes with i
   `release-gates.yml` runs it on a release candidate, as a release gate, and marks
   each commit it tests with the result (see _Publishing_). `cross-platform-nightly.yml` runs it on
   `workflow_dispatch` against any ref, on a push to `release/**` whose coalesced diff (from the last
-  push run's commit) the shared rule matches, and nightly on open release-branch tips. On a PR into
-  `main` it never runs on a push: its `select` job labels a ready PR whose diff the rule matches
-  `cross-platform` (a person may add the label too), and `merge-when-green.mjs` runs the suite once,
-  on the pinned head that merges: with no pass of `Platform: (macOS, Windows)` on that commit it
-  dispatches the workflow on the PR's branch, waits, and refuses the merge unless it passes there (a
-  pass at an older head counts for nothing). The rule is data, `scripts/ci/cross-platform-rules.json`:
+  push run's commit) the shared rule matches, and on a ready PR into `main` whose diff the rule
+  matches (or that a person labelled `cross-platform`), on each push, beside `build.yml`'s Linux run;
+  a new push cancels the run in flight. Its `select` job labels a match `cross-platform`, for
+  display only: `merge-when-green.mjs` runs the same rule on the diff at the pinned head that
+  merges, and with no pass of `Platform: (macOS, Windows)` on that commit it dispatches the workflow
+  on the PR's branch, waits, and refuses the merge unless it passes there (a pass at an older head
+  counts for nothing; a diff the rule cannot read is refused). The rule is data, `scripts/ci/cross-platform-rules.json`:
   path globs, and patterns matched against the changed lines of code files (paths as text, file
   URLs, links, processes and signals, permissions, renames and syncs, DuckDB `ATTACH`, wall-clock
   limits), each naming the release-gate failures it comes from; `cross-platform-match.mjs` applies
@@ -322,7 +323,7 @@ workflows that run on it and mark nothing (see _Runner load_), so a newer push c
 one; every other event (`workflow_run`, schedule, dispatch, the queue) is grouped by its own run id,
 so it is never cancelled or replaced. `app-playwright.yml` keeps a draft's runs apart from a
 ready PR's, so marking a draft ready does not cancel the draft run on the same commit, and
-`cross-platform-nightly.yml` runs only its labelling job on a PR, so a new push cancels it freely. `push:` triggers are `main` only (and `train/**` for `build.yml`), so a PR branch runs
+`cross-platform-nightly.yml`'s macOS and Windows run on a PR tests a head that no longer merges once a newer push lands, so a new push cancels it. `push:` triggers are `main` only (and `train/**` for `build.yml`), so a PR branch runs
 once, through `pull_request`. Path filters are not used on `build.yml` or `app-playwright.yml`:
 their jobs are required status checks on `main`, and a filtered-out workflow leaves a required check
 pending forever.
@@ -456,10 +457,10 @@ of them:
 - **A draft runs the quick tier** (below). The spec lists every workflow a pull request triggers as
   one whose suites wait for `ready_for_review` (each of its jobs but the quick tier, gates and
   stand-ins guards on `github.event.pull_request.draft`) or one that runs on a draft as on a ready PR
-  (the `Release` check, the Trivy source scans, `cross-platform-nightly.yml`, whose only PR job
-  labels, and the label-driven `warehouse-conformance` suite), so a new heavy workflow has to choose.
-  A draft that needs the full run is marked ready; macOS and Windows run at merge for a labelled PR,
-  or by `gh workflow run cross-platform-nightly.yml --ref <branch>`.
+  (the `Release` check, the Trivy source scans, and the label-driven `warehouse-conformance` suite;
+  `cross-platform-nightly.yml` waits for `ready_for_review`), so a new heavy workflow has to choose.
+  A draft that needs the full run is marked ready; macOS and Windows then run on a matched PR, or by
+  `gh workflow run cross-platform-nightly.yml --ref <branch>`.
 
 These rules serve throughput, not only cost: agents run independent work in parallel and start a
 step when its inputs are ready, and use the scarce runners once, at a reviewed head

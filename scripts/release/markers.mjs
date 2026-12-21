@@ -257,9 +257,10 @@ export function quarantineReviewerTrusted(user, reviewers, env = process.env) {
 // ---- The macOS and Windows suite -------------------------------------------
 
 /**
- * The label that asks for the macOS and Windows suite on a PR into main:
+ * The label that shows a PR into main is platform-sensitive:
  * cross-platform-nightly.yml's matcher adds it (scripts/ci/cross-platform-rules.json),
- * or a person does. merge-when-green.mjs runs the suite once, at the pinned head.
+ * or a person does, which asks for the suite too. merge-when-green.mjs runs the
+ * matcher itself, so the label never skips the suite at the pinned head.
  */
 export const PLATFORM_LABEL = "cross-platform";
 

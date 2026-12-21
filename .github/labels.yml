@@ -161,7 +161,7 @@ process:
     description: "The issue showing what the next release publishes"
   - name: cross-platform
     color: "5319e7"
-    description: "macOS and Windows run once, at merge (merge-when-green.mjs, cross-platform-nightly.yml)"
+    description: "Platform-sensitive: macOS and Windows must pass at the merged head (display only)"
   - name: warehouse-conformance
     color: "5319e7"
     description: "Run materialization conformance against real BigQuery and Snowflake"

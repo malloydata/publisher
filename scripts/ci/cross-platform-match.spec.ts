@@ -80,16 +80,33 @@ describe("the diff readers", () => {
   it("reads GitHub's pull-request files, paged or not, and a file with no patch", () => {
     const page = [
       { filename: "x.ts", patch: "@@ -1 +1 @@\n-old\n+new\n ctx" },
-      { filename: "big.bin" },
+      { filename: "big.bin", changes: 0 },
+      { filename: "huge.ts", changes: 40000 },
       { filename: "n.ts", previous_filename: "o.ts", patch: "" },
+      { filename: "r.ts", previous_filename: "q.ts", changes: 0 },
     ];
     const expected = [
       { path: "x.ts", lines: ["old", "new"] },
       { path: "big.bin", lines: [] },
+      { path: "huge.ts", lines: [], noPatch: true },
       { path: "n.ts", previousPath: "o.ts", lines: [] },
+      { path: "r.ts", previousPath: "q.ts", lines: [] },
     ];
     expect(fromPullRequestFiles(page)).toEqual(expected);
     expect(fromPullRequestFiles([page])).toEqual(expected);
+  });
+
+  it("matches a code file whose diff GitHub left out, and not a binary one", () => {
+    const files = fromPullRequestFiles([
+      { filename: "packages/server/src/huge.ts" },
+      { filename: "assets/logo.png" },
+    ]);
+    const r = match(files);
+    expect(r.match).toBe(true);
+    expect(r.reasons).toEqual([
+      expect.objectContaining({ rule: "(diff not shown)", file: "packages/server/src/huge.ts" }),
+    ]);
+    expect(match(fromPullRequestFiles([{ filename: "assets/logo.png" }])).match).toBe(false);
   });
 });
 
@@ -334,13 +351,11 @@ describe("cross-platform-nightly.yml (the select job)", () => {
   const steps = wf.jobs.select.steps as Array<{ run?: string; name?: string }>;
   const script = steps.map((s) => s.run ?? "").join("\n");
 
-  it("labels only ready pull requests into main that do not carry the label", () => {
+  it("matches every ready pull request into main, labelled or not", () => {
     const cond = wf.jobs.select.if.replace(/\s+/g, " ");
     expect(cond).toContain("github.base_ref == 'main'");
     expect(cond).toContain("!github.event.pull_request.draft");
-    expect(cond).toContain(
-      "!contains(github.event.pull_request.labels.*.name, 'cross-platform')",
-    );
+    expect(cond).not.toContain("labels");
     expect(wf.on.pull_request.types).toEqual([
       "opened",
       "synchronize",
@@ -349,22 +364,32 @@ describe("cross-platform-nightly.yml (the select job)", () => {
     ]);
   });
 
-  it("runs the matcher and labels; the suite waits for the merge", () => {
+  it("runs the matcher, starts the suite beside Linux CI on a match, and labels for display", () => {
     expect(script).toContain(
       "node scripts/ci/cross-platform-match.mjs --pr-files",
     );
-    expect(wf.jobs.select.outputs).toBeUndefined();
-    expect(wf.jobs.cross_platform_test.needs).toBe("push_select");
+    expect(wf.jobs.select.outputs).toEqual({
+      match: "${{ steps.match.outputs.match }}",
+    });
+    expect(wf.jobs.cross_platform_test.needs).toEqual(["push_select", "select"]);
+    expect(wf.jobs.cross_platform_test.if).toContain(
+      "needs.select.outputs.match == 'true'",
+    );
     expect(wf.jobs.cross_platform_test.with).toEqual({
       linux: false,
       macos_windows: true,
     });
+    const label = steps.find((s) => s.name === "Label the pull request") as {
+      if: string;
+    };
+    expect(label.if.replace(/\s+/g, " ")).toContain(
+      "!contains(github.event.pull_request.labels.*.name, 'cross-platform')",
+    );
   });
 
-  it("never removes a label, and never adds back one a person removed", () => {
+  it("never removes a label, and reads no person's removal: the label decides nothing", () => {
     expect(script).not.toMatch(/DELETE|remove-label|--remove-label/);
-    expect(script).toContain('.event == "unlabeled"');
-    expect(script).toContain('.actor.type != "Bot"');
+    expect(script).not.toContain('"unlabeled"');
   });
 });
 
