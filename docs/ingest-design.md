@@ -532,7 +532,7 @@ no run has a time limit.
   left that refuses the next child if anything survives it. The supervisor's wipes are the request's own `staging.dir`
   (what its uid owns), what the child made directly in the staging root, `/tmp`, the pod-shared IPC and the termination
   log; the run directory and its `dlt/` and `out/` are Publisher's, and the wipe leaves them. At teardown it opens the
-  child's directories in `staging.dir` to the group, so Publisher can remove them. The child contract above is
+  child's directories in `staging.dir` to the group, those under Publisher's `dlt/` and `out/` included, so Publisher can remove them. The child contract above is
   unchanged, and a run's outcome is its last `finished` event, whatever the relay's exit code (for operators) says.
 - **SIGTERM.** A child can stop its own build's container: its SIGTERM reaches the supervisor, which kills and reaps and
   exits. Accepted: it ends only that build's pod.

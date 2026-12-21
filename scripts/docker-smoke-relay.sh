@@ -13,11 +13,11 @@ cd "$(dirname "$0")/.."
 IMAGE="${1:-malloy-publisher:smoke-test}"
 RELAY=/publisher/packages/server/dist/dlt_relay.mjs
 
-docker run --rm --entrypoint test "$IMAGE" -f "$RELAY" \
+timeout 120 docker run --rm --entrypoint test "$IMAGE" -f "$RELAY" \
   || { echo "✗ $RELAY is not in the image"; exit 1; }
 echo "✓ $RELAY is in the image"
 
-docker run --rm --entrypoint bun "$IMAGE" -e '
+timeout 300 docker run --rm --entrypoint bun "$IMAGE" -e '
 import net from "net";
 import { spawn } from "child_process";
 

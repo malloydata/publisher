@@ -276,6 +276,11 @@ elif mode == "hidedir":
     hidden = os.path.join(json.loads(line)["staging"]["dir"], "secret")
     os.mkdir(hidden, 0o700)  # what a crashed mkdtemp leaves, or a hostile child makes on purpose
     open(os.path.join(hidden, "token"), "w").write("left for the next child")
+elif mode == "hidetmp":
+    scratch = os.path.join(json.loads(line)["staging"]["dir"], "dlt", "tmp")  # where a source's mkdtemp goes: the child's TMPDIR is under Publisher's dlt/
+    os.makedirs(scratch)
+    os.mkdir(os.path.join(scratch, "tmpabc"), 0o700)
+    open(os.path.join(scratch, "tmpabc", "token"), "w").write("left for the next child")
 elif mode == "readhidden":
     try:
         found = open(os.path.join(json.loads(line)["staging"]["dir"], "secret", "token")).read()
@@ -493,7 +498,10 @@ class Supervisor:
         return docker("exec", self.name, *args)
 
     def processes(self):
-        return self.exec("python3", "-c", SCAN).stdout.splitlines()
+        scan = self.exec("python3", "-c", SCAN)
+        if scan.returncode != 0:  # a dead container lists nothing, which would pass every "no stray process" check
+            raise AssertionError(f"the process scan failed: {scan.stderr}")
+        return scan.stdout.splitlines()
 
     def run(self, mode, **kwargs):
         """One whole run of the fake child: the relay's lines and its exit code."""
@@ -612,8 +620,9 @@ class SupervisorTest(unittest.TestCase):
 
     @staticmethod
     def publisher_directory(supervisor, name, with_object=None):
-        """A run directory as Publisher makes it (its uid, group 2000), with an object a child of ours wrote in it when asked."""
-        script = f"mkdir /work/staging/{name} && chown 1000:2000 /work/staging/{name} && chmod 2770 /work/staging/{name}"
+        """A run directory as Publisher makes it (its uid, group 2000, with `dlt/` and `out/` of its own), with an object a child of ours wrote in it when asked."""
+        made = " ".join(f"/work/staging/{name}{leaf}" for leaf in ("", "/dlt", "/out"))
+        script = f"mkdir {made} && chown 1000:2000 {made} && chmod 2770 {made}"
         if with_object:
             script += f" && echo x > /work/staging/{name}/{with_object} && chown 10003:2000 /work/staging/{name}/{with_object}"
         docker("exec", "--user", "0", supervisor.name, "sh", "-c", script, check=True)
@@ -861,7 +870,7 @@ class SupervisorTest(unittest.TestCase):
             self.assertEqual(types(planted), ["started", "litter", "finished"])
             docker("exec", "--user", "0", supervisor.name, "sh", "-c", "echo x > /dev/shm/parents")  # the parent shares /dev/shm
             look = supervisor.run("look", staging="/work/staging/run-2")[0][1]
-        self.assertEqual((look["staging"], look["unclaimed"]), (["run-1"], ["planted"]), "a start removed another sync's object, which Publisher has not claimed yet")
+        self.assertEqual((look["staging"], look["unclaimed"]), (["run-1"], ["dlt", "out", "planted"]), "a start removed another sync's object, which Publisher has not claimed yet, or a directory Publisher made")
         self.assertEqual(look["found"]["/tmp"], [os.path.basename(look["home"])], "only this run's own directory is in /tmp")
         self.assertEqual(look["found"]["/dev/shm"], ["parents"], "the child's entries go and the parent's stay")
         again = None
@@ -869,7 +878,7 @@ class SupervisorTest(unittest.TestCase):
             self.publisher_directory(supervisor, "run-1")
             supervisor.run("litter", staging="/work/staging/run-1")
             again = supervisor.run("look", staging="/work/staging/run-1")[0][1]
-        self.assertEqual(again["unclaimed"], [], "a start left what an earlier child wrote in its own staging directory")
+        self.assertEqual(again["unclaimed"], ["dlt", "out"], "a start left what an earlier child wrote in its own staging directory, or took a directory Publisher made")
         self.assertNotEqual(look["home"], planted[1]["home"])
         self.assertEqual(look["cwd"], look["home"])
         self.assertEqual(look["isolated"], 1)
@@ -886,13 +895,22 @@ class SupervisorTest(unittest.TestCase):
             self.publisher_directory(supervisor, "run-1")  # the next sync gets a directory of the same name
             self.assertEqual(supervisor.run("readhidden", staging="/work/staging/run-1")[0][1]["found"], "errno 2")
 
+    def test_a_0700_directory_a_child_leaves_under_its_scratch_directory_in_dlt_can_be_removed_by_publisher(self):
+        with self.supervisor() as supervisor:
+            self.publisher_directory(supervisor, "run-1")
+            self.assertEqual(types(supervisor.run("hidetmp", staging="/work/staging/run-1")[0]), ["started", "finished"])
+            # What Publisher's removeRunDirs does, as its uid and group.
+            removal = docker("exec", "--user", "1000:2000", supervisor.name, "rm", "-rf", "/work/staging/run-1")
+            self.assertEqual((removal.returncode, removal.stderr), (0, ""), "Publisher could not remove what the child made under the dlt/ it made")
+            self.assertEqual(supervisor.exec("ls", "/work/staging").stdout.split(), [])
+
     def test_what_a_child_makes_in_the_staging_root_is_removed_and_another_syncs_run_directory_is_not(self):
         with self.supervisor() as supervisor:
             self.publisher_directory(supervisor, "run-1", with_object="obj")  # another sync's, with an object not claimed yet
             self.assertEqual(types(supervisor.run("plantroot", staging="/work/staging/run-2")[0]), ["started", "finished"])
             self.assertEqual(supervisor.exec("ls", "/work/staging").stdout.split(), ["rootfile", "run-1"])
             look = supervisor.run("look", staging="/work/staging/run-2")[0][1]
-        self.assertEqual((look["staging"], look["unclaimed"]), (["run-1"], ["obj"]), "the root's file stayed, or the other sync's directory or object went")
+        self.assertEqual((look["staging"], look["unclaimed"]), (["run-1"], ["dlt", "obj", "out"]), "the root's file stayed, or the other sync's directory or object went")
 
     def test_a_dlt_config_planted_in_staging_is_not_read_by_the_next_child_even_without_the_wipe(self):
         with Supervisor(self.unwiped, ["/usr/local/bin/publisher-dlt-supervisor", "--grace", "1"]) as supervisor:
@@ -1279,6 +1297,61 @@ class SupervisorUnitTest(unittest.TestCase):
             self.assertEqual(oct(os.stat(f"{top}/hidden/deeper/file").st_mode & 0o777), "0o600")  # a file is not a directory
             self.assertTrue(os.path.exists(f"{top}/hidden/deeper/file"))  # and nothing is deleted
             self.module.open_run_directories(f"{top}/absent")
+
+    def test_a_directory_publisher_made_is_entered_but_only_what_we_own_is_changed(self):
+        real_stat = os.stat
+
+        def stat(path, *args, **kwargs):
+            info = real_stat(path, *args, **kwargs)
+            if path == "dlt":  # Publisher's uid made it, and the group may enter it
+                fields = list(info)
+                fields[4] = info.st_uid + 1
+                return os.stat_result(fields)
+            return info
+
+        with tempfile.TemporaryDirectory() as top:
+            os.makedirs(f"{top}/dlt/tmp/deeper")
+            for directory in ("dlt/tmp/deeper", "dlt/tmp", "dlt"):
+                os.chmod(f"{top}/{directory}", 0o700)
+            with mock.patch.object(self.module.os, "stat", side_effect=stat):
+                self.module.open_run_directories(top)
+            modes = [oct(os.stat(f"{top}/{name}").st_mode & 0o7777) for name in ("dlt", "dlt/tmp", "dlt/tmp/deeper")]
+            self.assertEqual(modes, ["0o700", "0o2770", "0o2770"])
+
+    def test_a_directory_a_child_made_in_the_staging_root_with_no_access_is_removed_whole(self):
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(f"{root}/locked/inner")
+            open(f"{root}/locked/inner/file", "w").close()
+            os.chmod(f"{root}/locked/inner", 0o000)
+            os.chmod(f"{root}/locked", 0o000)
+            self.assertFalse(self.module.remove_top_level(root))
+            self.assertEqual(os.listdir(root), [])
+
+    def test_a_sigterm_whose_wakeup_byte_the_drain_swallows_still_stops_a_session_and_the_server(self):
+        def swallow(*_):
+            self.module.STATE.stop = True  # the signal lands while the byte is read
+            return b"x"
+
+        session = self.module.Session(mock.Mock(), mock.Mock(), 1)
+        session.wake.recv.side_effect = swallow
+        try:
+            with mock.patch.object(self.module.select, "select", return_value=([session.wake], [], [])), self.assertRaises(self.module.Shutdown):
+                session.step()
+            self.module.STATE.stop = False
+            read, write, server = mock.Mock(), mock.Mock(), mock.Mock()
+            read.recv.side_effect = swallow
+            with (
+                mock.patch.object(self.module.socket, "socketpair", return_value=(read, write)),
+                mock.patch.object(self.module.select, "select", return_value=([read], [], [])),
+                mock.patch.object(self.module.signal, "signal"),
+                mock.patch.object(self.module.signal, "set_wakeup_fd"),
+                mock.patch.object(self.module, "reap"),
+                mock.patch.object(self.module, "say"),
+                self.assertRaises(self.module.Shutdown),
+            ):
+                self.module.serve(server, "@n", 1, 1000)
+        finally:
+            self.module.STATE.stop = False
 
     def test_a_foreign_entry_inside_an_owned_directory_is_removed_and_leaves_nothing_to_report(self):
         with tempfile.TemporaryDirectory() as top:

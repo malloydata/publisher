@@ -112,6 +112,17 @@ def kill_everything(group=None):
         os.kill(-1, signal.SIGKILL)
 
 
+def open_directory(name, dir_fd=None, mode=None):
+    """Opens a directory without following a symlink. With `mode`, sets it first, through a descriptor so a path swapped meanwhile is not redirected, on a directory this uid owns: a child may have made it one it cannot enter."""
+    path_fd = os.open(name, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
+    try:
+        if mode is not None and os.fstat(path_fd).st_uid == os.getuid():
+            os.chmod(f"/proc/self/fd/{path_fd}", mode)
+    finally:
+        os.close(path_fd)
+    return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
+
+
 def remove_owned(top):
     """Removes what this uid owns under `top`, and any name inside a directory it owns, so a run leaves nothing for the next: other uids' entries elsewhere and mount points (volumes) stay.
     It walks by directory descriptor, so a tree nested past PATH_MAX is removed like any other, and one descriptor is open at a time.
@@ -122,7 +133,7 @@ def remove_owned(top):
         failed.add(errno.errorcode.get(error.errno, "EIO"))
 
     try:
-        fd = os.open(top, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        fd = open_directory(top)
     except FileNotFoundError:
         return False
     except OSError as error:
@@ -147,13 +158,7 @@ def remove_owned(top):
                 if info.st_dev != device:  # a mount point: a volume, not a run's leftovers
                     continue
                 try:
-                    if mine:  # a child may have made a directory it cannot enter
-                        path_fd = os.open(entry, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
-                        try:
-                            os.chmod(f"/proc/self/fd/{path_fd}", 0o700)
-                        finally:
-                            os.close(path_fd)
-                    child = os.open(entry, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                    child = open_directory(entry, fd, 0o700 if mine else None)
                 except FileNotFoundError:
                     continue
                 except OSError as error:
@@ -245,8 +250,8 @@ def remove_ipc():
 
 
 def open_run_directories(top):
-    """Makes every directory this uid owns under `top` group-writable (2770), so Publisher, in the group, can remove the run directory a child left, even one the child made 0700.
-    Deletes nothing, so it cannot race a claim; follows no symlink, and goes into no directory it does not own (`top` itself is Publisher's)."""
+    """Makes every directory this uid owns under `top` group-writable (2770), so Publisher, in the group, can remove what a child left, even a directory the child made 0700 under the `dlt/` and `out/` Publisher made.
+    Deletes nothing, so it cannot race a claim; follows no symlink, and goes into any directory it can enter but changes only its own (`top` itself is Publisher's)."""
     uid = os.getuid()
     try:
         fd = os.open(top, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -259,16 +264,11 @@ def open_run_directories(top):
             entry = names.pop()
             try:
                 info = os.stat(entry, dir_fd=fd, follow_symlinks=False)
-                if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or info.st_dev != device:
+                if not stat.S_ISDIR(info.st_mode) or info.st_dev != device:
                     continue
-                path_fd = os.open(entry, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
-                try:
-                    os.chmod(f"/proc/self/fd/{path_fd}", 0o2770)
-                finally:
-                    os.close(path_fd)
-                child = os.open(entry, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                child = open_directory(entry, fd, 0o2770 if info.st_uid == uid else None)
             except OSError:
-                continue
+                continue  # one it cannot enter holds nothing of ours
             os.close(fd)  # one descriptor open at a time, as in remove_owned
             fd = child
             frames.append((os.listdir(fd), info.st_dev))
@@ -302,6 +302,7 @@ def remove_top_level(root):
             if info.st_uid != uid:
                 continue
             if stat.S_ISDIR(info.st_mode) and not os.path.ismount(path):
+                os.close(open_directory(path, mode=0o700))  # a child may have made it one it cannot enter, and remove_owned opens its top as it is
                 failed |= remove_owned(path)
                 os.rmdir(path)
             elif not stat.S_ISDIR(info.st_mode):
@@ -405,13 +406,15 @@ class Session:
         writers = ([self.conn] if self.to_relay else []) + ([self.child_in] if self.child_in is not None else [])
         timeout = None if self.kill_at is None else max(0.0, self.kill_at - time.monotonic())
         ready, writable, _ = select.select(readers, writers, [], timeout)
+        woken = self.wake in ready
+        if woken:
+            self.wake.recv(4096)  # drained before the stop flag is read: a SIGTERM whose byte this swallows has set the flag by now
         if STATE.stop:
             raise Shutdown
         if self.kill_at is not None and time.monotonic() >= self.kill_at:  # checked after every wakeup, so a busy fd cannot defer it
             self.kill_group(signal.SIGKILL)
             self.kill_at = None
-        if self.wake in ready:
-            self.wake.recv(4096)
+        if woken:
             if self.pid in reap():
                 self.exited = True
                 self.kill_at = None
@@ -578,11 +581,11 @@ def serve(server, name, grace, parent_uid):
     failures = 0
     while True:
         ready, _, _ = select.select([server, wake_read], [], [])
+        if wake_read in ready:
+            wake_read.recv(4096)  # drained before the stop flag is read: a SIGTERM whose byte this swallows has set the flag by now
+            reap()
         if STATE.stop:
             raise Shutdown
-        if wake_read in ready:
-            wake_read.recv(4096)
-            reap()
         if server in ready:
             try:
                 conn, _ = server.accept()
