@@ -15,6 +15,7 @@ import {
    SourceChangedError,
    type MeasuredFile,
 } from "../core/bounded_file_copy";
+import { processAlive } from "../core/process_alive";
 import { SYNC_NAME } from "../syncs/sync_names";
 
 // Sticky, so a group member cannot rename or delete a run directory the host owns.
@@ -468,16 +469,6 @@ async function copyStagedObject(
       throw error;
    } finally {
       await original.close();
-   }
-}
-
-/** Whether process `pid` is running; one this process may not signal is. */
-function processAlive(pid: number): boolean {
-   try {
-      process.kill(pid, 0);
-      return true;
-   } catch (error) {
-      return (error as NodeJS.ErrnoException).code === "EPERM";
    }
 }
 

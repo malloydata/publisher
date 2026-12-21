@@ -93,6 +93,8 @@ by group:
    - [`bounded_file_copy.ts`](./bounded_file_copy.ts): `copyBoundedFile`, a
      copy that stops at the size measured and at the file measured. Used by
      `versions/` and `ingest/`.
+   - [`process_alive.ts`](./process_alive.ts): `processAlive`, whether a pid
+     is a live process. Used by `materialization/run/` and `ingest/`.
    - [`simulation.ts`](./simulation.ts): the simulated-materialization guard
      (`materialize.simulate`), `refuseUnderSimulation`. See
      [`docs/materialization.md`](../../../../../docs/materialization.md).

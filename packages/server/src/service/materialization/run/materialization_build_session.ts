@@ -20,6 +20,7 @@
 import { ExtractBuildRefusedError } from "./extract_build_errors";
 import { BuildCancelledError } from "../domain/build_cancelled";
 import { assertAttachableCatalogName } from "../../core/reserved_catalog_names";
+import { processAlive } from "../../core/process_alive";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { type QueryRecord, type RunSQLOptions } from "@malloydata/malloy";
 import {
@@ -213,16 +214,6 @@ export function passthroughSourceType(
 }
 
 const BUILD_DIR_PREFIX = "malloy-build-";
-
-/** Whether a process with `pid` exists; EPERM is one this process may not signal. */
-function processAlive(pid: number): boolean {
-   try {
-      process.kill(pid, 0);
-      return true;
-   } catch (err) {
-      return (err as NodeJS.ErrnoException).code === "EPERM";
-   }
-}
 
 /**
  * Removes the working directories of sessions an earlier process never
