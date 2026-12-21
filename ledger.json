@@ -747,24 +747,26 @@
       "inputs": {
         "row": "28",
         "feature": "one connection-failure classifier, readiness included",
-        "pr": null,
+        "pr": 2999,
         "issue": null,
-        "base": "release/0.29",
-        "blockedBy": [
-          "Question for the maintainer (scope, consumer contract): two classifiers disagree, so one cannot serve every caller unchanged. driver_errors.isConnectionFailure (query 502 connection_failed, build retry via classifyDriverError) leaves ENOTFOUND out on purpose as a wrong host; catalog_health.isConnectionFailure (store readiness, plus StorageManager lock wait and version_service commit-outcome) already counts ENOTFOUND but lacks ECONNABORTED; https_fetch answers ENOTFOUND 'refused' on purpose. Folding to one set with ENOTFOUND in changes the query path (ENOTFOUND becomes a 502) and makes builds retry a wrong host. Recommendation: one exported isConnectionFailure in driver_errors.ts with one code set (ENOTFOUND and ECONNABORTED in) and the store's pg messages, plus an explicit unresolvedHost option the driver/build path passes false, so only readiness (and the two other store callers) changes: ECONNABORTED added. https_fetch keeps its own refused/unreachable split (it classifies HTTP fetches, not connections) and imports the shared code set only. Confirm, or say ENOTFOUND should be a connection failure on the query/build paths too."
-        ]
+        "base": "release/0.29"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
-      "status": "blocked",
-      "claimedBy": null,
-      "leaseUntil": null,
-      "outputs": {},
+      "status": "claimed",
+      "claimedBy": "agent-0290-pr-28",
+      "leaseUntil": "2026-12-21T20:44:34.000Z",
+      "outputs": {
+        "pr": 2999
+      },
       "evidence": [
         {
           "note": "manual claim, apply deferred (Kyle 2026-12-21); brief coord029/briefs/pr-28.md"
         },
         {
           "note": "2026-12-21 agent-0290-pr-28: blocked before code; no PR opened; worktree scratchpad/pr-28 on fix/0290-connection-failure-classifier (no commits)"
+        },
+        {
+          "note": "2026-12-21: unblocked, Kyle approved the unresolvedHost design; draft PR https://github.com/malloydata/publisher/pull/2999 at 212f86c15b"
         }
       ]
     },
