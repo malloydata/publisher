@@ -69,10 +69,15 @@ export const SECTIONS = ["Defect", "Expected finding", "Control added"];
 /** How far a reviewer's line may be from the anchor and still count. */
 export const LINE_SLACK = 15;
 
+/** `text` with CRLF (and lone CR) line endings made LF. */
+const lf = (text) => text.replace(/\r\n?/g, "\n");
+
 /** Parses one case's text: `{ fields, sections, anchor, terms }`. `terms` is
  * the Expected finding's `Key terms:` line, each term a list of alternatives
- * (`a|b`), lower-cased. */
-export function parseCase(text) {
+ * (`a|b`), lower-cased. A Windows checkout's core.autocrlf gives the file
+ * CRLF line endings, so they are read as LF first. */
+export function parseCase(raw) {
+  const text = lf(raw);
   const m = /^---\n([\s\S]*?)\n---\n/.exec(text);
   const fields = {};
   if (m)
@@ -182,7 +187,7 @@ export function score(report, anchor, terms = []) {
 export function readReport(dir, id) {
   for (const ext of [".md", ".txt"]) {
     const p = join(dir, `${id}${ext}`);
-    if (existsSync(p)) return readFileSync(p, "utf8");
+    if (existsSync(p)) return lf(readFileSync(p, "utf8"));
   }
   return null;
 }
