@@ -33,10 +33,12 @@ What the reorganisation taught ([#2839](https://github.com/malloydata/publisher/
 [#2849](https://github.com/malloydata/publisher/issues/2849)). A pull request series that moves files or
 changes the module layout follows four rules:
 
-1. **Guards first, in an earlier pull request.** Every guard that names a path (import-direction rules,
-   allowlists and ratchets, CI path filters, security paths, `shard-timings.json`, `module_public.mjs`)
-   is rewritten for the new layout and merged before any file moves, so the moves change no guard.
-   #2839 rewrote them in the same push, quietly loosened R1 and R4 (they stopped covering files that
+1. **Guards first, in an earlier pull request.** Every guard that matches paths by pattern
+   (import-direction rules, CI path filters) is widened to cover the new layout as well as the old, and
+   merged before any file moves, so the moves loosen no guard. A list that names exact paths
+   (allowlists and ratchets, security paths, CODEOWNERS, `shard-timings.json`, `module_public.mjs`)
+   cannot go first, because `scripts/path-guards.spec.ts` fails an entry that names no tracked file:
+   it changes in the move pull request, in a hand-edit commit of its own (rule 3). #2839 rewrote them in the same push, quietly loosened R1 and R4 (they stopped covering files that
    left `service/`), and let the directory cycle grow from 42 to 56. `scripts/path-guards.spec.ts` (in
    `test:drift`) now fails a guard that names nothing, or an import-direction rule that covers fewer
    files than it records. Those records, `FROM_FLOORS` in that spec, are floors: a rule may grow, but

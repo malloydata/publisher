@@ -3,13 +3,15 @@
 
 import { describe, expect, it } from "bun:test";
 import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
 import { MODULE_PUBLIC } from "../module_public.mjs";
 
 /**
- * Every module has a README.md: each code directory under `service/` (the
- * domain modules, docs/design/server-structure.md), each other directory the
- * domain rules R1 and R4 recognise (`isDomainFile`: `usecases/`), and each
+ * Every module has a README.md: each code directory, at any depth, under
+ * `service/` (the domain modules, docs/design/server-structure.md) and each
+ * other directory the domain rules R1 and R4 recognise (`isDomainFile`:
+ * `usecases/`), and each
  * module `module_public.mjs` declares (`boot/`, `routes/`, `controller/`,
  * `mcp/`, `retrieval/`, `storage/`, `settings/`, `deprecations/`). It has the shape of
  * docs/design/module-readme-template.md: the five sections Purpose,
@@ -68,11 +70,16 @@ const DECLARED: Record<string, string[] | "open"> = {
    ...RULE_DECLARED,
 };
 
-/** Every src-relative directory under service/ that holds a non-spec .ts file. */
-function codeDirectories(): string[] {
+/**
+ * The src-relative directories that need a README under `root`: each one under
+ * `service/` and the other domain directories (R1 and R4's `isDomainFile`:
+ * `usecases/`) that holds a non-spec .ts file, at any depth, and each declared
+ * module as one directory, its subdirectories being parts.
+ */
+export function codeDirectories(root: string = SRC): string[] {
    const out: string[] = [];
    const walk = (rel: string) => {
-      const entries = fs.readdirSync(path.join(SRC, rel), {
+      const entries = fs.readdirSync(path.join(root, rel), {
          withFileTypes: true,
       });
       if (
@@ -87,15 +94,12 @@ function codeDirectories(): string[] {
       for (const e of entries)
          if (e.isDirectory() && !NOT_CODE.has(e.name)) walk(`${rel}/${e.name}`);
    };
-   walk("service");
-   // The other domain directories (R1 and R4's `isDomainFile`) and every
-   // declared module, each as one directory: their subdirectories are parts.
-   const tops = fs
-      .readdirSync(SRC, { withFileTypes: true })
-      .filter((e) => e.isDirectory() && e.name !== "service")
-      .map((e) => e.name)
-      .filter((d) => isDomainFile(`${d}/x.ts`));
-   for (const dir of [...tops, ...Object.keys(MODULE_PUBLIC)])
+   const domains = fs
+      .readdirSync(root, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && isDomainFile(`${e.name}/x.ts`))
+      .map((e) => e.name);
+   for (const dir of domains) walk(dir);
+   for (const dir of Object.keys(MODULE_PUBLIC))
       if (!out.includes(dir)) out.push(dir);
    return out.filter((d) => !Object.hasOwn(NO_README, d)).sort();
 }
@@ -237,7 +241,7 @@ describe("module READMEs", () => {
          expect(dirs).toContain(d);
    });
 
-   it("each code directory under service/ has the five sections and its public files", () => {
+   it("each module directory has the five sections and its public files", () => {
       const problems = dirs.flatMap((dir) => {
          const file = path.join(SRC, dir, "README.md");
          return readmeProblems(
@@ -268,6 +272,30 @@ describe("module READMEs", () => {
 });
 
 describe("the README check", () => {
+   it("walks a domain directory's subdirectories, and a declared module's not", () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "module-readme-"));
+      try {
+         for (const f of [
+            "usecases/run.ts",
+            "usecases/query/helpers.ts",
+            "usecases/query/helpers.spec.ts",
+            "service/package/load/x.ts",
+            "storage/duckdb/x.ts",
+         ]) {
+            fs.mkdirSync(path.join(root, path.dirname(f)), { recursive: true });
+            fs.writeFileSync(path.join(root, f), "");
+         }
+         const dirs = codeDirectories(root);
+         expect(dirs).toContain("usecases");
+         expect(dirs).toContain("usecases/query");
+         expect(dirs).toContain("service/package/load");
+         expect(dirs).toContain("storage");
+         expect(dirs).not.toContain("storage/duckdb");
+      } finally {
+         fs.rmSync(root, { recursive: true, force: true });
+      }
+   });
+
    const good = (line: string) =>
       [
          "# x",

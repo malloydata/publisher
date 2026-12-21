@@ -8,8 +8,11 @@ SPDX-License-Identifier: MIT
 ## Purpose
 
 The HTTP edge: the Express apps for the main API, the admin API and MCP, the `/api/v0` route table,
-and the guards every request passes (host and origin, framing, rate limit, the `role: build` route
-allowlist). Routes translate HTTP into controller and use-case calls; they hold no domain logic.
+and each listener's guards. The main API sets the framing policy, rate-limits every route but the
+health probes, `/metrics` and `/api/v0/status`, and under `role: build` answers only its route
+allowlist; the admin API checks Host and Origin and refuses framing; MCP sets its CORS origins and
+has none of the others. Routes translate HTTP into controller and use-case calls; they hold no
+domain logic.
 The API itself is [`docs/api-overview.md`](../../../../docs/api-overview.md).
 
 ## Interface

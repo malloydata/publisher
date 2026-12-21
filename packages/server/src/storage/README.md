@@ -29,8 +29,9 @@ reaches it through the port, never a driver. What the store holds is
 ## Domain model
 
 A **record** ([`records/`](./records)) is the store's own shape of a row, not the API's (R14).
-Rows that carry a secret keep it as ciphertext ([`secrets.ts`](./secrets.ts)); rows that change
-concurrently carry a `revision` ([`revision.ts`](./revision.ts)).
+Rows that carry a secret keep it in the `secrets` table ([`secrets.ts`](./secrets.ts)) as plain
+JSON, in a column named `ciphertext` with a null `key_id`: nothing is encrypted yet, so protect the
+catalog as you would the credentials it holds. Rows that change concurrently carry a `revision` ([`revision.ts`](./revision.ts)).
 
 ## Architecture
 
