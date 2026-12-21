@@ -203,6 +203,20 @@ with the result. It holds no secret but stays on GitHub-hosted
 `ubuntu-latest`, where its absolute budgets were calibrated, and it is **not a required check yet**: its flake rate on PRs decides
 that. It path-filters, which is only safe because it is not required (see below).
 
+`load-test.yml` runs the fleet load test (`docs/load-test.md`): the `tenants`, `scale` and `churn`
+scenarios, or the old-versus-new comparison, with the catalog on a throwaway Postgres so it can count
+catalog statements per request. It runs by hand (`workflow_dispatch`) or from `nightly.yml`
+(`workflow_call`). It holds no secret and runs on GitHub-hosted `ubuntu-latest`.
+
+`nightly.yml` is the one nightly suite (#1897). On its schedule only `mixed-version` runs today. Its
+other jobs are hooks, each off on the schedule until its repository variable is `'true'`:
+`load-test` (`NIGHTLY_LOAD_TEST`, the load test's regression profile, #2903), `soak`
+(`NIGHTLY_SOAK`, an hour of churn after an hour's baseline), `hammer` (`NIGHTLY_HAMMER`, which calls `hammer-nightly.yml`; set
+it only with that file's own cron removed), `upgrade` (`NIGHTLY_UPGRADE`, which calls
+`upgrade-test.yml`), `goldens` (`NIGHTLY_GOLDENS`, the characterization goldens, which skip unless `PUBLISHER_TEST_NIGHTLY=true` once #2919 lands) and `released-smoke` (`NIGHTLY_RELEASED_SMOKE`, a placeholder until it is
+written). A dispatch can run any of them. Turning one on is setting its variable, with no change to
+the file.
+
 Two workflows hold real warehouse credentials, and each should be treated as such when edited:
 `connection-integration-tests.yml` (the full connection matrix) and `warehouse-conformance.yml`
 (materialization conformance on BigQuery and Snowflake: nightly, on demand, and on a same-repo PR
