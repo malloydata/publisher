@@ -490,8 +490,8 @@ export async function prepareBigQueryRead(
 /**
  * The split read of `buildSQL` under `label`: `bigquery_execute` runs it in a
  * script that sets `@@query_label` first, then `bigquery_scan` reads the
- * anonymous result table the job record names. Returns what the CTAS selects
- * from, the child job's id and what it cost.
+ * anonymous result table the job record names, through the same attachment.
+ * Returns what the CTAS selects from, the child job's id and what it cost.
  */
 export async function splitBigQueryRead(
    session: DuckDBConnection,
@@ -554,17 +554,14 @@ export async function splitBigQueryRead(
       str(located.table),
    ].join(".");
    const jobId = str(located.job_id);
-   // Read through the attachment, not `bigquery_scan(path)`: under the
-   // lockdown (enable_external_access=false) the extension answers only
-   // through an attachment approved for it (bigQueryAttachSQL), and
-   // `bigquery_scan` takes a table path, never an attachment, so it is
-   // refused. The attached catalog does not list a job's hidden result
-   // dataset either. A query of the result table is a second QUERY job,
-   // billed for the result's bytes and unlabelled; drop this for
-   // `bigquery_scan` once the extension routes it through an attachment.
-   const resultTable = `SELECT * FROM \`${path}\``;
+   // Scanned through the federation's attachment (bigquery_scan's
+   // two-argument form): under the lockdown (enable_external_access=false)
+   // the extension answers only through an attachment made before it
+   // (bigQueryAttachSQL), and the one-argument form names a project, which
+   // it refuses. The table's project must be the attachment's, or the
+   // extension refuses the scan.
    return {
-      selectSQL: `SELECT * FROM bigquery_query('${escapeSQL(handle)}', '${escapeSQL(resultTable)}')`,
+      selectSQL: `SELECT * FROM bigquery_scan('${escapeSQL(handle)}', '${escapeSQL(path)}')`,
       jobId,
       cost: bigQueryReadCost(located, jobId, parentJobId),
    };
