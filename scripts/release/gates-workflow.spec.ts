@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { GATES } from "./statuses.mjs";
 
@@ -138,13 +138,13 @@ describe("the upgrade gate on a release branch", () => {
   const read = (file: string) =>
     Bun.YAML.parse(readFileSync(path.join(ROOT, file), "utf8")) as Wf;
   const upgrade = read(".github/workflows/upgrade-test.yml");
-  const gates = read(".github/workflows/release-gates.yml");
 
-  it("runs on a push to a minor's release branch, skipping what the gates skip", () => {
+  it("runs on every push to a minor's release branch, with no path filter", () => {
     expect(upgrade.on.push?.branches).toEqual(["release/[0-9]*"]);
-    expect(upgrade.on.push?.["paths-ignore"]).toEqual(
-      gates.on.push?.["paths-ignore"],
-    );
+    // The gates have no push trigger left to share a filter with, so a
+    // release branch's upgrade run covers every push.
+    expect(upgrade.on.push?.["paths-ignore"]).toBeUndefined();
+    expect(upgrade.on.push).not.toHaveProperty("paths");
   });
 
   it("passes the branch's minor as --target, and nothing elsewhere", () => {
@@ -173,5 +173,157 @@ describe("the upgrade gate on a release branch", () => {
         "utf8",
       ),
     ).not.toContain("statuses.mjs");
+  });
+});
+
+// The gates run on release candidates only (docs/process-decisions.md,
+// 2026-12-21): dispatched, never on a push or a schedule, and on the commit
+// the dispatch names, which is the one every gate checks out and `mark` marks.
+describe("release-gates.yml runs on release candidates", () => {
+  type Wf = {
+    "run-name"?: string;
+    on: Record<string, { inputs?: Record<string, { type?: string }> } | null>;
+    concurrency: { group: string; "cancel-in-progress": boolean };
+    jobs: Record<
+      string,
+      Job & {
+        if?: string;
+        with?: Record<string, unknown>;
+        outputs?: Record<string, string>;
+        steps?: {
+          id?: string;
+          name?: string;
+          run?: string;
+          env?: Record<string, string>;
+          with?: Record<string, unknown>;
+        }[];
+      }
+    >;
+  };
+  const text = readFileSync(
+    path.join(ROOT, ".github/workflows/release-gates.yml"),
+    "utf8",
+  );
+  const gates = Bun.YAML.parse(text) as Wf;
+  const SHA = "${{ needs.reuse.outputs.sha }}";
+  const gateIds = ["cross-platform", "main-thread", "upgrade"];
+
+  it("starts only on a dispatch, with a commit input", () => {
+    expect(Object.keys(gates.on)).toEqual(["workflow_dispatch"]);
+    expect(gates.on.workflow_dispatch?.inputs?.commit?.type).toBe("string");
+  });
+
+  it("names each run, and keys its concurrency group, by the commit it tests", () => {
+    expect(gates["run-name"]).toBe(
+      "Release gates on ${{ inputs.commit || github.sha }}",
+    );
+    expect(gates.concurrency.group).toContain(
+      "${{ inputs.commit || github.sha }}",
+    );
+    expect(gates.concurrency["cancel-in-progress"]).toBe(false);
+  });
+
+  it("resolves the dispatched commit once, in reuse, refusing one off the ref's history", () => {
+    expect(gates.jobs.reuse.outputs?.sha).toBe(
+      "${{ steps.commit.outputs.sha }}",
+    );
+    const step = gates.jobs.reuse.steps?.find((s) => s.id === "commit");
+    expect(step?.env?.COMMIT).toBe("${{ inputs.commit }}");
+    const run = step?.run ?? "";
+    expect(run).toContain('sha="${COMMIT:-$GITHUB_SHA}"');
+    expect(run).toContain('git merge-base --is-ancestor "$sha" "$GITHUB_SHA"');
+    const find = gates.jobs.reuse.steps?.find((s) => s.id === "find");
+    expect(find?.env?.SHA).toBe("${{ steps.commit.outputs.sha }}");
+    expect(find?.run).toContain('--sha "$SHA"');
+  });
+
+  it("refuses a commit that is not a full sha, or not on the ref's history", () => {
+    const run =
+      gates.jobs.reuse.steps?.find((s) => s.id === "commit")?.run ?? "";
+    const dir = Bun.spawnSync(["mktemp", "-d"]).stdout.toString().trim();
+    const git = (...args: string[]) =>
+      Bun.spawnSync(["git", "-C", dir, ...args], {
+        env: {
+          ...process.env,
+          GIT_AUTHOR_NAME: "t",
+          GIT_AUTHOR_EMAIL: "t@t",
+          GIT_COMMITTER_NAME: "t",
+          GIT_COMMITTER_EMAIL: "t@t",
+        },
+      })
+        .stdout.toString()
+        .trim();
+    git("init", "-q");
+    git("commit", "-q", "--allow-empty", "-m", "a");
+    const a = git("rev-parse", "HEAD");
+    git("commit", "-q", "--allow-empty", "-m", "b");
+    const b = git("rev-parse", "HEAD");
+    git("checkout", "-q", "-b", "side", a);
+    git("commit", "-q", "--allow-empty", "-m", "c");
+    const c = git("rev-parse", "HEAD");
+    const resolve = (commit: string) => {
+      const out = `${dir}/out-${Math.random()}`;
+      const r = Bun.spawnSync(["bash", "-c", run], {
+        cwd: dir,
+        env: {
+          ...process.env,
+          COMMIT: commit,
+          GITHUB_SHA: b,
+          GITHUB_REF_NAME: "main",
+          GITHUB_OUTPUT: out,
+        },
+      });
+      return r.exitCode === 0
+        ? readFileSync(out, "utf8").trim()
+        : `exit ${r.exitCode}`;
+    };
+    expect(resolve("")).toBe(`sha=${b}`);
+    expect(resolve(a)).toBe(`sha=${a}`);
+    expect(resolve(c)).toBe("exit 1");
+    expect(resolve(a.slice(0, 10))).toBe("exit 1");
+    expect(resolve("main")).toBe("exit 1");
+  });
+
+  it("has every gate check out that commit", () => {
+    for (const id of gateIds) {
+      const job = gates.jobs[id];
+      expect(job.with?.ref).toBe(SHA);
+      expect(job.if).toContain("needs.reuse.result == 'success'");
+      const called = Bun.YAML.parse(
+        readFileSync(path.join(ROOT, job.uses!.replace(/^\.\//, "")), "utf8"),
+      ) as {
+        on: { workflow_call: { inputs: Record<string, { type: string }> } };
+        jobs: Record<
+          string,
+          { steps?: { uses?: string; with?: Record<string, string> }[] }
+        >;
+      };
+      expect(called.on.workflow_call.inputs.ref?.type).toBe("string");
+      const checkouts = Object.values(called.jobs).flatMap((j) =>
+        (j.steps ?? []).filter((s) => s.uses?.startsWith("actions/checkout")),
+      );
+      expect(checkouts.length).toBeGreaterThan(0);
+      for (const c of checkouts)
+        expect(c.with?.ref ?? "").toContain("inputs.ref");
+    }
+  });
+
+  it("marks and records that commit, never github.sha", () => {
+    const steps = gates.jobs.mark.steps ?? [];
+    const markStep = steps.find((s) => s.run?.includes("statuses.mjs set"));
+    expect(markStep?.env?.SHA).toBe(SHA);
+    expect(markStep?.run).toContain('statuses.mjs set --sha "$SHA"');
+    const record = steps.find((s) => s.run?.includes("gate-reuse.mjs record"));
+    expect(record?.env?.SHA).toBe(SHA);
+    expect(record?.run).toContain('record --sha "$SHA"');
+    expect(text).not.toMatch(/--sha "\$GITHUB_SHA"/);
+  });
+
+  it("no longer has a catch-up: nothing is left to catch up on", () => {
+    expect(
+      existsSync(
+        path.join(ROOT, ".github/workflows/release-gates-catchup.yml"),
+      ),
+    ).toBe(false);
   });
 });

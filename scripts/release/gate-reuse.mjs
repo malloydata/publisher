@@ -9,21 +9,27 @@
 //   gate-reuse.mjs record --sha <sha> --marks <tsv> --out <json>
 //
 // The gates test files, not commits, so two commits with one git tree get one
-// answer. The merge train is the case it is for: the full train is gated by a
-// workflow_dispatch run of release-gates.yml on its branch, and when the last
-// PR of the train lands, main's head has the train's tree, so main's gate run
-// finds that run and marks main from it without running the suites again.
+// answer. A minor's landing is the case it is for: the release branch's tip is
+// gated by a dispatch of release-gates.yml on the branch, and the landing
+// merge commit on main has the tip's tree, so the gate run dispatched on it
+// finds the tip's run and marks main from it without running the suites
+// again.
+//
+// A run tests one commit: `--sha`, the dispatch's `commit` input or the head
+// of its ref. The run's name carries it ("Release gates on <sha>",
+// release-gates.yml's run-name), since a run dispatched with `commit` on main
+// has main's head as its head commit, not the commit it tested.
 //
 // Every run's `mark` job records what it decided (`record`) as the
-// `gate-marks` artifact: the tree it tested, a hash of the gate workflows, and
-// each context's state and description. `find` lists recent completed runs of
-// this workflow whose head commit has the same tree, reads their records, and
-// picks, per context, the newest success it may reuse:
+// `gate-marks` artifact: the tree it tested, a hash of the gate workflows it
+// ran (those of the run's own checkout, which may be newer than the tested
+// commit), and each context's state and description. `find` lists recent
+// completed runs of this workflow that tested a commit of the same tree, reads
+// their records, and picks, per context, the newest success it may reuse:
 //
-// - the record's tree and workflow hash must equal this commit's. The tree
-//   holds the workflows, so equal trees mean the run ran this very workflow
-//   (and could not have faked its record); the hash is checked anyway, so a
-//   record made by different gate code is never reused.
+// - the record's tree and workflow hash must equal this run's. The hash is of
+//   the gate workflows this run runs, so a record made by different gate code
+//   is never reused.
 // - a context in BASELINED depends on more than the tree: the upgrade test
 //   upgrades from npm's `latest`, which moves with each release. Its mark's
 //   description names the baseline ("success from 0.27.3"); it is reused only
@@ -88,13 +94,31 @@ export function baselineOf(description) {
   return m ? m[1] : null;
 }
 
+/** The commit a run's name says it tested ("Release gates on <sha>"), or
+ * null for a name without one (a run from before the gates took a commit). */
+export function namedSha(run) {
+  const m = /^Release gates on ([0-9a-f]{40})$/.exec(run?.display_title ?? "");
+  return m ? m[1] : null;
+}
+
 /**
  * The runs worth reading, newest first: completed runs of this repository's
- * gate workflow, on a push or a dispatch, within `days`, whose head commit has
- * `tree`, other than this run.
+ * gate workflow, on a push or a dispatch, within `days`, that tested a commit
+ * whose tree is `tree`, other than this run. `treeOf(sha)` gives a commit's
+ * tree, or null when it is unknown; a run that tested its own head commit is
+ * read from the run itself.
  */
-export function candidateRuns(runs, { tree, now, days, repoName, runId }) {
+export function candidateRuns(
+  runs,
+  { tree, now, days, repoName, runId, treeOf = () => null },
+) {
   const since = now - days * 24 * 60 * 60 * 1000;
+  // A run tested its head commit unless its name names another.
+  const treeOfRun = (run) => {
+    const sha = namedSha(run);
+    if (!sha || sha === run.head_sha) return run.head_commit?.tree_id;
+    return treeOf(sha);
+  };
   return runs
     .filter(
       (run) =>
@@ -103,8 +127,8 @@ export function candidateRuns(runs, { tree, now, days, repoName, runId }) {
         (run.event === "push" || run.event === "workflow_dispatch") &&
         run.path === WORKFLOW &&
         run.head_repository?.full_name === repoName &&
-        run.head_commit?.tree_id === tree &&
-        Date.parse(run.created_at) >= since,
+        Date.parse(run.created_at) >= since &&
+        treeOfRun(run) === tree,
     )
     .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
 }
@@ -150,6 +174,7 @@ export async function findReusable({
   listRuns,
   readRecord,
   latestOf,
+  treeOf,
   log = () => {},
 }) {
   try {
@@ -159,6 +184,7 @@ export async function findReusable({
       days: limits.days,
       repoName,
       runId,
+      treeOf,
     }).slice(0, limits.candidates);
     if (!runs.length) return {};
     const records = [];
@@ -205,11 +231,23 @@ function option(name) {
 const git = (...args) =>
   execFileSync("git", args, { encoding: "utf8" }).trimEnd();
 
+/** The tested commit's tree, and the hash of the gate workflows this
+ * checkout (the run's own ref) runs. */
 function local(sha) {
   return {
     tree: git("rev-parse", `${sha}^{tree}`),
-    hash: workflowsHash((file) => git("show", `${sha}:${file}`)),
+    hash: workflowsHash((file) => git("show", `HEAD:${file}`)),
   };
+}
+
+/** A commit's tree from the local clone (release-gates.yml fetches every
+ * branch's history), or null when the clone lacks it. */
+function localTree(sha) {
+  try {
+    return git("rev-parse", "--verify", "--quiet", `${sha}^{tree}`) || null;
+  } catch {
+    return null;
+  }
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
@@ -227,6 +265,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         repoName: repo(),
         limits: { ...LIMITS, days },
         log: (line) => console.error(line),
+        treeOf: localTree,
         listRuns: async ({ days, runs }) => {
           const since = new Date(Date.now() - days * 86400000)
             .toISOString()

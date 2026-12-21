@@ -352,7 +352,7 @@ with the same rows, read every run record and manifest, and build again. It
 reuses this harness's Postgres, server and REST helpers, and its header lists
 the differences between releases it deliberately does not assert on.
 It is a release gate: `release-gates.yml` runs it (`upgrade-test.yml`) on
-`main` as it moves and marks each commit it tests `publisher/upgrade`, and a
+each release candidate and marks each commit it tests `publisher/upgrade`, and a
 release takes no commit without a passing mark (unless an admin releases past
 the gates with `skip_gates`). `store-migrations.yml` runs it
 on a pull request that changes the store. With `HAMMER_LOG_DIR` set it writes

@@ -9,6 +9,7 @@ import {
   calledWorkflows,
   candidateRuns,
   decide,
+  namedSha,
   findReusable,
   recordOf,
   WORKFLOW,
@@ -66,6 +67,95 @@ describe("candidateRuns", () => {
       run({ head_commit: null }),
     ];
     expect(candidateRuns(runs, opts)).toEqual([]);
+  });
+});
+
+describe("a run dispatched on a commit", () => {
+  const opts = { tree: TREE, now: NOW, days: 14, repoName: REPO, runId: 9 };
+  const HEAD = "a".repeat(40);
+  const COMMIT = "c".repeat(40);
+  const OTHER_TREE = "x".repeat(40);
+  // Dispatched with --ref main -f commit=COMMIT: its head commit is main's
+  // head, of another tree; it tested COMMIT.
+  const dispatched = run({
+    id: 4,
+    head_sha: HEAD,
+    head_commit: { tree_id: OTHER_TREE },
+    display_title: `Release gates on ${COMMIT}`,
+  });
+
+  it("reads the tested commit from the run's name", () => {
+    expect(namedSha(dispatched)).toBe(COMMIT);
+    expect(
+      namedSha(run({ display_title: "fix(server): a push's title" })),
+    ).toBe(null);
+    expect(
+      namedSha(run({ display_title: `Release gates on ${COMMIT} ` })),
+    ).toBe(null);
+  });
+
+  it("matches the tree of the commit it tested, not of its head commit", () => {
+    const treeOf = (sha: string) => (sha === COMMIT ? TREE : null);
+    expect(candidateRuns([dispatched], { ...opts, treeOf })).toEqual([
+      dispatched,
+    ]);
+    expect(
+      candidateRuns([dispatched], { ...opts, tree: OTHER_TREE, treeOf }),
+    ).toEqual([]);
+    // A commit the clone does not know is no candidate.
+    expect(candidateRuns([dispatched], opts)).toEqual([]);
+  });
+
+  it("reads a run that tested its own head from the run", () => {
+    const own = run({
+      id: 5,
+      head_sha: HEAD,
+      display_title: `Release gates on ${HEAD}`,
+    });
+    expect(candidateRuns([own], opts)).toEqual([own]);
+  });
+
+  // A minor's landing: the release branch's tip was gated by a dispatch on the
+  // branch; the landing merge commit on main has the tip's tree, and its own
+  // dispatch (--ref main -f commit=<merge>) marks it from the tip's run.
+  it("carries the tip's marks to a landing merge commit with the same tree", async () => {
+    const TIP = "b".repeat(40);
+    const tipRun = run({
+      id: 6,
+      head_sha: TIP,
+      head_branch: "release/0.29",
+      display_title: `Release gates on ${TIP}`,
+    });
+    const marks = [
+      mark("publisher/cross-platform"),
+      mark("publisher/main-thread"),
+      mark("publisher/upgrade", "success", "success from 0.28.6"),
+    ];
+    const reused = await findReusable({
+      tree: TREE,
+      hash: HASH,
+      runId: 9,
+      repoName: REPO,
+      now: NOW,
+      listRuns: async () => [tipRun],
+      readRecord: async () => ({ tree: TREE, workflowsHash: HASH, marks }),
+      latestOf: async () => "0.28.6",
+      treeOf: () => null,
+    });
+    expect(Object.keys(reused).sort()).toEqual([...GATES].sort());
+    // Not when the landing's tree differs from the tip's.
+    expect(
+      await findReusable({
+        tree: OTHER_TREE,
+        hash: HASH,
+        runId: 9,
+        repoName: REPO,
+        now: NOW,
+        listRuns: async () => [tipRun],
+        readRecord: async () => ({ tree: TREE, workflowsHash: HASH, marks }),
+        latestOf: async () => "0.28.6",
+      }),
+    ).toEqual({});
   });
 });
 
