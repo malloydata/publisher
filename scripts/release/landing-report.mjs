@@ -14,89 +14,63 @@
 //   --consumer-rows <path>   the consumer rows the private appendix quotes
 //   --exception <text>       a named exception, flagged for the maintainer (repeatable)
 //   --ledger <ledger.json>   flag the ledger's `waivers` as named exceptions
-//   --owner-account <login>  an owner account whose review markers count (repeatable;
-//                            also LANDING_REPORT_OWNER_ACCOUNTS; default: the
-//                            repository's admin collaborators, else kylenesbit)
-//   --agent-account <login>  an agent account whose review markers count (repeatable;
-//                            also LANDING_REPORT_AGENT_ACCOUNTS, comma-separated)
 //
 // `<minor>` (`0.30`) reports `release/<minor>` against its merge base with
 // `origin/main`; `--patch` reports the range on `main`. The Markdown is the
 // landing PR's body (or the patch's announcement), and is public: it never
 // holds the consumer rows, which go only to `--private-out`.
 //
-// It opens with "Flagged for the maintainer": security-path changes,
-// annotation- and API-surface changes (.github/CODEOWNERS), migrations,
-// changes under .github/, and named exceptions. Then each PR with its review
-// summary, reverts and fix-forwards, migrations, changesets and upgrade rows,
-// and the CI runs and gate marks on the tip.
+// It opens with "Flagged for the maintainer": security-path changes
+// (security-paths.mjs), annotation- and API-surface changes
+// (.github/CODEOWNERS), migrations, changes under .github/, and named
+// exceptions. Then each PR with its review marker and the checks it names,
+// reverts and fix-forwards, migrations, changesets and upgrade rows, and the
+// CI runs and gate marks on the tip.
 //
-// A review marker counts only from an owner account or a named agent
-// account, whose association is OWNER, MEMBER or COLLABORATOR, on a comment
-// that is not hidden. Main arrives on a release branch only through a sync PR
-// (head `sync/…`, one commit, a merge whose second parent is on main), merged
-// as a merge commit: it is listed under main merges, and main's own changes
-// are not counted as the branch's. A sync is clean when `git merge-tree` of
-// its parents has no conflict and gives its tree; a clean one needs no review,
-// and any other needs a review summary of the resolution. The PR body is
-// never read for this.
+// The review and security-review markers are the merge guard's
+// (markers.mjs): the newest one naming the PR's merged head, from an author
+// markerAuthorTrusted accepts, on a comment not hidden, and it must say pass.
+// Main arrives on a release branch only through a sync PR (a
+// `sync/<minor>-<main sha10>` head, markers.mjs SYNC_BRANCH, whose minor is
+// the branch's; one commit of its own, a merge whose second parent is that
+// main commit), merged as a merge commit: it is listed under main merges, and
+// main's own changes are not counted as the branch's. A sync is clean when
+// `git merge-tree` of its parents has no conflict and gives its tree, the
+// same check merge-when-green.mjs's syncMergeExtra makes before it exempts a
+// sync from review; a clean one needs no review, and any other needs a
+// passing review marker at its head. The PR body is never read for this.
 //
-// Exit 1 lists the gaps: a PR without an independent review summary naming
-// its merged head, a security-path PR without a security review naming it, a
+// Exit 1 lists the gaps: a PR without a passing review marker naming its
+// merged head, a security-path PR without a security-review marker naming it, a
 // conflicted sync without a review, a first-parent commit that is neither a
 // PR's squash nor a sync PR's merge, a commit without a DCO sign-off, a tip
 // whose latest CI is not green, or a gate mark missing or failing.
-// Otherwise exit 3 ("maintainer read required") when anything is flagged,
-// and 0 ("no maintainer read required") when nothing is. Exit 2 is a usage
+// Otherwise exit 3 ("flagged for the maintainer") when anything is flagged,
+// and 0 ("nothing flagged") when nothing is. Either way the maintainer's read
+// is still recorded before a patch releases (docs/release-process.md, the
+// patch flow); the flagged section is what that read covers. Exit 2 is a usage
 // error. docs/release-process.md has the comment conventions.
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { repo } from "./github.mjs";
-import { appsOn, prComments, trustedMarkerAuthor } from "./identities.mjs";
+import { appsOn, prComments } from "./identities.mjs";
+import {
+  formatMarker,
+  markerAtHead,
+  newestMarker,
+  releaseMinor,
+  syncBranch,
+} from "./markers.mjs";
+import { ALL_SECURITY_PATHS } from "./security-paths.mjs";
 import { GATES } from "./statuses.mjs";
 
 export const MIGRATIONS_PATH = "packages/server/src/storage/migrations";
 const MIGRATION_FILE = /^\d{4}_[a-z0-9_]+\.ts$/;
 
-// TODO(#2912): import security-paths.mjs
-/**
- * Paths whose change needs a security review, in CODEOWNERS glob syntax:
- * the access controls, the request guards, secrets and settings, the image
- * and its scan, and the security docs. Defined here, for this report; keep it
- * in step when one of them moves.
- */
-export const SECURITY_PATHS = [
-  "/packages/server/src/service/governance/",
-  "/packages/server/src/routes/role_guard.ts",
-  "/packages/server/src/routes/host_origin_guard.ts",
-  "/packages/server/src/routes/authorize_bypass_header.ts",
-  "/packages/server/src/mcp/package_scope.ts",
-  "/packages/server/src/settings/",
-  "/Dockerfile",
-  "/.trivyignore.yaml",
-  "/SECURITY.md",
-  "/docs/security-posture.md",
-];
-
-export const REVIEW_SUMMARY = "Independent review summary at";
-export const SECURITY_REVIEW = "Security review at";
-export const MAINTAINER_READ = "Maintainer read";
-// With PUBLISHER_AGENT_IDENTITY=apps, identities.mjs decides instead: a marker
-// counts only from a maintainer pinned by user id or the reviewer App's bot
-// (agent-identities.json), and the lists below are not read.
-/**
- * The owner's account, trusted to write a review marker when neither
- * `--owner-account`, LANDING_REPORT_OWNER_ACCOUNTS nor the repository's admin
- * collaborators can be read.
- */
-export const OWNER_ACCOUNT = "kylenesbit";
-/** Owner accounts, comma-separated (with `--owner-account`); else the repository's admins. */
-export const OWNER_ACCOUNTS_ENV = "LANDING_REPORT_OWNER_ACCOUNTS";
-/** Agent accounts trusted to write a review marker, comma-separated (with `--agent-account`). */
-export const AGENT_ACCOUNTS_ENV = "LANDING_REPORT_AGENT_ACCOUNTS";
-const TRUSTED_ASSOCIATIONS = ["OWNER", "MEMBER", "COLLABORATOR"];
+/** Repository permissions whose holders may post a gate marker (Apps off). */
+const WRITERS = new Set(["admin", "maintain", "write"]);
 
 /** A CODEOWNERS pattern as a regular expression over a repository path. */
 export function globToRegex(pattern) {
@@ -130,102 +104,13 @@ function short(sha) {
   return (sha ?? "").slice(0, 10);
 }
 
-function listed(value) {
-  return (value ?? "")
-    .split(",")
-    .map((a) => a.trim())
-    .filter(Boolean);
-}
-
-/**
- * The owner accounts: those named by `--owner-account`, else by
- * LANDING_REPORT_OWNER_ACCOUNTS, else the repository's admin collaborators,
- * else OWNER_ACCOUNT.
- */
-export function ownerAccounts(owners, env, readAdmins) {
-  if (owners.length > 0) return owners;
-  const fromEnv = listed(env[OWNER_ACCOUNTS_ENV]);
-  if (fromEnv.length > 0) return fromEnv;
-  try {
-    const admins = readAdmins();
-    if (admins.length > 0) return admins;
-  } catch {
-    // Reading collaborators needs push access; fall back to the default.
-  }
-  return [OWNER_ACCOUNT];
-}
-
-/** The accounts whose markers count: the owners, then the agent accounts named. */
-export function trustedAccounts(
-  agents = [],
-  env = process.env,
-  owners = [OWNER_ACCOUNT],
-) {
-  return new Set([
-    ...owners,
-    ...agents,
-    ...(env[AGENT_ACCOUNTS_ENV] ?? "")
-      .split(",")
-      .map((a) => a.trim())
-      .filter(Boolean),
-  ]);
-}
-
-/**
- * Whether a comment's author may write a review marker. With the agent Apps
- * on, identities.mjs's trustedMarkerAuthor (a maintainer by user id, or the
- * reviewer App's bot); otherwise an account in `accounts` whose association
- * with the repository is OWNER, MEMBER or COLLABORATOR.
- */
-export function markerTrust({ apps, accounts }) {
-  if (apps) return (c) => trustedMarkerAuthor(c.author);
-  const set = new Set(accounts);
-  return (c) =>
-    set.has(c.author?.login) &&
-    TRUSTED_ASSOCIATIONS.includes(c.authorAssociation);
-}
-
-/**
- * The newest comment that starts with `prefix` and names `sha`'s first ten
- * characters, by an author `trusted` accepts (markerTrust, or a set of
- * accounts), and not hidden. Anyone can comment on a public PR, so a marker
- * from anyone else counts for nothing.
- */
-export function commentAt(comments, prefix, sha, trusted) {
-  const trust =
-    typeof trusted === "function"
-      ? trusted
-      : markerTrust({ apps: false, accounts: trusted });
-  const want = short(sha);
-  return (
-    [...(comments ?? [])]
-      .reverse()
-      .find(
-        (c) =>
-          want.length === 10 &&
-          trust(c) &&
-          !c.isMinimized &&
-          (c.body ?? "").trimStart().startsWith(prefix) &&
-          (c.body ?? "").split("\n")[0].includes(want),
-      ) ?? null
-  );
-}
-
-/** The lines under `Local checks:` in a review summary, up to the first blank line. */
-export function localChecks(body) {
-  const lines = (body ?? "").split("\n");
-  const at = lines.findIndex((l) => /^\s*\**local checks:?\**:?\s*$/i.test(l));
-  if (at === -1) return [];
-  const out = [];
-  for (const l of lines.slice(at + 1)) {
-    if (!l.trim()) break;
-    out.push(l.trim());
-  }
-  return out;
+/** A marker's checks as `name=result`, in the order it lists them. */
+export function markerChecks(marker) {
+  return Object.entries(marker?.results ?? {}).map(([k, v]) => `${k}=${v}`);
 }
 
 function parseArgs(argv) {
-  const opts = { exceptions: [], agents: [], owners: [], json: false };
+  const opts = { exceptions: [], json: false };
   const rest = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -239,8 +124,6 @@ function parseArgs(argv) {
     else if (a === "--consumer-rows") opts.consumerRows = value();
     else if (a === "--exception") opts.exceptions.push(value());
     else if (a === "--ledger") opts.ledger = value();
-    else if (a === "--agent-account") opts.agents.push(value());
-    else if (a === "--owner-account") opts.owners.push(value());
     else if (a.startsWith("--")) throw new Error(`unknown option ${a}`);
     else rest.push(a);
   }
@@ -290,7 +173,8 @@ function json(io, args) {
 /** Read everything the report needs. `io.git` and `io.gh` take an argument list and return stdout. */
 export function collect(opts, io) {
   const fullRepo = io.repo ?? repo();
-  const apps = appsOn(io.env ?? process.env);
+  const env = io.env ?? process.env;
+  const apps = appsOn(env);
   // With the Apps on, comments come with each author's id and type.
   const commentsOf = (n, viewed) =>
     apps
@@ -335,6 +219,30 @@ export function collect(opts, io) {
       return false;
     }
   };
+  // Whether a login may post a gate marker with the Apps off: write access
+  // to the report's repository, as merge-when-green.mjs reads it.
+  const permission = new Map();
+  const canWrite = (who) => {
+    if (!who) return false;
+    if (!permission.has(who)) {
+      let level = "";
+      try {
+        level = io
+          .gh([
+            "api",
+            `repos/${fullRepo}/collaborators/${who}/permission`,
+            "--jq",
+            ".permission",
+          ])
+          .trim();
+      } catch {
+        // Not a collaborator, or unreadable: not trusted.
+      }
+      permission.set(who, WRITERS.has(level));
+    }
+    return permission.get(who);
+  };
+  const minor = releaseMinor(branch);
   const numbers = [];
   const syncs = [];
   const unattributed = [];
@@ -344,9 +252,10 @@ export function collect(opts, io) {
       numbers.push(Number(squash[1]));
       continue;
     }
-    // A sync PR merged as a merge commit: its head branch is sync/…, and its
-    // one commit of its own (the others it lists are main's) is a merge whose
-    // second parent is on main.
+    // A sync PR merged as a merge commit: its head branch is this release
+    // branch's sync name (markers.mjs SYNC_BRANCH), and its one commit of its
+    // own (the others it lists are main's) is a merge whose second parent is
+    // the main commit that name carries, on main.
     const merged = /^Merge pull request #(\d+) from /.exec(c.subject);
     if (c.parents.length === 2 && merged) {
       const p = view(
@@ -362,17 +271,22 @@ export function collect(opts, io) {
       const own = (p.commits ?? [])
         .map((x) => x.oid)
         .filter((oid) => oid === head || !onMain(oid));
+      const sync = syncBranch(p.headRefName);
       if (
-        (p.headRefName ?? "").startsWith("sync/") &&
+        sync &&
+        minor !== null &&
+        sync.minor === minor &&
         c.parents[1] === head &&
         own.length === 1 &&
         own[0] === head &&
         second &&
+        second.startsWith(sync.sha) &&
         onMain(second)
       ) {
         // Clean from git, never from the PR body: redo the merge of the
         // sync commit's parents; it is clean only when that merge has no
-        // conflict and its tree is the sync commit's tree.
+        // conflict and its tree is the sync commit's tree (the check
+        // merge-when-green.mjs's syncMergeExtra makes before it merges one).
         let autoTree = null;
         let conflicted = false;
         try {
@@ -534,18 +448,8 @@ export function collect(opts, io) {
     syncs,
     unattributed,
     apps,
-    trusted: [
-      ...trustedAccounts(
-        opts.agents,
-        io.env ?? process.env,
-        ownerAccounts(opts.owners, io.env ?? process.env, () =>
-          json(io, [
-            "api",
-            `repos/${fullRepo}/collaborators?permission=admin&per_page=100`,
-          ]).map((u) => u.login),
-        ),
-      ),
-    ],
+    env,
+    canWrite,
     prs,
     notes,
     changed,
@@ -590,18 +494,32 @@ export function gateMarks(statuses) {
 
 /** What the maintainer must read, and the gaps that stop the landing. */
 export function assess(data) {
-  const security = (files) => matching(files, SECURITY_PATHS);
+  const security = (files) => matching(files, ALL_SECURITY_PATHS);
   const surface = (files) => matching(files, data.surfacePatterns);
-  const trusted = markerTrust({ apps: data.apps, accounts: data.trusted });
+  const marker = (kind, x) =>
+    newestMarker({
+      kind,
+      head: x.head ?? "",
+      comments: x.comments,
+      canWrite: data.canWrite,
+      env: data.env,
+    });
   const prs = data.prs.map((pr) => {
-    const summary = commentAt(pr.comments, REVIEW_SUMMARY, pr.head, trusted);
+    const review = marker("review", pr);
     return {
       ...pr,
       securityFiles: security(pr.files),
       surfaceFiles: surface(pr.files),
-      summary,
-      checks: localChecks(summary?.body),
-      securityReview: commentAt(pr.comments, SECURITY_REVIEW, pr.head, trusted),
+      review,
+      reviewed: review?.verdict === "pass",
+      checks: markerChecks(review),
+      securityReviewed: markerAtHead({
+        kind: "security-review",
+        head: pr.head ?? "",
+        comments: pr.comments,
+        canWrite: data.canWrite,
+        env: data.env,
+      }),
     };
   });
   const flagged = {
@@ -615,14 +533,14 @@ export function assess(data) {
 
   const gaps = [];
   for (const pr of prs) {
-    if (!pr.summary) {
+    if (!pr.reviewed) {
       gaps.push(
-        `#${pr.number}: no "${REVIEW_SUMMARY} ${short(pr.head)}" comment for its merged head`,
+        `#${pr.number}: no passing review marker (${formatMarker({ kind: "review", sha: short(pr.head) })}) for its merged head${pr.review ? ` (the newest says ${pr.review.verdict})` : ""}`,
       );
     }
-    if (pr.securityFiles.length > 0 && !pr.securityReview) {
+    if (pr.securityFiles.length > 0 && !pr.securityReviewed) {
       gaps.push(
-        `#${pr.number}: changes a security path (${pr.securityFiles.join(", ")}) and has no "${SECURITY_REVIEW} ${short(pr.head)}" comment`,
+        `#${pr.number}: changes a security path (${pr.securityFiles.join(", ")}) and has no passing security-review marker (${formatMarker({ kind: "security-review", sha: short(pr.head) })})`,
       );
     }
   }
@@ -630,12 +548,12 @@ export function assess(data) {
   // resolutions, at its head.
   const syncs = data.syncs.map((x) => ({
     ...x,
-    summary: commentAt(x.comments, REVIEW_SUMMARY, x.head, trusted),
+    reviewed: marker("review", x)?.verdict === "pass",
   }));
   for (const x of syncs) {
-    if (!x.clean && !x.summary) {
+    if (!x.clean && !x.reviewed) {
       gaps.push(
-        `#${x.number}: a sync whose merge is not the clean merge of its parents (${x.conflicted ? "it conflicts" : "its tree differs"}${x.resolved.length ? `: ${x.resolved.join(", ")}` : ""}), with no "${REVIEW_SUMMARY} ${short(x.head)}" comment reviewing the resolution`,
+        `#${x.number}: a sync whose merge is not the clean merge of its parents (${x.conflicted ? "it conflicts" : "its tree differs"}${x.resolved.length ? `: ${x.resolved.join(", ")}` : ""}), with no passing review marker (${formatMarker({ kind: "review", sha: short(x.head) })}) of the resolution`,
       );
     }
   }
@@ -690,6 +608,14 @@ function prLine(pr) {
   return `- [#${pr.number}](${pr.url}) ${pr.title} (head \`${short(pr.head)}\`)`;
 }
 
+/** A PR's review marker at its head: verdict, tier and the checks it names. */
+function reviewLine(p) {
+  if (!p.review) return "missing";
+  const tier = p.review.tier ? `, tier ${p.review.tier}` : "";
+  const checks = p.checks.length ? `; checks: ${p.checks.join(", ")}` : "";
+  return `${p.review.verdict} at \`${short(p.head)}\`${tier}${checks}`;
+}
+
 function list(lines, empty = "- None.") {
   return lines.length ? lines.join("\n") : empty;
 }
@@ -697,8 +623,8 @@ function list(lines, empty = "- None.") {
 /** The public Markdown. It never holds the consumer rows. */
 export function renderMarkdown(r) {
   const verdict = r.anyFlagged
-    ? "**maintainer read required**"
-    : "**no maintainer read required**";
+    ? "**flagged for the maintainer**"
+    : "**nothing flagged**";
   const title =
     r.mode === "patch"
       ? `# Landing report: patch ${r.version} (\`${short(r.base)}..${short(r.tip)}\`)`
@@ -736,7 +662,7 @@ export function renderMarkdown(r) {
     list(
       [...security].map(
         (p) =>
-          `${prLine(p)}\n  - Paths: ${p.securityFiles.map((f) => `\`${f}\``).join(", ")}\n  - Security review: ${p.securityReview ? `[${p.securityReview.body.split("\n")[0].trim()}](${p.securityReview.url ?? p.url})` : "missing"}`,
+          `${prLine(p)}\n  - Paths: ${p.securityFiles.map((f) => `\`${f}\``).join(", ")}\n  - Security review: ${p.securityReviewed ? `pass at \`${short(p.head)}\`` : "missing"}\n  - Review: ${reviewLine(p)}`,
       ),
     ),
     "",
@@ -745,7 +671,7 @@ export function renderMarkdown(r) {
     list(
       [...surface].map(
         (p) =>
-          `${prLine(p)}\n  - Paths: ${p.surfaceFiles.map((f) => `\`${f}\``).join(", ")}`,
+          `${prLine(p)}\n  - Paths: ${p.surfaceFiles.map((f) => `\`${f}\``).join(", ")}\n  - Review: ${reviewLine(p)}`,
       ),
     ),
     "",
@@ -753,12 +679,7 @@ export function renderMarkdown(r) {
     "",
     list(
       other.map((p) => {
-        const lines = [
-          prLine(p),
-          `  - Review summary: ${p.summary ? p.summary.body.split("\n")[0].trim() : "missing"}`,
-        ];
-        for (const c of p.checks) lines.push(`    > ${c}`);
-        return lines.join("\n");
+        return `${prLine(p)}\n  - Review: ${reviewLine(p)}`;
       }),
     ),
     "",
@@ -771,7 +692,7 @@ export function renderMarkdown(r) {
         (x) =>
           `- Main merged in by [#${x.number}](${x.url}) at \`${short(x.mergeSha)}\` (main \`${short(x.mainSha)}\`): ${
             !x.clean
-              ? `${x.conflicted ? "conflicted" : "not the clean merge"}, resolved in ${x.resolved.map((f) => `\`${f}\``).join(", ") || "(unknown)"}; review ${x.summary ? "done" : "missing"}`
+              ? `${x.conflicted ? "conflicted" : "not the clean merge"}, resolved in ${x.resolved.map((f) => `\`${f}\``).join(", ") || "(unknown)"}; review ${x.reviewed ? "done" : "missing"}`
               : "clean"
           }`,
       ),
@@ -863,7 +784,7 @@ export function run(argv, io) {
     return {
       code: 2,
       out: "",
-      err: `${e.message}\nUsage: landing-report.mjs <minor> | --patch <version> <prev-tag>..<commit> [--json] [--private-out <path>] [--consumer-rows <path>] [--exception <text>] [--ledger <path>] [--owner-account <login>] [--agent-account <login>]`,
+      err: `${e.message}\nUsage: landing-report.mjs <minor> | --patch <version> <prev-tag>..<commit> [--json] [--private-out <path>] [--consumer-rows <path>] [--exception <text>] [--ledger <path>]`,
     };
   }
   const report = assess(collect(opts, io));
@@ -874,7 +795,7 @@ export function run(argv, io) {
           version: report.version,
           base: report.base,
           tip: report.tip,
-          maintainerReadRequired: report.anyFlagged,
+          anyFlagged: report.anyFlagged,
           flagged: report.flagged,
           gaps: report.gaps,
           prs: report.prs.map((p) => ({
@@ -883,9 +804,10 @@ export function run(argv, io) {
             head: p.head,
             securityFiles: p.securityFiles,
             surfaceFiles: p.surfaceFiles,
-            reviewSummary: p.summary?.body.split("\n")[0] ?? null,
-            localChecks: p.checks,
-            securityReview: p.securityReview?.body.split("\n")[0] ?? null,
+            review: p.review?.verdict ?? null,
+            tier: p.review?.tier ?? null,
+            checks: p.checks,
+            securityReview: p.securityReviewed,
           })),
           migrations: report.migrations,
           changesets: report.changesets,
@@ -897,7 +819,7 @@ export function run(argv, io) {
             mainSha: x.mainSha,
             clean: x.clean,
             resolved: x.resolved,
-            reviewSummary: x.summary?.body.split("\n")[0] ?? null,
+            reviewed: x.reviewed,
           })),
           notes: report.notes,
         },
@@ -913,13 +835,13 @@ export function run(argv, io) {
     );
   }
   let code = 0;
-  let err = "no maintainer read required";
+  let err = "nothing flagged";
   if (report.gaps.length) {
     code = 1;
     err = `landing blocked:\n${report.gaps.map((g) => `  ${g}`).join("\n")}`;
   } else if (report.anyFlagged) {
     code = 3;
-    err = "maintainer read required";
+    err = "flagged for the maintainer";
   }
   return { code, out, err };
 }

@@ -4,7 +4,8 @@
 import { describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { globToRegex, localChecks, run } from "./landing-report.mjs";
+import { formatMarker } from "./markers.mjs";
+import { globToRegex, markerChecks, run } from "./landing-report.mjs";
 
 const FIXTURES = path.join(import.meta.dir, "fixtures", "landing-report");
 const fixture = (name: string) =>
@@ -39,7 +40,8 @@ interface World {
   env?: Record<string, string>;
   /** The sync's recomputed merge: conflicted, and the files its tree differs in. */
   syncMerge?: { conflict?: boolean; differs?: string[] };
-  admins?: string[] | null;
+  /** Logins with write access to the repository; default: kylenesbit. */
+  writers?: string[];
   /** With the agent Apps on: the PR's comments as the GraphQL query returns them. */
   graphqlComments?: unknown[];
 }
@@ -142,11 +144,11 @@ function io(world: World) {
             .map((c) => JSON.stringify(c))
             .join("\n");
         }
-        if (args[0] === "api" && args[1].includes("/collaborators")) {
-          if (world.admins === null) throw new Error("403");
-          return JSON.stringify(
-            (world.admins ?? ["kylenesbit"]).map((login) => ({ login })),
-          );
+        if (args[0] === "api" && args[1].includes("/collaborators/")) {
+          // repos/<owner>/<repo>/collaborators/<login>/permission
+          const who = args[1].split("/")[4];
+          if ((world.writers ?? ["kylenesbit"]).includes(who)) return "write\n";
+          throw new Error("404");
         }
         if (args[0] === "api" && args[1].includes("code-scanning")) {
           return JSON.stringify(world.alerts ?? []);
@@ -201,31 +203,32 @@ describe("landing-report", () => {
     expect(globToRegex("/Dockerfile").test("Dockerfile")).toBe(true);
   });
 
-  it("quotes a review summary's local checks", () => {
+  it("quotes the checks a review marker names", () => {
     expect(
-      localChecks(
-        "Independent review summary at x\n\nLocal checks:\n- a: pass\n- b: pass\n\nmore",
-      ),
-    ).toEqual(["- a: pass", "- b: pass"]);
+      markerChecks({ results: { drift: "pass", "spec:a.spec.ts": "pass" } }),
+    ).toEqual(["drift=pass", "spec:a.spec.ts=pass"]);
+    expect(markerChecks(null)).toEqual([]);
   });
 
-  it("a patch with nothing flagged needs no maintainer read (exit 0)", () => {
+  it("a patch with nothing flagged exits 0", () => {
     const w = io({
       commits: [squash(101, "c1")],
       prs: [101],
       changed: ["packages/server/src/service/package/package.ts"],
     });
     const r = run(["--patch", "0.29.3", "v0.29.2..abc1234"], w.io);
-    expect(r.err).toBe("no maintainer read required");
+    expect(r.err).toBe("nothing flagged");
     expect(r.code).toBe(0);
-    expect(r.out).toContain("**no maintainer read required**");
+    expect(r.out).toContain("**nothing flagged**");
     expect(r.out).toContain("- Nothing flagged.");
-    expect(r.out).toContain("    > - bun run test:drift: pass");
+    expect(r.out).toContain(
+      "  - Review: pass at `aaaaaaaaaa`, tier low; checks: drift=pass, typecheck=pass, spec:packages/server/src/service/package=pass",
+    );
     // The patch reads main, and lists no release branch PRs.
     expect(w.calls.some((c) => c[1] === "pr" && c[2] === "list")).toBe(false);
   });
 
-  it("a patch with flagged changes needs a maintainer read (exit 3), flagged section first", () => {
+  it("a patch with flagged changes exits 3, flagged section first", () => {
     const w = io({
       commits: [squash(102, "c2"), squash(103, "c3")],
       prs: [102, 103],
@@ -245,7 +248,7 @@ describe("landing-report", () => {
       ["--patch", "0.29.3", "v0.29.2..abc1234", "--ledger", "ledger.json"],
       w.io,
     );
-    expect(r.err).toBe("maintainer read required");
+    expect(r.err).toBe("flagged for the maintainer");
     expect(r.code).toBe(3);
     const flagged = r.out.indexOf("## Flagged for the maintainer");
     expect(flagged).toBeGreaterThan(0);
@@ -273,7 +276,7 @@ describe("landing-report", () => {
     ].map((s) => r.out.indexOf(s));
     expect(order.every((x) => x >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
-    expect(r.out).toContain("Security review at bbbbbbbbbb");
+    expect(r.out).toContain("  - Security review: pass at `bbbbbbbbbb`");
     expect(r.out).toContain("`publisher/upgrade`: success");
   });
 
@@ -304,10 +307,10 @@ describe("landing-report", () => {
     const r = run(["--patch", "0.29.3", "v0.29.2..abc1234"], w.io);
     expect(r.code).toBe(1);
     expect(r.err).toContain(
-      '#101: no "Independent review summary at dddddddddd" comment',
+      "#101: no passing review marker (<!-- review: pass @dddddddddd -->) for its merged head",
     );
     expect(r.err).toContain(
-      '#102: changes a security path (packages/server/src/routes/role_guard.ts) and has no "Security review at eeeeeeeeee" comment',
+      "#102: changes a security path (packages/server/src/routes/role_guard.ts) and has no passing security-review marker (<!-- security-review: pass @eeeeeeeeee -->)",
     );
     expect(r.err).toContain('c400000000 "chore: unsigned": no DCO');
     expect(r.err).not.toContain('"Merge main": no DCO');
@@ -328,9 +331,9 @@ describe("landing-report", () => {
     number: 106,
     title: "chore(release): merge main (0.29.3) into release/0.30",
     url: "https://github.com/owner/repo/pull/106",
-    headRefName: "sync/0.30-main000000",
+    headRefName: "sync/0.30-abcdef0123",
     headRefOid: SYNC_HEAD,
-    commits: [{ oid: "main000000000" }, { oid: SYNC_HEAD }],
+    commits: [{ oid: "abcdef0123000" }, { oid: SYNC_HEAD }],
     body,
     comments,
   });
@@ -340,7 +343,7 @@ describe("landing-report", () => {
       {
         sha: "m1000000000000",
         parents: ["c1000000000000", SYNC_HEAD],
-        subject: "Merge pull request #106 from owner/sync/0.30-main000000",
+        subject: "Merge pull request #106 from owner/sync/0.30-abcdef0123",
       },
       {
         sha: "r1000000000000",
@@ -352,8 +355,8 @@ describe("landing-report", () => {
     prs: [101, 104, 106],
     listed: [101, 104, 105, 106],
     changed: ["packages/server/src/service/package/package.ts"],
-    parentsOf: { [SYNC_HEAD]: ["rel0000000000", "main000000000"] },
-    onMain: ["main000000000"],
+    parentsOf: { [SYNC_HEAD]: ["rel0000000000", "abcdef0123000"] },
+    onMain: ["abcdef0123000"],
     extraPrs: {
       "104": {
         number: 104,
@@ -365,7 +368,7 @@ describe("landing-report", () => {
         comments: [
           {
             ...OWNER,
-            body: "Independent review summary at ffffffffff: revert only.",
+            body: formatMarker({ kind: "review", sha: "ffffffffff" }),
           },
         ],
       },
@@ -394,11 +397,11 @@ describe("landing-report", () => {
       ["0.30", "--private-out", "private.md", "--consumer-rows", "rows.md"],
       w.io,
     );
-    expect(r.err).toBe("no maintainer read required");
+    expect(r.err).toBe("nothing flagged");
     expect(r.code).toBe(0);
     expect(r.out).toContain("`release/0.30` → `main`");
     expect(r.out).toContain(
-      "- Main merged in by [#106](https://github.com/owner/repo/pull/106) at `m100000000` (main `main000000`): clean",
+      "- Main merged in by [#106](https://github.com/owner/repo/pull/106) at `m100000000` (main `abcdef0123`): clean",
     );
     // The sync is not one of the branch's own PRs.
     expect(r.out).not.toContain("- [#106]");
@@ -418,7 +421,7 @@ describe("landing-report", () => {
     expect(w.written["private.md"]).toContain("- high: 2");
 
     const asJson = run(["0.30", "--json"], w.io);
-    expect(JSON.parse(asJson.out).maintainerReadRequired).toBe(false);
+    expect(JSON.parse(asJson.out).anyFlagged).toBe(false);
     expect(asJson.out).not.toContain("SECRET-CONSUMER-ROW");
   });
 
@@ -426,7 +429,7 @@ describe("landing-report", () => {
     const review = [
       {
         ...OWNER,
-        body: `Independent review summary at ${SYNC_HEAD.slice(0, 10)}: the resolution keeps both sides.`,
+        body: `The resolution keeps both sides.\n\n${formatMarker({ kind: "review", sha: SYNC_HEAD.slice(0, 10) })}`,
       },
     ];
     // The body claims a clean merge; git says it conflicted.
@@ -473,19 +476,35 @@ describe("landing-report", () => {
     const r = run(["0.30"], notSync.io);
     expect(r.code).toBe(1);
     expect(r.err).toContain(
-      "\"Merge pull request #106 from owner/sync/0.30-main000000\": on the branch's first-parent line but not a PR's squash or a sync PR's merge",
+      "\"Merge pull request #106 from owner/sync/0.30-abcdef0123\": on the branch's first-parent line but not a PR's squash or a sync PR's merge",
     );
+    // Nor is one whose name (markers.mjs SYNC_BRANCH) is another minor's, a
+    // bare prefix, or carries another main commit than its second parent.
+    for (const headRefName of [
+      "sync/0.29-abcdef0123",
+      "sync/main",
+      "sync/0.30-0123456789",
+    ]) {
+      const other = run(
+        ["0.30"],
+        io(release({ ...syncPr("clean"), headRefName })).io,
+      );
+      expect(other.code).toBe(1);
+      expect(other.err).toContain(
+        "on the branch's first-parent line but not a PR's squash or a sync PR's merge",
+      );
+    }
   });
 
-  it("counts a review marker only from a trusted account, a member, on a comment not hidden", () => {
+  it("counts a review marker only from a member with write access, on a comment not hidden", () => {
     const head = "aaaaaaaaaa1111111111111111111111111111111";
-    const marker = `Independent review summary at ${head.slice(0, 10)}: no blocker.`;
-    const withComments = (comments: unknown[], env = {}) => {
+    const marker = formatMarker({ kind: "review", sha: head.slice(0, 10) });
+    const report = (comments: unknown[], writers?: string[]) => {
       const w = io({
         commits: [squash(101, "c1")],
         prs: [101],
         changed: ["packages/server/src/service/package/package.ts"],
-        env,
+        writers,
       });
       const view = w.io.gh;
       w.io.gh = (args: string[]) => {
@@ -495,117 +514,52 @@ describe("landing-report", () => {
         }
         return out;
       };
-      return w.io;
+      return run(["--patch", "0.29.3", "v0.29.2..abc1234"], w.io);
     };
+    expect(report([{ ...OWNER, body: marker }]).code).toBe(0);
     // A spoofed marker from an outsider.
-    const spoofed = run(
-      ["--patch", "0.29.3", "v0.29.2..abc1234"],
-      withComments([
-        {
-          author: { login: "mallory" },
-          authorAssociation: "NONE",
-          body: marker,
-        },
-      ]),
-    );
+    const spoofed = report([
+      { author: { login: "mallory" }, authorAssociation: "NONE", body: marker },
+    ]);
     expect(spoofed.code).toBe(1);
-    expect(spoofed.err).toContain(
-      '#101: no "Independent review summary at aaaaaaaaaa"',
+    expect(spoofed.err).toContain("#101: no passing review marker");
+    // A member's, but hidden.
+    expect(report([{ ...OWNER, isMinimized: true, body: marker }]).code).toBe(
+      1,
     );
-    // The owner's account, but hidden.
-    expect(
-      run(
-        ["--patch", "0.29.3", "v0.29.2..abc1234"],
-        withComments([{ ...OWNER, isMinimized: true, body: marker }]),
-      ).code,
-    ).toBe(1);
-    // The owner's login with an outside association (a renamed account, say).
-    expect(
-      run(
-        ["--patch", "0.29.3", "v0.29.2..abc1234"],
-        withComments([
-          {
-            author: { login: "kylenesbit" },
-            authorAssociation: "CONTRIBUTOR",
-            body: marker,
-          },
-        ]),
-      ).code,
-    ).toBe(1);
-    // An agent account counts only once named, by flag or environment.
+    // A member without write access.
     const agent = {
       author: { login: "factory-agent" },
       authorAssociation: "COLLABORATOR",
       body: marker,
     };
+    expect(report([agent]).code).toBe(1);
+    expect(report([agent], ["factory-agent"]).code).toBe(0);
+    // Write access with an outside association (a renamed account, say).
     expect(
-      run(["--patch", "0.29.3", "v0.29.2..abc1234"], withComments([agent]))
-        .code,
-    ).toBe(1);
-    expect(
-      run(
-        [
-          "--patch",
-          "0.29.3",
-          "v0.29.2..abc1234",
-          "--agent-account",
-          "factory-agent",
-        ],
-        withComments([agent]),
+      report(
+        [{ ...agent, authorAssociation: "CONTRIBUTOR" }],
+        ["factory-agent"],
       ).code,
-    ).toBe(0);
-    expect(
-      run(
-        ["--patch", "0.29.3", "v0.29.2..abc1234"],
-        withComments([agent], {
-          LANDING_REPORT_AGENT_ACCOUNTS: "other, factory-agent",
-        }),
-      ).code,
-    ).toBe(0);
-  });
-
-  it("reads the owner accounts from the flag, the environment, or the repository's admins", () => {
-    const head = "aaaaaaaaaa1111111111111111111111111111111";
-    const marker = `Independent review summary at ${head.slice(0, 10)}: no blocker.`;
-    const by = (login: string) => ({
-      author: { login },
-      authorAssociation: "MEMBER",
-      body: marker,
-    });
-    const report = (extra: Partial<World>, args: string[] = []) => {
-      const w = io({
-        commits: [squash(101, "c1")],
-        prs: [101],
-        changed: ["packages/server/src/service/package/package.ts"],
-        ...extra,
-      });
-      const view = w.io.gh;
-      w.io.gh = (a: string[]) => {
-        const out = view(a);
-        return a[0] === "pr" && a[1] === "view"
-          ? JSON.stringify({ ...JSON.parse(out), comments: [by("admin-two")] })
-          : out;
-      };
-      return run(["--patch", "0.29.3", "v0.29.2..abc1234", ...args], w.io).code;
-    };
-    expect(report({ admins: ["kylenesbit", "admin-two"] })).toBe(0);
-    expect(report({ admins: ["kylenesbit"] })).toBe(1);
-    // Unreadable admins: only the default owner counts.
-    expect(report({ admins: null })).toBe(1);
-    expect(
-      report({
-        admins: null,
-        env: { LANDING_REPORT_OWNER_ACCOUNTS: "admin-two" },
-      }),
-    ).toBe(0);
-    // A flag replaces the admins.
-    expect(
-      report({ admins: ["admin-two"] }, ["--owner-account", "kylenesbit"]),
     ).toBe(1);
+    // A newer fail at the same head overrides an earlier pass.
+    expect(
+      report([
+        { ...OWNER, body: marker },
+        {
+          ...OWNER,
+          body: formatMarker({
+            kind: "review",
+            verdict: "fail",
+            sha: head.slice(0, 10),
+          }),
+        },
+      ]).err,
+    ).toContain("(the newest says fail)");
   });
 
   it("with the agent Apps on, trusts identities.mjs: a maintainer by user id or the reviewer App's bot", () => {
-    const marker = "Independent review summary at aaaaaaaaaa: no blocker.";
+    const marker = formatMarker({ kind: "review", sha: "aaaaaaaaaa" });
     const report = (author: unknown) =>
       run(
         ["--patch", "0.29.3", "v0.29.2..abc1234"],

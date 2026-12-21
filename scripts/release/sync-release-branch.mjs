@@ -28,13 +28,14 @@
 //
 // `--version` defaults to the newest `v*` tag on `origin/main`. `--dry-run`
 // reports whether the merge is clean (`git merge-tree`) and changes nothing.
-// The working tree must be clean to start. merge-when-green.mjs merges a
-// `sync/` PR with `--merge`, never `--squash`.
+// The working tree must be clean to start. merge-when-green.mjs merges a sync
+// PR (markers.mjs SYNC_BRANCH) with `--merge`, never `--squash`.
 
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { syncBranchName } from "./markers.mjs";
 import { MIGRATIONS_PATH, run as renumber } from "./renumber-migrations.mjs";
 
 export const CLEAN = "clean merge, no review needed";
@@ -187,7 +188,7 @@ export function run(argv, io) {
           "v*",
           "origin/main",
         ).replace(/^v/, "");
-      const branch = `sync/${opts.minor}-${mainSha.slice(0, 10)}`;
+      const branch = syncBranchName(opts.minor, mainSha);
       if (opts.dryRun) {
         const r = io.sh("git", [
           "merge-tree",

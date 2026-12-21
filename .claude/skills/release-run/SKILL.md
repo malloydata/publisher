@@ -171,6 +171,14 @@ Its files and lease are set in the process doc's
   commit of at least 10 characters), and its `release` step depends on it. The release is that
   commit, not the newest marked one. A patch releases when its gates are green on the pinned commit, the maintainer read is recorded, and the release is announced on #2227. Then a repository admin lifts `hold-release` and dispatches `release.yml` with `task=release` and `commit=<that sha>`, with no waiting window; the hold goes back on as soon as the release is confirmed. `release.yml` has no schedule, so nothing releases without that dispatch. The plan refuses a commit off `main`'s line since the
   last release or without the three gate marks. Later merges ride the next patch or minor.
+- Before the maintainer's read of a patch, `landing-report.mjs --patch <version> <prev-tag>..<sha>`
+  runs on the pinned commit: exit 1 lists gaps to close, exit 3 what the read covers, exit 0 that
+  nothing is flagged. Record its output link in the `gates-on-main` step's evidence.
+- A patch ledger ends with a `sync-release-branch` step when a minor's release branch is open,
+  depending on the patch's last confirm step:
+  `{ "id": "sync-release-branch", "dependsOn": ["release"], "inputs": { "minor": "0.30" }, "doneCheck": "PR merging main into release/0.30 open; clean, or its resolutions reviewed", ... }`.
+  It runs `sync-release-branch.mjs <minor>` and is done with `--pr <n>`; `ledger.mjs validate`
+  refuses a done one without `outputs.pr`.
 - A minor's ledger has the same step shape. At the top level it has `plan` naming
   `docs/plans/<minor>-plan.md` and CI-minute and concurrent-agent caps, in place of `previous` and
   `patchGates`. Its `train` field belongs to the retired merge train (0.28.0) and is left out from
@@ -237,7 +245,8 @@ job over those files and the open gaps list, then record it with `--record <area
   turned it green first. It never reverts a red it cannot bound (a platform failure the earlier
   merges never ran): it opens a `branch-fix` issue and exits 1, as at the 3-hour backstop; then ask
   the maintainer (docs/release-process.md, "The branch watcher").
-- A patch lands on `main`: sync `main` into each open release branch, as a PR from a
+- A patch lands on `main`: sync `main` into each open release branch with the patch's
+  `sync-release-branch` step (`scripts/release/sync-release-branch.mjs <minor>`), a PR from a
   `sync/<minor>-<first 10 of main's sha>` branch whose head merges that commit into the branch
   (conflicts resolved there), merged with `merge-when-green.mjs --base release/<minor>`, which makes
   it a merge commit when the head has that shape. Its review covers the difference from a clean merge

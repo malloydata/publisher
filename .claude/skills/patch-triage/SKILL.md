@@ -122,7 +122,12 @@ acceptance belongs to the community usher, a separate agent, not to you.
    window, and the hold goes back on as soon as the release is confirmed. `release.yml` has no
    schedule, so nothing releases without that dispatch, and a dispatch naming a commit fails while
    the hold is on. Record the pinned commit's sha as the `outputs.commit` of the ledger's
-   `gates-on-main` step ([patch flow](../../../docs/release-process.md#the-patch-flow)). If someone
+   `gates-on-main` step ([patch flow](../../../docs/release-process.md#the-patch-flow)). Before the
+   maintainer's read, run
+   `node scripts/release/landing-report.mjs --patch <version> <prev-tag>..<sha>` on that commit and
+   post its output on the "Next release" issue. Exit 1: close the gaps it lists first. Exit 3: the
+   read covers what it flags. Exit 0: nothing is flagged. Either way the read is recorded as the
+   maintainer's `Maintainer read (<date>): read at head <sha10>` naming that commit. If someone
    objects before the dispatch, do not release, and stop.
 6. **Confirm.** The rollout checks for the fixed issues run as for a minor. When they pass, hand
    each issue to the rollout agent, which closes it with a link to the release and tells the
@@ -132,7 +137,7 @@ acceptance belongs to the community usher, a separate agent, not to you.
    opens a PR marked "clean merge, no review needed". On a conflict (exit 4) resolve the files it
    lists, stage them, run it again with `--finish`, and get one independent review of the
    resolutions on that PR. The PR is merged as a merge commit, never squashed
-   (`merge-when-green.mjs` does so for a `sync/` head). Record the PR with `ledger.mjs done sync-release-branch --pr <n>`
+   (`merge-when-green.mjs` does so for a pure merge of `main` on a `sync/<minor>-<sha10>` head). Record the PR with `ledger.mjs done sync-release-branch --pr <n>`
    ([the patch flow](../../../docs/release-process.md#the-patch-flow)).
 
 ### Limits

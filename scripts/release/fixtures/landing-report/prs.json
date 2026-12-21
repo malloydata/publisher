@@ -12,7 +12,7 @@
     "labels": [],
     "comments": [
       {
-        "body": "Independent review summary at aaaaaaaaaa: no blocker.\n\nLocal checks:\n- bun run test:drift: pass\n- bun test ./src/service/package: 212 pass\n\nDone.",
+        "body": "Review of the head: no blocker.\n\n<!-- review: pass @aaaaaaaaaa tier: low checks: drift=pass,typecheck=pass,spec:packages/server/src/service/package=pass -->",
         "url": "https://github.com/malloydata/publisher/pull/101#c1",
         "author": {
           "login": "kylenesbit"
@@ -35,7 +35,7 @@
     "labels": [],
     "comments": [
       {
-        "body": "Independent review summary at bbbbbbbbbb: no blocker.\n\nLocal checks:\n- bun test ./src/routes: pass",
+        "body": "<!-- review: pass @bbbbbbbbbb tier: high checks: drift=pass,spec:packages/server/src/routes=pass -->",
         "url": "https://github.com/malloydata/publisher/pull/102#c1",
         "author": {
           "login": "kylenesbit"
@@ -44,7 +44,7 @@
         "isMinimized": false
       },
       {
-        "body": "Security review at bbbbbbbbbb: the guard still refuses a missing role.",
+        "body": "The guard still refuses a missing role.\n\n<!-- security-review: pass @bbbbbbbbbb -->",
         "url": "https://github.com/malloydata/publisher/pull/102#c2",
         "author": {
           "login": "kylenesbit"
@@ -67,7 +67,7 @@
     "labels": [],
     "comments": [
       {
-        "body": "Independent review summary at cccccccccc: no blocker.",
+        "body": "<!-- review: pass @cccccccccc tier: medium checks: drift=pass -->",
         "url": "https://github.com/malloydata/publisher/pull/103#c1",
         "author": {
           "login": "kylenesbit"

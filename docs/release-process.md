@@ -211,6 +211,14 @@ release (section 3).
    `gh workflow run hammer-nightly.yml --ref release/<minor>` (the hammer's scenario suite; the
    gates' upgrade check runs only its upgrade scenario).
 
+**Migration numbers are assigned at merge.** Authors keep writing the next number they see, so two
+PRs can both add `0034`. The merging agent runs `node scripts/release/renumber-migrations.mjs` after
+each merge into the release branch (default base: the commit before the merge), and with `--base
+origin/main` after `main` is merged in. It renumbers the migrations the base does not hold to
+follow the base's highest, updating each file's `id`, its name, `index.ts` and `checksums.ts`, and
+refuses to move one a `v*` tag holds. Its `--check` form runs in `bun run test:drift`, so a shared or
+skipped number fails locally and in the lint job.
+
 **The `release-branches` ruleset** (id 30069080, on `refs/heads/release/*`) requires the `DCO` check
 only. Its other required checks (`Lint and check formatting`, `npx test`, `Typecheck`,
 `Cross Platform Tests / Platform: (ubuntu-latest)`, `Docker smoke test`,
@@ -447,7 +455,8 @@ Runners are shared by every PR, `main` and the gates, so CI spends them only on 
 ### For PR authors
 
 - Open the PR against `release/<minor>`, not `main`, unless it is a patch.
-- Reserve your store migration number in the plan before you write the migration.
+- Give a new store migration the next number you see. It is settled when the PR merges
+  ([section 2](#2-build-the-release-branch)).
 - Add upgrade rows under the existing sections of the release's upgrade guide. Never create the
   file.
 - Keep a PR as a draft until its full review is done. A draft into `main` runs the quick tier
@@ -518,6 +527,29 @@ once, as the review of the PR that lands it on `main`.
    merge queue, which the admin flag bypasses on purpose, since the queue would squash the whole
    minor into one commit. The release gates run on `main`'s new head; the maintainer lifts the hold
    and dispatches the release with `-f commit=<the landing's sha>` to cut the minor. The release branch is kept afterwards (its ruleset forbids deleting it).
+
+**The landing report.** `node scripts/release/landing-report.mjs <minor>` builds the landing PR's
+body for `release/<minor>` into `main` from GitHub and git; `--patch <version> <prev-tag>..<commit>`
+builds the same report for a patch on `main`. It opens with **Flagged for the maintainer**:
+[security-path](#security-paths) changes (`security-paths.mjs`), annotation- and API-surface changes
+(the `.github/CODEOWNERS` patterns), migrations, changes under `.github/`, and named exceptions
+(from `--exception`, and the ledger's `waivers` with `--ledger`). The maintainer reads that section
+rather than every diff. Then come the PRs (security-path, then surface, then the rest, each with its
+review marker's verdict, tier and checks), reverts, fix-forwards and sync merges, migrations with
+their final numbers, changesets and upgrade rows, and the CI runs and gate marks on the tip. It reads
+the merge guard's markers (`markers.mjs`), from the same authors: a PR needs a passing
+`<!-- review: … -->` marker naming its merged head, and a security-path PR a passing
+`<!-- security-review: … -->` one. A sync merge is recognised by its `sync/<minor>-<main sha10>` name
+for this branch's minor and its shape (one commit of its own, a merge whose second parent is that
+main commit), and is clean when `git merge-tree` of its two parents gives its tree, the same check
+`merge-when-green.mjs` makes before it exempts one; the PR body is never read for this. A clean sync
+needs no review; any other needs a passing review marker at its head. The report exits 1 listing the
+gaps (a PR without its markers, a sync with an unreviewed resolution, a first-parent commit that is
+neither a PR's squash nor a sync's merge, a commit without a DCO sign-off, a tip whose latest CI is
+not green, a gate mark missing or failing); otherwise 3 (`flagged for the maintainer`) when anything
+is flagged and 0 (`nothing flagged`) when nothing is. The output is public. `--private-out <path>`
+writes a private appendix, the consumer rows (`--consumer-rows <path>`) and scan counts, to a local
+file only, never to GitHub.
 
 The rules that keep this safe:
 
@@ -643,7 +675,12 @@ once, labels the issue `needs-info`, and closes it after 14 days without a reply
    release, or that lacks the three gate marks (unless `skip_gates`); a dispatch while `hold-release`
    is set, or while an older tagged release is unfinished, fails rather than releasing something
    else. The patch's notes and version count only the changes up to that commit, and a later merge
-   waits for the next patch or minor.
+   waits for the next patch or minor. Before the maintainer's read, the agent runs
+   `node scripts/release/landing-report.mjs --patch <version> <prev-tag>..<sha>` on that commit and
+   posts its output on the "Next release" issue. Exit 1 means a gap to close first; exit 3 lists
+   what is flagged for the read to cover; exit 0 means nothing is flagged. The read is recorded
+   either way, as the maintainer's comment `Maintainer read (<date>): read at head <sha10>` naming
+   that commit (`maintainerLine` in `markers.mjs`).
 5. **Confirm.** The rollout checks for the fixed issues run as for a minor. When they pass, the
    patch agent hands each issue to the rollout agent, which closes it with a link to the release and
    tells the reporter.
@@ -657,7 +694,13 @@ merge main (<patch version>) into release/<minor>`. A clean merge's PR is marked
    review needed". On a conflict the script stops (exit 4) and leaves the conflicted merge in the
    working tree; the agent resolves and stages it and runs the script again with `--finish`, and
    that PR lists the resolved files, marked "independent review of the resolutions required". The
-   step is done with the PR's number (`ledger.mjs done sync-release-branch --pr <n>`).
+   step is done with the PR's number (`ledger.mjs done sync-release-branch --pr <n>`). The script
+   refuses to start while the repository's `allow_merge_commit` setting is off, and its branch has
+   no upstream. A fix to a sync goes in the merge commit itself, amended before the first push
+   (`git commit --amend --no-edit`), then `git push origin HEAD:refs/heads/<branch>`: a second
+   commit makes the PR something other than a merge of `main`, so it is reviewed and squashed like
+   any PR. A renumber also makes the head differ from the clean merge, so that PR is reviewed like a
+   resolution.
 7. **Review the process.** If the patch hit friction, the agent runs the
    [process review](#process-review) before the next patch starts.
 
@@ -713,7 +756,7 @@ in and into which release. Labelling and the review request are automatic
 
 Two agents work around it, and neither decides it. The triage agent does the intake (section 6).
 The community usher, a separate agent, does the process work after acceptance: the changeset, the
-upgrade row, a migration-number reservation, extra tests, docs, and the comment naming the release
+upgrade row, extra tests, docs, and the comment naming the release
 that carries the change. Accepted contributions then go into the minor's release branch or ship in
 a patch like any other PR. No agent merges a community PR without the reviewer's acceptance, or runs a fork's code
 with secrets.
