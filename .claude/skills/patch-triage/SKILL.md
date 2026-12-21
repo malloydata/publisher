@@ -35,6 +35,9 @@ Run over issues and PRs opened or updated since the last run.
      an unawaited promise), and say it on the issue with the evidence.
    - **Hand it to the patch agent ahead of every other patch**, with the stress command. A flake on
      a security path is never quarantined, so it is the most urgent of these.
+   - A quarantine PR whose body says **Needs a security review** waits for the maintainer: never
+     post `Security-review: approved` yourself (#2933). After the maintainer approves, they rerun
+     the failed `Release` check with the command it printed.
    - If it does not reproduce in 50 runs, say so with the command, and leave it open: the next
      sighting (`bun scripts/ci/flake.mjs sighting …`) adds evidence, and a second within 7 days
      quarantines it.

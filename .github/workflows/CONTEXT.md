@@ -114,7 +114,12 @@ A test flakes when it fails and then passes on a rerun of the same commit. The s
    `HUB_MODULES` (`errors.ts`, `logger.ts` and the like) can be quarantined only with a comment
    reading `Security-review: approved` from a security reviewer on the quarantine PR, which says
    so; the `Release` check (`scripts/ci/quarantine-review.mjs`) refuses the PR until then, and
-   again in the merge queue. A comment does not rerun the check: rerun it after approving.
+   again in the merge queue. A comment does not rerun the check, and there is deliberately no
+   `issue_comment` trigger, which would run privileged on the default branch: after approving, the
+   approver reruns the failed check with `gh run rerun <run id> --failed`, the command its failure
+   message prints. Until agent identities land (#2933), agents and the maintainer share one
+   account, so the code cannot tell who approved: only the maintainer's own session posts
+   `Security-review: approved`, as with maintainer approval comments, never an agent.
 4. **Quarantine plus the overnight fix.** The fix PR follows red first (the spec flaking at its base
    under a stress run, passing every run at its head) and runs
    `bun scripts/ci/flake.mjs release <issue>`, which takes the issue off the entry in the fix's own

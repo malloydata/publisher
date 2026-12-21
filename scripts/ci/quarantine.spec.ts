@@ -278,6 +278,17 @@ describe("security tests are never quarantined", () => {
     expect(
       approves([by("kylenesbit", "Read it.\nSecurity-review: approved\n")]),
     ).toBe(true);
+    // A bot author never approves its own PR.
+    const bot = { login: "kylenesbit", type: "Bot" };
+    expect(approves([by("kylenesbit", "Security-review: approved")], bot)).toBe(
+      false,
+    );
+    expect(
+      approves([by("kylenesbit", "Security-review: approved")], {
+        login: "kylenesbit",
+        type: "User",
+      }),
+    ).toBe(true);
   });
 
   it("keeps the keywords and hubs in one place", () => {

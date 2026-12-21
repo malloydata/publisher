@@ -487,7 +487,10 @@ Most of the cost was in waiting and in re-running work nobody needed.
   daily triage agent fixes every open `ci:flake` issue first, overnight. A second sighting within 7
   days labels the issue `bug` and opens a PR that quarantines the spec, owned by `patch-agent` and
   expiring 7 days out: it still runs and reports, but no longer fails required CI, while the fix
-  lands. A spec on a security path is never quarantined; it stays blocking and is fixed first. On
+  lands. A security test is never quarantined; it stays blocking and is fixed first. A spec that
+  imports a security-path module is quarantined only after a `Security-review: approved` comment,
+  which until #2933 only the maintainer's own session posts; the approver then reruns the failed
+  `Release` check (`gh run rerun <run id> --failed`). On
   expiry the spec blocks again and the drift tier fails naming the issue, so quarantine is the
   backstop, not the plan. The fix PR runs `flake.mjs release <issue>`
   ([Flake quarantine](../.github/workflows/CONTEXT.md#flake-quarantine)).

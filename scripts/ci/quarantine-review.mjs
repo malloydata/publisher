@@ -15,7 +15,7 @@
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { repo } from "../release/github.mjs";
+import { repo, request } from "../release/github.mjs";
 import { backstopReason } from "./flake-security.mjs";
 import {
   paginate,
@@ -47,11 +47,27 @@ export function needingReview(files, before, root = REPO_ROOT) {
     .filter((f) => f.reason);
 }
 
-/** Whether a comment or review body from a reviewer approves. */
-export function approves(items, reviewers = SECURITY_REVIEWERS) {
+/** Whether a GitHub user is an App or bot identity. */
+function isBot(user) {
+  return user?.type === "Bot" || /\[bot\]$/.test(user?.login ?? "");
+}
+
+/**
+ * Whether a comment or review body from a reviewer approves. The PR's
+ * author never approves its own PR when the author is an App or bot.
+ *
+ * TODO(#2933): until identities land, agents and the maintainer share one
+ * account, so an agent-authored PR cannot be told apart in code; the interim
+ * rule (CONTEXT.md, Flake quarantine) is that only the maintainer's own
+ * session posts the approval. Once they land, require the approval from a
+ * maintainer id or the reviewer identity, never the author identity.
+ */
+export function approves(items, author = null, reviewers = SECURITY_REVIEWERS) {
+  const excluded = isBot(author) ? author.login : null;
   return items.some(
     (c) =>
       reviewers.includes(c.user?.login) &&
+      c.user?.login !== excluded &&
       (c.body ?? "")
         .split(/\r?\n/)
         .some((line) => line.trim() === SECURITY_REVIEW_LINE),
@@ -77,6 +93,7 @@ if (import.meta.main) {
       console.log("quarantine-review: no new entry needs a security review");
     } else {
       const R = repo();
+      const pull = await request("GET", `/repos/${R}/pulls/${values.pr}`);
       const items = [
         ...(await paginate(`/repos/${R}/issues/${values.pr}/comments`)),
         ...(await paginate(`/repos/${R}/pulls/${values.pr}/reviews`)),
@@ -84,9 +101,10 @@ if (import.meta.main) {
       for (const p of pending) {
         console.log(`quarantine-review: ${p.path} ${p.reason}`);
       }
-      if (!approves(items)) {
+      if (!approves(items, pull.user)) {
+        const rerun = `gh run rerun ${process.env.GITHUB_RUN_ID ?? "<run id>"} --failed`;
         console.error(
-          `::error::A new quarantine entry imports a security-path module. It needs a comment reading "${SECURITY_REVIEW_LINE}" from a security reviewer (${SECURITY_REVIEWERS.join(", ")}) on #${values.pr}.`,
+          `::error::A new quarantine entry imports a security-path module. It needs a comment reading "${SECURITY_REVIEW_LINE}" from a security reviewer (${SECURITY_REVIEWERS.join(", ")}) on #${values.pr}. A comment does not rerun this check: after approving, run \`${rerun}\`.`,
         );
         process.exit(1);
       }
