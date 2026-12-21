@@ -155,7 +155,8 @@ components:
           description: >-
             `<file>:<source>`, resolved inside `sources.dir`; or `builtin:<name>`, one of the child's own sources (`stripe`,
             `github` or `url`, or one an installed package registers under the entry-point group `malloy_publisher.dlt_sources`),
-            which `sources.dir` never shadows. An unknown or path-like name, a source whose module will not import, and a
+            which `sources.dir` never shadows. An unknown or path-like name, a source whose module will not import, a
+            manifest the runner cannot derive (a source function parameter dlt never reads from config, a malformed `MANIFEST`), and a
             registry fault (a name defined twice, a name outside `[a-z][a-z0-9_]*`, an editable install, an install with
             no `RECORD` rows, a source module its `RECORD` does not list, unreadable distribution metadata, a distribution installed more
             than once that declares a source) fail the run `source-unavailable` (draft, see `ChildCode`) before any stream is planned. The host enforces the grammar before a run: `builtin:<name>`
@@ -347,7 +348,7 @@ components:
         change it) to ingest-config-rejected, and credential-rejected, source-error, stream-unknown and type-mismatch to
         ingest-credential-rejected, ingest-source-error, ingest-stream-unknown and ingest-type-mismatch,
         source-unavailable (draft, pending Nathan's hand review: the runner cannot provide the source, as a name it lacks,
-        a registry fault, or a module that will not import) to ingest-source-unavailable, retryable,
+        a registry fault, a manifest it cannot derive, or a module that will not import) to ingest-source-unavailable, retryable,
         staging-full to ingest-staging-full and stream-too-large (the stream's data, or the memory to read it, is
         past what one run takes; deterministic, so a retry will not change it) to ingest-stream-too-large; any other to
         ingest-source-error. Codes the host decides itself

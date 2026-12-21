@@ -771,7 +771,7 @@ def builtin_manifest() -> dict[str, Any]:
     for name, origin in sorted(registry.items()):
         module, attribute = load_origin(origin)
         distribution = {"distribution": {"name": origin.distribution[0], "version": origin.distribution[1]}} if origin.distribution else {}
-        builtins.append({"name": name, "codeVersion": code_version(origin), **distribution, **derive_manifest(getattr(module, attribute), getattr(module, "MANIFEST", None), origin.describe())})
+        builtins.append({"name": name, "codeVersion": code_version(origin), **distribution, **module_manifest(module, attribute, origin.describe())})
     return {"schema": MANIFEST_SCHEMA, "builtins": builtins}
 
 
@@ -779,6 +779,20 @@ MANIFEST_TYPES = {"string": str, "object": dict, "boolean": bool, "integer": int
 # What a module's `MANIFEST` may hold, the rest being derived from the source function; a secret carries no rule, and `type` and `required` are the signature's.
 MANIFEST_KEYS = frozenset({"settings", "atLeastOne", "streams"})
 MANIFEST_RULE_KEYS = frozenset({"enum", "pattern", "maxLength", "minimum", "properties", "additionalProperties"})
+
+
+def shape_fault(entry: Any) -> str | None:
+    """What is malformed in a manifest entry or a module's `MANIFEST`, whichever of `settings`, `secrets`, `atLeastOne` and `streams` it holds: the one shape rule for a derived manifest, a module's own and an older one `--against`."""
+    if not isinstance(entry, dict):
+        return "it is not an object"
+    for side in ("settings", "secrets"):
+        if side in entry and not (isinstance(entry[side], dict) and all(isinstance(rule, dict) for rule in entry[side].values())):
+            return f"{side} is not an object of objects"
+    if "atLeastOne" in entry and not (isinstance(entry["atLeastOne"], list) and all(isinstance(group, list) and group and all(isinstance(member, str) for member in group) for group in entry["atLeastOne"])):
+        return "atLeastOne is not a list of non-empty lists of strings"
+    if "streams" in entry and not (isinstance(entry["streams"], list) and all(isinstance(stream, dict) and isinstance(stream.get("name"), str) for stream in entry["streams"])):
+        return "streams is not a list of objects with a name"
+    return None
 
 
 class Field(NamedTuple):
@@ -834,9 +848,9 @@ def derive_manifest(function: Any, declared: Any, where: str) -> dict[str, Any]:
     declared = {} if declared is None else declared
     if not isinstance(declared, dict) or set(declared) - MANIFEST_KEYS:
         raise refuse(f"MANIFEST holds only {', '.join(sorted(MANIFEST_KEYS))}: a secret and each parameter's required flag and type come from the signature")
+    if fault := shape_fault(declared):
+        raise refuse(f"MANIFEST is malformed: {fault}")
     rules, groups, streams = declared.get("settings", {}), declared.get("atLeastOne", []), declared.get("streams", [])
-    if not (isinstance(rules, dict) and isinstance(groups, list) and isinstance(streams, list) and all(isinstance(g, list) and all(isinstance(m, str) for m in g) for g in groups)):
-        raise refuse("MANIFEST is malformed")
     fields = source_fields(function, where)
     grouped = {member.partition(".")[2] for group in groups for member in group}
     settings: dict[str, Any] = {}
@@ -855,12 +869,19 @@ def derive_manifest(function: Any, declared: Any, where: str) -> dict[str, Any]:
         side, _, key = member.partition(".")
         if side not in ("settings", "secrets") or key not in fields:
             raise refuse(f"atLeastOne names {member!r}, which is not settings or secrets and a parameter of the source function")
+        if side == "settings" and fields[key].secret:
+            raise refuse(f"atLeastOne names {member!r}, but {key!r} is a secret, which a sync may not send as a setting")
         (settings if side == "settings" else secrets).setdefault(key, setting(key) if side == "settings" else {"required": False})
     for key, rule in rules.items():
         if key not in settings or not isinstance(rule, dict) or set(rule) - MANIFEST_RULE_KEYS:
             raise refuse(f"MANIFEST.settings.{key} must be a rule ({', '.join(sorted(MANIFEST_RULE_KEYS))}) for a parameter the source function reads as a setting")
         settings[key] = {**settings[key], **rule}
     return {"settings": settings, "secrets": secrets, **({"atLeastOne": groups} if groups else {}), "streams": streams}
+
+
+def module_manifest(module: Any, attribute: str, where: str) -> dict[str, Any]:
+    """The manifest derived from a source's function and its module's optional `MANIFEST`."""
+    return derive_manifest(getattr(module, attribute), getattr(module, "MANIFEST", None), where)
 
 
 def rule_breach(rule: Mapping[str, Any], value: Any, path: str) -> str | None:
@@ -1889,11 +1910,12 @@ def warn(message: str) -> None:
 RUN_SECRETS: dict[str, Any] = {}  # the secrets of the source `run` is running, so even an unexpected failure is printed without them
 
 
-def collect_secrets() -> Callable[[Any, str], None]:
-    """Empties `RUN_SECRETS` and returns the hook that fills it with the source function's secrets as it is imported, before it is called."""
+def collect_secrets(source: str) -> Callable[[Any, str], None]:
+    """Empties `RUN_SECRETS` and returns the hook that refuses a source `sync` would refuse at derivation, then fills it with the source function's secrets as it is imported, before it is called."""
     RUN_SECRETS.clear()
 
     def collect(module: Any, attribute: str) -> None:
+        module_manifest(module, attribute, source)  # a source whose secrets dlt cannot see would otherwise run unredacted
         RUN_SECRETS.update(dlt_secrets(module, attribute))
 
     return collect
@@ -1990,7 +2012,7 @@ def plan_stream(
 
 def check_run_manifest(module: Any, attribute: str, run: ChildRun) -> None:
     """The run's settings and secrets against the manifest derived from its source function and its module's `MANIFEST`, before the source is built."""
-    check_manifest(derive_manifest(getattr(module, attribute), getattr(module, "MANIFEST", None), run.source), run.settings, run.secrets)
+    check_manifest(module_manifest(module, attribute, run.source), run.settings, run.secrets)
 
 
 def open_source(run: ChildRun, normalize: Callable[[str], str]) -> Opened:
@@ -2324,7 +2346,7 @@ def check_command(args: argparse.Namespace) -> int:
         run = ChildRun(start.now, args.network, False, start.source, {}, RUN_SECRETS, start.sources_dir, str(workdir / "staged"), CHECK_MAX_BYTES, ())
         apply_network(run.network, network_notice())
         normalize = snake_case()
-        found, _ = open_author_source(run, start.source, start.sources_dir, collect_secrets())  # a source reads its settings from dlt's config, so there are none to give its settings check
+        found, _ = open_author_source(run, start.source, start.sources_dir, collect_secrets(start.source))  # a source reads its settings from dlt's config, so there are none to give its settings check
         opened = plan_streams(found, args, given, normalize, "check")
         budget = Budget(run.max_bytes, scratch=workdir / "scratch", local=True)
         STAGING_BUDGET = budget
@@ -3025,7 +3047,7 @@ def run_command(args: argparse.Namespace) -> int:
         apply_network(args.network, network_notice(), exempt)
         secrets = RUN_SECRETS
         reader = ChildRun(now, args.network, False, source, {}, {}, sources_dir, "", RUN_MAX_BYTES, ())
-        found, _ = open_author_source(reader, source, sources_dir, collect_secrets())
+        found, _ = open_author_source(reader, source, sources_dir, collect_secrets(source))
         normalize = snake_case()
         sync = normalize(args.sync or found.name)
         if sync != (args.sync or found.name):
@@ -3188,19 +3210,29 @@ def against_command(source: str, out: TextIO) -> int:
         older = json.loads(sys.stdin.read() if source == "-" else Path(source).read_text(encoding="utf-8"))
         if not isinstance(older, dict) or older.get("schema") != MANIFEST_SCHEMA:
             raise ValueError(f"its schema is not {MANIFEST_SCHEMA}, the only one this runner knows")
-        older_names = [entry["name"] for entry in older["builtins"]]
-        if len(set(older_names)) != len(older_names):
+        entries = older.get("builtins")
+        if not (isinstance(entries, list) and all(isinstance(entry, dict) and isinstance(entry.get("name"), str) for entry in entries)):
+            raise ValueError("builtins is not a list of objects with a name")
+        for entry in entries:
+            if fault := shape_fault(entry):
+                raise ValueError(f"{entry['name']}: {fault}")
+        if len({entry["name"] for entry in entries}) != len(entries):
             raise ValueError("a source is listed twice")
-    except (OSError, ValueError, KeyError, TypeError) as error:
+    except (OSError, ValueError) as error:
         fail(f"cannot read the older manifest: {first_line(error)}", "give the output of `dlt_sync.py manifest`, from the file or on stdin")
         return 2
     try:
-        breaks = manifest_breaks(older, builtin_manifest())
+        current = builtin_manifest()
     except Refusal as refusal:  # a fault of this environment is no break
         fail(f"cannot build the current manifest: {refusal}", refusal.fix)
         return 2
-    except (KeyError, TypeError, AttributeError) as error:
-        fail(f"cannot compare: the older manifest is malformed ({type(error).__name__}: {first_line(error)})", "give the output of `dlt_sync.py manifest`")
+    except Exception as error:  # noqa: BLE001 - any failure to build is no break either
+        fail(f"cannot build the current manifest: {type(error).__name__}: {first_line(error)}", "run `dlt_sync.py manifest` to see it")
+        return 2
+    try:
+        breaks = manifest_breaks(older, current)
+    except Exception as error:  # noqa: BLE001 - the 1 exit is for a break found, never a comparison that failed
+        fail(f"cannot compare: {type(error).__name__}: {first_line(error)}", "give the output of `dlt_sync.py manifest`")
         return 2
     out.write("".join(f"{line}\n" for line in breaks))
     out.flush()

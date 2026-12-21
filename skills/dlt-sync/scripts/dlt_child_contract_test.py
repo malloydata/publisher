@@ -102,7 +102,7 @@ class Rejected(Exception):
 
 
 @dlt.source(name="boom")
-def boom(token: str = ""):
+def boom(token: str = dlt.secrets.value):
     @dlt.resource(name="things", write_disposition="replace")
     def things():
         error = Rejected(f"the api said no to {token}")
@@ -740,7 +740,7 @@ class ChildContractTests(unittest.TestCase):
         self.assertEqual(events[-1], {"type": "finished", "outcome": "done"})
 
     def test_a_credential_the_source_rejects_is_reported_by_code_and_the_secret_goes_nowhere(self):
-        run = self.run_input(source="boom.py:boom", streams=[self.stream("things")])
+        run = self.run_input(source="boom.py:boom", streams=[self.stream("things")], secrets={"token": "SEKRET-VALUE"})
         events, stderr = self.run_to_end(run)
         failure = events[-2]
         self.assertEqual((failure["type"], failure["code"]), ("stream_failed", "credential-rejected"))
@@ -1500,6 +1500,28 @@ class ChildContractTests(unittest.TestCase):
         self.assertEqual(events[-1], {"type": "finished", "outcome": "done"}, stderr)
         self.assertTrue(marker.exists())
 
+    def test_a_file_source_is_checked_too_an_undeclared_setting_or_secret_is_refused_before_it_is_built(self):
+        marker = self.root / "file-source-ran"
+        (self.sources / "marked.py").write_text(
+            "import dlt\n\n@dlt.source(name='marked')\ndef marked(owner: str = dlt.config.value):\n"
+            f"    open({str(marker)!r}, 'w').close()\n\n"
+            "    @dlt.resource(name='rows', write_disposition='replace')\n    def rows():\n        yield {'id': 1}\n\n    return rows\n"
+        )
+        probe = lambda settings, secrets: self.run_to_end(self.run_input(source="marked.py:marked", settings=settings, secrets=secrets, streams=[self.stream("rows")], planOnly=True))
+        for settings, secrets, code, named in (
+            ({"owner": "octo", "extra": "x"}, {}, "config-rejected", "settings.extra"),
+            ({"owner": "octo"}, {"extra": "SEKRET-VALUE"}, "credential-rejected", "secrets.extra"),
+        ):
+            with self.subTest(code=code):
+                events, stderr = probe(settings, secrets)
+                self.assertEqual((events[-1]["outcome"], events[-1]["code"]), ("failed", code), stderr)
+                self.assertIn(named, stderr)
+                self.assertNotIn("SEKRET-VALUE", stderr)
+                self.assertFalse(marker.exists(), "the source was built")
+        events, stderr = probe({"owner": "octo"}, {})
+        self.assertEqual(events[-1], {"type": "finished", "outcome": "done"}, stderr)
+        self.assertTrue(marker.exists())
+
     def test_dlts_own_plugins_are_not_loaded_by_a_run(self):
         site = self.install_fixture()
         marker = self.root / "plugin-imported"
@@ -1557,6 +1579,24 @@ class ChildContractTests(unittest.TestCase):
 
         error = ConfigFieldMissingException.__new__(ConfigFieldMissingException)  # no `config`, as a subclass or a future dlt may leave it
         self.assertEqual(dlt_sync.child_code(error), "config-rejected")
+
+    def test_a_field_dlt_itself_finds_no_value_for_is_credential_rejected_when_it_is_secret_typed_and_config_rejected_when_plain(self):
+        import dlt
+        from dlt.common.typing import TSecretStrValue
+
+        @dlt.source(name="unset_typed")
+        def typed(token: TSecretStrValue = dlt.config.value):
+            return []
+
+        @dlt.source(name="unset_plain")
+        def plain(owner: str = dlt.config.value):
+            return []
+
+        for function, expected in ((typed, "credential-rejected"), (plain, "config-rejected")):
+            with self.subTest(expected=expected), self.assertRaises(Exception) as raised:
+                function()
+            self.assertTrue(dlt_sync.is_missing_field_error(raised.exception))
+            self.assertEqual(dlt_sync.child_code(raised.exception), expected)
 
     def test_a_built_in_whose_setting_the_manifest_refuses_fails_the_run_config_rejected_naming_the_key_and_never_the_value(self):
         https = "https://127.0.0.1/data"

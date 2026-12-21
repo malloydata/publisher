@@ -43,6 +43,11 @@ def spellings(
     return []
 
 
+@dlt.source(name="grouped")
+def grouped(alpha: str = dlt.config.value, beta: str = dlt.config.value):
+    return []
+
+
 @dlt.source(name="no_default")
 def no_default(a):
     return []
@@ -145,10 +150,25 @@ class ManifestTests(Support):
             {"settings": {"count": {"required": False}}},
             {"secrets": {"api_key": {"required": False}}},
             {"unknown": 1},
+            {"atLeastOne": [[]]},  # a group no run can satisfy or fail
+            {"atLeastOne": "settings.note"},
+            {"atLeastOne": [["settings.api_key", "secrets.later"]]},  # a secret exposed as a setting is not scrubbed
+            {"streams": ["items"]},
+            {"streams": [{"mode": "replace"}]},
         ):
             with self.subTest(declared=declared), self.assertRaises(dlt_sync.Refusal) as refused:
                 dlt_sync.derive_manifest(spellings, declared, "fixture")
             self.assertEqual(refused.exception.code, "source-unavailable")
+
+    def test_a_group_adds_the_other_sides_entry_for_any_key_not_only_url(self):
+        derived = dlt_sync.derive_manifest(grouped, {"atLeastOne": [["settings.alpha", "secrets.alpha", "settings.beta"]]}, "fixture")
+        self.assertEqual(derived["settings"], {"alpha": {"required": False, "type": "string"}, "beta": {"required": False, "type": "string"}})
+        self.assertEqual(derived["secrets"], {"alpha": {"required": False}})
+        dlt_sync.check_manifest(derived, {"alpha": "a"}, {})
+        dlt_sync.check_manifest(derived, {}, {"alpha": "a"})
+        with self.assertRaises(dlt_sync.ManifestRefusal) as refused:
+            dlt_sync.check_manifest(derived, {"alpha": "a"}, {"alpha": "b"})
+        self.assertEqual(refused.exception.code, "config-rejected")
 
     def test_a_module_without_a_manifest_derives_one_from_its_signature(self):
         derived = dlt_sync.derive_manifest(spellings, None, "fixture")
@@ -421,6 +441,14 @@ class ManifestAgainstTests(Support):
             ("no builtins", {"schema": 1}),
             ("a source twice", manifest_of(acme(), acme())),
             ("an entry with no name", manifest_of({"settings": {}})),
+            ("a string atLeastOne", manifest_of({**acme(), "atLeastOne": "settings.name"})),
+            ("an empty group", manifest_of({**acme(), "atLeastOne": [[]]})),
+            ("a group of numbers", manifest_of({**acme(), "atLeastOne": [[1, 2]]})),
+            ("settings as a list", manifest_of({**acme(), "settings": []})),
+            ("a key whose rule is not an object", manifest_of({**acme(), "secrets": {"key": True}})),
+            ("streams as an object", manifest_of({**acme(), "streams": {}})),
+            ("a stream that is not an object", manifest_of({**acme(), "streams": ["s"]})),
+            ("an entry that is not an object", {"schema": 1, "builtins": ["acme"]}),
         ):
             with self.subTest(label):
                 code, out, err = self.against(older, manifest_of(acme()))
@@ -432,17 +460,21 @@ class ManifestAgainstTests(Support):
         with redirect_stderr(err):
             self.assertEqual(dlt_sync.against_command(str(self.tmp_path() / "none.json"), out), 2)
         self.assertEqual(out.getvalue(), "")
-
-        def unbuildable():
-            raise dlt_sync.Refusal("a registry fault", "fix the image", dlt_sync.UNAVAILABLE)
-
         path = self.tmp_path() / "older.json"
         path.write_text(json.dumps(manifest_of(acme())), encoding="utf-8")
-        self.monkeypatch().setattr(dlt_sync, "builtin_manifest", unbuildable)
-        err = io.StringIO()
-        with redirect_stderr(err):
-            self.assertEqual(dlt_sync.against_command(str(path), io.StringIO()), 2)
-        self.assertIn("a registry fault", err.getvalue())
+        monkeypatch = self.monkeypatch()
+        for fault in (dlt_sync.Refusal("a registry fault", "fix the image", dlt_sync.UNAVAILABLE), OSError("a file the build read"), ValueError("bad"), KeyError("missing")):
+            with self.subTest(fault=type(fault).__name__):
+
+                def unbuildable(fault=fault):
+                    raise fault
+
+                monkeypatch.setattr(dlt_sync, "builtin_manifest", unbuildable)
+                out, err = io.StringIO(), io.StringIO()
+                with redirect_stderr(err):
+                    self.assertEqual(dlt_sync.against_command(str(path), out), 2)
+                self.assertEqual(out.getvalue(), "")
+                self.assertIn("cannot build the current manifest", err.getvalue())
 
     def run_script(self, *args: str, stdin: str | None = None) -> subprocess.CompletedProcess:
         return subprocess.run([sys.executable, str(SCRIPTS / "dlt_sync.py"), "manifest", *args], input=stdin, capture_output=True, text=True)
@@ -471,7 +503,7 @@ class ManifestAgainstTests(Support):
         for built in current["builtins"]:
             del built["codeVersion"]
         regenerate = (
-            "python dlt_sync.py manifest | python -c \"import json,sys; d=json.load(sys.stdin); [b.pop('codeVersion') for b in d['builtins']]; "
+            "uv run --with-requirements ../requirements.lock.txt --with pydantic==2.14.4 --with pandas==3.1.2 python dlt_sync.py manifest | python -c \"import json,sys; d=json.load(sys.stdin); [b.pop('codeVersion') for b in d['builtins']]; "
             "print(json.dumps(d, indent=2, sort_keys=True))\" > source_tests/manifest_golden.json"
         )
         self.assertEqual(

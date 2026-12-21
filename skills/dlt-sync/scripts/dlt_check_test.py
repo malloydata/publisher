@@ -251,6 +251,20 @@ class CheckTests(unittest.TestCase):
         self.assertNotIn("CONFIGURED-TOKEN-VALUE", out + err)
         self.assertIn("upstream refused ***", err)
 
+    def test_a_source_sync_refuses_at_derivation_is_refused_by_check_and_its_secret_never_printed(self):
+        source = self.root / "dropped.py"
+        source.write_text(
+            "import dlt\n"
+            "from typing import Callable\n"
+            "@dlt.source(name='dropped')\n"
+            "def dropped(token: Callable = dlt.secrets.value):\n"
+            "    return []\n"
+        )
+        code, out, err = self.check(f"{source}:dropped", SOURCES__DROPPED__TOKEN="DROPPED-TOKEN-VALUE")
+        self.assertEqual(code, 1, out)
+        self.assertIn("the parameter 'token' of the source function cannot be set by a sync", err)
+        self.assertNotIn("DROPPED-TOKEN-VALUE", out + err)
+
     def local_source(self, answers):
         """A source that GETs a server on loopback, which answers `answers` as JSON: its source file's path."""
 

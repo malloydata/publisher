@@ -1028,14 +1028,16 @@ class RunCommandTests(unittest.TestCase):
         import importlib.util
 
         source = Path(self.tmp.name, "vault_source.py")
-        source.write_text("import dlt\n\n@dlt.source\ndef vault(token: str = dlt.secrets.value, count: int = 3):\n    return []\n")
+        source.write_text("import dlt\nfrom dlt.common.typing import TSecretStrValue\n\n@dlt.source\ndef vault(token: str = dlt.secrets.value, typed: TSecretStrValue = dlt.config.value, count: int = 3):\n    return []\n")
         spec = importlib.util.spec_from_file_location("vault_source", source)
         module = importlib.util.module_from_spec(spec)
         sys.modules["vault_source"] = module  # dlt reads the module a source is declared in
         self.addCleanup(sys.modules.pop, "vault_source", None)
         spec.loader.exec_module(module)
-        with unittest.mock.patch.dict(os.environ, {"SOURCES__VAULT__TOKEN": "TOKEN-VALUE", "SOURCES__VAULT__COUNT": "9"}):
-            self.assertEqual(dlt_sync.dlt_secrets(module, "vault"), {"token": "TOKEN-VALUE"})  # a setting is not a secret
+        with unittest.mock.patch.dict(os.environ, {"SOURCES__VAULT__TOKEN": "TOKEN-VALUE", "SOURCES__VAULT__TYPED": "TYPED-VALUE", "SOURCES__VAULT__COUNT": "9"}):
+            found = dlt_sync.dlt_secrets(module, "vault")
+        self.assertEqual(found, {"token": "TOKEN-VALUE", "typed": "TYPED-VALUE"})  # a secret-typed hint is one whatever its default; a setting is not
+        self.assertEqual(dlt_sync.scrub("a TOKEN-VALUE b TYPED-VALUE c 9", found.values()), "a *** b *** c 9")
 
 
 if __name__ == "__main__":
