@@ -1,0 +1,336 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import { describe, expect, it } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { validate } from "./ledger.mjs";
+import {
+  applyRun,
+  checkPlan,
+  dependsOf,
+  domainsOf,
+  filled,
+  generate,
+  main,
+  parsePlan,
+  PlanError,
+  sizeOf,
+  splitRow,
+  stepId,
+} from "./plan-check.mjs";
+
+const FIXTURES = path.join(import.meta.dir, "fixtures", "plans");
+const PLAN = "docs/plans/0.99.0-plan.md";
+const text = readFileSync(path.join(FIXTURES, "0.99.0-plan.md"), "utf8");
+const old = readFileSync(path.join(FIXTURES, "old-shape-plan.md"), "utf8");
+const TEMPLATE = readFileSync(
+  path.join(import.meta.dir, "..", "..", "docs", "plans", "TEMPLATE-plan.md"),
+  "utf8",
+);
+
+function run(...args: string[]) {
+  return spawnSync(
+    "node",
+    [path.join(import.meta.dir, "plan-check.mjs"), ...args],
+    { encoding: "utf8" },
+  );
+}
+
+describe("cells", () => {
+  it("counts none as filled and a placeholder as not", () => {
+    expect(filled("none")).toBe(true);
+    expect(filled("2.4 row 1")).toBe(true);
+    for (const c of [
+      "",
+      "—",
+      "-",
+      "TBD",
+      "unknown",
+      "unset (D10)",
+      "**to confirm**",
+      "maybe?",
+      "pending",
+    ]) {
+      expect(filled(c)).toBe(false);
+    }
+  });
+
+  it("splits a row, keeping an escaped bar", () => {
+    expect(splitRow("| a | `x\\|y` | c |")).toEqual(["a", "`x|y`", "c"]);
+  });
+
+  it("reads domains, sizes and step ids", () => {
+    expect(domainsOf("`storage/`, `service/versions/`")).toEqual([
+      "storage/",
+      "service/versions/",
+    ]);
+    expect(domainsOf("none")).toEqual([]);
+    expect(sizeOf("~40")).toBe(40);
+    expect(sizeOf("large")).toBe(Infinity);
+    expect(sizeOf(">100")).toBe(101);
+    expect(sizeOf("")).toBe(null);
+    expect(stepId("2a–2e")).toBe("pr-2a-2e");
+  });
+
+  it("takes dependencies only from rows, and keeps the rest as text", () => {
+    const orders = ["M0", "C1", "3", "30"];
+    expect(dependsOf("none", orders)).toEqual({ rows: [], external: null });
+    expect(dependsOf("M0", orders)).toEqual({ rows: ["M0"], external: null });
+    expect(dependsOf("PR 3 and M0", orders)).toEqual({
+      rows: ["M0", "3"],
+      external: null,
+    });
+    // A bare number is never read as a row: "0.28.3" is a release.
+    expect(dependsOf("#2771 (0.28.3)", orders)).toEqual({
+      rows: [],
+      external: "#2771 (0.28.3)",
+    });
+    expect(dependsOf("C1; malloydata/malloy#3316", orders).external).toBe(
+      "C1; malloydata/malloy#3316",
+    );
+  });
+});
+
+describe("the report", () => {
+  const report = checkPlan(text, PLAN);
+  const row = (o: string) => report.rows.find((r) => r.order === o)!;
+
+  it("reads the release and the rows", () => {
+    expect(report.release).toBe("0.99.0");
+    expect(report.rows.map((r) => r.order)).toEqual([
+      "M0",
+      "C1",
+      "C2",
+      "3",
+      "4",
+    ]);
+    expect(report.total).toBe(4);
+  });
+
+  it("gates each row on its own cells", () => {
+    expect(row("M0").start.ready && row("M0").land.ready).toBe(true);
+    expect(row("C1").start.ready).toBe(true);
+    expect(row("C1").land.missing).toEqual(["Consumers", "Monitoring"]);
+    expect(row("3").start).toEqual({ ready: false, missing: ["Design"] });
+    expect(row("3").land.ready).toBe(false);
+    expect(row("4").skipped).toBe("deferred");
+    expect(report.readyToStart).toBe(3);
+    expect(report.readyToLand).toBe(2);
+  });
+
+  it("warns on a row that crosses domains or is over CodeRabbit's limit", () => {
+    expect(row("C1").warnings.join(" ")).toContain("crosses 2 domains");
+    expect(row("C1").warnings.join(" ")).toContain("over 100 files");
+    expect(row("M0").warnings).toEqual([]);
+  });
+});
+
+describe("failing closed", () => {
+  it("refuses a plan without the template's columns", () => {
+    expect(() => parsePlan(old, "old-shape-plan.md")).toThrow(
+      /no "Domains", "Size", "Design"/,
+    );
+  });
+
+  it("refuses a plan with no Part 4, a short row, a repeated order or no version", () => {
+    expect(() => parsePlan("# Release plan: 0.1.0\n", "")).toThrow(PlanError);
+    const short = text.replace("| M0    | new", "| M0    ");
+    expect(() => parsePlan(short, PLAN)).toThrow(/cells where the header/);
+    const twice = text.replace("| C2 ", "| M0 ");
+    expect(() => parsePlan(twice, PLAN)).toThrow(/listed twice/);
+    expect(() => parsePlan(text.replace("0.99.0", "<minor>"), "x.md")).toThrow(
+      /no release version/,
+    );
+  });
+
+  it("refuses the empty template, which has no rows", () => {
+    expect(() =>
+      parsePlan(TEMPLATE.replace("<minor>", "0.1.0"), "TEMPLATE-plan.md"),
+    ).toThrow(/no PR rows/);
+  });
+
+  it("the template's Part 4 header is one plan-check reads", () => {
+    const filledRow =
+      "| 1 | new | a | none | 3 | none | none | none | none | none | none |";
+    const plan = TEMPLATE.replace("<minor>", "0.1.0").replace(
+      /\|( +\|){11}\n\nCritical path/,
+      `${filledRow}\n\nCritical path`,
+    );
+    expect(checkPlan(plan, "x").rows[0].land.ready).toBe(true);
+    expect(checkPlan(plan, "x").warnings).toEqual([]);
+  });
+
+  it("warns on a target date", () => {
+    const plan = text.replace(
+      "| Release trigger | every row landed |",
+      "| Target date | 2027-01-01 |",
+    );
+    expect(checkPlan(plan, PLAN).warnings.join(" ")).toContain("Target date");
+  });
+});
+
+describe("the CLI", () => {
+  const fixture = path.join(FIXTURES, "0.99.0-plan.md");
+
+  it("exits 1 when some row is not ready to land, 2 when unparsable", () => {
+    const r = run(fixture);
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain("3 of 4 rows ready to start, 2 ready to land.");
+    expect(run(path.join(FIXTURES, "old-shape-plan.md")).status).toBe(2);
+    expect(run(path.join(FIXTURES, "missing.md")).status).toBe(2);
+    expect(run(fixture, "--stage", "soon").status).toBe(2);
+  });
+
+  it("gates one row with --row", () => {
+    expect(run(fixture, "--row", "M0").status).toBe(0);
+    expect(run(fixture, "--row", "c1").status).toBe(0);
+    expect(run(fixture, "--row", "C1", "--stage", "land").status).toBe(1);
+    expect(run(fixture, "--row", "3").status).toBe(1);
+    expect(run(fixture, "--row", "4").status).toBe(1);
+    expect(run(fixture, "--row", "Z9").status).toBe(2);
+  });
+
+  it("refuses --apply without a ledger directory", () => {
+    expect(run(fixture, "--generate", "--apply").status).toBe(2);
+  });
+});
+
+describe("--generate", () => {
+  it("makes one step per live row, with Part 16's steps, that validates", () => {
+    const gen = generate(text, PLAN);
+    expect(gen.ledger.steps.map((s: { id: string }) => s.id)).toEqual([
+      "pr-m0",
+      "pr-c1",
+      "pr-c2",
+      "pr-3",
+      "checkpoint-storage",
+      "landing",
+    ]);
+    const by = (id: string) =>
+      gen.ledger.steps.find((s: { id: string }) => s.id === id);
+    expect(by("pr-c2").dependsOn).toEqual(["pr-c1"]);
+    expect(by("pr-c2").inputs.waitsOn).toBe("C1; malloydata/malloy#3316");
+    expect(by("pr-c2").inputs.pr).toBe(4001);
+    expect(by("pr-c1").inputs.issue).toBe(2893);
+    expect(by("pr-3").status).toBe("blocked");
+    expect(by("pr-3").inputs.blockedBy).toEqual(["Design"]);
+    expect(by("checkpoint-storage").dependsOn).toEqual(["pr-c1", "pr-c2"]);
+    expect(validate(gen.ledger).problems).toEqual([]);
+  });
+
+  it("writes one brief per row, shaped like the nightly brief", () => {
+    const gen = generate(text, PLAN);
+    expect(gen.items).toHaveLength(4);
+    const c1 = gen.items.find((i: { order: string }) => i.order === "C1")!;
+    expect(c1.title).toBe("0.99.0 C1: the content store");
+    for (const part of [
+      "<!-- plan-row: 0.99.0 C1 -->",
+      "**Base:** `release/0.99`",
+      "`pr-c1` on `release-state/0990`",
+      "**Impact:**",
+      "`file:line`",
+      "**The failing test first,**",
+      "**Conflicts**",
+      "**Ask categories**",
+      "**Warning:** this row crosses 2 domains",
+      "plan-check.mjs docs/plans/0.99.0-plan.md --row C1",
+    ]) {
+      expect(c1.body).toContain(part);
+    }
+  });
+
+  it("refuses a Part 16 step that names nothing", () => {
+    const bad = text.replace("PR C1, PR C2", "PR C9, PR C2");
+    expect(() => generate(bad, PLAN)).toThrow(/depends on "PR C9"/);
+  });
+
+  it("keeps an existing ledger's steps and unblocks a row the plan made ready", () => {
+    const first = generate(text, PLAN).ledger;
+    first.steps[0].status = "claimed";
+    first.steps[0].claimedBy = "agent";
+    first.steps[0].leaseUntil = null;
+    const fixed = text.replace(/\| to confirm( *)\|/, "| D7         $1|");
+    const gen = generate(fixed, PLAN, first);
+    expect(gen.added).toEqual([]);
+    expect(gen.unblocked).toEqual(["pr-3"]);
+    expect(gen.ledger.steps[0].status).toBe("claimed");
+    expect(
+      gen.ledger.steps.find((s: { id: string }) => s.id === "pr-3").status,
+    ).toBe("pending");
+    expect(() => generate(text, PLAN, { ...first, release: "0.98.0" })).toThrow(
+      /ledger is for 0.98.0/,
+    );
+  });
+
+  it("--apply creates only the missing issues, then writes the ledger", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "plan-check-"));
+    const calls: string[][] = [];
+    let n = 5000;
+    const runGh = (args: string[]) => {
+      calls.push(args);
+      return {
+        status: 0,
+        stdout: `https://github.com/o/r/issues/${++n}\n`,
+        stderr: "",
+      };
+    };
+    const gen = generate(text, PLAN);
+    const res = applyRun(gen, dir, { repo: "o/r", runGh });
+    expect(res.failure).toBe(null);
+    // C1 already has #2893; M0, C2 and 3 get one each.
+    expect(res.created.map((c: { step: string }) => c.step)).toEqual([
+      "pr-m0",
+      "pr-c2",
+      "pr-3",
+    ]);
+    expect(calls[0].slice(0, 4)).toEqual(["issue", "create", "--repo", "o/r"]);
+    const written = JSON.parse(
+      readFileSync(path.join(dir, "ledger.json"), "utf8"),
+    );
+    expect(written.steps[0].inputs.issue).toBe(5001);
+    expect(readFileSync(path.join(dir, "SUMMARY.md"), "utf8")).toContain(
+      "# 0.99.0 release ledger",
+    );
+    // A re-run creates nothing: the ledger holds every issue.
+    calls.length = 0;
+    const again = generate(text, PLAN, written);
+    expect(applyRun(again, dir, { repo: "o/r", runGh }).created).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
+  it("--apply records what it created when gh fails part way, and exits 1", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "plan-check-"));
+    writeFileSync(path.join(dir, "plan.md"), text);
+    let calls = 0;
+    const runGh = () =>
+      ++calls === 1
+        ? { status: 0, stdout: "https://github.com/o/r/issues/7\n", stderr: "" }
+        : { status: 1, stdout: "", stderr: "rate limited" };
+    const logs: string[] = [];
+    const code = main(
+      [path.join(dir, "plan.md"), "--generate", "--apply", "--ledger-dir", dir],
+      {
+        runGh,
+        log: (s: string) => logs.push(s),
+        err: (s: string) => logs.push(s),
+      },
+    );
+    expect(code).toBe(1);
+    expect(logs.join("\n")).toContain("rate limited");
+    const written = JSON.parse(
+      readFileSync(path.join(dir, "ledger.json"), "utf8"),
+    );
+    expect(written.steps[0].inputs.issue).toBe(7);
+  });
+
+  it("prints the run without writing anything by default", () => {
+    const r = run(path.join(FIXTURES, "0.99.0-plan.md"), "--generate");
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("dry run: nothing written");
+    expect(r.stdout).toContain("gh issue create --repo malloydata/publisher");
+    expect(r.stdout).toContain("Tracking issue: #2893 (exists)");
+  });
+});

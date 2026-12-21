@@ -1,0 +1,822 @@
+#!/usr/bin/env node
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+// The kickoff gate, per PR row (docs/release-process.md, "Review before
+// kickoff"), and the run it generates when the plan merges.
+//
+//   plan-check.mjs <plan.md> [--json]
+//   plan-check.mjs <plan.md> --row <order> [--stage start|land] [--json]
+//   plan-check.mjs <plan.md> --generate [--ledger-dir <dir>] [--apply]
+//                  [--repo <owner/name>]
+//
+// It reads Part 4 (PR breakdown) of a plan written from
+// docs/plans/TEMPLATE-plan.md and reports, for each PR row:
+//
+//   ready to start  its Feature, Design and Reservations cells are filled;
+//   ready to land   it is ready to start, and its Consumers, Rollout and
+//                   Monitoring cells are filled.
+//
+// A cell is filled when it says something: "none" counts, an empty cell, a
+// dash, "TBD", "TODO", "unknown", "unset", "pending", "not drafted", "to
+// confirm" or a trailing "?" does not. A row whose PR cell starts "deferred",
+// "dropped" or "moved" is skipped. It warns, without failing, on a row that
+// names more than one domain directory (docs/design/server-structure.md §2)
+// or is likely over 100 files (CodeRabbit's limit): split it. It warns on a
+// "Target date" row anywhere in the plan, since plans carry release triggers
+// and no calendar estimates.
+//
+// Exit codes:
+//   report    0 every row is ready to land; 1 the plan parsed and some row is
+//             not ready to land (the report says which can start); 2 the plan
+//             could not be read or parsed, or the arguments are wrong.
+//   --row     0 the row is ready for --stage (default start); 1 it is not;
+//             2 unparsable plan, unknown row or bad arguments.
+//   --generate 0 printed (dry run), or applied; 1 --apply failed part way
+//             (what was created is recorded, so a re-run resumes); 2
+//             unparsable plan, a Part 16 step that does not resolve, an
+//             existing ledger for another release, or bad arguments.
+//
+// It fails closed: a plan without Part 4, without a table there, missing one
+// of the template's columns, with a row of the wrong width, or with an order
+// listed twice is unparsable (exit 2), never "nothing to check".
+//
+// --generate builds the run from the plan (decision 2, 2026-12-21): one
+// ledger step per PR row (`pr-<order>`, its dependencies from the "Depends on"
+// cell only), plus Part 16's steps; one tracking issue per row; and one agent
+// brief per row, which is the issue's body. A row not ready to start is a
+// `blocked` step naming what it lacks; a re-run after the plan is fixed moves
+// it to `pending`. Without --apply it writes nothing and prints the ledger,
+// the `gh issue create` commands and the briefs. With --apply it creates the
+// missing issues and writes ledger.json and SUMMARY.md into --ledger-dir (a
+// worktree of `release-state/<v>`), validated by ledger.mjs, and prints the
+// commit command; it never commits, pushes or labels. An existing ledger
+// keeps every step it holds; only new steps are added and blocked ones
+// refreshed.
+
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { commitCommand, summary, validate } from "./ledger.mjs";
+
+export const START_FIELDS = ["feature", "design", "reservations"];
+export const LAND_FIELDS = ["consumers", "rollout", "monitoring"];
+const REQUIRED = [
+  "order",
+  "pr",
+  "feature",
+  "domains",
+  "size",
+  "depends",
+  ...START_FIELDS.slice(1),
+  ...LAND_FIELDS,
+];
+const LABELS = {
+  order: "Order",
+  pr: "PR",
+  issue: "Issue",
+  feature: "Feature",
+  domains: "Domains",
+  size: "Size",
+  depends: "Depends on",
+  design: "Design",
+  reservations: "Reservations",
+  consumers: "Consumers",
+  rollout: "Rollout",
+  monitoring: "Monitoring",
+};
+/** CodeRabbit skips a PR over this many files. */
+export const MAX_FILES = 100;
+
+export class PlanError extends Error {}
+
+/** The column a header cell names, or null. */
+function columnOf(header) {
+  const h = header
+    .toLowerCase()
+    .replace(/\(.*?\)/g, "")
+    .trim();
+  if (h === "order") return "order";
+  if (h === "pr") return "pr";
+  if (h === "issue") return "issue";
+  for (const [key, prefix] of [
+    ["feature", "feature"],
+    ["domains", "domain"],
+    ["size", "size"],
+    ["depends", "depends"],
+    ["design", "design"],
+    ["reservations", "reservation"],
+    ["consumers", "consumer"],
+    ["rollout", "rollout"],
+    ["monitoring", "monitoring"],
+  ]) {
+    if (h.startsWith(prefix)) return key;
+  }
+  return null;
+}
+
+/** A markdown table row's cells; `\|` is a literal bar. */
+export function splitRow(line) {
+  const body = line.trim().replace(/^\|/, "").replace(/\|$/, "");
+  const cells = [];
+  let cur = "";
+  for (let i = 0; i < body.length; i++) {
+    if (body[i] === "\\" && body[i + 1] === "|") {
+      cur += "|";
+      i++;
+    } else if (body[i] === "|") {
+      cells.push(cur.trim());
+      cur = "";
+    } else cur += body[i];
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+/** The lines of a `## <n>.` part, up to the next `## ` heading. */
+function partLines(lines, n) {
+  const start = lines.findIndex((l) => new RegExp(`^##\\s+${n}\\.\\s`).test(l));
+  if (start < 0) return null;
+  let end = lines.findIndex((l, i) => i > start && /^##\s/.test(l));
+  if (end < 0) end = lines.length;
+  return { start, lines: lines.slice(start + 1, end) };
+}
+
+/** The first table in a part: its header and rows, each with its line number. */
+function firstTable(part) {
+  const i = part.lines.findIndex((l) => /^\s*\|/.test(l));
+  if (i < 0) return null;
+  const rows = [];
+  let j = i;
+  while (j < part.lines.length && /^\s*\|/.test(part.lines[j])) {
+    rows.push({ line: part.start + 2 + j, cells: splitRow(part.lines[j]) });
+    j++;
+  }
+  const [header, sep, ...data] = rows;
+  if (!sep || !sep.cells.every((c) => /^:?-+:?$/.test(c))) {
+    throw new PlanError(
+      `line ${header.line}: the table has no separator row under its header`,
+    );
+  }
+  return { header, data };
+}
+
+/** Whether a cell says something: "none" does, a placeholder does not. */
+export function filled(cell) {
+  const t = String(cell ?? "")
+    .replace(/[*_`~]/g, "")
+    .trim();
+  if (!t || /^[-—–]+$/.test(t)) return false;
+  if (/\?\s*$/.test(t)) return false;
+  return !/\b(tbd|todo|unknown|unset|pending|not drafted|to confirm)\b/i.test(
+    t,
+  );
+}
+
+/** The release a plan is for: its title, else its file name. */
+function minorOf(text, file) {
+  const title = /^#\s+Release plan:\s*(\S+)/m.exec(text)?.[1];
+  const base = /(\d+\.\d+(?:\.\d+)?)-plan\.md$/.exec(file ?? "")?.[1];
+  for (const v of [title, base]) {
+    if (!v) continue;
+    const m = /^v?(\d+)\.(\d+)(?:\.(\d+))?$/.exec(v);
+    if (m) return `${m[1]}.${m[2]}.${m[3] ?? "0"}`;
+  }
+  throw new PlanError(
+    "no release version: the title is not `# Release plan: <x.y.z>` and the file is not `<x.y.z>-plan.md`",
+  );
+}
+
+/** A step id from a row's order: `pr-` and the order, lower case. */
+export function stepId(order) {
+  const slug = order
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
+  return `pr-${slug}`;
+}
+
+/** The domain directories a Domains cell names; "none" names none. */
+export function domainsOf(cell) {
+  const t = String(cell ?? "").trim();
+  if (!filled(t) || /^none\b/i.test(t.replace(/[`*]/g, ""))) return [];
+  return t
+    .split(/[,;]|\band\b/)
+    .map((d) => d.replace(/[`*]/g, "").trim())
+    .filter(Boolean);
+}
+
+/** A Size cell's file count, or Infinity for "large", or null. */
+export function sizeOf(cell) {
+  const t = String(cell ?? "");
+  if (/\blarge\b|>\s*\d+/i.test(t)) {
+    const over = />\s*(\d+)/.exec(t);
+    return over ? Number(over[1]) + 1 : Infinity;
+  }
+  const n = /\d+/.exec(t);
+  return n ? Number(n[0]) : null;
+}
+
+/** Parse a plan: its release and Part 4's rows. Throws PlanError. */
+export function parsePlan(text, file = "") {
+  const lines = text.split(/\r?\n/);
+  const minor = minorOf(text, file);
+  const part = partLines(lines, 4);
+  if (!part) throw new PlanError("no Part 4 (`## 4. PR breakdown`)");
+  const table = firstTable(part);
+  if (!table) throw new PlanError("Part 4 has no table");
+  const cols = table.header.cells.map(columnOf);
+  const missing = REQUIRED.filter((k) => !cols.includes(k));
+  if (missing.length) {
+    throw new PlanError(
+      `Part 4's table has no ${missing.map((k) => `"${LABELS[k]}"`).join(", ")} column: copy Part 4's header from docs/plans/TEMPLATE-plan.md`,
+    );
+  }
+  const rows = [];
+  const seen = new Set();
+  for (const r of table.data) {
+    if (r.cells.length !== cols.length) {
+      throw new PlanError(
+        `line ${r.line}: ${r.cells.length} cells where the header has ${cols.length}`,
+      );
+    }
+    if (r.cells.every((c) => c === "")) continue;
+    const row = { line: r.line };
+    cols.forEach((k, i) => {
+      if (k) row[k] = r.cells[i];
+    });
+    row.order = row.order.replace(/[*`]/g, "").trim();
+    if (!row.order) throw new PlanError(`line ${r.line}: a row with no Order`);
+    const id = stepId(row.order);
+    if (seen.has(id)) {
+      throw new PlanError(
+        `line ${r.line}: order "${row.order}" is listed twice`,
+      );
+    }
+    seen.add(id);
+    rows.push(row);
+  }
+  if (!rows.length) throw new PlanError("Part 4's table has no PR rows");
+  return { minor, rows, lines };
+}
+
+const SKIP = /^\W*(deferred|dropped|moved)\b/i;
+
+/** One row's verdict: skipped, or what it lacks to start and to land. */
+export function checkRow(row) {
+  if (SKIP.test(row.pr ?? "")) {
+    return { order: row.order, skipped: row.pr.replace(/[*`]/g, "").trim() };
+  }
+  const lacks = (fields) =>
+    fields.filter((k) => !filled(row[k])).map((k) => LABELS[k]);
+  const startMissing = lacks(START_FIELDS);
+  const landMissing = [...startMissing, ...lacks(LAND_FIELDS)];
+  const warnings = [];
+  const domains = domainsOf(row.domains);
+  if (!filled(row.domains)) warnings.push("names no domain (or none)");
+  if (domains.length > 1) {
+    warnings.push(
+      `crosses ${domains.length} domains (${domains.join(", ")}): split it, one domain per PR`,
+    );
+  }
+  const size = sizeOf(row.size);
+  if (size === null) warnings.push("has no size estimate (files)");
+  else if (size > MAX_FILES) {
+    warnings.push(
+      `is likely over ${MAX_FILES} files (${row.size.trim()}), CodeRabbit's limit: split it`,
+    );
+  }
+  return {
+    order: row.order,
+    step: stepId(row.order),
+    start: { ready: startMissing.length === 0, missing: startMissing },
+    land: { ready: landMissing.length === 0, missing: landMissing },
+    warnings,
+  };
+}
+
+/** Plan-wide warnings. */
+function planWarnings(lines) {
+  const out = [];
+  lines.forEach((l, i) => {
+    if (/^\s*\|\s*Target date\s*\|/i.test(l)) {
+      out.push(
+        `line ${i + 1}: a "Target date" row: plans carry a release trigger, not a date (decision 5, 2026-12-21)`,
+      );
+    }
+  });
+  return out;
+}
+
+/** The whole report for a plan's text. Throws PlanError. */
+export function checkPlan(text, file = "") {
+  const plan = parsePlan(text, file);
+  const rows = plan.rows.map(checkRow);
+  const live = rows.filter((r) => !r.skipped);
+  return {
+    plan: file,
+    release: plan.minor,
+    rows,
+    warnings: planWarnings(plan.lines),
+    readyToStart: live.filter((r) => r.start.ready).length,
+    readyToLand: live.filter((r) => r.land.ready).length,
+    total: live.length,
+  };
+}
+
+export function formatReport(report) {
+  const out = [
+    `plan-check: ${report.plan || "(plan)"} (${report.release}), ${report.total} PR rows`,
+  ];
+  const w = Math.max(...report.rows.map((r) => r.order.length), 5);
+  for (const r of report.rows) {
+    const o = r.order.padEnd(w);
+    if (r.skipped) {
+      out.push(`  ${o}  skipped (${r.skipped})`);
+      continue;
+    }
+    const start = r.start.ready
+      ? "ready to start"
+      : `not ready to start: ${r.start.missing.join(", ")}`;
+    const land = r.land.ready
+      ? "ready to land"
+      : r.start.ready
+        ? `not ready to land: ${r.land.missing.join(", ")}`
+        : "not ready to land";
+    out.push(`  ${o}  ${start}; ${land}`);
+    for (const x of r.warnings) out.push(`  ${" ".repeat(w)}  warning: ${x}`);
+  }
+  for (const x of report.warnings) out.push(`warning: ${x}`);
+  out.push(
+    `${report.readyToStart} of ${report.total} rows ready to start, ${report.readyToLand} ready to land.`,
+  );
+  return out.join("\n");
+}
+
+// ---------------------------------------------------------------------------
+// --generate
+
+const ISSUE_URL = /\/issues\/(\d+)/;
+const PULL_URL = /\/pull\/(\d+)/;
+
+function prNumber(cell) {
+  const m = PULL_URL.exec(cell ?? "");
+  if (m) return Number(m[1]);
+  if (ISSUE_URL.test(cell ?? "")) return null;
+  const bare = /^\W*#(\d+)/.exec(cell ?? "");
+  return bare ? Number(bare[1]) : null;
+}
+
+function issueNumber(row) {
+  const col = /#(\d+)/.exec(row.issue ?? "") ?? ISSUE_URL.exec(row.issue ?? "");
+  if (col) return Number(col[1]);
+  const inPr = ISSUE_URL.exec(row.pr ?? "");
+  return inPr ? Number(inPr[1]) : null;
+}
+
+const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** The row orders a Depends-on cell names, and the text it names outside the plan. */
+export function dependsOf(cell, orders) {
+  const t = String(cell ?? "").trim();
+  if (!filled(t) || /^none\b/i.test(t)) return { rows: [], external: null };
+  const rows = [];
+  let rest = t;
+  for (const o of orders) {
+    const numeric = /^\d+[a-z]?$/i.test(o);
+    const re = numeric
+      ? new RegExp(`\\b(?:PR|row)s?\\s+${escape(o)}(?![\\w.-])`, "gi")
+      : new RegExp(`(?<![\\w.#/-])${escape(o)}(?![\\w.-])`, "g");
+    if (re.test(t)) {
+      rows.push(o);
+      rest = rest.replace(re, " ");
+    }
+  }
+  // Whatever is left beyond the rows (an upstream release, another repo's
+  // PR) is not a ledger dependency; it is kept as text for the brief.
+  const left = rest
+    .replace(/\b(PRs?|rows?|and|merged|first)\b/gi, " ")
+    .replace(/[^\w#]+/g, " ")
+    .trim();
+  return { rows, external: left ? t : null };
+}
+
+/** Part 16's steps, for the ledger: Step | Depends on | Inputs | Done check. */
+export function partSixteen(lines, rowIds) {
+  const part = partLines(lines, 16);
+  if (!part) return [];
+  const table = firstTable(part);
+  if (!table) return [];
+  const cols = table.header.cells.map((h) => h.toLowerCase());
+  const at = (name) => cols.findIndex((c) => c.startsWith(name));
+  const [iStep, iDep, iIn, iDone] = ["step", "depends", "inputs", "done"].map(
+    at,
+  );
+  if ([iStep, iDep, iIn, iDone].some((i) => i < 0)) {
+    throw new PlanError(
+      "Part 16's table needs Step, Depends on, Inputs and Done check columns",
+    );
+  }
+  const steps = [];
+  for (const r of table.data) {
+    if (r.cells.every((c) => c === "")) continue;
+    if (r.cells.length !== cols.length) {
+      throw new PlanError(
+        `line ${r.line}: ${r.cells.length} cells where Part 16's header has ${cols.length}`,
+      );
+    }
+    const id = r.cells[iStep].replace(/[*`]/g, "").trim().toLowerCase();
+    if (!/^[a-z0-9][a-z0-9._-]*$/.test(id)) {
+      throw new PlanError(
+        `line ${r.line}: Part 16's step "${r.cells[iStep]}" is not a step id (letters, digits, ".", "_", "-")`,
+      );
+    }
+    steps.push({
+      line: r.line,
+      id,
+      depends: r.cells[iDep],
+      inputs: r.cells[iIn],
+      doneCheck: r.cells[iDone],
+    });
+  }
+  const known = new Set([...rowIds, ...steps.map((s) => s.id)]);
+  for (const s of steps) {
+    const t = s.depends.replace(/[*`]/g, "").trim();
+    s.dependsOn =
+      !filled(t) || /^none$/i.test(t)
+        ? []
+        : t.split(/\s*,\s*/).map((d) => {
+            const row = /^(?:PR|row)\s+(\S+)$/i.exec(d);
+            const id = row ? stepId(row[1]) : d.toLowerCase();
+            if (!known.has(id)) {
+              throw new PlanError(
+                `line ${s.line}: step ${s.id} depends on "${d}", which is neither a Part 16 step nor a PR row`,
+              );
+            }
+            return id;
+          });
+    if (!filled(s.doneCheck)) {
+      throw new PlanError(`line ${s.line}: step ${s.id} has no done check`);
+    }
+  }
+  return steps;
+}
+
+const releaseBranch = (v) => `release/${v.split(".").slice(0, 2).join(".")}`;
+const ledgerBranch = (v) => `release-state/${v.replaceAll(".", "")}`;
+
+/** The agent brief for one row: the tracking issue's body. */
+export function brief(release, planFile, row, verdict, deps) {
+  const base = releaseBranch(release);
+  const id = verdict.step;
+  const pr = prNumber(row.pr);
+  const line = (k) => `- **${LABELS[k]}:** ${row[k]?.trim() || "—"}`;
+  const ready = (x) => (x.ready ? "yes" : `no, lacks ${x.missing.join(", ")}`);
+  return [
+    `<!-- plan-row: ${release} ${row.order} -->`,
+    `**Plan:** [\`${planFile}\`](../blob/main/${planFile}), Part 4 row **${row.order}**. ` +
+      `**Ledger step:** \`${id}\` on \`${ledgerBranch(release)}\`. **Base:** \`${base}\`: open the PR against it from the start.`,
+    "",
+    `**Ready to start:** ${ready(verdict.start)}. **Ready to land:** ${ready(verdict.land)}. ` +
+      `Re-check with \`node scripts/release/plan-check.mjs ${planFile} --row ${row.order}\` before you claim the step.`,
+    "",
+    "## The row",
+    "",
+    line("feature"),
+    pr ? `- **PR:** #${pr}` : "- **PR:** none yet",
+    line("domains"),
+    line("size"),
+    `- **Depends on:** ${
+      deps.rows.length
+        ? deps.rows.map((o) => `row ${o} (\`${stepId(o)}\`)`).join(", ")
+        : "no other row"
+    }${deps.external ? `; outside the plan: ${deps.external}` : ""}`,
+    line("design"),
+    line("reservations"),
+    ...verdict.warnings.map((w) => `- **Warning:** this row ${w}.`),
+    "",
+    "## Before you write code",
+    "",
+    "Fill these in as the first comment on this issue, from the code at the base:",
+    "",
+    "- **Impact:** what a user or operator sees when this lands.",
+    "- **The change in two lines,** with `file:line` for each place it touches.",
+    "- **The failing test first,** its file and its tier (red at the base, green at the head).",
+    "- **Size:** files, against the row's estimate; over 100, stop and split the row in the plan.",
+    `- **Conflicts** with in-flight PRs: \`gh pr list --base ${base}\` and the open drafts touching the same files.`,
+    "- **Ask categories** it touches (public behavior, API shape, an annotation, a removal, a security property, a consumer contract): each goes into the plan PR's daily digest, never decided alone.",
+    "",
+    "## Landing",
+    "",
+    line("consumers"),
+    line("rollout"),
+    line("monitoring"),
+    "",
+    "## Rules",
+    "",
+    `- One feature, one PR into \`${base}\`, with a conventional title and a DCO sign-off. \`Closes #<this issue>\` only when the PR does the whole row; otherwise \`Part of\`.`,
+    `- Claim and record the step with \`ledger.mjs claim ${id}\` and \`ledger.mjs done ${id} --pr <n> --merge <sha>\`, through the release-run skill's ledger chain.`,
+    "- Code runs on Opus 5.5; tag every run with the PR (`#<PR>:`, or `#<this issue>:` before the PR exists) and record it with `ledger.mjs run`.",
+    "- The review is `pr-review` at the tier `review-tier.mjs` derives; the reviewer runs the local checks; `merge-when-green.mjs` merges.",
+    "- Never: merge to `main`, approve your own PR, post a marker for a review you did not receive, or name a deployment cell, customer or metric value here.",
+    "",
+  ].join("\n");
+}
+
+/** What --generate produces: the ledger (merged into `existing`), issues and briefs. */
+export function generate(text, file, existing = null) {
+  const plan = parsePlan(text, file);
+  const release = plan.minor;
+  if (existing && existing.release !== release) {
+    throw new PlanError(
+      `the ledger is for ${existing.release}, the plan for ${release}`,
+    );
+  }
+  const orders = plan.rows.map((r) => r.order);
+  const live = plan.rows
+    .map((row) => ({ row, verdict: checkRow(row) }))
+    .filter((x) => !x.verdict.skipped);
+  const rowIds = live.map((x) => x.verdict.step);
+  const extra = partSixteen(plan.lines, rowIds);
+  const liveOrders = new Set(live.map((x) => x.row.order));
+  const items = [];
+  const steps = [];
+  for (const { row, verdict } of live) {
+    const deps = dependsOf(
+      row.depends,
+      orders.filter((o) => o !== row.order),
+    );
+    // A dependency on a skipped row is no dependency: it will not be built here.
+    deps.rows = deps.rows.filter((o) => liveOrders.has(o));
+    const inputs = {
+      row: row.order,
+      feature: row.feature,
+      pr: prNumber(row.pr),
+      issue: issueNumber(row),
+      base: releaseBranch(release),
+      domains: domainsOf(row.domains),
+      size: row.size,
+      design: row.design,
+      reservations: row.reservations,
+      consumers: row.consumers,
+      rollout: row.rollout,
+      monitoring: row.monitoring,
+    };
+    if (deps.external) inputs.waitsOn = deps.external;
+    if (!verdict.start.ready) inputs.blockedBy = verdict.start.missing;
+    steps.push({
+      id: verdict.step,
+      dependsOn: deps.rows.map(stepId),
+      inputs,
+      doneCheck: `The row's PR is squash-merged into ${releaseBranch(release)} with its review marker at the head (merge-when-green.mjs)`,
+      status: verdict.start.ready ? "pending" : "blocked",
+      claimedBy: null,
+      leaseUntil: null,
+      outputs: {},
+      evidence: [],
+    });
+    items.push({
+      step: verdict.step,
+      order: row.order,
+      title:
+        `${release} ${row.order}: ${row.feature.replace(/\s+/g, " ").trim()}`.slice(
+          0,
+          200,
+        ),
+      issue: inputs.issue,
+      body: brief(release, file, row, verdict, deps),
+    });
+  }
+  for (const s of extra) {
+    steps.push({
+      id: s.id,
+      dependsOn: s.dependsOn,
+      inputs: filled(s.inputs) ? { text: s.inputs } : {},
+      doneCheck: s.doneCheck,
+      status: "pending",
+      claimedBy: null,
+      leaseUntil: null,
+      outputs: {},
+      evidence: [],
+    });
+  }
+  const ledger = existing
+    ? structuredClone(existing)
+    : { release, plan: file, steps: [] };
+  const have = new Map(ledger.steps.map((s) => [s.id, s]));
+  const added = [];
+  const unblocked = [];
+  for (const s of steps) {
+    const old = have.get(s.id);
+    if (!old) {
+      ledger.steps.push(s);
+      added.push(s.id);
+    } else if (old.status === "blocked" && old.claimedBy == null) {
+      // A row the plan has since made ready: refresh it, keeping its issue.
+      const issue = old.inputs?.issue ?? null;
+      Object.assign(old, {
+        inputs: { ...s.inputs, issue: s.inputs.issue ?? issue },
+        dependsOn: s.dependsOn,
+        status: s.status,
+      });
+      if (s.status === "pending") unblocked.push(s.id);
+    }
+  }
+  // Issues already recorded in the ledger are not created again.
+  for (const it of items) {
+    const recorded = ledger.steps.find((s) => s.id === it.step)?.inputs?.issue;
+    if (!it.issue && recorded) it.issue = recorded;
+  }
+  return { release, ledger, items, added, unblocked };
+}
+
+function ghCreate(repo, item, runGh) {
+  const r = runGh([
+    "issue",
+    "create",
+    "--repo",
+    repo,
+    "--title",
+    item.title,
+    "--body",
+    item.body,
+  ]);
+  if (r.status !== 0) {
+    throw new PlanError(
+      `gh issue create for ${item.order} failed: ${(r.stderr || r.stdout || "").trim()}`,
+    );
+  }
+  const n = /\/issues\/(\d+)/.exec(r.stdout ?? "");
+  if (!n)
+    throw new PlanError(
+      `gh issue create for ${item.order}: no issue URL in "${r.stdout}"`,
+    );
+  return Number(n[1]);
+}
+
+const defaultGh = (args) => spawnSync("gh", args, { encoding: "utf8" });
+
+/** Apply a generated run: create missing issues, then write the ledger. */
+export function applyRun(gen, dir, { repo, runGh = defaultGh } = {}) {
+  const created = [];
+  let failure = null;
+  for (const it of gen.items) {
+    if (it.issue) continue;
+    try {
+      it.issue = ghCreate(repo, it, runGh);
+      created.push({ step: it.step, issue: it.issue });
+      const step = gen.ledger.steps.find((s) => s.id === it.step);
+      step.inputs.issue = it.issue;
+    } catch (e) {
+      failure = e.message;
+      break;
+    }
+  }
+  const { problems } = validate(gen.ledger);
+  if (problems.length) {
+    return {
+      created,
+      failure: `the generated ledger does not validate: ${problems.join("; ")}`,
+    };
+  }
+  writeFileSync(
+    path.join(dir, "ledger.json"),
+    `${JSON.stringify(gen.ledger, null, 2)}\n`,
+  );
+  writeFileSync(path.join(dir, "SUMMARY.md"), summary(gen.ledger));
+  return { created, failure };
+}
+
+function shellQuote(s) {
+  return `'${String(s).replaceAll("'", "'\\''")}'`;
+}
+
+function formatDryRun(gen, repo) {
+  const out = [
+    `# Generated run for ${gen.release} (dry run: nothing written)`,
+    "",
+    `Ledger steps to add: ${gen.added.length ? gen.added.join(", ") : "none"}` +
+      (gen.unblocked.length ? `; unblocked: ${gen.unblocked.join(", ")}` : ""),
+    "",
+    "## ledger.json",
+    "",
+    "```json",
+    JSON.stringify(gen.ledger, null, 2),
+    "```",
+  ];
+  for (const it of gen.items) {
+    out.push("", `## ${it.step}`, "");
+    if (it.issue) out.push(`Tracking issue: #${it.issue} (exists)`, "");
+    else {
+      out.push(
+        "```bash",
+        `gh issue create --repo ${repo} --title ${shellQuote(it.title)} --body-file <brief below>`,
+        "```",
+        "",
+      );
+    }
+    out.push(it.body);
+  }
+  return out.join("\n");
+}
+
+const USAGE =
+  "usage: plan-check.mjs <plan.md> [--json]\n" +
+  "       plan-check.mjs <plan.md> --row <order> [--stage start|land] [--json]\n" +
+  "       plan-check.mjs <plan.md> --generate [--ledger-dir <dir>] [--apply] [--repo <owner/name>]";
+
+export function main(
+  argv,
+  { runGh = defaultGh, log = console.log, err = console.error } = {},
+) {
+  const flags = { stage: "start", repo: "malloydata/publisher" };
+  const positional = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (["--json", "--generate", "--apply"].includes(a))
+      flags[a.slice(2)] = true;
+    else if (["--row", "--stage", "--ledger-dir", "--repo"].includes(a)) {
+      const v = argv[++i];
+      if (v === undefined) {
+        err(`plan-check: ${a} needs a value\n${USAGE}`);
+        return 2;
+      }
+      flags[a.slice(2)] = v;
+    } else if (a.startsWith("--")) {
+      err(`plan-check: unknown flag ${a}\n${USAGE}`);
+      return 2;
+    } else positional.push(a);
+  }
+  if (positional.length !== 1 || !["start", "land"].includes(flags.stage)) {
+    err(USAGE);
+    return 2;
+  }
+  if (flags.apply && !(flags.generate && flags["ledger-dir"])) {
+    err(`plan-check: --apply needs --generate and --ledger-dir\n${USAGE}`);
+    return 2;
+  }
+  const file = positional[0];
+  let text;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch (e) {
+    err(`plan-check: cannot read ${file}: ${e.message}`);
+    return 2;
+  }
+  const rel = path.relative(process.cwd(), path.resolve(file)) || file;
+  try {
+    if (flags.generate) {
+      let existing = null;
+      const dir = flags["ledger-dir"];
+      const lj = dir ? path.join(dir, "ledger.json") : null;
+      if (lj && existsSync(lj)) existing = JSON.parse(readFileSync(lj, "utf8"));
+      const gen = generate(text, rel, existing);
+      if (!flags.apply) {
+        log(formatDryRun(gen, flags.repo));
+        return 0;
+      }
+      const res = applyRun(gen, dir, { repo: flags.repo, runGh });
+      for (const c of res.created) log(`created #${c.issue} for ${c.step}`);
+      if (res.failure) {
+        err(`plan-check: ${res.failure}`);
+        return 1;
+      }
+      log(`wrote ${lj} and SUMMARY.md: added ${gen.added.length} steps`);
+      log(commitCommand(gen.ledger, dir, `generate the run from ${rel}`));
+      return 0;
+    }
+    const report = checkPlan(text, rel);
+    if (flags.row !== undefined) {
+      const r = report.rows.find(
+        (x) => x.order.toLowerCase() === flags.row.toLowerCase(),
+      );
+      if (!r) {
+        err(`plan-check: no row "${flags.row}" in Part 4`);
+        return 2;
+      }
+      const ok = !r.skipped && r[flags.stage].ready;
+      if (flags.json) log(JSON.stringify(r, null, 2));
+      else if (r.skipped) log(`${r.order}: skipped (${r.skipped})`);
+      else {
+        log(
+          `${r.order}: ${ok ? `ready to ${flags.stage}` : `not ready to ${flags.stage}: lacks ${r[flags.stage].missing.join(", ")}`}`,
+        );
+        for (const w of r.warnings) log(`warning: ${w}`);
+      }
+      return ok ? 0 : 1;
+    }
+    log(flags.json ? JSON.stringify(report, null, 2) : formatReport(report));
+    return report.readyToLand === report.total ? 0 : 1;
+  } catch (e) {
+    if (e instanceof PlanError || e instanceof SyntaxError) {
+      err(`plan-check: ${rel} cannot be checked: ${e.message}`);
+      return 2;
+    }
+    throw e;
+  }
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  process.exit(main(process.argv.slice(2)));
+}
