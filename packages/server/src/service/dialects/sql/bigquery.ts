@@ -8,7 +8,7 @@
  */
 
 import { relationKindWords, type RelationKind } from "../types";
-import { TablePath } from "../../quoting";
+import { TablePath } from "../../core/quoting";
 import {
    bigqueryColumnCollation,
    type TableCollations,

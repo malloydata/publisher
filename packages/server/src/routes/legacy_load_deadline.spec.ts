@@ -14,7 +14,7 @@ import { BadRequestError } from "../errors";
 import {
    loadLabelOf,
    packageLoadSignal,
-} from "../service/package_load_deadline";
+} from "../service/core/package_load_deadline";
 import { installSettings } from "../test_helpers/settings_env";
 
 /** The legacy routes' prefix (server-old.ts). */

@@ -25,7 +25,7 @@ import { BadRequestError, internalErrorToHttpError } from "../../errors";
 import { Environment } from "./environment";
 import type { Package } from "../package/package";
 import { writePackageFiles } from "../../test_helpers/temp_package";
-import { parsePackageName } from "../identity";
+import { parsePackageName } from "../core/identity";
 
 let rootDir: string;
 let envPath: string;

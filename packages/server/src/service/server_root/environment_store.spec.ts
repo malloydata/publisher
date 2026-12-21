@@ -42,7 +42,7 @@ import {
    parseEnvironmentName,
    parsePackageName,
    type EnvironmentName,
-} from "../identity";
+} from "../core/identity";
 import { startedStore } from "../../test_helpers/started_store";
 import type { simpleGit } from "simple-git";
 

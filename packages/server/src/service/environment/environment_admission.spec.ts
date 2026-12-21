@@ -14,7 +14,7 @@ import {
 import { buildEnvironmentMalloyConfig } from "../connection";
 import { Environment, resetAdmissionTelemetryForTesting } from "./environment";
 import type { PackageMemoryGovernor } from "../package/package_memory_governor";
-import { parsePackageName } from "../identity";
+import { parsePackageName } from "../core/identity";
 
 /**
  * Minimal subset of {@link PackageMemoryGovernor} that

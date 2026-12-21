@@ -19,7 +19,7 @@ import {
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { generatePersistedViewFile, viewNoteTexts } from "../text/read_text";
 import { PERSIST_VIEW_NOT_BUILT } from "./refusal";
-import { MATERIALIZE_VIEW_NOT_BUILT_CODE } from "../../annotation_reader";
+import { MATERIALIZE_VIEW_NOT_BUILT_CODE } from "../../core/annotations/annotation_reader";
 
 /** A persisted view's not-built codes, under either spelling. */
 const VIEW_NOT_BUILT = new Set([

@@ -45,7 +45,7 @@ import {
    type CutSwapSettled,
    type SettleIntent,
 } from "./cut_swap";
-import { TablePath } from "../../quoting";
+import { TablePath } from "../../core/quoting";
 import { CutSwapUnsettledError } from "../../../errors";
 import { swapRenamesAside } from "./database_build_strategy";
 import { readBuildStamp } from "./table_ownership";

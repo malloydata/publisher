@@ -41,7 +41,7 @@ import {
    isSameDeclaration,
 } from "../../src/service/governance/filter_binding_guard";
 import type { Package } from "../../src/service/package/package";
-import { lastRunStatementText } from "../../src/service/query_text";
+import { lastRunStatementText } from "../../src/service/core/query_text";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
 import { QueryPrivileges } from "../../src/service/query/model_query_request";
 

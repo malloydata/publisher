@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import type { Entity, JoinSourceMetadata } from "./internal_types";
-import { isOnRoute } from "../annotation_reader";
+import { isOnRoute } from "../core/annotations/annotation_reader";
 import { AccessModifierEnum, EntityTypeEnum } from "./internal_types";
 import {
    extractCodeFromEntity,
@@ -10,8 +10,8 @@ import {
    modelOffset,
    type ModelCode,
 } from "./model_text";
-import { motlyTag } from "../motly";
-import { statementHead } from "../malloy_lexer_core";
+import { motlyTag } from "../core/annotations/motly";
+import { statementHead } from "../core/malloy_lexer_core";
 import type {
    AtomicField,
    Explore,

@@ -29,7 +29,7 @@ import { logger } from "../logger";
 import { QuerySlots } from "../service/query/query_concurrency";
 import type { AccessRecord } from "../service/governance/access_record";
 import { Model } from "../service/package/model";
-import { ModelPolicy } from "../service/model_policy";
+import { ModelPolicy } from "../service/model/model_policy";
 import { startMetricsHarness } from "../test_helpers/metrics_harness";
 import { internalErrorToHttpError } from "../errors";
 import { classifyToolError, MCP_MODEL_RESOLUTION } from "../mcp/handler_utils";

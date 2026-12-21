@@ -20,7 +20,7 @@ import { installSettings } from "../../test_helpers/settings_env";
 import { testFileURL } from "../../test_helpers/test_file_url";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { Environment } from "./environment";
-import { parsePackageName } from "../identity";
+import { parsePackageName } from "../core/identity";
 import type { Package } from "../package/package";
 
 const SIMULATE = { PUBLISHER_MATERIALIZE_SIMULATE: "true" };

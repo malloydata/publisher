@@ -57,7 +57,11 @@ import {
    describeTurnedAwayByBroker,
    markTurnedAwayAs,
 } from "./describe_turned_away";
-import { compileFacts, compileFactsNow, readMetadata } from "../compile_facts";
+import {
+   compileFacts,
+   compileFactsNow,
+   readMetadata,
+} from "../model/compile_facts";
 import {
    buildPrepared,
    buildSQL,
@@ -196,13 +200,13 @@ import {
    type ExtractRerooter,
 } from "./extract_rerooter";
 import { connectionIdentityOf } from "./extract_connection_identity";
-import { extractColumnShapes } from "../governance/ir/extract_query_shape";
+import { extractColumnShapes } from "../model/ir/extract_query_shape";
 import {
    type GeneratedDescription,
    type StorageRewriteContext,
 } from "./storage_rewrite";
-import { sourceRootOf, type SourceRoot } from "../governance/ir/source_root";
-import { identifier, noteSource } from "../malloy_text";
+import { sourceRootOf, type SourceRoot } from "../model/ir/source_root";
+import { identifier, noteSource } from "../core/malloy_text";
 import {
    readSnapshotTag,
    SNAPSHOT_AUTHOR,
@@ -232,9 +236,9 @@ import {
    LOAD_DESCRIBE_CONCURRENCY,
    WHAT_IF_DESCRIBE_TIMEOUT_MS,
 } from "./describe_timeout";
-import { viewReadsOf } from "../governance/ir/extract_view_reads";
-import { runTargetSourceOf } from "../governance/ir/prepared_query";
-import { modelDefOf } from "../governance/ir/compiled_model";
+import { viewReadsOf } from "../model/ir/extract_view_reads";
+import { runTargetSourceOf } from "../model/ir/prepared_query";
+import { modelDefOf } from "../model/ir/compiled_model";
 import {
    EXTRACT_DECLARATIONS_HEADER,
    boundExtractFiles,
@@ -255,10 +259,10 @@ import {
    attachesToOf,
    publisherRouteOf,
    PUBLISHER_ROUTES,
-} from "../annotation_reader";
+} from "../core/annotations/annotation_reader";
 import { liveCallOf, type LiveCall } from "./extract_result_metadata";
-import { runSQLBounded } from "../bounded_sql";
-import { quoteIdentifier, sqlString, TablePath } from "../quoting";
+import { runSQLBounded } from "../core/bounded_sql";
+import { quoteIdentifier, sqlString, TablePath } from "../core/quoting";
 import {
    canonicalJson,
    sha256Hex,

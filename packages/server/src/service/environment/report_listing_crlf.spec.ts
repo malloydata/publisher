@@ -14,7 +14,7 @@ import os from "os";
 import path from "path";
 import { Environment } from "./environment";
 import { writePackageFiles } from "../../test_helpers/temp_package";
-import { parsePackageName } from "../identity";
+import { parsePackageName } from "../core/identity";
 
 const crlf = (text: string) => text.replace(/\r?\n/g, "\r\n");
 

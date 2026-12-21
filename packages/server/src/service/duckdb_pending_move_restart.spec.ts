@@ -10,7 +10,7 @@ import * as sharing from "./duckdb_instance_sharing";
 import { Environment } from "./environment/environment";
 import { EnvironmentStore } from "./server_root/environment_store";
 import { installSettings } from "../test_helpers/settings_env";
-import { parseEnvironmentName } from "./identity";
+import { parseEnvironmentName } from "./core/identity";
 import { startedStore } from "../test_helpers/started_store";
 
 /**

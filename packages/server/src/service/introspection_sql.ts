@@ -4,7 +4,7 @@
 import { Connection } from "@malloydata/malloy";
 import { logger } from "../logger";
 import { dialectOfConnectionType } from "./connection_type";
-import { doubledQuoteString, sqlString } from "./quoting";
+import { doubledQuoteString, sqlString } from "./core/quoting";
 
 /**
  * Connection types this module cannot write a literal for.

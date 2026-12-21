@@ -31,7 +31,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath } from "url";
 import type { components } from "../../api";
-import { environmentResource } from "../../api_resource";
+import { environmentResource } from "../core/api_resource";
 import { PUBLISHER_DATA_DIR } from "../../constants";
 import { errorCodeOf } from "../../error_code";
 import { BuiltinEnvironmentError, FrozenConfigError } from "../../errors";

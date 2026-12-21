@@ -25,7 +25,7 @@ import { Package } from "./package/package";
 import { writePackageFiles } from "../test_helpers/temp_package";
 import { duckDBInstanceUse } from "./duckdb_hard_close";
 import { Environment } from "./environment/environment";
-import { parsePackageName } from "./identity";
+import { parsePackageName } from "./core/identity";
 import {
    inPackageSandboxUpkeep,
    PACKAGE_SANDBOX_OPEN_TRIGGERS,

@@ -39,7 +39,7 @@ import {
    labelOf,
    type Obj,
    sqlSelectsWithin,
-} from "./ir/sql_embeds";
+} from "../model/ir/sql_embeds";
 import { ModelCompilationError } from "../../errors";
 import { gatePlan, modelDefGateGraph } from "./gate_plan";
 

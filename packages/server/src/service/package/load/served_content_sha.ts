@@ -6,7 +6,7 @@ import { pathToFileURL } from "url";
 import {
    computeSourceContentSha,
    UNREADABLE_SHA,
-} from "../../package_revision";
+} from "../../core/package_revision";
 import {
    servedContentShas,
    type PackageWorkflows,

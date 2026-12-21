@@ -8,7 +8,7 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import { runSQLBounded } from "../../bounded_sql";
+import { runSQLBounded } from "../../core/bounded_sql";
 import { escapeSQL } from "../../duckdb_session_setup";
 import { snowflakeCostSQL, targetColumnsProbeSql } from "./warehouse_sql";
 

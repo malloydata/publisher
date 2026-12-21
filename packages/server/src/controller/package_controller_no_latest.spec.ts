@@ -9,7 +9,7 @@ import { Environment } from "../service/environment/environment";
 import { DuckDBConnection } from "../storage/duckdb/DuckDBConnection";
 import type { ResourceRepository } from "../storage/DatabaseInterface";
 import { PackageController } from "./package.controller";
-import { parsePackageName, VersionRef } from "../service/identity";
+import { parsePackageName, VersionRef } from "../service/core/identity";
 import { fakeOf } from "../test_helpers/store_fakes";
 import type { PackageAdmin } from "../service/server_root/environment_ports";
 import { testRetrieval } from "../test_helpers/test_retrieval";

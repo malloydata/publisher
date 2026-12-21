@@ -40,7 +40,7 @@ import {
    annotationTexts,
    modelAnnotations,
    ownModelNotes,
-} from "../annotations";
+} from "../core/annotations/annotations";
 import { Package } from "./package";
 import { writeTempPackage } from "../../test_helpers/temp_package";
 

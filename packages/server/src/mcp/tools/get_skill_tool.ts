@@ -23,7 +23,10 @@ import {
 import { SKILL_MD } from "../../service/skills/skill_files";
 import { largest, wireChars } from "../reply_budget";
 import { jsonResource } from "../tool_response";
-import { parseEnvironmentName, parsePackageName } from "../../service/identity";
+import {
+   parseEnvironmentName,
+   parsePackageName,
+} from "../../service/core/identity";
 
 const GET_SKILL_DESCRIPTION = `Fetch a task guide, or list the guides available. Guides are concise procedural instructions for working with Malloy and this server: query patterns, chart and rendering tags, analysis pitfalls, how to build or review a model.
 

@@ -31,7 +31,7 @@ import { DuckDBConnection } from "../../../storage/duckdb/DuckDBConnection";
 import { installSettings } from "../../../test_helpers/settings_env";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
 import { Environment } from "../../environment/environment";
-import { parsePackageName } from "../../identity";
+import { parsePackageName } from "../../core/identity";
 import { MaterializationService } from "./materialization_service";
 import {
    openTempStorage,

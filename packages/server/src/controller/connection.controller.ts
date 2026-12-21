@@ -111,7 +111,7 @@ import {
    statsCountRows,
 } from "../service/materialization";
 import type { ForwardedCollations } from "../service/dialects/types";
-import { duckdbTablePathLiteral, TablePath } from "../service/quoting";
+import { duckdbTablePathLiteral, TablePath } from "../service/core/quoting";
 import {
    columnsOfSchema,
    forwardedTableCollations,
@@ -142,7 +142,7 @@ import {
    parseEnvironmentName,
    parsePackageName,
    VersionRef,
-} from "../service/identity";
+} from "../service/core/identity";
 import { withPackageSandboxUse } from "../service/package_sandbox_use";
 import { columnNamed } from "../service/materialization/domain/column_diff";
 

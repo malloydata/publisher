@@ -23,10 +23,10 @@ import {
    readPreparedQuery,
    resolveStructRefSource,
    sqlTargetRef,
-} from "../../governance/ir/prepared_query";
-import { readsAGiven } from "../../governance/ir/compiled_model";
+} from "../../model/ir/prepared_query";
+import { readsAGiven } from "../../model/ir/compiled_model";
 import { rowFilterOnComposite } from "../../governance/composite_row_filter";
-import { extractRunQueryCall, extractRunViewCall } from "../../query_text";
+import { extractRunQueryCall, extractRunViewCall } from "../../core/query_text";
 import {
    type AdmissionDecline,
    admitRead,

@@ -132,11 +132,11 @@ const OWN_FRAMING: Record<string, Allowed> = {
       count: 4,
       reason: "a per-process failure memo key",
    },
-   "service/model_annotation_findings.ts": {
+   "service/model/model_annotation_findings.ts": {
       count: 1,
       reason: "a per-process memo key",
    },
-   "service/package_revision.ts": {
+   "service/core/package_revision.ts": {
       count: 4,
       reason: "sourceContentSha, the reload receipt clients compare",
    },

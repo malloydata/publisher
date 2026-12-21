@@ -12,7 +12,7 @@ import { requestContractLocation } from "../service/inputs/contract_location";
 import {
    loadLabelOf,
    withRequestLoadDeadline,
-} from "../service/package_load_deadline";
+} from "../service/core/package_load_deadline";
 import { TABLE_INCLUDES } from "../controller/connection.controller";
 import {
    MODEL_READ_INCLUDES,
@@ -70,7 +70,7 @@ import {
    parseEnvironmentName,
    parsePackageRef,
    VersionRef,
-} from "../service/identity";
+} from "../service/core/identity";
 import { requestTimeoutMs } from "../service/query/query_request_timeout";
 import { isRestIncludeHiddenFilesAndSources } from "../config";
 import { assertTestSeam } from "../test_seam";

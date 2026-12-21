@@ -25,7 +25,7 @@ import type { BoundCatalogScope } from "../connection_type";
 import { withExtractSchemas } from "../destination_overlap";
 
 type ApiConnection = components["schemas"]["Connection"];
-import { authorSqlInventory } from "../author_sql_inventory";
+import { authorSqlInventory } from "../model/author_sql_inventory";
 import { authorSqlRefusals } from "../duckdb_lockdown";
 import {
    boundCatalogReadsInParse,

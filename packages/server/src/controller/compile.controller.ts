@@ -18,7 +18,7 @@ import type {
    TaggedLogMessage,
 } from "../service/environment/environment";
 import { parseOverlayFiles } from "../service/compile/request_overlay";
-import { parseEnvironmentName, VersionRef } from "../service/identity";
+import { parseEnvironmentName, VersionRef } from "../service/core/identity";
 
 const compiles = lazyCounter(
    "publisher_compiles_total",

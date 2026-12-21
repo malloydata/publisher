@@ -4,8 +4,14 @@
 import { parseSourceID } from "../../service/core/source_identity";
 import { isUnconditionalDenyAuthorize } from "../../service/governance/access_gates";
 import { isGeneratedExtractName } from "../../service/extracts/extract_scan";
-import { isOnRoute, payloadsOnRoute } from "../../service/annotation_reader";
-import { hasEnvReference, warnEnvReferenceDropped } from "../../service/motly";
+import {
+   isOnRoute,
+   payloadsOnRoute,
+} from "../../service/core/annotations/annotation_reader";
+import {
+   hasEnvReference,
+   warnEnvReferenceDropped,
+} from "../../service/core/annotations/motly";
 import path from "path";
 import { fileURLToPath } from "url";
 import { parseAnnotation } from "@malloydata/malloy-tag";
@@ -14,7 +20,10 @@ import type { ModelDef } from "@malloydata/malloy";
 import type { PackageLookup } from "../../service/server_root/environment_ports";
 import { Package } from "../../service/package/package";
 import { gateOf } from "../../service/governance/gate";
-import { identifier, MALLOY_BARE_KEYWORDS } from "../../service/malloy_text";
+import {
+   identifier,
+   MALLOY_BARE_KEYWORDS,
+} from "../../service/core/malloy_text";
 import {
    findIrSource,
    isClassificationLine,
@@ -35,7 +44,10 @@ import type {
    SourceContextFilter,
    SourceContextGiven,
 } from "./types";
-import { parseEnvironmentName, parsePackageName } from "../../service/identity";
+import {
+   parseEnvironmentName,
+   parsePackageName,
+} from "../../service/core/identity";
 
 /**
  * Caps on doc text carried as CONTEXT alongside a field hit, where the point

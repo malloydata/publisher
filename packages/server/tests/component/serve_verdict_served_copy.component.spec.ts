@@ -33,7 +33,7 @@ import {
    type Outcome,
 } from "../../src/test_helpers/conformance/package_runner";
 import type { components } from "../../src/api";
-import { setEventLoopYieldBudgetMsForTesting } from "../../src/service/event_loop_yield";
+import { setEventLoopYieldBudgetMsForTesting } from "../../src/service/core/event_loop_yield";
 import { scopeFactsOf } from "../../src/service/materialization/serve/scope_facts";
 
 type ServeVerdict = components["schemas"]["ServeVerdict"];

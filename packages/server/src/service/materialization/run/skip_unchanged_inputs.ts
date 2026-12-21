@@ -19,7 +19,7 @@
  */
 
 import type { RunPlan } from "./run_plan";
-import { directTableReads } from "../../governance/ir/source_reads";
+import { directTableReads } from "../../model/ir/source_reads";
 import { edgesBySourceID } from "../domain/compiled_build_plan";
 import type { BuildInstruction, ManifestEntry } from "../domain/types";
 

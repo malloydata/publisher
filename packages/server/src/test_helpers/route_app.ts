@@ -17,7 +17,7 @@ import {
 } from "../service/query/query_concurrency";
 import type { AppServices } from "../routes/app_services";
 import { createMainApp, type MainAppOptions } from "../routes/main_app";
-import { VersionRef } from "../service/identity";
+import { VersionRef } from "../service/core/identity";
 
 export { API_PREFIX } from "../routes/main_app";
 

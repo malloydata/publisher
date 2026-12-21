@@ -23,7 +23,7 @@ import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import type { ResourceRepository } from "../../storage/DatabaseInterface";
 import { Environment } from "./environment";
 import { Package } from "../package/package";
-import { parsePackageName } from "../identity";
+import { parsePackageName } from "../core/identity";
 import { UPSTREAM_CHECK_INCOMPLETE } from "../materialization/domain/omitted_sources";
 import { installSettings } from "../../test_helpers/settings_env";
 import { writePackageFiles } from "../../test_helpers/temp_package";

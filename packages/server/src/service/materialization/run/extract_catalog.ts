@@ -15,7 +15,11 @@ import { AsyncLocalStorage } from "async_hooks";
 import type { components } from "../../../api";
 import { errorCodeOf } from "../../../error_code";
 import { logger } from "../../../logger";
-import { duckdbIdentifier, quoteIdentifier, TablePath } from "../../quoting";
+import {
+   duckdbIdentifier,
+   quoteIdentifier,
+   TablePath,
+} from "../../core/quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import { duckdbString } from "../domain/duckdb_sql";
 import {

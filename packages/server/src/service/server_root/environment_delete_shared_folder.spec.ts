@@ -20,7 +20,7 @@ import { installSettings } from "../../test_helpers/settings_env";
 import { startedStore } from "../../test_helpers/started_store";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { EnvironmentStore } from "./environment_store";
-import { parseEnvironmentName } from "../identity";
+import { parseEnvironmentName } from "../core/identity";
 
 let root: string;
 let serverRoot: string;

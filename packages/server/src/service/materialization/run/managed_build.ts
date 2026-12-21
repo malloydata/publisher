@@ -45,7 +45,7 @@ import {
    moveTableReferences,
 } from "../../managed_catalog_scope";
 import { runInternalSQL } from "../../duckdb_lockdown";
-import { duckdbLiteral, quoteIdentifier, TablePath } from "../../quoting";
+import { duckdbLiteral, quoteIdentifier, TablePath } from "../../core/quoting";
 import { fileOutsideScope } from "../../same_catalog_tables";
 import { serializeSQL } from "../../single_select";
 import { STORAGE_DIALECT } from "../domain/dialect";

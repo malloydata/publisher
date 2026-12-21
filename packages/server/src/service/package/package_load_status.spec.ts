@@ -19,7 +19,7 @@ import { Environment } from "../environment/environment";
 import { Package, packageLoadFailureStatus } from "./package";
 import type { PackageMemoryGovernor } from "./package_memory_governor";
 import { writePackageFiles } from "../../test_helpers/temp_package";
-import { parsePackageName } from "../identity";
+import { parsePackageName } from "../core/identity";
 
 /**
  * `Package.status` and the listing rules behind it.

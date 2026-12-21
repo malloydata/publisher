@@ -32,7 +32,7 @@ import {
    refusedRecheckDelay,
 } from "../environment/environment";
 import * as locations from "./contract_location";
-import { parsePackageName, VersionRef } from "../identity";
+import { parsePackageName, VersionRef } from "../core/identity";
 import { withSettings } from "../../test_helpers/settings_env";
 import { Package as PackageClass } from "../package/package";
 import { VersionController } from "../../controller/version.controller";

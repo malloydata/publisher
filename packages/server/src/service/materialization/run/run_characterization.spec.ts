@@ -46,7 +46,7 @@ import {
    openTempStorage,
 } from "../../../test_helpers/temp_storage";
 import { Environment } from "../../environment/environment";
-import { VersionRef } from "../../identity";
+import { VersionRef } from "../../core/identity";
 import { runStoreBindingResolverFor } from "./run_history";
 import { VersionService } from "../../versions/version_service";
 import { BindingLifecycle } from "../binding_lifecycle";

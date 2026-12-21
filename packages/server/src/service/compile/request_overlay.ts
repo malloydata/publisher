@@ -23,7 +23,7 @@ import {
 import { BadRequestError, PayloadTooLargeError } from "../../errors";
 import { assertSafeRelativeModelPath } from "../../path_safety";
 import { lazyCounter } from "../../telemetry";
-import { overlayKeyOfPath } from "../overlay_key";
+import { overlayKeyOfPath } from "../core/overlay_key";
 
 /** One overlaid file: its package-relative path and its whole text. */
 export interface OverlayFile {

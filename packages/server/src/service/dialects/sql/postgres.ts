@@ -8,7 +8,7 @@
  */
 
 import { relationKindWords, type RelationKind } from "../types";
-import { quoteIdentifier, TablePath } from "../../quoting";
+import { quoteIdentifier, TablePath } from "../../core/quoting";
 import {
    PG_COLLATION_COLUMNS,
    PG_COLLATION_IDENTITY,

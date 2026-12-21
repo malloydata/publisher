@@ -18,7 +18,7 @@ import { ExtractBinder } from "../../extracts/extract_binding";
 import { snapshotsChangingTables } from "../../materialization/run/extract_catalog";
 import { servedCopyConfig } from "../../materialization/serve/served_copy_config";
 import { packageFiles } from "../../materialization/text/package_files";
-import { overlayKeyOfPath } from "../../overlay_key";
+import { overlayKeyOfPath } from "../../core/overlay_key";
 import { testImportOf } from "../../../test_helpers/test_file_url";
 import { PackageLoadPool } from "./package_load_pool";
 import { compileServedCopyOnWorker } from "./served_copy_compile";

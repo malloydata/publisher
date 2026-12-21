@@ -39,8 +39,8 @@ import {
    snowflakeCostSQL,
    snowflakeSetQueryTagStatement,
 } from "../warehouse_sql";
-import { runSQLBounded } from "../../../bounded_sql";
-import { duckdbLiteral } from "../../../quoting";
+import { runSQLBounded } from "../../../core/bounded_sql";
+import { duckdbLiteral } from "../../../core/quoting";
 
 type ApiConnection = components["schemas"]["Connection"];
 

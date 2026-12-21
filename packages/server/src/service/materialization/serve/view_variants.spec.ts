@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import type { RunViewCall } from "../../query_text";
+import type { RunViewCall } from "../../core/query_text";
 import {
    callerTextDecline,
    callTargetDecline,

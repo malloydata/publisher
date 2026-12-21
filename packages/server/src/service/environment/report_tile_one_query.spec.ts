@@ -14,7 +14,7 @@ import path from "path";
 import { attachedCells } from "../../test_helpers/attached_cells";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { Environment } from "./environment";
-import { parsePackageName } from "../identity";
+import { parsePackageName } from "../core/identity";
 
 const MODEL = `source: t is duckdb.sql("SELECT 1 AS a") extend { view: v is { select: a } }\n`;
 

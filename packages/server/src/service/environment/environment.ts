@@ -47,7 +47,7 @@ import {
    recordAnnotationFindings,
    recordSimulationReads,
 } from "../../materialization_metrics";
-import { isUnderPublicDir, reportWritePathProblem } from "../report";
+import { isUnderPublicDir, reportWritePathProblem } from "../reports/report";
 import {
    lazyCounter,
    resetInstrumentsForTesting,
@@ -99,7 +99,7 @@ import { logger } from "../../logger";
 import { externalEnv } from "../../settings/external";
 import { emitEvent, jsonAttribute } from "../logs/events";
 import { errorCodeOf } from "../../error_code";
-import { syncDirectory, writeFileDurably } from "../durable_file";
+import { syncDirectory, writeFileDurably } from "../core/durable_file";
 import {
    withoutAbsolutePaths,
    withPackageRelativeErrors,
@@ -130,7 +130,7 @@ import {
    STANDALONE,
    type VersionOwner,
 } from "../versions/version_owner";
-import { packageKeyOf, type PackageKey } from "../registry_keys";
+import { packageKeyOf, type PackageKey } from "../core/registry_keys";
 import { retireDuckDBFile } from "../duckdb_instance_sharing";
 import { withheldFatalText } from "../../duckdb_fatal";
 import {
@@ -211,17 +211,24 @@ import {
 } from "../duckdb_hard_close";
 import { Package } from "../package/package";
 import { applyLoadGates } from "../package/package_load_gates";
-import { declaredPackageScope, readPackageManifest } from "../package_manifest";
+import {
+   declaredPackageScope,
+   readPackageManifest,
+} from "../core/package_manifest";
 import type { ExtractEnvironment } from "../extracts/extract_binding";
 import { describeExtractColumns } from "../extracts/describe_extract";
 import { resolvePatchedSettings } from "../package/package_patch";
-import { environmentResource, packageResource } from "../../api_resource";
-import { parsePackageName, type PackageName, VersionRef } from "../identity";
+import { environmentResource, packageResource } from "../core/api_resource";
+import {
+   parsePackageName,
+   type PackageName,
+   VersionRef,
+} from "../core/identity";
 import {
    isProxyDestination,
    refuseUnderSimulation,
    simulationActive,
-} from "../simulation";
+} from "../core/simulation";
 import {
    PackageLifecycle,
    type PackageInfo,
@@ -230,7 +237,7 @@ import {
    PackageLoadTracker,
    type StaleCompileError,
 } from "../package/package_lifecycle";
-import { trackBackgroundWork } from "../background_work";
+import { trackBackgroundWork } from "../core/background_work";
 import type { PackageMemoryGovernor } from "../package/package_memory_governor";
 import {
    compileSource,
@@ -282,7 +289,7 @@ import {
    throwIfLoadAborted,
    waitUnlessAborted,
    withPackageLoadDeadline,
-} from "../package_load_deadline";
+} from "../core/package_load_deadline";
 import { Lock, locks } from "../locks";
 import {
    ownedVersionOf,

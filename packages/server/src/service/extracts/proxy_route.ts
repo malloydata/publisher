@@ -28,10 +28,10 @@ import { logger } from "../../logger";
 import type {
    ExtractColumnRef,
    ExtractDescribeColumn,
-} from "../governance/ir/extract_query_shape";
+} from "../model/ir/extract_query_shape";
 import { hasUrlScheme } from "../duckdb_lockdown";
 import { duckdbFileReadIn, tablesReadIn } from "./duckdb_describe";
-import { TablePath } from "../quoting";
+import { TablePath } from "../core/quoting";
 import type { ExtractDescription } from "./extract_types";
 
 /** A dotted SQL name at the start of a text: plain or quoted identifiers. */

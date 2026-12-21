@@ -43,7 +43,7 @@ import {
    boundedDeclaration,
    canonicalSha,
    computeSourceContentSha,
-} from "./service/package_revision";
+} from "./service/core/package_revision";
 import { pgAttachSecretName } from "./service/postgres_conninfo";
 import { workloadShapeOf } from "./service/governance/workload_shape";
 import { testFileURL } from "./test_helpers/test_file_url";

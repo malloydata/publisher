@@ -26,12 +26,12 @@ import { installSettings } from "../../test_helpers/settings_env";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { Environment } from "../environment/environment";
 import { packageLoadProblems } from "../server_root/environment_store";
-import { parsePackageName } from "../identity";
+import { parsePackageName } from "../core/identity";
 import { Package } from "./package";
 import {
    packageLoadSignal,
    withPackageLoadDeadline,
-} from "../package_load_deadline";
+} from "../core/package_load_deadline";
 import { PackageStatus } from "./package_lifecycle";
 import { PackageSources } from "../package_sources";
 import { PackageLoadPool } from "./load/package_load_pool";

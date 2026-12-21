@@ -51,7 +51,7 @@ import {
    unboundParameterNamesOf,
    unboundParameterReason,
 } from "./persist_source_fields";
-import { declaredNotes } from "../../governance/ir/declared_notes";
+import { declaredNotes } from "../../model/ir/declared_notes";
 import { Annotations } from "@malloydata/malloy";
 import {
    routeOfNote,
@@ -61,19 +61,19 @@ import {
    MATERIALIZE_INVALID_CODE,
    type AnnotationFinding,
    type PackageAnnotationFinding,
-} from "../../annotation_reader";
-import { hiddenAccess } from "../../governance/ir/compiled_model";
+} from "../../core/annotations/annotation_reader";
+import { hiddenAccess } from "../../model/ir/compiled_model";
 import {
    describeKeyType,
    keyTypeProblem,
    nativeBigintCast,
    type KeySide,
    type KeyType,
-} from "../../governance/ir/key_type";
+} from "../../model/ir/key_type";
 import {
    argumentsOtherThanDefaults,
    keyColumnsOf,
-} from "../../governance/ir/source_graph";
+} from "../../model/ir/source_graph";
 import {
    SourceMap,
    type FieldJoinReads,
@@ -106,7 +106,10 @@ import {
    classifyWhereTerms,
    relationReadsCurrentTime,
 } from "./persist_dynamic_terms";
-import { callerIndependent, type FieldDependence } from "../../probe_compiler";
+import {
+   callerIndependent,
+   type FieldDependence,
+} from "../../model/probe_compiler";
 import {
    declarationOf,
    givenWhereNotOwnReason,

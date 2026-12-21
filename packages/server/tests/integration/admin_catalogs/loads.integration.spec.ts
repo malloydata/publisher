@@ -41,7 +41,7 @@ import {
    createIsolatedBuildSession,
    inTransaction,
 } from "../../../src/service/materialization/run/materialization_build_session";
-import { canonicalSha } from "../../../src/service/package_revision";
+import { canonicalSha } from "../../../src/service/core/package_revision";
 import {
    CommittedLoadError,
    FlushOutcomeUnknownError,

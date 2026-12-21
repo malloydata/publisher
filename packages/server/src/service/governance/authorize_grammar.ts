@@ -49,7 +49,7 @@
  */
 
 import { ParseUtil } from "@malloydata/malloy-tag";
-import { routeOfNote } from "../annotation_reader";
+import { routeOfNote } from "../core/annotations/annotation_reader";
 import { ModelCompilationError } from "../../errors";
 import { ACCESS_FILTER_ROUTE, AUTHORIZE_ROUTE } from "./authorize_routes";
 import { renderedGivenTypeIsList } from "./given_type";

@@ -12,7 +12,7 @@ import {
    findingSeverity,
    ROLLUP_NOT_BUILT_CODE,
    type PackageAnnotationFinding,
-} from "../annotation_reader";
+} from "../core/annotations/annotation_reader";
 import { rollupLabel } from "./domain/rollup_measures";
 import { SQL_EMBED_FIX } from "./domain/source_decline";
 import { components } from "../../api";

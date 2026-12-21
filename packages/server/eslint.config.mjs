@@ -268,33 +268,33 @@ const mzLayerOf = (p) =>
    /^service\/materialization\/(plan|run|serve)(\/|$)/.exec(p)?.[1];
 const TEXT_MAY_IMPORT = (m) =>
    MZ_DOMAIN.test(m) ||
-   /^service\/governance\/ir(\/|$)/.test(m) ||
-   m === "service/malloy_text" ||
-   m === "service/overlay_key" ||
-   m === "service/annotation_reader" ||
+   /^service\/model\/ir(\/|$)/.test(m) ||
+   m === "service/core/malloy_text" ||
+   m === "service/core/overlay_key" ||
+   m === "service/core/annotations/annotation_reader" ||
    // The annotation bundle's texts, which a variant's view notes read.
-   m === "service/annotations" ||
+   m === "service/core/annotations/annotations" ||
    // The Compiler port's factory: text/generated_files.ts compiles through it.
-   m === "service/model_runtime" ||
+   m === "service/model/model_runtime" ||
    // The one Malloy lexer core, shared with the caller-text reader.
-   m === "service/malloy_lexer_core" ||
+   m === "service/core/malloy_lexer_core" ||
    // The one sourceID reader, a leaf that imports nothing.
    m === "service/core/source_identity" ||
    // Inspection compiles (rule K-1): pure, they compile and read facts and
    // run nothing; never SQL text.
-   m === "service/compile_facts";
+   m === "service/model/compile_facts";
 // What the read walkers lean on besides domain/ and governance/ir: the
 // authorize grammar's routes, the gate classifier, the query-text and
 // Malloy-text readers, and the hash primitives.
 const READS_MAY_IMPORT = (m) =>
    MZ_DOMAIN.test(m) ||
    m === HASH_PRIMITIVES ||
-   /^service\/governance\/ir(\/|$)/.test(m) ||
+   /^service\/model\/ir(\/|$)/.test(m) ||
    m === "service/governance/authorize_routes" ||
    m === "service/governance/gate_classification" ||
-   m === "service/query_text" ||
-   m === "service/malloy_lexer_core" ||
-   m === "service/malloy_text";
+   m === "service/core/query_text" ||
+   m === "service/core/malloy_lexer_core" ||
+   m === "service/core/malloy_text";
 // The server domain's layers (R15 to R19).
 const SD_CORE = /^service\/core(\/|$)/;
 const SD_ENVIRONMENT = /^service\/environment(\/|$)/;
@@ -1024,7 +1024,7 @@ const DEPRECATION_THROUGH_REGISTER = [
 ];
 
 const UNBOUNDED_RUN_SQL_MESSAGE =
-   "This runSQL reads rows with no rowLimit, so DuckDB and BigQuery return only their first 10. Use runSQLBounded or boundedRows (src/service/bounded_sql.ts), or runInternalSQL.";
+   "This runSQL reads rows with no rowLimit, so DuckDB and BigQuery return only their first 10. Use runSQLBounded or boundedRows (src/service/core/bounded_sql.ts), or runInternalSQL.";
 const UNBOUNDED_RUN_SQL = [
    {
       selector: `${RUN_SQL_RESULT_USED}[arguments.length<2]`,
@@ -1231,7 +1231,7 @@ export default [
    },
    {
       // A `runSQL` whose rows are used names its `rowLimit` (see
-      // src/service/bounded_sql.ts): with none, DuckDB and BigQuery return
+      // src/service/core/bounded_sql.ts): with none, DuckDB and BigQuery return
       // their first 10 rows, without error. Selected by
       // UNBOUNDED_RUN_SQL; specs and test helpers are exempt. The same rule
       // refuses a hand-built file URL (HAND_BUILT_FILE_URL), and a

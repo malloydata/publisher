@@ -72,7 +72,7 @@ import {
 } from "../test_helpers/closing_listener";
 import { installSettings } from "../test_helpers/settings_env";
 import { EnvironmentStore } from "./server_root/environment_store";
-import { parseEnvironmentName, parsePackageName } from "./identity";
+import { parseEnvironmentName, parsePackageName } from "./core/identity";
 import { startedStore } from "../test_helpers/started_store";
 import { sessionBroker } from "./sessions/instance";
 import { sessionTotals } from "../test_helpers/session_totals";

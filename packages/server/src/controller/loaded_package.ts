@@ -7,7 +7,7 @@ import {
    parseEnvironmentName,
    parsePackageName,
    VersionRef,
-} from "../service/identity";
+} from "../service/core/identity";
 
 /**
  * The loaded package a read route names, without reloading it: the version

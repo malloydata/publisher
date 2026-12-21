@@ -16,7 +16,7 @@ import path from "path";
 import { internalErrorToHttpError } from "../../src/errors";
 import { classifyToolError } from "../../src/mcp/handler_utils";
 import { Environment } from "../../src/service/environment/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { parsePackageName } from "../../src/service/core/identity";
 import { QueryPrivileges } from "../../src/service/query/model_query_request";
 import { setSurfaceViewsOffForSpec } from "../../src/service/governance/surface_view";
 

@@ -19,7 +19,7 @@ import {
    gate,
    settlesWithin,
 } from "../../test_helpers/domain_harness";
-import { parseEnvironmentName } from "../identity";
+import { parseEnvironmentName } from "../core/identity";
 import { EnvironmentRegistry } from "./environment_node";
 import { KeyedLock } from "../locks";
 import { TableClaims } from "../materialization/run/table_claims";

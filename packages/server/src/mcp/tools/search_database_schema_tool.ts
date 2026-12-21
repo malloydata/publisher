@@ -12,14 +12,17 @@ import { buildMalloyUri } from "../handler_utils";
 import { registerGuardedTool } from "../register_tool";
 import { jsonResource, jsonToolError } from "../tool_response";
 import { logger } from "../../logger";
-import { quotedIdentifier, stringLiteral } from "../../service/malloy_text";
+import {
+   quotedIdentifier,
+   stringLiteral,
+} from "../../service/core/malloy_text";
 import {
    capColumns,
    type RankingMode,
    type SchemaTableEntity,
 } from "../../retrieval/index/schema_index";
 import type { RetrievalService } from "../../retrieval/service";
-import { parseEnvironmentName } from "../../service/identity";
+import { parseEnvironmentName } from "../../service/core/identity";
 import {
    BadRequestError,
    isRaisedRefusal,

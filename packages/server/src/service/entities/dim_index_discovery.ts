@@ -24,7 +24,7 @@ import {
    type GateStructDef,
 } from "../governance/access_gates";
 import { sourceFilters } from "./filters";
-import { isIndexNote } from "../annotation_reader";
+import { isIndexNote } from "../core/annotations/annotation_reader";
 import {
    walkExploreTree,
    type JoinDescentRule,

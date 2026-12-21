@@ -14,7 +14,7 @@ import { formatPublishRejections } from "./publish_checks";
 import { BadRequestError } from "../../errors";
 import { Environment } from "../environment/environment";
 import type { Package } from "./package";
-import { parsePackageName } from "../identity";
+import { parsePackageName } from "../core/identity";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { installSettings } from "../../test_helpers/settings_env";
 import { tempBuildPlanPackages } from "../../test_helpers/incremental_test_harness";

@@ -47,10 +47,10 @@ const { MalloyTranslator } = await import(
     ),
 );
 const reader = await import(
-  path.join(server, "src/service/annotation_reader.ts")
+  path.join(server, "src/service/core/annotations/annotation_reader.ts")
 );
 const placement = await import(
-  path.join(server, "src/service/annotation_placement.ts")
+  path.join(server, "src/service/core/annotations/annotation_placement.ts")
 );
 const notebook = await import(
   path.join(server, "src/service/deprecated/malloynb.ts")

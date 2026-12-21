@@ -28,7 +28,7 @@ import {
 } from "../../src/errors";
 import { unrecordedAudit } from "../../src/service/governance/access_record";
 import { Environment } from "../../src/service/environment/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { parsePackageName } from "../../src/service/core/identity";
 import { QueryPrivileges } from "../../src/service/query/model_query_request";
 import type { SimulationCache } from "../../src/service/materialization";
 import { readOneTable } from "../../src/service/materialization/run/database_column_read";

@@ -6,7 +6,7 @@
  * table's comment), and its typed date and timestamp casts.
  */
 
-import { sqlStringConstant, TablePath } from "../../quoting";
+import { sqlStringConstant, TablePath } from "../../core/quoting";
 import {
    type DialectSql,
    RelationProbeUnsupportedError,

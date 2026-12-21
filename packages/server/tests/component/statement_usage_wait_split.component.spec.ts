@@ -30,7 +30,7 @@ import * as os from "os";
 import * as path from "path";
 import { logger } from "../../src/logger";
 import { withStatementGate } from "../../src/service/duckdb_statement_gate";
-import { toMalloyConfig } from "../../src/service/model_runtime";
+import { toMalloyConfig } from "../../src/service/model/model_runtime";
 import { prepareAndRun } from "../../src/service/query/query_execution";
 import {
    nativePoolSize,

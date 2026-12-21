@@ -32,9 +32,9 @@
  */
 
 import type { Connection } from "@malloydata/malloy";
-import type { ExtractDescribeColumn } from "../governance/ir/extract_query_shape";
-import { INTERNAL_READ_ROW_LIMIT } from "../bounded_sql";
-import { quoteIdentifier } from "../quoting";
+import type { ExtractDescribeColumn } from "../model/ir/extract_query_shape";
+import { INTERNAL_READ_ROW_LIMIT } from "../core/bounded_sql";
+import { quoteIdentifier } from "../core/quoting";
 import {
    type DescribeDeadline,
    DescribeTimeoutError,

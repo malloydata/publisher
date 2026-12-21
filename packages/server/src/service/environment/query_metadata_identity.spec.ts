@@ -8,7 +8,7 @@ import * as path from "path";
 
 import { Environment } from "./environment";
 import { writePackageFiles } from "../../test_helpers/temp_package";
-import { parsePackageName } from "../identity";
+import { parsePackageName } from "../core/identity";
 
 /**
  * Query metadata is observability, and it must never be identity.

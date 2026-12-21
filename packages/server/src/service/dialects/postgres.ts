@@ -17,7 +17,7 @@ import { logger } from "../../logger";
 import { redactSecrets } from "../../redaction";
 import { escapeSQL, installAndLoadExtension } from "../duckdb_session_setup";
 import { openProxy, type ProxyEndpoint } from "../proxy";
-import { quoteIdentifier } from "../quoting";
+import { quoteIdentifier } from "../core/quoting";
 import type { Connection } from "@malloydata/malloy";
 import { standardizeRunSQLResult } from "../gcs_s3_utils";
 import { runIntrospectionSQL, sqlLiteralForType } from "../introspection_sql";

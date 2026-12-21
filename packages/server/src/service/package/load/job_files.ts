@@ -22,7 +22,7 @@ import type { DataStyles } from "@malloydata/render";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { MODEL_FILE_SUFFIX } from "../../../constants";
-import { dataStylesForFile } from "../../../data_styles";
+import { dataStylesForFile } from "../../model/data_styles";
 import { sha256Hex } from "../../address/digest";
 
 type TextReader = {

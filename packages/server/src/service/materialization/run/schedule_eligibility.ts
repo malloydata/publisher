@@ -10,7 +10,7 @@
  * any version is `latest`, its newest active version).
  */
 
-import { resolvePackageScope } from "../../package_manifest";
+import { resolvePackageScope } from "../../core/package_manifest";
 import type { Version } from "../../../storage/DatabaseInterface";
 import { compareSemver } from "../../../semver";
 

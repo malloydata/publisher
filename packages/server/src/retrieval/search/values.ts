@@ -20,7 +20,10 @@
 
 import type { GivenValue } from "@malloydata/malloy";
 import type { AccessIdentity } from "../../service/governance/access_record";
-import { quotedIdentifier, stringLiteral } from "../../service/malloy_text";
+import {
+   quotedIdentifier,
+   stringLiteral,
+} from "../../service/core/malloy_text";
 import type { PackageLookup } from "../../service/server_root/environment_ports";
 import type { Environment } from "../../service/environment/environment";
 import type { Model } from "../../service/package/model";

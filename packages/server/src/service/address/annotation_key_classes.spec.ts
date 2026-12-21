@@ -6,7 +6,7 @@ import {
    MATERIALIZE_KEYS,
    PERSIST_KEYS,
    ROLLUP_ROUTE_KEYS,
-} from "../annotation_reader";
+} from "../core/annotations/annotation_reader";
 import {
    MATERIALIZE_CONTENT_KEYS,
    MATERIALIZE_KEY_CLASSES,

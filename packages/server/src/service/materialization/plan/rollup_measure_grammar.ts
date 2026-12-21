@@ -56,7 +56,7 @@
  * `not_mergeable`.
  */
 
-import { lexAll, type Token as LexToken } from "../../malloy_lexer_core";
+import { lexAll, type Token as LexToken } from "../../core/malloy_lexer_core";
 import type {
    AggregateLeaf,
    MeasureExpr,

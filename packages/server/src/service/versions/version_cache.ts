@@ -12,7 +12,7 @@ import {
    outsideAnyLoad,
    waitUnlessAborted,
    withPackageLoadDeadline,
-} from "../package_load_deadline";
+} from "../core/package_load_deadline";
 
 /**
  * A load that finished after its version was evicted. Its result was

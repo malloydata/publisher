@@ -8,7 +8,7 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import { PERSIST_NOT_BUILT_CODE } from "../annotation_reader";
+import { PERSIST_NOT_BUILT_CODE } from "../core/annotations/annotation_reader";
 import {
    INCREMENTAL_NO_MERGE_KEY_CODE,
    INCREMENTAL_SHARED_ADDRESS_CODE,

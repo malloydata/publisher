@@ -53,7 +53,7 @@ import {
    type QueryClass,
    type QueryMetadata,
 } from "../service/query_metadata";
-import type { VersionRef } from "../service/identity";
+import type { VersionRef } from "../service/core/identity";
 import { resolveQueryModel, runModelQuery } from "./run_model_query";
 import { assertAnnotationsWithinLimits } from "../service/compile/annotation_size";
 

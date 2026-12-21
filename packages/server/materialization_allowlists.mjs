@@ -52,7 +52,8 @@ export const MATERIALIZATION_IMPORT_ALLOWLIST = {
    "service/admin/catalog_admin.ts -> service/admin/storage_table_load": "2n",
    "service/environment/environment.ts -> service/materialization/run/manifest_loader":
       "2n",
-   "service/model_policy.ts -> service/materialization/serve/query_path": "2n",
+   "service/model/model_policy.ts -> service/materialization/serve/query_path":
+      "2n",
    "service/package/model.ts -> service/materialization/plan/build_plan": "2n",
    "service/package/model.ts -> service/materialization/plan/persisted_view":
       "2n",
@@ -351,7 +352,7 @@ export const RATCHET_CONNECTION_TYPE_LITERALS = {
       step: "table",
    },
    // Malloy's SQL Server dialect, looked up by name.
-   "service/quoting.ts": { count: 1, step: "table" },
+   "service/core/quoting.ts": { count: 1, step: "table" },
    // the package sandbox's name, a DuckLake table path and a DuckDB
    // connection's Azure attachments.
    "controller/connection.controller.ts": { count: 12, step: "D3" },

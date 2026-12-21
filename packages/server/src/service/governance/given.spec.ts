@@ -12,13 +12,13 @@ import {
    type MalloyGiven,
    type MalloyGivenApi,
 } from "./given";
-import { routeOfNote } from "../notebook";
+import { routeOfNote } from "../reports/notebook";
 import {
    motlyTag,
    quoteFilterLiterals,
    readAutorun,
    readStartingGivens,
-} from "../motly";
+} from "../core/annotations/motly";
 
 /** Throw-safe read so a fixture cannot fail for the wrong reason. */
 function tagTextOf(tag: Tag | undefined, key: string): string | undefined {

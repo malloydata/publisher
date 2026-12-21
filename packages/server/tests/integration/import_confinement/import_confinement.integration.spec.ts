@@ -35,7 +35,7 @@ import { RestE2EEnv, startRestE2E } from "../../harness/rest_e2e";
 import {
    parseEnvironmentName,
    parsePackageName,
-} from "../../../src/service/identity";
+} from "../../../src/service/core/identity";
 import { writePackageFiles } from "../../../src/test_helpers/temp_package";
 import {
    linkTextKeptVerbatim,

@@ -50,7 +50,7 @@ import {
    type LevelOutcome,
 } from "./get_context_levels";
 import type { GivenValue } from "@malloydata/malloy";
-import { parseEnvironmentName } from "../../service/identity";
+import { parseEnvironmentName } from "../../service/core/identity";
 
 /**
  * Contract rules first, reference last, because a tail-truncating client drops

@@ -40,7 +40,7 @@ import {
    shasOf,
    UNREADABLE_DECLARATION,
    type ManifestDeclaration,
-} from "../package_revision";
+} from "../core/package_revision";
 import {
    confinedPackagePathSync,
    ImportOutsidePackageError,

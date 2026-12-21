@@ -24,7 +24,7 @@ import {
    introspectionNameIn,
    isAttachedSystemSchema,
 } from "./duckdb_introspection";
-import { authorSqlInventory } from "./author_sql_inventory";
+import { authorSqlInventory } from "./model/author_sql_inventory";
 import {
    authorSqlRefusals,
    installDuckDBStatementLockdown,

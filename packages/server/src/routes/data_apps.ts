@@ -24,7 +24,7 @@ import {
    parseEnvironmentName,
    parsePackageName,
    VersionRef,
-} from "../service/identity";
+} from "../service/core/identity";
 
 /** The data-app listing route, relative to the API prefix (api-doc.yaml pins it). */
 export const DATA_APPS_ROUTE =

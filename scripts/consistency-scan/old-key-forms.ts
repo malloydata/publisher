@@ -41,7 +41,7 @@ if (!checkout || roots.length === 0) {
 const { nearMiss, fileNotes, persistKeyFindings } =
   await openCheckout(checkout);
 const { ANNOTATION_OLD_KEY_FORM_CODE } = await import(
-  resolve(checkout, "packages/server/src/service/old_key_forms.ts")
+  resolve(checkout, "packages/server/src/service/core/annotations/old_key_forms.ts")
 );
 
 /** Markdown files under `p`, when `--md` asks for them. */

@@ -14,7 +14,7 @@
  */
 import type { StoredAddressPort } from "../../materialization/domain/plan_input";
 import { storedAddressFilesOf } from "../stored_address_files";
-import { compileFacts } from "../../compile_facts";
+import { compileFacts } from "../../model/compile_facts";
 import {
    type CacheManager,
    contextOverlay,
@@ -50,9 +50,12 @@ import {
    installRecordPath,
    normalizeModelPath,
 } from "../../../constants";
-import { isReportEligiblePath, readReportTagOfText } from "../../report";
-import { HackyDataStylesAccumulator } from "../../../data_styles";
-import { overlayKey } from "../../overlay_key";
+import {
+   isReportEligiblePath,
+   readReportTagOfText,
+} from "../../reports/report";
+import { HackyDataStylesAccumulator } from "../../model/data_styles";
+import { overlayKey } from "../../core/overlay_key";
 import { ModelCompilationError, PackageManifestError } from "../../../errors";
 import { deserializeError, serializeError } from "./error_wire";
 import { workerLoadRefusal } from "./load_refusal";
@@ -66,12 +69,12 @@ import {
    urlKey,
    type JobFiles,
 } from "./job_files";
-import { translatorMalloyError } from "../../translator_error";
-import { explainUnresolvedTables } from "../../unresolved_table_problem";
-import { extractCheckedModel } from "../../model_load_checks";
-import { modelInfoOf } from "../../model_info";
-import { compileNotebookCells } from "../../model_notebook_cell";
-import { boundedDeclaration } from "../../package_revision";
+import { translatorMalloyError } from "../../model/translator_error";
+import { explainUnresolvedTables } from "../../model/unresolved_table_problem";
+import { extractCheckedModel } from "../../model/model_load_checks";
+import { modelInfoOf } from "../../model/model_info";
+import { compileNotebookCells } from "../../model/model_notebook_cell";
+import { boundedDeclaration } from "../../core/package_revision";
 import {
    readPackageWorkflows,
    workflowsToWire,
@@ -89,7 +92,7 @@ import {
    resolvePackageQueryMetadata,
    readPackageManifest,
    resolvePackageScope,
-} from "../../package_manifest";
+} from "../../core/package_manifest";
 import {
    type ModelEntitiesPlan,
    planModelFileEntities,
@@ -115,7 +118,7 @@ import {
    unboundExtractMessage,
 } from "../../extracts/extract_scan";
 import { RpcWaitAccountant } from "./rpc_wait_accountant";
-import { acceptBundledExperimentalDialects } from "../../experimental_dialects";
+import { acceptBundledExperimentalDialects } from "../../model/experimental_dialects";
 import { logger } from "../../../logger";
 import { installProcessSafetyHandlers } from "../../../process_safety";
 import type { SynthesizedRuntimeFactory } from "../../materialization";
@@ -125,11 +128,11 @@ import {
    SchemaCache,
 } from "./schema_cache";
 import { plainLogEntry } from "./worker_log";
-import { renderTagTargets } from "../../render_tag_targets";
-import { modelAnnotationFindings } from "../../model_annotation_findings";
-import { authorSqlInventory } from "../../author_sql_inventory";
-import { physicalTableReads } from "../../physical_table_reads";
-import { governsAccess } from "../../governance/ir/array_query";
+import { renderTagTargets } from "../../model/render_tag_targets";
+import { modelAnnotationFindings } from "../../model/model_annotation_findings";
+import { authorSqlInventory } from "../../model/author_sql_inventory";
+import { physicalTableReads } from "../../model/physical_table_reads";
+import { governsAccess } from "../../model/ir/array_query";
 import { recordConnectionType } from "../../connection_type";
 import type { EligibilityRefusals } from "../../materialization/domain/package_plan";
 import type { PlanDiagnostic } from "../../materialization/domain/plan_diagnostic";
@@ -185,7 +188,7 @@ import {
    inputKey,
    readKey,
    type ColumnReadOptions,
-} from "../../governance/ir/column_reads";
+} from "../../model/ir/column_reads";
 import {
    buildContract,
    ContractTypeUncheckedError,
@@ -232,7 +235,7 @@ import type { WorkerIndexReach } from "../../materialization/domain/index_upstre
 import {
    indexFreshnessFactsOf,
    modelAnnotationFactsOf,
-} from "../../annotation_facts";
+} from "../../core/annotations/annotation_facts";
 import { sha256Hex } from "../../address/digest";
 
 if (!parentPort) {

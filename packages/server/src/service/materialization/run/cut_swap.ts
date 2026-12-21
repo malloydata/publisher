@@ -33,7 +33,7 @@ import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import { errorCodeOf } from "../../../error_code";
 import { logger } from "../../../logger";
 import { isTableNotFound } from "../../../relation_errors";
-import { TablePath } from "../../quoting";
+import { TablePath } from "../../core/quoting";
 import {
    backupNameOf,
    runBackupNameOf,

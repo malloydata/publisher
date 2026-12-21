@@ -20,7 +20,7 @@ import { recordDeprecatedUsage } from "../deprecations/deprecated_usage_metrics"
 import {
    loadLabelOf,
    withRequestLoadDeadline,
-} from "../service/package_load_deadline";
+} from "../service/core/package_load_deadline";
 import { requestTimeoutMs } from "../service/query/query_request_timeout";
 import { TABLE_INCLUDES } from "../controller/connection.controller";
 import type { Express, Request } from "express";
@@ -56,7 +56,7 @@ import {
 } from "./route_params";
 import { processStorageDestinationsOrThrow } from "../service/connection_config";
 import type { EnvironmentAdmin } from "../service/server_root/environment_ports";
-import { parseEnvironmentName } from "../service/identity";
+import { parseEnvironmentName } from "../service/core/identity";
 import { requestContractLocation } from "../service/inputs/contract_location";
 
 const LEGACY_API_PREFIX = "/api/v0";

@@ -25,7 +25,7 @@
 
 import { queryNameOfBuildName } from "../domain/table_name";
 import { isUnkeyable } from "./addressing";
-import { sourceDefOf } from "../../governance/ir/compiled_model";
+import { sourceDefOf } from "../../model/ir/compiled_model";
 import type { PersistSource } from "@malloydata/malloy";
 import { tableKeepsGates } from "../domain/gate_policy";
 import {
@@ -35,7 +35,7 @@ import {
 } from "../domain/gate_refusal";
 import { capabilitiesOf } from "../domain/dialect";
 import { MaterializationEligibilityError } from "../../../errors";
-import type { AnnotationNote } from "../../annotations";
+import type { AnnotationNote } from "../../core/annotations/annotations";
 import { parseAuthorizeAnnotation } from "../../governance/authorize";
 import {
    declaresEmptyStorage,
@@ -59,7 +59,7 @@ import {
    inheritedGivenWhereRefusal,
    readTimeDynamicTerms,
 } from "./persist_dynamic_terms";
-import { routeReadsEnv } from "../../motly";
+import { routeReadsEnv } from "../../core/annotations/motly";
 import { EVERY_SOURCE } from "../domain/compiled_build_plan";
 import { EMPTY_STORAGE_REASON } from "./declaration";
 import { mergeKeyColumns, type AnnotationFields } from "../domain/types";

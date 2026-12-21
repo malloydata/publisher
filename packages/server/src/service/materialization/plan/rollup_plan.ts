@@ -81,7 +81,7 @@ import {
    primaryKeyOf,
    recordedTimezoneOf,
    timezoneOf,
-} from "../../governance/ir/compiled_model";
+} from "../../model/ir/compiled_model";
 import type { ModelDef, SourceDef } from "@malloydata/malloy";
 import { tableKeepsGates } from "../domain/gate_policy";
 import {
@@ -95,18 +95,21 @@ import { basePersistNamespace } from "./rollup_base";
 import { rowFilterOnComposite } from "../../governance/composite_row_filter";
 import { collectEntryPointGates } from "../../governance/gate_classification";
 import { rowFilterFieldsRedefined } from "../../governance/filter_binding_guard";
-import { ownLevelNotes, type AnnotationNote } from "../../annotations";
+import {
+   ownLevelNotes,
+   type AnnotationNote,
+} from "../../core/annotations/annotations";
 import {
    declaredFieldNotes,
    declaredNotes,
    type NotedSourceDef,
    type SourceScope,
-} from "../../governance/ir/declared_notes";
+} from "../../model/ir/declared_notes";
 import {
    AUTHORIZE_ROUTE,
    canonicalAuthorizeRoute,
 } from "../../governance/authorize_routes";
-import { stripMalloyCommentsAndLiterals } from "../../malloy_lexer_core";
+import { stripMalloyCommentsAndLiterals } from "../../core/malloy_lexer_core";
 import {
    ROLLUP_INVALID_CODE,
    ROLLUP_RETIRED_KEY_CODE,
@@ -116,7 +119,7 @@ import {
    unreadRouteKeys,
    writesPath,
    type RefusalKey,
-} from "../../annotation_reader";
+} from "../../core/annotations/annotation_reader";
 import type { RefusedReason } from "../domain/types";
 import {
    boundInvocationReason,
@@ -133,7 +136,7 @@ import {
    mergeRollupFreshness,
    readFreshnessGroup,
 } from "./freshness_declaration";
-import { malloyIdentifiers } from "../../query_text";
+import { malloyIdentifiers } from "../../core/query_text";
 import {
    classifyWhereTerms,
    currentTimeFields,
@@ -146,7 +149,7 @@ import { readRollupContainer } from "./rollup_container";
 import {
    measureAggregates,
    type MeasureAggregate,
-} from "../../governance/ir/measure_aggregates";
+} from "../../model/ir/measure_aggregates";
 import {
    decomposeMeasure,
    isMeasureRefusal,
@@ -177,7 +180,7 @@ import type { SourceMap, SourceNode } from "../text/source_map";
 import {
    filterJoinReads,
    joinedSourceReads,
-} from "../../governance/ir/source_graph";
+} from "../../model/ir/source_graph";
 import { fieldNotes } from "../text/field_notes";
 import { grainColumnOf, grainPathOf } from "../domain/rollup_grain";
 import { sha256Hex, short } from "../../address/digest";

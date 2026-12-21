@@ -37,7 +37,7 @@
 import { parseSourceID } from "../core/source_identity";
 import { isSourceDef, type ModelDef, type SourceDef } from "@malloydata/malloy";
 import { gateGivens } from "../governance/gate";
-import type { AnnotationsDef } from "../annotations";
+import type { AnnotationsDef } from "../core/annotations/annotations";
 import {
    parseAuthorizeGrammarBody,
    type AuthorizeGrammarParsedTerm,
@@ -57,7 +57,7 @@ import { gateExprsForRoute } from "../governance/gate_registry_walk";
 import {
    resolveCompositeResolvedBase,
    resolveQuerySourceBase,
-} from "../governance/ir/source_graph";
+} from "../model/ir/source_graph";
 import type { Model } from "./model";
 
 /** The warning code a join bypass carries. */

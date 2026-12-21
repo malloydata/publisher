@@ -211,7 +211,7 @@ knowledge_base:
       - files: "docs/packages.md,docs/package-versions.md"
         applyTo: "packages/server/src/service/package/package*.ts,packages/server/src/service/package_sources/**,packages/server/src/service/versions/**,packages/server/src/service/deprecated/**"
       - files: "docs/annotation-rules.md"
-        applyTo: "packages/server/src/service/annotation_reader.ts,packages/server/src/service/deprecated/**"
+        applyTo: "packages/server/src/service/core/annotations/annotation_reader.ts,packages/server/src/service/deprecated/**"
       # MCP tools and retrieval, including the get_context shape shared with the hosted API.
       - files: "docs/ai-agents.md"
         applyTo: "packages/server/src/mcp/**,packages/server/src/retrieval/**"
@@ -238,7 +238,7 @@ knowledge_base:
       - files: "docs/extracts.md"
         applyTo: "packages/server/src/service/extracts/**"
       # Who may query, and which rows.
-      - files: "docs/authorize.md,docs/givens.md,docs/row-level-access.md,packages/server/src/service/governance/ir/README.md"
+      - files: "docs/authorize.md,docs/givens.md,docs/row-level-access.md,packages/server/src/service/model/ir/README.md"
         applyTo: "packages/server/src/service/governance/**,packages/server/src/service/governance/authorize*.ts,packages/server/src/service/governance/given*.ts,packages/server/src/service/governance/composite_row_filter.ts,packages/server/src/service/governance/caller_joins.ts"
       - files: "docs/authorize-bypass-deployment.md"
         applyTo: "packages/server/src/routes/authorize_bypass_header.ts"
@@ -246,7 +246,7 @@ knowledge_base:
       - files: "packages/server/src/service/materialization/README.md"
         applyTo: "packages/server/src/service/materialization/**"
       - files: "docs/reports.md"
-        applyTo: "packages/server/src/controller/report*.ts,packages/server/src/routes/report*.ts,packages/server/src/mcp/tools/report*.ts,packages/server/src/service/legacy_report_views.ts,packages/server/src/service/report*.ts"
+        applyTo: "packages/server/src/controller/report*.ts,packages/server/src/routes/report*.ts,packages/server/src/mcp/tools/report*.ts,packages/server/src/service/legacy_report_views.ts,packages/server/src/service/reports/report*.ts"
       - files: "docs/theming.md"
         applyTo: "packages/sdk/src/theme/**"
       # Malloy's own architecture guide (dialects, database adapters, the two-phase

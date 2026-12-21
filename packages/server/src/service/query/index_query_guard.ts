@@ -29,18 +29,15 @@
 
 import { Annotations, type ModelDef } from "@malloydata/malloy";
 import type { IndexSourceUnbuiltReason } from "../../errors";
-import { routeOfNote } from "../annotation_reader";
-import type { AnnotationNote } from "../annotations";
-import {
-   declaredNotes,
-   type NotedSourceDef,
-} from "../governance/ir/declared_notes";
+import { routeOfNote } from "../core/annotations/annotation_reader";
+import type { AnnotationNote } from "../core/annotations/annotations";
+import { declaredNotes, type NotedSourceDef } from "../model/ir/declared_notes";
 import {
    readPreparedQuery,
    resolveStructRefSource,
-} from "../governance/ir/prepared_query";
+} from "../model/ir/prepared_query";
 import type { Pinned } from "../materialization/domain/binding";
-import { routeHasKey } from "../motly";
+import { routeHasKey } from "../core/annotations/motly";
 
 /** What the guard reads of the package's build plan, by `sourceID`. */
 export interface IndexGuardPlan {

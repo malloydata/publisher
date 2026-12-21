@@ -18,7 +18,7 @@ import { DATABRICKS } from "../../dialects/databricks";
 import { SNOWFLAKE } from "../../dialects/snowflake";
 import { SQLSERVER } from "../../dialects/sqlserver";
 import { TRINO } from "../../dialects/trino";
-import { quoteIdentifier } from "../../quoting";
+import { quoteIdentifier } from "../../core/quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import type {
    ExtractColumn,

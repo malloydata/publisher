@@ -14,7 +14,7 @@ import { internalErrorToHttpError } from "../../errors";
 import { classifyToolError } from "../../mcp/handler_utils";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { Environment } from "../environment/environment";
-import { parsePackageName } from "../identity";
+import { parsePackageName } from "../core/identity";
 import { packageLoadProblems } from "../server_root/environment_store";
 import { ExtractDeclarationError } from "./extract_binding";
 

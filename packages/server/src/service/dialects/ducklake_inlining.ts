@@ -26,7 +26,7 @@ import {
    connectionStringWithoutApplicationName,
    pgDatabaseTarget,
 } from "../postgres_conninfo";
-import { quoteIdentifier } from "../quoting";
+import { quoteIdentifier } from "../core/quoting";
 import {
    metadataCatalogRef,
    recordedCatalogSettings,

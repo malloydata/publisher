@@ -8,7 +8,7 @@
  * is `TIME_ZONE` ({@link LegDecline}).
  */
 
-import { activeName } from "../../governance/ir/fields";
+import { activeName } from "../../model/ir/fields";
 import type { EnforcedGates } from "../../governance/access_record";
 import { LegDecline } from "../domain/leg_decline";
 import type { RollupVariantPlan } from "../domain/table_plans";

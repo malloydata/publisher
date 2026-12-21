@@ -17,9 +17,9 @@ import { BuildCancelledError } from "../domain/build_cancelled";
 import type { KeyCheckCompiler } from "../domain/key_check";
 import type { PackagePlan } from "../domain/package_plan";
 import type { PlanDiagnostic } from "../domain/plan_diagnostic";
-import { modelDefOf, primaryKeyOf } from "../../governance/ir/compiled_model";
+import { modelDefOf, primaryKeyOf } from "../../model/ir/compiled_model";
 import { MODEL_FILE_SUFFIX } from "../../../constants";
-import type { PackageAnnotationFinding } from "../../annotation_reader";
+import type { PackageAnnotationFinding } from "../../core/annotations/annotation_reader";
 import {
    collectModelBuildPlan,
    modelPlanArgs,
@@ -54,8 +54,8 @@ import {
    type GrainJoinKeySource,
 } from "./rollup_compile";
 import { reachableSourceIDs, SourceMap } from "../text/source_map";
-import type { SourceJoin } from "../../governance/ir/source_graph";
-import { createEventLoopYielder } from "../../event_loop_yield";
+import type { SourceJoin } from "../../model/ir/source_graph";
+import { createEventLoopYielder } from "../../core/event_loop_yield";
 import { packageFiles } from "../text/package_files";
 import type { ModelMaterializer } from "@malloydata/malloy";
 

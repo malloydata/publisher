@@ -57,7 +57,7 @@ import { readDueAt, type ValueRefresh } from "./value_refresh";
 import { QueryTimeoutError, ServiceUnavailableError } from "../../errors";
 import { logger } from "../../logger";
 import type { PackageLookup } from "../../service/server_root/environment_ports";
-import { parseEnvironmentName } from "../../service/identity";
+import { parseEnvironmentName } from "../../service/core/identity";
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import {
    editDistance,

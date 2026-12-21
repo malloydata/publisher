@@ -22,7 +22,7 @@ import {
    RELAYED_COLUMNS_CUT,
    TOO_MANY_FIELD_PATHS,
 } from "../../../dialects/types";
-import { quoteIdentifier, TablePath } from "../../../quoting";
+import { quoteIdentifier, TablePath } from "../../../core/quoting";
 import { BACKSLASH, stringLiteral } from "../../domain/sql_literal";
 import {
    BINARY_COLLATION,

@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { ModelPolicy } from "../model_policy";
+import { ModelPolicy } from "../model/model_policy";
 import { runInternalSQL } from "../duckdb_lockdown";
 import { unrecordedAudit } from "../governance/access_record";
 import { DuckDBConnection } from "@malloydata/db-duckdb";

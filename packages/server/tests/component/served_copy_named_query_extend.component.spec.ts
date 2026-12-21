@@ -24,7 +24,7 @@ import * as os from "os";
 import * as path from "path";
 import { unrecordedAudit } from "../../src/service/governance/access_record";
 import { Environment } from "../../src/service/environment/environment";
-import { parsePackageName, VersionRef } from "../../src/service/identity";
+import { parsePackageName, VersionRef } from "../../src/service/core/identity";
 import { QueryPrivileges } from "../../src/service/query/model_query_request";
 import type { Package } from "../../src/service/package/package";
 import type {

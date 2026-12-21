@@ -11,7 +11,7 @@ import { writePackageFiles } from "../../test_helpers/temp_package";
 import { peekVersionSlot } from "../../test_helpers/version_slot_state";
 import type { Environment } from "../environment/environment";
 import { EnvironmentStore } from "../server_root/environment_store";
-import { parseEnvironmentName } from "../identity";
+import { parseEnvironmentName } from "../core/identity";
 import type { Package } from "./package";
 import { setTransientRetryPolicyForTesting } from "./transient_retry";
 import type { VersionService } from "../versions/version_service";

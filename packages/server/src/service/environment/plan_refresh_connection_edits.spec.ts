@@ -11,7 +11,7 @@ import { logger } from "../../logger";
 import { Environment } from "./environment";
 import { PackageLoadTracker } from "../package/package_lifecycle";
 import { PlanRefreshQueue } from "./plan_refresh_queue";
-import { packageKeyOf, type PackageKey } from "../registry_keys";
+import { packageKeyOf, type PackageKey } from "../core/registry_keys";
 
 /** A loaded copy whose plan builds on `connections`. */
 function fakePackage(connections: string[]) {

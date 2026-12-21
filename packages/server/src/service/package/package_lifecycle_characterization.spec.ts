@@ -9,7 +9,7 @@ import * as path from "path";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { Environment } from "../environment/environment";
 import { PackageStatus } from "./package_lifecycle";
-import { parsePackageName } from "../identity";
+import { parsePackageName } from "../core/identity";
 
 /**
  * Characterization of a package's lifecycle as Environment's public read

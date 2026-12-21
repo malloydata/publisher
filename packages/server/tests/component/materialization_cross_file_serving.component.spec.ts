@@ -42,7 +42,7 @@ import type {
    McpExposureReader,
    PackageLookup,
 } from "../../src/service/server_root/environment_ports";
-import { parsePackageName } from "../../src/service/identity";
+import { parsePackageName } from "../../src/service/core/identity";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
 import type {
    Materialization,

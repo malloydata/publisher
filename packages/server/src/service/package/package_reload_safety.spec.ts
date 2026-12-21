@@ -9,7 +9,7 @@ import * as path from "path";
 import { Environment } from "../environment/environment";
 import { PackageStatus } from "./package_lifecycle";
 import { writePackageFiles } from "../../test_helpers/temp_package";
-import { parsePackageName } from "../identity";
+import { parsePackageName } from "../core/identity";
 
 /**
  * Regression tests for RELOAD data loss.

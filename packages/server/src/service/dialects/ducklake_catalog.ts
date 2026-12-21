@@ -12,7 +12,7 @@ import { logger } from "../../logger";
 import { duckDBInstanceOf, runInternalSQL } from "../duckdb_lockdown";
 import { identityOf, managedSchemas } from "../connection_type";
 import { escapeSQL, runSQLRows } from "../duckdb_session_setup";
-import { quoteIdentifier } from "../quoting";
+import { quoteIdentifier } from "../core/quoting";
 
 /** The prefix of an attached catalog's metadata catalog name, whose tables hold every schema's file lists. */
 export const METADATA_CATALOG_PREFIX = "__ducklake_metadata_";

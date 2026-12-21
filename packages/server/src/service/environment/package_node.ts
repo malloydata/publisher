@@ -3,7 +3,7 @@
 
 import { Lock, locks, type Release } from "../locks";
 import { versionSpellingKey } from "../../semver";
-import { packageKeyOf, type PackageKey } from "../registry_keys";
+import { packageKeyOf, type PackageKey } from "../core/registry_keys";
 import { VersionSlot, type Life } from "./version_slot";
 
 export { VersionSlot, type Life } from "./version_slot";

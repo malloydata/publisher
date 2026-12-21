@@ -12,9 +12,9 @@
  * (served_copy_serve.ts).
  */
 
-import { compileFacts, type CompileFacts } from "../../compile_facts";
-import { queryTimezoneOf, sameZone } from "../../governance/ir/compiled_model";
-import { annotatedJoinedOutput } from "../../governance/ir/joined_field_output";
+import { compileFacts, type CompileFacts } from "../../model/compile_facts";
+import { queryTimezoneOf, sameZone } from "../../model/ir/compiled_model";
+import { annotatedJoinedOutput } from "../../model/ir/joined_field_output";
 import {
    joinGrainAggregatePaths,
    queryFieldUsagePaths,
@@ -23,10 +23,10 @@ import {
    type PreparedQueryView,
    type readPreparedQuery,
    resolveStructRefSource,
-} from "../../governance/ir/prepared_query";
+} from "../../model/ir/prepared_query";
 import type { Binding } from "../domain/binding";
 import type { ServedCopyDeclineCode } from "../domain/leg_decline";
-import { lexAll } from "../../malloy_lexer_core";
+import { lexAll } from "../../core/malloy_lexer_core";
 import { SourceMap } from "../text/source_map";
 import { entryPointGateExprs, gateReadNames } from "../reads/gate_reads";
 import type {

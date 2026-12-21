@@ -250,9 +250,9 @@ Worker CPU profiles (`analyze.ts` on `*.worker1.cpuprofile`; medium: 457 ms of C
 | `Malloy.compile`                                                              |       77.9 % |      75.3 % |
 | — ANTLR parse (`runMalloyParser`)                                             |       56.2 % |      56.8 % |
 | `postMessage` (structured clone of the result to the main thread)             |        8.2 % |      10.8 % |
-| `modelInfoOf` → Malloy `modelDefToModelInfo` (`src/service/model_info.ts:15`) |        7.4 % |       8.0 % |
+| `modelInfoOf` → Malloy `modelDefToModelInfo` (`src/service/model/model_info.ts:15`) |        7.4 % |       8.0 % |
 | `collectRetiredRouteMarkers` (`src/service/governance/gate_classification.ts`)           |        5.4 % |       5.0 % |
-| `collectSourceInfos` (`src/service/source_extraction.ts`)                     |        4.1 % |             |
+| `collectSourceInfos` (`src/service/model/source_extraction.ts`)                     |        4.1 % |             |
 
 Parsing is more than half the worker. Much of it is parsing the same text again:
 `compileMalloyModel` (`src/service/package/load/package_load_worker.ts:830`) builds a fresh `Runtime`, with
@@ -300,7 +300,7 @@ query, busy ~21 %.
 | `getQuery` (`src/controller/query.controller.ts`)                                                                |     32.5 % |            |
 | `Malloy.compile` of the query text                                                                               |     30.1 % |     22.7 % |
 | — `GlobalNameSpace` → `getDialectFunctions`, rebuilt for every document                                          |     17.6 % |     10.3 % |
-| `Model.carriesReportTag` → `getReportModelFacts` → `readReportModelFacts` (`src/service/report_manifest.ts:613`) | **20.5 %** |          — |
+| `Model.carriesReportTag` → `getReportModelFacts` → `readReportModelFacts` (`src/service/reports/report_manifest.ts:613`) | **20.5 %** |          — |
 | — `collectGivenRefs` (`src/service/governance/given.ts:311`)                                                                |     13.4 % |            |
 | `getPreparedResult` (SQL generation)                                                                             |      8.4 % |     28.1 % |
 | — `QueryModelImpl` construction, rebuilt for every query                                                         |      8.3 % | **21.1 %** |

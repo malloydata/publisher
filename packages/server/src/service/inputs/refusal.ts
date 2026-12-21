@@ -21,7 +21,7 @@
  * Pure: reads only what it is handed.
  */
 
-import { inputKey } from "../governance/ir/column_reads";
+import { inputKey } from "../model/ir/column_reads";
 import type { InputContract, VersionContract } from "./contract";
 import { statusFinding, type LoadFinding } from "./binding_check";
 import type { InputVerdict } from "./verdict";

@@ -17,7 +17,7 @@
  * share to keep per-test overhead low and to match the production
  * deployment, where the pool spawns workers up-front and reuses them.
  */
-import { backgroundWorkInFlight } from "../../background_work";
+import { backgroundWorkInFlight } from "../../core/background_work";
 import {
    afterAll,
    afterEach,
@@ -56,7 +56,7 @@ import {
 } from "../../../errors";
 import { packageLoadFailureStatus } from "../package";
 import { loadOutcomeOrThrow } from "../package_load_gates";
-import { withPackageLoadDeadline } from "../../package_load_deadline";
+import { withPackageLoadDeadline } from "../../core/package_load_deadline";
 import { currentSessionScope, waitDeadlineOf } from "../../sessions/scope";
 import { memoryDuckdbConfig } from "../../../test_helpers/memory_duckdb";
 import {

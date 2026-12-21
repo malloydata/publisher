@@ -30,7 +30,7 @@ import {
    modelNoteTexts,
    type AnnotationNote,
    type AnnotationsDef,
-} from "../annotations";
+} from "../core/annotations/annotations";
 import {
    buildRowLevelProbe,
    gateFilterText,
@@ -58,7 +58,7 @@ import {
    gatePlan,
    modelDefGateGraph,
 } from "./gate_plan";
-import { resolveDeclaredSource } from "./ir/source_graph";
+import { resolveDeclaredSource } from "../model/ir/source_graph";
 import { gateGivens } from "./gate";
 
 /** One reachable authorize gate found by {@link collectEntryPointGates}. */

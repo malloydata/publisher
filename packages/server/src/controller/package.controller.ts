@@ -21,7 +21,7 @@ import {
    throwIfLoadAborted,
    waitUnlessAborted,
    withPackageLoadDeadline,
-} from "../service/package_load_deadline";
+} from "../service/core/package_load_deadline";
 import { assertEnvironmentWritable } from "../service/logs/builtin_environment";
 import {
    recordPackageReload,
@@ -55,7 +55,7 @@ import type { Package } from "../service/package/package";
 import type { ManifestPreread } from "../service/materialization";
 import { isGuardedHttpsManifest } from "../service/package_sources/https_fetch";
 import { formatPublishRejections } from "../service/package/publish_checks";
-import { refuseUnderSimulation } from "../service/simulation";
+import { refuseUnderSimulation } from "../service/core/simulation";
 import {
    type PackageDryRunOutcome,
    recordPackageDryRun,
@@ -78,7 +78,7 @@ import {
    parseEnvironmentName,
    parsePackageName,
    VersionRef,
-} from "../service/identity";
+} from "../service/core/identity";
 
 type ApiPackage = components["schemas"]["Package"];
 type ApiPackageMaterializationSchedule =

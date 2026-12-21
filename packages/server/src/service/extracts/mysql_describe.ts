@@ -30,7 +30,7 @@
  */
 
 import type { Connection } from "@malloydata/malloy";
-import type { ExtractDescribeColumn } from "../governance/ir/extract_query_shape";
+import type { ExtractDescribeColumn } from "../model/ir/extract_query_shape";
 import { MYSQL_SESSION_SETUP_SQL } from "../dialects/mysql";
 import type { DescribeDeadline } from "./describe_timeout";
 import {

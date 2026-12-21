@@ -8,7 +8,7 @@ import { pathToFileURL } from "url";
 import { urlKey } from "../service/package/load/job_files";
 import type { LoadPackageOutcome } from "../service/package/load/package_load_pool";
 import { servedContentSha } from "../service/package/load/served_content_sha";
-import { boundedDeclaration } from "../service/package_revision";
+import { boundedDeclaration } from "../service/core/package_revision";
 import {
    readPackageWorkflows,
    workflowsToWire,

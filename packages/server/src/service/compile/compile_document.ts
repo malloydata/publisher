@@ -19,13 +19,13 @@ import {
    readReportModelFacts,
    readDocumentTileExpressions,
    type ServedReportManifest,
-} from "../report_manifest";
+} from "../reports/report_manifest";
 import { gateGivenSource } from "../governance/given";
 import {
    buildDerivationBaseMap,
    scanIdentifiers,
    stripMalloyCommentsAndLiterals,
-} from "../query_text";
+} from "../core/query_text";
 import {
    cellOffsets,
    cellsUnreadableProblem,
@@ -33,15 +33,15 @@ import {
    parseNotebookText,
    readNotebookCells,
    type NotebookCellSpan,
-} from "../notebook";
-import { extractSourcesFromModelDef } from "../source_extraction";
+} from "../reports/notebook";
+import { extractSourcesFromModelDef } from "../model/source_extraction";
 import {
    CELLS_REMOVED,
    CELLS_REMOVED_MESSAGE,
    LAYOUT_UNKNOWN,
    notebookLintProblems,
-} from "../notebook_lint";
-import { readReportTagOfText, type ReportLayout } from "../report";
+} from "../reports/notebook_lint";
+import { readReportTagOfText, type ReportLayout } from "../reports/report";
 
 /**
  * Compile of a document: caller-submitted text that carries a model-level

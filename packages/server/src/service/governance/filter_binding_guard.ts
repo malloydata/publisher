@@ -68,13 +68,13 @@ import {
    resolveDeclaredSource,
    resolveExtendedSource,
    resolveQuerySourceBase,
-} from "./ir/source_graph";
+} from "../model/ir/source_graph";
 import { fileURLToPath, pathToFileURL } from "url";
 import { findSourceByOwnAnnotationIdentity } from "./gate_classification";
 import { parseAuthorizeAnnotation } from "./authorize";
 import { ACCESS_FILTER_ROUTE } from "./authorize_routes";
-import { sameNotePosition } from "../annotations";
-import { hiddenAccess } from "./ir/compiled_model";
+import { sameNotePosition } from "../core/annotations/annotations";
+import { hiddenAccess } from "../model/ir/compiled_model";
 import type { InheritedFilterReason } from "./inherited_filter_reasons";
 export {
    INHERITED_FILTER_REASONS,

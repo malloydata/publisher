@@ -27,8 +27,8 @@ import {
 } from "../../extracts/extract_types";
 import { parseTrinoType, type TrinoType } from "../../extracts/trino_type";
 import { TRINO } from "../../dialects/trino";
-import { identifier } from "../../malloy_text";
-import { quoteIdentifier } from "../../quoting";
+import { identifier } from "../../core/malloy_text";
+import { quoteIdentifier } from "../../core/quoting";
 import type { PlannedExtract } from "../domain/extract_generation";
 import { fromSubselect } from "../subselect";
 import { checkColumn, lostAt, precisionLost } from "./origin_read_checks";

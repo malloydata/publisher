@@ -27,7 +27,7 @@ import {
    type ResumedTargets,
 } from "./run_resume";
 import { isGeneration } from "../domain/generation";
-import { trackBackgroundWork } from "../../background_work";
+import { trackBackgroundWork } from "../../core/background_work";
 import { errorCodeOf } from "../../../error_code";
 import { BuildCancelledError } from "../domain/build_cancelled";
 import { leafKey } from "../domain/physical_table";
@@ -46,7 +46,7 @@ import {
    PackageVersionError,
    UnconfiguredConnectionError,
 } from "../../../errors";
-import { TablePath, UnquotableIdentifierError } from "../../quoting";
+import { TablePath, UnquotableIdentifierError } from "../../core/quoting";
 import { isUsableTableName } from "./manifest_loader";
 import { logger } from "../../../logger";
 import { redactLocation } from "../../../redaction";
@@ -62,9 +62,9 @@ import {
    parseEnvironmentName,
    parsePackageName,
    VersionRef,
-} from "../../identity";
+} from "../../core/identity";
 import { resolveEnvironmentId } from "./resolve_environment";
-import { refuseUnderSimulation, simulationActive } from "../../simulation";
+import { refuseUnderSimulation, simulationActive } from "../../core/simulation";
 import {
    isVersionOwnedRun,
    ownedVersionOf,
