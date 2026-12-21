@@ -238,3 +238,12 @@ shell watchers do not.
    flight.
 4. Steps another run claimed with a lease not yet expired are theirs. Leave them.
 5. Continue with "Every run", step 2.
+
+## Agent identities
+
+When `PUBLISHER_AGENT_IDENTITY=apps` is set, push and open pull requests as the author App and
+merge into `release/*` as the reviewer App, with tokens from
+`node scripts/release/app-token.mjs <author|reviewer>` (stdout only; never echo or store one).
+Commits keep `Signed-off-by: Kyle Nesbit <kjnesbit@ms2.co>`. Only the reviewer App or a maintainer
+may post a review marker that counts, and no App merges into `main`. See
+[docs/agents/github-apps.md](../../../docs/agents/github-apps.md).

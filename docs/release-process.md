@@ -525,3 +525,12 @@ Most of the cost was in waiting and in re-running work nobody needed.
   CI-failure triage, docs conflicts and PR descriptions. Scripts with no model for watchers, gate
   checks and the replay. Any other agent uses the tier its card gives. Each agent's card in
   `.claude/skills/` carries its tier.
+
+### Agent identities
+
+Agents act through two GitHub Apps of their own, not the maintainer's account: an author App that
+pushes branches and opens pull requests, and a reviewer App that posts review markers and merges
+into `release/*`, never `main`. The scripts use them only when `PUBLISHER_AGENT_IDENTITY=apps` is
+set; with it on, a review marker counts only from the reviewer App or a maintainer. Setup,
+permissions, the ruleset changes and how DCO sign-off works with an App pushing are in
+[agents/github-apps.md](agents/github-apps.md).
