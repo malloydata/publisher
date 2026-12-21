@@ -51,6 +51,8 @@ interface World {
   writers?: string[];
   /** With the agent Apps on: the PR's comments as the GraphQL query returns them. */
   graphqlComments?: unknown[];
+  /** A release branch's gate run record (gate-reuse.mjs); default: every gate passed on the tip's tree. */
+  gateRecord?: { tree: string; marks: unknown[] } | null;
 }
 
 const CODEOWNERS = `# owned
@@ -176,6 +178,22 @@ function io(world: World) {
           return JSON.stringify(world.alerts ?? []);
         }
         throw new Error(`unexpected gh ${args.join(" ")}`);
+      },
+      gateRecord(runId: number) {
+        calls.push(["gateRecord", String(runId)]);
+        if (world.gateRecord === null) throw new Error("no artifact");
+        return (
+          world.gateRecord ?? {
+            tree: "tip0000000aaaa",
+            marks: fixture("statuses.json").map(
+              (s: { context: string; state: string }) => ({
+                ...s,
+                description: s.state,
+                url: "https://example.test/run/4",
+              }),
+            ),
+          }
+        );
       },
       readFile(p: string) {
         if (p === "rows.md") return "| consumer | SECRET-CONSUMER-ROW |";
@@ -832,6 +850,25 @@ describe("landing-report", () => {
     expect(r.code).toBe(1);
     expect(r.err).toContain("gate mark publisher/cross-platform is failure");
     expect(r.err).toContain("gate mark publisher/upgrade is missing");
+  });
+
+  it("reads a release branch's gate marks from its gate run's record, never commit statuses", () => {
+    // Off main the gates post no statuses; the record of the run on the tip holds them.
+    const world = () =>
+      release(syncPr("**clean merge, no review needed.**"), { statuses: [] });
+    const w = io(world());
+    const r = run(["0.30"], w.io);
+    expect(r.err).not.toContain("gate mark");
+    expect(w.calls).toContainEqual(["gateRecord", "4"]);
+    expect(
+      w.calls.some((c) => c[0] === "gh" && String(c[2]).includes("/statuses")),
+    ).toBe(false);
+    // A record of another tree, or none at all, earns no mark.
+    for (const gateRecord of [{ tree: "othertree0", marks: [] }, null]) {
+      const other = run(["0.30"], io({ ...world(), gateRecord }).io);
+      expect(other.code).toBe(1);
+      expect(other.err).toContain("gate mark publisher/upgrade is missing");
+    }
   });
 
   it("refuses a malformed command line (exit 2)", () => {

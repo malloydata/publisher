@@ -61,8 +61,11 @@
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { repo } from "./github.mjs";
+import { ARTIFACT } from "./gate-reuse.mjs";
 import { appsOn, prComments } from "./identities.mjs";
 import {
   formatMarker,
@@ -76,6 +79,9 @@ import { GATES } from "./statuses.mjs";
 
 export const MIGRATIONS_PATH = "packages/server/src/storage/migrations";
 const MIGRATION_FILE = /^\d{4}_[a-z0-9_]+\.ts$/;
+
+/** release-gates.yml's `name:`, as `gh run list` reports it. */
+const GATE_WORKFLOW_NAME = "Release gates";
 
 /** Repository permissions whose holders may post a gate marker (Apps off). */
 const WRITERS = new Set(["admin", "maintain", "write"]);
@@ -505,12 +511,19 @@ export function collect(opts, io) {
     "--limit",
     "100",
     "--json",
-    "databaseId,workflowName,status,conclusion,url,createdAt",
+    "databaseId,workflowName,event,status,conclusion,url,createdAt",
   ]);
-  const statuses = json(io, [
-    "api",
-    `repos/${fullRepo}/commits/${tip}/statuses?per_page=100`,
-  ]);
+  // The gate marks on the tip. A patch reads the commit statuses the gates
+  // post on main. The gates post none off main (release-gates.yml records
+  // them only), so a release branch reads the record of the newest completed
+  // gate run on the tip (gate-reuse.mjs's `gate-marks` artifact), trusted
+  // only when it names the tip's tree; anything else leaves every mark missing.
+  const statuses = opts.patch
+    ? json(io, [
+        "api",
+        `repos/${fullRepo}/commits/${tip}/statuses?per_page=100`,
+      ])
+    : gateRecordMarks(io, runs, tip);
 
   let waivers = [];
   if (opts.ledger) {
@@ -544,6 +557,32 @@ export function collect(opts, io) {
     statuses,
     exceptions: [...opts.exceptions, ...waivers],
   };
+}
+
+/** The gate marks a release branch's tip earned, from its newest gate run's record. */
+function gateRecordMarks(io, runs, tip) {
+  const run = [...runs]
+    .filter(
+      (r) =>
+        r.workflowName === GATE_WORKFLOW_NAME &&
+        r.status === "completed" &&
+        (r.event === "push" || r.event === "workflow_dispatch"),
+    )
+    .sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""))[0];
+  if (!run) return [];
+  try {
+    const record = io.gateRecord(run.databaseId);
+    const tree = io.git(["rev-parse", `${tip}^{tree}`]).trim();
+    if (record?.tree !== tree) return [];
+    return (record.marks ?? []).map((m) => ({
+      context: m.context,
+      state: m.state,
+      description: m.description,
+      target_url: m.url,
+    }));
+  } catch {
+    return [];
+  }
 }
 
 /** The latest run of each workflow on the tip, and whether every one passed. */
@@ -952,6 +991,28 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     git: sh("git"),
     gh: sh("gh"),
     readFile: (p) => fs.readFileSync(p, "utf8"),
+    // A gate run's `gate-marks` record (gate-reuse.mjs), downloaded to a temp dir.
+    gateRecord: (runId) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gate-marks-"));
+      try {
+        sh("gh")([
+          "run",
+          "download",
+          String(runId),
+          "-R",
+          repo(),
+          "-n",
+          ARTIFACT,
+          "-D",
+          dir,
+        ]);
+        return JSON.parse(
+          fs.readFileSync(path.join(dir, "marks.json"), "utf8"),
+        );
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
     writeFile: (p, t) => fs.writeFileSync(p, t, { mode: 0o600 }),
   });
   if (out) console.log(out);
