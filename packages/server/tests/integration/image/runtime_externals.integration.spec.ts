@@ -224,7 +224,7 @@ describe("bundledPackages and cycloneDx", () => {
          path.join(root, "node_modules/@ws/pkg"),
          "junction",
       );
-      fs.mkdirSync(path.join(root, "src"));
+      fs.mkdirSync(path.join(root, "src/boot"), { recursive: true });
       fs.writeFileSync(path.join(root, "src/boot/server.ts"), "");
       return root;
    }

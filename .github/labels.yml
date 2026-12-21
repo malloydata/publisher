@@ -143,9 +143,9 @@ working:
   - name: agent-ok
     color: "0E8A16"
     description: "Reproduced and admitted: a fix agent may claim it"
-  - name: flaky
-    color: "BFD4F2"
-    description: "A test that failed and then passed on a rerun of the same commit"
+  - name: ci:flake
+    color: "FBCA04"
+    description: "A CI failure believed flaky: run links + failing test; 2 sightings in 7 days = patch fix"
 
 # Labels that workflows, the release machinery or the PR process read by name.
 # Listed so the sync keeps them as they are.

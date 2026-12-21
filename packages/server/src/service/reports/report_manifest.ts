@@ -57,8 +57,6 @@ import {
 } from "./report";
 import {
    readGivenControlSpec,
-   type GivenControlKind,
-   type GivenSuggestSpec,
    type MalloyGivenApi,
    collectGivenRefs,
    givensInReadOrder,
@@ -93,13 +91,6 @@ export {
 
 /** The widest grid the Console builder offers; matches `MAX_COLUMNS` in the SDK. */
 const MAX_BUILDER_COLUMNS = 24;
-
-/**
- * The control contract is a property of the `given:` declaration, not of the
- * report that filters by it, so these are the shared types (`given.ts`).
- */
-export type ReportControlKind = GivenControlKind;
-export type ReportSuggestSpec = GivenSuggestSpec;
 
 /**
  * One filter control on a dashboard: the ordinary API `Given`, derived from the

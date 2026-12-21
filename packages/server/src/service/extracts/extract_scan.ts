@@ -32,7 +32,7 @@
  * window optional, resolved from the tag, the model file, then
  * `publisher.json`), two extracts into one target, and a view that refines
  * or nests a view target. A `#(column)` note that cannot be read fails the
- * load in the package's `#(column)` check (service/column_note.ts). A query
+ * load in the package's `#(column)` check (service/core/annotations/column_note.ts). A query
  * that reads a given or a gated source is marked caller-dependent, which
  * refuses that extract alone (extract_binding.ts).
  */
@@ -69,6 +69,8 @@ import { QUERY_METADATA_INVALID_CODE } from "../materialization/domain/query_met
 import { parseMalloynb } from "../deprecated/malloynb";
 import { CANONICAL_AUTHORIZE_ROUTES } from "../governance/authorize_routes";
 import {
+   DURATION_TOO_LONG_PROBLEM,
+   durationTooLong,
    extractMaxBelowPackageWindowMessage,
    FRESHNESS_WINDOW_PROBLEM,
    freshnessWindowSeconds,
@@ -1951,7 +1953,7 @@ function gateRoutesOf(
  * them. Only a field whose every `#(column)` note reads cleanly declares
  * one. A note that does not (it does not parse, sets another key or another
  * value) is returned as a finding, at its own 0-based line, with the
- * `#(column)` check's code and wording (service/column_note.ts): the
+ * `#(column)` check's code and wording (service/core/annotations/column_note.ts): the
  * package's annotation walk reads the rewritten model, which no longer holds
  * an extract query's body, so it never sees these notes.
  */
@@ -3415,7 +3417,9 @@ function readIncremental(
             !/^\d+(\.\d+)?$/.test(text))
       ) {
          fail(
-            'lookback= is a positive duration for a date or timestamp watermark (a whole number and one unit, s, m, h, d or w, such as lookback="2d"), or a number in the column\'s own units for a numeric one, such as lookback=100',
+            text !== undefined && durationTooLong(text)
+               ? `lookback= ${DURATION_TOO_LONG_PROBLEM}`
+               : 'lookback= is a positive duration for a date or timestamp watermark (a whole number and one unit, s, m, h, d or w, such as lookback="2d"), or a number in the column\'s own units for a numeric one, such as lookback=100',
          );
       } else {
          lookback = text;
@@ -3508,14 +3512,21 @@ function readDeclaration(
       tag.has("freshness", "window") &&
       (window === undefined || freshnessWindowSeconds(window) === undefined)
    ) {
-      fail("extract-invalid", `freshness.window ${FRESHNESS_WINDOW_PROBLEM}`);
+      fail(
+         "extract-invalid",
+         window !== undefined && durationTooLong(window)
+            ? `freshness.window= ${DURATION_TOO_LONG_PROBLEM}`
+            : `freshness.window ${FRESHNESS_WINDOW_PROBLEM}`,
+      );
    }
    const max = tag.text("freshness", "max");
    if (tag.has("freshness", "max")) {
       if (max === undefined || freshnessWindowSeconds(max) === undefined) {
          fail(
             "extract-invalid",
-            `freshness.max ${FRESHNESS_WINDOW_PROBLEM.replaceAll("freshness.window", "freshness.max")}`,
+            max !== undefined && durationTooLong(max)
+               ? `freshness.max= ${DURATION_TOO_LONG_PROBLEM}`
+               : `freshness.max ${FRESHNESS_WINDOW_PROBLEM.replaceAll("freshness.window", "freshness.max")}`,
          );
       }
    }

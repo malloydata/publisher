@@ -90,7 +90,7 @@ export function resolvePatchedSettings(
  * the spec declares as a `default`, so a generated client sends it for a
  * field it was never given; `queryableSources` reads as "declared" wherever
  * it is unset. Shared by both PATCH judgements: this file's and the versioned
- * route's (controller/versioned_patch.ts).
+ * route's (service/package/versioned_patch.ts).
  */
 export const PACKAGE_FIELD_DEFAULTS: Readonly<Record<string, unknown>> = {
    scope: "package",

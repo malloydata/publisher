@@ -50,8 +50,7 @@ export type ManifestReference = components["schemas"]["ManifestReference"];
 /**
  * One incremental source's `covered_through` boundary as it travels on the
  * wire: reported on `ManifestEntry.ledger`, and returned verbatim in
- * `BuildInstructions.ledger` by a caller that owns the ledger. The store-row
- * counterpart is `IncrementalLedgerEntry` in storage/DatabaseInterface.ts.
+ * `BuildInstructions.ledger` by a caller that owns the ledger.
  */
 export type LedgerEntry = components["schemas"]["LedgerEntry"];
 

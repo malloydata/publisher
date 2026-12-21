@@ -2718,3 +2718,56 @@ describe("spliceDashboardDocument: a CRLF file", () => {
       expect(await spliced(CRLF, () => {})).toBe(CRLF);
    });
 });
+
+/**
+ * A given's other notes (`#(doc)`, `#(secure)`) are the file's: the reader
+ * keeps them on `annotations`, and the writer never writes or moves one.
+ */
+describe("spliceDashboardDocument: a given's notes", () => {
+   const FILE = `##! experimental.givens
+## artifact { title="T" tiles=["a -> x"] }
+import "../m.malloy"
+
+#(doc) Narrow to one category
+#(secure)
+# label="Cat"
+given: CATEGORY :: filter<string> is f''
+
+source: a is one extend {
+  # label="X"
+  view: x is vx
+}`;
+
+   it("keeps them through a retag", async () => {
+      const result = await spliced(FILE, (d) => {
+         d.localGivens![0].label = "Category";
+      });
+      expect(result).toContain("#(doc) Narrow to one category\n#(secure)\n");
+      const reread = await openDocument(result);
+      expect(reread.localGivens?.[0].label).toBe("Category");
+      expect(reread.localGivens?.[0].annotations).toEqual([
+         "#(doc) Narrow to one category",
+         "#(secure)",
+      ]);
+   });
+
+   it("saves a document that leaves them out, such as an older draft", async () => {
+      const result = await spliced(FILE, (d) => {
+         delete d.localGivens![0].annotations;
+         d.localGivens![0].label = "Category";
+         queryTile(d, 0).label = "Y";
+      });
+      expect(result).toContain("#(doc) Narrow to one category\n#(secure)\n");
+      const reread = await openDocument(result);
+      expect(queryTile(reread, 0).label).toBe("Y");
+      expect(reread.localGivens?.[0].label).toBe("Category");
+   });
+
+   it("takes them with a removed given", async () => {
+      const result = await spliced(FILE, (d) => {
+         delete d.localGivens;
+      });
+      expect(result).not.toContain("#(doc)");
+      expect(result).not.toContain("#(secure)");
+   });
+});

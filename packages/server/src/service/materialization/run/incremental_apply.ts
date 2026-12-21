@@ -60,6 +60,7 @@ import {
    type DeltaRange,
 } from "../domain/watermark";
 import { changedColumns, widenedColumns } from "../domain/lossless_widening";
+import { nullSafeKeyMatch } from "../domain/key_match";
 import { fromSubselect } from "../subselect";
 import type { LateRows } from "../domain/types";
 import {
@@ -1089,25 +1090,6 @@ export function replaceStatements(params: {
       `INSERT INTO ${quotedTablePath} (${columnList}) ` +
          `SELECT ${columnList} FROM (${deltaSQL}) AS __s`,
    ];
-}
-
-/**
- * The predicate matching `left` to `right` on every key (already quoted),
- * where a key NULL on both sides is a match: with plain `=` a NULL key never
- * matches its own copy, so a merge would write its row again and a delete by
- * key would miss it.
- */
-export function nullSafeKeyMatch(
-   keys: readonly string[],
-   left: string,
-   right: string,
-): string {
-   return keys
-      .map(
-         (key) =>
-            `(${left}.${key} = ${right}.${key} OR (${left}.${key} IS NULL AND ${right}.${key} IS NULL))`,
-      )
-      .join(" AND ");
 }
 
 /**

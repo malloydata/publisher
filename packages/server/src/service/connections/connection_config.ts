@@ -290,7 +290,7 @@ function cloneApiConnection(connection: ApiConnection): ApiConnection {
 
 /**
  * What the API reports for a connection of `type` before it is opened: the
- * registry entry's attributes (service/dialects), as a fresh object the
+ * registry entry's attributes (service/connections/types), as a fresh object the
  * caller may keep. Undefined for `publisher` and an unregistered type.
  */
 export function getStaticConnectionAttributes(

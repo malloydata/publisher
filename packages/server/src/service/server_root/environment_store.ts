@@ -17,7 +17,7 @@ import {
    enterLoadPhase,
    packageLoadSignal,
    throwIfLoadAborted,
-} from "../core/package_load_deadline";
+} from "../sessions/package_load_deadline";
 import {
    codesOfLines,
    joinLoadMessages,
@@ -3589,7 +3589,14 @@ export class EnvironmentStore
          manifest = await EnvironmentStore.reloadEnvironmentManifest(
             this.serverRootPath,
          );
-      } catch {
+      } catch (err) {
+         // Read as no local source; say why, or a malformed config looks
+         // like a package with none.
+         logger.warn("Could not read the config for a package's local source", {
+            environmentName,
+            packageName,
+            code: errorCodeOf(err),
+         });
          return undefined;
       }
       const location = manifest.environments
@@ -4312,6 +4319,13 @@ export class EnvironmentStore
             ? await this.syncs.apply(environment.getEnvironmentName(), plan)
             : plan.added
          : [];
+      if (added.length > 0) {
+         // Names only: a sync's settings can hold secrets.
+         logger.info("Syncs stored", {
+            environmentName: environment.getEnvironmentName(),
+            added,
+         });
+      }
       const names = read
          ? await this.publishSyncs(environment)
          : [...environment.syncs()];

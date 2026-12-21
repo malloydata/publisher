@@ -38,7 +38,7 @@ import {
 import * as fs from "fs";
 import * as path from "path";
 import { registerGetContextTool } from "./get_context_tool";
-import { setRetrievalConfig } from "../../retrieval/config";
+import { setRetrievalConfig } from "../../settings/retrieval_config";
 import {
    _clearEmbeddingProviderForTests,
    _setEmbeddingProviderForTests,

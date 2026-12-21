@@ -2,7 +2,7 @@
 
 Previous release: 0.28.1. Plan: this ledger (patch plan; plan review needed: two named exceptions touch public API shape and a security property).
 
-Patch gates: API spec unchanged; no error code, reason value, message text or default changes; consumer plan-diff clean. Caps: at most 5 fixes, one patch a day.
+Patch gates: API spec unchanged; no error code, reason value, message text or default changes; consumer plan-diff clean. Caps: at most 5 user-visible fixes, one patch a day.
 
 ## Named exceptions
 

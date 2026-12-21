@@ -3,7 +3,7 @@
 
 // Contract test for the Malloy property explore visibility relies on when a
 // package is curated (a root index.malloy): `ModelDef.exports`. The within-file curation in
-// service/model.ts lists only the names in `exports`, so if a Malloy upgrade
+// service/package/model.ts lists only the names in `exports`, so if a Malloy upgrade
 // changes this behavior the curation silently breaks — pin it here against
 // the real compiler (not a re-implementation). See tests/component/explore_visibility.component.spec.ts
 // for the end-to-end wiring through Package/Model.

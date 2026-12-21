@@ -6,7 +6,7 @@
  * and its coverage, read from a compiled model alone. A leaf under
  * ./classification_report.ts, which walks a package's Models, so a caller
  * holding only a compiled model (the served copy) reads the same findings
- * without depending on service/model.ts.
+ * without depending on service/package/model.ts.
  */
 
 import type { ModelDef } from "@malloydata/malloy";

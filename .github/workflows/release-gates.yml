@@ -164,6 +164,7 @@ jobs:
           MAIN_THREAD: ${{ needs.main-thread.result }}
           UPGRADE: ${{ needs.upgrade.result }}
           UPGRADE_FROM: ${{ needs.upgrade.outputs.from_version }}
+          UPGRADE_DOWNGRADE: ${{ needs.upgrade.outputs.downgrade }}
           REUSED: ${{ needs.reuse.outputs.reused }}
           MARKS: ${{ runner.temp }}/marks.tsv
           ON_MAIN: ${{ github.ref == 'refs/heads/main' }}
@@ -237,9 +238,12 @@ jobs:
             "Gate (main thread) / main-thread regression")"
           # The upgrade result holds for the release it upgraded from, so its
           # mark names it ("success from 0.27.3"): a reuse of the mark must
-          # check that baseline is still npm's latest.
+          # check that baseline is still npm's latest. The downgrade back to
+          # that release follows it ("; downgrade skipped: rollback floor
+          # v0.29.0 declared in docs/plans/0.30.0-plan.md"); a failed
+          # downgrade fails the gate ("failure from 0.28.3; downgrade FAILED").
           upgrade="$(verdict "$UPGRADE" "Gate (upgrade) / " "Gate (upgrade) / upgrade test")"
-          mark publisher/upgrade "$upgrade" "$upgrade${UPGRADE_FROM:+ from $UPGRADE_FROM}"
+          mark publisher/upgrade "$upgrade" "$upgrade${UPGRADE_FROM:+ from $UPGRADE_FROM}${UPGRADE_DOWNGRADE:+; downgrade $UPGRADE_DOWNGRADE}"
       # What this run decided, for a later run of the same tree to reuse.
       - name: Record the marks
         if: ${{ !cancelled() }}

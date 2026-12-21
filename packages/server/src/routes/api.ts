@@ -12,7 +12,7 @@ import { requestContractLocation } from "../service/inputs/contract_location";
 import {
    loadLabelOf,
    withRequestLoadDeadline,
-} from "../service/core/package_load_deadline";
+} from "../service/sessions/package_load_deadline";
 import { TABLE_INCLUDES } from "../controller/connection.controller";
 import {
    MODEL_READ_INCLUDES,
@@ -567,7 +567,7 @@ function registerConnectionRoutes(
 /**
  * The `givens` query parameter, a JSON object the trusted tier sets for the
  * caller, so a model read can omit sources the caller cannot enter (see
- * service/discovery_lock.ts). `undefined` when absent.
+ * service/governance/discovery_lock.ts). `undefined` when absent.
  */
 function givensParam(
    req: express.Request,

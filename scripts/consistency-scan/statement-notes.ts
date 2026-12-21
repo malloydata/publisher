@@ -46,11 +46,18 @@ const { MalloyTranslator } = await import(
       path.resolve(checkout, "node_modules/@malloydata/malloy/dist/index.js")
     ),
 );
-const reader = await import(
-  path.join(server, "src/service/core/annotations/annotation_reader.ts")
+// A module's path after the server's reorganisation (0.28.2), else before.
+const serverModule = (...paths: string[]) => {
+  const all = paths.map((p) => path.join(server, "src", p));
+  return import(all.find((p) => fs.existsSync(p)) ?? all[0]);
+};
+const reader = await serverModule(
+  "service/core/annotations/annotation_reader.ts",
+  "service/annotation_reader.ts",
 );
-const placement = await import(
-  path.join(server, "src/service/core/annotations/annotation_placement.ts")
+const placement = await serverModule(
+  "service/core/annotations/annotation_placement.ts",
+  "service/annotation_placement.ts",
 );
 const notebook = await import(
   path.join(server, "src/service/deprecated/malloynb.ts")

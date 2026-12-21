@@ -2,6 +2,7 @@
 /skills/** text=auto eol=lf
 /packages/server/src/service/skills/__fixtures__/** text=auto eol=lf
 /packages/server/src/testdata/** text=auto eol=lf
+/scripts/release/fixtures/** text=auto eol=lf
 
 # Shell scripts the image runs: a CRLF shebang does not execute.
 /docker/dlt/* text eol=lf

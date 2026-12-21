@@ -2813,7 +2813,7 @@ function isPublisherError(error: unknown): boolean {
 async function compiledQueryOf(
    runnable: QueryMaterializer,
 ): Promise<{ query: unknown; modelDef: ModelDef | undefined }> {
-   // The one reader of a prepared query's compiled form (governance/ir).
+   // The one reader of a prepared query's compiled form (model/ir).
    const compiled = await readPreparedQuery(runnable);
    return { query: compiled.query, modelDef: compiled.modelDef };
 }

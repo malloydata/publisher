@@ -27,6 +27,32 @@ export function fieldNameOf(field: unknown): string | undefined {
    return typeof name === "string" ? name : undefined;
 }
 
+/**
+ * The struct types a real join (and a source) has, as against a record or
+ * array column.
+ */
+export const JOIN_TYPES: ReadonlySet<string> = new Set([
+   "composite",
+   "table",
+   "sql_select",
+   "query_source",
+   "virtual",
+]);
+
+/** Whether compiled field `f` is a real join, not a record or array column. */
+export function isRealJoin(f: { join?: unknown; type?: unknown }): boolean {
+   return (
+      f.join !== undefined &&
+      typeof f.type === "string" &&
+      JOIN_TYPES.has(f.type)
+   );
+}
+
+/** Whether a compiled expression type is an aggregate (a measure). */
+export function isAggregateExpression(t: unknown): boolean {
+   return t === "aggregate" || t === "ungrouped_aggregate";
+}
+
 /** A compiled struct's fields, none when it holds no list of them. */
 export function fieldsOf<F = NamedField>(struct: unknown): F[] {
    const fields = (struct as { fields?: unknown } | null | undefined)?.fields;

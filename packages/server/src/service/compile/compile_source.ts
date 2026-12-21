@@ -76,6 +76,7 @@ import {
    annotationNearMisses,
    indexRuleFindings,
    authoredNotes,
+   gateBeforeRunFindings,
 } from "../model/annotation_near_miss";
 import {
    findingSeverity,
@@ -2265,7 +2266,10 @@ export function nearMissLogMessages(modelDef: ModelDef): LogMessage[] {
    // an invalid `#(column)`, a misplaced or unparseable note on an owned
    // route) is the error it is; any other near miss is a warning. A prefix
    // Malloy cannot route is Malloy's own compile warning already.
-   const warnings = annotationNearMisses(notes)
+   const warnings = [
+      ...annotationNearMisses(notes),
+      ...gateBeforeRunFindings(modelDef),
+   ]
       .filter((finding) => finding.code !== ANNOTATION_MALFORMED_ROUTE_CODE)
       .map((finding) => ({
          message: `${finding.message}; ${finding.rewrite}`,

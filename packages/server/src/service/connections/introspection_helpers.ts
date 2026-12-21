@@ -8,7 +8,7 @@
  * passes, and the logging and rewrapping of a failed listing.
  *
  * A leaf: it imports no connection module, so the connection-type registry
- * (service/dialects/) and db_utils.ts can both use it.
+ * (service/connections/types/) and db_utils.ts can both use it.
  */
 
 import type { components } from "../../api";

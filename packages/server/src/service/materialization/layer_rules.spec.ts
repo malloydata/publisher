@@ -14,11 +14,11 @@
  *  - The five ratchets: annotation payload reads (a tag parse, or a regular
  *    expression asking whether a note is on a materialization route) outside
  *    the declaration reader, in materialization and service/extracts, reads
- *    of the compiler's IR outside governance/ir (in both again), clock reads in
+ *    of the compiler's IR outside model/ir (in both again), clock reads in
  *    serve/ and domain/, a registered dialect spelled as a string literal
  *    or an object key (or a dialect compared to any literal), a connection
  *    type spelled the same way (in materialization and the connection
- *    modules the registry in service/dialects/ absorbs), and a function over
+ *    modules the registry in service/connections/types/ absorbs), and a function over
  *    200 lines.
  *
  * Every list lives in materialization_allowlists.mjs, each entry tagged with
@@ -277,7 +277,7 @@ describe("H1 and H2: the documentation lint rules", () => {
 /** The `.ts` files a README's tables name in their first column. */
 function readmeModules(readme: string): Set<string> {
    const names = new Set<string>();
-   for (const line of fs.readFileSync(readme, "utf8").split("\n")) {
+   for (const line of fs.readFileSync(readme, "utf8").split(/\r?\n/)) {
       const cell = /^\|\s*`([\w.]+\.ts)`\s*\|/.exec(line);
       if (cell) names.add(cell[1]);
    }
@@ -787,7 +787,7 @@ function connectionTypeLiterals(lines: string[]): number {
 
 /**
  * The connection modules whose branches on a connection type move into the
- * registry (service/dialects/), counted beside materialization's own files.
+ * registry (service/connections/types/), counted beside materialization's own files.
  */
 const CONNECTION_MODULES = [
    "service/connections/connection.ts",
@@ -798,6 +798,20 @@ const CONNECTION_MODULES = [
    "service/core/quoting.ts",
    "controller/connection.controller.ts",
 ];
+
+/**
+ * Files that left materialization for the module that uses them, still
+ * counted by the ratchets that held them there: the query pipeline's live
+ * rounding and float4 text, and the admin API's table load.
+ */
+const LEFT_MATERIALIZATION = [
+   "service/query/live_big_integers.ts",
+   "service/query/live_float4.ts",
+   "service/admin/storage_table_load.ts",
+].map((f) => path.join(SRC_DIR, f));
+
+/** A dialect's own SQL text: its port row, outside the literal counts. */
+const DIALECT_PORT = /^service\/materialization\/run\/sql\//;
 
 function expectCounts(
    name: string,
@@ -866,7 +880,7 @@ describe("the ratchets", () => {
       ).toEqual({});
    });
 
-   it("the compiler's IR is read only under governance/ir", () => {
+   it("the compiler's IR is read only under model/ir", () => {
       expectCounts(
          "IR reads",
          countMatches(
@@ -877,12 +891,14 @@ describe("the ratchets", () => {
       );
    });
 
-   it("the compiled IR is walked only under governance/ir and reads/", () => {
+   it("the compiled IR is walked only under model/ir and reads/", () => {
       // reads/ is the layer that walks what an expression reads; every other
-      // walk over a compiled query or source belongs in governance/ir.
-      const files = [...mzFiles(), ...extractsFiles()].filter(
-         (f) => !/^service\/materialization\/reads\//.test(srcRel(f)),
-      );
+      // walk over a compiled query or source belongs in model/ir.
+      const files = [
+         ...mzFiles(),
+         ...extractsFiles(),
+         ...LEFT_MATERIALIZATION,
+      ].filter((f) => !/^service\/materialization\/reads\//.test(srcRel(f)));
       const actual = countMatches(files, /\.(pipeline|structRef)\b/);
       for (const file of files) {
          const n = destructuredIRWalks(fs.readFileSync(file, "utf8"), file);
@@ -923,7 +939,10 @@ describe("the ratchets", () => {
 
    it("a dialect literal is counted wherever it is", () => {
       const actual: Record<string, number> = {};
-      for (const file of mzFiles()) {
+      const files = [...mzFiles(), ...LEFT_MATERIALIZATION].filter(
+         (f) => !DIALECT_PORT.test(srcRel(f)),
+      );
+      for (const file of files) {
          const n = dialectLiterals(codeLines(file));
          if (n > 0) actual[srcRel(file)] = n;
       }
@@ -934,8 +953,9 @@ describe("the ratchets", () => {
       const actual: Record<string, number> = {};
       const files = [
          ...mzFiles(),
+         ...LEFT_MATERIALIZATION,
          ...CONNECTION_MODULES.map((f) => path.join(SRC_DIR, f)),
-      ];
+      ].filter((f) => !DIALECT_PORT.test(srcRel(f)));
       for (const file of files) {
          const n = connectionTypeLiterals(codeLines(file));
          if (n > 0) actual[srcRel(file)] = n;

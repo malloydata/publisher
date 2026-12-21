@@ -1,13 +1,13 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import type { LoadFinding } from "./service/inputs/binding_check";
+import type { components } from "./api";
 import { MalloyError, type LogMessage } from "@malloydata/malloy";
 import { PUBLISHER_CONFIG_NAME } from "./constants";
 import { recordDuckDBRefusal } from "./duckdb_instance_metrics";
 import { logger } from "./logger";
 import type { EligibilityRefusalReason } from "./materialization_metrics";
-import type { InheritedFilterReason } from "./service/governance/inherited_filter_reasons";
+import type { InheritedFilterReason } from "./inherited_filter_reasons";
 import {
    causeChain,
    classifyDriverError,
@@ -20,6 +20,9 @@ import {
 } from "./driver_errors";
 import { redactLocation, redactSecrets, redactSecretsDeep } from "./redaction";
 import { RetrievalSettingsError } from "./settings/errors";
+
+/** A load finding as the API carries it (service/inputs/binding_check.ts). */
+type LoadFinding = components["schemas"]["LoadFinding"];
 
 export {
    isConnectionFailure,

@@ -1,225 +1,296 @@
-# `materialization/run/`
+# run
 
-Makes the tables a run's instructions name and records what it made: claims
-the tables, builds each in the source's own warehouse (an extract into its
-DuckLake destination), runs the key checks, commits one manifest
-per run and reclaims what no manifest holds. This is where the module's
-warehouse SQL, run store, clock, metrics and logs live.
+## Purpose
 
-Every log line carries an error by its code (`errorCodeOf`, in
-`src/error_code.ts`), never its message; `never_log_rule.spec.ts` reads every
-logger call in the module and holds that. Every session on a storage
-destination runs under the DuckDB lockdown, confined to the destination's
-data path, before any of its SQL runs.
+Makes the tables a run's instructions name and records what it made. A run
+claims its tables, builds each one (a stored table in the source's own
+warehouse, an extract generation in its DuckLake destination), runs the key
+checks, commits one manifest and reclaims what no manifest holds. This
+directory also holds the module's warehouse SQL dispatch, the run store
+access, the scheduler, and materialization's metrics and logs.
 
-## Modules
+It does not decide what to build or where: that is the plan, in
+[`../plan/`](../plan/). It does not answer queries from what it built: that is
+[`../serve/`](../serve/) and the facade
+([`../binding_lifecycle.ts`](../binding_lifecycle.ts),
+[`../package_materialization.ts`](../package_materialization.ts)). The shared
+vocabulary (mechanism, tier, address, generation, binding store) is defined in
+[`../README.md`](../README.md) and [`../domain/README.md`](../domain/README.md);
+the user contracts are [`docs/materialization.md`](../../../../../../docs/materialization.md)
+and [`docs/extracts.md`](../../../../../../docs/extracts.md).
 
-| Module                              | Responsibility                                                                                                                                                                                                                                                                                                            | Read by                                                                                                                           |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `materialization_service.ts`        | The run's front door: builds, status, cancellation; the run collaborators its constructor takes                                                                                                                                                                                                                           | the controller, `main_server.ts`, the scheduler, `index.ts`                                                                       |
-| `materialization_scheduler.ts`      | Fires each package's declared schedules                                                                                                                                                                                                                                                                                   | `main_server.ts`, `index.ts`                                                                                                      |
-| `schedule_eligibility.ts`           | Which version a package's schedule arms (each version's, or only the newest active version's), read alike by the scheduler and by status                                                                                                                                                                                  | the scheduler, `package_materialization.ts`                                                                                       |
-| `materialization_instructed_run.ts` | A run over instructions, with the gate each source was cleared by                                                                                                                                                                                                                                                         | the service, the instructed build, run instructions                                                                               |
-| `run_instructions.ts`               | The instructions a self-instructed run derives, and its table names                                                                                                                                                                                                                                                       | the service, the reclaimer, the simulated build                                                                                   |
-| `run_plan.ts`                       | The run's compiled view of a package's plan (`RunPlan`: the `PackagePlan`'s build data beside each table's live source, the connections and the key-check compilers) and the one door from `run/` into `plan/`: the compile, the load gate's text over the `PackagePlan`, and the per-source derivations the planner owns | every run module that reads the plan                                                                                              |
-| `run_lifecycle.ts`                  | A run's life in this process: every status write through the transitions `run_status.ts` admits, cancellation, a background run's settle                                                                                                                                                                                  | the service, the committer, the reclaimer                                                                                         |
-| `run_resume.ts`                     | A standalone run a crash or shutdown interrupted, resumed once when its package next loads: which interrupted runs resume and why not, and the tables a resume keeps rather than builds                                                                                                                                   | the service (a load's reclaim calls it), the instructed build                                                                     |
-| `run_status.ts`                     | A run's state machine as data: the terminal and active statuses, the transitions admitted, a thrown run's outcome                                                                                                                                                                                                         | the lifecycle, the service, the reclaimer, claims, uniqueness                                                                     |
-| `instructed_build.ts`               | One instructed run: the stored tables' builder, and the run's one walk of its tables of every mechanism (`run_walk.ts`), settled into the run's entries and failures                                                                                                                                                      | the service                                                                                                                       |
-| `run_walk.ts`                       | The run's one walk of its build graph: every table, whatever its mechanism, after every table of the run it reads, each handed to its mechanism's builder (`MechanismBuilder`); a cancel stops it before its next node                                                                                                    | the instructed build, the extract build                                                                                           |
-| `skip_unchanged_inputs.ts`          | Skip-when-unchanged: which due tables are built only from stored tables none of which has new data, and the skip reason                                                                                                                                                                                                   | `run_instructions.ts`                                                                                                             |
-| `rollup_key_checks.ts`              | Which key checks a rollup's build runs, and whether it reads its base's stored table: the one list the simulated build predicts from                                                                                                                                                                                      | the instructed build, the simulated build                                                                                         |
-| `source_build.ts`                   | One source's build: render, classify its stored upstreams, then the database tier                                                                                                                                                                                                                                         | the instructed build, the service                                                                                                 |
-| `database_build_strategy.ts`        | The database tier's adapter (`DatabaseTier`): a delta, else a staging CTAS and swap in the source's own warehouse; a table's drop and key check on its connection                                                                                                                                                         | the source build, the instructed build's key checks, the reclaimer                                                                |
-| `database_schema_capture.ts`        | The `schema` every built or carried database entry carries: read back from the warehouse (retried once), else spelled from its native types, else derived from the build source                                                                                                                                           | the database tier, the incremental refresh, the instructed build                                                                  |
-| `managed_build.ts`                  | The database tier's build on a managed DuckLake connection: a build-scoped session that attaches the catalog read-write, the table placed where the connection reads it, and a build that reads outside the connection's scope refused                                                                                    | the source build                                                                                                                  |
-| `database_column_read.ts`           | The bind's (and the upstream read's) read of each table's columns from its warehouse: batched catalog queries, bounded concurrency, a timeout, unread answers live                                                                                                                                                        | the facade's bind, the run's table, schema, contract and stored-table reads                                                       |
-| `column_contract_capture.ts`        | A built table's column contract, captured over the table its build wrote with the bind's own reads, and how a query's strings compare where live reads them                                                                                                                                                               | the database build strategy, the incremental build, the build session, the simulated build                                        |
-| `database_native_types.ts`          | A database table's columns as the warehouse's catalog types them                                                                                                                                                                                                                                                          | the database strategy, incremental build                                                                                          |
-| `upstream_schema_read.ts`           | A load's read of the native column types of the tables its sources read (the catalog read the bind makes, DuckDB's `DESCRIBE`), kept per process until an explicit reload or publish, a failed read keeping the last reading                                                                                              | `Package`, the package-load pool                                                                                                  |
-| `incremental_delta_strategy.ts`     | A database incremental table's bounded delta, or `undefined` for a full rebuild                                                                                                                                                                                                                                           | the database tier                                                                                                                 |
-| `incremental_build.ts`              | The run-level half of incremental materialization: seed or delta, and the ledger                                                                                                                                                                                                                                          | the strategies, the instructed build, the service                                                                                 |
-| `incremental_apply.ts`              | Generating and applying a delta: bounds, probes, range replace and merge                                                                                                                                                                                                                                                  | the incremental build and its delta strategy, the extract delta, the instructed run, `storage_table_load.ts`, the failure classes |
-| `extract_build.ts`                  | An extract's generations, the extract mechanism's builder in the run's walk: each checked order written once into its destination's schema (full, through the passthrough or, chained, from its upstreams' copies) or committed as a delta, with its manifest entry or failure                                            | the service                                                                                                                       |
-| `stored_table_facts.ts`             | An extract table's live files and bytes after its build, for the build event's `storedTable`                                                                                                                                                                                                                              | the extract build                                                                                                                 |
-| `duckdb_origin_read.ts`             | A DuckDB origin's exact read: each value the copy cannot hold as the origin does (a `TIMESTAMP_NS` digit, a `HUGEINT` or `UHUGEINT` outside the signed 64-bit range the copy's `BIGINT` holds, an infinite date or timestamp) flagged by a check that fails the build                                                     | the extract build                                                                                                                 |
-| `databricks_origin_read.ts`         | Databricks' exact read of an extract: each decimal, wide integer, float, date and timestamp written as text at the origin, reaching into arrays and structs                                                                                                                                                               | `extract_origin_read.ts`                                                                                                          |
-| `sqlserver_origin_read.ts`          | SQL Server's exact read of an extract: each decimal, `money`, `bigint`, timestamp and date rendered as exact text at the origin, and a check for a digit past the microsecond                                                                                                                                             | `extract_origin_read.ts`                                                                                                          |
-| `trino_origin_read.ts`              | Trino's exact read: zoned timestamps moved to UTC, rows cast to the described type, a check per column finer than the microsecond                                                                                                                                                                                         | `extract_origin_read.ts`                                                                                                          |
-| `snowflake_origin_read.ts`          | Snowflake's exact read: timestamps sent as epoch microseconds and rebuilt, the arrived type checked, and a sub-microsecond check per timestamp that fails the build                                                                                                                                                       | the extract build                                                                                                                 |
-| `mysql_origin_read.ts`              | A MySQL origin's exact read, from the query's columns as MySQL describes them at build: text converted to utf8mb4, a DECIMAL the extension would type a digit short widened, and checks that fail the build on a zero date or a session that reads `\` literally                                                          | the extract build                                                                                                                 |
-| `extract_staged_build.ts`           | A generation read from an origin with no passthrough: described at build, staged through its Malloy connection, checked and written once, or committed as a delta                                                                                                                                                         | the extract build                                                                                                                 |
-| `extract_build_errors.ts`           | How an extract build fails: its errors, and the `SourceFailure` each becomes (code, reason, retryable)                                                                                                                                                                                                                    | the extract build                                                                                                                 |
-| `extract_origin_read.ts`            | Which origins an extract build reads, and each origin's exact read: its SQL, check columns and the findings that fail a build before it commits                                                                                                                                                                           | the extract build                                                                                                                 |
-| `orphan_statements.ts`              | Finds and cancels the warehouse statements a dead process left running for a run, by what its targets recorded (a Postgres backend, a BigQuery job label, a Snowflake `QUERY_TAG`), and says whether none is left                                                                                                         | the target repair                                                                                                                 |
-| `origin_read_checks.ts`             | What every exact read shares: its check and witness columns' names, a check's flag, BIGINT's bounds, and the `extract-precision-lost` finding a flagged check fails the build with                                                                                                                                        | the origins' exact reads                                                                                                          |
-| `extract_catalog.ts`                | An extract build's commit protocol on its DuckLake destination: the site, the address's head table, write-once, the tagged commit and its nonce, and confirming a commit (a lost reply included)                                                                                                                          | the extract build                                                                                                                 |
-| `extract_delta.ts`                  | An incremental generation's commit: the head checked, the mark derived from the data, the delta read, merged or range-replaced, and claimed                                                                                                                                                                               | the extract build                                                                                                                 |
-| `extract_auto_orders.ts`            | A standalone run's extract orders: each extract's next generation, extended or in full                                                                                                                                                                                                                                    | the service                                                                                                                       |
-| `ducklake_metadata.ts`              | Reading a DuckLake catalog's metadata tables, in its configured metadata schema, in Postgres on a Postgres catalog: a live table's id                                                                                                                                                                                     | `ducklake_table_stats.ts`, the extract build                                                                                      |
-| `incremental_upstream.ts`           | An incremental extension table's refresh over its parent's table: the parent step's bounds, and the parent build a boundary records                                                                                                                                                                                       | the incremental build, the service, the facade (`binding_lifecycle.ts`)                                                           |
-| `materialization_build_session.ts`  | Build-scoped DuckDB sessions on a destination, each locked down to the destination's own data path once attached (`withDestinationSession`, `lockDownDestinationSession`): the passthrough read and an extract's CTAS                                                                                                     | the extract builds, the managed build, table sites, storage admin, table loads, `catalog_admin.ts`                                |
-| `storage_admin.ts`                  | A destination's tables outside a build: a table's drop, a schema's listing, a DuckLake catalog's file cleanup                                                                                                                                                                                                             | the reclaimer, `catalog_admin.ts`, the destination controller                                                                     |
-| `storage_table_load.ts`             | Loading a file into a storage destination as a table, whole (`loadStorageTable`) or merged by key under its schema contract (`mergeStorageTable`)                                                                                                                                                                         | `catalog_admin.ts`                                                                                                                |
-| `build_query_tag.ts`                | The query metadata a build's and a run's own statements carry: a connection's layers under the run's context                                                                                                                                                                                                              | the build session, the source build, the instructed build, the reclaimer                                                          |
-| `build_session_wait.ts`             | How long a build's statement waits for a session of its connection's `build` pool: as long as a build statement may run                                                                                                                                                                                                   | the materialization service                                                                                                       |
-| `already_built.ts`                  | A re-sent instruction for a build that already happened: its entry from this run store's record, or read back from the table its build stamp proves; an incremental table only its stamp proves is rebuilt in full                                                                                                        | the instructed build                                                                                                              |
-| `cut_swap.ts`                       | Settling a two-rename swap cut short at a table, by its one actor (a host's re-send, or a standalone run's repair): the backup found through the run that cut it, the name never left empty unless both of a failed restore's renames fail (then owed), only the cut build ever moved                                                                                                | the re-sent instruction, the repair                                                                                               |
-| `billed_read_error.ts`              | The failure of an extract build whose billed warehouse read was not captured (`billed_read_lost`), a leaf the BigQuery passthrough and the run's telemetry share                                                                                                                                                          | `passthrough/bigquery.ts`, `run_telemetry.ts`                                                                                     |
-| `build_read_cost.ts`                | What a build read from the warehouse, from session history; the rows of a `runSQL` result                                                                                                                                                                                                                                 | the build session, the passthrough builds, the extract origin read and catalog, `stored_table_facts.ts`, storage admin            |
-| `passthrough_build.ts`              | Each passthrough source type's part in an extract build, by connection type: a read's preparation and labelled shape, the session's setup and release, the read's cost, the job cancel, the columns kept as the warehouse holds them                                                                                      | the build session                                                                                                                 |
-| `inline_uniqueness.ts`              | The join_one and pair key checks, and the ledger that skips a proven repeat                                                                                                                                                                                                                                               | the database build strategy, the instructed build and run, the service, the failure classes, the simulation facts                 |
-| `key_type_probe.ts`                 | A build's read of a key type probe: the compiled probe described, never run, and the first key whose sides are one `HUGEINT` and one `UHUGEINT`                                                                                                                                                                           | the inline uniqueness checks, the grain join key check, the simulated key predictions                                             |
-| `pair_leaf_gate.ts`                 | Refusing a view or query over a pair table whose leaf key check its contract does not record as passed                                                                                                                                                                                                                    | the instructed build                                                                                                              |
-| `freshness_stamp.ts`                | A standalone run's freshness facts: declared windows stamped on its entries, and which carried tables are past theirs                                                                                                                                                                                                     | the service, the instructed build, the run's instructions, the facade (`binding_lifecycle.ts`)                                    |
-| `carried_hold.ts`                   | A standalone run's pre-run contract read, scoped: which tables it reads (carried, or advanced by a delta) and when the run is derived again                                                                                                                                                                               | the service                                                                                                                       |
-| `manifest_committer.ts`             | A run's manifest, from commit to serving                                                                                                                                                                                                                                                                                  | the service                                                                                                                       |
-| `manifest_loader.ts`                | A fetched build manifest, split by tier, read from a file, GCS or S3 location within its bound (`readLocationBounded`)                                                                                                                                                                                                    | `environment.ts`, the facade (`binding_lifecycle.ts`, `package_materialization.ts`), the service, the committer                   |
-| `build_upstreams.ts`                | What a build needs from the plan about its stored upstreams, the refusal of one supplied at the wrong tier, and the environment surface a build reads                                                                                                                                                                     | most of `run/`                                                                                                                    |
-| `build_table_names.ts`              | The staging and backup names a build writes beside its table, and the name an auto-run gives a table from its source                                                                                                                                                                                                      | the database tier, the reclaimer, run instructions, the build session                                                             |
-| `connection_redaction.ts`           | An error message with its connections' credential values removed                                                                                                                                                                                                                                                          | the instructed run, the tiers, the reclaimer, the column read                                                                     |
-| `table_claims.ts`                   | Which tables an active run writes, so two runs never write one at once                                                                                                                                                                                                                                                    | the service                                                                                                                       |
-| `table_metadata_read.ts`            | The connection resource's column metadata and table stats for a direct connection: the bind's column read, the default collation, the stats statements, BigQuery's `tables.get` fallback                                                                                                                                  | the connection controller, through `index.ts`                                                                                     |
-| `ducklake_table_stats.ts`           | A DuckLake table's stats from its catalog's metadata tables, never a count: live rows net of deletes and inlined rows, file bytes, last storage change; each statement keyed by the table's id, run in Postgres whole on a Postgres catalog                                                                               | `table_metadata_read.ts`                                                                                                          |
-| `table_ownership.ts`                | Who owns a table an auto-run writes at an author's name                                                                                                                                                                                                                                                                   | the instructed build, the service, the reclaimer, the run's instructions, table claims                                            |
-| `table_site.ts`                     | Where a table's marks are read: its connection, or a session on its destination                                                                                                                                                                                                                                           | table ownership, the instructed build, the reclaimer                                                                              |
-| `target_checkpoints.ts`             | A run's record of each table it builds (`materialization_targets`): planned before the run builds, then each phase written before the warehouse step it guards                                                                                                                                                            | the service, the instructed build, the database build, a delta, the extract build                                                 |
-| `target_repair.ts`                  | What an interrupted run left in its warehouse, from its targets, before its reclaim: recorded for a host-instructed run; for a standalone run, a cut swap settled and staging tables dropped once nothing writes them                                                                                                     | the reclaimer                                                                                                                     |
-| `target_container_read.ts`          | Whether a database table's container exists, read per dialect (a BigQuery dataset's metadata, a schema in its catalog), once per connection and container, under a timeout, failing open                                                                                                                                  | `package.ts`, the load pool, the database build's pre-flight                                                                      |
-| `table_mark_sql.ts`                 | The ownership mark on a table, and reading it back                                                                                                                                                                                                                                                                        | table ownership, the instructed build, the service, the reclaimer                                                                 |
-| `warehouse_sql.ts`                  | Dispatches the SQL text that differs by dialect to the dialect's row (`service/dialects/sql/`): literals, probes, the ownership mark, a delta's transaction, the swap, the catalog read, read cost, the query tag, table stats and default collation                                                                      | the marks, ownership, the incremental refresh, the database tier, the build session                                               |
-| `reclaimer.ts`                      | Dropping the tables no manifest holds, through each table's tier adapter: the shell that gathers facts for the table ledger's rules (`domain/table_ledger.ts`) and acts on them; what a failed run keeps in a storage destination                                                                                         | the service, `main_server.ts` (as the service's `reclaimer`), `index.ts`                                                          |
-| `run_history.ts`                    | The one place a package's whole run history is read without a limit (`readRunHistory`), and the resolver a loaded package finds its serving entries with (`runStoreBindingResolverFor`)                                                                                                                                   | the service, the committer, claims, the reclaimer, `index.ts` (for `environment_store.ts`)                                        |
-| `run_telemetry.ts`                  | The run and build events and counters, and every other counter run/ records (lint row H7: no other run/ module imports a metric)                                                                                                                                                                                          | every run/ module that counts                                                                                                     |
-| `build_failure_class.ts`            | Whether retrying a failed build could succeed                                                                                                                                                                                                                                                                             | the instructed build, the lifecycle, telemetry                                                                                    |
-| `cron_evaluator.ts`                 | Evaluating a 5-field cron expression in UTC                                                                                                                                                                                                                                                                               | the scheduler, the package warnings                                                                                               |
-| `tier.ts`                           | The database build's request, its site, and the table it drops and key it checks (`DatabaseTier` is the one tier; an extract generation is built outside it)                                                                                                                                                              | the source build, the instructed build, the reclaimer, the database build                                                         |
+Two rules hold across the directory:
 
-### `passthrough/`
+- Every log line carries an error by its code (`errorCodeOf`, in
+  [`src/error_code.ts`](../../../error_code.ts)), never its message.
+  [`../never_log_rule.spec.ts`](../never_log_rule.spec.ts) reads every logger
+  call in the module and holds that.
+- Every session on a storage destination is locked down to the destination's
+  own data path (`lockDownDestinationSession`, in
+  [`materialization_build_session.ts`](./materialization_build_session.ts))
+  before any of its SQL runs.
 
-Each passthrough source type's own part in an extract build, which the
-build session reads through `passthrough_build.ts`, keyed by the source's
-connection type. The SQL text that differs by dialect is in the dialect
-rows `warehouse_sql.ts` dispatches to (`service/dialects/sql/`).
+## Interface
 
-| Module                     | Responsibility                                                                                                                                                                                                                           |
-| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `passthrough/bigquery.ts`  | A BigQuery source's read: each read marked and a cancelled build's marked jobs cancelled in BigQuery; a labelled read issued through the split, after a probe that the job records can be listed; its label grammar and the split's cost |
-| `passthrough/snowflake.ts` | A Snowflake source's read: the build session aligned with Malloy's live session settings and tagged before the read, the tag's cost read back after it and the tag cleared; the tag's grammar                                            |
-| `passthrough/postgres.ts`  | A Postgres source's read: a `numeric` kept exact (read as text, stored as the DECIMAL that holds it), and a delta's guard                                                                                                                |
+Outside `materialization/`, the server reaches `run/` through the barrel
+[`../index.ts`](../index.ts) (lint rule R10). What the barrel re-exports from
+here:
 
-## Lock order
+- [`materialization_service.ts`](./materialization_service.ts):
+  `MaterializationService`, the run's front door: create a run (self-instructed
+  or host-instructed), status, cancel, drop, and the load-time reclaim and
+  resume. Called by the materialization controller,
+  [`boot/main_server.ts`](../../../boot/main_server.ts) and the scheduler.
+- [`materialization_scheduler.ts`](./materialization_scheduler.ts):
+  `MaterializationScheduler`, which fires each package's declared schedules.
+  Started by `boot/main_server.ts`.
+- [`reclaimer.ts`](./reclaimer.ts): `Reclaimer`, `keptTablesResolverFor`.
+- [`manifest_loader.ts`](./manifest_loader.ts): a fetched build manifest,
+  split by tier, read from a file, GCS or S3 location within its bound. Also
+  read by [`environment/environment.ts`](../../environment/environment.ts).
+- [`run_history.ts`](./run_history.ts): `runStoreBindingResolverFor`, used by
+  `server_root/environment_store.ts`.
+- [`table_metadata_read.ts`](./table_metadata_read.ts),
+  [`ducklake_table_stats.ts`](./ducklake_table_stats.ts): column metadata and
+  table stats for the connection resource.
+- [`upstream_schema_read.ts`](./upstream_schema_read.ts): a load's read of the
+  native column types of the tables its sources read, used by `Package` and
+  the package-load pool.
+- [`target_container_read.ts`](./target_container_read.ts): whether a table's
+  container (dataset, schema) exists.
+- [`cron_evaluator.ts`](./cron_evaluator.ts), `parseOwnedTableComment`
+  ([`table_mark_sql.ts`](./table_mark_sql.ts)), `createStorageSchemas`
+  ([`storage_admin.ts`](./storage_admin.ts)), `removeStaleBuildDirs`
+  ([`materialization_build_session.ts`](./materialization_build_session.ts)),
+  `snapshotsChangingTables` ([`extract_catalog.ts`](./extract_catalog.ts)),
+  and a few statement builders from [`warehouse_sql.ts`](./warehouse_sql.ts).
 
-A run's locks are taken in one order, so no two callers wait on each other:
+Direct imports that bypass the barrel are allowlisted in
+[`materialization_allowlists.mjs`](../../../../materialization_allowlists.mjs)
+with the step that removes each: the controller and `main_server.ts` import
+the service and scheduler; `service/admin/` imports the build session,
+`storage_admin.ts` and `incremental_apply.ts`.
 
-1. The package lock (`withPackageLock`): compiling an unversioned package,
-   loading or rebinding it, and a package's first versioned publish, which
-   takes its version's lock under it.
-2. The version lock (`VersionService.withVersionLock`), then a version's
-   files lock, then the package's placement lock
-   (`Environment.withPackagePlacement`): held by the placement of a new
-   version's folder, and by a package delete from moving the package's folder
-   aside until its rows' delete settles. Only the store's connection is taken
-   while it is held; no run takes it.
-3. The table lock (`TableClaims.withTableLock`), per package.
-4. The owned-name lock (`withOwnedNameLock`, table_ownership.ts), keyed by
-   the table's `leafKey`: held to check a `name=` table's ownership, build
-   it and mark it, and by a caller's drop of a table; nothing else is taken
-   while it is held. A table the package cannot prove its own is retired
-   (`tableNotOwned`, which takes the locks above) once the lock is let go.
-   A caller's drop takes it only when it is free
-   (`withOwnedNameLockOrRefuse`), refusing at once while a build holds it,
-   so a long build never stalls the drop's package.
+Inside `materialization/`, the facade and the simulated build read run
+modules directly: `binding_lifecycle.ts` and `package_materialization.ts`
+(manifest split, freshness index, schedule eligibility, column reads,
+incremental upstreams), `simulated_build.ts` and `simulation_facts.ts`
+(`run_plan.ts`, `run_instructions.ts`, key-check predictions, probes), and
+`plan_lifecycle.ts` (`run_telemetry.ts`).
 
-Who takes which:
+## Domain model
 
-| Taker                                                                        | Locks                                                                                      |
-| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| A run's start, for its active-run check                                      | 1 (unversioned), or 2 then 3 (a version)                                                   |
-| The rename reclaim (`Reclaimer.reclaimRenamedTables`)                        | as a run's start (`withRunLock`)                                                           |
-| The superseded-generation reclaim (`Reclaimer.reclaimSupersededGenerations`) | as a run's start (`withRunLock`)                                                           |
-| The swept-run reclaim (`Reclaimer.reclaimSweptRunTables`)                    | 1 then 3                                                                                   |
-| A caller's drop of a connection or destination table                         | 1, then 3, then 4 when free, even for a version                                            |
-| The version reclaim (`Reclaimer.reclaimVersionTables`)                       | 2, then 3 to decide only; its DROPs hold 2, with 3 released (`TableClaims.withDropClaims`) |
-| Its retry (`Reclaimer.retryVetoedReclaims`)                                  | 1, then 2, then 3 to decide only; its DROPs hold 1 and 2, with 3 released                  |
-| The owed reclaim before a publish (`Reclaimer.reclaimOwedNow`)               | called holding 2; 3 to decide only; its DROPs hold 2                                       |
-| An unarchived version's re-check (`Reclaimer.recheckUnarchivedVersion`)      | 3 only                                                                                     |
+The records a run owns, persisted in the server's store
+(`MaterializationRepository`, `MaterializationTargetRepository` in
+[`storage/duckdb/`](../../../storage/duckdb/)):
 
-The rename reclaim takes its locks only after its rebind, which needs 1: so
-no run starts while it decides, and it never waits on a lock while holding
-one a start needs.
+- **Run** (a `materializations` row). Its status moves
+  `PENDING → MANIFEST_ROWS_READY → MANIFEST_FILE_READY`, and any active status
+  may go to `FAILED` or `CANCELLED`
+  ([`run_status.ts`](./run_status.ts), `VALID_TRANSITIONS`). At most one run
+  is active per package, or per version when the run writes only that
+  version's tables (`lockVersion`), so versions build side by side (a
+  unique index on `active_key`, `activeKeyFor` in
+  `storage/duckdb/MaterializationRepository.ts`). A
+  run is either self-instructed (a standalone run derives its own
+  instructions, [`run_instructions.ts`](./run_instructions.ts)) or
+  host-instructed (a host sends `buildInstructions`,
+  [`materialization_instructed_run.ts`](./materialization_instructed_run.ts)).
+  A running run keeps a lease alive; a run whose lease lapses is swept.
+- **Target** (a `materialization_targets` row,
+  [`target_checkpoints.ts`](./target_checkpoints.ts)): one per table the run
+  builds. Phases `planned → building → built → swapping → swapped`, or
+  `failed`; `parked` records a swap cut short. Each phase is written before the
+  warehouse step it guards, so a later boot knows what an interrupted run left.
+- **Manifest** ([`manifest_committer.ts`](./manifest_committer.ts)): one per
+  run, the entries the run built or carried, committed and then bound for
+  serving.
+- **Resume** ([`run_resume.ts`](./run_resume.ts)): a standalone run a crash or
+  shutdown interrupted is resumed once, as a new run linked by
+  `metadata.resumeOf` / `resumedBy`. `swapped` targets are kept; the rest are
+  repaired, then built. A host-instructed run is never resumed: the host
+  re-sends it. See [`docs/local-state.md`](../../../../../../docs/local-state.md).
+- **Ownership mark** ([`table_mark_sql.ts`](./table_mark_sql.ts),
+  [`table_ownership.ts`](./table_ownership.ts)): the comment on a table an
+  auto-run writes at an author's name, so a package only drops what it proves
+  is its own.
+- **Ledgers**: the incremental bound ledger
+  ([`incremental_build.ts`](./incremental_build.ts)) and the key-check ledger
+  that skips a proven repeat ([`inline_uniqueness.ts`](./inline_uniqueness.ts)).
 
-`TableClaims.withTableLock`, `withOwnedNameLock` and
-`withOwnedNameLockOrRefuse` refuse, under test, to be taken while an
-owned-name lock is held, and log an error otherwise
-(`assertNoOwnedNameHeld`). Every one of these locks, the package and version
-locks included, is also a ranked lock of `service/locks` (`ranks.ts`), and
-under test the held set (`held.ts`) refuses any acquire whose rank is not
-above every rank its context holds; only `service/locks` may import a mutex
-(lint rule R19).
+## Architecture
 
-The rename, superseded-generation and swept-run reclaims and a caller's
-drop drop under every lock they hold, the table lock (3) included, or the
-package lock (1) alone for an unversioned package's run lock. The version
-reclaim, its retry and the owed reclaim release 3 before their DROPs but
-keep 2 (and 1 on the retry).
+### Components
 
-## Dependency rule
+One row per module, by area. A new mechanism is one more `MechanismBuilder`
+in the run's walk, not a new pass; a new tier would sit beside `DatabaseTier`
+with the same build, drop and key check.
 
-May import: `domain/`, `text/`, the host port (`host.ts`). Must not import
-`plan/` or `serve/` (rule R8), but for `run_plan.ts`, the one module that
-reads the planner; its edges are listed, with the step that removes them,
-in `materialization_allowlists.mjs`.
+#### Run orchestration
 
-## Where things are added
+| Module                              | Responsibility                                                                                                                                           |
+| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `materialization_service.ts`        | The run's front door: create, status, stop, drop, the load-time reclaim and resume; takes its collaborators (`RunCollaborators`) through its constructor |
+| `materialization_instructed_run.ts` | A run over host-sent instructions: resolving each instruction, the refusals, the gate each source was cleared by                                         |
+| `run_instructions.ts`               | The instructions a self-instructed run derives, and its table names                                                                                      |
+| `skip_unchanged_inputs.ts`          | Which due tables are built only from stored tables with no new data, and the skip reason                                                                 |
+| `carried_hold.ts`                   | A standalone run's pre-run contract read: which tables it reads and when the run is derived again                                                        |
+| `freshness_stamp.ts`                | Declared freshness windows stamped on a standalone run's entries, and which carried tables are past theirs                                               |
+| `run_plan.ts`                       | `RunPlan`, the run's compiled view of a package's plan; the one module that imports `../plan/`                                                           |
+| `run_lifecycle.ts`                  | A run's life in this process: every status write, the lease, cancellation, a background run's settle                                                     |
+| `run_status.ts`                     | The run state machine as data: statuses, admitted transitions, a thrown run's outcome                                                                    |
+| `run_resume.ts`                     | Resuming, once, a standalone run a crash or shutdown interrupted, and which tables the resume keeps                                                      |
+| `run_history.ts`                    | The unbounded read of a package's run history, and `runStoreBindingResolverFor`                                                                          |
+| `resolve_environment.ts`            | An environment's name resolved to its stored id                                                                                                          |
+| `materialization_scheduler.ts`      | Fires each package's declared schedules                                                                                                                  |
+| `schedule_eligibility.ts`           | Which versions a package's schedule arms, shared by the scheduler and status                                                                             |
+| `cron_evaluator.ts`                 | Evaluates a 5-field cron expression in UTC                                                                                                               |
 
-A stored table has one tier, `DatabaseTier`: its build, its drop and its key
-check. An extract generation is built outside it (`extract_build.ts`). A new
-tier would be a class beside it with the same three operations.
+#### The walk and the database tier
 
-A run builds its tables in one walk (`run_walk.ts`), a builder per
-mechanism: the stored tables' (`instructed_build.ts`) and the extracts'
-(`extractBuilder`). A new mechanism (a pipeline built in place, such as a
-dbt relation) is one more `MechanismBuilder`, passed to the instructed run
-as one of its `otherBuilders`: its nodes' keys are what its readers'
-upstreams name, and the walk builds each before them. No pass is added.
+| Module                       | Responsibility                                                                                                                                                          |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `run_walk.ts`                | The run's one walk of its build graph: each table after the run's tables it reads, handed to its mechanism's `MechanismBuilder`; a cancel stops it before the next node |
+| `instructed_build.ts`        | `InstructedBuild`: the stored tables' builder and the run's walk, settled into entries and failures                                                                     |
+| `tier.ts`                    | The database build's request and site, and the table it drops and key it checks (`DatabaseTier`)                                                                        |
+| `source_build.ts`            | One source's build: render, classify its stored upstreams, then the database tier                                                                                       |
+| `build_upstreams.ts`         | What a build needs about its stored upstreams, and the refusal of one at the wrong tier                                                                                 |
+| `database_build_strategy.ts` | The database tier: a delta, else a staging CTAS and swap in the source's warehouse; a table's drop and key check                                                        |
+| `managed_build.ts`           | The database tier's build on a managed DuckLake connection, in a build-scoped read-write session                                                                        |
+| `already_built.ts`           | A re-sent instruction for a build that already happened: its entry from the run store or the table's build stamp                                                        |
+| `cut_swap.ts`                | Settling a two-rename swap cut short at a table                                                                                                                         |
+| `build_table_names.ts`       | The staging and backup names a build writes beside its table, and an auto-run's table name                                                                              |
+| `database_column_read.ts`    | Batched, bounded, timed reads of each table's columns from its warehouse                                                                                                |
+| `database_schema_capture.ts` | The `schema` a built or carried database entry carries                                                                                                                  |
+| `database_native_types.ts`   | A database table's columns as the warehouse's catalog types them                                                                                                        |
+| `column_contract_capture.ts` | A built table's column contract, read over the table its build wrote                                                                                                    |
+| `upstream_schema_read.ts`    | A load's read of the native column types of the tables its sources read, kept until a reload or publish                                                                 |
+| `target_container_read.ts`   | Whether a table's container (dataset, schema) exists, per dialect, failing open                                                                                         |
 
-### Add a dialect
+#### Incremental
 
-A warehouse dialect is one table in two halves, keyed by Malloy's
-`dialectName`:
+| Module                          | Responsibility                                                                         |
+| ------------------------------- | -------------------------------------------------------------------------------------- |
+| `incremental_build.ts`          | The run-level half of incremental materialization: seed or delta, and the bound ledger |
+| `incremental_apply.ts`          | Generating and applying a delta: bounds, probes, range replace and merge               |
+| `incremental_delta_strategy.ts` | A database incremental table's bounded delta, or `undefined` for a full rebuild        |
+| `incremental_upstream.ts`       | An incremental extension table's refresh over its parent's table                       |
 
-1. A row in `domain/dialect.ts`: its `DialectName`, its capability flags,
-   its leaf budget, and its facts (`readOnly` when its connection cannot
-   create a table, which the registry reports as its connection types'
-   `canPersist`; a `displayName` for messages). The record is total, so a
-   missing capability does not compile; a dialect with no row has no
-   capability, and whatever asks refuses it or rebuilds in full.
-2. Its SQL row in `service/dialects/sql/`: a `DialectSql` that spreads the
-   unregistered row (each family's answer for a dialect no row names) and
-   overrides what its dialect spells otherwise: the string literal, the
-   relation and ownership probes, the ownership mark, the delta's
-   transaction, the swap, the native-type and collation catalog reads,
-   stats and watermark literals. The rows' index is total over
-   `DialectName`, so a new dialect does not compile until it has one;
-   `run/warehouse_sql.ts` dispatches each family to the row. Add it to
-   `dialect_statements.spec.ts`'s dialects and regenerate the golden, so its
-   statements are pinned, and give it a catalog row in
-   `database_native_types.spec.ts`.
-3. `quoting.ts`, if its identifier quote is not the double quote.
-4. If an extract build reads it through a DuckDB passthrough: its connection
-   type in `PASSTHROUGH_SOURCE_TYPES` (`domain/source_connection_type.ts`),
-   after which its registry entry (`service/dialects/`) and
-   `run/passthrough_build.ts` do not compile until each carries its
-   passthrough. All three are keyed by a connection type
-   (`FederatedSourceType`), not a dialect, though `postgres` and `snowflake`
-   are spelled alike in both.
+#### Extracts
 
-The dialect-literal ratchet in `layer_rules.spec.ts` counts, in every module
-here, every string literal that is exactly a registered dialect (quoted any
-way, wherever it stands), every bare object key that is one (`{ postgres: 50
-}`), and a dialect-named value compared to any other string literal. Comments
-and type tests (`typeof x === "string"`) are not code. Each count is frozen in
-`materialization_allowlists.mjs`, so a new one is a reviewed change. It reads
-spellings, not types: a dialect built from parts, or read from a variable, is
-not counted.
+| Module                        | Responsibility                                                                                                                               |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `extract_build.ts`            | An extract's generations and the extract mechanism's builder (`extractBuilder`): each written once, full or chained, or committed as a delta |
+| `extract_auto_orders.ts`      | A standalone run's extract orders: each extract's next generation, extended or full                                                          |
+| `extract_catalog.ts`          | The commit protocol on a DuckLake destination: site, head table, write-once, tagged commit, confirming a commit                              |
+| `extract_delta.ts`            | An incremental generation's commit: head checked, mark derived, delta merged or range-replaced                                               |
+| `extract_build_errors.ts`     | How an extract build fails, and the `SourceFailure` each error becomes                                                                       |
+| `extract_origin_read.ts`      | Which origins an extract reads, and each origin's exact read and checks                                                                      |
+| `origin_read_checks.ts`       | What every exact read shares: check columns, BIGINT bounds, the `extract-precision-lost` finding                                             |
+| `duckdb_origin_read.ts`       | DuckDB's exact read: values the copy cannot hold flagged by a failing check                                                                  |
+| `snowflake_origin_read.ts`    | Snowflake's exact read: timestamps via epoch microseconds, a sub-microsecond check                                                           |
+| `mysql_origin_read.ts`        | MySQL's exact read: utf8mb4 text, widened DECIMALs, zero-date and backslash checks                                                           |
+| `databricks_origin_read.ts`   | Databricks' exact read: exact types written as text at the origin                                                                            |
+| `sqlserver_origin_read.ts`    | SQL Server's exact read: exact text for decimals, money, bigint, dates; a sub-microsecond check                                              |
+| `trino_origin_read.ts`        | Trino's exact read: zoned timestamps to UTC, cast rows, a sub-microsecond check                                                              |
+| `extract_staged_build.ts`     | A generation from an origin with no passthrough: described, staged, checked, written once or as a delta                                      |
+| `staged_origin_read.ts`       | The staged read: origin rows streamed to newline-delimited JSON and read back with described types                                           |
+| `staged_origin_refusal.ts`    | A staged read the origin's configuration refuses, reported as a refusal                                                                      |
+| `trino_row_stream.ts`         | A Trino origin's rows, page by page, numbers as source text                                                                                  |
+| `databricks_build_session.ts` | The session a build reads a Databricks origin on, checked to be in UTC                                                                       |
+| `stored_table_facts.ts`       | An extract table's live files and bytes after its build                                                                                      |
+| `ducklake_metadata.ts`        | Reading a DuckLake catalog's metadata tables: a live table's id                                                                              |
+| `ducklake_table_stats.ts`     | A DuckLake table's stats from its catalog's metadata, never a count                                                                          |
+
+#### Build sessions and cost
+
+| Module                             | Responsibility                                                                                              |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `materialization_build_session.ts` | Build-scoped DuckDB sessions on a destination, each locked down to its data path (`withDestinationSession`) |
+| `passthrough_build.ts`             | Each passthrough source type's part in an extract build, by connection type                                 |
+| `build_query_tag.ts`               | The query metadata a build's and a run's statements carry                                                   |
+| `build_read_cost.ts`               | What a build read from the warehouse, from session history                                                  |
+| `billed_read_error.ts`             | The failure of an extract build whose billed read was not captured (`billed_read_lost`)                     |
+| `build_session_wait.ts`            | How long a build statement waits for a session of its connection's `build` pool                             |
+
+#### Key checks
+
+| Module                 | Responsibility                                                               |
+| ---------------------- | ---------------------------------------------------------------------------- |
+| `inline_uniqueness.ts` | The join_one and pair key checks, and the ledger that skips a proven repeat  |
+| `rollup_key_checks.ts` | Which key checks a rollup's build runs, shared with the simulated build      |
+| `key_type_probe.ts`    | A described (never run) key type probe: mixed `HUGEINT` / `UHUGEINT` keys    |
+| `pair_leaf_gate.ts`    | Refusing a view or query over a pair table whose leaf key check did not pass |
+
+#### Commit, claims, ownership and reclaim
+
+| Module                   | Responsibility                                                                                       |
+| ------------------------ | ---------------------------------------------------------------------------------------------------- |
+| `manifest_committer.ts`  | A run's manifest, from commit to serving                                                             |
+| `manifest_loader.ts`     | A fetched build manifest split by tier, read from a file, GCS or S3 location within its bound        |
+| `target_checkpoints.ts`  | The run's `materialization_targets` rows: planned, then each phase written before its warehouse step |
+| `target_repair.ts`       | What an interrupted run left in its warehouse, settled from its targets before its reclaim           |
+| `orphan_statements.ts`   | Finding and cancelling warehouse statements a dead process left running                              |
+| `table_claims.ts`        | Which tables an active run writes, so two runs never write one at once (the table lock)              |
+| `table_ownership.ts`     | Who owns a table an auto-run writes at an author's name (the owned-name lock)                        |
+| `table_mark_sql.ts`      | The ownership mark on a table, and reading it back                                                   |
+| `table_site.ts`          | Where a table's marks are read: its connection, or a session on its destination                      |
+| `reclaimer.ts`           | Dropping tables no manifest holds, applying the table ledger's rules                                 |
+| `storage_admin.ts`       | A destination's tables outside a build: drop, schema listing, DuckLake file cleanup                  |
+| `table_metadata_read.ts` | The connection resource's column metadata and table stats                                            |
+
+#### Shared leaves
+
+| Module                    | Responsibility                                                                                |
+| ------------------------- | --------------------------------------------------------------------------------------------- |
+| `warehouse_sql.ts`        | Dispatches dialect-specific SQL text to the dialect rows in `sql/`                            |
+| `run_telemetry.ts`        | Every run and build event and counter (lint rule H7: no other run module imports the metrics) |
+| `build_failure_class.ts`  | Whether retrying a failed build could succeed                                                 |
+| `connection_redaction.ts` | An error message with its connections' credential values removed                              |
+
+### Subdirectories
+
+- [`passthrough/README.md`](./passthrough/README.md): each passthrough source
+  type's engine-specific part in an extract build (BigQuery, Snowflake,
+  Postgres), reached through `passthrough_build.ts`.
+- [`sql/README.md`](./sql/README.md): one row of pure SQL-text functions per
+  warehouse dialect, indexed by `sqlOf` and dispatched by `warehouse_sql.ts`.
+  Adding a dialect starts there and in
+  [`../domain/dialect.ts`](../domain/dialect.ts).
+
+### Concurrency
+
+Runs execute in the background; cancellation is
+cooperative through an `AbortController`. Run code takes its locks in rank
+order ([`service/locks`](../../locks/README.md); the full order is
+[`docs/design/server-domain.md` §2](../../../../../../docs/design/server-domain.md#2-locks)):
+the package lock, then the version lock (and its files and placement locks),
+then the table lock (`TableClaims.withTableLock`, rank `tableSet`, per
+package), then the owned-name lock (`withOwnedNameLock` in
+`table_ownership.ts`, rank `tableName`, per table). While an owned-name lock is held,
+neither the table lock nor another owned-name lock may be taken
+(`assertNoOwnedNameHeld`; the build's own SQL still runs under it); a caller's drop uses `withOwnedNameLockOrRefuse` so a
+long build never stalls it. The version reclaim, its retry
+(`retryVetoedReclaims`) and the owed reclaim release the table lock before
+their DROPs (`TableClaims.withDropClaims`); the other reclaims drop under every
+lock they hold.
+
+### Dependencies
+
+In: `../domain/`, `../text/`, `../host.ts`, and `../plan/` through
+`run_plan.ts` alone (rule R8: `plan/`, `run/` and `serve/` never import one
+another; the exceptions are allowlisted). Outside the module it uses the
+store (`storage/`), connections, sessions, locks, DuckDB helpers, the logger
+and metrics. Out: the barrel `../index.ts`, the facade, the simulated build,
+and the allowlisted callers named under Interface.
+
+## Where to start reading
+
+1. [`materialization_service.ts`](./materialization_service.ts): the class
+   comment and `RunCollaborators`.
+2. [`instructed_build.ts`](./instructed_build.ts) with
+   [`run_walk.ts`](./run_walk.ts): how one run builds its tables.
+3. [`target_checkpoints.ts`](./target_checkpoints.ts) and
+   [`run_resume.ts`](./run_resume.ts): what a run records and how a crash is
+   recovered.
+4. [`reclaimer.ts`](./reclaimer.ts): what happens to tables no manifest holds.

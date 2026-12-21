@@ -68,6 +68,7 @@ import type { QueryMetadata } from "../../connections/query_metadata";
 import { resolveEnvironmentId } from "./resolve_environment";
 import { refuseUnderSimulation, simulationActive } from "../../core/simulation";
 import {
+   committedAt,
    isVersionOwnedRun,
    newestServingEntries,
    readsRun,
@@ -76,6 +77,7 @@ import {
    tableNamesIn,
    WRITES_TABLES_KEY,
    withWriteTargets,
+   withForgottenGenerations,
    writeTargetsIn,
    type WriteTarget,
 } from "../domain/serving_line";
@@ -94,7 +96,7 @@ import {
 } from "../domain/types";
 import { DatabaseTier } from "./database_build_strategy";
 import {
-   dropStorageTable as dropDestinationTableSql,
+   dropStorageTable,
    expireGenerationSnapshots,
    listStorageTables,
 } from "./storage_admin";
@@ -109,6 +111,7 @@ import { BuildEnvironment } from "./build_upstreams";
 import { statementRunOptions } from "./build_query_tag";
 import { isActiveRun } from "./run_status";
 import { redactConnectionSecrets } from "./connection_redaction";
+import { redactSecrets } from "../../../redaction";
 import { packageOwner } from "./table_mark_sql";
 import {
    markedElsewhere,
@@ -267,11 +270,6 @@ function renamedKey(
       storageDestinationName: previousDestinationOf(t),
       physicalTableName: t.previousName,
    });
-}
-
-/** When a committed run committed; the serving line is ordered by it. */
-function committedAt(m: Materialization): number {
-   return (m.completedAt ?? m.createdAt).getTime();
 }
 
 /**
@@ -622,7 +620,7 @@ function dropReach(
  * the destination is no longer configured or the drop failed, which is
  * logged.
  */
-async function dropStorageTable(
+async function reclaimStorageTable(
    environment: BuildEnvironment,
    destinationName: string,
    table: { physicalTableName: string; leftoversOf?: string },
@@ -640,7 +638,7 @@ async function dropStorageTable(
       destinationName,
    };
    try {
-      await dropDestinationTableSql({
+      await dropStorageTable({
          destinationName,
          destinationConnection,
          physicalTableName: table.physicalTableName,
@@ -851,8 +849,14 @@ async function keptInPlace(
    const {
       markedBy,
       unread,
+      unreadCode,
       unreachable,
-   }: { markedBy?: string; unread?: string; unreachable?: true } =
+   }: {
+      markedBy?: string;
+      unread?: string;
+      unreadCode?: string;
+      unreachable?: true;
+   } =
       (await atTableSite(
          {
             connectionName,
@@ -871,7 +875,7 @@ async function keptInPlace(
          // found gone holds no mark.
          (
             err: unknown,
-         ): { markedBy?: string; unread?: string; unreachable?: true } => {
+         ): { unread?: string; unreadCode?: string; unreachable?: true } => {
             if (
                leaveUnreachable &&
                err instanceof UnconfiguredConnectionError
@@ -879,7 +883,7 @@ async function keptInPlace(
                return { unreachable: true };
             }
             if (isContainerGone(err)) return {};
-            return { unread: errMessage(err) };
+            return { unread: errMessage(err), unreadCode: errorCodeOf(err) };
          },
       )) ?? {};
    if (unreachable) {
@@ -907,13 +911,16 @@ async function keptInPlace(
       return "kept";
    }
    if (unread !== undefined) {
+      // The driver's text, masked as every other log line's is.
+      const unreadMasked = redactSecrets(unread, "operator");
       logger.warn(
          "Keeping a table a reclaim would drop: its ownership could not be read, so it stays owed",
          {
             runId: materializationId,
             physicalTableName,
             destinationName: destForKey,
-            error: unread,
+            code: unreadCode,
+            error: unreadMasked,
          },
       );
       return "owed";
@@ -2039,10 +2046,17 @@ export class Reclaimer {
       );
       const current = await this.repository.getMaterializationById(m.id);
       if (!current) return;
-      const kept = writeTargetsIn(current.metadata ?? null).filter(
-         (t) => !dropped.has(recordedTableKey(t)),
+      const targets = writeTargetsIn(current.metadata ?? null);
+      const kept = targets.filter((t) => !dropped.has(recordedTableKey(t)));
+      // A dropped table is forgotten, its generation is not: a standalone
+      // run's minter still mints past the number it was written at.
+      const metadata = withWriteTargets(
+         withForgottenGenerations(
+            current.metadata ?? null,
+            targets.filter((t) => dropped.has(recordedTableKey(t))),
+         ),
+         kept,
       );
-      const metadata = withWriteTargets(current.metadata ?? null, kept);
       if (owed.length === 0) metadata[SWEPT_RECLAIMED_KEY] = true;
       await this.repository.updateMaterialization(m.id, { metadata });
       if (owed.length > 0 && !deadline.aborted) {
@@ -2207,7 +2221,7 @@ export class Reclaimer {
                if (exists === false) return "absent";
                throw notFound();
             }
-            const dropped = await dropStorageTable(
+            const dropped = await reclaimStorageTable(
                request.environment,
                destinationName,
                { physicalTableName, leftoversOf: recorded.sourceEntityId },
@@ -3194,7 +3208,7 @@ export class Reclaimer {
             continue;
          }
          if (destination) {
-            const dropped = await dropStorageTable(
+            const dropped = await reclaimStorageTable(
                environment,
                destination,
                {

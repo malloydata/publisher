@@ -7,7 +7,7 @@
  * what an expression depends on that a caller sets. Three questions:
  *
  *  - which givens it reads (`_query.givenUsage`, read through the one reader
- *    in `governance/ir/prepared_query.ts`, and Malloy's public
+ *    in `model/ir/prepared_query.ts`, and Malloy's public
  *    `PreparedQuery.givens`): transitive through the dimensions it reads and
  *    their defaults (Evidence: given-reading dimensions detectable);
  *  - whether it reads the current time: the generated SQL is scanned for the

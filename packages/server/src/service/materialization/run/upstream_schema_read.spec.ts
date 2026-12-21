@@ -70,6 +70,45 @@ const read = (
    });
 
 describe("R-13: reading the upstream tables' column types", () => {
+   it("warns, masked, when whether a connection is extract-bound cannot be read, and reads it as not bound", async () => {
+      const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+      try {
+         const readings = await readUpstreamSchemas({
+            tables: [{ connectionName: "duckdb", table: "t_dec" }],
+            connection: async () => duckdb,
+            refresh: true,
+            timeoutMs: 5_000,
+            extractBound: async () => {
+               throw Object.assign(
+                  new Error(
+                     "registry read failed for postgres://admin:hunter2-bound-secret@db:5432/x",
+                  ),
+                  { code: "E_BOUND" },
+               );
+            },
+         });
+         expect(readings[key("t_dec")]).not.toHaveProperty("unread");
+         const lines = (
+            warn.mock.calls as unknown as [string, Record<string, unknown>][]
+         ).filter(([message]) =>
+            message.startsWith(
+               "Could not read whether a connection is extract-bound",
+            ),
+         );
+         expect(lines).toHaveLength(1);
+         expect(lines[0][1]).toMatchObject({
+            connectionName: "duckdb",
+            code: "E_BOUND",
+         });
+         expect(String(lines[0][1].message)).toContain("registry read failed");
+         expect(String(lines[0][1].message)).not.toContain(
+            "hunter2-bound-secret",
+         );
+      } finally {
+         warn.mockRestore();
+      }
+   });
+
    it("never reads an extract's address on an extract-bound connection, which no build writes, whatever the catalog holds", async () => {
       // A table of that name exists here: it is still not read, so a source
       // over it is refused upstream_unread rather than folded as read.

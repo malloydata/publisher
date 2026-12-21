@@ -1354,7 +1354,7 @@ async function assertDestinationSchemaExists(
          // DuckDB resolves identifiers case-insensitively, as the CTAS would.
          `AND lower(schema_name) = lower('${escapeSQL(schema)}')`,
    );
-   const rows = Array.isArray(result) ? result : (result.rows ?? []);
+   const rows = resultRows(result);
    if (rows.length === 0) {
       // A managed connection's build session attaches its own catalog here
       // (managed_build.ts): named as what it is, not as a destination.
@@ -1721,8 +1721,12 @@ async function readCollationsOrFail(
          const result = await runSQLBounded(session, batch.sql);
          const rows = Array.isArray(result) ? result : (result.rows ?? []);
          read = batch.collationsOf(rows as Record<string, unknown>[]).get("t");
-      } catch {
+      } catch (err) {
          read = undefined;
+         logger.debug("A stored table's column collations did not read", {
+            physicalTableName: target,
+            code: errorCodeOf(err),
+         });
       }
    }
    if (!read) {
@@ -1764,9 +1768,8 @@ async function describeTable(
    quotedTablePath: string,
 ): Promise<WireColumn[]> {
    const result = await runSQLBounded(session, `DESCRIBE ${quotedTablePath}`);
-   const rows = Array.isArray(result) ? result : (result.rows ?? []);
    const columns: WireColumn[] = [];
-   for (const row of rows as Record<string, unknown>[]) {
+   for (const row of resultRows(result)) {
       const name = row.column_name;
       const type = row.column_type;
       if (typeof name === "string" && typeof type === "string") {
@@ -1775,3 +1778,25 @@ async function describeTable(
    }
    return columns;
 }
+
+/**
+ * A create another transaction won, in DuckDB's and DuckLake's own words: the bind-time
+ * "Catalog Error: ... already exists" in one session, DuckLake's commit-time conflict across
+ * sessions. Anchored on the wording, since a name or a cell a message quotes may hold "created"
+ * or "already exists".
+ */
+export const lostCreateRace = (
+   error: unknown,
+   kind: "table" | "schema" = "table",
+) => {
+   const message = errMessage(error);
+   return kind === "table"
+      ? /^Catalog Error: Table with name .* already exists/.test(message) ||
+           /Transaction conflict - attempting to create \w+ .* - but this \w+ has been created by another transaction already/.test(
+              message,
+           )
+      : /^Catalog Error: Schema with name .* already exists/.test(message) ||
+           /Transaction conflict - attempting to create schema with name .* - but another transaction has created a schema with this name already/.test(
+              message,
+           );
+};

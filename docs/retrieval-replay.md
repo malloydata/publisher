@@ -12,7 +12,7 @@ SPDX-License-Identifier: MIT
 
 ## What it runs
 
-The spec is `packages/server/tests/component/retrieval_replay/retrieval_replay.spec.ts`. It loads
+The spec is `packages/server/tests/component/retrieval_replay/retrieval_replay.component.spec.ts`. It loads
 the packages `cases.ts` lists (`PACKAGES`), each from a committed fixture under
 `packages/server/tests/fixtures/`, builds each package's search index into a real DuckDB catalog,
 and sends every case in `cases.ts` the way an MCP client would: through the `get_context` tool's

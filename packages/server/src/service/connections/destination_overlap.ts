@@ -16,7 +16,7 @@
  *
  * Cheap and conservative: only a DuckLake connection is compared, by its
  * catalog database and metadata schema and by its data path (the
- * comparison is the registry entry's, dialects/ducklake.ts). A DuckDB
+ * comparison is the registry entry's, connections/types/ducklake.ts). A DuckDB
  * connection that attaches the destination through `setupSQL`, or a
  * connection that reads its data files directly, is not detected.
  *

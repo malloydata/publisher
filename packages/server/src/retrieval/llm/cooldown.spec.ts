@@ -4,7 +4,7 @@
 import { describe, expect, it } from "bun:test";
 import { FailureCooldown, ProviderCooldownError } from "./cooldown";
 import { createChatModel } from "./registry";
-import type { LlmSettings } from "./types";
+import type { LlmSettings } from "../../settings/retrieval_config";
 import { instantRetry } from "../../test_helpers/fetch_stub";
 
 function cooldown(threshold = 3, windowMs = 60_000) {

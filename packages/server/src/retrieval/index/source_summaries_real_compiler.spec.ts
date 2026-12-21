@@ -24,7 +24,7 @@ import {
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { setRetrievalConfig } from "../config";
+import { setRetrievalConfig } from "../../settings/retrieval_config";
 import type { Package } from "../../service/package/package";
 import { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import { createSourceSummariesTable } from "../../storage/duckdb/schema";

@@ -4,7 +4,7 @@
 /**
  * The never-log rule, read from the source: a log call anywhere in
  * materialization, and in the modules that load a package and serve its
- * queries (package_load/, model_serving.ts, query_serving.ts) and settle its
+ * queries (service/package/load/, model_serving.ts, query_serving.ts) and settle its
  * runs (StorageManager.ts), carries an error's code (`errorCodeOf`), never
  * its text. A driver's message can quote SQL or a row value, and an error's
  * stack starts with its message, so neither may reach a log line in any

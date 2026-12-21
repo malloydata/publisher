@@ -2355,7 +2355,7 @@ export class Model {
 
    /**
     * Boundary re-check for /compile's authorize-denial conversion
-    * (`denyHiddenAsNotQueryable` in service/environment.ts). /compile is exempt
+    * (`denyHiddenAsNotQueryable` in service/environment/environment.ts). /compile is exempt
     * from the boundary; this runs only after an authorize denial, on the
     * COMPILED run target (surface syntax misses `query:` indirection and
     * derivations), so the 403 is masked exactly where the query surface
@@ -3349,6 +3349,8 @@ export class Model {
             this.ensureSharedQueryModel(materializer),
          modelPath: () => this.modelPath,
          modelDef: () => this.modelDef,
+         packageName: this.packageName,
+         versionId: () => this.policy.versionId?.(),
          siblingModelDef: (url) => this.siblingModelDefResolver?.(url),
          pinned,
          // Off this thread when a load worker is free; inline otherwise.

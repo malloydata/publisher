@@ -8,11 +8,14 @@ import {
    newestServingEntries,
    ownedVersionOf,
    SUPERSEDED_TABLES_KEY,
+   withForgottenGenerations,
    withWriteRecord,
    withWriteTargets,
    WRITES_KEY,
    writeRecordsIn,
    writeTargetsIn,
+   writtenGenerationsIn,
+   generationsRecordedBy,
 } from "./serving_line";
 import { runStoreBindingResolverFor } from "../run/run_history";
 
@@ -394,5 +397,106 @@ describe("a run's write records", () => {
             ],
          }),
       ).toEqual([target("a", 1)]);
+   });
+});
+
+describe("the generations a run wrote", () => {
+   const written = {
+      sourceEntityId: "a",
+      physicalTableName: "t_a",
+      connectionName: "duckdb",
+      generation: 3,
+   };
+   const ungenerated = {
+      sourceEntityId: "b",
+      physicalTableName: "t_b",
+      connectionName: "duckdb",
+   };
+
+   it("outlive a target a reclaim dropped and forgot", () => {
+      const before = withWriteTargets(null, [written, ungenerated]);
+      const after = withWriteTargets(
+         withForgottenGenerations(before, [written, ungenerated]),
+         [],
+      );
+      expect(writeRecordsIn(after)).toEqual([]);
+      expect(writtenGenerationsIn(after)).toEqual([
+         { address: "a", generation: 3 },
+      ]);
+      // A later write of the targets keeps them.
+      expect(
+         writtenGenerationsIn(withWriteTargets(after, [ungenerated])),
+      ).toEqual([{ address: "a", generation: 3 }]);
+   });
+
+   it("ignore a malformed kept generation", () => {
+      expect(
+         writtenGenerationsIn({
+            forgottenGenerations: [
+               { address: "a", generation: 0 },
+               { address: 1, generation: 2 },
+               "x",
+            ],
+         }),
+      ).toEqual([]);
+   });
+});
+
+describe("the generations a run recorded", () => {
+   it("include those its manifest names, at the address each was built at", () => {
+      const metadata = withWriteTargets(null, [
+         {
+            sourceEntityId: "a",
+            physicalTableName: "t_a",
+            connectionName: "duckdb",
+            generation: 4,
+         },
+      ]);
+      expect(
+         generationsRecordedBy({
+            metadata,
+            manifest: {
+               entries: {
+                  b: {
+                     sourceName: "b",
+                     physicalTableName: "t_b",
+                     builtAddress: "b",
+                     generation: 2,
+                  },
+                  // Built at another address than it is filed under.
+                  c: {
+                     sourceName: "c",
+                     physicalTableName: "t_c",
+                     builtAddress: "c0",
+                     generation: 3,
+                  },
+                  // An extract counts at its own address.
+                  x: {
+                     sourceName: "x",
+                     physicalTableName: "t_x",
+                     builtAddress: "x",
+                     extract: { address: "x0" },
+                     generation: 6,
+                  },
+                  // Names no address, or no generation: counted nowhere.
+                  d: {
+                     sourceName: "d",
+                     physicalTableName: "t_d",
+                     generation: 5,
+                  },
+                  e: {
+                     sourceName: "e",
+                     physicalTableName: "t_e",
+                     builtAddress: "e",
+                  },
+               },
+            } as never,
+         }),
+      ).toEqual([
+         { address: "a", generation: 4 },
+         { address: "b", generation: 2 },
+         { address: "c0", generation: 3 },
+         { address: "x0", generation: 6 },
+      ]);
    });
 });

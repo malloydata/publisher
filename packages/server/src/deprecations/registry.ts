@@ -358,7 +358,7 @@ export const DEPRECATIONS = [
       kind: "tombstone",
       surface: "annotation",
       oldForm:
-         "old key forms (service/old_key_forms.ts), `##(text)`, `#(index_values)`, `#(dbt)` and `#(ingest)`",
+         "old key forms (service/core/annotations/old_key_forms.ts), `##(text)`, `#(index_values)`, `#(dbt)` and `#(ingest)`",
       replacement:
          "the key/value style rule, `##(markdown)`, `#(index)`, `#(pipeline)`",
       stage: "refused",

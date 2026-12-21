@@ -11,9 +11,9 @@
 #   protection.
 # - `macos_windows` (cross-platform-nightly.yml on a PR labelled
 #   `cross-platform` and on dispatch; release-gates.yml's gate on main): the
-#   whole suite on each OS, split the same way into seven jobs: the server
-#   suites in shards (four on Windows, two on macOS) and the client suites in
-#   a job of their own on Windows and in the first server shard on macOS. The
+#   whole suite on each OS, split the same way into eight jobs: the server
+#   suites in shards (four on Windows, three on macOS) and the client suites in
+#   a job of their own on Windows and in the last server shard on macOS. The
 #   `Platform: (macOS, Windows)` job needs every one of them, and
 #   release-gates.yml marks the commit from it.
 #
@@ -118,8 +118,14 @@ jobs:
           quarantined=$(bun scripts/ci/quarantine.mjs ignore-args)
           bun run --cwd packages/server test:component $quarantined \
             --shard=${{ matrix.shard }}/3 \
-            --timings="$RUNNER_TEMP/shard-timings.json" --update-timings
+            --timings="$RUNNER_TEMP/shard-timings.json" --update-timings \
+            --reporter=junit --reporter-outfile="$RUNNER_TEMP/junit/component.xml"
         shell: bash
+      - uses: ./.github/actions/test-report
+        if: ${{ always() }}
+        with:
+          name: server-component-${{ matrix.shard }}
+          expect: component
       - name: Upload measured shard timings
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
@@ -153,8 +159,14 @@ jobs:
           quarantined=$(bun scripts/ci/quarantine.mjs ignore-args)
           bun run --cwd packages/server test:coverage --serial $quarantined \
             --shard=${{ matrix.shard }}/2 \
-            --timings="$RUNNER_TEMP/shard-timings.json" --update-timings
+            --timings="$RUNNER_TEMP/shard-timings.json" --update-timings \
+            --reporter=junit --reporter-outfile="$RUNNER_TEMP/junit/unit.xml"
         shell: bash
+      - uses: ./.github/actions/test-report
+        if: ${{ always() }}
+        with:
+          name: server-unit-${{ matrix.shard }}
+          expect: unit
       # The lcov for tools that read it; the text summary is at the end of the
       # step above. Uploaded on a failure too, since the run still measured
       # what it executed.
@@ -193,8 +205,14 @@ jobs:
       - name: Run server integration tests
         run: |
           quarantined=$(bun scripts/ci/quarantine.mjs ignore-args)
-          bun run --cwd packages/server test:integration --serial $quarantined
+          bun run --cwd packages/server test:integration --serial $quarantined \
+            --reporter=junit --reporter-outfile="$RUNNER_TEMP/junit/integration.xml"
         shell: bash
+      - uses: ./.github/actions/test-report
+        if: ${{ always() }}
+        with:
+          name: server-integration
+          expect: integration
 
   # The flake quarantine (CONTEXT.md, Flake quarantine): the server specs
   # listed in packages/server/tests/quarantine.json, which the jobs above skip.
@@ -235,7 +253,7 @@ jobs:
             bun scripts/ci/quarantine.mjs run "$suite" || failed="$failed $suite"
           done
           if [ -n "$failed" ]; then
-            echo "::warning::Quarantined tests failed in:$failed (not required; see the flaky issues in packages/server/tests/quarantine.json)"
+            echo "::warning::Quarantined tests failed in:$failed (not required; see the ci:flake issues in packages/server/tests/quarantine.json)"
             echo "Quarantined tests failed in:$failed. Not required." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "Every quarantined test passed. A spec that keeps passing can leave quarantine." >> "$GITHUB_STEP_SUMMARY"
@@ -262,7 +280,7 @@ jobs:
       # The Console's routing specs, on the same DOM preload as the SDK's
       # (packages/app/test/setup.ts). They import the built SDK.
       - name: Run Console tests
-        run: bun run --cwd packages/app test
+        run: bun run --cwd packages/app test --reporter=junit --reporter-outfile="$RUNNER_TEMP/junit/console.xml"
         shell: bash
       # Why two zones, and why these two: scripts/ci-sdk-tests-in-zone.sh.
       - name: Run SDK tests east of UTC
@@ -274,10 +292,10 @@ jobs:
       # Every `bun test` in this repo passes a path filter; see the macOS and
       # Windows leg below for why the guard runs on every OS.
       - name: Run test-path-filter guard
-        run: bun run test:scripts
+        run: bun run test:scripts --reporter=junit --reporter-outfile="$RUNNER_TEMP/junit/scripts.xml"
         shell: bash
       - name: Run skills package tests
-        run: bun run --cwd packages/skills test
+        run: bun run --cwd packages/skills test --reporter=junit --reporter-outfile="$RUNNER_TEMP/junit/skills.xml"
         shell: bash
       - name: Run example package tests
         run: scripts/ci-example-tests.sh
@@ -285,27 +303,31 @@ jobs:
       # Its pretest builds the skills package first, so the skillsDir it
       # copies from exists.
       - name: Run create-malloy-package tests
-        run: bun run --cwd packages/create-malloy-package test
+        run: bun run --cwd packages/create-malloy-package test --reporter=junit --reporter-outfile="$RUNNER_TEMP/junit/create-malloy-package.xml"
         shell: bash
       # The CLI's unit tests import its own generated API client, which the
       # repo-wide generate-api-types does not produce (it covers the SDK and
       # server only), so test:cli generates it first.
       - name: Run CLI tests
-        run: bun run test:cli
+        run: bun run test:cli --reporter=junit --reporter-outfile="$RUNNER_TEMP/junit/cli.xml"
         shell: bash
       # The real malloy-pub binary against a real server booted from source
       # (on OS-assigned ports, in a temp server root), so it catches a server
       # change the CLI has not followed. Linux only, like the e2e step below.
       - name: Run CLI integration tests
-        run: bun run --cwd packages/cli test:integration
+        run: bun run --cwd packages/cli test:integration --reporter=junit --reporter-outfile="$RUNNER_TEMP/junit/cli-integration.xml"
         shell: bash
       # The only specs that prove a generated config is one a real server
       # actually serves: they boot the server bin built above against the
       # scaffolded workspace. Linux only, because booting a server per spec
       # run is too slow and too flaky to repeat on three OSes.
       - name: Run create-malloy-package e2e tests
-        run: bun run --cwd packages/create-malloy-package test:e2e
+        run: bun run --cwd packages/create-malloy-package test:e2e --reporter=junit --reporter-outfile="$RUNNER_TEMP/junit/create-malloy-package-e2e.xml"
         shell: bash
+      - uses: ./.github/actions/test-report
+        if: ${{ always() }}
+        with:
+          name: linux-clients
 
   # The required status check for the Linux suite, under the name the single
   # Linux leg had before the split, so branch protection did not change for
@@ -357,7 +379,7 @@ jobs:
   #
   # The whole suite on each OS, split like the Linux suite so a run waits about
   # as long as its slowest job rather than the sum: the server suites in
-  # shards, four on Windows and two on macOS, and the client suites beside
+  # shards, four on Windows and three on macOS, and the client suites beside
   # them. In one job per OS the server suites alone took 40 (Windows) to 51
   # (macOS) minutes. Not on
   # every PR: it runs on main as it moves, as a release gate
@@ -365,10 +387,13 @@ jobs:
   # (cross-platform-nightly.yml). Never on Credible's runners, which are Linux
   # x64 only.
   #
-  # One matrix, seven jobs. Windows runs the client suites in a job of their
-  # own beside its four server shards. macOS runs them in the server shard
-  # that finishes sooner, shard 1 (about two minutes on top of its tests), so
-  # a run takes two macOS runners, not three: GitHub's hosted macOS capacity
+  # One matrix, eight jobs. Windows runs the client suites in a job of their
+  # own beside its four server shards. macOS runs them in the last of its
+  # three server shards (about two minutes on top of its tests), so a run
+  # takes three macOS runners, not four. With two shards the first, which
+  # carried the client suites, ran past its 45 minutes and was cancelled
+  # while passing (run 50580033404); three shards put each near 20 minutes.
+  # GitHub's hosted macOS capacity
   # is the scarcer, and a macOS job that waits too long for a runner is
   # cancelled ("The job was not acquired by Runner of type hosted"). An entry
   # with `clients` runs the client steps; one with a `shard` runs that server
@@ -384,8 +409,8 @@ jobs:
     name: "Platform: (${{ matrix.os }}) ${{ matrix.suites }}"
     if: inputs.macos_windows
     # Shard counts from measured runs: a Windows runner took about 45
-    # minutes of server tests in all, a macOS one about 20. Each shard runs
-    # its share of all three layers side by side, so aim each at about ten
+    # minutes of server tests in all, a macOS one about 60. Each shard runs
+    # its share of all three layers side by side, so aim each at about twenty
     # minutes of tests behind its two to four minutes of setup. Fewer macOS
     # jobs also matter on their own: the free plan runs five macOS jobs at a
     # time across the organization.
@@ -398,8 +423,9 @@ jobs:
           - { os: windows-latest, shard: 2, of: 4, suites: "server (2/4)" }
           - { os: windows-latest, shard: 3, of: 4, suites: "server (3/4)" }
           - { os: windows-latest, shard: 4, of: 4, suites: "server (4/4)" }
-          - { os: macos-latest, shard: 1, of: 2, clients: true, suites: "server (1/2), SDK, Console, skills, examples, scripts, CLI" }
-          - { os: macos-latest, shard: 2, of: 2, suites: "server (2/2)" }
+          - { os: macos-latest, shard: 1, of: 3, suites: "server (1/3)" }
+          - { os: macos-latest, shard: 2, of: 3, suites: "server (2/3)" }
+          - { os: macos-latest, shard: 3, of: 3, clients: true, suites: "server (3/3), SDK, Console, skills, examples, scripts, CLI" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.shard && 45 || 30 }}
 
@@ -463,7 +489,7 @@ jobs:
       # (packages/app/test/setup.ts). They import the built SDK.
       - name: Run Console tests
         if: matrix.clients
-        run: bun run --cwd packages/app test
+        run: bun run --cwd packages/app test --reporter=junit --reporter-outfile="$RUNNER_TEMP/junit/console.xml"
         shell: bash
 
       # Why two zones, and how Windows is switched: scripts/ci-sdk-tests-in-zone.sh.
@@ -486,14 +512,14 @@ jobs:
       # the platform that matters.
       - name: Run test-path-filter guard
         if: matrix.clients
-        run: bun run test:scripts
+        run: bun run test:scripts --reporter=junit --reporter-outfile="$RUNNER_TEMP/junit/scripts.xml"
         shell: bash
 
       # The skills package copies a directory tree and resolves it back by
       # path, so it is exactly the kind of code that breaks on Windows only.
       - name: Run skills package tests
         if: matrix.clients
-        run: bun run --cwd packages/skills test
+        run: bun run --cwd packages/skills test --reporter=junit --reporter-outfile="$RUNNER_TEMP/junit/skills.xml"
         shell: bash
 
       - name: Run example package tests
@@ -507,12 +533,12 @@ jobs:
       # exists.
       - name: Run create-malloy-package tests
         if: matrix.clients
-        run: bun run --cwd packages/create-malloy-package test
+        run: bun run --cwd packages/create-malloy-package test --reporter=junit --reporter-outfile="$RUNNER_TEMP/junit/create-malloy-package.xml"
         shell: bash
 
       - name: Run CLI tests
         if: matrix.clients
-        run: bun run test:cli
+        run: bun run test:cli --reporter=junit --reporter-outfile="$RUNNER_TEMP/junit/cli.xml"
         shell: bash
 
       # Prints what the D: profile above relies on, so a slow extension LOAD
@@ -563,14 +589,17 @@ jobs:
           quarantined=$(bun scripts/ci/quarantine.mjs ignore-args)
           unit_log="$RUNNER_TEMP/server-unit-tests.log"
           bun run --cwd packages/server test:unit --serial $quarantined \
-            --shard="$SHARD" --timings="$timings" > "$unit_log" 2>&1 &
+            --shard="$SHARD" --timings="$timings" \
+            --reporter=junit --reporter-outfile="$RUNNER_TEMP/junit/unit.xml" > "$unit_log" 2>&1 &
           unit_pid=$!
           component_log="$RUNNER_TEMP/server-component-tests.log"
           bun run --cwd packages/server test:component $quarantined \
-            --shard="$SHARD" --timings="$timings" > "$component_log" 2>&1 &
+            --shard="$SHARD" --timings="$timings" \
+            --reporter=junit --reporter-outfile="$RUNNER_TEMP/junit/component.xml" > "$component_log" 2>&1 &
           component_pid=$!
 
-          if bun run --cwd packages/server test:integration --serial $quarantined --shard="$SHARD"; then
+          if bun run --cwd packages/server test:integration --serial $quarantined --shard="$SHARD" \
+            --reporter=junit --reporter-outfile="$RUNNER_TEMP/junit/integration.xml"; then
             integration_status=0
           else
             integration_status=$?
@@ -594,6 +623,14 @@ jobs:
           echo "unit tests exit $unit_status, component tests exit $component_status, integration tests exit $integration_status"
           [ "$unit_status" -eq 0 ] && [ "$component_status" -eq 0 ] && [ "$integration_status" -eq 0 ]
         shell: bash
+
+      # The failed specs by name, and the JUnit files, whatever the logs above
+      # kept. Last, so it sees every step's report.
+      - uses: ./.github/actions/test-report
+        if: ${{ always() && steps.setup.outcome == 'success' }}
+        with:
+          name: cross-${{ matrix.os }}-${{ matrix.shard && format('server-{0}', matrix.shard) || 'clients' }}${{ matrix.shard && matrix.clients && '-clients' || '' }}
+          expect: ${{ matrix.shard && 'unit,component,integration' || '' }}
 
   # The roll-up release-gates.yml marks the commit from: green only when every
   # macOS and Windows job above ran and passed. A failed, cancelled or skipped

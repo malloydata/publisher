@@ -35,7 +35,7 @@ export interface ModelReadOptions {
     * The caller's givens as the trusted tier set them. A source whose
     * `#(authorize)` lock cannot admit the caller on the `#(secure)` givens is
     * omitted from the compiled model, with its queries, source info, model
-    * definition and model info entries (service/discovery_lock.ts). Absent:
+    * definition and model info entries (service/governance/discovery_lock.ts). Absent:
     * every published source but those locked with `#(authorize) false`,
     * which no caller may enter.
     */
@@ -72,7 +72,7 @@ function partsFor(
  * The sources of `compiled` the caller cannot enter: those locked with an
  * unconditional deny (`#(authorize) false`), whatever the givens, and, with
  * `givens`, those whose `#(authorize)` lock cannot admit the caller on the
- * `#(secure)` givens (service/discovery_lock.ts). `deniedByGivens` is the
+ * `#(secure)` givens (service/governance/discovery_lock.ts). `deniedByGivens` is the
  * second set alone.
  */
 async function lockedSourcesOf(

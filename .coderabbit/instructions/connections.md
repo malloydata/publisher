@@ -3,7 +3,11 @@ id: connections
 paths:
   - "packages/server/src/service/connections/types/**"
   - "packages/server/src/service/connections/connection*.ts"
+  - "packages/server/src/service/materialization/run/sql/**"
+  - "packages/server/src/usecases/connection*.ts"
   - "packages/server/src/service/sessions/**"
+  - "packages/server/src/settings/registry/timeouts.spec.ts"
+  - "packages/server/src/settings/registry/timeouts.ts"
   - "packages/server/src/service/connections/managed_catalog_scope.ts"
 ---
 <!--

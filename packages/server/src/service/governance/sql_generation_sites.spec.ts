@@ -670,7 +670,7 @@ describe("K-1: a compiled query becomes SQL in three modules, by type", () => {
  * Every bypass form the scan must catch, in a probe module compiled beside
  * the real ones (so its imports resolve), scanned by the same code.
  */
-const PROBE = path.join(SRC, "service", "zz_k1_probe.ts");
+const PROBE = path.join(SRC, "service", "governance", "zz_k1_probe.ts");
 const PROBE_TEXT = `
 import type {
    BuildTarget, Model, ModelMaterializer, PersistSource, PreparedQuery,
@@ -730,7 +730,7 @@ describe("K-1: the scan catches every bypass form", () => {
             "17:PreparedQuery.preparedResult",
             "19:ModelMaterializer.search",
          ]);
-         const at = "service/zz_k1_probe.ts";
+         const at = "service/governance/zz_k1_probe.ts";
          expect(castSites()).toEqual({
             [`${at}#anyCast`]: 1,
             [`${at}#hide`]: 1,
@@ -751,8 +751,8 @@ describe("K-1: the scan catches every bypass form", () => {
          // declaration is: returning an erasing parameter is a pass-through.
          expect(passThroughsIn(files[0]).sort()).toEqual(
             [
-               "service/zz_k1_probe.ts id(x)",
-               "service/zz_k1_probe.ts idBlock(x)",
+               "service/governance/zz_k1_probe.ts id(x)",
+               "service/governance/zz_k1_probe.ts idBlock(x)",
             ].sort(),
          );
       } finally {
@@ -785,10 +785,10 @@ const CAST_PINS: Record<string, number> = {
    "service/materialization/serve/read_admission.ts#ReadAdmission.scopeFacts": 1,
    "service/materialization/serve/rollup_variants.ts#RollupVariantServe.compile": 2,
    "service/materialization/serve/served_copy_serve.ts#ServedCopyServe.passLoader": 2,
-   "service/model.ts#Model.create": 1,
-   "service/model.ts#Model.preparedCellQueries": 1,
-   "service/model.ts#Model.recordScopeFactsOver": 1,
-   "service/model.ts#Model.stringCapabilityRuntime": 1,
+   "service/package/model.ts#Model.create": 1,
+   "service/package/model.ts#Model.preparedCellQueries": 1,
+   "service/package/model.ts#Model.recordScopeFactsOver": 1,
+   "service/package/model.ts#Model.stringCapabilityRuntime": 1,
    "service/model/model_runtime.ts#hydrateNotebookCells": 1,
    "service/model/model_runtime.ts#makeHydrationRuntime": 1,
    "service/model/probe_compiler.ts#compileProbe": 1,

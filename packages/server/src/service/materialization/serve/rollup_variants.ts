@@ -34,7 +34,7 @@
  *   grain (else `GRAIN_TOO_COARSE`), every measure is one it stores (else
  *   `MISSING_FIELD`);
  * - every aggregate the query computes is a stored measure's merge, read from
- *   the compiled query's IR (governance/ir/prepared_query.ts,
+ *   the compiled query's IR (model/ir/prepared_query.ts,
  *   `queryLevelFacts`): an aggregate written in the query (`count()`,
  *   `x.sum()`, `stddev(…)`), in a field or a `having:`, would count the
  *   rollup's rows, and a `select:` or `index:` stage reads rows the rollup
@@ -120,7 +120,11 @@ import { fileURLToPath, pathToFileURL } from "url";
 import { EMPTY_BUILD_MANIFEST } from "@malloydata/malloy";
 import type { ModelConnectionInput } from "../../model/model_runtime";
 import { overlayKey } from "../../core/overlay_key";
-import { doubleQuotedString, identifier } from "../../core/malloy_text";
+import {
+   backtickedName,
+   doubleQuotedString,
+   identifier,
+} from "../../core/malloy_text";
 import {
    argumentsOtherThanDefaults,
    fieldNameReads,
@@ -2221,11 +2225,6 @@ function chainBelow(
    return (at < 0 ? chain : chain.slice(0, at)).map((id) => map.node(id)?.def);
 }
 
-/** A name as a decline message shows it, in backticks. */
-function quotedName(name: string): string {
-   return "`" + name + "`";
-}
-
 /**
  * Why a query on a source cannot read the rollups of `baseDef`, the source
  * they aggregate, because the source, or any source between it and the base
@@ -2257,7 +2256,7 @@ export function boundArgumentsDecline(
       ),
    ];
    if (bound.length === 0) return undefined;
-   const params = bound.map(quotedName).join(", ");
+   const params = bound.map(backtickedName).join(", ");
    return new LegDecline(
       "rollup_grain_too_coarse",
       `the query's source invokes \`${baseName}\` with arguments (${params}), ` +
@@ -2935,7 +2934,7 @@ function queryGrainOf(
  * Throw `MISSING_FIELD` when the compiled query returns, as a column, a
  * joined dimension a stored path column holds and the author annotated,
  * without the notes live's column carries (the served copy's rule for an
- * `inline=` record, governance/ir/joined_field_output.ts). The variant's
+ * `inline=` record, model/ir/joined_field_output.ts). The variant's
  * record fields are given those notes before any query compiles
  * (`carryJoinedFieldAnnotations`), so a query's own `group_by:` returns
  * them; a view the variant compiled before that does not, and is answered

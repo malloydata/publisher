@@ -49,7 +49,6 @@ export const MATERIALIZATION_IMPORT_ALLOWLIST = {
       "2n",
    "service/admin/catalog_admin.ts -> service/materialization/run/storage_admin":
       "2n",
-   "service/admin/catalog_admin.ts -> service/admin/storage_table_load": "2n",
    "service/environment/environment.ts -> service/materialization/run/manifest_loader":
       "2n",
    "service/model/model_policy.ts -> service/materialization/serve/query_path":
@@ -155,13 +154,13 @@ export const RATCHET_ANNOTATION_READS = {
    // spelling, before a parse decides (declaresExtract).
    "service/extracts/extract_scan.ts": { count: 1, step: "table" },
 };
-/** Reads of `_modelDef`, `_query`, `_sourceDef` or `_explore` outside governance/ir, per file. */
+/** Reads of `_modelDef`, `_query`, `_sourceDef` or `_explore` outside model/ir, per file. */
 export const RATCHET_IR_READS = {};
 /**
- * Walks over a compiled query or source outside governance/ir and reads/,
+ * Walks over a compiled query or source outside model/ir and reads/,
  * per file: reads of a compiled `.pipeline` or `.structRef`, by a property
  * access or a destructuring (`const { structRef, pipeline } = query`). Frozen
- * (`table`): each is today's, and a new walk belongs in governance/ir. A
+ * (`table`): each is today's, and a new walk belongs in model/ir. A
  * compiled `.fields` is not counted: the word names too many other lists.
  */
 export const RATCHET_IR_WALKS = {
@@ -242,7 +241,7 @@ export const RATCHET_CLOCK_READS = {};
  * registered dialect, every bare object key that is one, and a dialect-named
  * value compared to any other string literal. Each entry is frozen
  * (`table`): a count that grows is reviewed. A dialect's own text lives in
- * its port row (service/dialects/sql/), outside this count.
+ * its port row (service/materialization/run/sql/), outside this count.
  */
 export const RATCHET_DIALECT_LITERALS = {
    // The dialect table itself: the DialectName union, its rows' keys and
@@ -281,12 +280,17 @@ export const RATCHET_DIALECT_LITERALS = {
    "service/materialization/run/build_read_cost.ts": {
       count: 2,
       step: "table",
+   }, // The staged read, which joined run/ from service/extracts/: the staged
+   // file read back on DuckDB, and its row streams keyed by origin type.
+   "service/materialization/run/staged_origin_read.ts": {
+      count: 6,
+      step: "table",
    },
 };
 /**
  * Connection-type literals (a configured type spelled as a string literal or
  * an object key), per file, over materialization and the connection modules
- * the registry (service/dialects/) absorbs: frozen at their count before the
+ * the registry (service/connections/types/) absorbs: frozen at their count before the
  * branches move, each tagged with the step that moves them. `table`: no
  * branch, frozen: a list of types kept as data (PASSTHROUGH_SOURCE_TYPES,
  * STORAGE_DESTINATION_TYPES), a table keyed by
@@ -294,6 +298,12 @@ export const RATCHET_DIALECT_LITERALS = {
  * package sandbox's connection name.
  */
 export const RATCHET_CONNECTION_TYPE_LITERALS = {
+   // the staged read's row streams, keyed by the origin's connection type,
+   // and the staged file read back on DuckDB.
+   "service/materialization/run/staged_origin_read.ts": {
+      count: 6,
+      step: "table",
+   },
    // a managed DuckLake connection's type, which builds its own tables.
    "service/materialization/run/managed_build.ts": { count: 1, step: "table" },
    // the package sandbox's connection name.

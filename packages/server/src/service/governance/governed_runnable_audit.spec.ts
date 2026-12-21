@@ -375,7 +375,7 @@ describe("the audit catches every way around it", () => {
             `export const d = [mint];`,
             `type Local = BuildRunnable;`,
             `export const f = (q: unknown) => q as Local;`,
-            `import { declaredBuild as declared } from "./build_statement";`,
+            `import { declaredBuild as declared } from "./governance/build_statement";`,
             `export function e(q: QueryMaterializer) { return declared(q); }`,
          ].join("\n"),
       );

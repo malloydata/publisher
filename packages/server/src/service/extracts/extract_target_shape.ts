@@ -53,7 +53,7 @@ export interface ExtractQueryShape {
    head: string;
    /**
     * The one zone its query computes every truncation in (unset is UTC),
-    * as stored tables read it (governance/ir, `queryStageZone`); undefined
+    * as stored tables read it (model/ir, `queryStageZone`); undefined
     * when it could not be told, so no zone is its.
     */
    buildZone?: { zone: string | undefined };

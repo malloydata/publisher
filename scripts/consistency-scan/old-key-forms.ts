@@ -22,7 +22,7 @@
 // Notes are placed from Malloy's parse-step tokens (notes.ts), so a given's
 // note is checked as a given's and a block note is read like a line note.
 
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { byTarget, failLoudly, malloyFiles, openCheckout } from "./notes";
 
@@ -40,8 +40,13 @@ if (!checkout || roots.length === 0) {
 }
 const { nearMiss, fileNotes, persistKeyFindings } =
   await openCheckout(checkout);
+// Its path before the server's reorganisation (0.28.2) is the fallback.
+const OLD_KEY_FORMS = [
+  "packages/server/src/service/core/annotations/old_key_forms.ts",
+  "packages/server/src/service/old_key_forms.ts",
+].map((p) => resolve(checkout, p));
 const { ANNOTATION_OLD_KEY_FORM_CODE } = await import(
-  resolve(checkout, "packages/server/src/service/core/annotations/old_key_forms.ts")
+  OLD_KEY_FORMS.find((p) => existsSync(p)) ?? OLD_KEY_FORMS[0]
 );
 
 /** Markdown files under `p`, when `--md` asks for them. */

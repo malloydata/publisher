@@ -45,9 +45,10 @@ import {
    type IsolatedSessionConnection,
    lockDownDestinationSession,
    pinSessionToUTC,
+   lostCreateRace,
    withIsolatedSession,
-} from "../materialization/run/materialization_build_session";
-import { nullSafeKeyMatch } from "../materialization/run/incremental_apply";
+} from "../materialization";
+import { nullSafeKeyMatch } from "../materialization/domain/key_match";
 import { quoteIdentifier } from "../core/quoting";
 import { errMessage } from "../../utils";
 import { STORAGE_DIALECT } from "../materialization/domain/dialect";
@@ -419,28 +420,6 @@ export async function writeTableAs(
       return afterCommit(error);
    }
 }
-
-/**
- * A create another transaction won, in DuckDB's and DuckLake's own words: the bind-time
- * "Catalog Error: ... already exists" in one session, DuckLake's commit-time conflict across
- * sessions. Anchored on the wording, since a name or a cell a message quotes may hold "created"
- * or "already exists".
- */
-export const lostCreateRace = (
-   error: unknown,
-   kind: "table" | "schema" = "table",
-) => {
-   const message = errMessage(error);
-   return kind === "table"
-      ? /^Catalog Error: Table with name .* already exists/.test(message) ||
-           /Transaction conflict - attempting to create \w+ .* - but this \w+ has been created by another transaction already/.test(
-              message,
-           )
-      : /^Catalog Error: Schema with name .* already exists/.test(message) ||
-           /Transaction conflict - attempting to create schema with name .* - but another transaction has created a schema with this name already/.test(
-              message,
-           );
-};
 
 /** DuckLake's commit-time refusal of a write into a schema another transaction dropped after this one began. */
 export const schemaDroppedMeanwhile = (error: unknown) =>

@@ -46,6 +46,7 @@ import { identifier } from "../../core/malloy_text";
 import {
    pairKeyColumns,
    pairLevelRowColumn,
+   pairPathsOf,
    type MaterializeColumn,
    type MaterializePair,
    type MaterializePlan,
@@ -54,17 +55,12 @@ import {
 /** The field each level of the re-root carries its parent level's key in. */
 const PAIR_PARENT_KEY_FIELD = "__pair_parent_key";
 
-/** The pairs (paths) a plan stores: one, or one per block. */
-function pairsOf(plan: MaterializePlan): readonly MaterializePair[] {
-   return plan.pairBlocks?.blocks ?? (plan.pair ? [plan.pair] : []);
-}
-
 /**
  * The first join of every path the pair table stores: the join_manys on the
  * source itself that the re-root declares in place of the author's.
  */
 export function pairRerootJoins(plan: MaterializePlan): string[] {
-   return pairsOf(plan).map((p) => p.join);
+   return pairPathsOf(plan).map((p) => p.join);
 }
 
 /**
@@ -74,7 +70,7 @@ export function pairRerootJoins(plan: MaterializePlan): string[] {
  * column.
  */
 export function pairRerootBase(plan: MaterializePlan): string | undefined {
-   const pairs = pairsOf(plan);
+   const pairs = pairPathsOf(plan);
    if (pairs.length === 0) return undefined;
    const mat = identifier(plan.buildSourceName);
    const firstJoins = new Set(pairs.map((p) => p.join));

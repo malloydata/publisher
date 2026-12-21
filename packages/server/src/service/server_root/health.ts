@@ -9,7 +9,6 @@
 import { Express, NextFunction, Request, Response } from "express";
 import { Server } from "http";
 import { components } from "../../api";
-import { shutdownSDK } from "../../boot/instrumentation";
 import type { ErrorReason, ErrorRetry, ErrorScope } from "../../errors";
 import { errorCodeOf } from "../../error_code";
 import { isStoreUnrecoverable } from "../../liveness";
@@ -48,6 +47,21 @@ let catalogReachable: () => boolean = () => true;
  */
 export function setCatalogReachableProbe(probe: (() => boolean) | null): void {
    catalogReachable = probe ?? (() => true);
+}
+
+/** Stops the OpenTelemetry SDK; see {@link setTelemetryShutdown}. */
+let shutdownTelemetry: () => Promise<void> = async () => {};
+
+/**
+ * What a graceful shutdown calls to stop the OpenTelemetry SDK, which exports
+ * the records still queued (boot/instrumentation.ts, `shutdownSDK`). Each
+ * entry point sets it, so this module does not import boot/. `null` detaches
+ * it.
+ */
+export function setTelemetryShutdown(
+   shutdown: (() => Promise<void>) | null,
+): void {
+   shutdownTelemetry = shutdown ?? (async () => {});
 }
 
 /** When a throwing stuck probe was last logged; probes poll every few seconds. */
@@ -423,7 +437,7 @@ export async function performGracefulShutdownAfterDrain(
       // After the access-record flush above: the SDK's shutdown exports the
       // event records still queued, to the logs store and a collector, so a
       // record written by that flush must reach it first.
-      await shutdownSDK();
+      await shutdownTelemetry();
       logger.info("OpenTelemetry SDK shut down");
    } catch (_error) {
       /* do nothing */

@@ -22,6 +22,13 @@ const SERVER = path.resolve(import.meta.dir, "../..");
 const REPO = path.resolve(SERVER, "../..");
 const today = new Date().toISOString().slice(0, 10);
 
+/** The register's own files, which name every label without recording one. */
+const REGISTER_FILES = new Set(
+   ["expiry", "reference", "registry", "types"].map(
+      (f) => `src/deprecations/${f}.ts`,
+   ),
+);
+
 /** The server's production sources, from src, as [path, text]. */
 function productionSources(): Array<[string, string]> {
    return execFileSync("git", ["ls-files", "-z", "--", "src/*.ts"], {
@@ -34,7 +41,7 @@ function productionSources(): Array<[string, string]> {
             f !== "" &&
             !f.endsWith(".spec.ts") &&
             !f.startsWith("src/test_helpers/") &&
-            !f.startsWith("src/deprecations/") &&
+            !REGISTER_FILES.has(f) &&
             f !== "src/api.ts" &&
             f !== "src/api_v1.ts",
       )

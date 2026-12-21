@@ -9,7 +9,7 @@
  * moved into a DuckDB secret so no attach path carries one.
  *
  * A leaf: it imports no connection module, so the connection-type registry
- * (service/dialects/) and connection.ts can both use it.
+ * (service/connections/types/) and connection.ts can both use it.
  */
 
 import type { DuckDBConnection } from "@malloydata/db-duckdb";

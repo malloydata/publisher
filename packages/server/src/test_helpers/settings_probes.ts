@@ -63,7 +63,7 @@ import {
    loadedRetrievalConfig,
    setRetrievalConfig,
    type RetrievalLlmConfig,
-} from "../retrieval/config";
+} from "../settings/retrieval_config";
 import { EMBEDDING_BATCH_TIMEOUT_MS } from "../settings/registry/retrieval_defaults";
 import { callerHeaderName } from "../service/governance/access_record";
 import { catalogAdminConfig } from "../service/admin/catalog_admin";

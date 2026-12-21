@@ -210,7 +210,7 @@ export interface Compiled {
    sourceDeclines?: ReadonlyMap<string, SourceDeclines>;
    /**
     * The pair tables (inlined join_many) the copy reads flat: a query that
-    * reads one is checked against it (governance/ir/pair_flat_query.ts).
+    * reads one is checked against it (model/ir/pair_flat_query.ts).
     */
    pairs?: readonly {
       sourceID: string;

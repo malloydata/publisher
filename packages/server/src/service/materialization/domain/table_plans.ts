@@ -198,7 +198,7 @@ export interface MaterializePair {
     * level is keyed on its parent level's primary key, which the build checks
     * unique and never null, so a row meets at most one parent row. A middle
     * level's aggregate beside a deeper level is served only at these levels
-    * (see `governance/ir/pair_flat_query.ts`). Absent: none.
+    * (see `model/ir/pair_flat_query.ts`). Absent: none.
     */
    oneParentLevels?: number[];
 }
@@ -1199,7 +1199,7 @@ export function pairLeavesOf(
 }
 
 /** A plan's pair paths: its blocks', else its one pair's. */
-function pairPathsOf(plan: MaterializePlan): MaterializePair[] {
+export function pairPathsOf(plan: MaterializePlan): MaterializePair[] {
    return plan.pairBlocks?.blocks ?? (plan.pair ? [plan.pair] : []);
 }
 

@@ -146,16 +146,17 @@ const EXPLORER_PACKAGE_IMPORTS_BUT_STYLESHEET = {
 // ---------------------------------------------------------------------------
 // Import direction (docs: the architecture refactor's dependency rule).
 //
-//   R1  service/** (domain) and retrieval/** never import mcp/**,
-//       controller/** or routes/** -- not even for a type.
+//   R1  the domain (service/**, usecases/**, and the root leaves
+//       duckdb_fatal.ts and http_retry.ts) and retrieval/** never import
+//       mcp/**, controller/** or routes/** -- not even for a type.
 //   R2  mcp/** never imports a VALUE from controller/**: a tool receives the
 //       use-case instance it calls, it does not construct one. `import type`
 //       (or an import whose every specifier is `type`) is allowed.
-//   R3  service/governance/** never imports service/model.ts.
-//   R4  service/** never imports retrieval/** -- not even for a type. The
+//   R3  service/governance/** never imports service/package/model.ts.
+//   R4  the domain (R1's) never imports retrieval/** -- not even for a type. The
 //       domain loads packages; retrieval indexes them. What package loading
 //       reads from a package's `retrieval` manifest block lives in
-//       service/package_retrieval_settings.ts, which retrieval imports.
+//       service/package/package_retrieval_settings.ts, which retrieval imports.
 //   R5-R11  materialization's layers (service/materialization/README.md).
 //   R12 service/extracts and materialization: extracts enter materialization
 //       as everyone else does (R10), and read the declaration reader
@@ -180,7 +181,7 @@ const EXPLORER_PACKAGE_IMPORTS_BUT_STYLESHEET = {
 //   R16 (SD-R14) an adapter (controller/**, mcp/**, routes/**, runtime/**,
 //       usecases/**, logs-package/**, malloy_behaviour/**, and the root
 //       entry points: server.ts, main_server.ts and the rest) never imports
-//       service/environment (today's service/environment.ts, and the
+//       service/environment (today's service/environment/environment.ts, and the
 //       service/environment/ directory it becomes).
 //   R17 (SD-R15) service/materialization/** never imports
 //       service/versions/**.
@@ -284,7 +285,7 @@ const TEXT_MAY_IMPORT = (m) =>
    // Inspection compiles (rule K-1): pure, they compile and read facts and
    // run nothing; never SQL text.
    m === "service/model/compile_facts";
-// What the read walkers lean on besides domain/ and governance/ir: the
+// What the read walkers lean on besides domain/ and model/ir: the
 // authorize grammar's routes, the gate classifier, the query-text and
 // Malloy-text readers, and the hash primitives.
 const READS_MAY_IMPORT = (m) =>
@@ -327,16 +328,22 @@ const SD_ROOT_ENTRY_POINTS = new Set([
    "boot/instrumentation",
 ]);
 const isRootLeaf = (m) => !m.includes("/") && !SD_ROOT_ENTRY_POINTS.has(m);
+// The domain R1 and R4 hold: service/**, and the files that left it in the
+// server's reorganisation for usecases/ and the root (duckdb_fatal.ts and
+// http_retry.ts, root leaves every layer reads).
+const DOMAIN_ROOT_FILES = new Set(["duckdb_fatal.ts", "http_retry.ts"]);
+const isDomainFile = (f) =>
+   /^(service|usecases)\//.test(f) || DOMAIN_ROOT_FILES.has(f);
 const IMPORT_DIRECTION_RULES = [
    // R21: a module's internals are its own (module_public.mjs).
    MODULE_PUBLIC_RULE,
    {
       id: "R1",
-      from: (f) => /^(service|retrieval)\//.test(f),
+      from: (f) => isDomainFile(f) || /^retrieval\//.test(f),
       to: (m) => /^(mcp|controller|routes)(\/|$)/.test(m),
       allowTypeImports: false,
       message:
-         "the domain (service/**, retrieval/**) must not depend on an adapter (mcp/**, controller/**, routes/**)",
+         "the domain (service/**, usecases/**, duckdb_fatal.ts, http_retry.ts) and retrieval/** must not depend on an adapter (mcp/**, controller/**, routes/**)",
    },
    {
       id: "R2",
@@ -348,18 +355,19 @@ const IMPORT_DIRECTION_RULES = [
    },
    {
       id: "R3",
-      from: (f) => /^service\/governance\//.test(f),
+      from: (f) => /^service\/(governance|model\/ir)\//.test(f),
       to: (m) => m === "service/package/model",
       allowTypeImports: false,
-      message: "governance/** must not depend on service/model.ts",
+      message:
+         "governance/** and model/ir/** must not depend on service/package/model.ts",
    },
    {
       id: "R4",
-      from: (f) => /^service\//.test(f),
+      from: isDomainFile,
       to: (m) => /^retrieval(\/|$)/.test(m),
       allowTypeImports: false,
       message:
-         "the domain (service/**) must not depend on the retrieval module (retrieval/**); retrieval depends on the domain",
+         "the domain (service/**, usecases/**, duckdb_fatal.ts, http_retry.ts) must not depend on the retrieval module (retrieval/**); retrieval depends on the domain",
    },
    // Materialization's layers (service/materialization/README.md). `domain/`
    // and `text/` are pure leaves; `plan/`, `run/` and `serve/` are siblings
@@ -383,7 +391,7 @@ const IMPORT_DIRECTION_RULES = [
       to: (m) => !MZ_TEXT.test(m) && !TEXT_MAY_IMPORT(m),
       allowTypeImports: false,
       message:
-         "materialization/text/ imports only domain/, governance/ir, malloy_text.ts, overlay_key.ts, annotation_reader.ts, annotations.ts, model_runtime.ts (the Compiler port's factory), malloy_lexer_core.ts, source_identity.ts and compile_facts.ts (K-1 inspection facts)",
+         "materialization/text/ imports only domain/, model/ir, malloy_text.ts, overlay_key.ts, annotation_reader.ts, annotations.ts, model_runtime.ts (the Compiler port's factory), malloy_lexer_core.ts, source_identity.ts and compile_facts.ts (K-1 inspection facts)",
    },
    {
       id: "R11",
@@ -391,7 +399,7 @@ const IMPORT_DIRECTION_RULES = [
       to: (m) => !MZ_READS.test(m) && !READS_MAY_IMPORT(m),
       allowTypeImports: false,
       message:
-         "materialization/reads/ walks the compiled IR for what an expression reads: it imports only domain/, governance/ir, authorize_routes.ts, gate_classification.ts, query_text.ts, malloy_lexer_core.ts, malloy_text.ts and address/digest.ts",
+         "materialization/reads/ walks the compiled IR for what an expression reads: it imports only domain/, model/ir, authorize_routes.ts, gate_classification.ts, query_text.ts, malloy_lexer_core.ts, malloy_text.ts and address/digest.ts",
    },
    {
       id: "R7",
@@ -400,7 +408,7 @@ const IMPORT_DIRECTION_RULES = [
          MZ_RUN.test(m) || MZ_SERVE.test(m) || m === "service/package/model",
       allowTypeImports: false,
       message:
-         "materialization/plan/ compiles and never runs: it must not import run/, serve/ or service/model.ts",
+         "materialization/plan/ compiles and never runs: it must not import run/, serve/ or service/package/model.ts",
    },
    {
       id: "R8",
@@ -415,7 +423,7 @@ const IMPORT_DIRECTION_RULES = [
    },
    {
       id: "R9",
-      from: (f) => /^service\/governance\//.test(f),
+      from: (f) => /^service\/(governance|model\/ir)\//.test(f),
       to: (m) => MZ.test(m) && !MZ_DOMAIN.test(m),
       allowTypeImports: false,
       message:
@@ -578,6 +586,7 @@ const SERVER_DOMAIN_IMPORT_ALLOWLIST = {
       "SD-P7",
    "mcp/handler_utils.ts -> service/environment/environment": "SD-P7",
    "usecases/query.ts -> service/environment/environment": "SD-P7",
+   "usecases/run_model_query.ts -> service/environment/environment": "SD-P7",
 };
 export const IMPORT_DIRECTION_ALLOWLIST = {
    ...MATERIALIZATION_IMPORT_ALLOWLIST,

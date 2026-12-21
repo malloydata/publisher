@@ -260,7 +260,7 @@ describe("storedIdentity/1", () => {
          stdout: "pipe",
          stderr: "pipe",
       });
-      const lines = child.stdout.toString().trim().split("\n");
+      const lines = child.stdout.toString().trim().split(/\r?\n/);
       expect(JSON.parse(lines[lines.length - 1])).toEqual(
          Object.fromEntries(
             Object.entries(CONFIGS).map(([k, c]) => [k, identityOf(c)]),

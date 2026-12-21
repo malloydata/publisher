@@ -1,0 +1,43 @@
+# Copyright (c) Credible Data Inc.
+# SPDX-License-Identifier: MIT
+
+# What a test job leaves behind that outlives a truncated log: the JUnit files
+# its `bun test --reporter=junit --reporter-outfile="$RUNNER_TEMP/junit/<layer>.xml"`
+# steps wrote, uploaded as an artifact, and the failed specs by name in the job
+# summary and as annotations on the check run (scripts/ci/junit-failures.mjs;
+# scripts/release/watch-ci.mjs prints the annotations). Put it last in the job,
+# after the test steps. It runs whether they passed, failed, or hung until the
+# job's timeout cancelled it.
+
+name: Report failed specs
+description: Upload the job's JUnit files and name its failed specs in the job summary.
+
+inputs:
+  name:
+    description: Artifact name; unique per job and matrix leg, such as server-unit-1.
+    required: true
+  expect:
+    description: >-
+      Comma-separated layers (JUnit file names without .xml) the job was meant
+      to write. One with no file is reported: its bun died before finishing.
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Name the failed specs
+      if: ${{ always() }}
+      env:
+        EXPECT: ${{ inputs.expect }}
+      run: node scripts/ci/junit-failures.mjs "$RUNNER_TEMP/junit" --expect "$EXPECT"
+      shell: bash
+    - name: Upload JUnit reports
+      if: ${{ always() }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: junit-${{ inputs.name }}
+        path: ${{ runner.temp }}/junit/*.xml
+        if-no-files-found: ignore
+        retention-days: 7
+        overwrite: true

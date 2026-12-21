@@ -12,11 +12,13 @@ on:
       - "packages/server/src/service/connections/ducklake_init_race.spec.ts"
       - "packages/server/src/service/duckdb/ducklake_attach_race_postgres.spec.ts"
       - "packages/server/src/service/sessions/**"
+      - "packages/server/src/settings/registry/timeouts.spec.ts"
+      - "packages/server/src/settings/registry/timeouts.ts"
       - "packages/server/src/service/connections/sqlserver_connection.ts"
       - "packages/server/src/service/package/load/package_load_postgres_cancel.spec.ts"
       # What the Postgres cancellation spec exercises: the load deadline, the
       # pool that answers a job's reads under it, and the deadline's setting.
-      - "packages/server/src/service/core/package_load_deadline.ts"
+      - "packages/server/src/service/sessions/package_load_deadline.ts"
       - "packages/server/src/service/package/load/package_load_pool.ts"
       - "packages/server/src/settings/registry/query.ts"
       - "packages/server/src/service/connections/ducklake_catalog_sessions_postgres.spec.ts"
@@ -61,8 +63,18 @@ on:
       # store's Postgres semantics), with everything they exercise. The
       # environment holds the lock a version's rebind races a refresh under.
       - "packages/server/src/service/materialization/**"
+      - "packages/server/src/service/admin/storage_table_load.spec.ts"
+      - "packages/server/src/service/admin/storage_table_load.ts"
+      - "packages/server/src/service/query/live_big_integers.spec.ts"
+      - "packages/server/src/service/query/live_big_integers.ts"
+      - "packages/server/src/service/query/live_float4.spec.ts"
+      - "packages/server/src/service/query/live_float4.ts"
       # An extract's describe, and the IR reader it reads a query's columns with.
       - "packages/server/src/service/extracts/**"
+      - "packages/server/src/service/connections/types/snowflake_session.spec.ts"
+      - "packages/server/src/service/connections/types/snowflake_session.ts"
+      - "packages/server/src/service/connections/types/trino_session.spec.ts"
+      - "packages/server/src/service/connections/types/trino_session.ts"
       - "packages/server/src/service/model/ir/extract_query_shape.ts"
       - "packages/server/src/service/environment/environment.ts"
       - "packages/server/src/storage/**"
@@ -90,7 +102,7 @@ on:
       # (scripts/postgres-gated-specs.spec.ts fails when a gated spec is left
       # out of these paths or of every Postgres job below).
       - "packages/server/src/controller/connection.controller.metadata.spec.ts"
-      - "packages/server/src/service/*_postgres.spec.ts"
+      - "packages/server/src/service/**/*_postgres.spec.ts"
       - "packages/server/src/storage/**"
       - "packages/server/tests/component/chained_build_upstream_drift.component.spec.ts"
       - "packages/server/tests/component/current_time_access_reads_runs.component.spec.ts"
@@ -142,11 +154,13 @@ on:
       - "packages/server/src/service/connections/ducklake_init_race.spec.ts"
       - "packages/server/src/service/duckdb/ducklake_attach_race_postgres.spec.ts"
       - "packages/server/src/service/sessions/**"
+      - "packages/server/src/settings/registry/timeouts.spec.ts"
+      - "packages/server/src/settings/registry/timeouts.ts"
       - "packages/server/src/service/connections/sqlserver_connection.ts"
       - "packages/server/src/service/package/load/package_load_postgres_cancel.spec.ts"
       # What the Postgres cancellation spec exercises: the load deadline, the
       # pool that answers a job's reads under it, and the deadline's setting.
-      - "packages/server/src/service/core/package_load_deadline.ts"
+      - "packages/server/src/service/sessions/package_load_deadline.ts"
       - "packages/server/src/service/package/load/package_load_pool.ts"
       - "packages/server/src/settings/registry/query.ts"
       - "packages/server/src/service/connections/ducklake_catalog_sessions_postgres.spec.ts"
@@ -191,8 +205,18 @@ on:
       # store's Postgres semantics), with everything they exercise. The
       # environment holds the lock a version's rebind races a refresh under.
       - "packages/server/src/service/materialization/**"
+      - "packages/server/src/service/admin/storage_table_load.spec.ts"
+      - "packages/server/src/service/admin/storage_table_load.ts"
+      - "packages/server/src/service/query/live_big_integers.spec.ts"
+      - "packages/server/src/service/query/live_big_integers.ts"
+      - "packages/server/src/service/query/live_float4.spec.ts"
+      - "packages/server/src/service/query/live_float4.ts"
       # An extract's describe, and the IR reader it reads a query's columns with.
       - "packages/server/src/service/extracts/**"
+      - "packages/server/src/service/connections/types/snowflake_session.spec.ts"
+      - "packages/server/src/service/connections/types/snowflake_session.ts"
+      - "packages/server/src/service/connections/types/trino_session.spec.ts"
+      - "packages/server/src/service/connections/types/trino_session.ts"
       - "packages/server/src/service/model/ir/extract_query_shape.ts"
       - "packages/server/src/service/environment/environment.ts"
       - "packages/server/src/storage/**"
@@ -220,7 +244,7 @@ on:
       # (scripts/postgres-gated-specs.spec.ts fails when a gated spec is left
       # out of these paths or of every Postgres job below).
       - "packages/server/src/controller/connection.controller.metadata.spec.ts"
-      - "packages/server/src/service/*_postgres.spec.ts"
+      - "packages/server/src/service/**/*_postgres.spec.ts"
       - "packages/server/src/storage/**"
       - "packages/server/tests/component/chained_build_upstream_drift.component.spec.ts"
       - "packages/server/tests/component/current_time_access_reads_runs.component.spec.ts"
@@ -272,16 +296,18 @@ env:
 permissions:
   contents: read
 
-# One run per pull request: a new push to a PR cancels that PR's run still in
-# flight, since only its newest commit can merge. Every other event (a push to
-# main, workflow_run, schedule, workflow_dispatch) gets a group of its own
-# keyed on the run id, so it is never cancelled and never replaced while it
-# waits: every merged commit is tested. (Keying those on github.ref with
-# cancel-in-progress off would still drop runs, because a group holds only one
-# pending run and a newer one cancels it.)
+# One run per pull request, and one per push to main: a new push to a PR
+# cancels that PR's run still in flight, since only its newest commit can
+# merge, and a new push to main cancels main's run still in flight or waiting,
+# since the newer commit holds everything the older one did. No release mark
+# comes from this workflow (the marks are release-gates.yml's alone), so a
+# cancelled main run leaves no patch or release without its evidence. Every
+# other event (workflow_dispatch) gets a group of its own keyed on the run id, so it
+# is never cancelled or replaced.
+# .github/workflows/CONTEXT.md, "Runner load", has the rule.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 jobs:
   # The suite runs as parallel jobs, each with its own services and

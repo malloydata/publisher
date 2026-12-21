@@ -76,8 +76,9 @@ the repository. It compares them on every surface in the table above:
   `load-*` codes, the `*_CODES` constants, each `code: "…"` literal, and each `ERROR_TABLE` row's
   status, reason, retry and scope;
 - message texts: the two log lines above wherever they occur, and the prose templates in
-  `src/errors.ts`, `src/mcp/error_messages.ts`, `src/mcp/malloy_error_text.ts` and `src/service/`,
-  keyed by the declaration that holds them. A reworded or removed text fails, and so does a new
+  `src/errors.ts`, `src/mcp/error_messages.ts`, `src/mcp/malloy_error_text.ts`, `src/service/` and
+  `src/usecases/` (with the files that left `src/service/` in 0.28.2: `src/duckdb_fatal.ts`,
+  `src/http_retry.ts`), keyed by the declaration that holds them. A reworded or removed text fails, and so does a new
   counted log line. A new text, or one that only moved to another declaration, is a notice: it
   breaks no matcher of the old ones.
 

@@ -12,6 +12,7 @@
 // them; `listen()` on what it returns binds the ports. `startMainServer` does
 // both and installs the SIGTERM handler, which is what server.ts runs.
 import type express from "express";
+import * as fs from "fs";
 import * as http from "http";
 import * as path from "path";
 import { fileURLToPath } from "url";
@@ -35,10 +36,11 @@ import {
    whenListening,
    setCatalogReachableProbe,
    setMemoryStuckProbe,
+   setTelemetryShutdown,
    type StoreCloser,
 } from "../service/server_root/health";
 import { logListening, longTimeouts, querySocketTimeoutMs } from "./listen";
-import { getPrometheusMetricsHandler } from "./instrumentation";
+import { getPrometheusMetricsHandler, shutdownSDK } from "./instrumentation";
 import { logger } from "../logger";
 import {
    assertDuckDBResourceConfig,
@@ -59,7 +61,7 @@ import {
    getRetrievalConfig,
    runShutdownWaits,
 } from "../config";
-import { setRetrievalConfig } from "../retrieval/config";
+import { setRetrievalConfig } from "../settings/retrieval_config";
 import { checkHeapConfiguration } from "./heap_check";
 import {
    meterQuerySlots,
@@ -252,6 +254,19 @@ function prometheusMetricsHandler() {
 }
 
 /**
+ * The data-app runtime served at /sdk/publisher.js: beside the bundle in
+ * dist/, and in src/runtime/ for a run from source, where this module is in
+ * src/boot/.
+ */
+function dataAppRuntimePath(here: string): string {
+   const candidates = [
+      path.join(here, "runtime", "publisher.js"),
+      path.join(here, "..", "runtime", "publisher.js"),
+   ];
+   return candidates.find((p) => fs.existsSync(p)) ?? candidates[0];
+}
+
+/**
  * What every boot that loads packages does first, the server's and check
  * mode's alike: read the settings whose getters throw on an invalid value, so
  * a typo fails startup instead of later requests (package metadata,
@@ -273,6 +288,8 @@ export function prepareBoot(): void {
  */
 export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    prepareBoot();
+   // Every shutdown path below stops the SDK last (health.ts).
+   setTelemetryShutdown(shutdownSDK);
    const buildHost = settings.get("role") === "build";
 
    const PUBLISHER_PORT = settings.get("port");
@@ -690,11 +707,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    const app = createMainApp({
       controllers: appServices,
       role: settings.get("role"),
-      dataAppRuntimePath: path.join(
-         path.dirname(__filename_esm),
-         "runtime",
-         "publisher.js",
-      ),
+      dataAppRuntimePath: dataAppRuntimePath(path.dirname(__filename_esm)),
       // In development the Console is proxied to the Vite dev server instead;
       // a build process has none.
       consoleRoot: isDevelopment || buildHost ? undefined : ROOT,

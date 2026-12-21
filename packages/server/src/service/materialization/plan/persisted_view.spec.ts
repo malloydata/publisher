@@ -320,7 +320,7 @@ source: ops is ${TABLE} extend {
 describe("which source declares a persisted view", () => {
    // Malloy copies a view, with its notes, onto every extension, rename and
    // import of its source. Only the statement that annotates the view
-   // declares it (governance/ir/declared_notes.ts, declaredFieldNotes).
+   // declares it (model/ir/declared_notes.ts, declaredFieldNotes).
    const persisted = `#@ persist
   view: v is { group_by: carrier; aggregate: n }`;
    const base = (name: string) =>

@@ -3,7 +3,7 @@
 
 /**
  * What the binding coordinator reads and calls on a loaded copy, declared
- * here so `service/binding/` stays a leaf of the import graph: it imports
+ * here so `service/environment/binding/` stays a leaf of the import graph: it imports
  * nothing outside this directory, and the copy (`Package`) and its
  * materialization satisfy these shapes structurally.
  */

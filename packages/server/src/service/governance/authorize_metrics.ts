@@ -29,7 +29,7 @@ import { CANONICAL_AUTHORIZE_ROUTES } from "./authorize_routes";
 import {
    INHERITED_FILTER_REASONS,
    type InheritedFilterReason,
-} from "./inherited_filter_reasons";
+} from "../../inherited_filter_reasons";
 import { assertTestSeam } from "../../test_seam";
 
 /** The caller-supplied request field a rejected annotation arrived in. */

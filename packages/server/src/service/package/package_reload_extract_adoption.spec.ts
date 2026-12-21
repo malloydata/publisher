@@ -23,7 +23,7 @@ import { Package } from "./package";
 import {
    packageLoadSignal,
    withPackageLoadDeadline,
-} from "../core/package_load_deadline";
+} from "../sessions/package_load_deadline";
 
 const MODEL = `source: ones is duckdb.sql("SELECT 1 AS x")\n`;
 
