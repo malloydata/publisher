@@ -496,7 +496,7 @@ claimed into `host/` inside `onEvent`, so no claim outlives the gate) and the em
 before the next child starts. So no child reaches another sync's staged objects, across runs and packages alike; a run
 directory made early is emptied of the child uid's entries at its own start (the supervisor's start wipe covers only the request's own `staging.dir`).
 A sync's `settings`, through the RunInput, are its one non-secret configuration; a source's own `.dlt/` is never read in child mode.
-The startup sweep empties `staging/` whole and removes only names of the shape a run makes (`<run>-<sync>-<id>`) from `host/`. A cleanup that fails (a run directory that cannot be removed, a
+The startup sweep empties `staging/` and removes only names of the shape a run makes (`<run>-<sync>-<pid>-<id>`) from `host/`, but leaves the run directories of a process that is still running (the pid in the name, as the build and DuckDB instance sweeps do), and an entry in `staging/` that another user owns and Publisher cannot remove (the supervisor wipes it before the next child). A cleanup that fails (a run directory that cannot be removed, a
 staging that cannot be emptied, a startup sweep that leaves something, an entry of another shape in `host/` included) refuses every later child in the process, `ingest-child-unavailable`, until it restarts. The gate's
 cost: a source that never returns holds it, so every other sync in the process waits until that run is cancelled, and
 no run has a time limit.
@@ -536,7 +536,7 @@ no run has a time limit.
   unchanged, and a run's outcome is its last `finished` event, whatever the relay's exit code (for operators) says.
 - **SIGTERM.** A child can stop its own build's container: its SIGTERM reaches the supervisor, which kills and reaps and
   exits. Accepted: it ends only that build's pod.
-- **No message.** A dlt code carries no text; the host writes a fixed string per code. The one text that rides is a refusal in `finished.detail`: a source's manifest check, which every run makes (an undeclared key, a key sent on both sides, two keys that name one variable, a missing or malformed setting, each `config-rejected`, or a missing required secret, `credential-rejected`). It names the key and never a value; the host redacts it and logs it for operators, and no event it forwards carries it ([the protocol](dlt-child-protocol.yaml)).
+- **No message.** A dlt code carries no text; the host writes a fixed string per code. The one text that rides is a refusal in `finished.detail`: a source's manifest check, which every run makes (an undeclared key, a key sent on both sides, two keys that name one variable, a missing or malformed setting, each `config-rejected`, or a missing required secret, `credential-rejected`). It names the key and never a value; the host redacts it and logs it at debug level, which is the default, for operators, and no event it forwards carries it ([the protocol](dlt-child-protocol.yaml)).
 - **What a killed child leaves** (Decision 2 there): nothing past the last commit; the host removes `staging.dir`.
 - **Write confinement** (Decision 4 there): the child holds no lake credential and writes only its `staging.dir`; the
   host checks and commits, collecting from `staging.dir/out` alone: an object in `dlt/` or beside it is

@@ -38,7 +38,7 @@ info:
     - An event is a code, a subject and fields, with no free text: an event that carries a `message` is refused as a
       protocol violation, and every text a status row or a reader sees is the host's own for the code. A tool's own
       message may ride in `detail` (at most 1024 characters), which is for operators: the host redacts it, writes it only
-      to its debug log, and never puts it in an event it forwards. `stream_failed.code` and `finished.code` are an open set; the host maps
+      to its debug-level log (the default log level, so it is in the log of a server run with defaults), and never puts it in an event it forwards. `stream_failed.code` and `finished.code` are an open set; the host maps
       `config-rejected`, `credential-rejected`, `source-error`, `source-unavailable`, `staging-full`, `stream-too-large`, `stream-unknown` and `type-mismatch` to its
       `ingest-*` build-failure codes (`type-mismatch` to `ingest-type-mismatch`, `source-unavailable` (draft, see `ChildCode`) to `ingest-source-unavailable`, retryable) and any other to `ingest-source-error`. The host's own verdicts
       (`ingest-plan-rejected`, `ingest-path-outside-staging`) are never read from a child.

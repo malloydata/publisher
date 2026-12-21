@@ -297,7 +297,9 @@ paths:
         already loaded is an update, and is checked as one. A dry run validates the secrets
         it is sent and not the ones it is not: a sync sent with no `secrets`, stored or new,
         passes, since the write would keep the stored secrets, or store none. `dryRun` is
-        `true` or `false`; any other value is a 400.
+        `true` or `false`; any other value is a 400. A server older than 0.30.0 does not read
+        `dryRun` here: it ignores it and does the real write. A host reads `version` from
+        `GET /api/v0/status` and sends `dryRun` only to 0.30.0 or later.
       parameters:
         - name: dryRun
           in: query
@@ -401,6 +403,8 @@ paths:
         body does not carry as it is now). Every refusal, and the 404 for an environment that does not exist, is the
         write's own. A sync sent with no `secrets` passes, since the write keeps the stored secrets, or stores none; a
         dry run does not validate secrets it was not sent. `dryRun` is `true` or `false`; any other value is a 400.
+        A server older than 0.30.0 does not read `dryRun` here: it ignores it and does the real write. A host reads
+        `version` from `GET /api/v0/status` and sends `dryRun` only to 0.30.0 or later.
       parameters:
         - name: environmentName
           in: path
@@ -7008,7 +7012,7 @@ components:
             The dlt source the sync reads: `builtin:<name>`, a source the dlt
             child's environment provides (one it ships, or one an installed
             package registers). Any other form, a file or a path included, is
-            refused with a 400 whose message names `source`; whether the
+            refused with a 400 `SYNC_INVALID` whose `sync.field` is `source`; whether the
             runner provides the name is checked when a run reads it, never at
             the write. Set on create;
             a write may change it, and the stored sync takes the new one, with
@@ -14786,8 +14790,8 @@ components:
             or a new sync's missing `source` or `package`. The message says
             which and never carries a secret, its key or a settings value;
             `sync` names the sync (`name`) and the field (`field`: `name`,
-            `source`, `package`, `secrets`, `settings.<key>`, or an unknown
-            field's own name), and is absent when the refusal names no sync
+            `source`, `package`, `secrets`, `settings` (not an object),
+            `settings.<key>`, or an unknown field's own name), and is absent when the refusal names no sync
             (a `syncs` that is not a list, an entry that is not an object, a
             name that is not a string). Retrying unchanged fails the same
             way. v1 answers it as `INVALID_REQUEST`, its `details.field`

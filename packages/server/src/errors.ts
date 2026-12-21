@@ -237,7 +237,7 @@ export type ErrorReason =
    // message says which. Retrying unchanged fails the same way.
    | "BUILD_INSTRUCTIONS_INVALID"
    // 400: an environment write carries a sync the server refuses (a name, a
-   // field, a secret); the body's `details` names the sync and the field, and
+   // field, a secret); the body's `sync` names the sync and the field, and
    // the message says why. Retrying unchanged fails the same way.
    | "SYNC_INVALID"
    // 400: a `contractLocation` a request named (a placement, a manifest
