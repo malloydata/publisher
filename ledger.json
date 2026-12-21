@@ -800,7 +800,7 @@
         "issue": null,
         "base": "release/0.29",
         "blockedBy": [
-          "#2998 draft (head ecd25d7): API surface (409 ENVIRONMENT_NAME_CASE_CONFLICT, create gains a 409 response) awaits maintainer review; open question: refuse a publisher.db that already holds a case-variant environment pair at boot (as SD-A6 does for packages)? Recommendation: not without a remedy, since a stale row outlives its config entry and only --init removes it; PR leaves the store restore as is"
+          "#2998 draft (head 749d8ca): API surface (409 ENVIRONMENT_NAME_CASE_CONFLICT on create and first-load GET) awaits maintainer review; stored-pair question decided by Kyle 2026-12-21 (warn store_environment_name_case_variant in 0.29.0, refuse in 0.30.0) and implemented"
         ]
       },
       "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
@@ -809,7 +809,7 @@
       "leaseUntil": null,
       "outputs": {
         "pr": 2998,
-        "commit": "ecd25d719854a6e28824b883c765cf28cbec7b1e"
+        "commit": "749d8caf446f736c8b477500ff06c5045b538def"
       },
       "evidence": [
         {
@@ -817,6 +817,9 @@
         },
         {
           "note": "draft PR #2998 into release/0.29; targeted specs pass locally (env name case, env lock, delete shared folder, errors golden, package name case, route contracts); tsc+eslint clean"
+        },
+        {
+          "note": "review fixes + stored-pair warning pushed as 749d8ca; targeted specs pass locally"
         }
       ]
     },
