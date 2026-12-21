@@ -738,6 +738,8 @@ describe("agent-ok at creation", () => {
         path: ".github/workflows/security-scan.yml@refs/heads/main",
       },
       { event: "push", path: undefined },
+      { event: "push", path: "" },
+      { event: "schedule", path: "./.github/workflows/security-scan.yml" },
       { event: "workflow_dispatch", path: ".github/workflows/image-scan.yml" },
     ]) {
       const r = run(5, "failure");

@@ -82,9 +82,14 @@ export const AGENT_OK_EXCLUDED_WORKFLOWS = [
   ".github/workflows/image-scan.yml",
 ];
 
-/** A run's workflow file, without the `@<ref>` GitHub may append. */
+/**
+ * A run's workflow file, without a leading `./` or the `@<ref>` GitHub may
+ * append; null when the run names none (missing or empty).
+ */
 const workflowFile = (run) =>
-  typeof run.path === "string" ? run.path.replace(/@.*$/, "") : null;
+  !run.path || typeof run.path !== "string"
+    ? null
+    : run.path.replace(/^\.\//, "").replace(/@.*$/, "") || null;
 /** The conclusions of a run that ran and failed. */
 const AGENT_OK_CONCLUSIONS = ["failure", "timed_out"];
 /** `main`, or a release branch: `release/<x.y>` or `release/<x.y.z>`. */
