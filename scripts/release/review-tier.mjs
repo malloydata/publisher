@@ -31,9 +31,9 @@
 // <base>...<head>`, from their merge base), whether the range is written with
 // two dots or three, so commits the base gained since are never read as the
 // PR's. A head that does not contain the base tip gets a warning on stderr:
-// rebase it onto the base and run again, or the checks run on a tree other
-// than the one that lands, and merge-when-green.mjs refuses it into a
-// release branch.
+// its checks run on a tree other than the one that lands, and
+// merge-when-green.mjs refuses it into a release branch when what it lacks
+// overlaps it (behindRefusal there).
 //
 // --run runs those checks in the current directory (a scratch worktree at the
 // head) and prints the result block, the marker the reviewer posts:
@@ -373,8 +373,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (!containsBase(parsed)) {
     console.error(
       `warning: ${parsed.head} does not contain the tip of ${parsed.base}: the tier and checks read its own changes since their merge base, ` +
-        `but they run on a tree other than the one that lands. Rebase it onto ${parsed.base} and run again; ` +
-        "merge-when-green.mjs refuses it into a release branch until then.",
+        `and run on a tree other than the one that lands. merge-when-green.mjs refuses it into a release branch when the commits it lacks ` +
+        "touch its files or package, a lockfile or a security path, or it is high tier; rebase it onto " +
+        `${parsed.base} and run again if so.`,
     );
   }
   const files = filesFromGit(range);

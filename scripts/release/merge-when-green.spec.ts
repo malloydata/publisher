@@ -29,7 +29,7 @@ import {
   syncMergeExtra,
   tipVerdict,
 } from "./merge-when-green.mjs";
-import { requiredCheckNames } from "./required-checks.mjs";
+import { isGitTransient, requiredCheckNames } from "./required-checks.mjs";
 
 const T0 = Date.parse("2026-12-20T12:00:00Z");
 const MIN = 60_000;
@@ -199,6 +199,8 @@ type Fixture = {
   mergeExtra?: { file: string; status: string; patch: string | null; previous?: string }[];
   /** How many of the base's commits the head lacks (the compare API's behind_by); default 0. */
   behindBy?: number;
+  /** The files the base's commits the head lacks touch (compare head...base); null: the read fails. */
+  lackedFiles?: string[] | null;
 };
 
 /** A fake gh answering from recorded JSON; records every call and the merge calls. */
@@ -250,6 +252,11 @@ function fakeGh(fx: Fixture, headSequence?: string[]) {
     }
     if (args[0] === "api" && /\/commits\/[0-9a-f]{40}$/.test(args[1] ?? "")) {
       return { status: 0, stdout: `${(fx.parents ?? [OLD]).join(" ")}\n`, stderr: "" };
+    }
+    if (args[0] === "api" && (args[1] ?? "").includes("/compare/") && args.some((a) => a.startsWith("(.files"))) {
+      if (fx.lackedFiles === null) return { status: 1, stdout: "", stderr: "HTTP 404: Not Found" };
+      const lacked = fx.lackedFiles ?? [];
+      return { status: 0, stdout: [String(lacked.length), ...lacked].join("\n") + "\n", stderr: "" };
     }
     if (args[0] === "api" && (args[1] ?? "").includes("/compare/") && args.includes(".behind_by")) {
       return { status: 0, stdout: `${fx.behindBy ?? 0}\n`, stderr: "" };
@@ -327,6 +334,7 @@ async function run(
   opts: {
     dryRun?: boolean; heads?: string[]; base?: string; afterSleep?: (fx: Fixture) => void; waitTimeout?: number;
     env?: Record<string, string>;
+    mergeExtra?: () => unknown;
   } = {},
 ) {
   const { gh, merges, calls } = fakeGh(fx, opts.heads);
@@ -347,7 +355,7 @@ async function run(
     interval: 1,
     branchState: () => fx.branch ?? { state: "green" },
     repoAt: () => fakeRepo(fx.repo),
-    mergeExtra: () => fx.mergeExtra ?? [],
+    mergeExtra: opts.mergeExtra ?? (() => fx.mergeExtra ?? []),
     env: opts.env ?? {},
   });
   return { result, merges, calls, sleeps, lines: lines.join("\n") };
@@ -551,6 +559,35 @@ describe("3. queued and running workflow runs", () => {
   });
 });
 
+describe("git transport failures", () => {
+  const t = (stderr: string) => isGitTransient({ status: 128, stdout: "", stderr });
+  it("waits on a network failure or a 5xx", () => {
+    for (const stderr of [
+      "fatal: unable to access 'https://github.com/x/y/': Could not resolve host: github.com",
+      "fatal: unable to access 'https://github.com/x/y/': Failed to connect to github.com port 443",
+      "error: RPC failed; HTTP 502 curl 22 The requested URL returned error: 502\nfatal: the remote end hung up unexpectedly",
+      "fatal: unable to access 'https://github.com/x/y/': The requested URL returned error: 429",
+      "fatal: unable to access 'https://github.com/x/y/': TLS handshake timeout",
+      "fatal: unable to access 'https://github.com/x/y/': OpenSSL SSL_read: SSL_ERROR_SYSCALL, errno 54",
+      "fetch-pack: unexpected disconnect while reading sideband packet\nfatal: early EOF",
+    ]) {
+      expect([stderr, t(stderr)]).toEqual([stderr, true]);
+    }
+  });
+  it("fails on the remote's answer, and on a path that merely says TLS", () => {
+    for (const stderr of [
+      "error: RPC failed; HTTP 400 curl 22 The requested URL returned error: 400\nfatal: the remote end hung up unexpectedly",
+      "fatal: unable to access 'https://github.com/x/y/': The requested URL returned error: 403",
+      " ! [rejected]        revert/c0ffee1234 -> revert/c0ffee1234 (non-fast-forward)",
+      "error: could not revert c0ffee1... packages/server/src/mtls_config.ts: conflict",
+      "fatal: couldn't find remote ref refs/heads/gone",
+    ]) {
+      expect([stderr, t(stderr)]).toEqual([stderr, false]);
+    }
+    expect(isGitTransient({ status: 0, stdout: "", stderr: "Could not resolve host" })).toBe(false);
+  });
+});
+
 describe("4. network outages", () => {
   it("recognises DNS failures and 5xx, not ordinary errors", () => {
     expect(isTransient({ status: 1, stdout: "", stderr: "lookup api.github.com: ENOTFOUND" })).toBe(true);
@@ -564,8 +601,16 @@ describe("4. network outages", () => {
       "gh: You have exceeded a secondary rate limit. (HTTP 403)",
       "HTTP 403: API rate limit exceeded for user ID 1.",
       "HTTP 403: retry-after: 30",
+      "GraphQL: API rate limit exceeded for user ID 1.",
     ]) {
       expect(isTransient({ status: 1, stdout: "", stderr })).toBe(true);
+    }
+    for (const stderr of [
+      "HTTP 422: Validation Failed (retry-after must be a number)",
+      "HTTP 404: Not Found; see docs/retry-after.md",
+      "HTTP 403: Resource not accessible by integration",
+    ]) {
+      expect([stderr, isTransient({ status: 1, stdout: "", stderr })]).toEqual([stderr, false]);
     }
     expect(isTransient({ status: 0, stdout: "502", stderr: "" })).toBe(false);
     // stdout is the payload: an error message in it is never an outage.
@@ -1229,6 +1274,21 @@ describe("a sync merge is compared with a clean merge of its parents", () => {
     const clean = await run({ ...into, ...pureSync(), comments: [conflictsOnly], branch });
     expect(clean.merges[0][3]).toBe("--merge");
   });
+  it("refuses, never merges, when the comparison with a clean merge fails", async () => {
+    const r = await run({ ...into, ...pureSync(), comments: [conflictsOnly] }, {
+      mergeExtra: () => {
+        throw new Error("git merge-tree exited 128: bad object");
+      },
+    });
+    expect(r.merges).toEqual([]);
+    expect(r.result.held).toEqual([7]);
+    expect(r.lines).toContain("could not compare the sync merge with a clean merge");
+  });
+  it("merges a resolved conflict as a merge once its difference is reviewed at its tier", async () => {
+    const resolution = [{ file: "packages/server/src/service/query/q.ts", status: "modified", patch: "@@ -1,5 +1 @@\n-<<<<<<< x\n-a\n-=======\n-b\n->>>>>>> y\n+ab" }];
+    const r = await run({ ...into, ...pureSync(), mergeExtra: resolution, comments: [reviewed] });
+    expect(r.merges[0][3]).toBe("--merge");
+  });
   it("wants a security review when the difference touches a security path the PR's files do not show", async () => {
     const undone = [{ file: "scripts/release/merge-when-green.mjs", status: "modified", patch: "@@ -1 +1 @@\n-a\n+b" }];
     const r = await run({ ...into, ...pureSync(), mergeExtra: undone, comments: [reviewedAt("high")] });
@@ -1284,6 +1344,21 @@ describe("syncMergeExtra, on a real repository", () => {
     expect(syncMergeExtra({ first, second, head, git }).map((f: { file: string; status: string }) => [f.file, f.status]))
       .toEqual([["c.txt", "added"]]);
   });
+  it("reads a conflicted merge (merge-tree exit 1) as its resolution, never as an error", () => {
+    sh(["checkout", "-q", "--detach", first]);
+    put("b.txt", "b on rel\n");
+    sh(["commit", "-qam", "rel touches b"]);
+    const relB = sh(["rev-parse", "HEAD"]);
+    const r = git(["merge", "-q", "--no-ff", "--no-edit", second]);
+    expect(r.status).not.toBe(0);
+    put("b.txt", "b resolved\n");
+    sh(["add", "-A"]);
+    sh(["commit", "-q", "--no-edit"]);
+    const head = sh(["rev-parse", "HEAD"]);
+    const extra = syncMergeExtra({ first: relB, second, head, git });
+    expect(extra.map((f: { file: string }) => f.file)).toEqual(["b.txt"]);
+    expect(extra[0].patch).toContain("+b resolved");
+  });
   it("catches a merge that drops main's side of a file", () => {
     const head = mergeAs(() => put("b.txt", "b\n"));
     const extra = syncMergeExtra({ first, second, head, git });
@@ -1292,22 +1367,60 @@ describe("syncMergeExtra, on a real repository", () => {
   });
 });
 
-describe("a PR into release/* must contain the branch's tip", () => {
-  const into = { base: "release/0.29", required: ["DCO"], checks: [dco], files: ["README.md"], comments: [reviewed] };
-  it("refuses a head that lacks the tip: rebase onto the release branch", async () => {
-    const r = await run({ ...into, behindBy: 3 });
+describe("a PR into release/* behind its branch", () => {
+  const files = ["packages/sdk/src/a.ts"];
+  const into = { base: "release/0.29", required: ["DCO"], checks: [dco], files, comments: [reviewed], behindBy: 3 };
+  const held = async (fx: Partial<Fixture>, why: string) => {
+    const r = await run({ ...into, ...fx });
     expect(r.merges).toEqual([]);
     expect(r.result.held).toEqual([7]);
     expect(r.lines).toContain("rebase onto release/0.29: the head lacks 3 of its commits");
-    const compare = r.calls.find((c) => c.includes(".behind_by"));
-    expect(compare?.[1]).toBe(`repos/{owner}/{repo}/compare/release%2F0.29...${HEAD}`);
+    expect(r.lines).toContain(why);
+    return r;
+  };
+  it("merges behind when what it lacks is disjoint from it", async () => {
+    const r = await run({ ...into, lackedFiles: ["packages/server/src/x.ts", "README.md"] });
+    expect(r.result.merged).toEqual([7]);
+    const compare = r.calls.find((c) => c.some((a) => a.startsWith("(.files")));
+    expect(compare?.[1]).toBe(`repos/{owner}/{repo}/compare/${HEAD}...release%2F0.29`);
   });
-  it("merges a head that contains it", async () => {
-    expect((await run({ ...into, behindBy: 0 })).result.merged).toEqual([7]);
+  it("refuses when those commits touch a file it touches", async () => {
+    await held({ lackedFiles: ["packages/sdk/src/a.ts"] }, "touch files it touches (packages/sdk/src/a.ts)");
   });
-  it("refuses a sync merge whose first parent is no longer the tip", async () => {
-    const r = await run({ ...into, ...pureSync(), behindBy: 1 });
+  it("refuses when those commits touch its package, or its scripts/, .github/ or docs/ unit", async () => {
+    await held({ lackedFiles: ["packages/sdk/src/other.ts"] }, "touch its package (packages/sdk/src/other.ts)");
+    for (const [mine, theirs] of [["scripts/a.mjs", "scripts/b.mjs"], [".github/a.yml", ".github/b.yml"], ["docs/a.md", "docs/b.md"]]) {
+      await held({ files: [mine], lackedFiles: [theirs] }, `touch its package (${theirs})`);
+    }
+  });
+  it("refuses when those commits touch a lockfile", async () => {
+    for (const lock of ["bun.lock", "package-lock.json", "packages/server/package.json"]) {
+      await held({ lackedFiles: [lock] }, `touch a lockfile (${lock})`);
+    }
+  });
+  it("refuses when those commits touch a security path", async () => {
+    await held({ lackedFiles: ["Dockerfile"] }, "touch a security path (Dockerfile)");
+  });
+  it("refuses a high-tier PR behind its branch, whatever it lacks", async () => {
+    await held({ lackedFiles: ["README.md"], comments: [reviewedAt("high"), secReviewed], noPatch: files }, "the PR is high tier");
+  });
+  it("refuses when the files it lacks cannot be read", async () => {
+    await held({ lackedFiles: null }, "the files it lacks could not be read");
+  });
+  it("merges a PR at the branch's tip without reading what it lacks", async () => {
+    const r = await run({ ...into, behindBy: 0, lackedFiles: null });
+    expect(r.result.merged).toEqual([7]);
+  });
+});
+
+describe("a sync merge into release/* must sit on the branch's tip", () => {
+  const into = { base: "release/0.29", required: ["DCO"], checks: [dco], files: ["README.md"], comments: [reviewed] };
+  it("refuses a sync merge whose first parent is no longer the tip, whatever it lacks", async () => {
+    const r = await run({ ...into, ...pureSync(), behindBy: 1, lackedFiles: [] });
     expect(r.merges).toEqual([]);
-    expect(r.lines).toContain("rebase onto release/0.29");
+    expect(r.lines).toContain("rebase onto release/0.29: the head lacks 1 of its commits, and a sync merge must merge onto the branch's tip");
+  });
+  it("merges a sync merge at the tip", async () => {
+    expect((await run({ ...into, ...pureSync(), behindBy: 0 })).merges[0][3]).toBe("--merge");
   });
 });

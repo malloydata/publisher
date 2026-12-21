@@ -27,8 +27,11 @@ const NETWORK =
   /ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ETIMEDOUT|error connecting to|could not resolve host|i\/o timeout|TLS handshake timeout|connection reset by peer/i;
 // The HTTP status gh prints on stderr for a failed API call.
 const SERVER_ERROR = /\bHTTP 5\d\d\b/;
-// A rate limit: 429, or a 403 for a primary or secondary limit, or a Retry-After.
-const RATE_LIMIT = /\bHTTP 429\b|rate limit|abuse detection|retry-after/i;
+// A rate limit: a 429, GitHub's primary or secondary rate-limit message (a
+// 403, or a GraphQL error), or a Retry-After on a 403 or 429. A Retry-After
+// on any other status (a 422, say) is not one.
+const RATE_LIMIT = /\bHTTP 429\b|rate limit exceeded|secondary rate limit|abuse detection/i;
+const RETRY_AFTER = /\bHTTP (?:403|429)\b[\s\S]*\bretry-after\b|\bretry-after\b[\s\S]*\bHTTP (?:403|429)\b/i;
 
 /**
  * Whether a failed `gh` call failed because GitHub was unreachable, answered
@@ -37,16 +40,20 @@ const RATE_LIMIT = /\bHTTP 429\b|rate limit|abuse detection|retry-after/i;
  */
 export function isTransient(r) {
   const err = String(r.stderr ?? "");
-  return r.status !== 0 && (NETWORK.test(err) || SERVER_ERROR.test(err) || RATE_LIMIT.test(err));
+  return r.status !== 0 && (NETWORK.test(err) || SERVER_ERROR.test(err) || RATE_LIMIT.test(err) || RETRY_AFTER.test(err));
 }
 
-// A git transport failure, as git reports it on stderr.
+// A git transport failure, as git reports it on stderr. An HTTP status git
+// reports counts only when it is a 5xx or a 429.
 const GIT_NETWORK =
-  /could not resolve host|failed to connect|connection (?:timed out|refused|reset)|operation timed out|early EOF|remote end hung up unexpectedly|RPC failed|returned error: (?:429|5\d\d)|SSL_ERROR|gnutls|TLS/i;
+  /could not resolve host|failed to connect|connection (?:timed out|refused|reset)|operation timed out|early EOF|remote end hung up unexpectedly|RPC failed; HTTP 5\d\d|returned error: (?:429|5\d\d)|TLS handshake|\bSSL\b|SSL_ERROR|gnutls/i;
+// A status git reports that is the remote's answer, not an outage.
+const GIT_PERMANENT = /RPC failed; HTTP (?:[1-4]\d\d)|returned error: (?:4(?!29)\d\d)/i;
 
 /** Whether a failed git command against a remote failed in transport (an outage), not on its merits. */
 export function isGitTransient(r) {
-  return r.status !== 0 && GIT_NETWORK.test(String(r.stderr ?? ""));
+  const err = String(r.stderr ?? "");
+  return r.status !== 0 && !GIT_PERMANENT.test(err) && GIT_NETWORK.test(err);
 }
 
 /**

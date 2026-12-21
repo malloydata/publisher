@@ -674,7 +674,9 @@ function defaultBranchState(gh) {
 function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, repoAt, env, mergeExtra }) {
   const short = pinned.slice(0, 10);
   // The reviewer's checks ran on the head's tree; a squash onto a base tip the
-  // head lacks lands another tree. `behind_by` counts the base's commits the head lacks.
+  // head lacks lands another tree. `behind_by` counts the base's commits the
+  // head lacks. A sync merge must sit on the tip; any other PR is refused only
+  // when what it lacks could change what it was checked against (behindRefusal).
   const behind = ghCall(gh, [
     "api", `repos/{owner}/{repo}/compare/${encodeURIComponent(now.baseRefName)}...${pinned}`, "--jq", ".behind_by",
   ]);
@@ -682,13 +684,13 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
     return { action: "skip", why: `could not compare the head with ${now.baseRefName} (gh exited ${behind.status}); refused` };
   }
   const lacking = Number(behind.stdout.trim());
-  if (!Number.isInteger(lacking) || lacking > 0) {
-    return {
-      action: "skip",
-      why: `rebase onto ${now.baseRefName}: the head lacks ${Number.isInteger(lacking) ? lacking : "some"} of its commits, ` +
-        "so the marker's checks ran on a tree other than the one that would land; review the rebased head",
-    };
-  }
+  const rebase = (why) => ({
+    action: "skip",
+    why: `rebase onto ${now.baseRefName}: the head lacks ${Number.isInteger(lacking) ? lacking : "some"} of its commits, ` +
+      `and ${why}, so the marker's checks ran on a tree other than the one that would land; review the rebased head`,
+  });
+  if (!Number.isInteger(lacking)) return rebase("the compare answered no count");
+  if (lacking > 0 && isSyncMerge(now)) return rebase("a sync merge must merge onto the branch's tip");
   const comments = markerSource(gh, pr, env);
   const canWrite = writeAccess(gh);
   const missing = [];
@@ -730,6 +732,10 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
     }));
     tier = computeTier(parsed);
     wanted = deriveChecks(parsed, repoAt(pinned));
+  }
+  if (lacking > 0) {
+    const why = behindRefusal({ gh, pinned, base: now.baseRefName, files, tier: tier?.tier });
+    if (why) return rebase(why);
   }
   // With the agent Apps on, the block counts only from the reviewer identity (markerSource).
   const review = newestMarker({ kind: "review", head: pinned, comments, canWrite, env });
@@ -790,6 +796,50 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
     why: `required checks (${DCO_CHECK}) pass; ${cleanSync ? "clean sync merge, " : `${sync ? "sync merge, its difference from a clean merge at " : ""}${tier.tier} tier, `}reviewed with a clean local run at this head` +
       (secure.length ? "; security review passed" : ""),
   };
+}
+
+/** The unit a file shares with its neighbours: its workspace package, or scripts/, .github/ or docs/; else none. */
+export function unitOf(file) {
+  const pkg = String(file).match(/^packages\/[^/]+\//);
+  if (pkg) return pkg[0];
+  const top = String(file).match(/^(scripts|\.github|docs)\//);
+  return top ? top[0] : null;
+}
+
+const isLockfile = (f) => /(?:^|\/)(?:bun\.lock|package-lock\.json|package\.json)$/.test(f);
+
+/**
+ * Why a PR whose head is behind its release branch may not merge behind, or
+ * null when it may (branch CI and the watcher catch the combination): the
+ * commits it lacks (`compare/<head>...<base>`) touch a file it touches or a
+ * file in the same unit (unitOf), a lockfile or a security path, or the PR
+ * is high tier. A compare that cannot be read, or that lists GitHub's
+ * maximum of 300 files, is a refusal.
+ */
+export function behindRefusal({ gh, pinned, base, files, tier }) {
+  const reasons = [];
+  if (tier === "high") reasons.push("the PR is high tier");
+  const r = ghCall(gh, [
+    "api", `repos/{owner}/{repo}/compare/${pinned}...${encodeURIComponent(base)}`,
+    "--jq", "(.files | length | tostring), (.files[] | .filename, (.previous_filename // empty))",
+  ]);
+  if (r.status !== 0) return [...reasons, `the files it lacks could not be read (gh exited ${r.status})`].join("; ");
+  const [count, ...lacked] = r.stdout.split("\n").map((l) => l.trim()).filter(Boolean);
+  if (!/^\d+$/.test(count ?? "") || Number(count) >= 300) {
+    return [...reasons, "the files it lacks could not all be read"].join("; ");
+  }
+  const mine = new Set(files);
+  const units = new Set(files.map(unitOf).filter(Boolean));
+  const same = lacked.filter((f) => mine.has(f));
+  const near = lacked.filter((f) => !mine.has(f) && units.has(unitOf(f)));
+  const name = (list) => `${list.slice(0, 3).join(", ")}${list.length > 3 ? ", ..." : ""}`;
+  if (same.length) reasons.push(`those commits touch files it touches (${name(same)})`);
+  if (near.length) reasons.push(`those commits touch its package (${name(near)})`);
+  const locks = lacked.filter(isLockfile);
+  if (locks.length) reasons.push(`those commits touch a lockfile (${name(locks)})`);
+  const secure = securityFiles(lacked);
+  if (secure.length) reasons.push(`those commits touch a security path (${name(secure)})`);
+  return reasons.length ? reasons.join("; ") : null;
 }
 
 /**

@@ -178,12 +178,17 @@ release (section 3).
    (`security-review`).
 3. **Merge it.** `merge-when-green.mjs --base release/<minor> <pr>` squash-merges it into the release branch once `DCO` passed
    and its markers name its head, with no human approval and no other check. The `release-branches`
-   ruleset requires `DCO` only and no approving review. The PR's head must contain the branch's tip:
-   the merge check refuses one that lacks it ("rebase onto release/<minor>"), because its marker's
-   checks ran on a tree other than the one that would land. Conflicts are resolved on the PR, while
-   the change is fresh. Retargeting a PR to a release branch means rebasing it onto that branch; its
-   marker is run after the rebase. `review-tier.mjs` reads a PR's changes from its merge base with
-   the branch, and warns when the head lacks the branch's tip. While the branch is red, only a
+   ruleset requires `DCO` only and no approving review. A PR whose head is behind the branch merges
+   behind, and branch CI and the watcher catch the combination, unless the commits it lacks could
+   change what its marker's checks ran on. The merge check then refuses it ("rebase onto
+   release/<minor>", naming the reason) when those commits touch a file it touches or a file in the
+   same unit (its `packages/<name>/`, or `scripts/`, `.github/` or `docs/`), a lockfile (`bun.lock`,
+   `package-lock.json`, any `package.json`) or a security path, or when the PR is high tier; a
+   compare it cannot read is a refusal too. A sync merge must sit on the branch's tip. Conflicts are
+   resolved on the PR, while the change is fresh. Retargeting a PR to a release branch means rebasing
+   it onto that branch; its marker is run after the rebase. `review-tier.mjs` reads a PR's changes
+   from its merge base with the branch, and warns when the head lacks the branch's tip. While the
+   branch is red, only a
    `branch-fix` PR or a clean sync merge merges ([the branch watcher](#the-branch-watcher)).
 4. **Fix later problems the same way.** A fix to a merged PR is a new PR into the release branch,
    with its own review. A CI break the branch watcher reports is fixed forward, or its squash is
