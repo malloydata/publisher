@@ -19,17 +19,16 @@ import {
   importsOf,
   scriptsVersion,
 } from "./review-tier.mjs";
+import { listedPaths } from "./security-paths.mjs";
 
 describe("the deriving scripts' version", () => {
   const here = (f: string) => new URL(`./${f}`, import.meta.url);
   it("hashes the git blob sha of each deriving script", () => {
     const h = createHash("sha256");
     for (const f of DERIVING_SCRIPTS) {
-      const blob = spawnSync(
-        "git",
-        ["hash-object", "--no-filters", fileURLToPath(here(f))],
-        { encoding: "utf8" },
-      );
+      const blob = spawnSync("git", ["hash-object", fileURLToPath(here(f))], {
+        encoding: "utf8",
+      });
       h.update(`${f} ${blob.stdout.trim()}\n`);
     }
     expect(scriptsVersion()).toBe(h.digest("hex").slice(0, 12));
@@ -75,12 +74,14 @@ describe("the deriving scripts' version", () => {
       if (r.status !== 0) throw new Error(r.stderr);
       return r.stdout;
     };
-    // The release branch carries an older, empty security-path list of its own.
+    // The release branch carries an older security-path list of its own: it
+    // lacks main's merge-when-green.mjs, and names old-gate.mjs, a file main
+    // has since renamed. Both count.
     git(["init", "-q", "-b", "release/0.1"]);
     mkdirSync(join(dir, "scripts/release"), { recursive: true });
     writeFileSync(
       join(dir, "scripts/release/security-paths.mjs"),
-      "export const ALL_SECURITY_PATHS = [];\n",
+      'export const SECURITY_PATHS = [\n  "/scripts/release/old-gate.mjs", // renamed on main\n];\n',
     );
     git(["add", "."]);
     git(["commit", "-qm", "base"]);
@@ -89,6 +90,7 @@ describe("the deriving scripts' version", () => {
       join(dir, "scripts/release/merge-when-green.mjs"),
       "export {};\n",
     );
+    writeFileSync(join(dir, "scripts/release/old-gate.mjs"), "export {};\n");
     git(["add", "."]);
     git(["commit", "-qm", "pr"]);
     const r = spawnSync(
@@ -103,6 +105,16 @@ describe("the deriving scripts' version", () => {
     expect(out.reasons).toContain(
       "scripts/release/merge-when-green.mjs: a security path",
     );
+    expect(out.reasons).toContain(
+      "scripts/release/old-gate.mjs: a security path",
+    );
     expect(out.checks).toEqual(ALWAYS);
+  });
+  it("parses another copy's list without running it", () => {
+    expect(
+      listedPaths(
+        'export const SECURITY_PATHS = [\n  "/a/b.ts", // x\n  // "/not/this.ts",\n  "/c/",\n];\nconst y = "/z";\n',
+      ),
+    ).toEqual(["/a/b.ts", "/c/"]);
   });
 });

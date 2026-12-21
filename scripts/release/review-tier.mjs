@@ -56,8 +56,11 @@
 // refuses a block from another version. The rules it reads beside the diff,
 // the security paths and .github/CODEOWNERS, are main's too, read from the
 // checkout it runs from, never from the target branch: a PR cannot change
-// the rules it is judged by. Only the head's own tree is read from git (the
-// specs deriveChecks finds). From a worktree of the head:
+// the rules it is judged by, except that the target branch's own security
+// paths are added to main's (branchSecurityPaths), so a file renamed on main
+// after the branch was cut stays covered there. Only that list and the head's
+// own tree are read from git (the specs deriveChecks finds, and their
+// timeouts). From a worktree of the head:
 //
 //   node <main checkout>/scripts/release/review-tier.mjs origin/<target>...HEAD --run
 
@@ -69,7 +72,10 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { ownersOf, parseCodeowners, patternToRegex } from "./codeowners.mjs";
 import { formatMarker } from "./markers.mjs";
-import { ALL_SECURITY_PATHS as SECURITY_PATHS } from "./security-paths.mjs";
+import {
+  ALL_SECURITY_PATHS as SECURITY_PATHS,
+  listedPaths,
+} from "./security-paths.mjs";
 
 export const TIERS = ["low", "medium", "high"];
 
@@ -150,6 +156,30 @@ function owned(f) {
 let security = null;
 const isSecurity = (f) =>
   (security ??= SECURITY_PATHS.map(patternToRegex)).some((re) => re.test(f));
+
+/** The security-path file, by its repository path. */
+export const SECURITY_PATHS_FILE = "scripts/release/security-paths.mjs";
+
+/**
+ * The security paths the target branch's own copy lists, at `ref` (read with
+ * git, parsed, never run); none when the branch has no copy.
+ */
+export function branchSecurityPaths(ref, git = defaultGit) {
+  const repo = gitRepo(ref, git);
+  return repo.exists(SECURITY_PATHS_FILE)
+    ? listedPaths(repo.read(SECURITY_PATHS_FILE))
+    : [];
+}
+
+/**
+ * Whether a path is a security path on this checkout's list or on `extra`,
+ * the target branch's (branchSecurityPaths).
+ */
+export function securityPathIn(extra = []) {
+  if (!extra.length) return isSecurity;
+  const res = [...new Set([...SECURITY_PATHS, ...extra])].map(patternToRegex);
+  return (f) => res.some((re) => re.test(f));
+}
 
 const lines = (patch, sign) =>
   String(patch ?? "")
@@ -533,7 +563,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (tooBig) console.error(tooBig);
   const head = defaultGit(["rev-parse", parsed.head]).trim();
   const r = {
-    ...computeTier(files),
+    ...computeTier(files, {
+      isSecurityPath: securityPathIn(branchSecurityPaths(parsed.base)),
+    }),
     scripts: scriptsVersion(),
     checks: deriveChecks(files, gitRepo(head)),
   };

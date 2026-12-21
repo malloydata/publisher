@@ -116,8 +116,9 @@ larger ones.
   and what they import) always run from one checkout of `main`, for every target branch. Each
   review marker records `scripts: <version>` of the deriving scripts, and `merge-when-green.mjs`
   refuses a marker from another version in one line naming both and the rerun command; a marker
-  with no version counts only while its checks match exactly. The security paths, CODEOWNERS and
-  identities they read come from that main checkout, not the target branch. Prompted by #2919,
+  with no version counts only while its checks match exactly, until a follow-up removes that. The
+  security paths, CODEOWNERS and identities they read come from that main checkout, with the
+  target branch's own security paths added to main's. Prompted by #2919,
   whose marker came from #2978's review-tier while the merge check ran main's.
 - 2026-12-21 (Kyle): the landing report keeps exit codes 1 (gaps), 3 (flagged) and 0 (nothing
   flagged), the messages "landing blocked", "flagged for the maintainer" and "nothing flagged",

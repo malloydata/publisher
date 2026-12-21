@@ -92,9 +92,11 @@ import {
 } from "./required-checks.mjs";
 import {
   below,
+  branchSecurityPaths,
   computeTier,
   deriveChecks,
   scriptsVersion,
+  securityPathIn,
   gitRepo,
 } from "./review-tier.mjs";
 import { appsOn, prComments } from "./identities.mjs";
@@ -251,6 +253,23 @@ function defaultRepoAt(sha) {
     read: (f) => at().read(f),
     grep: (w) => at().grep(w),
   };
+}
+
+/**
+ * The security paths the target branch's own copy lists, at its tip on
+ * origin, fetched into the clone this runs in. A fetch that fails refuses.
+ */
+function defaultBranchPaths(base) {
+  const f = spawnSync("git", ["fetch", "-q", "origin", base], { encoding: "utf8" });
+  const sha = f.status === 0
+    ? spawnSync("git", ["rev-parse", "FETCH_HEAD"], { encoding: "utf8" }).stdout.trim()
+    : "";
+  if (!sha) {
+    throw new Error(
+      `could not fetch ${base} to read its security paths (${(f.stderr ?? "").trim() || `git exited ${f.status}`}); refused`,
+    );
+  }
+  return branchSecurityPaths(sha);
 }
 
 /**
@@ -507,7 +526,7 @@ export function decide({
   gh, rules, pr, pinned, base = "main", required,
   since = Date.now(), now: clock = Date.now(), waitTimeout = 5400,
   branchState = defaultBranchState(gh), repoAt = defaultRepoAt, env = process.env, mergeExtra = defaultMergeExtra,
-  scripts = scriptsVersion(),
+  scripts = scriptsVersion(), branchPaths = defaultBranchPaths,
 }) {
   const now = view(gh, pr, "state,headRefOid,baseRefName,headRefName,isCrossRepository");
   if (now.state === "MERGED" && now.baseRefName !== base) {
@@ -580,7 +599,7 @@ export function decide({
   const files = rows.flatMap((l) => l.split("\t")).filter(Boolean);
   // Into a release branch its rules require DCO only; the reviews are the reviewer's markers.
   if (isReleaseBranch(now.baseRefName)) {
-    return decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, repoAt, env, mergeExtra, scripts });
+    return decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, repoAt, env, mergeExtra, scripts, branchPaths });
   }
   if (isLanding(now)) return decideLanding({ gh, rules, pr, pinned, now, env });
   const owned = ownedFiles(rules, files);
@@ -635,7 +654,16 @@ export function scriptsMismatch({ marker, own, base, head }) {
  * A PR into release/<minor>: DCO, the independent reviewer's marker with its
  * clean local run, and a branch that is not red. No human approval, no CI.
  */
-function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, repoAt, env, mergeExtra, scripts }) {
+function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, repoAt, env, mergeExtra, scripts, branchPaths }) {
+  // Main's security paths, and the target branch's own, which still name a
+  // file main renamed after the branch was cut.
+  let patterns;
+  try {
+    patterns = [...new Set([...SECURITY_PATHS, ...branchPaths(now.baseRefName)])];
+  } catch (e) {
+    return { action: "skip", why: e.message };
+  }
+  const isSecurityPath = securityPathIn(patterns.filter((p) => !SECURITY_PATHS.includes(p)));
   // The reviewer's checks ran on the head's tree; a squash onto a base tip the
   // head lacks lands another tree. `behind_by` counts the base's commits the
   // head lacks. A sync merge must sit on the tip; any other PR is refused only
@@ -676,7 +704,7 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
   let tier = null;
   let wanted = LOCAL_CHECKS;
   if (sync && !cleanSync) {
-    tier = computeTier(extra);
+    tier = computeTier(extra, { isSecurityPath });
     wanted = deriveChecks(extra, repoAt(pinned));
   } else if (!sync) {
     const listed = ghCall(gh, [
@@ -693,11 +721,11 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
       previous: f.previous ?? undefined,
       ...(f.patch == null && f.status !== "removed" ? { noPatch: true } : {}),
     }));
-    tier = computeTier(parsed);
+    tier = computeTier(parsed, { isSecurityPath });
     wanted = deriveChecks(parsed, repoAt(pinned));
   }
   if (lacking > 0) {
-    const why = behindRefusal({ gh, pinned, base: now.baseRefName, files, tier: tier?.tier });
+    const why = behindRefusal({ gh, pinned, base: now.baseRefName, files, tier: tier?.tier, patterns });
     if (why) return rebase(why);
   }
   // With the agent Apps on, the block counts only from the reviewer identity (markerSource).
@@ -726,7 +754,7 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
   }
   // A sync merge's difference from a clean merge can undo a file to its base
   // state, which the PR's own file list no longer shows.
-  const secure = securityFiles([...new Set([...files, ...extra.flatMap((f) => [f.file, f.previous].filter(Boolean))])]);
+  const secure = securityFiles([...new Set([...files, ...extra.flatMap((f) => [f.file, f.previous].filter(Boolean))])], patterns);
   const high = tier?.tier === "high" || (review?.tier === "high");
   const security = newestMarker({ kind: "security-review", head: pinned, comments, canWrite, env });
   if ((secure.length || high) && security?.verdict !== "pass") {
@@ -784,7 +812,7 @@ const isLockfile = (f) => /(?:^|\/)(?:bun\.lock|package-lock\.json|package\.json
  * is high tier. A compare that cannot be read, or that lists GitHub's
  * maximum of 300 files, is a refusal.
  */
-export function behindRefusal({ gh, pinned, base, files, tier }) {
+export function behindRefusal({ gh, pinned, base, files, tier, patterns = SECURITY_PATHS }) {
   const reasons = [];
   if (tier === "high") reasons.push("the PR is high tier");
   const r = ghCall(gh, [
@@ -805,7 +833,7 @@ export function behindRefusal({ gh, pinned, base, files, tier }) {
   if (near.length) reasons.push(`those commits touch its package (${name(near)})`);
   const locks = lacked.filter(isLockfile);
   if (locks.length) reasons.push(`those commits touch a lockfile (${name(locks)})`);
-  const secure = securityFiles(lacked);
+  const secure = securityFiles(lacked, patterns);
   if (secure.length) reasons.push(`those commits touch a security path (${name(secure)})`);
   return reasons.length ? reasons.join("; ") : null;
 }
@@ -1001,7 +1029,7 @@ export async function mergeWhenGreen({
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)), interval = 120, base = "main",
   waitTimeout = 5400, now = Date.now,
   branchState = defaultBranchState(gh), repoAt = defaultRepoAt, env = process.env, mergeExtra = defaultMergeExtra,
-  scripts = scriptsVersion(),
+  scripts = scriptsVersion(), branchPaths = defaultBranchPaths,
 }) {
   const since = now();
   // An outage is waited out, but no longer than --wait-timeout.
@@ -1043,7 +1071,7 @@ export async function mergeWhenGreen({
       try {
         d = decide({
           gh, rules, pr, pinned: pinned.get(pr), base, required, since, now: now(), waitTimeout, branchState, repoAt, env,
-          mergeExtra, scripts,
+          mergeExtra, scripts, branchPaths,
         });
       } catch (e) {
         if (e instanceof TransientError) {
