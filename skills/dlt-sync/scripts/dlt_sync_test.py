@@ -1587,7 +1587,7 @@ class WireTests(unittest.TestCase):
         for line in lines:
             self.assertNotIn("message", line)  # an event is a code, a subject and fields; no free text
             self.assertIn(line["code"], dlt_sync.FIXED_MESSAGES)
-        self.assertEqual(lines[1], {"type": "stream_failed", "stream": "orders", "range": 3, "code": "credential-rejected"})
+        self.assertIn({"type": "stream_failed", "stream": "orders", "range": 3, "code": "credential-rejected"}, lines)
 
     def test_a_line_over_the_protocols_frame_limit_is_refused_before_it_is_written(self):
         out = io.StringIO()

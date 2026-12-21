@@ -269,6 +269,7 @@ CHILD_RANGES = 8
 BACKFILL_GAP = timedelta(days=7)
 # The host's text for each code (child_protocol.ts CHILD_MESSAGES): a message here never carries a row or a secret.
 FIXED_MESSAGES = {
+    "config-rejected": "The sync's settings are missing or malformed.",
     "credential-rejected": "The source rejected the sync's credentials.",
     "source-error": "The source could not be read.",
     "staging-full": "The run's staging directory is full.",

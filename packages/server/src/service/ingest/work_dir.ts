@@ -11,6 +11,7 @@ import { errorCodeOf } from "../../error_code";
 import { logger } from "../../logger";
 import { stepsOutside } from "../../path_safety";
 import { settings } from "../../settings";
+import { digest, type FileEntry, sha256Hex } from "../address/digest";
 import { SYNC_NAME, SYNC_SOURCE_FILE } from "../sync_names";
 import { SOURCE_UNAVAILABLE_MESSAGES } from "./child_protocol";
 
@@ -812,7 +813,7 @@ function isCredential(name: string, parent: string): boolean {
    );
 }
 
-/** Copies the directory holding `sourceFile` into `into`, minus credential files and EXCLUDED_DIRECTORIES, and refuses a tree over `maxBytes`, a symbolic link, and any entry its group or others can write or Publisher's user owns, checked on the descriptor each is read from (`WorkDirUnsafeError`). Returns the sha256 of what it copied: each file's path and content, in path order. */
+/** Copies the directory holding `sourceFile` into `into`, minus credential files and EXCLUDED_DIRECTORIES, and refuses a tree over `maxBytes`, a symbolic link, and any entry its group or others can write or Publisher's user owns, checked on the descriptor each is read from (`WorkDirUnsafeError`). Returns the digest of what it copied (`publisher-sync-sources/1`): each file's path, size and sha256, in path order. */
 export async function copySources(
    sourceFile: string,
    into: string,
@@ -820,7 +821,7 @@ export async function copySources(
 ): Promise<string> {
    const from = path.dirname(sourceFile);
    let total = 0;
-   const copied: [string, string][] = [];
+   const copied: FileEntry[] = [];
    /** Each directory is held open while it is listed and its entries are opened through it, so a path swapped meanwhile is not followed. */
    const walk = async (relative: string, location: string): Promise<void> => {
       const handle = await openRegularFile(
@@ -857,10 +858,7 @@ export async function copySources(
                   total += content.length;
                   if (total > maxBytes)
                      throw new SourcesTooLargeError(maxBytes);
-                  copied.push([
-                     entryPath,
-                     crypto.createHash("sha256").update(content).digest("hex"),
-                  ]);
+                  copied.push([entryPath, content.length, sha256Hex(content)]);
                   const copy = path.join(into, entryPath);
                   await fs.writeFile(copy, content);
                   await fs.chmod(copy, (mode & 0o777) | 0o040);
@@ -874,11 +872,8 @@ export async function copySources(
       }
    };
    await walk("", from);
-   const hash = crypto.createHash("sha256");
-   for (const [file, digest] of copied.sort((a, b) =>
-      a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0,
-   )) {
-      hash.update(`${file}\0${digest}\n`);
-   }
-   return hash.digest("hex");
+   return digest([
+      "publisher-sync-sources/1",
+      ...copied.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)),
+   ]);
 }
