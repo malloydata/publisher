@@ -5,12 +5,16 @@
 // Flags code that works on Linux and macOS and breaks on Windows, before the
 // Windows suites find it (docs/release-process.md, "Windows hazards"):
 //
-//   path-slash     a path made by path.relative or path.join, compared with a
-//                  string holding "/" (startsWith, endsWith, includes,
-//                  indexOf, ===, split) with no normalization in between: on
-//                  Windows it holds "\". The #2918 break.
+//   path-slash     a path made by path.relative, path.join, path.resolve,
+//                  path.dirname or fileURLToPath, compared with a string
+//                  holding "/" (startsWith, endsWith, includes, indexOf, ===,
+//                  split) with no normalization in between: on Windows it
+//                  holds "\". The #2918 break.
 //   split-newline  `.split("\n")` on file or process output: a CRLF file or a
 //                  Windows process leaves "\r" on every line. Split on /\r?\n/.
+//                  The output is read on the lines just above, or earlier into
+//                  a name the split uses, or by a helper whose return the
+//                  split uses.
 //   tmp            a hard-coded "/tmp" handed to the filesystem or a process:
 //                  use os.tmpdir(). One that is only data is left alone.
 //
@@ -139,10 +143,11 @@ const SLASH_COMPARE =
   /(?:\.(?:startsWith|endsWith|includes|indexOf|lastIndexOf|split)\(\s*|[!=]==\s*)(["'`])[^"'`]*\/[^"'`]*\1/;
 // What turns a platform path into a "/" path, or compares on the platform's terms.
 const NORMALIZED =
-  /path\.sep|path\.posix|posix\.|\\\\|replaceAll\(\s*["'`]\\|toPosix|toSlash|slash\(|normalizePath|pathToFileURL|fileURLToPath/;
+  /path\.sep|path\.posix|posix\.|\\\\|replaceAll\(\s*["'`]\\|toPosix|toSlash|slash\(|normalizePath|pathToFileURL/;
 // A "/" path split into segments and spread into path.join: the safe direction.
 const SPREAD_SPLIT = /\.\.\.\s*[\w$.()[\]]+\.split\(\s*(["'`])\/\1\s*\)/g;
-const MAKES_PATH = /path\.(?:relative|join)\(/;
+const MAKES_PATH =
+  /path\.(?:relative|join|resolve|dirname)\(|\bfileURLToPath\(/;
 const SPLIT_NL = /\.split\(\s*(["'`])\\n\1\s*\)/;
 const OUTPUT =
   /readFileSync|readFile\(|\.stdout|\.stderr|execSync|execFileSync|spawnSync|\bexec\(|toString\(\)|\.text\(\)/;
@@ -153,19 +158,137 @@ const FS_USE =
 
 const stripComment = (line) => line.replace(/^\s*(?:\/\/|\*|\/\*).*$/, "");
 
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const ENDS_STATEMENT = /[;{}]\s*$/;
+
+/** Lines `from` on, up to and including the first that ends a statement (at most `max`). */
+function statementFrom(lines, from, max = 8) {
+  const out = [];
+  for (let j = from; j < Math.min(lines.length, from + max); j++) {
+    out.push(lines[j]);
+    if (/;\s*$/.test(lines[j])) break;
+  }
+  return out.join("\n");
+}
+
+/** Lines back from `i` to the start of its statement (at most `max`), joined. */
+function statementTo(lines, i, max = 8) {
+  let from = i;
+  while (from > 0 && i - from < max && !ENDS_STATEMENT.test(lines[from - 1]))
+    from--;
+  return lines.slice(from, i + 1).join("\n");
+}
+
+// A read, for a name or a helper that holds one: OUTPUT without its loose
+// `toString()` and with `exec(` only as a call, not a RegExp's `.exec(`.
+const READ =
+  /readFileSync|readFile\(|\.stdout|\.stderr|execSync|execFileSync|spawnSync|(?<![.\w$])exec\(|\.text\(\)/;
+
+/** The line where the block a line at `indent` sits in closes (or the file's end). */
+function blockEnd(lines, from, indent) {
+  for (let j = from + 1; j < lines.length; j++) {
+    const m = lines[j].match(/^(\s*)\}/);
+    if (m && m[1].length < indent) return j;
+  }
+  return lines.length;
+}
+
+/**
+ * What holds file or process output: names assigned from a read
+ * (`const out = execSync(...)`, `const { stdout } = spawnSync(...)`), each
+ * with the lines it is in scope for, and helpers that return a read.
+ */
+function outputHolders(lines) {
+  const names = []; // { name, from, to }
+  const helpers = new Set();
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(
+      /(?:const|let|var)\s+(\{[^}]*\}|[A-Za-z_$][\w$]*)\s*=(?!=)(.*)$/,
+    );
+    if (!m) continue;
+    const stmt = statementFrom(lines, i);
+    const rhs = stmt.slice(stmt.indexOf(m[2]));
+    // An arrow helper: `const read = (f) => fs.readFileSync(f, "utf8")`.
+    if (/^\s*(?:async\s*)?(?:\([^)]*\)|[\w$]+)\s*=>/.test(m[2])) continue;
+    if (!READ.test(rhs) || SPLIT_NL.test(rhs) || /\\r/.test(rhs)) continue;
+    const indent = lines[i].match(/^\s*/)[0].length;
+    const scope = { from: i + 1, to: blockEnd(lines, i, indent) };
+    if (m[1].startsWith("{")) {
+      for (const n of m[1].slice(1, -1).split(","))
+        if (/^\s*(?:stdout|stderr)\b/.test(n))
+          names.push({ name: n.split(":").pop().trim(), ...scope });
+    } else {
+      names.push({ name: m[1], ...scope });
+    }
+  }
+  // Helpers: a function whose return is a read, or a name holding one.
+  const reads = (text, at) =>
+    READ.test(text) ||
+    names.some(
+      (n) =>
+        n.from <= at &&
+        at < n.to &&
+        new RegExp(`\\b${escapeRe(n.name)}\\b`).test(text),
+    );
+  for (let i = 0; i < lines.length; i++) {
+    const def =
+      lines[i].match(
+        /^(\s*)(?:export\s+)?(?:async\s+)?function\s*\*?\s*([\w$]+)\s*\(/,
+      ) ||
+      lines[i].match(
+        /^(\s*)(?:export\s+)?(?:const|let)\s+([\w$]+)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[\w$]+)\s*(?::[^=]*)?=>/,
+      );
+    if (!def) continue;
+    const [, indent, name] = def;
+    const arrowBody = lines[i].match(/=>\s*(?!\{)(\S.*)$/);
+    if (arrowBody) {
+      const body = statementFrom(lines, i).slice(lines[i].indexOf("=>"));
+      if (reads(body, i) && !SPLIT_NL.test(body) && !/\\r/.test(body))
+        helpers.add(name);
+      continue;
+    }
+    for (let j = i + 1; j < lines.length; j++) {
+      if (new RegExp(`^${indent}\\}`).test(lines[j])) break;
+      if (!/^\s*return\b/.test(lines[j])) continue;
+      const ret = statementFrom(lines, j);
+      if (reads(ret, j) && !SPLIT_NL.test(ret) && !/\\r/.test(ret)) {
+        helpers.add(name);
+        break;
+      }
+    }
+  }
+  return { names, helpers };
+}
+
 /** The hits in one file's text: `{ rule, line, text }`. */
 export function scan(text) {
   const lines = text.split(/\r?\n/);
   const hits = [];
   const add = (rule, i) =>
     hits.push({ rule, line: i + 1, text: lines[i].trim() });
-  // Names assigned straight from path.relative/path.join with no normalization.
+  // Names assigned straight from a MAKES_PATH call with no normalization.
   const pathVars = new Set();
+  const code = lines.map(stripComment);
+  const holders = outputHolders(code);
+  const CALLS_HELPER = holders.helpers.size
+    ? new RegExp(
+        [...holders.helpers].map((n) => `\\b${escapeRe(n)}\\s*\\(`).join("|"),
+      )
+    : null;
+  // Whether a statement ending on line `i` reads a holder in scope there.
+  const usesHolder = (stmt, i) =>
+    CALLS_HELPER?.test(stmt) ||
+    holders.names.some(
+      (n) =>
+        n.from <= i &&
+        i < n.to &&
+        new RegExp(`\\b${escapeRe(n.name)}\\b(?!\\s*[:(])`).test(stmt),
+    );
   for (let i = 0; i < lines.length; i++) {
     const line = stripComment(lines[i]);
     if (!line.trim()) continue;
     const assigned = line.match(
-      /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*path\.(?:relative|join)\(/,
+      /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:path\.(?:relative|join|resolve|dirname)|fileURLToPath)\(/,
     );
     if (
       assigned &&
@@ -208,11 +331,13 @@ export function scan(text) {
         }
       }
     }
-    // split-newline: on file or process output read here or in the lines above.
+    // split-newline: on file or process output read here or in the lines above,
+    // or held by a name or returned by a helper the split's statement uses.
     // A line that already deals with "\r" (a CRLF replace first) is fine.
     if (SPLIT_NL.test(line) && !line.includes("\\r")) {
       const context = lines.slice(Math.max(0, i - 3), i + 1).join("\n");
-      if (OUTPUT.test(context)) add("split-newline", i);
+      const stmt = statementTo(code, i);
+      if (OUTPUT.test(context) || usesHolder(stmt, i)) add("split-newline", i);
     }
     // A "/tmp" as data (a fixture location, an error message) touches no disk;
     // one handed to the filesystem or a process does.

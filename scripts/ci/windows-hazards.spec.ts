@@ -73,6 +73,79 @@ describe("windows hazards", () => {
     ).toEqual([]);
   });
 
+  it("catches a path.resolve or path.dirname result compared with '/'", () => {
+    const dirname = `const dir = path.dirname(file);\nif (dir.endsWith("/fixtures")) keep();`;
+    expect(rules(dirname)).toEqual(["path-slash"]);
+    const dirnameFixed = `const dir = path.dirname(file).split(path.sep).join("/");\nif (dir.endsWith("/fixtures")) keep();`;
+    expect(rules(dirnameFixed)).toEqual([]);
+    const resolved = `if (path.resolve(root, f).startsWith("src/")) keep();`;
+    expect(rules(resolved)).toEqual(["path-slash"]);
+    const resolvedFixed = `if (path.resolve(root, f).split(path.sep).join("/").startsWith("src/")) keep();`;
+    expect(rules(resolvedFixed)).toEqual([]);
+  });
+
+  it("catches a fileURLToPath result compared with or split on '/'", () => {
+    const split = `const here = fileURLToPath(import.meta.url);\nconst parts = here.split("/");`;
+    expect(rules(split)).toEqual(["path-slash"]);
+    const splitFixed = `const here = fileURLToPath(import.meta.url).split(path.sep).join("/");\nconst parts = here.split("/");`;
+    expect(rules(splitFixed)).toEqual([]);
+    const compared = `if (fileURLToPath(url).includes("/node_modules/")) skip();`;
+    expect(rules(compared)).toEqual(["path-slash"]);
+    expect(
+      rules(
+        `if (fileURLToPath(url).includes(\`\${path.sep}node_modules\${path.sep}\`)) skip();`,
+      ),
+    ).toEqual([]);
+  });
+
+  it("flags a newline split on output read further up, or by a helper", () => {
+    const farRead = [
+      `const text = fs.readFileSync(`,
+      `   path.join(dir, "a.malloy"),`,
+      `   "utf8",`,
+      `);`,
+      `const tag = text`,
+      `   .split("\\n")`,
+      `   .find((l) => l.startsWith("##"));`,
+    ].join("\n");
+    expect(rules(farRead)).toEqual(["split-newline"]);
+    expect(rules(farRead.replace('"\\n"', "/\\r?\\n/"))).toEqual([]);
+    const helper = [
+      `function ignoreFile(): string {`,
+      `   return fs.readFileSync(path.join(tmp, ".gitignore"), "utf8");`,
+      `}`,
+      ``,
+      `function rules(): string[] {`,
+      `   return ignoreFile()`,
+      `      .split("\\n")`,
+      `      .filter(Boolean);`,
+      `}`,
+    ].join("\n");
+    expect(rules(helper)).toEqual(["split-newline"]);
+    expect(rules(helper.replace('"\\n"', "/\\r?\\n/"))).toEqual([]);
+  });
+
+  it("does not follow a read's name out of its block, or a RegExp's exec", () => {
+    const otherScope = [
+      `function a() {`,
+      `   const text = fs.readFileSync(f, "utf8");`,
+      `   use(text);`,
+      `}`,
+      `function b(text: string) {`,
+      `   return text.split("\\n");`,
+      `}`,
+    ].join("\n");
+    expect(rules(otherScope)).toEqual([]);
+    const regexExec = [
+      `const match = /^(\\w+)$/.exec(command);`,
+      ``,
+      ``,
+      ``,
+      `const words = match.split("\\n");`,
+    ].join("\n");
+    expect(rules(regexExec)).toEqual([]);
+  });
+
   it("flags a /tmp handed to the filesystem, not one that is only data", () => {
     expect(rules(`fs.mkdirSync("/tmp/x", { recursive: true });`)).toEqual([
       "tmp",

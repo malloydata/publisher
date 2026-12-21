@@ -2475,7 +2475,7 @@ describe("service/report_manifest text tile entries", () => {
    const f = facts({
       modelAnnotations: [
          ...fixture
-            .split("\n")
+            .split(/\r?\n/)
             .filter((line) => line.startsWith("## artifact"))
             .map((line) => `${line}\n`),
          ...blocks,
