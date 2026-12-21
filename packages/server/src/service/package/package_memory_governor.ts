@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { heapUsedBytes } from "../../heap_used";
 import { lazyCounter, lazyInstrument, publisherMeter } from "../../telemetry";
 
 import type { MemoryGovernorConfig } from "../../config";
@@ -57,13 +58,11 @@ export const SUSTAINED_PRESSURE_MS = 60_000;
 const DEFAULT_RSS_SAMPLER: RssSampler = () => process.memoryUsage.rss();
 
 /**
- * The JS heap in use. Read under back-pressure and at a metrics scrape. Not
- * `v8.getHeapStatistics()`: under Bun that counts every live object on the
- * main thread (about 0.6 s at a 1.3 GiB heap), where `heapUsed` costs the
- * same at any heap size.
+ * The JS heap in use, read under back-pressure and at a metrics scrape; see
+ * {@link heapUsedBytes} for why it is not `v8.getHeapStatistics()`, nor
+ * `heapUsed` under Bun.
  */
-const DEFAULT_HEAP_USED_SAMPLER: RssSampler = () =>
-   process.memoryUsage().heapUsed;
+const DEFAULT_HEAP_USED_SAMPLER: RssSampler = heapUsedBytes;
 
 /**
  * How far RSS must fall below where a stuck window began for the governor to

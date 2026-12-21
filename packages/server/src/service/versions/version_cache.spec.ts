@@ -365,7 +365,9 @@ describe("VersionCache.notLoadedCause", () => {
       cache.restoreNotLoaded("p", "1.0.0", undefined);
       expect(cache.notLoadedCause("p", "1.0.0")?.kind).toBe("memory_unloaded");
    });
+});
 
+describe("VersionCache.loadedVersionsOf", () => {
    it("finds one package's loaded versions without scanning every loaded version", async () => {
       const { cache, open } = harness();
       cache.put("p", "1.0.0", { id: "p@1.0.0" });

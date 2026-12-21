@@ -140,6 +140,7 @@ describe("checkHeapConfiguration", () => {
          checkHeapConfiguration({ log: makeLogStub() });
          const stats = spyOn(v8, "getHeapStatistics");
          const spaces = spyOn(v8, "getHeapSpaceStatistics");
+         const usage = spyOn(process, "memoryUsage");
          try {
             for (let i = 0; i < 3; i++) {
                expect(
@@ -151,9 +152,12 @@ describe("checkHeapConfiguration", () => {
             }
             expect(stats).not.toHaveBeenCalled();
             expect(spaces).not.toHaveBeenCalled();
+            // Under Bun `heapUsed` lags to the last collection.
+            if (process.versions.bun) expect(usage).not.toHaveBeenCalled();
          } finally {
             stats.mockRestore();
             spaces.mockRestore();
+            usage.mockRestore();
          }
       });
 

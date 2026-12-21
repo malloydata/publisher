@@ -4,6 +4,7 @@
 import { publisherMeter } from "../telemetry";
 import * as v8 from "v8";
 
+import { heapUsedBytes } from "../heap_used";
 import { logger } from "../logger";
 import { assertTestSeam } from "../test_seam";
 
@@ -23,8 +24,8 @@ interface HeapCheckLogger {
  * live object on the main thread, about 0.6 s at a 1.3 GiB heap, stalling
  * every request for the length of the scrape. The ceiling is fixed for the
  * life of the process, so it is read once, here; the heap in use comes from
- * `process.memoryUsage().heapUsed`, which costs the same at any heap size
- * under both runtimes.
+ * {@link heapUsedBytes}, which costs the same at any heap size under both
+ * runtimes.
  */
 let heapGaugesInstalled = false;
 function installHeapGauges(heapSizeLimitBytes: number): void {
@@ -43,11 +44,11 @@ function installHeapGauges(heapSizeLimitBytes: number): void {
    meter
       .createObservableGauge("publisher_heap_used_bytes", {
          description:
-            "Current JS heap in use in bytes (process.memoryUsage().heapUsed). Watch this alongside publisher_process_rss_bytes; the two diverge under native-allocator pressure (DuckDB, etc.).",
+            "Current JS heap in use in bytes. Watch this alongside publisher_process_rss_bytes; the two diverge under native-allocator pressure (DuckDB, etc.).",
          unit: "By",
       })
       .addCallback((observation) => {
-         observation.observe(process.memoryUsage().heapUsed);
+         observation.observe(heapUsedBytes());
       });
 }
 
