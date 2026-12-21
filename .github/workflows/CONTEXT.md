@@ -47,7 +47,14 @@ integration and scaffolder e2e suites. Its callers pick one of two shapes with i
   `release-gates.yml` runs it on a release candidate, as a release gate, and marks
   each commit it tests with the result (see _Publishing_); `cross-platform-nightly.yml` runs it on a PR that
   carries the `cross-platform` label (when it is added and on every push while it stays), and on
-  `workflow_dispatch` against any ref. None of the others is a required check, which is what lets
+  `workflow_dispatch` against any ref. Its `select` job adds the label itself to a ready PR into
+  `main` whose diff is platform-sensitive, and runs the suite in the same run (a label added with
+  `GITHUB_TOKEN` starts no workflow). The rule is data, `scripts/ci/cross-platform-rules.json`:
+  path globs, and patterns matched against the changed lines of code files (paths as text, file
+  URLs, links, processes and signals, permissions, renames and syncs, DuckDB `ATTACH`, wall-clock
+  limits), each naming the release-gate failures it comes from; `cross-platform-match.mjs` applies
+  it and its spec pins it against those failures. A person who removes the label opts the PR out,
+  and `select` never adds it back. None of the others is a required check, which is what lets
   an unlabelled PR merge without them. The free plan runs at most five macOS jobs at a time
   across the organization and GitHub's macOS capacity is the scarcer (a macOS job that waits
   too long for a runner is cancelled: "The job was not acquired by Runner of type hosted"), so
@@ -313,7 +320,7 @@ one; every other event (`workflow_run`, schedule, dispatch, the queue) is groupe
 so it is never cancelled or replaced. `app-playwright.yml` keeps a draft's runs apart from a
 ready PR's, so marking a draft ready does not cancel the draft run on the same commit, and
 `cross-platform-nightly.yml` runs on the `labeled` event a PR opened with its label fires, not on
-`opened` too. `push:` triggers are `main` only (and `train/**` for `build.yml`), so a PR branch runs
+`opened` too (an `opened` that its `select` job matched runs the suite). `push:` triggers are `main` only (and `train/**` for `build.yml`), so a PR branch runs
 once, through `pull_request`. Path filters are not used on `build.yml` or `app-playwright.yml`:
 their jobs are required status checks on `main`, and a filtered-out workflow leaves a required check
 pending forever.

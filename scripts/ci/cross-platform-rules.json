@@ -1,0 +1,83 @@
+{
+  "$comment": "Which pull requests into main get the cross-platform label, so cross-platform-nightly.yml runs the suite on macOS and Windows before merge. A PR matches when a changed file matches a path glob, or a changed line in a code file matches a content pattern. Each rule names the release-gate failures it comes from (the PR that fixed them). cross-platform-match.mjs reads this file; cross-platform-match.spec.ts checks it.",
+  "codeFiles": ["**/*.{ts,tsx,js,mjs,cjs,py,sh,ps1}"],
+  "ignore": [
+    "*.md",
+    "docs/**",
+    "changelog/**",
+    ".changeset/**",
+    ".github/**/*.md"
+  ],
+  "paths": [
+    {
+      "glob": "packages/create-malloy-package/**",
+      "why": "The scaffolder writes a workspace and spawns npm on the user's own machine, which is any of the three."
+    },
+    {
+      "glob": "**/*.{sh,ps1,cmd,bat}",
+      "why": "Shell scripts run under Git Bash or PowerShell on the Windows runner."
+    },
+    {
+      "glob": ".gitattributes",
+      "why": "Line endings on a Windows checkout (#2829)."
+    },
+    {
+      "glob": "**/fixtures/**",
+      "why": "A compared text fixture checks out CRLF on Windows unless .gitattributes pins it (#2829)."
+    },
+    {
+      "glob": ".github/workflows/cross-platform-tests.yml",
+      "why": "The macOS and Windows suites themselves."
+    },
+    {
+      "glob": ".github/actions/setup-workspace/**",
+      "why": "The setup every macOS and Windows test job runs."
+    },
+    {
+      "glob": "packages/server/src/test_helpers/server_program*",
+      "why": "Spawns and stops the server for the integration specs (#2567)."
+    }
+  ],
+  "content": [
+    {
+      "pattern": "\\bpath\\.(sep|delimiter|relative|isAbsolute|win32|posix)\\b",
+      "why": "A path compared or written as text: separators and drive letters differ (#2918, #2324, #2507)."
+    },
+    {
+      "pattern": "\\b(fileURLToPath|pathToFileURL)\\b|file:///",
+      "why": "A file URL of a Windows path needs a drive (#2295)."
+    },
+    {
+      "pattern": "\\bprocess\\.platform\\b|\\bos\\.(platform|EOL|homedir)\\(|[\"'](win32|darwin)[\"']",
+      "why": "Code that already branches on the platform."
+    },
+    {
+      "pattern": "\\b(symlink|symlinkSync|readlink|readlinkSync|realpath|realpathSync|lstat|lstatSync)\\b",
+      "why": "Links: a Windows link to an absolute path holds the drive, and needs a privilege or a junction (#2781)."
+    },
+    {
+      "pattern": "\\b(spawn|spawnSync|execFile|execFileSync|execSync|fork)\\(|\\bBun\\.spawn|child_process|\\.kill\\(|\\bSIG(TERM|INT|KILL|BREAK|HUP)\\b",
+      "why": "Processes and signals: Windows has no SIGTERM delivery, quotes arguments differently, and holds a live process's files (#2781, #2683, #2680, #2411)."
+    },
+    {
+      "pattern": "\\b(chmod|chmodSync|chown|chownSync)\\(|\\bmode:\\s*0o[0-7]+",
+      "why": "POSIX permissions mean little on Windows."
+    },
+    {
+      "pattern": "\\b(rename|renameSync|fsync|fsyncSync|fdatasync|syncDirectory)\\(",
+      "why": "Replacing or syncing a file or folder: Windows refuses a held target and cannot open a folder (#2725, #2808)."
+    },
+    {
+      "pattern": "\\bfs\\.watch\\(|\\bwatchFile\\(|\\bchokidar\\b",
+      "why": "File watching differs by platform."
+    },
+    {
+      "pattern": "\\bATTACH\\b|READ_ONLY",
+      "why": "A DuckDB file opened twice: Windows refuses a second handle while one writes (#2640)."
+    },
+    {
+      "pattern": "\\bperformance\\.now\\(\\)",
+      "why": "A wall-clock limit in a spec: the Windows runner is several times slower (#2725, #2826)."
+    }
+  ]
+}

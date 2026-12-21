@@ -1,12 +1,20 @@
 # Copyright (c) Credible Data Inc.
 # SPDX-License-Identifier: MIT
 
-# The whole test suite on macOS and Windows, off the pull-request path. Pull
-# requests and pushes to main run it on Linux only (build.yml); this workflow
-# runs the other two platforms on request:
+# The whole test suite on macOS and Windows, off the default pull-request
+# path. Pull requests and pushes to main run it on Linux only (build.yml); this
+# workflow runs the other two platforms:
 #
-# - on a pull request labelled `cross-platform`: when the label is added, and
-#   on every push to the PR while it carries the label;
+# - on a ready pull request into main whose change is platform-sensitive
+#   (scripts/ci/cross-platform-rules.json, read by cross-platform-match.mjs):
+#   the `select` job labels it `cross-platform` and the suite runs in the same
+#   run. A label added with GITHUB_TOKEN starts no workflow, so the run cannot
+#   wait for the label's own `labeled` event; the label is what keeps the
+#   suite running on the PR's later pushes, and shows why it ran. A person who
+#   removes the label opts the PR out: `select` then never adds it back. A
+#   draft is not labelled; the label waits for `ready_for_review`;
+# - on a pull request labelled `cross-platform` by a person: when the label is
+#   added, and on every push to the PR while it carries the label;
 # - on `workflow_dispatch`, against whatever ref it is dispatched on;
 # - nightly, on the tip of each open release branch (`release/<minor>` with
 #   commits main does not have): the
@@ -35,7 +43,7 @@ on:
   push:
     branches: ["release/**"]
   pull_request:
-    types: [ opened, synchronize, reopened, labeled ]
+    types: [ opened, synchronize, reopened, ready_for_review, labeled ]
 
 permissions:
   contents: read
@@ -43,12 +51,14 @@ permissions:
 # The usual rule (CONTEXT.md): a PR's runs share a group and a new one cancels
 # the one in flight; every other event gets a group of its own. Two exceptions,
 # events that never run the suite and so must not cancel a run that does:
-# adding some OTHER label fires `labeled` too, and `opened` (below).
+# adding some OTHER label fires `labeled` too, and `opened` on a PR opened with
+# the label, which also fires `labeled` for it a second later (that run tests).
 concurrency:
   group: >-
     ${{ github.workflow }}-${{
       github.event_name == 'pull_request'
-      && github.event.action != 'opened'
+      && !(github.event.action == 'opened'
+           && contains(github.event.pull_request.labels.*.name, 'cross-platform'))
       && (github.event.action != 'labeled' || github.event.label.name == 'cross-platform')
       && github.event.pull_request.number
       || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/') && github.ref)
@@ -104,6 +114,69 @@ jobs:
             gh workflow run cross-platform-nightly.yml --repo "$REPO" --ref "$branch"
           done <<<"$branches"
 
+  # A pull request into main: whether its change is platform-sensitive.
+  select:
+    name: Platform-sensitive change?
+    # A ready PR into main that does not carry the label yet. One that does is
+    # run by the label below.
+    if: >-
+      github.event_name == 'pull_request'
+      && github.event.action != 'labeled'
+      && github.base_ref == 'main'
+      && !github.event.pull_request.draft
+      && !contains(github.event.pull_request.labels.*.name, 'cross-platform')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Match the change against the rules
+        id: match
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          gh api --paginate --slurp "repos/$GH_REPO/pulls/$PR_NUMBER/files?per_page=100" > "$RUNNER_TEMP/files.json"
+          node scripts/ci/cross-platform-match.mjs --pr-files "$RUNNER_TEMP/files.json"
+      # A person who removed the label opted this PR out; never add it back.
+      - name: Respect a person's removal of the label
+        id: decide
+        if: steps.match.outputs.match == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          removed=$(gh api --paginate "repos/$GH_REPO/issues/$PR_NUMBER/events?per_page=100" \
+            --jq '[.[] | select(.event == "unlabeled" and .label.name == "cross-platform" and .actor.type != "Bot")] | length' \
+            | awk '{ n += $1 } END { print n + 0 }')
+          if [ "$removed" -gt 0 ]; then
+            echo "A person removed the cross-platform label from this PR: not adding it back, not running."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      # Best effort: a fork's token cannot write, and the suite runs anyway.
+      - name: Label the pull request
+        if: steps.decide.outputs.run == 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: gh api "repos/$GH_REPO/issues/$PR_NUMBER/labels" -f "labels[]=cross-platform"
+
   # A push to a release branch: whether this merge's own diff is path- or
   # OS-sensitive. The suites run only when it is.
   os_sensitive:
@@ -140,20 +213,26 @@ jobs:
 
   cross_platform_test:
     name: Cross Platform Tests
-    needs: os_sensitive
-    # On a PR: only with the label, and for a `labeled` event only when the
-    # label just added is this one. Not on `opened`: a PR opened with the label
-    # also fires `labeled` for it, a second later, and the two full runs on one
-    # commit cancelled each other. (A label added without a `labeled` event
-    # would wait for the PR's next push or a re-add.)
-    # On a push to a release branch: only when the merge is sensitive. `!cancelled()`
-    # so a skipped `os_sensitive` (any other event) does not skip this job.
+    needs: [ select, os_sensitive ]
+    # On a PR: when `select` matched; for a `labeled` event only when the
+    # label just added is this one; otherwise while the PR carries the label.
+    # Not on `opened` or `ready_for_review` through the label: a PR opened with
+    # it also fires `labeled` for it, a second later, and the two full runs on
+    # one commit cancelled each other; a labelled draft made ready already ran
+    # on its last push. (A label added without a `labeled` event, as `select`
+    # adds it, waits for the PR's next push or a re-add.)
+    # On a push to a release branch: only when the merge is sensitive.
+    # `!cancelled()` so a skipped `select` or `os_sensitive` (every event but
+    # the ones it decides) does not skip this job.
     if: >-
       !cancelled() && (
       github.event_name == 'workflow_dispatch'
       || (github.event_name == 'push' && needs.os_sensitive.outputs.sensitive == 'true')
+      || (github.event_name == 'pull_request' && needs.select.outputs.run == 'true')
       || (github.event.action == 'labeled' && github.event.label.name == 'cross-platform')
-      || (github.event.action != 'labeled' && github.event.action != 'opened'
+      || (github.event_name == 'pull_request'
+          && github.event.action != 'labeled' && github.event.action != 'opened'
+          && github.event.action != 'ready_for_review'
           && contains(github.event.pull_request.labels.*.name, 'cross-platform')))
     uses: ./.github/workflows/cross-platform-tests.yml
     with:

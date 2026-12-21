@@ -1,0 +1,171 @@
+#!/usr/bin/env node
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+// Whether a pull request touches platform-sensitive code, so it should run the
+// suite on macOS and Windows before it merges (cross-platform-nightly.yml
+// labels it `cross-platform`). The rule is data, in cross-platform-rules.json:
+// a changed file that matches a path glob, or a changed line (added or
+// removed) of a code file that matches a content pattern. Each rule says which
+// release-gate failures it comes from.
+//
+//   node scripts/ci/cross-platform-match.mjs --pr-files <files.json>
+//       the GitHub "list pull request files" response (an array, or the
+//       arrays `gh api --paginate --slurp` writes)
+//   node scripts/ci/cross-platform-match.mjs --git <base> <head>
+//       the diff between two commits of the current repository
+//
+// Prints `match=true|false` and one `reason:` line per rule that matched (at
+// most one file each), and appends `match=` to $GITHUB_OUTPUT when it is set.
+
+import { execFileSync } from "node:child_process";
+import { appendFileSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const RULES_FILE = join(
+  dirname(fileURLToPath(import.meta.url)),
+  "cross-platform-rules.json",
+);
+
+/** Reads the rule file. */
+export function loadRules(file = RULES_FILE) {
+  return JSON.parse(readFileSync(file, "utf8"));
+}
+
+/**
+ * A glob as a regular expression over a repository path (always "/"):
+ * `**` crosses directories, `*` and `?` do not, `{a,b}` is a choice. A
+ * pattern with no "/" matches at the top level only, as in .gitignore's
+ * anchored form.
+ */
+export function globToRegExp(glob) {
+  let re = "";
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i];
+    if (c === "*" && glob[i + 1] === "*") {
+      // "**/" is zero or more directories; a trailing "**" is anything.
+      if (glob[i + 2] === "/") {
+        re += "(?:.*/)?";
+        i += 2;
+      } else {
+        re += ".*";
+        i += 1;
+      }
+    } else if (c === "*") re += "[^/]*";
+    else if (c === "?") re += "[^/]";
+    else if (c === "{") {
+      const end = glob.indexOf("}", i);
+      const choices = glob.slice(i + 1, end).split(",");
+      re += `(?:${choices.map(escape).join("|")})`;
+      i = end;
+    } else re += escape(c);
+  }
+  return new RegExp(`^${re}$`);
+}
+
+function escape(text) {
+  return text.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+}
+
+function compile(rules) {
+  return {
+    code: rules.codeFiles.map(globToRegExp),
+    ignore: rules.ignore.map(globToRegExp),
+    paths: rules.paths.map((r) => ({ ...r, re: globToRegExp(r.glob) })),
+    content: rules.content.map((r) => ({ ...r, re: new RegExp(r.pattern) })),
+  };
+}
+
+/**
+ * The changed files of a unified diff (`git diff`), each with its path, its
+ * path before a rename, and its added and removed lines.
+ */
+export function parseUnifiedDiff(diff) {
+  const files = [];
+  let file = null;
+  for (const line of diff.split("\n")) {
+    const header = line.match(/^diff --git a\/(.*) b\/(.*)$/);
+    if (header) {
+      file = { path: header[2], previousPath: header[1], lines: [] };
+      if (file.previousPath === file.path) delete file.previousPath;
+      files.push(file);
+    } else if (!file || line.startsWith("+++ ") || line.startsWith("--- "))
+      continue;
+    else if (line.startsWith("+") || line.startsWith("-"))
+      file.lines.push(line.slice(1));
+  }
+  return files;
+}
+
+/** The files of GitHub's "list pull request files" response, as parseUnifiedDiff gives them. */
+export function fromPullRequestFiles(entries) {
+  return entries.flat().map((e) => ({
+    path: e.filename,
+    ...(e.previous_filename ? { previousPath: e.previous_filename } : {}),
+    lines: (e.patch ?? "")
+      .split("\n")
+      .filter((l) => /^[+-]/.test(l))
+      .map((l) => l.slice(1)),
+  }));
+}
+
+/**
+ * Whether the change is platform-sensitive, and why: one reason per rule that
+ * matched, naming the first file it matched in.
+ */
+export function match(files, rules = loadRules()) {
+  const r = compile(rules);
+  const reasons = new Map();
+  const note = (rule, file, line) => {
+    const key = rule.glob ?? rule.pattern;
+    if (!reasons.has(key))
+      reasons.set(key, {
+        rule: key,
+        why: rule.why,
+        file,
+        ...(line === undefined ? {} : { line: line.trim().slice(0, 160) }),
+      });
+  };
+  for (const f of files) {
+    for (const path of [f.path, f.previousPath].filter(Boolean)) {
+      if (r.ignore.some((re) => re.test(path))) continue;
+      for (const rule of r.paths) if (rule.re.test(path)) note(rule, path);
+    }
+    if (!r.code.some((re) => re.test(f.path))) continue;
+    for (const line of f.lines)
+      for (const rule of r.content)
+        if (rule.re.test(line)) note(rule, f.path, line);
+  }
+  return { match: reasons.size > 0, reasons: [...reasons.values()] };
+}
+
+function main(argv) {
+  let files;
+  if (argv[0] === "--pr-files" && argv[1])
+    files = fromPullRequestFiles(JSON.parse(readFileSync(argv[1], "utf8")));
+  else if (argv[0] === "--git" && argv[1] && argv[2])
+    files = parseUnifiedDiff(
+      execFileSync("git", ["diff", "--no-color", argv[1], argv[2]], {
+        encoding: "utf8",
+        maxBuffer: 1 << 30,
+      }),
+    );
+  else {
+    console.error(
+      "usage: cross-platform-match.mjs --pr-files <files.json> | --git <base> <head>",
+    );
+    process.exit(2);
+  }
+  const result = match(files);
+  console.log(`match=${result.match}`);
+  for (const reason of result.reasons)
+    console.log(
+      `reason: ${reason.rule} in ${reason.file}${reason.line ? `: ${reason.line}` : ""}`,
+    );
+  if (process.env.GITHUB_OUTPUT)
+    appendFileSync(process.env.GITHUB_OUTPUT, `match=${result.match}\n`);
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1])
+  main(process.argv.slice(2));
