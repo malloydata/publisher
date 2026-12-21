@@ -202,10 +202,12 @@ type Fixture = {
   behindBy?: number;
   /** The files the base's commits the head lacks touch (compare head...base); null: the read fails. */
   lackedFiles?: string[] | null;
+  /** The PR's changed_files count (default: the files listed). */
+  changedFiles?: number;
   /** The cross-platform matcher's file read exits with this status. */
   matchStatus?: number;
   /** PLATFORM_CHECK runs by commit sha: [id, status, conclusion]. */
-  platform?: Record<string, [string, string, string][]>;
+  platform?: Record<string, ([string, string, string] | [string, string, string, string])[]>;
 };
 
 /** A fake gh answering from recorded JSON; records every call and the merge calls. */
@@ -328,6 +330,7 @@ function fakeGh(fx: Fixture, headSequence?: string[]) {
     if (fields === "reviews,comments") return out({ reviews: fx.reviews ?? [], comments: fx.comments ?? [] });
     if (fields === "comments") return out({ comments: fx.comments ?? [] });
     if (fields === "labels") return out({ labels: (fx.labels ?? []).map((name) => ({ name })) });
+    if (fields === "changedFiles") return out({ changedFiles: fx.changedFiles ?? (fx.files ?? []).length });
     throw new Error(`unexpected gh ${args.join(" ")}`);
   };
   return { gh, merges, calls, dispatches };
@@ -1595,6 +1598,32 @@ describe("a PR into main labelled cross-platform", () => {
     expect(plain.dispatches).toEqual([]);
   });
 
+  it("times out a platform run queued past the limit, counted from the dispatch", async () => {
+    let rounds = 0;
+    const r = await run({ ...labelled }, {
+      waitTimeout: 60,
+      afterSleep: (fx) => {
+        rounds++;
+        // Queued a minute before the dispatch: the later of the two counts.
+        if (rounds === 2) fx.platform = { [HEAD]: [["5", "queued", "", new Date(T0 - 60_000).toISOString()]] };
+      },
+    });
+    expect(r.dispatches).toHaveLength(1);
+    expect(r.result.timedOut).toEqual([7]);
+    expect(r.lines).toContain(`queued at ${HEAD.slice(0, 10)}, 1 minutes after it was queued`);
+    // Not before the limit, from the dispatch at T0.
+    expect(r.sleeps.reduce((a, b) => a + b, 0)).toBeGreaterThan(60_000);
+  });
+
+  it("times out a queued run it did not dispatch, counted from its queueing", async () => {
+    const r = await run(
+      { ...labelled, platform: { [HEAD]: [["5", "queued", "", new Date(T0).toISOString()]] } },
+      { waitTimeout: 60, afterSleep: () => {} },
+    );
+    expect(r.dispatches).toEqual([]);
+    expect(r.result.timedOut).toEqual([7]);
+  });
+
   it("does not time out a platform run in progress", async () => {
     let rounds = 0;
     const r = await run({ ...labelled }, {
@@ -1622,6 +1651,13 @@ describe("a PR into main whose diff the cross-platform rule matches", () => {
     expect(r.merges).toEqual([]);
     expect(r.result.held).toEqual([7]);
     expect(r.lines).toContain("could not run the cross-platform matcher on the PR's diff (rules file unreadable); refused");
+  });
+
+  it("counts a file list GitHub cut short as a match", async () => {
+    const r = await run({ checks: pass, files: ["README.md"], changedFiles: 3500 }, { dryRun: true });
+    expect(r.merges).toEqual([]);
+    expect(r.lines).toContain("file list cut short in 1 of 3500 files listed");
+    expect(r.lines).toContain(`no Cross Platform Tests / Platform: (macOS, Windows) at ${HEAD.slice(0, 10)}`);
   });
 
   it("refuses the merge when the diff cannot be read", async () => {

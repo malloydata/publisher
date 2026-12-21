@@ -765,6 +765,15 @@ function defaultPlatformMatch({ gh, pr }) {
   if (listed.status !== 0) throw new Error(`gh exited ${listed.status} listing its files`);
   const entries = listed.stdout.split("\n").filter(Boolean).map((l) => JSON.parse(l));
   if (!entries.length) throw new Error("GitHub listed no changed files");
+  // GitHub lists at most PR_FILE_LIMIT files: a list cut short could hide a
+  // match, so it counts as one (fails closed).
+  const { changedFiles } = view(gh, pr, "changedFiles");
+  if (entries.length >= PR_FILE_LIMIT || !(changedFiles <= entries.length)) {
+    return {
+      match: true,
+      reasons: [{ rule: "file list cut short", file: `${entries.length} of ${changedFiles} files listed` }],
+    };
+  }
   return platformRuleMatch(fromPullRequestFiles(entries));
 }
 
@@ -794,6 +803,12 @@ function platformDecision({ gh, pinned, now, why: flagged }) {
     };
   }
   if (v === "pending") {
+    // Queued and never started: timed out like a required check's queued run (mergeWhenGreen).
+    const live = rows.filter((x) => x.status !== "completed");
+    if (live.length && live.every((x) => x.status !== "in_progress")) {
+      const queuedAt = Math.min(...live.map((x) => Date.parse(x.startedAt)).filter(Number.isFinite));
+      return { action: "wait", platform: true, queuedAt, why: `${flagged}: ${PLATFORM_CHECK} queued at ${short}` };
+    }
     return { action: "wait", platform: true, why: `${flagged}: ${PLATFORM_CHECK} running at ${short}` };
   }
   if (now.isCrossRepository) {
@@ -1279,8 +1294,16 @@ export async function mergeWhenGreen({
       }
       // Timed from the dispatch, and only while no run has started: a run in
       // progress is waited for, as liveRuns waits for a required check's run.
-      if (d.action === "wait" && d.dispatch && dispatched.has(pr) && now() - dispatched.get(pr) > waitTimeout * 1000) {
-        d = { action: "timeout", why: `${d.why}, ${waitTimeout / 60} minutes after the dispatch` };
+      // A queued run that never starts is timed from the later of its queueing
+      // and the dispatch, the same limit.
+      const queuedSince = d.queuedAt === undefined
+        ? []
+        : [dispatched.get(pr), d.queuedAt].filter(Number.isFinite);
+      const platformSince = d.dispatch
+        ? dispatched.get(pr)
+        : queuedSince.length ? Math.max(...queuedSince) : undefined;
+      if (d.action === "wait" && platformSince !== undefined && now() - platformSince > waitTimeout * 1000) {
+        d = { action: "timeout", why: `${d.why}, ${waitTimeout / 60} minutes after ${d.dispatch ? "the dispatch" : "it was queued"}` };
         log(`${pr} timed out: ${d.why}`);
         result.timedOut.push(pr);
         continue;
