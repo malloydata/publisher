@@ -146,12 +146,12 @@ jobs:
           if-no-files-found: ignore
 
   linux_server_unit:
-    name: "Linux: server unit (${{ matrix.shard }}/2)"
+    name: "Linux: server unit (${{ matrix.shard }}/4)"
     if: inputs.linux && !inputs.skip_tests
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
@@ -171,7 +171,7 @@ jobs:
           quarantined=$(bun scripts/ci/quarantine.mjs ignore-args)
           # shellcheck disable=SC2086 # $quarantined is spliced unquoted on purpose: one --path-ignore-patterns per listed file (quarantine.mjs checks each path is safe to split)
           bun run --cwd packages/server test:coverage --serial $quarantined \
-            --shard=${{ matrix.shard }}/2 \
+            --shard=${{ matrix.shard }}/4 \
             --timings="$RUNNER_TEMP/shard-timings.json" --update-timings \
             --reporter=junit --reporter-outfile="$RUNNER_TEMP/junit/unit.xml"
         shell: bash

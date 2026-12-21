@@ -8,8 +8,9 @@ import path from "node:path";
 // CI for release branches (docs/release-process.md, "What runs where"): a PR
 // into release/<minor> runs no CI (its independent reviewer's clean local run
 // stands in, and DCO is a GitHub App), while every push to release/<minor>, one
-// per merge, runs what a push to main runs plus the Playwright suite and is
-// never cancelled, so the branch watcher can map a red run to its merge. The
+// per merge, runs what a push to main runs plus the Playwright suite and the
+// path-filtered suites, and is never cancelled, so the branch watcher can map a
+// red run to its merge. The
 // nightly macOS and Windows suites run on each open release branch's tip.
 
 const WORKFLOWS = path.resolve(
@@ -43,6 +44,13 @@ const BRANCH_RUNS = [
   "security-scan.yml",
   "image-scan.yml",
 ];
+// The path-filtered suites that run on a release branch's push in place of its PRs.
+const PATH_FILTERED_BRANCH_RUNS = [
+  "connection-integration-tests.yml",
+  "main-thread-regression.yml",
+  "skills-npm.yml",
+  "store-migrations.yml",
+];
 const doc = (file: string) =>
   Bun.YAML.parse(readFileSync(path.join(WORKFLOWS, file), "utf8")) as {
     concurrency?: { group: string; "cancel-in-progress": string | boolean };
@@ -63,8 +71,7 @@ describe("release branch CI", () => {
 
   // What still reaches a PR into a release branch is advisory: no merge waits
   // on it (merge-when-green.mjs reads only DCO there). The Release check is a
-  // title lint; the rest are path-filtered suites that run on no push to a
-  // release branch, so dropping them from the PR would drop them altogether.
+  // title lint; the platform suites run there only with their label.
   it("only the advisory workflows reach a PR into a release branch", () => {
     const reached = readdirSync(WORKFLOWS)
       .filter((f) => /\.ya?ml$/.test(f))
@@ -72,17 +79,38 @@ describe("release branch CI", () => {
       .sort();
     expect(reached).toEqual([
       "actionlint.yml",
-      "connection-integration-tests.yml",
       "cross-platform-nightly.yml",
-      "main-thread-regression.yml",
       "release-check.yml",
-      "skills-npm.yml",
-      "store-migrations.yml",
-      "warehouse-conformance.yml",
     ]);
   });
 
-  it.each([...BRANCH_RUNS, "cross-platform-nightly.yml"])(
+  // The path-filtered suites run on the branch's push instead, where the branch
+  // watcher reads them and a red holds the branch's merges (a red behind newer
+  // merges that never ran the suite is held too: branch-watch.mjs,
+  // stickyFailures). The bisect dispatches the workflow, so each takes
+  // workflow_dispatch. Warehouse conformance holds warehouse secrets and runs
+  // long: the release gate covers it, and it runs on neither.
+  it.each(PATH_FILTERED_BRANCH_RUNS)(
+    "%s runs on a release branch's push, on the PR's paths, and the bisect can dispatch it",
+    (file) => {
+      const o = on(file) as Record<string, { paths?: string[] } | null>;
+      expect(reaches(o.push as Trigger, "release/**")).toBe(true);
+      expect(o.push!.paths).toEqual(o.pull_request!.paths);
+      expect("workflow_dispatch" in o).toBe(true);
+    },
+  );
+
+  it("runs warehouse conformance on no release-branch push or PR", () => {
+    const o = on("warehouse-conformance.yml");
+    expect(reaches(o.push, "release/**")).toBe(false);
+    expect(reaches(o.pull_request, "release/**")).toBe(false);
+  });
+
+  it.each([
+    ...BRANCH_RUNS,
+    ...PATH_FILTERED_BRANCH_RUNS,
+    "cross-platform-nightly.yml",
+  ])(
     "%s coalesces a release branch's push runs into one group per branch",
     (file) => {
       // One running run and the newest waiting push: every merge is covered by a run.
@@ -92,7 +120,7 @@ describe("release branch CI", () => {
     },
   );
 
-  it.each(BRANCH_RUNS)("%s never cancels a run on a release branch", (file) => {
+  it.each([...BRANCH_RUNS, ...PATH_FILTERED_BRANCH_RUNS])("%s never cancels a run on a release branch", (file) => {
     const c = doc(file).concurrency!;
     // Cancelling is only for a pull request, or a push to main.
     expect(String(c["cancel-in-progress"])).not.toContain("release/");

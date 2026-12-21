@@ -13,8 +13,11 @@
 // last run, so a merge need not have a run of its own. The watcher walks the
 // branch's first-parent history from the tip (each PR's squash and each
 // sync merge is one commit there) and reads each commit's checks; a
-// cancelled or skipped check is no verdict. The newest commit whose checks
-// finished decides the state:
+// cancelled or skipped check is no verdict. A failed check of a workflow
+// whose newest run on the branch failed is held against each newer merge that
+// did not run it (a path-filtered suite: connection integration, main thread,
+// store migrations, skills), until it reports again. The newest commit whose
+// checks finished decides the state:
 //
 //   green    every check on it passed;
 //   red      one failed (a failed check being re-run still counts as failed).
@@ -99,6 +102,9 @@ export const IGNORED = [/coderabbit/i, /\(not required\)/i];
 
 /** Check conclusions that are no verdict: a coalesced run dropped, a job not run. */
 const NO_VERDICT = new Set(["cancelled", "skipped"]);
+
+/** Workflow-run conclusions that are not a failure. */
+const PASSED_RUN = new Set(["success", "neutral"]);
 
 export const EXIT = { green: 0, red: 1, pending: 2, error: 3 };
 
@@ -226,6 +232,28 @@ export function branchApi(gh = defaultGh) {
           )
           .map((s) => ({ ...fromStatus(s), done: s.updated_at ?? "" })),
       ];
+    },
+    // Each workflow whose newest finished run on the branch (a push or a
+    // dispatch; a cancelled or skipped run is no verdict) failed: `{ sha, run }`.
+    // A path-filtered workflow runs only on the merges that touch its paths, so
+    // its red can sit behind newer merges that never ran it (stickyFailures).
+    failedRuns(branch) {
+      const newest = new Map();
+      for (const r of lines(
+        gh([
+          "api",
+          `repos/{owner}/{repo}/actions/runs?branch=${encodeURIComponent(branch)}&per_page=100`,
+          "--jq",
+          ".workflow_runs[] | {workflow: .workflow_id, sha: .head_sha, run: .id, event, status, conclusion} | tojson",
+        ]),
+      )) {
+        if (!["push", "workflow_dispatch"].includes(r.event)) continue;
+        if (r.status !== "completed" || NO_VERDICT.has(r.conclusion)) continue;
+        if (!newest.has(r.workflow)) newest.set(r.workflow, r);
+      }
+      return [...newest.values()]
+        .filter((r) => !PASSED_RUN.has(r.conclusion))
+        .map((r) => ({ sha: r.sha, run: String(r.run) }));
     },
     // Workflow runs not finished for a commit, including one queued behind a
     // coalesced run, which has no check run yet.
@@ -391,6 +419,40 @@ function settled(history) {
   return s.state === "green" || (s.state === "red" && s.bounded);
 }
 
+/**
+ * Holds a failed check of a path-filtered workflow against the newer merges
+ * that never ran it. `sticky` is each workflow whose newest finished run on the
+ * branch failed (`branchApi().failedRuns`): its failed checks on that run's
+ * commit are copied, marked `carried`, onto every newer commit that has checks
+ * of its own and no check of the same name, so a merge green on `build` alone
+ * does not read as green while connection integration, say, is still red at
+ * its tip. A newer report of the name ends the carry. Pure.
+ */
+export function stickyFailures(history, sticky) {
+  const runs = new Set(sticky.map((r) => String(r.run)));
+  if (!runs.size) return history;
+  const out = history.slice();
+  let held = [];
+  for (let j = out.length - 1; j >= 0; j--) {
+    const e = out[j];
+    const own = kept(e);
+    const names = new Set(own.map((c) => c.name));
+    if (own.length && held.length) {
+      const add = held
+        .filter((c) => !names.has(c.name))
+        .map((c) => ({ ...c, carried: true }));
+      if (add.length) out[j] = { ...e, checks: [...(e.checks ?? []), ...add] };
+    }
+    held = held.filter((c) => !names.has(c.name));
+    held.push(
+      ...own.filter(
+        (c) => runs.has(runOf(c.url) ?? "") && stateOfCheck(c) === "fail",
+      ),
+    );
+  }
+  return out;
+}
+
 /** Reads and assesses `branch` now. */
 export function branchState({
   branch,
@@ -398,12 +460,17 @@ export function branchState({
   depth = 20,
   now = Date.now(),
 }) {
-  const history = [];
+  const sticky = api.failedRuns?.(branch) ?? [];
+  const unseen = new Set(sticky.map((r) => r.sha));
+  let history = [];
   for (const c of api.firstParents(branch, depth)) {
     history.push({ ...c, checks: api.checks(c.sha) });
-    // Past the bound nothing older can be the culprit.
-    if (settled(history)) break;
+    unseen.delete(c.sha);
+    // Past the bound nothing older can be the culprit, once every red a
+    // newer merge may hide is in reach.
+    if (!unseen.size && settled(stickyFailures(history, sticky))) break;
   }
+  history = stickyFailures(history, sticky);
   const s = assess(history, now);
   // A run queued behind a coalesced run has no check yet: read the commits
   // after the culprit's workflow runs, so a fix in one defers the revert.

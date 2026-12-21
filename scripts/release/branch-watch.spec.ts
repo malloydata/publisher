@@ -24,6 +24,7 @@ import {
   prOf,
   RED_PAUSE_HOURS,
   report,
+  stickyFailures,
   watchBranch,
   withFirstFailure,
 } from "./branch-watch.mjs";
@@ -235,6 +236,132 @@ describe("branchState", () => {
     expect(
       branchState({ branch: "release/0.29", api: a, now: NOW }).state,
     ).toBe("green");
+  });
+  it("holds a path-filtered suite's red against the newer merges that never ran it", () => {
+    const C = "Connection Integration Tests";
+    const conn = (done: string): Check => ({
+      ...bad(done, C),
+      url: "https://github.com/o/r/actions/runs/77/job/1",
+    });
+    const rows: [string, string, Check[]][] = [
+      ["c3", "feat: c (#3)", [ok()]],
+      ["c2", "feat: b (#2)", [ok()]],
+      ["c1", "feat: a (#1)", [ok(), conn("2026-12-20T19:00:00Z")]],
+      ["c0", "feat: z (#0)", [ok(), ok(C)]],
+    ];
+    // Without the runs, the newest commit decides: green, read no further.
+    const plain = api(rows);
+    expect(
+      branchState({ branch: "release/0.29", api: plain, now: NOW }),
+    ).toMatchObject({ state: "green", at: "c3" });
+    expect(plain.read).toEqual(["c3"]);
+    // Its workflow's newest run on the branch failed at c1: red, culprit c1.
+    const held = {
+      ...api(rows),
+      failedRuns: () => [{ sha: "c1", run: "77" }],
+    };
+    const s = branchState({ branch: "release/0.29", api: held, now: NOW });
+    expect(s).toMatchObject({
+      state: "red",
+      failingAt: "c3",
+      checks: [C],
+      bounded: true,
+      culprit: { sha: "c1" },
+    });
+    expect(held.read).toEqual(["c3", "c2", "c1", "c0"]);
+    // A run of it that passed on a newer merge ends the hold.
+    const cleared = api([["c4", "fix: d (#4)", [ok(), ok(C)]], ...rows]);
+    expect(
+      branchState({
+        branch: "release/0.29",
+        api: { ...cleared, failedRuns: () => [] },
+        now: NOW,
+      }).state,
+    ).toBe("green");
+    // A commit with no checks of its own carries nothing; a check of the
+    // failing run's own name on a newer commit replaces the carry.
+    expect(
+      stickyFailures(
+        [
+          { sha: "c3", checks: [] },
+          { sha: "c2", checks: [ok(C)] },
+          { sha: "c1", checks: [conn("2026-12-20T19:00:00Z")] },
+        ],
+        [{ sha: "c1", run: "77" }],
+      ).map((e: { checks: Check[] }) => e.checks.map((c) => c.state)),
+    ).toEqual([[], ["pass"], ["fail"]]);
+  });
+  it("reads each workflow's newest finished push or dispatch run on the branch", () => {
+    const runs = [
+      {
+        workflow: 1,
+        sha: "c3",
+        run: 9,
+        event: "push",
+        status: "in_progress",
+        conclusion: null,
+      },
+      {
+        workflow: 1,
+        sha: "c2",
+        run: 8,
+        event: "push",
+        status: "completed",
+        conclusion: "cancelled",
+      },
+      {
+        workflow: 1,
+        sha: "c1",
+        run: 7,
+        event: "push",
+        status: "completed",
+        conclusion: "failure",
+      },
+      {
+        workflow: 2,
+        sha: "c3",
+        run: 6,
+        event: "pull_request",
+        status: "completed",
+        conclusion: "failure",
+      },
+      {
+        workflow: 2,
+        sha: "c2",
+        run: 5,
+        event: "workflow_dispatch",
+        status: "completed",
+        conclusion: "success",
+      },
+      {
+        workflow: 2,
+        sha: "c1",
+        run: 4,
+        event: "push",
+        status: "completed",
+        conclusion: "failure",
+      },
+      {
+        workflow: 3,
+        sha: "c0",
+        run: 3,
+        event: "push",
+        status: "completed",
+        conclusion: "timed_out",
+      },
+    ];
+    const calls: string[] = [];
+    const failed = branchApi((args: string[]) => {
+      calls.push(args[1]);
+      return runs.map((r) => JSON.stringify(r)).join("\n");
+    }).failedRuns("release/0.29");
+    expect(failed).toEqual([
+      { sha: "c1", run: "7" },
+      { sha: "c0", run: "3" },
+    ]);
+    expect(calls).toEqual([
+      "repos/{owner}/{repo}/actions/runs?branch=release%2F0.29&per_page=100",
+    ]);
   });
   it("is pending with no finished run in reach", () => {
     expect(

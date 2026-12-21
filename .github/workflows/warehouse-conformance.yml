@@ -70,6 +70,9 @@ on:
         default: ""
   pull_request:
     types: [opened, synchronize, reopened, labeled]
+    # Not on a PR into a release branch, and not on its push either: it holds
+    # warehouse secrets and runs long, so the release gate covers it (#2952).
+    branches-ignore: ["release/**"]
     paths:
       - "packages/server/src/service/materialization/**"
       - "packages/server/src/service/admin/storage_table_load.spec.ts"
