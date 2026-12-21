@@ -15,18 +15,21 @@ import {
    type LoadProblem,
    registerHealthEndpoints,
    type UnrecoverableProblem,
-} from "../health";
-import { frameAncestorsMiddleware } from "../frame_ancestors";
+} from "../service/server_root/health";
+import { frameAncestorsMiddleware } from "./frame_ancestors";
 import {
    hostOriginGuard,
    isIpLiteralHost,
    isLoopbackHost,
    normalizeAllowedHost,
-} from "../host_origin_guard";
-import { httpMetricsMiddleware } from "../instrumentation";
+} from "./host_origin_guard";
+import { httpMetricsMiddleware } from "../http_metrics";
 import { logger, loggerMiddleware } from "../logger";
 import type { WatchModeController } from "../controller/watch-mode.controller";
-import { type CatalogAdmin, CatalogAdminError } from "../service/catalog_admin";
+import {
+   type CatalogAdmin,
+   CatalogAdminError,
+} from "../service/admin/catalog_admin";
 import { BadRequestError } from "../errors";
 import { parseLimitParam } from "../query_param_utils";
 import { redactSecrets, redactSecretsDeep } from "../redaction";
@@ -350,7 +353,7 @@ export function resolveAdminAllowedHosts(
 
 /**
  * The admin app; `catalogs` is null when no catalog database is configured, and
- * `watchMode` is null with serving off, which loads no environments to watch.
+ * `watchMode` is null with `role: admin`, which loads no environments to watch.
  * `metrics` serves `/metrics` when the admin listener is the process's only
  * one; in-process, the main API already serves the same registry.
  * `loadProblems` is what strict readiness fails on, and `unrecoverable` what

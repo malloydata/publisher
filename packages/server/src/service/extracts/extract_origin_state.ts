@@ -11,7 +11,8 @@
  *   whatever is bound.
  * - `origin_state`: the origin's state now. With no generation bound at the
  *   extract's current address in the manifest bound at (re)load, the
- *   extract alone is refused (its readers answer 409 `EXTRACT_REFUSED`) and
+ *   extract alone is refused (its readers answer 409 `SOURCE_REFUSED` with its
+ *   own `extract-*` finding) and
  *   the rest of the package loads. With one bound, the extract stays
  *   `bound`, keeps serving that generation with `finding` set and a package
  *   warning naming it. Its next build is never attempted when the finding
@@ -50,6 +51,10 @@ export const NEVER_AT_LOAD = [
    "extract-collation-order",
    // A package warning that names another code's refusal; never a finding.
    "extract-refused",
+   // A model-text read past what its package binds: a
+   // load error line or a statement's 400, never an extract's finding
+   // (managed_catalog_scope.ts).
+   "extract-read-out-of-scope",
 ] as const;
 
 type NeverAtLoad = (typeof NEVER_AT_LOAD)[number];
@@ -68,7 +73,8 @@ type ExtractDeclarationCode =
    | "extract-refinement-filters-output"
    | "extract-target-duplicate"
    | "extract-unknown-key"
-   | "extract-unparseable";
+   | "extract-unparseable"
+   | "storage-retired";
 
 /** Every code an extract's load may report. */
 export type ExtractLoadCode =
@@ -103,6 +109,7 @@ export const LOAD_CODE_SUBJECTS: Readonly<
    "extract-refinement-filters-output": "text",
    "extract-table-unqualified": "text",
    "extract-target-duplicate": "text",
+   "storage-retired": "text",
    "extract-unknown-key": "text",
    "extract-unparseable": "text",
 };
@@ -158,7 +165,7 @@ export type OriginStateVerdict<F extends OriginStateFinding> =
         readonly finding: F;
         readonly warning: string;
      }
-   /** Refused: readers get 409 `EXTRACT_REFUSED`. */
+   /** Refused: readers get 409 `SOURCE_REFUSED` (its own `extract-*` finding). */
    | { readonly state: "refused"; readonly finding: F };
 
 /**

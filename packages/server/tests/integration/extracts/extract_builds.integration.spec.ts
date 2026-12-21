@@ -25,6 +25,7 @@
 
 import { DuckDBInstance } from "@duckdb/node-api";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { spyOnDuckDB } from "../../../src/test_helpers/duckdb_prototype_spy";
 import { DatabricksConnection } from "@malloydata/db-databricks";
 import { PostgresConnection } from "@malloydata/db-postgres";
 import type { Connection } from "@malloydata/malloy";
@@ -36,7 +37,6 @@ import {
    expect,
    it,
    setDefaultTimeout,
-   spyOn,
 } from "bun:test";
 import type { components } from "../../../src/api";
 import type { PlannedExtract } from "../../../src/service/materialization/domain/extract_generation";
@@ -48,16 +48,14 @@ import {
 } from "../../../src/service/materialization/run/extract_catalog";
 import { isBuildConflict } from "../../../src/service/materialization/run/extract_build_errors";
 import type { ManifestEntry } from "../../../src/service/materialization/domain/types";
-import {
-   buildExtracts,
-   type ExtractBuildContext,
-} from "../../../src/service/materialization/run/extract_build";
+import { type ExtractBuildContext } from "../../../src/service/materialization/run/extract_build";
+import { buildExtracts } from "../../../src/test_helpers/extract_builds";
 import { issuePassthroughRead } from "../../../src/service/materialization/run/materialization_build_session";
 import {
    connectionConfigOf,
    recordConnectionType,
-} from "../../../src/service/connection_type";
-import { ORIGIN_STREAMS } from "../../../src/service/extracts/staged_origin_read";
+} from "../../../src/service/connections/connection_type";
+import { ORIGIN_STREAMS } from "../../../src/service/materialization/run/staged_origin_read";
 import { databricksExactSelect } from "../../../src/service/materialization/run/databricks_origin_read";
 import { describeExtractColumns } from "../../../src/service/extracts/describe_extract";
 import { tempDir } from "../../harness/spawn_server";
@@ -210,12 +208,12 @@ describe.skipIf(!url)("extract builds", () => {
             ? base.physicalTableName
             : `${p.address}__g${generation}`,
          destination: "credible",
+         generation,
          extract: {
-            generation,
             ...(base
                ? {
                     mode: "incremental" as const,
-                    base: { generation: base.extract!.generation, entry: base },
+                    base: { generation: base.generation!, entry: base },
                  }
                : {}),
             ...(options.upstreams ? { upstreams: options.upstreams } : {}),
@@ -253,12 +251,13 @@ describe.skipIf(!url)("extract builds", () => {
    let restoreSettings: (() => void) | undefined;
 
    beforeAll(async () => {
-      // The races below hold two builds of one database open at once, each
-      // with its attach's session reserved from the build lane. At the
-      // default cap of 5 that lane's ceiling is 1 and the second would wait
-      // out sessions.waitMs; at 10 it is 3.
+      // The races below hold two builds of one connection open at once, and
+      // each federated build reserves two slots of its source connection's
+      // build pool (its attach and its own statement). At the default pool
+      // of 2 the second would wait for the first, which waits at the read
+      // barrier for the second; at 4 both reach it.
       restoreSettings = installSettings({
-         env: { PUBLISHER_SESSIONS_PER_DATABASE: "10" },
+         env: { PUBLISHER_SESSIONS_BUILD_POOL_SIZE: "4" },
       }).restore;
       const parsed = new URL(url!);
       pg = {
@@ -318,6 +317,7 @@ describe.skipIf(!url)("extract builds", () => {
             getEnvironmentPath: () => root.dir,
          },
          managedSchemas: async () => new Set(["main"]),
+         owner: "env/pkg",
       };
    });
 
@@ -422,10 +422,10 @@ describe.skipIf(!url)("extract builds", () => {
          physicalTableName: `${p.address}__g1`,
          destination: "credible",
          rowCount: 2,
+         generation: 1,
          extract: {
             target: "credible.full",
             address: p.address,
-            generation: 1,
          },
       });
       // A full generation names its snapshot too: the tagged commit.
@@ -475,8 +475,8 @@ describe.skipIf(!url)("extract builds", () => {
       expect(g2.failure).toBeUndefined();
       expect(g2.entry).toMatchObject({
          physicalTableName: `${p.address}__g1`,
+         generation: 2,
          extract: {
-            generation: 2,
             base: { generation: 1 },
             watermark: expect.stringContaining("2026-01-06"),
          },
@@ -540,9 +540,9 @@ describe.skipIf(!url)("extract builds", () => {
       const missing = await build(p, 2, {
          ...g1,
          physicalTableName: `${p.address}__g1`,
+         generation: 1,
          extract: {
             ...g1.extract!,
-            generation: 1,
          },
       });
       expect(missing.failure).toBeUndefined();
@@ -904,10 +904,7 @@ describe.skipIf(!url)("extract builds", () => {
       // The losing COMMIT fails as DuckLake's snapshot-id retries end: a
       // duplicate key, not "Transaction conflict".
       const original = DuckDBConnection.prototype.runSQL;
-      const spy = spyOn(
-         DuckDBConnection.prototype,
-         "runSQL",
-      ).mockImplementation(async function (
+      const spy = spyOnDuckDB("runSQL").mockImplementation(async function (
          this: DuckDBConnection,
          sql: string,
          ...rest: never[]
@@ -960,10 +957,7 @@ describe.skipIf(!url)("extract builds", () => {
       // same number).
       let armed = false;
       const original = DuckDBConnection.prototype.runSQL;
-      const spy = spyOn(
-         DuckDBConnection.prototype,
-         "runSQL",
-      ).mockImplementation(async function (
+      const spy = spyOnDuckDB("runSQL").mockImplementation(async function (
          this: DuckDBConnection,
          sql: string,
          ...rest: never[]
@@ -1061,7 +1055,7 @@ describe.skipIf(!url)("extract builds", () => {
       expect(await idsAt(`${pb.address}__g1`)).toEqual([1, 2, 3]);
    });
 
-   it("builds a chained extract from its upstream's generation, full and then incremental", async () => {
+   it("builds a chained extract from its upstream's generation, in full even when asked for incremental", async () => {
       const up = planned("up", { incremental: { watermark: "updated_at" } });
       const down = planned("down", {
          originConnection: "credible",
@@ -1079,14 +1073,16 @@ describe.skipIf(!url)("extract builds", () => {
             materializedTableId: "d1",
             physicalTableName: `${down.address}__g1`,
             destination: "credible",
-            extract: { generation: 1 },
+            generation: 1,
+            extract: {},
          },
          {
             sourceEntityId: up.sourceEntityId,
             materializedTableId: "u1",
             physicalTableName: `${up.address}__g1`,
             destination: "credible",
-            extract: { generation: 1 },
+            generation: 1,
+            extract: {},
          },
       ];
       const checked = checkExtractInstructions(instructions, all);
@@ -1100,8 +1096,9 @@ describe.skipIf(!url)("extract builds", () => {
       ]);
       expect(downEntry.dataAsOf).toBe(upEntry.dataAsOf);
       expect(await idsAt(`${down.address}__g1`)).toEqual([1, 2]);
-      // The upstream gains a row as generation 2; the downstream extends
-      // its own head from it, reading generation 2 as the host echoes it.
+      // The upstream gains a row as generation 2; the downstream, asked to
+      // extend its head, builds generation 2 in full instead (a chained
+      // extract never extends), reading generation 2 as the host echoes it.
       await origin.runSQL(
          "INSERT INTO public.up VALUES (3, '2026-01-03', 3.30)",
       );
@@ -1115,9 +1112,17 @@ describe.skipIf(!url)("extract builds", () => {
       expect(down2.entry.extract?.upstreams).toEqual([
          { kind: "extract", target: "credible.up", generation: 2 },
       ]);
+      expect(down2.entry.physicalTableName).toBe(`${down.address}__g2`);
+      expect(down2.entry.extract?.base).toBeUndefined();
+      // It equals its upstream's generation 2.
+      const upRows = await idsAt(
+         `${up.address}__g1`,
+         up2.entry.extract!.snapshot!,
+      );
+      expect(upRows).toEqual([1, 2, 3]);
       expect(
-         await idsAt(`${down.address}__g1`, down2.entry.extract!.snapshot!),
-      ).toEqual([1, 2, 3]);
+         await idsAt(`${down.address}__g2`, down2.entry.extract!.snapshot!),
+      ).toEqual(upRows);
       // A full generation read from the upstream's generation 1 reads it at
       // its own snapshot, never its table's head, which generation 2 moved.
       const down3 = await build(down, 3, undefined, {
@@ -1668,7 +1673,8 @@ describe.skipIf(!url)("extract builds", () => {
                   expect(g2.failure).toBeUndefined();
                   expect(g2.entry).toMatchObject({
                      physicalTableName: `${p.address}__g1`,
-                     extract: { generation: 2, base: { generation: 1 } },
+                     generation: 2,
+                     extract: { base: { generation: 1 } },
                   });
                   const rows = await lake([
                      "SET TimeZone = 'UTC'",

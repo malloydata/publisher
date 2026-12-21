@@ -16,9 +16,8 @@ import { tempBuildPlanPackages } from "../../../test_helpers/incremental_test_ha
 import {
    rollupPlansIn,
    sourcesIn,
-   targetsIn,
 } from "../../../test_helpers/materialization_test_fixtures";
-import { computeSourceEntityId } from "../plan/addressing";
+import { plannedAddressOf } from "../plan/addressing";
 import { compilePackageBuildPlan } from "../plan/build_plan_compile";
 import type { MaterializePlan, RollupVariantPlan } from "../domain/table_plans";
 import {
@@ -114,11 +113,7 @@ async function scenario(model: string) {
       | undefined;
    const source = sourcesIn(compiled)[rollupID ?? ""];
    const address = source
-      ? computeSourceEntityId(
-           source,
-           compiled.connectionDigests,
-           targetsIn(compiled)?.[rollupID ?? ""],
-        )
+      ? plannedAddressOf(compiled, source.sourceID, source)
       : "";
    const environment = {
       getApiConnection: () => ({ name: "duckdb", type: "duckdb" }),
@@ -134,6 +129,7 @@ async function scenario(model: string) {
    const instruction = {
       sourceEntityId: address,
       materializedTableId: "mt-rollup",
+      generation: 1,
       physicalTableName: "crew_rollup_t",
       realization: "COPY",
    } as BuildInstruction;
@@ -521,7 +517,7 @@ describe("the joined source's own primary key check, on a build", () => {
 
 /** `crew`'s rows are a persisted source's: the rollup's build reads its table. */
 const STACKED = `##! experimental { persistence }
-#@ persist name="crew_p"
+#(materialize) name="crew_p"
 source: crew_base is duckdb.table('crew_src') -> { select: * }
 
 source: crew is crew_base extend {
@@ -555,10 +551,10 @@ describe("a database rollup over a base that is itself stored", () => {
          // A join_one is keyed on its grain, so a check is planned.
          expect(rollup.keyCheck?.keyColumn).toBe("flight_id");
          const addressOf = (id: string) =>
-            computeSourceEntityId(
+            plannedAddressOf(
+               compiled,
+               compiled.tables[id]!.source.sourceID,
                compiled.tables[id]!.source,
-               compiled.connectionDigests,
-               compiled.tables[id]?.target,
             );
          const baseID = Object.keys(compiled.tables).find((id) =>
             id.startsWith("crew_base@"),
@@ -567,6 +563,7 @@ describe("a database rollup over a base that is itself stored", () => {
             ({
                sourceEntityId: addressOf(id),
                materializedTableId: `mt-${table}`,
+               generation: 1,
                physicalTableName: table,
                realization: "COPY",
             }) as BuildInstruction;
@@ -718,7 +715,7 @@ describe("a key check, bound for serving", () => {
       expect(
          materialization.verdicts.tableCatalog().bound.a?.keyUniqueness,
       ).toEqual({ keyColumn: "k", unique: true });
-      materialization.forgetKeyUniqueness(["a", "b"]);
+      materialization.binding.forgetKeyUniqueness(["a", "b"]);
       const forgotten = () => {
          const bound = materialization.verdicts.tableCatalog().bound;
          // The passed check leaves the contract too, so no bind reads it back.
@@ -774,7 +771,7 @@ describe("a key check, bound for serving", () => {
       expect(warnings[0].message).toContain("`flight_id` more than once");
       // A run about to rewrite the table keeps the repeat, and the warning:
       // only a passed check is forgotten.
-      materialization.forgetKeyUniqueness(["a"]);
+      materialization.binding.forgetKeyUniqueness(["a"]);
       expect(
          materialization.repeatedJoinOneKeyWarnings().map((w) => w.subject),
       ).toEqual(["crew"]);

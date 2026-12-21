@@ -17,16 +17,14 @@ import { pathToFileURL } from "url";
 import {
    PackageLoadPool,
    __setPackageLoadPoolForTests,
-} from "../../../package_load/package_load_pool";
+} from "../../package/load/package_load_pool";
 import { installSettings } from "../../../test_helpers/settings_env";
 import { writeTempPackage } from "../../../test_helpers/temp_package";
-import { Package } from "../../package";
-import { materializeRefusalFinding } from "./materialize_plan";
-import {
-   persistedQueryRefusalFinding,
-   persistedViewRefusalFinding,
-} from "./persisted_view";
-import { rollupRefusalFinding } from "./rollup_plan";
+import { Package } from "../../package/package";
+import { materializeRefusal } from "./materialize_plan";
+import { queryRefusal, viewRefusal } from "./persisted_view";
+import { refusalFinding } from "./refusal";
+import { rollupReadsGivenRefusal } from "./rollup_plan";
 
 const ROWS = `duckdb.sql("select * from (values (1,'east','A',10.0),(2,'west','B',20.0)) as t(id, region, category, amount)")`;
 
@@ -39,14 +37,14 @@ source: baked is ${ROWS} -> { where: region = $REGION; select: * } extend {
 }
 
 source: viewed is ${ROWS} extend {
-  #@ persist
+  #(materialize)
   view: by_region is { where: region = $REGION; group_by: category; aggregate: n is count() }
 }
 
-#@ persist
+#(materialize)
 query: per_caller is viewed -> { where: region = $REGION; group_by: category }
 
-#@ persist refresh="incremental" watermark="id"
+#(materialize) refresh="incremental" watermark="id"
 source: no_delta is ${ROWS} -> { group_by: id; calculate: prev is lag(id) }
 
 #(materialize)
@@ -108,27 +106,16 @@ describe("refusal findings, byte for byte", () => {
    const MAT_GIVEN =
       "Source 'm_baked' cannot be materialized (database): its persisted query references a given. A given the persisted query is built with is substituted at BUILD time, so the table would hold the default's rows and serve them to every caller, ignoring the value each one supplies. Keep the given OUT of the persisted query and apply it when the source is read — a `where:` in the source's extend block, or a dimension, measure or join declared there — where it binds per caller over the materialized rows. Otherwise stop persisting this source.";
    const VIEW_GIVEN =
-      '#@ persist on view "by_region" of source "viewed" is not built, so the view is served live: its result reads a given, so it differs per caller and a table holds one caller\'s result.';
+      '#(materialize) on view "by_region" of source "viewed" is not built, so the view is served live: its result reads a given, so it differs per caller and a table holds one caller\'s result.';
    const QUERY_GIVEN =
-      '#@ persist on query "per_caller" is not built, so the query is answered live: its result reads a given, so it differs per caller and a table holds one caller\'s result. To store its result, persist a source over it instead (`#@ persist` on `source: per_caller_result is per_caller`) and query that source.';
+      '#(materialize) on query "per_caller" is not built, so the query is answered live: its result reads a given, so it differs per caller and a table holds one caller\'s result. To store its result, persist a source over it instead (`#(materialize)` on `source: per_caller_result is per_caller`) and query that source.';
    const ROLLUP_GIVEN =
       '#(rollup) rollup of source "baked" at (category) is not built, so its measures are served live: its rows read a given, and a table holds one value\'s rows.';
-   // `#@ persist` on a source is read as `#(materialize)`: its refusal is
-   // that route's, word for word.
-   const PERSIST_INCREMENTAL =
+   const INCREMENTAL =
       '#(materialize) on source "no_delta" is not built, so the source is served live: it declares refresh="incremental" but computes "prev" with calculate:. A window function is not supported on an incremental source yet: a delta recomputes only rows inside its range, so a frame that reaches outside that range assigns already-materialized rows values that later data changes, below the range start where no delta ever rewrites them. Frames strictly BACKWARD along the watermark ordering are stable and will become legal; every other frame will not. Use refresh="full", or move the window computation into the query that reads this source (plain non-additive aggregates like count_distinct are fine: a delta recomputes whole output rows from full input and never merges partial aggregates).';
 
    it("warns once per refusal, in this order, with these exact words", () => {
       expect(normalized(pkg.getPackageMetadata().warnings)).toEqual([
-         {
-            // A source's `#@ persist` keys warn for this release.
-            model: "m.malloy",
-            subject: "no_delta",
-            message:
-               '#@ persist source "no_delta": `refresh`, `watermark` on `#@ persist` is deprecated: Publisher\'s keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release; write `#(materialize) refresh="incremental" watermark="id"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild',
-            code: "deprecated-persist-keys",
-            severity: "warn",
-         },
          {
             message: MAT_GIVEN,
             code: "materialize-not-built",
@@ -141,7 +128,7 @@ describe("refusal findings, byte for byte", () => {
             model: "m.malloy",
             subject: "viewed -> by_region",
             message: VIEW_GIVEN,
-            code: "persist-view-not-built",
+            code: "materialize-view-not-built",
             reason: "reads_given",
             severity: "warn",
          },
@@ -149,7 +136,7 @@ describe("refusal findings, byte for byte", () => {
             model: "m.malloy",
             subject: "per_caller",
             message: QUERY_GIVEN,
-            code: "persist-query-not-built",
+            code: "materialize-query-not-built",
             reason: "reads_given",
             severity: "warn",
          },
@@ -164,7 +151,7 @@ describe("refusal findings, byte for byte", () => {
          {
             model: "m.malloy",
             subject: "no_delta",
-            message: PERSIST_INCREMENTAL,
+            message: INCREMENTAL,
             code: "materialize-not-built",
             reason: "incremental_unsupported",
             severity: "warn",
@@ -223,26 +210,27 @@ describe("refusal findings, byte for byte", () => {
             "no_delta",
             "m.malloy",
             "incremental_unsupported",
-            PERSIST_INCREMENTAL,
+            INCREMENTAL,
             "materialize",
          ),
       });
    });
 });
 
-describe("each mechanism's refusal projector", () => {
+describe("one refusal projector, for each mechanism", () => {
    const URL = "file:///pkg/m.malloy";
    const COMPANION = `${URL}.persist-view.malloy`;
 
    it("#(materialize): invalid, invalid unless relaxed, and not built", () => {
       expect(
-         materializeRefusalFinding(
-            {
-               sourceName: "s",
-               sourceID: `s@${URL}`,
-               reason: "bad key",
-               outcome: { malformed: "materialize-invalid" },
-            },
+         refusalFinding(
+            materializeRefusal(
+               { sourceName: "s", sourceID: `s@${URL}` },
+               "bad key",
+               {
+                  malformed: "materialize-invalid",
+               },
+            ),
             "m.malloy",
          ),
       ).toEqual({
@@ -254,19 +242,15 @@ describe("each mechanism's refusal projector", () => {
          model: "m.malloy",
       });
       expect(
-         materializeRefusalFinding(
-            {
-               sourceName: "s",
-               sourceID: `s@${URL}`,
-               reason: "collides",
-               outcome: {
+         refusalFinding(
+            materializeRefusal(
+               { sourceName: "s", sourceID: `s@${URL}` },
+               "collides",
+               {
                   malformed: "materialization-table-collision",
-                  whenRelaxed: {
-                     reason: "table_name_collision",
-                     tier: "database",
-                  },
+                  whenRelaxed: "table_name_collision",
                },
-            },
+            ),
             "m.malloy",
          ),
       ).toEqual({
@@ -283,16 +267,15 @@ describe("each mechanism's refusal projector", () => {
             reason: "table_name_collision",
          },
       });
-      // No sourceID: no refusal record.
       expect(
-         materializeRefusalFinding(
-            {
-               sourceName: "s",
-               reason: "no id",
-               outcome: {
-                  refused: { reason: "hidden_field", tier: "database" },
+         refusalFinding(
+            materializeRefusal(
+               { sourceName: "s", sourceID: `s@${URL}` },
+               "hidden",
+               {
+                  refused: "hidden_field",
                },
-            },
+            ),
             "m.malloy",
          ),
       ).toEqual({
@@ -300,21 +283,23 @@ describe("each mechanism's refusal projector", () => {
          outcome: "unservable",
          code: "materialize-not-built",
          message:
-            '#(materialize) on source "s" is not built, so the source is served live: no id.',
+            '#(materialize) on source "s" is not built, so the source is served live: hidden.',
          subject: "s",
          model: "m.malloy",
+         refused: {
+            sourceID: `s@${URL}`,
+            name: "s",
+            tier: "database",
+            reason: "hidden_field",
+         },
       });
    });
 
    it("a persisted view: invalid, and not built", () => {
       const view = { sourceID: `s@${URL}`, sourceName: "s", viewName: "v" };
       expect(
-         persistedViewRefusalFinding(
-            {
-               ...view,
-               reason: "unreadable",
-               outcome: { malformed: "persist-invalid" },
-            },
+         refusalFinding(
+            viewRefusal(view, "unreadable", { malformed: "persist-invalid" }),
             "m.malloy",
          ),
       ).toEqual({
@@ -327,12 +312,8 @@ describe("each mechanism's refusal projector", () => {
          model: "m.malloy",
       });
       expect(
-         persistedViewRefusalFinding(
-            {
-               ...view,
-               reason: "off",
-               outcome: { refused: "materialization_off" },
-            },
+         refusalFinding(
+            viewRefusal(view, "off", { refused: "materialization_off" }),
             "m.malloy",
          ),
       ).toEqual({
@@ -354,13 +335,12 @@ describe("each mechanism's refusal projector", () => {
 
    it("a persisted query: not built", () => {
       expect(
-         persistedQueryRefusalFinding(
-            {
-               queryName: "q",
-               reason: "multi",
-               refusal: "multi_line_annotation",
-               declaringURL: URL,
-            },
+         refusalFinding(
+            queryRefusal(
+               { queryName: "q", declaringURL: URL },
+               "multi",
+               "multi_line_annotation",
+            ),
             "m.malloy",
          ),
       ).toEqual({
@@ -368,7 +348,7 @@ describe("each mechanism's refusal projector", () => {
          outcome: "unservable",
          code: "persist-query-not-built",
          message:
-            '#@ persist on query "q" is not built, so the query is answered live: multi. To store its result, persist a source over it instead (`#@ persist` on `source: q_result is q`) and query that source.',
+            '#@ persist on query "q" is not built, so the query is answered live: multi. To store its result, persist a source over it instead (`#(materialize)` on `source: q_result is q`) and query that source.',
          subject: "q",
          model: "m.malloy",
          refused: {
@@ -382,11 +362,11 @@ describe("each mechanism's refusal projector", () => {
 
    it("a rollup: its own message, under the measure's path", () => {
       expect(
-         rollupRefusalFinding(
+         refusalFinding(
             {
-               outcome: "malformed",
-               code: "rollup-invalid",
-               message: "m1",
+               kind: "rollup",
+               outcome: { malformed: "rollup-invalid" },
+               reason: "m1",
                sourceName: "s",
                measure: "t",
             },
@@ -399,6 +379,35 @@ describe("each mechanism's refusal projector", () => {
          message: "m1",
          subject: "s.t",
          model: "m.malloy",
+      });
+   });
+
+   it("a rollup whose build reads a given: not built, keyed by its build source", () => {
+      expect(
+         refusalFinding(
+            rollupReadsGivenRefusal(
+               { baseSourceName: "baked", grainDimensions: ["category"] },
+               {
+                  sourceID: `baked__rollup__category@${URL}.preaggregate.malloy`,
+                  name: "baked__rollup__category",
+               },
+            ),
+            "m.malloy",
+         ),
+      ).toEqual({
+         route: "rollup",
+         outcome: "unservable",
+         code: "rollup-not-built",
+         message:
+            '#(rollup) rollup of source "baked" at (category) is not built, so its measures are served live: its rows read a given, and a table holds one value\'s rows.',
+         subject: "baked",
+         model: "m.malloy",
+         refused: {
+            sourceID: `baked__rollup__category@${URL}.preaggregate.malloy`,
+            name: "baked__rollup__category",
+            tier: "database",
+            reason: "reads_given",
+         },
       });
    });
 });

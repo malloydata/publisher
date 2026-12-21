@@ -72,7 +72,7 @@
 
 import { errorCodeOf } from "../../../error_code";
 import { logger } from "../../../logger";
-import { DUCKLAKE } from "../../dialects/ducklake";
+import { DUCKLAKE } from "../../connections/types/ducklake";
 import {
    metadataReader,
    tableIdSql,
@@ -311,17 +311,25 @@ export async function readDuckLakeTableStats(
    let inlinedDeletes = 0;
    // What the deletes left unaccounted could remove.
    let unaccounted = count(files, "unknown_deletes_bound");
-   try {
-      const [row] = await m.run(inlinedDeletesSql(m, id));
-      inlinedDeletes = count(row, "n");
-      const at = integer(row?.s);
-      if (at !== undefined) terms.push(at);
-   } catch (error) {
-      if (!noSuchTable(error, inlinedDeleteTable(id))) {
-         logger.warn("DuckLake inlined deletes did not read", {
-            code: errorCodeOf(error),
-         });
-         unaccounted = fileRows - deleted;
+   // A Postgres catalog says whether the inlined-delete table exists: a failed
+   // statement there aborts a transaction. An in-process one cannot be asked.
+   const absent = table?.has_inlined_deletes === false;
+   if (!absent) {
+      try {
+         const [row] = await m.run(inlinedDeletesSql(m, id));
+         inlinedDeletes = count(row, "n");
+         const at = integer(row?.s);
+         if (at !== undefined) terms.push(at);
+      } catch (error) {
+         if (
+            table?.has_inlined_deletes !== undefined ||
+            !noSuchTable(error, inlinedDeleteTable(id))
+         ) {
+            logger.warn("DuckLake inlined deletes did not read", {
+               code: errorCodeOf(error),
+            });
+            unaccounted = fileRows - deleted;
+         }
       }
    }
    const newestId = integer(files?.newest_file);

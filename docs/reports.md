@@ -461,7 +461,7 @@ for a narrative: a question framed in prose, a query that answers it, the next q
 |##
 import { order_items, products } from "storefront.malloy"
 
-#(description="Narrow to one product category")
+#(doc) Narrow to one product category
 # label="Category" control="select" suggest { source="products" dimension="category" }
 given: CATEGORY :: filter<string> is f''
 
@@ -596,11 +596,10 @@ given: SINCE :: date is @2023-01-01
 for its type. A value a given's type cannot read, such as `asdf` for a `filter<boolean>`, is refused with a
 `400` that names the given and quotes the parser's reason.
 
-A sixth tag, `description="…"`, is the control's helper text: `# description="…"` is its documented
-form and publishes to the API as `Given.description`, but the Console's control does not render it yet.
-The deprecated `#(description="…")` still renders as helper text under the control, and draws a compile
-diagnostic, that the prefix "is not a well-formed route", for any multi-word value
-([givens.md](givens.md#annotations)).
+The control's helper text is the given's description, a `#(doc)` note above the declaration, as on any
+other object. The older `# description="…"` tag and the deprecated `#(description="…")` are still read
+when there is no `#(doc)`; the second draws a compile diagnostic, that the prefix "is not a well-formed
+route", for any multi-word value ([givens.md](givens.md#annotations)).
 
 **Which controls appear is decided per report**, by which givens its tiles reference. Declaring ten and
 referencing two shows two, so a declaration nothing binds shows nothing, silently.
@@ -802,7 +801,10 @@ query has one `timezone:`.
 Malloy's result metadata is wrong in three of those places as of Malloy 0.0.438: a pipeline's root reads
 as drillable, a dimension declared in a joined source carries code that reads the root source's fields, and
 an unnamed truncation in a view loses its truncation. Publisher's server corrects all three before it sends
-a result, so a client reading the metadata gets the right rows or none. It then adds a
+a result, so a client reading the metadata gets the right rows or none. A computed dimension of the
+query's own source is written by its back-quoted name, never its definition, so no reader is sent how
+it is computed (a `private:` column included); a view's own field that reads a `private:` or `internal:`
+field carries no code and offers no rows. It then adds a
 `#(malloy) drill_metadata_corrected` tag to the result's root, and the SDK offers rows only on a result
 that carries it. Against a Publisher older than the correction, the SDK offers no rows rather than wrong
 ones.
@@ -1046,9 +1048,9 @@ everywhere else. A tile's `query` is an expression, so send it as `{"query": "ru
 `text` tiles, which have nothing to run.
 [ai-agents.md](ai-agents.md) has the REST playbook.
 
-**Deprecated aliases.** An old Console link `/<env>/<pkg>/dashboards/<name>` or `/notebooks/<name>` still
-opens: a file that is there opens at its path, and otherwise a unique basename redirects to the report's
-path. It is removed in a later release. The `…/dashboards` and `…/notebooks` API routes are removed: list
+**Removed aliases.** An old Console link `/<env>/<pkg>/dashboards/<name>` or `/notebooks/<name>` is a
+path like any other since 0.27.0: a report at that path opens, and a basename no longer redirects to a
+report elsewhere, so link to the report's own path. The `…/dashboards` and `…/notebooks` API routes are removed: list
 with `GET …/reports`, read one by its path with `GET …/reports/{path}`, and run a `.malloynb`'s code cell
 as a tile is run, its `run:` statement as `query` and the `.malloynb`'s path as the model. That works over REST and
 in the `show_report` panel; MCP `execute_query` does not take a `.malloynb` path.
@@ -1063,7 +1065,7 @@ unchanged, so an edited report ships as a new version. [AGENTS.md](../AGENTS.md)
 ### The write path
 
 `PUT …/models/{path}`, body `{"source": "…", "expectedHash": "<sha256 of the text you read>"}`, writes a
-report into a package mounted in place (a watched environment) and reloads it. One rule for both layouts:
+report into a package served from its source directory (a watched environment) and reloads it. One rule for both layouts:
 
 - **Create** (omit `expectedHash`) at any `.malloy` path in the package that does not exist yet, outside
   `public/` and never at the root `index.malloy`. Missing directories are created inside the package. The
@@ -1117,7 +1119,7 @@ down; so does a resize. Nothing is pulled up to fill a gap until you ask: **Arra
 holds **Pack tiles upward**, which slides every tile up into the space above it, and **Let tiles flow**,
 which clears every tile's place and keeps its size. While a tile of a placed report is selected, the
 rows and columns show faintly behind the tiles, so empty space reads as somewhere to put one; with
-Option/Alt held, the arrow keys move the selected tile one cell; a step into the tile beside it swaps the two, and anything else it lands on is pushed down. The
+Option/Alt held, the arrow keys move the selected tile one cell; a step into the tile beside it swaps the two, and anything else it lands on is pushed down. On a grid report whose tiles flow (no `row`/`col`), Option/Alt with Left or Up moves the selected tile one place earlier and Right or Down one place later, keeping the rows' shape, as a drag does. The
 fewest rows offered are 3 for a chart (it needs room to draw its plot), 2 for value cards or a table, and 1
 for a text tile; which a query tile is comes from what it draws. A row of
 value cards in a tile set shorter than it needs is drawn compact (smaller figures, tighter cards, more

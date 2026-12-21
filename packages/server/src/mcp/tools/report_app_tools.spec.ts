@@ -7,8 +7,8 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { QueryController } from "../../controller/query.controller";
 import { ReportController } from "../../controller/report.controller";
 import { ReportNotFoundError } from "../../errors";
-import type { EnvironmentStore } from "../../service/environment_store";
-import type { ThemeStore } from "../../service/theme_store";
+import type { EnvironmentStore } from "../../service/server_root/environment_store";
+import type { ThemeStore } from "../../service/server_root/theme_store";
 import { mcpServicesFor } from "../../test_helpers/mcp_services";
 import { initializeMcpServer } from "../server";
 import {

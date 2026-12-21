@@ -104,7 +104,9 @@ class TheLeverComesFromTheOwner(unittest.TestCase):
     """One decision about who owns a failure, not two that drift."""
 
     def lever(self, attribution):
-        return cf.LEVER_BY_OWNER.get(attribution[1])
+        # Score says a cause (attribution[1]); its owner is Diagnose's rule.
+        from boxes.diagnose_rules import answer_owner
+        return cf.LEVER_BY_OWNER.get(answer_owner(attribution[1]))
 
     def test_a_model_gap_is_fixed_in_the_model(self):
         self.assertEqual(self.lever(sr.MODEL), "model")

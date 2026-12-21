@@ -20,10 +20,10 @@ import * as os from "os";
 import * as path from "path";
 import { MalloyConfig } from "@malloydata/malloy";
 import { logger } from "../../../src/logger";
-import { Package } from "../../../src/service/package";
+import { Package } from "../../../src/service/package/package";
 import { startRestE2E } from "../../harness/rest_e2e";
 import { bootMainServer } from "../../harness/main_server";
-import { parseEnvironmentName } from "../../../src/service/identity";
+import { parseEnvironmentName } from "../../../src/service/core/identity";
 
 const ENV_NAME = "package-dry-run-env";
 const ROWS = `duckdb.sql("select * from (values (1, 'web'), (2, 'store')) as t(id, channel)")`;
@@ -300,7 +300,7 @@ source: raw is ${MZ_ROWS}
 #(materialize)
 source: whole is raw extend { dimension: small is amount < 6 }
 
-#@ persist refresh="incremental" watermark="id"
+#(materialize) refresh="incremental" watermark="id"
 source: inc is raw -> { group_by: id, category; calculate: prev is lag(id) }
 
 source: totals is raw extend {
@@ -352,7 +352,7 @@ source: totals is raw extend {
          serves: "after_build",
       });
       expect(byName.inc).toMatchObject({
-         kind: "materialize", // `#@ persist` on a source is `#(materialize)`'s synonym.
+         kind: "materialize", // `#(materialize)` on a source is `#(materialize)`'s synonym.
          state: "refused",
          serves: "not_judged",
       });

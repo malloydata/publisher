@@ -5,6 +5,7 @@ import { ExtractBuildRefusedError } from "./extract_build_errors";
 import { BuildCancelledError } from "../domain/build_cancelled";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { spyOnDuckDB } from "../../../test_helpers/duckdb_prototype_spy";
 import { spawn, spawnSync } from "node:child_process";
 import {
    existsSync,
@@ -18,10 +19,10 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { BadRequestError } from "../../../errors";
-import { storageDestinationRoot } from "../../connection_config";
+import { storageDestinationRoot } from "../../connections/connection_config";
 import { logger } from "../../../logger";
-import { installDuckDBInstanceSharing } from "../../duckdb_instance_sharing";
-import { lockDownDuckDBSession } from "../../duckdb_lockdown";
+import { installDuckDBInstanceSharing } from "../../duckdb/duckdb_instance_sharing";
+import { lockDownDuckDBSession } from "../../duckdb/duckdb_lockdown";
 import type { components } from "../../../api";
 import {
    buildGeneration,
@@ -556,10 +557,7 @@ describe("buildGeneration refuses a Snowflake session without Malloy's settings"
    it("P3-09: fails the build when WEEK_START does not read back as 7", async () => {
       const original = DuckDBConnection.prototype.runSQL;
       const created: string[] = [];
-      const runSQL = spyOn(
-         DuckDBConnection.prototype,
-         "runSQL",
-      ).mockImplementation(async function (
+      const runSQL = spyOnDuckDB("runSQL").mockImplementation(async function (
          this: DuckDBConnection,
          sql: string,
       ) {
@@ -622,10 +620,7 @@ describe("buildGeneration clears a Snowflake session's query tag", () => {
    it("issues ALTER SESSION UNSET QUERY_TAG against the federated handle", async () => {
       const executed: string[] = [];
       const original = DuckDBConnection.prototype.runSQL;
-      const runSQL = spyOn(
-         DuckDBConnection.prototype,
-         "runSQL",
-      ).mockImplementation(async function (
+      const runSQL = spyOnDuckDB("runSQL").mockImplementation(async function (
          this: DuckDBConnection,
          sql: string,
       ) {
@@ -916,7 +911,7 @@ describe("IsolatedSessionConnection", () => {
          status: 0,
       });
       const line = child.stdout
-         .split("\n")
+         .split(/\r?\n/)
          .find((l) => l.startsWith("RESULT "));
       type Scenario = {
          triggerError: string;

@@ -11,12 +11,13 @@
  * re-emitted verbatim where marked.
  */
 
+import { activeName } from "../../model/ir/fields";
 import type { ColumnCast } from "./stored_typed_source";
 import type { JoinRollupBranch } from "./join_rollup";
-import { routeOfNote } from "../../annotation_reader";
-import { ownModelNoteObjects } from "../../annotations";
-import { doubleQuotedString, identifier } from "../../malloy_text";
-import { experimentalFlagKeys } from "../../motly";
+import { routeOfNote } from "../../core/annotations/annotation_reader";
+import { ownModelNoteObjects } from "../../core/annotations/annotations";
+import { doubleQuotedString, identifier } from "../../core/malloy_text";
+import { experimentalFlagKeys } from "../../core/annotations/motly";
 import type { Binding } from "../domain/binding";
 import { grainColumnOf } from "../domain/rollup_grain";
 import type {
@@ -153,7 +154,7 @@ function baseFieldNotes(
       | { fields?: { name?: unknown; as?: unknown }[] }
       | undefined;
    return new Map(
-      (base?.fields ?? []).map((f) => [String(f.as ?? f.name), fieldNotes(f)]),
+      (base?.fields ?? []).map((f) => [activeName(f), fieldNotes(f)]),
    );
 }
 
@@ -258,7 +259,7 @@ export function grainColumns(
    const timeframes = new Map<string, string>();
    for (const f of base?.fields ?? []) {
       if (typeof f.timeframe === "string") {
-         timeframes.set(String(f.as ?? f.name), f.timeframe);
+         timeframes.set(activeName(f), f.timeframe);
       }
    }
    const notes = baseFieldNotes(plan, modelDef);

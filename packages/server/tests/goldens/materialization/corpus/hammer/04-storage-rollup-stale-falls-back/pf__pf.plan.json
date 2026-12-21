@@ -23,6 +23,10 @@
         "baseSourceID": "orders@<hammer>/pf/pf.malloy",
         "baseSourceName": "orders",
         "fanOutDimensions": [],
+        "freshness": {
+          "fallback": "live",
+          "window": "1h"
+        },
         "grainDimensions": [
           "category"
         ],
@@ -105,6 +109,7 @@
     "refusedSources": {},
     "sources": {
       "orders__rollup__category__912a97c4@<hammer>/pf/pf.malloy.preaggregate.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {},
         "columns": [
           {
@@ -118,7 +123,10 @@
         ],
         "connectionName": "orders_pg",
         "dialect": "duckdb",
-        "freshness": null,
+        "freshness": {
+          "fallback": "live",
+          "window": "1h"
+        },
         "modelPath": "pf.malloy",
         "name": "orders__rollup__category__912a97c4",
         "origin": "rollup",
@@ -139,7 +147,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "f950521b89c57ada2bc2659cb944f87cd0bfc564e0df9b81bc5879e8df9a8e0e",
+        "sourceEntityId": "ad05a569f505efb1d0a2274ae7b6fbf718639ab175005f9c36c59659e0292b8c",
         "sourceID": "orders__rollup__category__912a97c4@<hammer>/pf/pf.malloy.preaggregate.malloy",
         "sql": "sha256:07a2475ed0d642eb"
       }

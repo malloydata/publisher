@@ -43,10 +43,12 @@
  * is then search's.
  *
  * With no model configured, or the package's `retrieval.fcj.judge: false`,
- * the box serves box 4's sources the same way, without the warning.
+ * the box serves box 4's sources the same way, without that warning: each
+ * target whose search matches were cut gets its own warning instead
+ * ({@link unjudgedCutWarnings}).
  */
 
-import { DEFAULT_RETRY, type RetryPolicy } from "../../service/http_retry";
+import { DEFAULT_RETRY, type RetryPolicy } from "../../http_retry";
 import type { ChatModel } from "../llm/types";
 import { parseAndValidate } from "../llm/json";
 import { concurrencyGate } from "../llm/llm_calls";
@@ -171,7 +173,7 @@ export interface Reranked {
 
 /** How many of a target's top hits are served when no call chose, by target type. */
 export const UNJUDGED_HITS: Readonly<Record<string, number>> = {
-   measure: 2,
+   measure: 3,
    dimension: 5,
 };
 const UNJUDGED_HITS_DEFAULT = 3;
@@ -186,6 +188,20 @@ export function unjudged(
    grouped: Grouped,
    targets: readonly Target[],
 ): RankedSource[] {
+   return unjudgedCut(grouped, targets).sources;
+}
+
+/**
+ * {@link unjudged}, and per field target how many distinct fields search
+ * offered and how many of them were served.
+ */
+function unjudgedCut(
+   grouped: Grouped,
+   targets: readonly Target[],
+): {
+   sources: RankedSource[];
+   cut: Array<{ target: Target; kept: number; offered: number }>;
+} {
    // A field a kept source holds itself is served there, not also through
    // every join that reaches it.
    const own = new Set(
@@ -197,16 +213,24 @@ export function unjudged(
       ),
    );
    const top = new Map<number, Set<string>>();
+   const cut: Array<{ target: Target; kept: number; offered: number }> = [];
    const fieldTargets = targets.filter((t) => t.type !== "source");
    for (const t of fieldTargets) {
-      const all = grouped.sources
+      const ranked = grouped.sources
          .flatMap((g) => g.offers.get(t.index) ?? [])
          .filter((o) => !o.via || !own.has(o.via))
-         .sort((a, b) => a.rank - b.rank)
-         .slice(0, UNJUDGED_HITS[t.type] ?? UNJUDGED_HITS_DEFAULT);
-      top.set(t.index, new Set(all.map((o) => o.hit.key)));
+         .sort((a, b) => a.rank - b.rank);
+      const all = ranked.slice(
+         0,
+         UNJUDGED_HITS[t.type] ?? UNJUDGED_HITS_DEFAULT,
+      );
+      const kept = new Set(all.map((o) => o.hit.key));
+      top.set(t.index, kept);
+      const offered = new Set(ranked.map((o) => o.hit.key)).size;
+      if (offered > kept.size)
+         cut.push({ target: t, kept: kept.size, offered });
    }
-   return grouped.sources.map((g) => ({
+   const sources = grouped.sources.map((g) => ({
       source: g.source,
       picks: [...g.offers]
          .filter(([target]) => top.has(target))
@@ -217,6 +241,24 @@ export function unjudged(
                .filter((k) => top.get(target)?.has(k)),
          })),
    }));
+   return { sources, cut };
+}
+
+/**
+ * Caller-visible: with no ranking model, a target whose search matches were
+ * cut to its top few. Names the target and how many were considered: the
+ * response can carry fewer, since box 6's field limits apply after this cut
+ * and warn on their own.
+ */
+export function unjudgedCutWarnings(
+   cut: ReadonlyArray<{ target: Target; kept: number; offered: number }>,
+): string[] {
+   return cut.map(({ target, kept, offered }) => {
+      // A value target's fields are dimensions; the caller lists dimensions.
+      const kind =
+         target.type === "dimensional_value" ? "dimension" : target.type;
+      return `No ranking model checked these results, so only the top ${kept} of ${offered} search matches for the ${kind} target ${JSON.stringify(target.text)} were considered, by search rank. A search scoped to one source is cut the same way. If a field you need is missing, list the source's fields instead: call get_context with \`scopes\` set to the source and a \`${kind}\` target with no \`search_text\`, which returns every ${kind} of that source.`;
+   });
 }
 
 /**
@@ -358,13 +400,14 @@ export async function rerank(args: {
       ) {
          return degradedAnswer(grouped, targets, []);
       }
+      const { sources, cut } = unjudgedCut(grouped, targets);
       return {
-         sources: unjudged(grouped, targets),
+         sources,
          mode: "unjudged",
          order: groups.length > 1 ? "box4" : "one_source",
          ranking: "relevance",
          calls: [],
-         warnings: [],
+         warnings: unjudgedCutWarnings(cut),
       };
    }
    const stage = new AbortController();

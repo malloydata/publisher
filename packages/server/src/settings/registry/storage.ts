@@ -196,6 +196,22 @@ export const storage = [
       notes: "`refuse` or `recreate`: what a boot does with a `publisher.db` it cannot use. That is one the migration runner refuses (`PUBLISHER_STORE_TOO_NEW`, `PUBLISHER_STORE_MIGRATION_CHANGED`, `PUBLISHER_STORE_SCHEMA_MISMATCH`, see [migrations.md](migrations.md)), or one DuckDB cannot read (`PUBLISHER_STORE_UNREADABLE`: not a database file, cut short, a block or a log entry that fails its check). `refuse` fails startup: it prints `PUBLISHER_INIT_FAILED` with the reason and the ways to recover (run the release that migrated the store, restore a backup, `store.onUnusable=recreate`, or `--initialize-storage`, as fits the reason), and stays up, not ready (readiness 503, liveness 200, `/status` `initError`), as before. The refusal itself writes nothing, but a `PUBLISHER_STORE_SCHEMA_MISMATCH` comes after this release has applied the migrations the store lacked, and those stay applied. `recreate` logs why the store is unusable, then sets aside `publisher.db`, its `.wal` and the entries of `publisher_data/` under `<root>/.unusable/<time>/` (`publisher_data/` itself stays, since it can be a mount point) and starts on an empty store, booting from the config as a first boot does. It logs `store_recreated` at `warn` and counts `publisher_store_recreations_total{reason}`. It acts on a store too new for this release (a rollback) and on one DuckDB cannot read; a changed migration or a schema mismatch fail startup under either setting, because they mean this release's migrations disagree with the store and recreating would hide a broken release. Setting a store aside is journalled first, so a boot that stops partway is finished by the next one, before any store opens, whatever this setting says by then; a journal that cannot be read, or that names no existing folder, stops the boot with nothing moved (`store_set_aside_journal_unusable`), for an operator to put the files back. Older set-aside stores are removed once the new one is whole. One set-aside runs at a time per root, serialized by DuckDB's lock on `<root>/.unusable.lock`, a small file that stays; the lock is released when its holder exits, however it exits. **Everything created through the API is gone from the running server** (environments, connections, packages, versions, runs), so use it only where the store is a projection an orchestrator rebuilds, such as a worker pool whose control plane places packages again. A standalone server's store is the state of record: keep `refuse`. The set-aside store keeps what the live one held, connection credentials included, so delete `.unusable/` once it has been looked at. It never sets aside a store another process holds, has put at the root since the failed open, or is setting aside; the boot refuses as under `refuse`, logging `store_recreate_refused`. A store another process has locked, a permission error, a full disk or memory are not an unusable store: they fail the boot as before. Any other value fails startup.",
    }),
    setting({
+      key: "store.backend",
+      type: oneOf(["duckdb", "postgres"]),
+      default: "duckdb",
+      description:
+         "Where the store's records live: duckdb (publisher.db under the server root) or postgres (the database at store.postgresUrl).",
+      notes: "`duckdb` (the default) or `postgres`: where the store's records (environments, connections, packages, versions, runs, the theme) live. `duckdb` keeps them in `publisher.db` under the server root, as before, and ignores `store.postgresUrl` if it is set, with a `store_postgres_url_ignored` warning at boot. `postgres` keeps them in the database `store.postgresUrl` names, and startup fails if that is not set. The switch is explicit so that setting a URL alone never moves where the records live. It moves no records: each backend keeps its own, and a server root is meant for one backend for its life (see [local-state.md](local-state.md)). Any other value fails startup.",
+   }),
+   setting({
+      key: "store.postgresUrl",
+      type: string(),
+      secret: true,
+      description:
+         "Postgres URL for the store's records (environments, connections, packages, versions, runs), used when store.backend is postgres.",
+      notes: "Used only with `store.backend=postgres`, which startup refuses without it; with `store.backend=duckdb` (the default) it is ignored, with a warning. A `postgres://` URL keeps the store's records in that Postgres database instead of `publisher.db`, in the connecting role's default schema: the same tables and migrations, recorded in its own `schema_migrations`. One backend at a time; nothing is written to both. What is rebuilt from the models (the search index, embeddings, dimension values) stays in `publisher.db` either way, and package files stay under `publisher_data/`. The role needs to create tables in its default schema, and briefly a scratch schema, which the startup shape check builds and drops. Give it a schema of its own: the tables have common names (`packages`, `connections`, `schema_migrations`), and a boot refuses a schema whose `schema_migrations` is another tool's. One Publisher process per store, enforced by a lock on the store: a second process waits, not ready, until the first stops. While the server cannot reach it, readiness fails with `POSTGRES_STORE_UNREACHABLE` and passes again once it answers; liveness stays 200. A secret, so it has no flag. See [local-state.md](local-state.md).",
+   }),
+   setting({
       key: "materialize.simulate",
       type: boolean(),
       default: false,
@@ -221,5 +237,30 @@ export const storage = [
       notes: "How often the scheduler sweeps for due schedules, in ms. Minimum `1000`. Only read when the scheduler is enabled.",
       defaultText: "`60000` (1 min)",
       aliases: { env: ["PUBLISHER_MATERIALIZATION_SCHEDULER_INTERVAL_MS"] },
+   }),
+   setting({
+      key: "materialization.runTimeoutSeconds",
+      // setTimeout's ceiling, in seconds: a longer delay fires at once.
+      type: integer({ min: 0, max: 2_147_483 }),
+      default: 0,
+      description:
+         "Stop a materialization run still running after this many seconds; 0 sets no deadline.",
+      notes: "A deadline on the whole of every materialization run in this process, scheduled, on demand or host-instructed, from the moment it starts building. A run still running at it is aborted as `POST …/materializations/{id}?action=cancel` aborts one, but records `FAILED`, not `CANCELLED` (nobody stopped it), with `error` `Timed out: the run passed materialization.runTimeoutSeconds`, `metadata.errorCode: \"RUN_TIMED_OUT\"`, `metadata.timedOut: true` and `metadata.errorRetryable: false`, logging `materialization.run.timed_out` at `warn`. A scheduled run's retry is its schedule's next occurrence, and it counts toward the schedule's failure streak. As with a stop, a statement that does not honour the abort runs on until it ends, and the run keeps its slot until it unwinds. `0`, the default, sets none: a run is bounded only by each statement's own timeout (`sessions.buildStatementTimeoutMs` and the drivers'). Read as each run starts.",
+   }),
+   setting({
+      key: "materialization.schedulerMaxRuns",
+      type: integer({ min: 0 }),
+      default: 4,
+      description:
+         "Most scheduled runs in flight at once, server-wide; 0 for no cap.",
+      notes: "The most runs the standalone scheduler's own fires hold in flight at once, across every environment and package of this server, counted from each fire's create until its run settles. A schedule that comes due at the cap is not dropped: it stays due, with every instant that passes meanwhile coalesced into one fire, and the due schedules fire most overdue first as runs settle. Its first hold logs `materialization.schedule.skipped` with `reason: \"at_capacity\"` at `info`, and a wait past one sweep interval logs it once at `warn`, with `waitedMs`. It counts only runs the scheduler started: a run started through the API, the CLI or a host is never held back and is not counted. It changes when a scheduled run starts, never what it builds. Per-connection pacing is the session broker's (`sessions.buildPoolSize`). `0` turns the cap off. Only read when the scheduler is enabled.",
+   }),
+   setting({
+      key: "materialization.resumeOnBoot",
+      type: boolean(),
+      default: true,
+      description:
+         "Resume a standalone run a crash or shutdown interrupted, once, when its package next loads.",
+      notes: 'On (the default), a standalone run that a crash, a `SIGKILL` or a shutdown interrupted (`RUN_INTERRUPTED`), and that recorded the tables it builds, is resumed once its package next loads: a new run, linked to it both ways (`metadata.resumeOf` on the new run, `metadata.resumedBy` on the interrupted one), keeps each table the interrupted run had already swapped into place (`reused: "resumed"` on its entry), and builds the rest. A run is resumed at most once: a resumed run that is interrupted in turn is recorded `RUN_INTERRUPTED_REPEATEDLY`, not retryable, and is not resumed. A host-instructed run is never resumed: its host sends the instruction again. Off, an interrupted run stays `FAILED`, retryable, as before 0.28.0. See [local-state.md](local-state.md#a-run-resumed-on-boot).',
    }),
 ];

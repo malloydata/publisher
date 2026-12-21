@@ -706,14 +706,14 @@ source: unstored is p extend { dimension: big is amount > 1 }
    );
 
    it(
-      "deltas a query over a #@ persist source on the watermark its query computes",
+      "deltas a query over a #(materialize) source on the watermark its query computes",
       async () => {
          // Both tables hold the watermark as a column of a query's output,
          // so nothing about how the parent computed it is compared again.
          const { c } = await packages.plan(`${TWO_TIMES}
-#@ persist refresh="incremental" watermark="loaded_at"
+#(materialize) refresh="incremental" watermark="loaded_at"
 source: a is ev2 -> { group_by: id, loaded_at is ingest_time }
-#@ persist refresh="incremental" watermark="loaded_at"
+#(materialize) refresh="incremental" watermark="loaded_at"
 source: b is a -> { group_by: loaded_at, id }
 `);
          expect(modeOf(c).get("b")).toEqual(DELTA);
@@ -755,7 +755,7 @@ describe("an extension of a parent whose incremental refresh is not built here",
          // The parent's window field is what an incremental refresh cannot
          // honour.
          const { c } = await strict.plan(`${BASE}
-#@ persist refresh="incremental" watermark="order_date"
+#(materialize) refresh="incremental" watermark="order_date"
 source: orders is orders_raw -> {
   group_by: id, order_date, amount
   calculate: prev is lag(amount)

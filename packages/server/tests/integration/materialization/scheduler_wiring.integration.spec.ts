@@ -8,7 +8,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import type { MaterializationScheduler } from "../../../src/service/materialization/run/materialization_scheduler";
 import { MaterializationService } from "../../../src/service/materialization/run/materialization_service";
-import { startMaterializationSchedulerFromEnv } from "../../../src/main_server";
+import { startMaterializationSchedulerFromEnv } from "../../../src/boot/main_server";
 import { bootMainServer } from "../../harness/main_server";
 import { withSettings } from "../../../src/test_helpers/settings_env";
 import { RestE2EEnv, startRestE2E } from "../../harness/rest_e2e";
@@ -24,7 +24,7 @@ const PROJECT_NAME = "sched-wiring-project";
 const PACKAGE_NAME = "persist-schedule-test";
 const API = `/api/v0/environments/${PROJECT_NAME}/packages/${PACKAGE_NAME}`;
 
-const ENABLE = "PUBLISHER_LOCAL_MATERIALIZATION_SCHEDULER";
+const ENABLE = "PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED";
 const INTERVAL = "PUBLISHER_MATERIALIZATION_SCHEDULER_INTERVAL_MS";
 
 // The other scheduler tests hand-construct MaterializationScheduler and call

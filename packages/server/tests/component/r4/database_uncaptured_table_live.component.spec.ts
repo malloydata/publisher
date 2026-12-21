@@ -17,8 +17,8 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { unrecordedAudit } from "../../../src/service/access_record";
-import { QueryPrivileges } from "../../../src/service/model_query_request";
+import { unrecordedAudit } from "../../../src/service/governance/access_record";
+import { QueryPrivileges } from "../../../src/service/query/model_query_request";
 import {
    freshLoadPool,
    type LoadedFixture,
@@ -107,7 +107,7 @@ describe("a database table whose build captured nothing, altered after its build
    const live = new Map<string, Outcome>();
 
    beforeAll(async () => {
-      restore = withSwitch("on");
+      restore = withSwitch();
       await freshLoadPool();
       const loader = await loadFixture({ "m.malloy": MODEL });
       for (const c of CASES) {

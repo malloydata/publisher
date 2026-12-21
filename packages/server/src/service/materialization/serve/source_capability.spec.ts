@@ -9,14 +9,14 @@ import {
    Runtime,
    SingleConnectionRuntime,
 } from "@malloydata/malloy";
-import { EnvironmentPooledPostgresConnection } from "../../connection";
+import { EnvironmentPooledPostgresConnection } from "../../connections/connection";
 import { testFileURL } from "../../../test_helpers/test_file_url";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { Client as PgClient } from "pg";
 import { sharedCatalogIO } from "./collation/catalog_io";
-import { sessionBroker } from "../../sessions/instance";
+import { inMetadataLane } from "../../sessions/scope";
 import { installSettings } from "../../../test_helpers/settings_env";
-import { recordExtractBoundConnection } from "../../connection_type";
+import { recordExtractBoundConnection } from "../../connections/connection_type";
 import {
    CapabilityReadRound,
    fieldKey,
@@ -25,6 +25,7 @@ import {
    readStringCapabilities,
    stringLeaves,
 } from "./source_capability";
+import { sessionTotals } from "../../../test_helpers/session_totals";
 
 /** A model over `connection`, and what reading its capabilities needs. */
 async function modelOver(connection: Connection, text: string) {
@@ -239,6 +240,9 @@ describe.skipIf(!url)("a Postgres source's capability", () => {
          expect(fields.get(fieldKey(["g"]))?.collation).toBe("binary");
          expect(fields.get(fieldKey(["bin"]))?.collation).toBe("unknown");
          expect(fields.get(fieldKey(["iv"]))?.collation).toBe("unknown");
+         // Judged, not unread: a later failed read never restores over it.
+         expect(fields.get(fieldKey(["bin"]))?.unread).toBeUndefined();
+         expect(fields.get(fieldKey(["g"]))?.unread).toBeUndefined();
       } finally {
          await pg.runSQL("DROP TABLE IF EXISTS cap_nc").catch(() => {});
       }
@@ -340,10 +344,9 @@ describe.skipIf(!url)("a Postgres source's capability", () => {
 
    /** Sessions the broker holds open on the spec's database now. */
    const openOn = (name: string) =>
-      sessionBroker()
-         .status()
-         .find((d) => d.connections.some((c) => c.connection === name))?.open ??
-      0;
+      sessionTotals().find((d) =>
+         d.connections.some((c) => c.connection === name),
+      )?.open ?? 0;
 
    it("reads a load's models over one session, each statement once", async () => {
       const pooled = new EnvironmentPooledPostgresConnection({
@@ -444,6 +447,11 @@ describe.skipIf(!url)("a Postgres source's capability", () => {
       expect(
          caps.sources.get("s1")!.fields.get(fieldKey(["a"]))?.collation,
       ).toBe("unknown");
+      // Not read: a later read of the same model keeps what an earlier one
+      // found for it (keepingLastRead).
+      expect(caps.sources.get("s1")!.fields.get(fieldKey(["a"]))?.unread).toBe(
+         true,
+      );
       // A type that takes no collation: each multi-column batch read again alone.
       const uncollatable = failingWith("42804");
       await readStringCapabilities({
@@ -652,18 +660,19 @@ source: b is pg.sql("SELECT id, v FROM cap_sp")`,
          expect(after.s).not.toBe("nowhere");
          // A catalog read's session is read-only, and names its lane and path.
          expect(after.ro).toBe("on");
-         expect(after.app).toBe("malloy-publisher/metadata/collation");
+         expect(after.app).toBe("malloy-publisher/catalog/collation");
          io.release();
       } finally {
          await pooled.close();
       }
    });
 
-   // At a cap of one, a query waiting for the database's one session gets
-   // it between a round's statements: no round holds a session across them.
-   it("lets a waiting query in between a round's statements at a cap of one", async () => {
+   // At a catalog pool of one, another catalog read waiting for its one
+   // session gets it between a round's statements: no round holds a session
+   // across them.
+   it("lets a waiting catalog read in between a round's statements at a pool of one", async () => {
       const { restore } = installSettings({
-         env: { PUBLISHER_SESSIONS_PER_DATABASE: "1" },
+         env: { PUBLISHER_SESSIONS_QUERY_POOL_SIZE: "1" },
       });
       const pooled = new EnvironmentPooledPostgresConnection({
          name: "pg_one",
@@ -675,7 +684,10 @@ source: b is pg.sql("SELECT id, v FROM cap_sp")`,
             `SELECT row_to_json(t) AS row FROM (SELECT ${i} AS x, pg_sleep(0.05) AS s) t`;
          await io.rows(slow(0));
          let answeredAt = 0;
-         const query = pooled.runSQL("SELECT 1 AS y").then(() => {
+         // A catalog read, so it waits on the round's own pool.
+         const query = inMetadataLane("schema", () =>
+            pooled.runSQL("SELECT 1 AS y"),
+         ).then(() => {
             answeredAt = Date.now();
          });
          for (let i = 1; i <= 12; i++) await io.rows(slow(i));
@@ -694,7 +706,7 @@ source: b is pg.sql("SELECT id, v FROM cap_sp")`,
    // turn, and the broker reuses it, so the two log in once between them.
    it("keeps two rounds at a cap of one on one session", async () => {
       const { restore: restoreSettings } = installSettings({
-         env: { PUBLISHER_SESSIONS_PER_DATABASE: "1" },
+         env: { PUBLISHER_SESSIONS_QUERY_POOL_SIZE: "1" },
       });
       const pooled = new EnvironmentPooledPostgresConnection({
          name: "pg_rounds",

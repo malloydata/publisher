@@ -19,20 +19,25 @@ import { join } from "path";
 import {
    CatalogAdmin,
    CatalogAdminError,
-} from "../../../src/service/catalog_admin";
-import type { Environment } from "../../../src/service/environment";
-import type { LoadedEnvironmentsReader } from "../../../src/service/environment_ports";
+} from "../../../src/service/admin/catalog_admin";
+import type { Environment } from "../../../src/service/environment/environment";
+import type { LoadedEnvironmentsReader } from "../../../src/service/server_root/environment_ports";
 import { fakeOf } from "../../../src/test_helpers/store_fakes";
 import {
    attachDuckLakeReadOnly,
    attachDuckLakeReadWrite,
-} from "../../../src/service/connection";
+} from "../../../src/service/connections/connection";
 import {
    recordedCatalogSettings,
    recordedSchemaPaths,
-} from "../../../src/service/dialects/ducklake_catalog";
+} from "../../../src/service/connections/types/ducklake_catalog";
+import { IsolatedSessionConnection } from "../../../src/service/materialization/run/materialization_build_session";
 import { listStorageTables } from "../../../src/service/materialization/run/storage_admin";
-import { ownedTableComment } from "../../../src/service/materialization/run/table_ownership";
+import { headTableName } from "../../../src/service/materialization/run/extract_catalog";
+import {
+   ownedTableComment,
+   ownedTableMarkStatement,
+} from "../../../src/service/materialization/run/table_ownership";
 import type { components } from "../../../src/api";
 
 const SUPERUSER = process.env.PUBLISHER_TEST_ADMIN_SUPERUSER;
@@ -131,6 +136,28 @@ async function rawSql(catalog: string, statements: string[]): Promise<void> {
       for (const statement of statements) await session.runSQL(statement);
    } finally {
       await session.close();
+   }
+}
+
+/**
+ * Put back a method a spec replaced on a prototype. One the prototype only
+ * inherited is deleted, not assigned: an own copy would shadow a later
+ * spec's spy on the class that defines it (DuckDBConnection's runSQL).
+ */
+function restoreOn<T extends object>(
+   proto: T,
+   method: keyof T,
+   original: unknown,
+): void {
+   const owned = Object.getPrototypeOf(proto) as T | null;
+   if (
+      owned &&
+      (owned as Record<PropertyKey, unknown>)[method as PropertyKey] ===
+         original
+   ) {
+      delete (proto as Record<PropertyKey, unknown>)[method as PropertyKey];
+   } else {
+      (proto as Record<PropertyKey, unknown>)[method as PropertyKey] = original;
    }
 }
 
@@ -352,6 +379,19 @@ describe.skipIf(!SUPERUSER)(
             ),
          );
          expect(replaced.created).toBe(false);
+         // The engine resolves `Orders` to `orders`, so a replace spelled
+         // another way would rename the table: refused, the table kept as stored.
+         const renamed = await refusal(
+            admin.putTable("ds_owned", "sales", "Orders", { source }, false),
+         );
+         expect([renamed.status, renamed.reason, renamed.detail]).toEqual([
+            409,
+            "TABLE_NAME_CASE_CONFLICT",
+            { storedName: "orders" },
+         ]);
+         expect(
+            (await admin.listTables("ds_owned", "sales")).map((t) => t.name),
+         ).toEqual(["orders"]);
       });
 
       it("refuses an object outside the data path, a look-alike sibling prefix included", async () => {
@@ -504,7 +544,7 @@ describe.skipIf(!SUPERUSER)(
          });
       });
 
-      it("refuses a table PUT and a load in the schema a storage destination builds into, and allows a DELETE there and every other schema", async () => {
+      it("refuses a table PUT, a load and a table DELETE in the schema a storage destination builds into (the DELETE from 0.26.0), and allows every other schema", async () => {
          // The same database as another role, as a destination's own credentials would be.
          const asOwner = catalogDatabase.replace(
             `user=${DB}_admin password=${PASSWORD}`,
@@ -530,6 +570,7 @@ describe.skipIf(!SUPERUSER)(
                      fakeOf<Environment>({
                         getEnvironmentName: () => "prod",
                         listStorageDestinations: () => destinations,
+                        syncSchemasIn: () => [],
                         listApiConnections: () => connections,
                      }),
                   ],
@@ -605,9 +646,16 @@ describe.skipIf(!SUPERUSER)(
                ).created,
             ).toBe(true);
 
-            // Dropping a build's table is cleanup, so it is allowed.
-            await guarded.deleteTable("ds_owned", "materialized", "built");
-            expect(await names("materialized")).toEqual(["plain"]);
+            // Dropping a build's table goes through its package's drop route,
+            // which checks whether it is still served: refused here (0.26.0).
+            const drop = await refusal(
+               guarded.deleteTable("ds_owned", "materialized", "built"),
+            );
+            expect([drop.status, drop.reason]).toEqual([
+               409,
+               "SCHEMA_IS_DESTINATION",
+            ]);
+            expect(await names("materialized")).toEqual(["built", "plain"]);
          } finally {
             await admin.deleteTable("ds_owned", "materialized", "built");
             await admin.deleteTable("ds_owned", "materialized", "plain");
@@ -859,7 +907,7 @@ describe.skipIf(!SUPERUSER)(
             }
          });
 
-         it("writes a table whose mark another comment replaced, and an extract's", async () => {
+         it("writes a table whose mark another comment replaced, and a generation table an earlier release built (`extract <address> g<n>`)", async () => {
             for (const [table, comment] of [
                ["owned_replaced", "just a note"],
                ["owned_extract", "extract a1b2c3 g4"],
@@ -879,6 +927,35 @@ describe.skipIf(!SUPERUSER)(
                      await attempt();
                   }
                   expect(await rows(table)).toBeGreaterThan(0);
+               } finally {
+                  await admin.deleteTable("ds_standalone", "stage", table);
+               }
+            }
+         });
+
+         it("refuses a write into an extract's generation table and its head table, marked as a build marks them", async () => {
+            const site = { destinationName: "ds_standalone", schema: "stage" };
+            for (const table of [
+               "events__x0123456789abcdef__g1",
+               headTableName("events__x0123456789abcdef"),
+            ]) {
+               await rawSql("ds_standalone", [
+                  `CREATE TABLE ds_standalone.stage.${table} AS SELECT 1 AS id, 10 AS amount UNION ALL SELECT 2, 20`,
+                  ownedTableMarkStatement(site, table, "env/pkg"),
+               ]);
+               try {
+                  for (const attempt of writes(table, "id,amount\n9,90\n", [
+                     await parquet(table),
+                  ])) {
+                     const error = await refusal(attempt());
+                     expect([error.status, error.reason]).toEqual([
+                        409,
+                        "TABLE_OWNED_ELSEWHERE",
+                     ]);
+                     expect(error.detail).toBeUndefined();
+                     expect(error.message).toContain("env/pkg");
+                  }
+                  expect(await rows(table)).toBe(2);
                } finally {
                   await admin.deleteTable("ds_standalone", "stage", table);
                }
@@ -1025,6 +1102,267 @@ describe.skipIf(!SUPERUSER)(
             409,
             "CATALOG_EXISTS",
          ]);
+      });
+
+      /** Replaces the existence check every create makes, for one test. */
+      const withExistsCheck = async <T>(
+         check: (
+            real: () => Promise<boolean>,
+            call: number,
+         ) => Promise<boolean>,
+         run: () => Promise<T>,
+      ): Promise<T> => {
+         const proto = CatalogAdmin.prototype as unknown as {
+            catalogExists: (...args: unknown[]) => Promise<boolean>;
+         };
+         const real = proto.catalogExists;
+         let calls = 0;
+         proto.catalogExists = function (this: unknown, ...args: unknown[]) {
+            return check(() => real.apply(this, args), ++calls);
+         };
+         try {
+            return await run();
+         } finally {
+            proto.catalogExists = real;
+         }
+      };
+
+      // The winner's create commits while the slower one is past its own
+      // check: the attach that follows meets a real catalog, which DuckLake
+      // opens without a word when the settings allow it.
+      for (const [first, second] of [
+         [false, true],
+         [true, false],
+         [true, true],
+      ] as const) {
+         it(`refuses a create that loses the race for a catalog, encrypted ${first} then ${second}, rather than opening the winner's`, async () => {
+            const name = `ds_race_${first}_${second}`;
+            const create = (encrypted: boolean, which: string) =>
+               admin.createCatalog({
+                  name,
+                  dataPath: join(root, `${name}_${which}`),
+                  encrypted,
+               });
+            let firstChecked!: () => void;
+            const checked = new Promise<void>((r) => (firstChecked = r));
+            let secondEntered!: () => void;
+            const entered = new Promise<void>((r) => (secondEntered = r));
+            let winner!: Promise<unknown>;
+            let loser!: Promise<unknown>;
+            const results = await withExistsCheck(
+               async (real, call) => {
+                  if (call === 1) {
+                     // The first create's check: it waits for the second to
+                     // check too, which a create that holds the catalog's
+                     // lock never lets happen, so the wait is bounded.
+                     const found = await real();
+                     firstChecked();
+                     await Promise.race([
+                        entered,
+                        new Promise((r) => setTimeout(r, 1_000)),
+                     ]);
+                     return found;
+                  }
+                  if (call === 2) {
+                     // The second check reads now and answers once the first
+                     // create has finished.
+                     secondEntered();
+                     const found = await real();
+                     await Promise.race([winner, loser]).catch(() => undefined);
+                     return found;
+                  }
+                  return real();
+               },
+               async () => {
+                  winner = create(first, "a");
+                  await checked;
+                  loser = create(second, "b");
+                  return Promise.allSettled([winner, loser]);
+               },
+            );
+            expect(results[0].status).toBe("fulfilled");
+            expect(results[1].status).toBe("rejected");
+            const refused = (results[1] as PromiseRejectedResult).reason;
+            expect(refused).toBeInstanceOf(CatalogAdminError);
+            expect([refused.status, refused.reason]).toEqual([
+               409,
+               "CATALOG_EXISTS",
+            ]);
+            expect((await admin.getCatalog(name)).encrypted).toBe(first);
+         });
+      }
+
+      // A catalog made by something other than a create of this API, after
+      // the check: the attach either fails on it or opens it.
+      for (const [first, second] of [
+         [false, true],
+         [true, false],
+      ] as const) {
+         it(`refuses a create whose catalog appeared after its check, encrypted ${first} then ${second}`, async () => {
+            const name = `ds_stale_${first}_${second}`;
+            await admin.createCatalog({
+               name,
+               dataPath: join(root, `${name}_a`),
+               encrypted: first,
+            });
+            const error = await withExistsCheck(
+               async (real, call) => (call === 1 ? false : real()),
+               () =>
+                  refusal(
+                     admin.createCatalog({
+                        name,
+                        dataPath: join(root, `${name}_b`),
+                        encrypted: second,
+                     }),
+                  ),
+            );
+            expect([error.status, error.reason]).toEqual([
+               409,
+               "CATALOG_EXISTS",
+            ]);
+            expect((await admin.getCatalog(name)).encrypted).toBe(first);
+         });
+      }
+
+      for (const provisioned of [false, true]) {
+         it(`surfaces a storage failure after its own ATTACH as that failure, not as the catalog existing, and removes the catalog it made${provisioned ? ", keeping the schema provisioned for it" : ""}`, async () => {
+            // The ATTACH creates the catalog; the storage secret after it
+            // fails. The catalog then exists, but it is this create's own.
+            const name = provisioned
+               ? "ds_storage_fails_owned"
+               : "ds_storage_fails";
+            if (provisioned) {
+               await superuserSql(
+                  `CREATE SCHEMA ${name} AUTHORIZATION ${DB}_owner`,
+                  DB,
+               );
+            }
+            const s3Admin = new CatalogAdmin({
+               catalogDatabase,
+               storage: {
+                  s3Connection: {
+                     provider: "config",
+                     accessKeyId: "AKID",
+                     secretAccessKey: "SECRET",
+                  },
+               },
+            });
+            const proto = IsolatedSessionConnection.prototype as unknown as {
+               runSQL: (sql: string, ...rest: unknown[]) => Promise<unknown>;
+            };
+            const real = proto.runSQL;
+            // The storage secret only, not the catalog database's, made
+            // before the ATTACH.
+            proto.runSQL = function (this: unknown, sql: string, ...rest) {
+               if (/CREATE OR REPLACE SECRET\s+\S*_storage\b/i.test(sql)) {
+                  return Promise.reject(
+                     new Error("injected: storage secret failed"),
+                  );
+               }
+               return real.call(this, sql, ...rest);
+            };
+            const errors: unknown[] = [];
+            try {
+               // A retry of the failed create meets the same failure, not a
+               // catalog left behind by the first.
+               for (let i = 0; i < 2; i++) {
+                  await s3Admin
+                     .createCatalog({
+                        name,
+                        dataPath: `s3://no-such-bucket/${name}/`,
+                        encrypted: false,
+                     })
+                     .catch((e) => errors.push(e));
+               }
+            } finally {
+               restoreOn(proto, "runSQL", real);
+            }
+            expect(errors).toHaveLength(2);
+            for (const error of errors) {
+               expect(String(error)).toContain(
+                  "injected: storage secret failed",
+               );
+               expect(error).not.toBeInstanceOf(CatalogAdminError);
+            }
+            // Each create removed the catalog its ATTACH made: DuckLake's
+            // tables, and the schema unless it was provisioned.
+            const tables = await superuserQuery(
+               `select 1 from information_schema.tables where table_schema = '${name}'`,
+            );
+            expect(tables.length).toBe(0);
+            const schema = await superuserQuery(
+               `select 1 from information_schema.schemata where schema_name = '${name}'`,
+            );
+            expect(schema.length).toBe(provisioned ? 1 : 0);
+         });
+      }
+
+      const catalogLeft = async (name: string) =>
+         (
+            await superuserQuery(
+               `select 1 from information_schema.tables where table_schema = '${name}' and table_name = 'ducklake_metadata'`,
+            )
+         ).length === 1;
+
+      it("leaves a catalog whose recorded settings it cannot read after a failed create, and surfaces the create's error", async () => {
+         // Ownership cannot be shown, so nothing is removed.
+         const name = "ds_metadata_unread";
+         mkdirSync(join(root, name), { recursive: true });
+         const proto = CatalogAdmin.prototype as unknown as {
+            metadata: (...args: unknown[]) => Promise<unknown>;
+         };
+         const real = proto.metadata;
+         proto.metadata = () =>
+            Promise.reject(new Error("injected: metadata read failed"));
+         let error: unknown;
+         try {
+            await admin
+               .createCatalog({ name, dataPath: join(root, name) })
+               .catch((e) => (error = e));
+         } finally {
+            restoreOn(proto, "metadata", real);
+         }
+         expect(String(error)).toContain("injected: metadata read failed");
+         expect(await catalogLeft(name)).toBe(true);
+      });
+
+      it("leaves a catalog that holds a table after a failed create", async () => {
+         // A table appears in the catalog before the create's setup fails, as
+         // it would in a catalog another creator made in the window.
+         const name = "ds_holds_table";
+         mkdirSync(join(root, name), { recursive: true });
+         const proto = IsolatedSessionConnection.prototype as unknown as {
+            runSQL: (sql: string, ...rest: unknown[]) => Promise<unknown>;
+         };
+         const real = proto.runSQL;
+         proto.runSQL = async function (this: unknown, sql: string, ...rest) {
+            if (/^CREATE SCHEMA IF NOT EXISTS/i.test(sql)) {
+               await real.call(
+                  this,
+                  `CREATE TABLE ${name}.main.t AS SELECT 1 AS id`,
+               );
+               throw new Error("injected: schema create failed");
+            }
+            return real.call(this, sql, ...rest);
+         };
+         let error: unknown;
+         try {
+            await admin
+               .createCatalog({
+                  name,
+                  dataPath: join(root, name),
+                  schemas: ["sales"],
+               })
+               .catch((e) => (error = e));
+         } finally {
+            restoreOn(proto, "runSQL", real);
+         }
+         expect(String(error)).toContain("injected: schema create failed");
+         expect(await catalogLeft(name)).toBe(true);
+         const tables = await superuserQuery(
+            `select count(*)::int as n from ${name}.ducklake_table`,
+         );
+         expect(Number(tables[0]?.n)).toBe(1);
       });
 
       describe("schemas", () => {

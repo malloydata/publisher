@@ -19,13 +19,15 @@
  *
  * Compiles, never runs: on the load worker its connection refuses SQL, and
  * `derivePackagePlan` reads connection digests, never live connections.
- * It imports nothing from `service/model.ts`, so the load worker can run it.
+ * It imports nothing from `service/package/model.ts`, so the load worker can run it.
  */
 
-import { parseSourceID } from "../../source_identity";
+import { STORED_ADDRESS_SCHEME } from "../../address/stored_address";
+import { buildTargetsOf } from "../../governance/build_statement";
+import { parseSourceID } from "../../core/source_identity";
 import type { ExtractReaderStoredSource } from "../domain/plan_input";
 import { namesExtractAddress } from "../domain/extract_generation";
-import { refusalKey } from "./refusal_key";
+import { refusalKey } from "./refusal";
 import { isFailedRead, type RefusedReason } from "../domain/types";
 import { errorCodeOf } from "../../../error_code";
 import { stepsOutside } from "../../../path_safety";
@@ -33,8 +35,10 @@ import type { KeyCheckCompiler } from "../domain/key_check";
 import {
    modelDefIfAny,
    modelDefOf,
+   modelDefOfModel,
+   plannedModelDefOf,
    sourceDefOf,
-} from "../../governance/ir/compiled_model";
+} from "../../model/ir/compiled_model";
 import type {
    Connection as MalloyConnection,
    DocumentLocation,
@@ -45,43 +49,38 @@ import type {
    Runtime,
    SourceDef,
 } from "@malloydata/malloy";
-import { Annotations, Manifest } from "@malloydata/malloy";
+import { Manifest } from "@malloydata/malloy";
 import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
-import { readsTable } from "../domain/table_name";
-import { neverLiveField } from "../domain/never_live";
+import {
+   queryNameOfBuildName,
+   readsTable,
+   resultOfBuildName,
+} from "../domain/table_name";
+import { heldRefused, neverLiveOf } from "../domain/never_live";
 import {
    incrementalPolicyRejections,
    incrementalUnbuildableReason,
 } from "./incremental_policy";
 import { nearMissGateLines } from "./load_gate_text";
-import { modelAnnotationFindings } from "../../model_annotation_findings";
+import { modelAnnotationFindings } from "../../model/model_annotation_findings";
 import { QUERY_METADATA_INVALID_CODE } from "../domain/query_metadata_group";
 import {
    MATERIALIZE_INVALID_CODE,
    MATERIALIZE_NOT_BUILT_CODE,
    PERSIST_INVALID_CODE,
-   PERSIST_NOT_BUILT_CODE,
-   PERSIST_VIEW_INVALID_CODE,
-   MATERIALIZE_VIEW_INVALID_CODE,
-   PERSIST_QUERY_INVALID_CODE,
-   MATERIALIZE_QUERY_INVALID_CODE,
-   MATERIALIZE_QUERY_NOT_BUILT_CODE,
-   MATERIALIZE_VIEW_NOT_BUILT_CODE,
-   ROLLUP_NOT_BUILT_CODE,
    type PackageAnnotationFinding,
+   persistRetired,
    routeDeletesKey,
    routeGroup,
-} from "../../annotation_reader";
-import {
-   materializeNotes,
-   readNotesIfAny,
-   readRouteIfAny,
-   tableOwnerOf,
-} from "./declaration";
+} from "../../core/annotations/annotation_reader";
+import { readNotesIfAny, tableOwnerOf } from "./declaration";
 import type { AnnotationFields } from "../domain/types";
-import { ownLevelNotes, ownModelNoteObjects } from "../../annotations";
+import {
+   ownLevelNotes,
+   ownModelNoteObjects,
+} from "../../core/annotations/annotations";
 import { persistNameProblems } from "./persist_annotation_validation";
 import { isSourceDef } from "@malloydata/malloy";
 import { components } from "../../../api";
@@ -93,8 +92,8 @@ import {
    resolveGateShape,
    type GateClassificationDeps,
    type GraftScope,
-} from "../../gate_classification";
-import { malloyGivenToApi, type MalloyGiven } from "../../given";
+} from "../../governance/gate_classification";
+import { malloyGivenToApi, type MalloyGiven } from "../../governance/given";
 import { resolveIncrementalDeclaration } from "./incremental_declaration";
 import type { IncrementalDeclaration } from "../domain/incremental";
 import { isAuthorizeAttributedToEntryPoint } from "./materialization_eligibility";
@@ -120,9 +119,10 @@ import {
    type PersistSourceGateClassification,
    type PersistSourceGateOutcome,
    type TablePlan,
+   viewSubject,
 } from "../domain/table_plans";
 import {
-   materializeRefusalFinding,
+   materializeRefusal,
    inlineColumnLiveFinding,
    pairFullRefreshFinding,
    extensionRefusal,
@@ -147,25 +147,25 @@ import {
    type CrossFileCompanions,
 } from "./materialize_compile";
 import {
-   PERSIST_VIEW_NOT_BUILT,
-   persistedQueryReadsGivenRefusal,
-   persistedQueryRefusalFinding,
-   persistedQueryRefusalSourceID,
-   persistedResultNotBuiltCode,
-   type PersistedQueryRefusal,
-   type PersistedViewRefusal,
-   persistedViewReadsGivenRefusal,
-   persistedViewRefusalFinding,
-   persistedViewRefusalSourceID,
+   persistDirectiveViews,
+   queryRefusal,
+   READS_A_GIVEN,
+   viewRefusal,
 } from "./persisted_view";
 import {
-   PERSIST_QUERY_NOT_BUILT,
    declaredPersistQueries,
    persistQueryInvalidFindings,
    persistQueryKeyFindings,
-   persistQueryNotBuiltFinding,
    type DeclaredPersistQuery,
 } from "./persisted_query";
+import {
+   originOfNotBuiltCode,
+   refusalCodesOf,
+   refusalFinding,
+   type PlanRefusal,
+   type QueryRefusal,
+   type ViewRefusal,
+} from "./refusal";
 import { tryCompilePersistedViewCompanion } from "./persisted_view_compile";
 import { overStoredProven } from "./over_stored_proof";
 import {
@@ -175,7 +175,9 @@ import {
 } from "./downstream_upstreams";
 import { pairLeafCheckFailure } from "../domain/column_contract";
 import { SourceMap } from "../text/source_map";
-import { overlayKey } from "../../overlay_key";
+import { baseChainOf, freshnessFactsOf } from "./freshness_facts";
+import { FRESHNESS_KEY_UNKNOWN_CODE } from "./freshness_checks";
+import { overlayKey } from "../../core/overlay_key";
 import { deletingWindowsOf } from "./rolling_window";
 import {
    storedMaterializeUpstreams,
@@ -192,14 +194,17 @@ import {
 import {
    rollupGateEnforcedAtRead,
    rollupReadsGivenRefusal,
-   rollupRefusalFinding,
 } from "./rollup_plan";
 import {
    resolveConnectionTypes,
    resolveRemoteConnectionTypes,
    resolveManagedConnections,
-} from "../../connection_type";
-import { sourceReads } from "../../governance/ir/source_reads";
+} from "../../connections/connection_type";
+import { sourceReads } from "../../model/ir/source_reads";
+import {
+   declaredNotes,
+   type NotedSourceDef,
+} from "../../model/ir/declared_notes";
 import { collectAccessReads } from "./access_closure";
 import {
    admitGivenPositions,
@@ -212,7 +217,6 @@ import {
    addressSQL,
    buildSQLOf,
    compilerBuildId,
-   computeSourceEntityId,
    foldDistinctTableNames,
    isUnkeyable,
    planAddresses,
@@ -226,6 +230,7 @@ import {
    sourceBuildsOf,
    upstreamSchemasOfSource,
    upstreamTablesOf,
+   UNTEXTABLE,
    type PlanAddresses,
 } from "./addressing";
 import { withReadEdges } from "./table_reads";
@@ -254,9 +259,7 @@ import {
 } from "../domain/compiled_build_plan";
 import {
    freshnessValueProblem,
-   isFreshnessFallback,
-   narrowestFreshness,
-   type DeclaredFreshness,
+   freshnessWindowSeconds,
 } from "../domain/freshness";
 import {
    databaseRefusalsByAddress,
@@ -285,7 +288,7 @@ import {
    type TablePlanData,
 } from "../domain/package_plan";
 import {
-   modelFreshnessLayer,
+   declaredFreshnessMaxSeconds,
    resolveFreshness,
    resolveQueryMetadata,
    tagFreshnessLayer,
@@ -295,13 +298,23 @@ import {
    finalizeOmissions,
    type Omission,
    type OmittedSourceReason,
+   UPSTREAM_CHECK_INCOMPLETE,
 } from "../domain/omitted_sources";
 
 import type { WirePackageMaterialization } from "./plan_layers";
 import type {
    BoundTableContract,
    BuildPlanPackage,
+   PackageFileData,
+   StoredAddressPort,
 } from "../domain/plan_input";
+import {
+   type AddressReads,
+   collectAddressReads,
+   packageFileCandidates,
+   type StoredAddressInputs,
+   textAddressesOf,
+} from "./text_addresses";
 
 // What importers outside plan/ read through this module, the one plan/
 // module the import-direction rule admits them to (run_plan.ts, model.ts
@@ -352,7 +365,14 @@ export type FinishedBuildPlan = CompiledBuildPlan &
          | "modelGateLines"
          | "omittedSources"
       >
-   >;
+   > & {
+      /**
+       * Each table a refusal pass of {@link finishBuildPlan} dropped, by
+       * sourceID, as it was planned: its refusal's `freshness` (and so its
+       * `neverLive`) is read from it ({@link withRefusedFreshness}).
+       */
+      refusedTables?: Readonly<Record<string, TablePlan>>;
+   };
 
 function wireTerm(term: DynamicTerm): WireStrippedTerm {
    return { code: term.code, givens: term.givens };
@@ -531,6 +551,8 @@ export interface BuildPlanParts {
    accessReads: string[];
    /** See {@link CompiledBuildPlan.servedThroughFreshness}: every model's. */
    servedThroughFreshness: Record<string, ServedThroughFreshness>;
+   /** See {@link CompiledBuildPlan.addressReads}: every model's. */
+   addressReads: Record<string, AddressReads>;
 }
 
 export function emptyBuildPlanParts(): BuildPlanParts {
@@ -544,6 +566,7 @@ export function emptyBuildPlanParts(): BuildPlanParts {
       omittedSources: [],
       accessReads: [],
       servedThroughFreshness: {},
+      addressReads: {},
    };
 }
 
@@ -572,6 +595,9 @@ export function mergeBuildPlanParts(
       ...new Set([...into.accessReads, ...from.accessReads]),
    ].sort();
    Object.assign(into.servedThroughFreshness, from.servedThroughFreshness);
+   for (const [sourceID, reads] of Object.entries(from.addressReads)) {
+      into.addressReads[sourceID] ??= reads;
+   }
 }
 
 /**
@@ -592,19 +618,46 @@ function addAnnotationFinding(
    }
 }
 
-/** What every planned table records of its source: the source, its target, its model. */
+/**
+ * What every planned table records of its source: the source, its target,
+ * its model, and what its own definition says (its column origins and its
+ * base chain), read here once.
+ */
 function plannedFacts(
    source: PersistSource,
    modelPath: string,
-): Pick<TablePlan, "source" | "target" | "modelPath" | "columnOrigins"> {
+): Pick<
+   TablePlan,
+   "source" | "target" | "modelPath" | "columnOrigins" | "baseChain"
+> {
    const target = plannedTargetOf(source);
-   const columnOrigins = columnOriginsOf(sourceDefOf(source));
+   const { columnOrigins, baseChain } = definitionFacts(
+      sourceDefOf(source),
+      plannedModelDefOf(source),
+   );
    return {
       source,
       ...(target ? { target } : {}),
       modelPath,
       ...(columnOrigins.size > 0 ? { columnOrigins } : {}),
+      ...(baseChain ? { baseChain } : {}),
    };
+}
+
+/** A planned source's column origins and base chain, from its definition. */
+function definitionFacts(
+   def: unknown,
+   modelDef: unknown,
+): Pick<TablePlan, "columnOrigins" | "baseChain"> & {
+   columnOrigins: NonNullable<TablePlan["columnOrigins"]>;
+} {
+   let baseChain: TablePlan["baseChain"];
+   try {
+      baseChain = baseChainOf(def, modelDef);
+   } catch {
+      // Unreadable: no chain.
+   }
+   return { columnOrigins: columnOriginsOf(def), baseChain };
 }
 
 /**
@@ -625,28 +678,61 @@ function addCompanionOutcome(
 }
 
 /**
- * `all` less every target whose build reads a given, each of whose sources
- * is handed to `refuse`: a table would hold one given value's rows, served
- * to every caller.
+ * A companion leg as the plan reads its builds back: its plans by their
+ * generated build source's name, unique within the companion (a persisted
+ * query's by its build source's sourceID), and, where one table would hold
+ * one given value's rows, the refusal of a build that reads a given
+ * (`#(materialize)` judges those while planning).
  */
-function withoutGivenReadingTargets<
-   T extends {
-      connections: {
-         targets: { readsGivens?: boolean; sources: PersistSource[] }[];
-      }[];
-   },
->(all: T, refuse: (source: PersistSource) => void): T {
-   for (const target of all.connections.flatMap((c) => c.targets)) {
-      if (!target.readsGivens) continue;
-      for (const source of target.sources) refuse(source);
-   }
-   return {
-      ...all,
-      connections: all.connections.map((c) => ({
-         ...c,
-         targets: c.targets.filter((t) => !t.readsGivens),
-      })),
+interface CompanionLeg<P> {
+   planByName: ReadonlyMap<string, P>;
+   planByID?: ReadonlyMap<string, P>;
+   readsGiven?(plan: P, source: PersistSource): PlanRefusal;
+}
+
+/**
+ * A compiled companion's build targets less each that reads a given (refused
+ * under `modelPath`), and the leg's planned sources with their plans.
+ */
+async function companionBuilds<P>(
+   parts: BuildPlanParts,
+   generated: { runtime: Runtime; model: MalloyModel },
+   leg: CompanionLeg<P>,
+   modelPath: string,
+) {
+   const { planByName, planByID, readsGiven } = leg;
+   const planOf = (source: PersistSource): P | undefined => {
+      if (planByID?.has(source.sourceID)) return planByID.get(source.sourceID);
+      const plan = planByName.get(source.name);
+      return plan;
    };
+   let targets = await buildTargetsOf(generated.runtime, generated.model);
+   if (readsGiven) {
+      // A table would hold one given value's rows, served to every caller.
+      for (const target of targets.connections.flatMap((c) => c.targets)) {
+         if (!target.readsGivens) continue;
+         for (const source of target.sources) {
+            const plan = planOf(source);
+            if (plan === undefined) continue;
+            addAnnotationFinding(
+               parts,
+               refusalFinding(readsGiven(plan, source), modelPath),
+            );
+         }
+      }
+      targets = {
+         ...targets,
+         connections: targets.connections.map((c) => ({
+            ...c,
+            targets: c.targets.filter((t) => !t.readsGivens),
+         })),
+      };
+   }
+   const kept = plannedSources(targets).flatMap((source) => {
+      const plan = planOf(source);
+      return plan === undefined ? [] : [{ source, plan }];
+   });
+   return { targets, kept };
 }
 
 /** The gate classification's deps over `model`'s givens, for `modelPath`. */
@@ -712,11 +798,10 @@ async function collectGeneratedMaterialize(
                !(
                   "malformed" in r.outcome &&
                   r.outcome.malformed === QUERY_METADATA_INVALID_CODE &&
-                  r.sourceID !== undefined &&
                   typedMetadata.has(r.sourceID)
                ),
          )
-         .map((r) => materializeRefusalFinding(r, args.modelPath)),
+         .map((r) => refusalFinding(r, args.modelPath)),
       omitted,
       { failure, modelPath: args.modelPath },
    );
@@ -750,9 +835,14 @@ async function collectGeneratedMaterialize(
       const keeps = extensionKeepsMovedRowsFinding(plan, args.modelPath);
       if (keeps) addAnnotationFinding(parts, keeps);
    }
-   const targets = await generated.runtime.getBuildTargets(generated.model);
    const planByName = new Map(
       generated.plans.map((p) => [p.buildSourceName, p]),
+   );
+   const { targets, kept } = await companionBuilds(
+      parts,
+      generated,
+      { planByName },
+      args.modelPath,
    );
    // Each generated source is presented as the author's source it builds: its
    // name and sourceID are the author's everywhere past this point, and
@@ -768,10 +858,8 @@ async function collectGeneratedMaterialize(
    for (const [from, to] of generated.renames) {
       if (!ownIDs.has(to)) rename.set(from, to);
    }
-   for (const source of plannedSources(targets)) {
+   for (const { source, plan } of kept) {
       if (rename.has(source.sourceID)) continue;
-      const plan = planByName.get(source.name);
-      if (!plan) continue;
       generatedPlans.set(source, plan);
       rename.set(source.sourceID, plan.sourceID);
    }
@@ -788,7 +876,13 @@ async function collectGeneratedMaterialize(
          generated.generatedURLs.has(parseSourceID(id)?.url ?? ""));
    parts.builds.push(
       ...sourceBuildsOf(targets).map((b) =>
-         renameBuildSourceIDs(withoutSourceIDs(b, unplannedGenerated), rename),
+         withoutCarriedEdges(
+            renameBuildSourceIDs(
+               withoutSourceIDs(b, unplannedGenerated),
+               rename,
+            ),
+            generated.plans,
+         ),
       ),
    );
    // The gate is the author's, on the author's source, reading the author's
@@ -907,7 +1001,7 @@ async function collectGeneratedRollups(
       await tryCompileRollupCompanion(args);
    addCompanionOutcome(
       parts,
-      refused.map((r) => rollupRefusalFinding(r, args.modelPath)),
+      refused.map((r) => refusalFinding(r, args.modelPath)),
       omitted,
       { failure, modelPath: args.modelPath },
    );
@@ -915,25 +1009,15 @@ async function collectGeneratedRollups(
    const planByName = new Map(
       generated.plans.map((p) => [p.rollupSourceName, p]),
    );
-   const targets = withoutGivenReadingTargets(
-      await generated.runtime.getBuildTargets(generated.model),
-      (source) => {
-         const plan = planByName.get(source.name);
-         if (!plan) return;
-         addAnnotationFinding(
-            parts,
-            rollupRefusalFinding(
-               rollupReadsGivenRefusal(plan, source),
-               args.modelPath,
-            ),
-         );
+   const { targets, kept } = await companionBuilds(
+      parts,
+      generated,
+      {
+         planByName,
+         readsGiven: (plan, source) => rollupReadsGivenRefusal(plan, source),
       },
+      args.modelPath,
    );
-   const kept: { source: PersistSource; plan: RollupPlan }[] = [];
-   for (const source of plannedSources(targets)) {
-      const plan = planByName.get(source.name);
-      if (plan) kept.push({ source, plan });
-   }
    parts.builds.push(...sourceBuildsOf(targets));
    if (kept.length === 0) return;
    const deps = gateDepsFor(generated.model, `${args.modelPath}#preaggregate`);
@@ -1097,8 +1181,8 @@ function rollupOverDefinition(
  */
 function recordPersistedResultNames(
    parts: BuildPlanParts,
-   refused: readonly PersistedViewRefusal[],
-   refusedQueries: readonly PersistedQueryRefusal[],
+   refused: readonly ViewRefusal[],
+   refusedQueries: readonly QueryRefusal[],
    generated:
       | {
            plans: readonly PersistedViewPlan[];
@@ -1126,7 +1210,7 @@ function recordPersistedResultNames(
    };
    for (const r of refused) {
       if (!("refused" in r.outcome)) continue;
-      name(persistedViewRefusalSourceID(r), {
+      name(r.outcome.refused.sourceID, {
          sourceName: r.sourceName,
          viewName: r.viewName,
          ...(r.spelling ? { spelling: r.spelling } : {}),
@@ -1147,7 +1231,7 @@ function recordPersistedResultNames(
    // included, so its warning carries the code of the spelling it was
    // declared with.
    for (const r of refusedQueries) {
-      parts.persistedQueries[persistedQueryRefusalSourceID(r)] = {
+      parts.persistedQueries[r.outcome.refused.sourceID] = {
          queryName: r.queryName,
          ...(r.spelling ? { spelling: r.spelling } : {}),
       };
@@ -1197,7 +1281,7 @@ async function collectGeneratedPersistedViews(
    // A typed `query_metadata` value on a view's note is the near-miss
    // scan's line (typedQueryMetadataFindings), never a second one here.
    const typedAt = locationsOf(typedQueryMetadataFindings(authorDef));
-   const viewNotes = (r: PersistedViewRefusal) => {
+   const viewNotes = (r: ViewRefusal) => {
       const def = Object.values(authorDef.contents ?? {}).find(
          (d) => (d as { sourceID?: unknown }).sourceID === r.sourceID,
       ) as { fields?: { name?: unknown; as?: unknown }[] } | undefined;
@@ -1216,45 +1300,31 @@ async function collectGeneratedPersistedViews(
                      notesHold(viewNotes(r), typedAt)
                   ),
             )
-            .map((r) => persistedViewRefusalFinding(r, args.modelPath)),
-         ...refusedQueries.map((r) =>
-            persistedQueryRefusalFinding(r, args.modelPath),
-         ),
+            .map((r) => refusalFinding(r, args.modelPath)),
+         ...refusedQueries.map((r) => refusalFinding(r, args.modelPath)),
       ],
       omitted,
       { failure, modelPath: args.modelPath },
    );
    recordPersistedResultNames(parts, refused, refusedQueries, generated);
    if (!generated) return;
-   const planByName = new Map(
-      generated.plans.map((p) => [p.buildSourceName, p]),
-   );
-   const queryByID = new Map(
-      generated.queries.map((p) => [p.buildSourceID, p]),
-   );
-   const targets = withoutGivenReadingTargets(
-      await generated.runtime.getBuildTargets(generated.model),
-      (source) => {
-         const plan = planByName.get(source.name);
-         const query = queryByID.get(source.sourceID);
-         if (plan) {
-            addAnnotationFinding(
-               parts,
-               persistedViewRefusalFinding(
-                  persistedViewReadsGivenRefusal(plan),
-                  args.modelPath,
-               ),
-            );
-         } else if (query) {
-            addAnnotationFinding(
-               parts,
-               persistedQueryRefusalFinding(
-                  persistedQueryReadsGivenRefusal(query),
-                  args.modelPath,
-               ),
-            );
-         }
+   type Planned = { plan?: PersistedViewPlan; query?: PersistedQueryPlan };
+   const { targets, kept: planned } = await companionBuilds<Planned>(
+      parts,
+      generated,
+      {
+         planByName: new Map(
+            generated.plans.map((plan) => [plan.buildSourceName, { plan }]),
+         ),
+         planByID: new Map(
+            generated.queries.map((query) => [query.buildSourceID, { query }]),
+         ),
+         readsGiven: ({ query, plan }) =>
+            plan
+               ? viewRefusal(plan, READS_A_GIVEN, { refused: "reads_given" })
+               : queryRefusal(query!, READS_A_GIVEN, "reads_given"),
       },
+      args.modelPath,
    );
    const ctx = {
       authorDef,
@@ -1263,10 +1333,10 @@ async function collectGeneratedPersistedViews(
       modelPath: args.modelPath,
    };
    let kept = 0;
-   for (const source of plannedSources(targets)) {
-      const query = queryByID.get(source.sourceID);
-      const plan = planByName.get(source.name);
-      if (!query && !plan) continue;
+   for (const {
+      source,
+      plan: { query, plan },
+   } of planned) {
       // Offered a build over its upstreams' tables: decided here, once,
       // and recorded. A compile that is not the planned table refuses it:
       // a downstream is never built by recomputing its upstreams from raw.
@@ -1295,27 +1365,14 @@ async function collectGeneratedPersistedViews(
                "from raw";
             addAnnotationFinding(
                parts,
-               query
-                  ? persistedQueryRefusalFinding(
-                       {
-                          queryName: query.queryName,
-                          reason,
-                          refusal: "generated_build_failed",
-                          declaringURL: query.declaringURL,
-                          ...(query.spelling
-                             ? { spelling: query.spelling }
-                             : {}),
-                       },
-                       args.modelPath,
-                    )
-                  : persistedViewRefusalFinding(
-                       {
-                          ...plan!,
-                          reason,
-                          outcome: { refused: "generated_build_failed" },
-                       },
-                       args.modelPath,
-                    ),
+               refusalFinding(
+                  query
+                     ? queryRefusal(query, reason, "generated_build_failed")
+                     : viewRefusal(plan!, reason, {
+                          refused: "generated_build_failed",
+                       }),
+                  args.modelPath,
+               ),
             );
             continue;
          }
@@ -1492,16 +1549,26 @@ export async function collectModelBuildPlan(
    addModelFreshnessFindings(parts, args.malloyModel, args.modelPath);
    await collectGeneratedTables(parts, args);
    collectPersistLines(parts, args);
+   const authorDef = modelDefOfModel(args.malloyModel);
+   collectAddressReads(
+      parts.addressReads,
+      {
+         contents: authorDef.contents,
+         sourceRegistry: authorDef.sourceRegistry,
+      },
+      parts,
+   );
 }
 
 type CollectArgs = Parameters<typeof collectModelBuildPlan>[1];
 
 /**
  * The model file's own `## freshness` group (or
- * `## materialization.freshness`) with a value the grammar refuses (a
- * window that is not a positive duration, or a fallback other than `live`
- * or `stale_ok`, the retired `fail` included), as a `materialize-invalid`
- * finding: it fails the publish and the load, as on every source route.
+ * `## materialization.freshness`), which is no longer read: a table's
+ * freshness is its own declaration, else the package default
+ * (docs/freshness.md, §3.1). Reported as `freshness-key-unknown`, a
+ * warning, so a file that still writes one is told rather than silently
+ * ignored.
  */
 function addModelFreshnessFindings(
    parts: BuildPlanParts,
@@ -1511,15 +1578,18 @@ function addModelFreshnessFindings(
    const tag = readNotesIfAny(ownModelNoteObjects(modelDefOf(model)), "");
    if (!tag) return;
    for (const path of [["freshness"], ["materialization", "freshness"]]) {
-      const group = routeGroup(tag, ...path);
-      if (!group) continue;
-      const problem = freshnessValueProblem(group);
-      if (problem === undefined) continue;
+      if (!tag.has(...path)) continue;
       addAnnotationFinding(parts, {
          route: "materialize",
-         outcome: "malformed",
-         code: MATERIALIZE_INVALID_CODE,
-         message: `## ${path.join(".")}: ${problem}`,
+         outcome: "unservable",
+         code: FRESHNESS_KEY_UNKNOWN_CODE,
+         message:
+            `## ${path.join(".")} is no longer read: a table's freshness is ` +
+            `its own declaration, else materialization.freshness in ` +
+            `publisher.json`,
+         rewrite:
+            "move it to each table's own #(materialize) (or #(rollup), " +
+            "#(extract)) line, or to materialization.freshness in publisher.json",
          model: modelPath,
       });
    }
@@ -1609,19 +1679,13 @@ function invalidIncrementalFindings(
    const declarations = collectIncrementalDeclarations(tables);
    return Object.entries(declarations).flatMap(([sourceID, declaration]) => {
       const table = tables[sourceID];
-      const query = isPersistedQuerySourceID(sourceID);
-      const code =
+      const { invalid: code } =
          table.kind === "view"
-            ? table.spelling === "materialize"
-               ? query
-                  ? MATERIALIZE_QUERY_INVALID_CODE
-                  : MATERIALIZE_VIEW_INVALID_CODE
-               : query
-                 ? PERSIST_QUERY_INVALID_CODE
-                 : PERSIST_VIEW_INVALID_CODE
-            : table.materialize
-              ? MATERIALIZE_INVALID_CODE
-              : PERSIST_INVALID_CODE;
+            ? refusalCodesOf(
+                 isPersistedQuerySourceID(sourceID) ? "query" : "view",
+                 table.spelling,
+              )
+            : refusalCodesOf(table.materialize ? "materialize" : "persist");
       return incrementalPolicyRejections([
          {
             sourceName: table.source.name,
@@ -1687,6 +1751,17 @@ function collectPersistLines(parts: BuildPlanParts, args: CollectArgs): void {
    const href = authorModelHref(args);
    const authorDef = modelDefOf(args.malloyModel);
    const contents = (authorDef.contents ?? {}) as Record<string, unknown>;
+   for (const view of persistDirectiveViews(authorDef, (url) =>
+      sameFile(url, href),
+   )) {
+      const finding = persistRetired("view", view.at);
+      addAnnotationFinding(parts, {
+         ...finding,
+         message: `#@ persist view "${view.sourceName} -> ${view.viewName}": ${finding.message}`,
+         subject: `${view.sourceName} -> ${view.viewName}`,
+         model: args.modelPath,
+      });
+   }
    for (const finding of persistLineFindings(
       contents,
       (url) => sameFile(url, href),
@@ -1714,9 +1789,10 @@ function collectPersistLines(parts: BuildPlanParts, args: CollectArgs): void {
  * Record each source the model file at `href` declares that is served
  * through another's table rather than planned: it owns no table
  * (`tableOwnerOf` is `none`), and a source the materialize leg owns is
- * reached along its chain (an own `#@ -persist` opts out). Its effective
- * freshness, short of the package layer, is folded into that table's at
- * projection ({@link foldServedThroughFreshness}).
+ * reached along its chain (an own `#@ -persist` opts out). It follows that
+ * table's freshness; the keys it writes of its own are recorded for the
+ * freshness checks, which fail the load on them
+ * (`freshness-key-on-follower`).
  */
 function recordServedThroughFreshness(
    parts: BuildPlanParts,
@@ -1753,13 +1829,32 @@ function recordServedThroughFreshness(
          name,
          args.modelPath,
       );
+      // Its own keys, which fail the load through the freshness checks
+      // (`freshness-key-on-follower`). An
+      // extension's annotations carry its base's notes too, which are the
+      // base's declaration, not its own; and an extension that declares
+      // nothing holds the very notes of the source it extends, which may
+      // be another extension's keys (`declaredNotes`).
+      const ownerDef = SourceMap.of(authorDef).node(owner)?.def as
+         | { annotations?: unknown }
+         | undefined;
+      const inherited = new Set(ownNotes(ownerDef?.annotations).map(noteKey));
+      const declared = new Set<unknown>(
+         declaredNotes(def as NotedSourceDef, contents),
+      );
+      const mine = ownNotes(def.annotations).filter(
+         (note) => declared.has(note) && !inherited.has(noteKey(note)),
+      );
+      const own = tagFreshnessLayer(
+         (mine.length > 0 ? readNotesIfAny(mine, "@") : undefined) as
+            | ReadableTag
+            | undefined,
+      );
       parts.servedThroughFreshness[sourceID] = {
          owner,
-         freshness: servedThroughMaterializeFreshness(
-            def.annotations,
-            ownerMaterializeTag(authorDef, owner),
-            args.malloyModel,
-         ),
+         freshness: Object.keys(own).length > 0 ? own : null,
+         name,
+         modelPath: args.modelPath,
       };
    }
 }
@@ -1795,57 +1890,6 @@ function addOwnFreshnessFindings(
    }
 }
 
-/**
- * The effective freshness, short of the package layer, of a source served
- * through a `#(materialize)` table, by {@link resolveFreshness}'s layers
- * with its base's declaration where a `#@` chain would carry it: its `#@`
- * chain, then the `#(materialize)` declaration of the source it is a chain
- * over (which no `#@` chain inherits), then its model file's `##` layer.
- */
-function servedThroughMaterializeFreshness(
-   annotations: unknown,
-   base: ReturnType<typeof readNotesIfAny>,
-   model: MalloyModel,
-): DeclaredFreshness | null {
-   const chain = readRouteIfAny(
-      new Annotations(
-         (annotations ?? {}) as ConstructorParameters<typeof Annotations>[0],
-      ),
-      "@",
-   );
-   const layers = [
-      tagFreshnessLayer(chain as ReadableTag | undefined),
-      tagFreshnessLayer(base as ReadableTag | undefined),
-      modelFreshnessLayer(
-         readNotesIfAny(ownModelNoteObjects(modelDefOf(model)), "") as
-            | ReadableTag
-            | undefined,
-      ),
-   ];
-   const window = layers.map((l) => l.window).find((v) => v !== undefined);
-   const fallback = layers.map((l) => l.fallback).find((v) => v !== undefined);
-   if (window === undefined && fallback === undefined) return null;
-   return {
-      ...(window !== undefined ? { window } : {}),
-      ...(fallback !== undefined ? { fallback } : {}),
-   };
-}
-
-/** The `#(materialize)` tag `owner`'s own notes write, in the compile of `modelDef`. */
-function ownerMaterializeTag(
-   modelDef: unknown,
-   owner: string,
-): ReturnType<typeof readNotesIfAny> {
-   const def = SourceMap.of(modelDef).node(owner)?.def as
-      | { annotations?: unknown }
-      | undefined;
-   const own = materializeNotes(
-      def ?? {},
-      ownNotes(def?.annotations) as { text: string }[],
-   );
-   return own.length > 0 ? readNotesIfAny(own, "materialize") : undefined;
-}
-
 /** The `#@` tag a source's own notes write, or undefined when they write none. */
 function ownAtTag(annotations: unknown): ReturnType<typeof readNotesIfAny> {
    const own = ownNotes(annotations);
@@ -1864,6 +1908,19 @@ function ownNotesOptOut(annotations: unknown): boolean {
    );
 }
 
+/** A note by its text and where it is written, to tell one note from another. */
+function noteKey(note: unknown): string {
+   const n = note as {
+      text?: unknown;
+      at?: { url?: unknown; range?: { start?: { line?: unknown } } };
+   };
+   return [
+      typeof n?.text === "string" ? n.text : "",
+      String(n?.at?.url ?? ""),
+      String(n?.at?.range?.start?.line ?? ""),
+   ].join("\u0000");
+}
+
 /** A source's own notes: its block notes and its line notes. */
 function ownNotes(annotations: unknown): readonly unknown[] {
    const { notes = [], blockNotes = [] } = (annotations ?? {}) as {
@@ -1874,80 +1931,132 @@ function ownNotes(annotations: unknown): readonly unknown[] {
 }
 
 /**
- * Fold into each planned `#@ persist` table's freshness the declarations of
- * the sources served through it ({@link recordServedThroughFreshness}), each
- * completed by the package layer: the narrowest window and the fallback the
- * stamping rule picks ({@link narrowestFreshness}), so a run stamping the
- * table, a host stamping it from the plan, and the serve reading what was
- * stamped all hold it to the narrowest of every source it serves.
+ * A rollup over a stored base follows that base's table (docs/freshness.md,
+ * §3.5): each freshness field it does not write itself, and its bound, are
+ * the base entry's resolved ones. Its own keys are read into the plan, and
+ * fail the load (`freshness-key-on-follower`). A rollup whose base the plan
+ * does not hold (refused or omitted) resolves as over a live source.
  */
-function foldServedThroughFreshness(
+function followStoredBases(
    wireSources: Record<string, WirePersistSourcePlan>,
-   served: Readonly<Record<string, ServedThroughFreshness>> | undefined,
-   packageMaterialization: WirePackageMaterialization | null | undefined,
+   tables: Readonly<Record<string, TablePlan>>,
+   servedThrough: Readonly<Record<string, ServedThroughFreshness>>,
 ): void {
-   const byOwner = new Map<string, DeclaredFreshness[]>();
-   for (const { owner, freshness } of Object.values(served ?? {})) {
-      if (!wireSources[owner]) continue;
-      const pkg = packageMaterialization?.freshness;
-      const window = freshness?.window ?? pkg?.window ?? undefined;
-      const fallback =
-         freshness?.fallback ??
-         (isFreshnessFallback(pkg?.fallback) ? pkg?.fallback : undefined);
-      // A source with no freshness still votes: as no fallback means, stale
-      // answers live, so it can tighten the table's fallback, never loosen it.
-      byOwner.set(owner, [
-         ...(byOwner.get(owner) ?? []),
-         {
-            ...(window !== undefined ? { window } : {}),
-            ...(fallback !== undefined ? { fallback } : {}),
-         },
-      ]);
-   }
-   for (const [owner, declared] of byOwner) {
-      const source = wireSources[owner];
-      const folded = narrowestFreshness([
-         source.freshness as DeclaredFreshness | null | undefined,
-         ...declared,
-      ]);
-      wireSources[owner] = { ...source, freshness: folded };
+   for (const [id, entry] of Object.entries(wireSources)) {
+      const base = storedBaseOf(tables[id], wireSources, servedThrough);
+      if (!base) continue;
+      const own = tables[id].rollup?.freshness ?? {};
+      const window = own.window ?? base.freshness?.window ?? undefined;
+      const fallback = own.fallback ?? base.freshness?.fallback ?? undefined;
+      const max =
+         own.max !== undefined
+            ? freshnessWindowSeconds(own.max)
+            : base.freshnessMaxSeconds;
+      const { freshnessMaxSeconds: _max, ...rest } = entry;
+      wireSources[id] = {
+         ...rest,
+         freshness:
+            window === undefined && fallback === undefined
+               ? null
+               : {
+                    ...(window !== undefined ? { window } : {}),
+                    ...(fallback !== undefined ? { fallback } : {}),
+                 },
+         ...maxField(max),
+      };
    }
 }
 
 /**
- * Give every planned source at one content address the one freshness its
- * table is stamped with: the narrowest of theirs, and the fallback the
- * stamping rule picks ({@link narrowestFreshness}, the rule a standalone
- * run's `declaredFreshnessIndex` applies). Two sources can share a table
- * (the same SQL in two files, or two names on it), and a host stamps from
- * the plan, so the plan carries the combination rather than each source's
- * own declaration, and the host and a standalone run stamp alike.
+ * The planned entry of a rollup's stored base, or undefined: its base's own
+ * entry, or, for a base with no table of its own served through a stored
+ * base's (an extension, `servedThrough`), that table's entry.
  */
-function foldSharedAddressFreshness(
+function storedBaseOf(
+   table: TablePlan | undefined,
+   wireSources: Readonly<Record<string, WirePersistSourcePlan>>,
+   servedThrough: Readonly<Record<string, ServedThroughFreshness>>,
+): WirePersistSourcePlan | undefined {
+   const baseID = table?.rollup?.baseSourceID;
+   if (baseID === undefined) return undefined;
+   const owner = wireSources[baseID] ? baseID : servedThrough[baseID]?.owner;
+   return owner === undefined ? undefined : wireSources[owner];
+}
+
+/**
+ * `neverLive` on every planned entry and refused source, derived from its
+ * resolved (folded) `freshness.fallback`, never its kind
+ * ({@link neverLiveOf}): the one place the plan attaches it.
+ */
+function markNeverLive(
    wireSources: Record<string, WirePersistSourcePlan>,
+   refusedSources: Record<string, WireRefusedSource>,
 ): void {
-   const byAddress = new Map<string, string[]>();
    for (const [id, source] of Object.entries(wireSources)) {
-      byAddress.set(source.sourceEntityId, [
-         ...(byAddress.get(source.sourceEntityId) ?? []),
-         id,
-      ]);
+      const { neverLive: _was, ...rest } = source;
+      wireSources[id] = { ...rest, ...neverLiveOf(source.freshness) };
    }
-   for (const ids of byAddress.values()) {
-      if (ids.length < 2) continue;
-      const folded = narrowestFreshness(
-         ids.map(
-            (id) =>
-               wireSources[id].freshness as
-                  | DeclaredFreshness
-                  | null
-                  | undefined,
-         ),
-      );
-      for (const id of ids) {
-         wireSources[id] = { ...wireSources[id], freshness: folded };
+   for (const [id, source] of Object.entries(refusedSources)) {
+      const { neverLive: _was, ...rest } = source;
+      refusedSources[id] = { ...rest, ...neverLiveOf(source.freshness) };
+   }
+}
+
+/**
+ * The `freshness` and `neverLive` of each refused source that has none: one
+ * a refusal pass of {@link finishBuildPlan} dropped (an address that could
+ * not be computed, an upstream not read, and the rest) is projected from
+ * its finding, which carries neither. Read from the table as planned, so a
+ * source declared `refuse` stays never live while it is refused.
+ */
+function withRefusedFreshness(
+   refusedSources: Record<string, WireRefusedSource> | undefined,
+   tables: Readonly<Record<string, TablePlan>>,
+   packageMaterialization: WirePackageMaterialization | null,
+   readings: UpstreamSchemaReadings | undefined,
+): void {
+   for (const [id, refused] of Object.entries(refusedSources ?? {})) {
+      const table = tables[id];
+      if (refused.freshness !== undefined || !table) continue;
+      // A source refused for an unread extract's address reads one no build
+      // writes and no later read resolves, so it is never held: it is
+      // answered from the extract, as in 0.27.
+      if (
+         refused.reason === "upstream_unread" &&
+         readings &&
+         unreadOverExtract(unreadTablesOf(table.source, readings))
+      ) {
+         continue;
       }
+      const freshness = resolveFreshness(
+         table.source,
+         packageMaterialization,
+         table.rollup?.freshness,
+      );
+      if (!freshness) continue;
+      const { neverLive: _was, ...rest } = refused;
+      const entry = { ...rest, freshness, ...neverLiveOf(freshness) };
+      refusedSources![id] = heldRefused(entry)
+         ? { ...entry, message: heldMessage(entry.message) }
+         : entry;
    }
+}
+
+/**
+ * A held refusal's message: its finding said what answers it live, which a
+ * held refusal never is, so that clause says it is refused instead.
+ */
+export function heldMessage(message: string): string {
+   return message.replace(
+      /, so (?:the (?:source|view) is served|the query is answered|it is (?:served|answered)|its measures are answered) live:/,
+      ", so queries on it are refused until a plan addresses it (its " +
+         "freshness.fallback is refuse):",
+   );
+}
+
+/** A plan entry's `freshnessMaxSeconds`, present only when declared. */
+function maxField(max: number | undefined): { freshnessMaxSeconds?: number } {
+   return max !== undefined ? { freshnessMaxSeconds: max } : {};
 }
 
 /**
@@ -2037,16 +2146,17 @@ async function dotDirectoryFindings(
       );
       const malformed = new Set<string>();
       for (const r of declared.refused) {
-         if (r.sourceID === undefined || !reached.has(r.sourceID)) continue;
+         if (!reached.has(r.sourceID)) continue;
          if (!("malformed" in r.outcome)) continue;
          malformed.add(r.sourceID);
-         addAnnotationFinding(
-            parts,
-            materializeRefusalFinding(r, file.modelPath),
-         );
+         addAnnotationFinding(parts, refusalFinding(r, file.modelPath));
       }
-      for (const id of file.ids) {
+      // Every stored source the model reaches there, and every one a reached
+      // source refines in that file (a base reached only through its
+      // extension), warns once.
+      for (const id of reached) {
          const at = parseSourceID(id);
+         if (!at || !sameFile(at.url, href)) continue;
          const source = map.node(id)?.def as
             | Parameters<typeof tableOwnerOf>[0]
             | undefined;
@@ -2057,13 +2167,12 @@ async function dotDirectoryFindings(
          if (incoherent !== undefined) {
             addAnnotationFinding(
                parts,
-               materializeRefusalFinding(
-                  {
-                     sourceName: at.name,
-                     sourceID: id,
-                     outcome: { malformed: MATERIALIZE_INVALID_CODE },
-                     reason: incoherent,
-                  },
+               refusalFinding(
+                  materializeRefusal(
+                     { sourceName: at.name, sourceID: id },
+                     incoherent,
+                     { malformed: MATERIALIZE_INVALID_CODE },
+                  ),
                   file.modelPath,
                ),
             );
@@ -2374,10 +2483,7 @@ function packageFileOf(id: string, packagePath: string): string | undefined {
    }
 }
 
-/**
- * Project the compiled plan into the trimmed wire BuildPlan; `sourceNames`,
- * when given, keeps only the sources of those names.
- */
+/** Project the compiled plan into the trimmed wire BuildPlan. */
 export function deriveBuildPlan(
    compiled: Pick<
       CompiledBuildPlan,
@@ -2474,18 +2580,18 @@ export function deriveBuildPlan(
       }
    }
 
-   foldServedThroughFreshness(
-      wireSources,
-      compiled.servedThroughFreshness,
-      packageMaterialization,
-   );
    refuseDatabaseTablesSharedWithARefusal(
       compiled,
       verdicts,
       wireSources,
       refusedSources,
    );
-   foldSharedAddressFreshness(wireSources);
+   followStoredBases(
+      wireSources,
+      compiled.tables,
+      compiled.servedThroughFreshness ?? {},
+   );
+   markNeverLive(wireSources, refusedSources);
 
    return {
       graphs: wireGraphs,
@@ -2527,6 +2633,7 @@ function wireSourceOf(
            }
          : null,
       sourceEntityId,
+      addressScheme: STORED_ADDRESS_SCHEME,
       sql: addressSQL(source),
       // Verbatim; the resolved declaration is deliberately not a wire field
       // (see resolveIncrementalDeclaration).
@@ -2536,6 +2643,7 @@ function wireSourceOf(
          packageMaterialization,
          rollup?.freshness,
       ),
+      ...maxField(declaredFreshnessMaxSeconds(source, rollup?.freshness)),
       queryMetadata: resolveQueryMetadata(source, packageMaterialization),
       columns: deriveColumns(source),
       // Omitted, never partial, when the tables cannot be known.
@@ -2547,9 +2655,6 @@ function wireSourceOf(
       ...planDynamicFields(source),
       annotationFields,
       modelPath,
-      // An extract's table is never live. No table this plan holds is one
-      // (extracts are bound at load, not yet planned), so none is marked.
-      ...neverLiveField(false),
    };
 }
 
@@ -2564,7 +2669,7 @@ function authorNameOfPlanned(
    sourceID: string,
 ): string | undefined {
    const view = compiled.persistedViews?.[sourceID];
-   if (view) return `${view.sourceName} -> ${view.viewName}`;
+   if (view) return viewSubject(view);
    return compiled.persistedQueries?.[sourceID]?.queryName;
 }
 
@@ -2764,6 +2869,11 @@ export function finishBuildPlan(
        * nowhere else, since plan/ reads no setting.
        */
       planProxiesAsHost?: boolean;
+      /**
+       * What the tables' text addresses read of the package
+       * ({@link textAddressesOf}); absent, none is computed.
+       */
+      storedAddress?: StoredAddressInputs;
    },
 ): FinishedBuildPlan {
    const plan = {
@@ -2796,11 +2906,21 @@ export function finishBuildPlan(
          ? { keyCheckCompilers: ctx.keyCheckCompilers }
          : {}),
    };
-   const tableFolds = foldDistinctTableNames(plan);
+   // Each table's text address, computed once before the folds group
+   // them, and again with the folds for the tables a fold moves.
+   const unfolded = ctx.storedAddress
+      ? textAddressesOf(plan, ctx.storedAddress)
+      : {};
+   const tableFolds = foldDistinctTableNames({ ...plan, unfolded });
+   const textAddresses =
+      ctx.storedAddress && Object.keys(tableFolds).length > 0
+         ? textAddressesOf({ ...plan, tableFolds }, ctx.storedAddress)
+         : unfolded;
    const full = {
       ...plan,
       tableFolds,
-      addresses: planAddresses({ ...plan, tableFolds }),
+      textAddresses,
+      addresses: planAddresses({ ...plan, tableFolds, textAddresses }),
    };
    type Full = typeof full;
    return applyRefusals<Full>(full, [
@@ -2812,7 +2932,9 @@ export function finishBuildPlan(
       (p) => spanningLocations(p, ctx.targetContainers),
       ...(ctx.keepIncrementalUnbuildable ? [] : [incrementalUnbuildable]),
       unusableUpstreams,
-      sameBuildStoredApart,
+      // After every refusal that names what to change: a table with no
+      // text address is refused whatever else holds.
+      untextable,
       // Every table and edge before any refusal dropped one, so a
       // downstream of a source refused above still names it.
       (p) => overMissingUpstreams(p, full),
@@ -2833,9 +2955,43 @@ function applyRefusals<T extends Omit<FinishedBuildPlan, "connections">>(
    passes: readonly RefusalPass<T>[],
 ): T {
    return passes.reduce((current, pass) => {
-      const { findings, dropped, missingContainers } = pass(current);
+      const { findings, dropped, missingContainers, omitted, unomitted } =
+         pass(current);
       if (dropped.size === 0) return current;
-      const kept = withoutSources(current, findings, dropped);
+      const withdrawn =
+         unomitted && unomitted.size > 0
+            ? {
+                 ...current,
+                 omittedSources: (current.omittedSources ?? []).filter(
+                    (o) => !("sourceID" in o) || !unomitted.has(o.sourceID),
+                 ),
+              }
+            : current;
+      const without = {
+         ...withoutSources(withdrawn, findings, dropped),
+         refusedTables: {
+            ...current.refusedTables,
+            ...Object.fromEntries(
+               [...dropped]
+                  .filter((id) => current.tables[id] !== undefined)
+                  .map((id) => [id, current.tables[id]]),
+            ),
+         },
+      };
+      // Left out without a refusal: the plan says it could not plan them.
+      const kept =
+         omitted && omitted.size > 0
+            ? {
+                 ...without,
+                 omittedSources: [
+                    ...(without.omittedSources ?? []),
+                    ...[...omitted].map(([sourceID, reason]) => ({
+                       sourceID,
+                       reason,
+                    })),
+                 ],
+              }
+            : without;
       return missingContainers
          ? {
               ...kept,
@@ -2875,58 +3031,6 @@ function unusableUpstreams(
             sourceID,
             UPSTREAM_TABLE_UNUSABLE_REASON,
             why,
-         ),
-      );
-   }
-   return { findings, dropped };
-}
-
-/**
- * Refuse, as `upstream_table_unusable`, each persisted view or query, or
- * rollup, planned over the stored tables of two upstreams built by the same
- * SQL but placed at two addresses (`name=` gives each its own table). Malloy
- * reads a table by its build's key alone, which they share, so its build
- * would read one of them in both places, the other's possibly of another
- * age. Two at one address are one table, read once, and build.
- */
-function sameBuildStoredApart(
-   compiled: Omit<FinishedBuildPlan, "connections">,
-): Refusals {
-   const findings: PackageAnnotationFinding[] = [];
-   const dropped = new Set<string>();
-   for (const [sourceID, table] of Object.entries(compiled.tables)) {
-      if (table.kind !== "view" && table.kind !== "rollup") continue;
-      const upstreamIDs = table.overStoredBase?.upstreamSourceIDs ?? [];
-      const byKey = new Map<string, { address: string; name: string }[]>();
-      for (const id of upstreamIDs) {
-         const upstream = compiled.tables[id];
-         if (!upstream) continue;
-         try {
-            const key = compilerBuildId(upstream.source, upstream.target);
-            const placed = byKey.get(key) ?? [];
-            placed.push({
-               address: planAddressOf(compiled, id),
-               name: upstream.source.name,
-            });
-            byKey.set(key, placed);
-         } catch {
-            // Unaddressable: refused on its own path.
-         }
-      }
-      const apart = [...byKey.values()].find(
-         (placed) => new Set(placed.map((p) => p.address)).size > 1,
-      );
-      if (!apart) continue;
-      dropped.add(sourceID);
-      findings.push(
-         notBuiltFinding(
-            compiled,
-            sourceID,
-            UPSTREAM_TABLE_UNUSABLE_REASON,
-            `it reads ${apart.map((p) => `'${p.name}'`).join(", ")}, ` +
-               "built by the same SQL but stored as separate tables, and a " +
-               "build reads a table by its SQL alone, so it cannot read each " +
-               `one's own table; ${NEVER_RECOMPUTED}`,
          ),
       );
    }
@@ -2975,16 +3079,6 @@ export function buildReadsTable(
       const enter = (id: string, tableName: string) => {
          const entered = compiled.tables[id];
          if (!entered) return;
-         manifest.update(
-            computeSourceEntityId(
-               entered.source,
-               compiled.connectionDigests,
-               entered.target,
-               compiled.tableFolds,
-               compiled.upstreamSchemas,
-            ),
-            { tableName },
-         );
          manifest.update(compilerBuildId(entered.source, entered.target), {
             tableName,
          });
@@ -3033,11 +3127,34 @@ function overMissingUpstreams(
    const omitted = omittedIn(full.omittedSources ?? []);
    const failedUpstream = (id: string) =>
       full.tables[id] === undefined && omitted(id);
+   // Left out because its upstream check could not finish (a pass above, or
+   // this one): a downstream of it is left out the same way, never refused.
+   const incomplete = new Map<string, string>();
+   const upstreamIncomplete = omittedIn(
+      compiled.omittedSources ?? [],
+      UPSTREAM_CHECK_INCOMPLETE,
+   );
+   // Left out as incomplete by a pass above (its own upstream read turned
+   // away): still refused here when an upstream of it is refused, so a
+   // refusal is never masked by an incomplete check; its omission is then
+   // withdrawn (`unomitted`).
+   const omittedEarlier = Object.entries(full.tables).filter(
+      ([id]) => compiled.tables[id] === undefined && upstreamIncomplete(id),
+   );
+   const earlier = new Set(omittedEarlier.map(([id]) => id));
+   const unomitted = new Set<string>();
    let changed = true;
    while (changed) {
       changed = false;
-      for (const [sourceID, table] of Object.entries(compiled.tables)) {
-         if (dropped.has(sourceID)) continue;
+      for (const [sourceID, table] of [
+         ...Object.entries(compiled.tables),
+         ...omittedEarlier,
+      ]) {
+         // One left out as incomplete is looked at again: an upstream refused
+         // since refuses it, and a refusal is never masked by an incomplete
+         // check of another upstream.
+         if (dropped.has(sourceID) && !incomplete.has(sourceID)) continue;
+         let incompleteUpstream = false;
          const upstreamIDs =
             table.kind === "view" || table.kind === "rollup"
                ? (table.overStoredBase?.upstreamSourceIDs ?? [])
@@ -3074,15 +3191,24 @@ function overMissingUpstreams(
                         ? `it is refused (${verdict.refused.reason}: ${verdict.refused.message})`
                         : undefined;
             if (why === undefined) continue;
+            if (
+               !refusedHere &&
+               (upstreamIncomplete(upstreamID) || incomplete.has(upstreamID))
+            ) {
+               incompleteUpstream = true;
+               continue;
+            }
+            incomplete.delete(sourceID);
+            dropped.add(sourceID);
+            if (earlier.has(sourceID)) unomitted.add(sourceID);
+            changed = true;
             const name =
                upstream?.source.name ??
                parseSourceID(upstreamID)?.name ??
                upstreamID;
-            dropped.add(sourceID);
-            changed = true;
             findings.push(
                notBuiltFinding(
-                  compiled,
+                  earlier.has(sourceID) ? full : compiled,
                   sourceID,
                   UPSTREAM_TABLE_UNUSABLE_REASON,
                   `its upstream '${name}' declares a persisted table, but ${why}, ` +
@@ -3090,11 +3216,23 @@ function overMissingUpstreams(
                      "upstream from raw",
                ),
             );
+            incompleteUpstream = false;
             break;
+         }
+         // No upstream refused it: left out unrefused while one's check is
+         // incomplete.
+         if (
+            incompleteUpstream &&
+            !dropped.has(sourceID) &&
+            !earlier.has(sourceID)
+         ) {
+            dropped.add(sourceID);
+            incomplete.set(sourceID, UPSTREAM_CHECK_INCOMPLETE);
+            changed = true;
          }
       }
    }
-   return { findings, dropped };
+   return { findings, dropped, omitted: incomplete, unomitted };
 }
 
 /**
@@ -3148,12 +3286,18 @@ export async function finishPackagePlan(
        * none is read and none is refused for it: a spec's.
        */
       readTargetContainers?: TargetContainerPlanReader;
+      /**
+       * The package's answers for the tables' text addresses
+       * (`BuildPlanPackage.storedAddressPort`); absent, none is computed.
+       */
+      storedAddressPort?: StoredAddressPort;
    },
 ): Promise<FinishedBuildPlan> {
    const {
       getMalloyConnection,
       readUpstreamSchemas,
       readTargetContainers,
+      storedAddressPort,
       ...finish
    } = ctx;
    const connections = await resolvePackageConnections(
@@ -3179,13 +3323,55 @@ export async function finishPackagePlan(
       readTargetContainers && containers.length > 0
          ? await readTargetContainers(containers)
          : undefined;
+   const storedAddress = storedAddressPort
+      ? await storedAddressInputsOf(storedAddressPort, parts, {
+           connections,
+           planProxiesAsHost: finish.planProxiesAsHost,
+        })
+      : undefined;
    return finishBuildPlan(parts, {
       ...finish,
+      ...(storedAddress ? { storedAddress } : {}),
       connectionDigests,
       ...(upstreamSchemas ? { upstreamSchemas } : {}),
       ...(targetContainers ? { targetContainers } : {}),
       connections,
    });
+}
+
+/**
+ * The port's answers for a plan's text addresses, settled: each
+ * connection's stored identity, read from the connection as built (the
+ * digest it falls back to the driver's, recorded before any fingerprint
+ * replaced `getDigest`), and each package file a read names.
+ */
+async function storedAddressInputsOf(
+   port: StoredAddressPort,
+   parts: BuildPlanParts,
+   ctx: {
+      connections: Map<string, MalloyConnection>;
+      planProxiesAsHost?: boolean;
+   },
+): Promise<StoredAddressInputs> {
+   const identities: Record<string, string> = {};
+   for (const [name, connection] of ctx.connections) {
+      try {
+         identities[name] = port.connectionIdentity(name, connection);
+      } catch {
+         // No identity: its tables have no text address, never a guessed one.
+      }
+   }
+   const packageFiles = new Map<string, readonly PackageFileData[]>();
+   for (const { connectionName, handle } of packageFileCandidates(
+      parts.addressReads,
+   )) {
+      const files = await port.packageFiles(connectionName, handle);
+      if (files.length > 0) {
+         packageFiles.set(JSON.stringify([connectionName, handle]), files);
+      }
+   }
+   const { connectionIdentity: _i, packageFiles: _f, ...rest } = port;
+   return { port: rest, identities, packageFiles };
 }
 
 /**
@@ -3298,7 +3484,14 @@ export function derivePackagePlan(
       compiled.annotationFindings,
       counts,
    );
-   const { annotationFindings, refusalNotices } = projected;
+   const { refusalNotices } = projected;
+   withRefusedFreshness(
+      projected.plan?.refusedSources,
+      { ...compiled.refusedTables, ...compiled.tables },
+      materializationConfig,
+      compiled.upstreamSchemas,
+   );
+   const annotationFindings = projected.annotationFindings;
    const refusedPlan = withRefusalOrigins(
       projected.plan,
       compiled.tables,
@@ -3350,6 +3543,17 @@ export function derivePackagePlan(
       Object.keys(compiled.missingContainers).length > 0
          ? { missingContainers: { ...compiled.missingContainers } }
          : {}),
+      freshnessFacts: freshnessFactsOf(
+         compiled.tables,
+         compiled.builds,
+         compiled.servedThroughFreshness,
+         Object.fromEntries(
+            Object.entries(plan?.sources ?? {}).map(([id, e]) => [
+               id,
+               e.authorName ?? e.name,
+            ]),
+         ),
+      ),
       eligibilityRefused: { ...counts },
    };
 }
@@ -3537,9 +3741,10 @@ function extractReaderStored(
       // its rollup's base's, its persisted view's source's, or its
       // persisted query's.
       // A persisted query's build source is `<query>__query`.
-      const query = isPersistedResultSourceID(source.sourceID)
-         ? /^(.+)__query$/.exec(source.name)?.[1]
+      const result = isPersistedResultSourceID(source.sourceID)
+         ? resultOfBuildName(source.name)
          : undefined;
+      const query = result?.leg === "query" ? result.queryName : undefined;
       const entry =
          [
             source.name,
@@ -3594,11 +3799,8 @@ function extractReaderStored(
 
 /**
  * A stored table's own refusal warning code and the route it was declared
- * on: `materialize-not-built` on `materialize`, `rollup-not-built` on
- * `rollup`, for a persisted view or query the code of the spelling it was
- * declared with (`materialize-view-not-built` or
- * `materialize-query-not-built` on `materialize`, `persist-view-not-built`
- * or `persist-query-not-built` on `@`), else `persist-not-built` on `@`.
+ * on, read off the one code table ({@link refusalCodesOf}): a persisted
+ * view's or query's in the spelling it was declared with.
  */
 export function notBuiltOfMechanism(
    table: Pick<TablePlan, "kind" | "materialize" | "source"> & {
@@ -3606,23 +3808,37 @@ export function notBuiltOfMechanism(
    },
    persistedQuery: boolean,
 ): { route: string; code: string } {
-   if (table.materialize) {
-      return { route: "materialize", code: MATERIALIZE_NOT_BUILT_CODE };
-   }
-   if (table.kind === "rollup") {
-      return { route: "rollup", code: ROLLUP_NOT_BUILT_CODE };
-   }
-   const view = !persistedQuery && isPersistedViewSource(table.source);
-   if (!persistedQuery && !view) {
-      return { route: "@", code: PERSIST_NOT_BUILT_CODE };
-   }
-   return {
-      route: table.spelling ?? "@",
-      code: persistedResultNotBuiltCode(
-         persistedQuery ? "query" : "view",
-         table.spelling,
-      ),
-   };
+   const { route, notBuilt } = refusalCodesOf(
+      table.materialize
+         ? "materialize"
+         : table.kind === "rollup"
+           ? "rollup"
+           : persistedQuery
+             ? "query"
+             : isPersistedViewSource(table.source)
+               ? "view"
+               : "persist",
+      table.spelling,
+   );
+   return { route, code: notBuilt };
+}
+
+/** The tables `source`'s build reads that have a failed reading ({@link isFailedRead}). */
+function unreadTablesOf(
+   source: TablePlan["source"],
+   readings: UpstreamSchemaReadings,
+) {
+   return (upstreamTablesOf(source) ?? []).filter((t) => {
+      const reading = readings[upstreamTableKey(t)];
+      return reading !== undefined && "unread" in reading
+         ? isFailedRead(reading.unread)
+         : false;
+   });
+}
+
+/** Whether an unread table is an extract's address, which no build writes. */
+function unreadOverExtract(unread: readonly { table: string }[]): boolean {
+   return unread.some((t) => namesExtractAddress(t.table));
 }
 
 /** What answers a source over an extract's reader, in place of "live". */
@@ -3652,15 +3868,35 @@ function upstreamUnread(
    if (!readings) return NO_REFUSALS;
    const findings: PackageAnnotationFinding[] = [];
    const dropped = new Set<string>();
+   const omitted = new Map<string, string>();
    for (const [sourceID, { source }] of Object.entries(compiled.tables)) {
-      const unread = (upstreamTablesOf(source) ?? []).filter((t) => {
-         const reading = readings[upstreamTableKey(t)];
-         return reading !== undefined && "unread" in reading
-            ? isFailedRead(reading.unread)
-            : false;
-      });
+      const unread = unreadTablesOf(source, readings);
       if (unread.length === 0) continue;
       dropped.add(sourceID);
+      // Every read this server's session broker turned away: the check did
+      // not finish, which says nothing of the tables, so the source is left
+      // out unrefused (its address is not known yet) and a re-check plans it.
+      if (
+         unread.every((t) => {
+            const reading = readings[upstreamTableKey(t)];
+            return reading && "unread" in reading && reading.brokerRefused;
+         })
+      ) {
+         omitted.set(sourceID, UPSTREAM_CHECK_INCOMPLETE);
+         reportPlanDiagnostic(
+            "warn",
+            "upstream_check_incomplete",
+            "A source is not planned yet: this server had no free database session to read a table it reads from its warehouse's catalog; it is planned once a re-check reads it",
+            {
+               sourceID,
+               tables: unread.map((t) => ({
+                  connectionName: t.connectionName,
+                  table: t.table,
+               })),
+            },
+         );
+         continue;
+      }
       reportPlanDiagnostic(
          "warn",
          "upstream_unread",
@@ -3683,7 +3919,7 @@ function upstreamUnread(
             ? [`"${t.table}": ${redactSecrets(reading.detail)}`]
             : [];
       });
-      const overExtract = unread.some((t) => namesExtractAddress(t.table));
+      const overExtract = unreadOverExtract(unread);
       // A source over an extract's reader is answered from its author's
       // model, which reads the extract's own table and never its origin, so
       // "live" would mislead: it says what answers it instead.
@@ -3710,6 +3946,42 @@ function upstreamUnread(
                     ", so its table's address is not known; it is planned " +
                     "once a reload, or a plan refresh, reads them",
               ),
+      );
+   }
+   return { findings, dropped, omitted };
+}
+
+/**
+ * The compiled plan less every table with no text address, each refused
+ * alone as `address_unresolved`, naming why: its build is keyed by the
+ * address, so it is never built, bound or served under a guessed one, and is
+ * answered live (or refused, when it is never live). A failed upstream read
+ * is refused before, as `upstream_unread`, and so is any refusal that names
+ * what to change.
+ */
+function untextable(
+   compiled: Omit<FinishedBuildPlan, "connections">,
+): Refusals {
+   const findings: PackageAnnotationFinding[] = [];
+   const dropped = new Set<string>();
+   for (const [sourceID, address] of Object.entries(compiled.addresses)) {
+      if (typeof address === "string" || address.code !== UNTEXTABLE) {
+         continue;
+      }
+      if (!compiled.tables[sourceID]) continue;
+      dropped.add(sourceID);
+      const why = compiled.textAddresses?.[sourceID];
+      findings.push(
+         notBuiltFinding(
+            compiled,
+            sourceID,
+            "address_unresolved",
+            `its table has no content address: ${
+               typeof why === "object"
+                  ? why.untextable
+                  : "no text address was computed for it"
+            }`,
+         ),
       );
    }
    return { findings, dropped };
@@ -3813,69 +4085,72 @@ function notBuiltFinding(
    const table = compiled.tables[sourceID];
    const source = table.source;
    const model = table.modelPath ?? "";
-   const tier = "database";
-   const refused = refusalKey(sourceID, source.name, reason, tier);
+   const refused = refusalKey(sourceID, source.name, reason, "database");
+   const spelling = table.kind === "view" ? table.spelling : undefined;
    if (table.materialize) {
-      return materializeRefusalFinding(
+      return refusalFinding(
+         materializeRefusal(
+            { sourceName: table.materialize.sourceName, sourceID },
+            why,
+            { refused: reason },
+         ),
+         model,
+         answered,
+      );
+   }
+   if (isPersistedQuerySourceID(sourceID)) {
+      const query = compiled.persistedQueries?.[sourceID];
+      return refusalFinding(
          {
-            sourceName: table.materialize.sourceName,
-            sourceID,
+            kind: "query",
+            queryName: query?.queryName ?? queryNameOfBuildName(source.name),
             reason: why,
-            outcome: { refused: { reason, tier } },
+            outcome: { refused },
+            ...((query?.spelling ?? spelling)
+               ? { spelling: query?.spelling ?? spelling }
+               : {}),
          },
          model,
          answered,
       );
    }
-   const spelling = table.kind === "view" ? table.spelling : undefined;
-   if (isPersistedQuerySourceID(sourceID)) {
-      const query = compiled.persistedQueries?.[sourceID];
-      return persistQueryNotBuiltFinding(
-         query?.queryName ?? source.name.replace(/__query$/, ""),
+   const view = persistedViewOf(compiled, source);
+   if (view) {
+      // Keyed by the source the plan holds.
+      return refusalFinding(
+         {
+            kind: "view",
+            ...view,
+            sourceID,
+            reason: why,
+            outcome: { refused },
+         },
          model,
-         refused,
-         why,
-         query?.spelling ?? spelling,
          answered,
       );
    }
-   const view = persistedViewOf(compiled, source);
-   if (!view && isPersistedViewSource(source)) {
+   if (isPersistedViewSource(source)) {
       // A persisted view the plan holds no names for: its own code, named
       // by its build source.
+      const codes = refusalCodesOf("view", spelling);
       return {
-         route: spelling ?? "@",
+         route: codes.route,
          outcome: "unservable",
-         code: persistedResultNotBuiltCode("view", spelling),
+         code: codes.notBuilt,
          message: `The persisted view built as "${source.name}" is not built, ${answered ?? "so it is served live"}: ${why}.`,
          subject: source.name,
          model,
          refused,
       };
    }
-   if (view) {
-      return {
-         ...persistedViewRefusalFinding(
-            { ...view, sourceID, reason: why, outcome: { refused: reason } },
-            model,
-            answered,
-         ),
-         // Keyed by the source the plan holds.
-         refused,
-      };
-   }
+   const rollup = table.kind === "rollup";
    return {
       route: "@",
       outcome: "unservable",
-      ...(table.kind === "rollup"
-         ? {
-              code: ROLLUP_NOT_BUILT_CODE,
-              message: `Rollup "${source.name}" is not built, ${answered ?? "so its measures are answered live"}: ${why}.`,
-           }
-         : {
-              code: PERSIST_NOT_BUILT_CODE,
-              message: `#@ persist source "${source.name}" is not built, ${answered ?? "so it is answered live"}: ${why}.`,
-           }),
+      code: refusalCodesOf(rollup ? "rollup" : "persist").notBuilt,
+      message: rollup
+         ? `Rollup "${source.name}" is not built, ${answered ?? "so its measures are answered live"}: ${why}.`
+         : `#@ persist source "${source.name}" is not built, ${answered ?? "so it is answered live"}: ${why}.`,
       subject: source.name,
       model,
       refused,
@@ -3907,17 +4182,6 @@ function persistedViewOf(
    return compiled.persistedViews?.[source.sourceID];
 }
 
-/** The mechanism a refusal's `*-not-built` warning code names. */
-const ORIGIN_OF_NOT_BUILT_CODE: Readonly<Record<string, TableOrigin>> = {
-   [PERSIST_NOT_BUILT_CODE]: "persist",
-   [MATERIALIZE_NOT_BUILT_CODE]: "materialize",
-   [PERSIST_VIEW_NOT_BUILT]: "view",
-   [PERSIST_QUERY_NOT_BUILT]: "query",
-   [MATERIALIZE_VIEW_NOT_BUILT_CODE]: "view",
-   [MATERIALIZE_QUERY_NOT_BUILT_CODE]: "query",
-   [ROLLUP_NOT_BUILT_CODE]: "rollup",
-};
-
 /**
  * The plan with each refusal record's `origin`, the mechanism that declared
  * it, read off the plan and never off a name: a persisted view's or query's
@@ -3940,7 +4204,7 @@ function withRefusalOrigins(
       const declared = notices[sourceID]?.origin;
       if (declared) return declared;
       return (
-         ORIGIN_OF_NOT_BUILT_CODE[notices[sourceID]?.code ?? ""] ?? "persist"
+         originOfNotBuiltCode(notices[sourceID]?.code ?? "") ?? "materialize"
       );
    };
    return {
@@ -4016,4 +4280,34 @@ export function collectIncrementalDeclarations(
       }
    }
    return declarations;
+}
+
+/**
+ * `build` less each edge from a plan to a joined side it only carries
+ * (`carried`): its build copy re-roots the side for the builds that read
+ * its table, so Malloy's target names it, but its own build reads none of
+ * it, so it is no input of that build.
+ */
+function withoutCarriedEdges(
+   build: SourceBuild,
+   plans: readonly MaterializePlan[],
+): SourceBuild {
+   const carried = new Map(
+      plans.flatMap((p) => {
+         const ids = (p.joinedStored ?? []).flatMap((j) =>
+            j.carried ? [j.sourceID] : [],
+         );
+         return ids.length > 0 ? [[p.sourceID, new Set(ids)] as const] : [];
+      }),
+   );
+   if (carried.size === 0) return build;
+   return {
+      ...build,
+      dependsOn: Object.fromEntries(
+         Object.entries(build.dependsOn).map(([id, reads]) => {
+            const drop = carried.get(id);
+            return [id, drop ? reads.filter((r) => !drop.has(r)) : reads];
+         }),
+      ),
+   };
 }

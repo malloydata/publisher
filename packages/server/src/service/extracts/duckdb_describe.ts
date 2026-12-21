@@ -33,7 +33,7 @@
  */
 
 import type { Connection } from "@malloydata/malloy";
-import type { ExtractDescribeColumn } from "../governance/ir/extract_query_shape";
+import type { ExtractDescribeColumn } from "../model/ir/extract_query_shape";
 import {
    BINARY_COLLATION,
    collationOf,
@@ -41,10 +41,10 @@ import {
    duckdbDefaultCollation,
    duckdbTableCollations,
 } from "../materialization/domain/collation";
-import { doubledQuoteString, TablePath } from "../quoting";
-import { hasUrlScheme } from "../duckdb_lockdown";
+import { doubledQuoteString, TablePath } from "../core/quoting";
+import { hasUrlScheme } from "../duckdb/duckdb_lockdown";
 import { catalogIO } from "../materialization";
-import { assertSingleSelect, serializeSQL } from "../single_select";
+import { assertSingleSelect, serializeSQL } from "../duckdb/single_select";
 import {
    type DescribeDeadline,
    DescribeTimeoutError,
@@ -55,7 +55,10 @@ import type {
    OriginType,
    TextComparison,
 } from "./extract_types";
-import { type DuckdbType, parseDuckdbType } from "./duckdb_type";
+import {
+   type DuckdbType,
+   parseDuckdbType,
+} from "../materialization/domain/duckdb_type";
 
 /**
  * The type of every cast this describe writes in a fix (`::"<type>"`), by

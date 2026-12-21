@@ -12,6 +12,7 @@
  */
 
 import { logger } from "./logger";
+import { assertTestSeam } from "./test_seam";
 
 let storeUnrecoverable = false;
 
@@ -35,5 +36,6 @@ export function isStoreUnrecoverable(): boolean {
 }
 
 export function resetLivenessForTests(): void {
+   assertTestSeam("resetLivenessForTests");
    storeUnrecoverable = false;
 }

@@ -21,12 +21,12 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { Environment } from "../../src/service/environment/environment";
+import { parsePackageName } from "../../src/service/core/identity";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
-import { QueryPrivileges } from "../../src/service/model_query_request";
-import type { Package } from "../../src/service/package";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
+import type { Package } from "../../src/service/package/package";
 import type {
    Materialization,
    ResourceRepository,
@@ -71,13 +71,13 @@ source: raw is warehouse.sql("""
 
 source: viewed is raw extend {
 ${KINDS.map(
-   (k) => `  #@ persist
+   (k) => `  #(materialize)
   view: v_${k} is { group_by: ${GROUPING[k]}; aggregate: total; order_by: 1 }`,
 ).join("\n")}
 }
 
 ${KINDS.map(
-   (k) => `#@ persist
+   (k) => `#(materialize)
 query: q_${k} is raw -> { group_by: ${GROUPING[k]}; aggregate: total; order_by: 1 }`,
 ).join("\n")}
 
@@ -404,10 +404,10 @@ for (const tier of tiers) {
       });
 
       it("built and served every mechanism from its table, equal to live, before the alter", () => {
-         // A view and the query of its text share one table, so five
-         // tables for both; and the rollup's (both measures share it), one
-         // column per drift (the partial of `rtotal` for a number's).
-         expect(altered.length).toBe(5 + 5);
+         // A view and the query of one SQL are two texts, so a table each:
+         // ten tables for both; and the rollup's (both measures share it),
+         // one column per drift (the partial of `rtotal` for a number's).
+         expect(altered.length).toBe(5 + 5 + 5);
          for (const [name, answer] of Object.entries(before)) {
             expect({ name, rows: answer.rows }).toEqual({
                name,
@@ -420,7 +420,19 @@ for (const tier of tiers) {
          }
       });
 
+      // A view's or a query's own table whose number column widened from
+      // INTEGER to BIGINT holds as built: a lossless widening keeps every
+      // value, so it serves on, equal to live.
+      const WIDENED = new Set(["view num", "query num"]);
       for (const name of Object.keys(QUERIES)) {
+         if (WIDENED.has(name)) {
+            it(`${name}: served from its widened table, equal to live`, async () => {
+               const after = await ask(f, QUERIES[name]);
+               expect(after.rows).toEqual(live[name].rows);
+               expect(after.kind).not.toBe("live");
+            });
+            continue;
+         }
          it(`${name}: answered live, its table incompatible with its contract, equal to live`, async () => {
             const after = await ask(f, QUERIES[name]);
             expect(after.rows).toEqual(live[name].rows);
@@ -518,8 +530,8 @@ describe("a stored read that finds its table gone since the bind (the drift hand
       expect(["incompatible", "stale", undefined]).toContain(verdict.reason);
       // And the build plan was derived again, from what the rebind bound.
       expect(staleMarks).toBeGreaterThan(0);
-      await f.pkg.materialization().whenBuildPlanCurrent(20_000);
-      expect(f.pkg.materialization().isBuildPlanStale()).toBe(false);
+      await f.pkg.materialization().plan.whenCurrent(20_000);
+      expect(f.pkg.materialization().plan.isStale()).toBe(false);
       const again = await ask(f, QUERY);
       expect(again.rows).toEqual(live.before.rows);
       expect(again.kind).toBe("live");

@@ -47,7 +47,7 @@ import {
    fakeSnowflake,
    snowflakeServerError,
 } from "../test_helpers/fake_snowflake";
-import type { ConnectionAdmin } from "../service/environment_ports";
+import type { ConnectionAdmin } from "../service/server_root/environment_ports";
 
 /**
  * The variables the current test has set; the settings are re-installed from
@@ -2637,6 +2637,8 @@ describe("ConnectionController on a Snowflake object the role cannot see", () =>
             message:
                "Schema 'SALES_DB.FINANCE' does not exist, or the connection's role is not authorized to use it.",
             reason: "TABLE_NOT_FOUND",
+            retry: "none",
+            scope: "all",
          });
       },
    );
@@ -2797,7 +2799,12 @@ describe("ConnectionController connection lookup failures", () => {
       expect(error).toBeInstanceOf(ConnectionNotFoundError);
       expect(internalErrorToHttpError(error, { log: false })).toEqual({
          status: 404,
-         json: { code: 404, message: "Connection warehuose not found" },
+         json: {
+            code: 404,
+            message: "Connection warehuose not found",
+            retry: "other_replica",
+            scope: "copy",
+         },
       });
    });
 });

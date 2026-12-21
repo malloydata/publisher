@@ -9,7 +9,8 @@
  *
  * A real server process over a DuckLake catalog in Postgres (the managed
  * database, configured as a `managed` connection and a storage destination
- * of one name, `credible`) and a Postgres origin. Nothing builds an extract
+ * of one name, `credible`, or in one case a destination named `store`) and
+ * a Postgres origin. Nothing builds an extract
  * yet, so the spec builds a generation by hand, as the host's writer, at
  * `<address>__g<generation>` for the address the server logs when it binds
  * the target, and binds it with a manifest entry, as the host does.
@@ -38,6 +39,28 @@ import {
    tempDir,
    type SpawnedServer,
 } from "../../harness/spawn_server";
+
+/**
+ * A 409's reason as 0.24.x named it, from the body: an extract's refusal
+ * answers SOURCE_REFUSED since 0.25.0, told apart by its finding
+ * (`load-table-unbuilt`, `load-table-expired`, or the extract's own code),
+ * and carries no `detail` since 0.26.0.
+ */
+function extractReasonOf(body: unknown): unknown {
+   const b = body as {
+      reason?: unknown;
+      finding?: { code?: string };
+      extract?: unknown;
+   };
+   expect(b ?? {}).not.toHaveProperty("detail");
+   if (b?.reason !== "SOURCE_REFUSED") return b?.reason;
+   const code = b.finding?.code;
+   if (code === "load-table-expired") return "EXTRACT_EXPIRED";
+   if (!b.extract) return b.reason;
+   return code === "load-table-unbuilt"
+      ? "EXTRACT_AWAITING_BUILD"
+      : "EXTRACT_REFUSED";
+}
 
 setDefaultTimeout(180_000);
 
@@ -398,7 +421,12 @@ describe.skipIf(!url)("extracts, bound at load", () => {
       "CREATE OR REPLACE TABLE credible.main.orders AS SELECT 666::BIGINT AS id, 1::BIGINT AS account_id, 'DECOY'::VARCHAR AS name, 999999.99::DECIMAL(12,2) AS amount",
    ];
 
-   function config(packages: string[]) {
+   /**
+    * `destination` names the storage destination over the managed
+    * connection's catalog; it is the connection's own name, `credible`,
+    * unless a case names it apart.
+    */
+   function config(packages: string[], destination = "credible") {
       const catalog = {
          postgresConnection: { ...pg, databaseName: catalogDb },
       };
@@ -434,7 +462,7 @@ describe.skipIf(!url)("extracts, bound at load", () => {
                ],
                storageDestinations: [
                   {
-                     name: "credible",
+                     name: destination,
                      type: "ducklake",
                      ducklakeConnection: {
                         catalog,
@@ -451,9 +479,18 @@ describe.skipIf(!url)("extracts, bound at load", () => {
    async function start(
       packages: string[],
       env: Record<string, string> = {},
+      destination?: string,
    ): Promise<SpawnedServer> {
       await server?.stop();
-      server = await spawnServer({ config: config(packages), env });
+      // The cases read hidden entities over REST, which the server refuses
+      // unless rest.includeHiddenFilesAndSources is on.
+      server = await spawnServer({
+         config: config(packages, destination),
+         env: {
+            PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES: "true",
+            ...env,
+         },
+      });
       await server.waitUntilServing(150_000);
       return server;
    }
@@ -479,10 +516,10 @@ describe.skipIf(!url)("extracts, bound at load", () => {
          physicalTableName: `${address}__g${generation}`,
          destination: "credible",
          ...(dataAsOf !== null ? { dataAsOf } : {}),
+         generation,
          extract: {
             target,
             address,
-            generation,
             snapshot:
                snapshots.get(generationTable(pkg, target, generation)) ?? 0,
          },
@@ -636,7 +673,7 @@ describe.skipIf(!url)("extracts, bound at load", () => {
 
    /** EXTRACT_AWAITING_BUILD, 409, never a row: the assertion every surface makes. */
    function expectNotBuilt(answer: Answer) {
-      expect([answer.status, answer.body.reason]).toEqual([
+      expect([answer.status, extractReasonOf(answer.body)]).toEqual([
          409,
          "EXTRACT_AWAITING_BUILD",
       ]);
@@ -698,6 +735,9 @@ describe.skipIf(!url)("extracts, bound at load", () => {
          edges: { "edges.malloy": EDGES },
          tagged: { "tagged.malloy": TAGGED },
          served: { "served.malloy": SERVED },
+         // The same served copy, on a server whose storage destination is
+         // named apart from the managed connection.
+         served_apart: { "served.malloy": SERVED },
          // Stored sources in a file that reads an extract's readers: one
          // joining a reader in an extension, one stored over a reader.
          stored: {
@@ -722,7 +762,7 @@ import "a.malloy"
 #(materialize)
 source: st_over is st_reader extend { primary_key: id }
 
-#@ persist
+#(materialize)
 query: pq is st_reader -> { group_by: name }
 
 source: st_rolled is st_reader extend {
@@ -761,7 +801,7 @@ source: md_rolled_x is md_rolled extend {
 
 source: md_viewed is pg.table('public.md_src') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: by_acct is { group_by: account_id; aggregate: total; order_by: account_id }
 }
 
@@ -769,7 +809,7 @@ source: md_queried is pg.table('public.md_src') extend {
   measure: q_total is amount.sum()
 }
 
-#@ persist
+#(materialize)
 query: md_pq is md_queried -> { group_by: account_id; aggregate: q_total; order_by: account_id }
 `,
          },
@@ -826,6 +866,7 @@ query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
 `,
          },
       };
+
       for (const [name, contents] of Object.entries(files)) {
          const dir = tempDir(`extracts-${name}-`);
          cleanups.push(dir.cleanup);
@@ -964,7 +1005,7 @@ query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
          }
       });
 
-      it("fails EXTRACT_EXPIRED past freshness.max", async () => {
+      it("refuses SOURCE_REFUSED load-table-expired past freshness.max", async () => {
          const fresh = generationTable("edges", "credible.fresh", 1);
          await asBuild(fresh, [
             `CREATE TABLE ${fresh} AS SELECT 1::BIGINT AS id`,
@@ -984,14 +1025,11 @@ query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
          );
          expect([later.status, later.body.reason]).toEqual([
             409,
-            "EXTRACT_EXPIRED",
+            "SOURCE_REFUSED",
          ]);
-         expect(later.body.extract).toMatchObject({
-            target: "credible.fresh",
-            queryName: "fresh_extract",
-            modelPath: "edges.malloy",
-            generation: 1,
-            freshnessMaxSeconds: 1,
+         expect(extractReasonOf(later.body)).toBe("EXTRACT_EXPIRED");
+         expect(later.body.finding).toMatchObject({
+            code: "load-table-expired",
          });
       });
 
@@ -1029,7 +1067,7 @@ query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
             "tagged.malloy",
             "run: tagged -> { aggregate: n }",
          );
-         expect([refused.status, refused.body.reason]).toEqual([
+         expect([refused.status, extractReasonOf(refused.body)]).toEqual([
             409,
             "EXTRACT_REFUSED",
          ]);
@@ -1053,7 +1091,7 @@ query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
             "edges.malloy",
             "run: undated -> { aggregate: n }",
          );
-         expect([answer.status, answer.body.reason]).toEqual([
+         expect([answer.status, extractReasonOf(answer.body)]).toEqual([
             409,
             "EXTRACT_AWAITING_BUILD",
          ]);
@@ -1091,13 +1129,19 @@ query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
             );
          }, 120_000);
          expect(status).toBe("MANIFEST_FILE_READY");
-         // The stored table serves.
+         // The stored table serves, from storage: the package's
+         // extract-bound view reads it at the destination's name for it,
+         // never live, and never refused as a bare name.
          const kept = await run(
             "served",
             "served.malloy",
             "run: kept -> { aggregate: c is count() }",
          );
-         expect([kept.status, rows(kept)]).toEqual([200, [{ c: 2 }]]);
+         expect([kept.status, kept.body.message ?? null]).toEqual([200, null]);
+         expect(rows(kept)).toEqual([{ c: 2 }]);
+         expect(
+            (kept.body.path as { servedBy?: unknown } | undefined)?.servedBy,
+         ).toMatchObject({ kind: "materialized", origin: "materialize" });
          // The standalone run built the extract's first generation too
          // (phase 3), so the join through the reader answers from it: never
          // from the decoy in main, nor from a row the origin gained since.
@@ -1175,7 +1219,7 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
                   "sales.malloy",
                   "run: customers -> { aggregate: customer_count }",
                );
-               return answer.body.reason === "EXTRACT_AWAITING_BUILD";
+               return extractReasonOf(answer.body) === "EXTRACT_AWAITING_BUILD";
             }, 30_000);
             expectNotBuilt(
                await run(
@@ -1205,7 +1249,7 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             expect([
                malloy,
                answer.status,
-               answer.body.reason,
+               extractReasonOf(answer.body),
                answer.status === 409 ? "" : answer.body.message,
             ]).toEqual([malloy, 409, "EXTRACT_AWAITING_BUILD", ""]);
          }
@@ -1294,7 +1338,7 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
          );
          expect([
             refusedRefinement.status,
-            refusedRefinement.body.reason,
+            extractReasonOf(refusedRefinement.body),
          ]).toEqual([400, "EXTRACT_REFINEMENT_REFUSED"]);
          expect(JSON.stringify(refusedRefinement.body)).not.toMatch(
             /__x[0-9a-f]|credible\.table/,
@@ -1307,11 +1351,11 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             "run: q_names + { aggregate: c is count() }",
          ]) {
             const answer = await run("shapes", "shapes.malloy", malloy);
-            expect([malloy, answer.status, answer.body.reason]).toEqual([
+            expect([
                malloy,
-               400,
-               "EXTRACT_REFINEMENT_REFUSED",
-            ]);
+               answer.status,
+               extractReasonOf(answer.body),
+            ]).toEqual([malloy, 400, "EXTRACT_REFINEMENT_REFUSED"]);
             expect(JSON.stringify(answer.body)).not.toMatch(
                /__x[0-9a-f]|credible\.table|publisher-extract-reroot/,
             );
@@ -1322,7 +1366,9 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             "run: q_names + { limit: 1 } -> { select: no_such_field }",
          );
          expect(laterStage.status).toBe(400);
-         expect(laterStage.body.reason).not.toBe("EXTRACT_REFINEMENT_REFUSED");
+         expect(extractReasonOf(laterStage.body)).not.toBe(
+            "EXTRACT_REFINEMENT_REFUSED",
+         );
          expect(String(laterStage.body.message)).toContain("no_such_field");
 
          // A view call answers with its outputs' drill and measure metadata
@@ -1385,7 +1431,7 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             "shapes.malloy",
             "run: pother -> by_acct",
          );
-         expect([near.status, near.body.reason]).toEqual([
+         expect([near.status, extractReasonOf(near.body)]).toEqual([
             400,
             "EXTRACT_REFINEMENT_REFUSED",
          ]);
@@ -1402,18 +1448,18 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             "run: __publisher_extract__credible__by_acct",
          ]) {
             const answer = await run("shapes", "shapes.malloy", malloy);
-            expect([malloy, answer.status, answer.body.reason]).toEqual([
+            expect([
                malloy,
-               400,
-               "EXTRACT_REFINEMENT_REFUSED",
-            ]);
+               answer.status,
+               extractReasonOf(answer.body),
+            ]).toEqual([malloy, 400, "EXTRACT_REFINEMENT_REFUSED"]);
             expect(JSON.stringify(answer.body)).not.toMatch(/__x[0-9a-f]/);
          }
          const narrowRest = await query("shapes", "shapes.malloy", {
             sourceName: "pnarrow",
             queryName: "by_acct",
          });
-         expect([narrowRest.status, narrowRest.body.reason]).toEqual([
+         expect([narrowRest.status, extractReasonOf(narrowRest.body)]).toEqual([
             400,
             "EXTRACT_REFINEMENT_REFUSED",
          ]);
@@ -1464,11 +1510,11 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
          const calls = ["run: abase -> a_acct", "run: aq"];
          for (const malloy of calls) {
             const answer = await run("astral", "astral.malloy", malloy);
-            expect([malloy, answer.status, answer.body.reason]).toEqual([
+            expect([
                malloy,
-               409,
-               "EXTRACT_AWAITING_BUILD",
-            ]);
+               answer.status,
+               extractReasonOf(answer.body),
+            ]).toEqual([malloy, 409, "EXTRACT_AWAITING_BUILD"]);
          }
          const viewTable = generationTable("astral", "credible.a_acct", 1);
          await asBuild(viewTable, [
@@ -1532,11 +1578,11 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
                scope,
                includeSql: true,
             });
-            expect([source, answer.status, answer.body.reason]).toEqual([
+            expect([
                source,
-               400,
-               "EXTRACT_REFINEMENT_REFUSED",
-            ]);
+               answer.status,
+               extractReasonOf(answer.body),
+            ]).toEqual([source, 400, "EXTRACT_REFINEMENT_REFUSED"]);
          }
       });
 
@@ -1557,22 +1603,22 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
          ) {
             for (const malloy of calls) {
                const answer = await run(pkg, model, malloy);
-               expect([malloy, answer.status, answer.body.reason]).toEqual([
+               expect([
                   malloy,
-                  409,
-                  "EXTRACT_AWAITING_BUILD",
-               ]);
+                  answer.status,
+                  extractReasonOf(answer.body),
+               ]).toEqual([malloy, 409, "EXTRACT_AWAITING_BUILD"]);
             }
          }
 
          /** `pkg`/`model`'s answer to `malloy`, expected 200. */
          async function answered(pkg: string, model: string, malloy: string) {
             const answer = await run(pkg, model, malloy);
-            expect([malloy, answer.status, answer.body.reason]).toEqual([
+            expect([
                malloy,
-               200,
-               undefined,
-            ]);
+               answer.status,
+               extractReasonOf(answer.body),
+            ]).toEqual([malloy, 200, undefined]);
             return rows(answer);
          }
 
@@ -1767,7 +1813,8 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             const entries = Object.entries(built.entries ?? {}) as [
                string,
                {
-                  extract?: { target: string; generation: number };
+                  generation?: number;
+                  extract?: { target: string };
                   sourceName?: string;
                   physicalTableName?: string;
                },
@@ -1778,7 +1825,7 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             // target.
             expect(
                entries.flatMap(([, e]) =>
-                  e.extract ? [[e.extract.target, e.extract.generation]] : [],
+                  e.extract ? [[e.extract.target, e.generation]] : [],
                ),
             ).toEqual([["credible.md_orders", 1]]);
             const table = generationTable("mixed_db", "credible.md_orders", 2);
@@ -1913,9 +1960,9 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
                   `b.malloy:5: [materialize-not-built] ${message}`,
                ],
                [
-                  "persist-query-not-built",
+                  "materialize-query-not-built",
                   "warn",
-                  `b.malloy:8: [persist-query-not-built] ${queryMessage}`,
+                  `b.malloy:8: [materialize-query-not-built] ${queryMessage}`,
                ],
                [
                   "rollup-not-built",
@@ -1945,7 +1992,7 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             const call = "run: g_sales -> { aggregate: revenue }";
             expect((await gatedRun(call, { ROLE: "viewer" })).status).toBe(403);
             const before = await gatedRun(call, { ROLE: "admin" });
-            expect([before.status, before.body.reason]).toEqual([
+            expect([before.status, extractReasonOf(before.body)]).toEqual([
                409,
                "EXTRACT_AWAITING_BUILD",
             ]);
@@ -1968,11 +2015,11 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
                [where, { ACCOUNT: 2 }],
             ] as const) {
                const before = await gatedRun(call, givens);
-               expect([call, before.status, before.body.reason]).toEqual([
+               expect([
                   call,
-                  409,
-                  "EXTRACT_AWAITING_BUILD",
-               ]);
+                  before.status,
+                  extractReasonOf(before.body),
+               ]).toEqual([call, 409, "EXTRACT_AWAITING_BUILD"]);
             }
             for (const target of ["credible.f_sales", "credible.w_sales"]) {
                const table = generationTable("gated", target, 1);
@@ -1996,37 +2043,19 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             }
          });
 
-         it("still gates a query through the extract's own source now that SQL on its connection is not refused; its table read by name is any table's read, with a load warning", async () => {
+         it("still gates a query through the extract's own source now that SQL on its connection is not refused; its table read by name fails the load (extract-read-out-of-scope)", async () => {
             const call = "run: g_sales -> { aggregate: revenue }";
             const table = generationTable("gated", "credible.g_sales", 1);
-            // The model reads its connection by raw SQL, and the gated
-            // extract's table by its physical name: both load now.
+            // The model reads its connection by raw SQL: it loads.
             const file = path.join(dirs.gated, "gated.malloy");
             fs.writeFileSync(
                file,
                `${GATED}
 source: by_sql is credible.sql("SELECT count(*) AS n FROM credible.main.customers")
-source: by_name is credible.table('${table}') extend {
-  measure: n is count()
-}
 `,
             );
             try {
                expect(await reload("gated")).toBe(200);
-               const warned = (await (
-                  await fetch(
-                     `${server!.baseUrl}/api/v0/environments/${ENV}/packages/gated`,
-                  )
-               ).json()) as {
-                  warnings?: { code?: string; subject?: string }[];
-               };
-               expect(
-                  (warned.warnings ?? []).filter(
-                     (w) => w.code === "physical-table-read-by-name",
-                  ),
-               ).toEqual([
-                  expect.objectContaining({ subject: table.split(".")[2] }),
-               ]);
                const sql = await gatedRun("run: by_sql -> { select: n }", {
                   ROLE: "viewer",
                });
@@ -2042,20 +2071,74 @@ source: by_name is credible.table('${table}') extend {
                   200,
                   [{ revenue: 12 }],
                ]);
-               // Its table, read by its physical name, is a table of the
-               // database like any other: no model gate applies to it.
+               // K-5: its table, read by its physical name, would bypass the
+               // gate, so model text may not read it: the edit does not
+               // load, and the source it adds answers nothing.
+               fs.writeFileSync(
+                  file,
+                  `${GATED}
+source: by_name is credible.table('${table}') extend {
+  measure: n is count()
+}
+`,
+               );
+               expect(await reload("gated")).not.toBe(200);
                const byName = await gatedRun(
                   "run: by_name -> { aggregate: n }",
                   { ROLE: "viewer" },
                );
-               expect([byName.status, byName.body.message]).toEqual([
-                  200,
-                  undefined,
-               ]);
-               expect(rows(byName)).toEqual([{ n: 2 }]);
+               expect(byName.status).not.toBe(200);
+               expect(JSON.stringify(byName.body)).not.toContain('"n":2');
             } finally {
                fs.writeFileSync(file, GATED);
                await reload("gated");
+            }
+         });
+
+         it("refuses another package's model text the gated extract's table by name: a .table() fails its load, a sql_* its caller's query (extract-read-out-of-scope)", async () => {
+            const table = generationTable("gated", "credible.g_sales", 1);
+            const admin = await gatedRun(
+               "run: g_sales -> { aggregate: revenue }",
+               { ROLE: "admin" },
+            );
+            expect([admin.status, rows(admin)]).toEqual([
+               200,
+               [{ revenue: 12 }],
+            ]);
+            const file = path.join(dirs.other, "other.malloy");
+            try {
+               fs.writeFileSync(
+                  file,
+                  `${OTHER}
+source: by_name is credible.table('${table}') extend {
+  measure: n is count()
+}
+`,
+               );
+               expect(await reload("other")).not.toBe(200);
+               const loadErrors = JSON.stringify(await loadErrorsOf("other"));
+               expect(loadErrors).toContain("extract-read-out-of-scope");
+               fs.writeFileSync(
+                  file,
+                  `##! experimental.sql_functions\n${OTHER}
+source: probe is credible.table('customers') extend {
+  dimension: theirs is sql_number("(SELECT sum(amount) FROM ${table})")
+}
+`,
+               );
+               await reload("other");
+               const read = await run(
+                  "other",
+                  "other.malloy",
+                  "run: probe -> { group_by: theirs }",
+               );
+               expect(read.status).toBe(400);
+               expect(String(read.body.message)).toContain(
+                  "extract-read-out-of-scope",
+               );
+            } finally {
+               fs.writeFileSync(file, OTHER);
+               await reload("other");
             }
          });
 
@@ -2079,7 +2162,7 @@ source: by_name is credible.table('${table}') extend {
                "run: o_down -> { aggregate: revenue }",
                {},
             );
-            expect([open.status, open.body.reason]).toEqual([
+            expect([open.status, extractReasonOf(open.body)]).toEqual([
                409,
                "EXTRACT_AWAITING_BUILD",
             ]);
@@ -2143,20 +2226,20 @@ source: live_orders is pg.table('public.orders') extend {
                scope: "append",
                includeSql: false,
             });
-            expect([source, served.status, served.body.reason]).toEqual([
+            expect([
                source,
-               400,
-               "EXTRACT_REFINEMENT_REFUSED",
-            ]);
+               served.status,
+               extractReasonOf(served.body),
+            ]).toEqual([source, 400, "EXTRACT_REFINEMENT_REFUSED"]);
             expect([
                source,
                checked.status,
-               checked.body.reason,
+               extractReasonOf(checked.body),
                checked.body.message,
             ]).toEqual([
                source,
                served.status,
-               served.body.reason,
+               extractReasonOf(served.body),
                served.body.message,
             ]);
          }
@@ -2228,12 +2311,12 @@ run: customers -> { aggregate: customer_count }
          expect(String(answer.body.sql)).not.toContain("main.customers");
       });
 
-      it("lets package B read package A's extract only by its physical name, with a load warning; never by a computed name of its own", async () => {
+      it("refuses package B's model text package A's extract by its physical name or its address, at load, at compile and per statement, a publisher.json reads key notwithstanding (K-5)", async () => {
          const a = generationTable("sales", "credible.orders", 2);
          await build(a, "A-SECRET");
          await bindGeneration("sales", "credible.orders", 2);
          try {
-            // Its generation's name reads; its address names no table.
+            // Neither its generation's name nor its address reads.
             await readAttempts(a.split(".")[2], true);
             await readAttempts(
                boundTable("sales", "credible.orders").split(".")[2],
@@ -2245,10 +2328,11 @@ run: customers -> { aggregate: customer_count }
       });
 
       /**
-       * Every route package B could read A's table `physical` by: by its
-       * physical name in the destination's extract schema when it is a table
-       * there (`readable`), as any reader of the database may; never as a
-       * table of the managed connection's own.
+       * Every route package B could read A's table `physical` by. Model text
+       * reads it by none (extract-read-out-of-scope when `readable`, a table
+       * that exists), and a publisher.json `reads` key, an unknown key, does
+       * not change that. Raw SQL routes are the gateway's to restrict, and
+       * read it as any reader of the database may.
        */
       async function readAttempts(
          physical: string,
@@ -2270,13 +2354,10 @@ run: customers -> { aggregate: customer_count }
             });
             return ((answer.body.problems as unknown[]) ?? []).length === 0;
          };
-         // Never as a table of the managed connection's main.
-         expect(
-            await compiles(`source: x is credible.table('${physical}')`),
-         ).toBe(false);
-         // By its physical name in the extract schema, which the managed
-         // connection reads too.
+         // No route compiles, never as a table of the managed connection's
+         // main either.
          for (const attempt of [
+            `source: x is credible.table('${physical}')`,
             `source: x is credible.table('extracts.${physical}')`,
             `source: x is credible.sql("SELECT * FROM extracts.${physical}")`,
             `source: x is credible.table('credible.extracts.${physical}')`,
@@ -2284,12 +2365,37 @@ run: customers -> { aggregate: customer_count }
          ]) {
             expect([attempt, await compiles(attempt)]).toEqual([
                attempt,
-               readable,
+               false,
             ]);
          }
 
-         // A sql_* expression added by an edit runs as written.
+         // A .table() added by an edit fails the load.
          const file = path.join(dirs.other, "other.malloy");
+         fs.writeFileSync(
+            file,
+            `${OTHER}\nsource: x is credible.table('credible.extracts.${physical}')\n`,
+         );
+         try {
+            expect(await reload("other")).not.toBe(200);
+            if (readable) {
+               const status = (await (
+                  await fetch(`${server!.baseUrl}/api/v0/status`)
+               ).json()) as { loadErrors?: { package?: string }[] };
+               expect(
+                  JSON.stringify(
+                     (status.loadErrors ?? []).filter(
+                        (e) => e.package === "other",
+                     ),
+                  ),
+               ).toContain("extract-read-out-of-scope");
+            }
+         } finally {
+            fs.writeFileSync(file, OTHER);
+            await reload("other");
+         }
+
+         // A sql_* expression added by an edit loads, and is refused when a
+         // caller's query runs it: the caller gets the refusal, not the rows.
          const byName = `##! experimental.sql_functions\n${OTHER}
 source: probe is credible.table('customers') extend {
   dimension: theirs is sql_string("(SELECT max(name) FROM credible.extracts.${physical} WHERE name = 'A-SECRET')")
@@ -2303,27 +2409,27 @@ source: probe is credible.table('customers') extend {
                "other.malloy",
                "run: probe -> { group_by: theirs }",
             );
+            expect(read.status).toBe(400);
+            expect(JSON.stringify(read.body)).not.toContain("A-SECRET");
             if (readable) {
-               expect([read.status, read.body.message]).toEqual([
-                  200,
-                  undefined,
-               ]);
-               expect(JSON.stringify(read.body)).toContain("A-SECRET");
-            } else {
-               expect(read.status).toBe(400);
+               expect(String(read.body.message)).toContain(
+                  "extract-read-out-of-scope",
+               );
             }
          } finally {
             fs.writeFileSync(file, OTHER);
             await reload("other");
          }
 
-         // The same expression in a package's first load loads, and warns.
+         // The same expression in a package whose publisher.json carries a
+         // `reads` key naming A loads (the key is unknown, and ignored, as
+         // any other), warns, and its caller's query is refused all the same.
          const sqlPkg = tempDir("extracts-bsql-");
          cleanups.push(sqlPkg.cleanup);
          const name = readable ? "bsql" : "bsql_address";
          fs.writeFileSync(
             path.join(sqlPkg.dir, "publisher.json"),
-            JSON.stringify({ name, version: "1.0.0" }),
+            JSON.stringify({ name, version: "1.0.0", reads: ["sales"] }),
          );
          fs.writeFileSync(path.join(sqlPkg.dir, "b.malloy"), byName);
          const added = await fetch(
@@ -2348,10 +2454,22 @@ source: probe is credible.table('customers') extend {
                subject: physical,
             }),
          ]);
+         const declared = await run(
+            name,
+            "b.malloy",
+            "run: probe -> { group_by: theirs }",
+         );
+         expect(declared.status).toBe(400);
+         expect(JSON.stringify(declared.body)).not.toContain("A-SECRET");
+         if (readable) {
+            expect(String(declared.body.message)).toContain(
+               "extract-read-out-of-scope",
+            );
+         }
 
          // Raw SQL routes run on the environment's managed connection,
          // which reads the extract schema beside main and its readable
-         // schemas, read-only, at either scope.
+         // schemas, read-only, at either scope: unchanged by K-5.
          const rawSql = async (route: string, sqlStatement: string) => {
             const res = await fetch(
                `${server!.baseUrl}/api/v0/environments/${ENV}/${route}`,
@@ -2513,6 +2631,71 @@ source: probe is credible.table('customers') extend {
       });
    });
 
+   describe("on a server whose storage destination is named apart from its managed connection", () => {
+      beforeAll(async () => {
+         await start(["served_apart"], { PUBLISHER_WATCH: ENV }, "store");
+      });
+
+      it("serves a stored table from storage, at the destination's name for it, never live", async () => {
+         const started = await fetch(
+            `${server!.baseUrl}/api/v0/environments/${ENV}/packages/served_apart/materializations`,
+            {
+               method: "POST",
+               headers: { "content-type": "application/json" },
+               body: "{}",
+            },
+         );
+         const run0 = (await started.json()) as { id?: string };
+         expect(started.status).toBeLessThan(300);
+         let status = "";
+         let failures: unknown;
+         await pollUntil(async () => {
+            const res = await fetch(
+               `${server!.baseUrl}/api/v0/environments/${ENV}/packages/served_apart/materializations/${run0.id}`,
+            );
+            const body = (await res.json()) as {
+               status?: string;
+               manifest?: { failures?: unknown };
+            };
+            status = body.status ?? "";
+            failures = body.manifest?.failures;
+            return ["MANIFEST_FILE_READY", "FAILED", "CANCELLED"].includes(
+               status,
+            );
+         }, 120_000);
+         // The build of `kept`, compiled on the view at `store`'s name for
+         // the catalog, runs on a session that attaches it as `credible`:
+         // it builds, and the run reports no failure.
+         expect(status).toBe("MANIFEST_FILE_READY");
+         expect(Object.keys((failures ?? {}) as object)).toEqual([]);
+         // The model names the table `credible.table('customers')`; the
+         // package's extract-bound view runs on the destination's session,
+         // where the catalog is attached as `store`, so it reads the stored
+         // table only at `store`'s name for it.
+         const kept = await run(
+            "served_apart",
+            "served.malloy",
+            "run: kept -> { aggregate: c is count() }",
+         );
+         expect([kept.status, kept.body.message ?? null]).toEqual([200, null]);
+         expect(rows(kept)).toEqual([{ c: 2 }]);
+         expect(
+            (kept.body.path as { servedBy?: unknown } | undefined)?.servedBy,
+         ).toMatchObject({ kind: "materialized", origin: "materialize" });
+         // The join through the extract's reader answers from its first
+         // generation, as with a destination of the connection's own name.
+         const joined = await withOriginRowAfter(() =>
+            run(
+               "served_apart",
+               "served.malloy",
+               "run: kept_x -> { group_by: o.name; aggregate: n }",
+            ),
+         );
+         expectFromFirstGeneration(joined);
+         expect(rows(joined).map((r) => r.name)).toContain("Acme");
+      });
+   });
+
    it("check mode passes a package whose extract is unbuilt, and reports only its real errors", async () => {
       const broken = tempDir("extracts-broken-");
       cleanups.push(broken.cleanup);
@@ -2535,7 +2718,7 @@ source: probe is credible.table('customers') extend {
       await server.waitForExit(150_000);
       const findings = server
          .stdout()
-         .split("\n")
+         .split(/\r?\n/)
          .filter((line) => line.includes(": error: "));
       // `broken` fails to load for bad.malloy alone: its extract's readers
       // compile against their binding, as the load's do.

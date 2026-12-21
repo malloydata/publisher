@@ -15,7 +15,7 @@
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { SingleConnectionRuntime } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { readPreparedQuery } from "../../governance/ir/prepared_query";
+import { readPreparedQuery } from "../../model/ir/prepared_query";
 import type { Binding } from "../domain/binding";
 import { SourceMap } from "../text/source_map";
 import {
@@ -145,7 +145,13 @@ function attemptFor(
       compiled,
       queryString: query,
       givens: undefined,
-      runnable: { getSQL: async () => sql } as never,
+      runnable: {
+         getPreparedResult: async () => ({
+            sql,
+            resultExplore: {},
+            connectionName: "duckdb",
+         }),
+      } as never,
       virtualMap: new Map() as never,
       decline(reason, code, detail, tableIds) {
          throw new Declined(reason, code, detail, tableIds);
@@ -736,7 +742,7 @@ describe("opt-outs and unsafe sources", () => {
 });
 
 describe("readsRerootedTables and leftAsWritten", () => {
-   it("returns the SQL and the re-rooted tables it reads", async () => {
+   it("returns the compiled SQL's facts and the re-rooted tables it reads", async () => {
       const b = binding("plain");
       const out = await readsRerootedTables(
          attemptFor(
@@ -745,10 +751,11 @@ describe("readsRerootedTables and leftAsWritten", () => {
             "SELECT id FROM plain_table AS base",
          ),
       );
-      expect(out).toEqual({
-         sql: "SELECT id FROM plain_table AS base",
-         tablesRead: [b],
-      });
+      expect(out.tablesRead).toEqual([b]);
+      expect(out.compiledSql.sqlIncludes("FROM plain_table AS base")).toBe(
+         true,
+      );
+      expect(out.compiledSql.tableReadCount(b.tablePath)).toBe(1);
    });
 
    it("declines served_copy_not_served when it reads none, naming the tables left as written", async () => {

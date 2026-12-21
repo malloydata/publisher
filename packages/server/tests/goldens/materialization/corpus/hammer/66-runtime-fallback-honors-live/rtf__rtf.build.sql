@@ -5,8 +5,8 @@
 -- ==== source daily
 -- sourceID: daily@<hammer>/rtf/rtf.malloy
 -- connection: orders_pg
--- sourceEntityId: 26be0139ba7b00cfe1acaed71f4263a445483115d9ee1d565226b9a94740c79d
--- compiler key: 26be0139ba7b00cfe1acaed71f4263a445483115d9ee1d565226b9a94740c79d (the sourceEntityId)
+-- sourceEntityId: a90c5f8790eb4cfce9a57f53bf1f81987103f921858a4973197a2b947c9251cb
+-- compiler key: 26be0139ba7b00cfe1acaed71f4263a445483115d9ee1d565226b9a94740c79d
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -27,7 +27,7 @@ FROM __stage0 as base
 ##! experimental.persistence
 import { daily__mat__base is daily } from 'rtf.malloy'
 
-#@ persist name="rtf_daily"
+#@ persist name="rtf_daily" freshness.fallback="live"
 source: daily__mat is daily__mat__base -> {
   select:
     order_date,

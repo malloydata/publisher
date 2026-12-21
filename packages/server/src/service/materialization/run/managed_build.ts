@@ -38,14 +38,18 @@ import {
    MaterializationEligibilityError,
    ServerConfigurationError,
 } from "../../../errors";
-import { managedSearchPathSql } from "../../dialects/ducklake";
-import { managedCatalogRefusal } from "../../managed_catalog_scope";
-import { runInternalSQL } from "../../duckdb_lockdown";
-import { duckdbLiteral, quoteIdentifier, TablePath } from "../../quoting";
-import { fileOutsideScope } from "../../same_catalog_tables";
-import { serializeSQL } from "../../single_select";
+import { managedSearchPathSql } from "../../connections/types/ducklake";
+import {
+   managedCatalogRefusal,
+   modelTextOutOfScope,
+   moveTableReferences,
+} from "../../connections/managed_catalog_scope";
+import { runInternalSQL } from "../../duckdb/duckdb_lockdown";
+import { duckdbLiteral, quoteIdentifier, TablePath } from "../../core/quoting";
+import { fileOutsideScope } from "../../connections/same_catalog_tables";
+import { serializeSQL } from "../../duckdb/single_select";
 import { STORAGE_DIALECT } from "../domain/dialect";
-import { isSameCatalog } from "../domain/same_catalog_build";
+import { isSameCatalog, onSameCatalog } from "../domain/same_catalog_build";
 import {
    type IsolatedSessionConnection,
    withDestinationSession,
@@ -96,8 +100,9 @@ export function managedWriteConnection(
    connection: ApiConnection,
    destinations: readonly ApiConnection[],
 ): ApiConnection {
-   const over = destinations.filter(
-      (d) => !!d.name && isSameCatalog(connection, d),
+   const over = onSameCatalog(
+      connection,
+      destinations.filter((d) => !!d.name),
    );
    const exact = over.filter((d) => dataPathOf(d) === dataPathOf(connection));
    const chosen =
@@ -212,9 +217,15 @@ export async function withManagedBuildSession<T>(
       managedScope?: () => Promise<readonly string[] | undefined>;
       /** The environment's storage destinations, whose credentials it may write with ({@link managedWriteConnection}). */
       destinations?: readonly ApiConnection[];
+      /**
+       * The catalog's name on the storage destination's session, when the
+       * build SQL was compiled on a package's extract-bound view, which names
+       * the catalog so ({@link renameDestinationCatalog}).
+       */
+      compiledAs?: string;
       signal?: AbortSignal;
    },
-   fn: (session: IsolatedSessionConnection) => Promise<T>,
+   fn: (session: IsolatedSessionConnection, buildSQL: string) => Promise<T>,
 ): Promise<T> {
    const { connection } = args;
    const name = connection.name ?? "";
@@ -250,15 +261,60 @@ export async function withManagedBuildSession<T>(
          ...(args.signal ? { signal: args.signal } : {}),
       },
       async (session) => {
-         await refuseOutOfScopeReads(session, args.buildSQL, {
+         const buildSQL = await renameDestinationCatalog(
+            args.buildSQL,
+            args.compiledAs,
+            name,
+            args.sourceName,
+         );
+         await refuseOutOfScopeReads(session, buildSQL, {
             alias: name,
             readable,
             sourceName: args.sourceName,
             managedScope: args.managedScope,
          });
-         return fn(session);
+         return fn(session, buildSQL);
       },
    );
+}
+
+/**
+ * `buildSQL` with each table it names in catalog `compiledAs` named in catalog
+ * `alias` instead: one catalog, two names. A package's extract-bound view
+ * compiles a managed connection's tables at the storage destination's name
+ * for its catalog (`<destination>.<schema>.<t>`), its extracts' readers
+ * included, but the build runs on a session that attaches the catalog under
+ * the connection's own name. Any other reference stays as written, for
+ * {@link refuseOutOfScopeReads} to judge. As given when the names match or
+ * there is no destination.
+ */
+export async function renameDestinationCatalog(
+   buildSQL: string,
+   compiledAs: string | undefined,
+   alias: string,
+   sourceName: string,
+): Promise<string> {
+   if (!compiledAs || compiledAs.toLowerCase() === alias.toLowerCase()) {
+      return buildSQL;
+   }
+   const from = compiledAs.toLowerCase();
+   const moved = await moveTableReferences(buildSQL, (parts) =>
+      parts.length === 3 && parts[0] === from
+         ? {
+              to: [alias, parts[1], parts[2]]
+                 .map((p) => quoteIdentifier(p, STORAGE_DIALECT))
+                 .join("."),
+           }
+         : { keep: true },
+   );
+   if ("refused" in moved) {
+      throw new BadRequestError(
+         `Cannot materialize source '${sourceName}' on managed connection ` +
+            `'${alias}': its build reads ${moved.refused}, and a build on a ` +
+            `managed catalog reads only the base tables the connection itself reads.`,
+      );
+   }
+   return moved.sql;
 }
 
 /**
@@ -405,9 +461,10 @@ async function namesReadIn(
 
 /**
  * Refuse a build whose SQL reads what its managed connection could not:
- * anything the serve connection's own check refuses
+ * anything the serve connection's own checks refuse
  * (`managedCatalogRefusal`: another catalog, a replacement scan, a table or
- * catalog function, a schema it does not read), a view of the catalog, or a
+ * catalog function, a schema it does not read; `modelTextOutOfScope`: a
+ * table at a version), a view of the catalog, or a
  * base table
  * holding a file outside the connection's storage scope
  * (`fileOutsideScope`). The build's session attaches the catalog with a
@@ -442,6 +499,13 @@ async function refuseOutOfScopeReads(
       params.readable,
    );
    if (refused) throw refuse(`names ${refused}`);
+   // Nor any table at a version (`AT (VERSION => n)`, `AT (TIMESTAMP => t)`),
+   // which model text on a managed connection never reads: a past snapshot
+   // holds rows the table no longer serves. The serve side's own check
+   // (`modelTextOutOfScope`); the destination schemas it also refuses are
+   // already outside `readable` here.
+   const atVersion = await modelTextOutOfScope(selectSQL, alias, new Set());
+   if (atVersion) throw refuse(`names ${atVersion}`);
    const names = await namesReadIn(selectSQL, alias);
    if (!names) throw refuse("reads SQL it cannot parse");
    if (names.length === 0) return;

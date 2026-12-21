@@ -3,7 +3,7 @@
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { DuckLakeCatalogUnavailableError } from "../../ducklake_catalog_unavailable";
+import { DuckLakeCatalogUnavailableError } from "../../duckdb/ducklake_catalog_unavailable";
 import { isDestinationCatalogUnavailableError } from "./leg";
 
 /**

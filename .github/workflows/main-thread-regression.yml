@@ -131,9 +131,11 @@ jobs:
           fi
           # The candidate is this checkout unless a dispatch names a ref.
           candidate="${IN_CANDIDATE:+git:$IN_CANDIDATE}"
-          echo "baseline=$baseline" >> "$GITHUB_OUTPUT"
-          echo "candidate=${candidate:-.}" >> "$GITHUB_OUTPUT"
-          echo "rounds=${IN_ROUNDS:-2}" >> "$GITHUB_OUTPUT"
+          {
+            echo "baseline=$baseline"
+            echo "candidate=${candidate:-.}"
+            echo "rounds=${IN_ROUNDS:-2}"
+          } >> "$GITHUB_OUTPUT"
           echo "baseline=$baseline candidate=${candidate:-. ($(git rev-parse --short HEAD))}"
 
       - name: Run the A/B

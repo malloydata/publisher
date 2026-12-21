@@ -14,18 +14,24 @@
  * What each transport decides for itself is an explicit option
  * ({@link QueryTransportOptions}): how a missing model is found and worded,
  * which result shape is built and byte-capped, whether the caller's
- * `#(authorize)` bypass is honored, and where the slot is taken. Shaping the
- * answer (the REST `QueryResult`, the MCP envelope) stays with the adapter.
+ * `#(authorize)` bypass is honored, and the label a refusal at the slot cap is
+ * counted under. Shaping the answer (the REST `QueryResult`, the MCP
+ * envelope) stays with the adapter.
  */
 
 import type { GivenValue } from "@malloydata/malloy";
+import { getQueryTimeoutMs } from "../config";
 import {
    AccessDeniedError,
    BadRequestError,
    modelNotQueryable,
    StorageAccessDeniedError,
 } from "../errors";
-import type { QuerySlotHandle, QuerySlots } from "../query_concurrency";
+import {
+   boundSlotHold,
+   type QuerySlotHandle,
+   type QuerySlots,
+} from "../service/query/query_concurrency";
 import {
    type AccessIdentity,
    type AccessRecordBase,
@@ -33,23 +39,23 @@ import {
    recordRefusal,
    runUnrecorded,
    withAccessRecord,
-} from "../service/access_record";
-import type { Environment } from "../service/environment";
-import type { PackageLookup } from "../service/environment_ports";
-import type { FilterParams } from "../service/filter";
-import type { Model } from "../service/model";
-import type { Package } from "../service/package";
-import { isAdHocRequest } from "../service/query_target";
+} from "../service/governance/access_record";
+import type { Environment } from "../service/environment/environment";
+import type { PackageLookup } from "../service/server_root/environment_ports";
+import type { FilterParams } from "../service/governance/filter";
+import type { Model } from "../service/package/model";
+import type { Package } from "../service/package/package";
+import { isAdHocRequest } from "../service/query/query_target";
 import {
    buildQueryMetadataInput,
    parseQueryClass,
    parseSuppliedQueryMetadata,
    type QueryClass,
    type QueryMetadata,
-} from "../service/query_metadata";
-import type { VersionRef } from "../service/identity";
-import { resolveQueryModel, runModelQuery } from "../service/run_model_query";
-import { assertAnnotationsWithinLimits } from "../service/annotation_size";
+} from "../service/connections/query_metadata";
+import type { VersionRef } from "../service/core/identity";
+import { resolveQueryModel, runModelQuery } from "./run_model_query";
+import { assertAnnotationsWithinLimits } from "../service/compile/annotation_size";
 
 /** What a query asks for, and of whom, as either transport received it. */
 export interface QueryCommand {
@@ -119,7 +125,8 @@ export interface QueryTransportOptions {
    honorBypassAuthorize: boolean;
    /**
     * Take the concurrency slot here, after the model resolves, under this
-    * rejection label. Absent: the caller already holds one (REST middleware).
+    * rejection label. Absent: no slot is taken here (a system query, or a
+    * caller that holds one).
     */
    querySlotLabel?: string;
    /** Debug message logged when a connection's query-metadata layers cannot be read. */
@@ -218,8 +225,6 @@ export const REST_QUERY_OPTIONS: Omit<QueryTransportOptions, "shape"> = {
    modelNotFound: ({ modelPath }) => modelNotQueryable(modelPath),
    // From the `x-publisher-bypass-authorize` header the route reads.
    honorBypassAuthorize: true,
-   // The route's QuerySlots middleware holds the slot for the whole request.
-   querySlotLabel: undefined,
    noLayersLogMessage: "No query-metadata layers for connection",
 };
 
@@ -329,11 +334,21 @@ export class QueryUseCase {
          const version = pkg.getVersionId();
          if (version) audit.version = version;
          if (!model) throw options.modelNotFound(command);
+         // A file off the surface answers the boundary's 404 before a slot is
+         // taken, so a full pool never tells a hidden file from a missing one.
+         if (!command.includeHiddenFilesAndSources) model.assertFileOnSurface();
 
          let querySlot: QuerySlotHandle | null = null;
          try {
             if (options.querySlotLabel !== undefined) {
-               querySlot = this.querySlots.tryAcquire(options.querySlotLabel);
+               // Let go at twice the query's own timeout if it never
+               // settles: a driver that ignores its abort would otherwise
+               // keep it for good. No timeout, no bound.
+               querySlot = boundSlotHold(
+                  this.querySlots.tryAcquire(options.querySlotLabel),
+                  options.querySlotLabel,
+                  command.timeoutMs ?? getQueryTimeoutMs(),
+               );
             }
             const queryMetadataInput = buildQueryMetadataInput({
                environmentName: command.environmentName,

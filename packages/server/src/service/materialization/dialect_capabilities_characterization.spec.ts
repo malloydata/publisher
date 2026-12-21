@@ -18,16 +18,15 @@
 import { describe, expect, it } from "bun:test";
 import { tableNamesFoldCase } from "./domain/storage_table_path";
 import { dialectsWith } from "./domain/dialect";
+import { recordedTableKey } from "./domain/physical_table";
 import {
    incrementalPolicyRejections,
    incrementalUnbuildableReason,
 } from "./plan/incremental_policy";
 import type { IncrementalDeclaration } from "./domain/incremental";
 import { planModelMaterialize } from "./plan/materialize_plan";
-import {
-   capturedDatabaseSchema,
-   swapIntoPlace,
-} from "./run/database_build_strategy";
+import { swapIntoPlace } from "./run/database_build_strategy";
+import { capturedDatabaseSchema } from "./run/database_schema_capture";
 import {
    planIncrementalStep,
    type DeltaTarget,
@@ -38,10 +37,14 @@ import {
    planSourceRefresh,
    type IncrementalRunContext,
 } from "./run/incremental_build";
-import { relationProbeSql } from "./run/warehouse_sql";
-import { ownedElsewhere } from "./run/table_ownership";
+import { sqlOf } from "./run/sql";
+
+import { markedElsewhere } from "./run/table_ownership";
 import { persistStoredColumnsOf } from "./serve/bind";
 import { bigIntegerReadOf, liveKeepsBigIntegers } from "./stored_column_types";
+
+const relationProbeSql = (segments: string[], dialect: string) =>
+   sqlOf(dialect).relationProbe(segments, dialect);
 
 const DIALECTS = [
    "duckdb",
@@ -140,12 +143,10 @@ async function probesServerVersion(dialect: string): Promise<boolean> {
       environmentId: "env",
       packageName: "pkg",
       materializationId: "m1",
-      forceRefresh: false,
+      reseed: false,
       now: new Date("2024-07-01T00:00:00Z"),
       declarations: {},
-      ledger: {
-         getIncrementalLedgerEntry: async () => MERGE_LEDGER,
-      },
+      boundLedger: new Map([[recordedTableKey(MERGE_LINEAGE), MERGE_LEDGER]]),
    } as unknown as IncrementalRunContext;
    try {
       await planSourceRefresh({
@@ -300,7 +301,7 @@ function databaseCast(dialect: string, nativeType: string): string | null {
 
 async function ownershipProbed(dialect: string): Promise<boolean> {
    let ran = false;
-   await ownedElsewhere(
+   await markedElsewhere(
       {
          dialect,
          segments: (name) => ["sch", name],

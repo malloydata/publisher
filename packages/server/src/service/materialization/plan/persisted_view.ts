@@ -84,91 +84,49 @@
  * `persisted_view_compile.ts`.
  */
 
-import { mkSourceID, parseSourceID } from "../../source_identity";
-import type { ResultLeg } from "../domain/vocabulary";
-import { refusalKey } from "./refusal_key";
-import { type AnnotationNote, type AnnotationsDef } from "../../annotations";
+import { mkSourceID, parseSourceID } from "../../core/source_identity";
+import { refusalKey, type QueryRefusal, type ViewRefusal } from "./refusal";
+import {
+   type AnnotationNote,
+   type AnnotationsDef,
+} from "../../core/annotations/annotations";
 import {
    byCodepoint,
-   MATERIALIZE_QUERY_NOT_BUILT_CODE,
-   MATERIALIZE_VIEW_NOT_BUILT_CODE,
    PERSIST_VIEW_INVALID_CODE,
    PERSIST_VIEW_UNPARSEABLE_CODE,
    persistKeysRetiredFindings,
    RECOGNIZED_PERSIST_KEYS,
    readRouteTag,
    routeOfNote,
-   type PackageAnnotationFinding,
    type RefusalKey,
-} from "../../annotation_reader";
+} from "../../core/annotations/annotation_reader";
 import type { RefusedReason } from "../domain/types";
 import {
    declaredFieldNotes,
    type NotedSourceDef,
    type SourceScope,
-} from "../../governance/ir/declared_notes";
-import { Annotations } from "@malloydata/malloy";
-import { placementOf, readNotesIfAny } from "./declaration";
+} from "../../model/ir/declared_notes";
+import { Annotations, type DocumentLocation } from "@malloydata/malloy";
+import { persistNoteAt, placementOf, readNotesIfAny } from "./declaration";
 import { persistDeclarationProblems } from "./persist_annotation_validation";
 import { SourceMap, type SourceNode } from "../text/source_map";
 import { persistedViewCompanionHref } from "../text/read_text";
-import {
-   type PersistedQueryPlan,
-   type PersistedViewPlan,
+import type {
+   PersistedQueryPlan,
+   PersistedViewPlan,
 } from "../domain/table_plans";
 import {
    declaredPersistQueries,
-   PERSIST_QUERY_NOT_BUILT,
-   persistQueryNotBuiltFinding,
    persistQueryProblems,
-   spellingText,
    unparseableNotes,
    writesPersistLine,
 } from "./persisted_query";
 import {
    bothSpellingsProblem,
    INCREMENTAL_KEYS,
-   materializeNotes,
+   materializeRouteNotes,
    readMaterializeResult,
 } from "./materialize_result";
-
-/** The package warning for a persisted view that is not built, or not served. */
-export const PERSIST_VIEW_NOT_BUILT = "persist-view-not-built";
-
-/**
- * The `*-not-built` code of a persisted view or named query, by the spelling
- * its author declared it with: `materialize-view-not-built` or
- * `materialize-query-not-built` for `#(materialize)`, else
- * `persist-view-not-built` or `persist-query-not-built` for `#@ persist`.
- */
-export function persistedResultNotBuiltCode(
-   kind: ResultLeg,
-   spelling: "materialize" | undefined,
-): string {
-   if (kind === "query") {
-      return spelling
-         ? MATERIALIZE_QUERY_NOT_BUILT_CODE
-         : PERSIST_QUERY_NOT_BUILT;
-   }
-   return spelling ? MATERIALIZE_VIEW_NOT_BUILT_CODE : PERSIST_VIEW_NOT_BUILT;
-}
-
-/** A declaration the planner would not build. */
-export interface PersistedViewRefusal {
-   sourceID: string;
-   sourceName: string;
-   viewName: string;
-   reason: string;
-   /**
-    * `malformed`: the declaration is invalid (it cannot be read as written, or
-    * says something no view can mean), so the finding is `malformed` under
-    * this code and fails the load. `refused`: a valid one Publisher refuses
-    * alone (`persist-view-not-built`), its reason in `refusedSources`.
-    */
-   outcome: { malformed: string } | { refused: RefusedReason };
-   /** `materialize` for a view declared with `#(materialize)`. */
-   spelling?: "materialize";
-}
 
 /** The generated build source's name for `source -> view`. */
 function persistedViewBuildName(source: string, view: string): string {
@@ -213,10 +171,10 @@ function planSourcePersistedViews(
    scope: SourceScope,
 ): {
    plans: PersistedViewPlan[];
-   refused: PersistedViewRefusal[];
+   refused: ViewRefusal[];
 } {
    const plans: PersistedViewPlan[] = [];
-   const refused: PersistedViewRefusal[] = [];
+   const refused: ViewRefusal[] = [];
    const declared = parseSourceID(node.sourceID);
    if (!declared) return { plans, refused };
    for (const f of (node.def.fields ?? []) as FieldLike[]) {
@@ -227,21 +185,25 @@ function planSourcePersistedViews(
       // that inherits it.
       const own = viewNotesOf(node.def, f, scope);
       const notes = own.filter((n) => routeOfNote(n.text) === "@");
-      const materialize = materializeNotes(own);
+      const materialize = materializeRouteNotes(own);
       if (notes.length === 0 && materialize.length === 0) continue;
       const spelling = materialize.length > 0 ? "materialize" : undefined;
       const refuse = (
          reason: string,
          code: { malformed: string } | { refused: RefusedReason },
       ) =>
-         refused.push({
-            sourceID: node.sourceID,
-            sourceName: declared.name,
-            viewName,
-            reason,
-            outcome: code,
-            ...(spelling ? { spelling } : {}),
-         });
+         refused.push(
+            viewRefusal(
+               {
+                  sourceID: node.sourceID,
+                  sourceName: declared.name,
+                  viewName,
+                  ...(spelling ? { spelling } : {}),
+               },
+               reason,
+               code,
+            ),
+         );
       const buildSourceName = persistedViewBuildName(declared.name, viewName);
       const plan = (persistLines: string[]) =>
          plans.push({
@@ -344,9 +306,9 @@ function planSourcePersistedViews(
 export function planModelPersistedViews(
    modelDef: unknown,
    declaredHere?: (declaringURL: string) => boolean,
-): { plans: PersistedViewPlan[]; refused: PersistedViewRefusal[] } {
+): { plans: PersistedViewPlan[]; refused: ViewRefusal[] } {
    const plans: PersistedViewPlan[] = [];
-   const refused: PersistedViewRefusal[] = [];
+   const refused: ViewRefusal[] = [];
    const nodes = [...SourceMap.of(modelDef).nodes()].sort((a, b) =>
       byCodepoint(a.sourceID, b.sourceID),
    );
@@ -370,113 +332,134 @@ export function planModelPersistedViews(
          continue;
       }
       for (const p of group) {
-         refused.push({
-            sourceID: p.sourceID,
-            sourceName: p.sourceName,
-            viewName: p.viewName,
-            reason: `its generated build source \`${p.buildSourceName}\` collides with another persisted view's; rename one of them`,
-            outcome: { refused: "build_name_collision" },
-         });
+         refused.push(
+            viewRefusal(
+               {
+                  sourceID: p.sourceID,
+                  sourceName: p.sourceName,
+                  viewName: p.viewName,
+               },
+               `its generated build source \`${p.buildSourceName}\` collides with another persisted view's; rename one of them`,
+               { refused: "build_name_collision" },
+            ),
+         );
       }
    }
    return { plans: kept, refused };
 }
 
 /**
- * A refusal as a package finding: `unservable` for a valid view Publisher
- * refuses alone (it serves live), `malformed` for an invalid declaration,
- * which fails the load. `answered` says what answers a refused view in place
- * of "served live".
+ * The views whose own statement writes a positive `#@ persist` (never
+ * `#@ -persist`, nor `#(materialize)`), of the sources `declaredHere`
+ * accepts: each fails the load (`persistRetired`).
  */
-export function persistedViewRefusalFinding(
-   refusal: Pick<
-      PersistedViewRefusal,
-      "sourceID" | "sourceName" | "viewName" | "reason" | "outcome" | "spelling"
-   >,
-   model: string,
-   answered = "so the view is served live",
-): PackageAnnotationFinding {
-   const on = `${spellingText(refusal.spelling)} on view "${refusal.viewName}" of source "${refusal.sourceName}"`;
-   const route = refusal.spelling ?? "@";
-   const subject = `${refusal.sourceName} -> ${refusal.viewName}`;
-   const { outcome } = refusal;
-   if ("malformed" in outcome) {
-      return {
-         route,
-         outcome: "malformed",
-         code: outcome.malformed,
-         message: `${on} is invalid: ${refusal.reason}.`,
-         subject,
-         model,
-      };
+export function persistDirectiveViews(
+   modelDef: unknown,
+   declaredHere: (declaringURL: string) => boolean,
+): { sourceName: string; viewName: string; at?: DocumentLocation }[] {
+   const out: {
+      sourceName: string;
+      viewName: string;
+      at?: DocumentLocation;
+   }[] = [];
+   const nodes = [...SourceMap.of(modelDef).nodes()].sort((a, b) =>
+      byCodepoint(a.sourceID, b.sourceID),
+   );
+   const scope = nodes.map((n) => n.def);
+   for (const node of nodes) {
+      const declared = parseSourceID(node.sourceID);
+      if (!declared || !declaredHere(declared.url)) continue;
+      for (const f of (node.def.fields ?? []) as FieldLike[]) {
+         if (f.type !== "turtle") continue;
+         const viewName = fieldName(f);
+         if (viewName === undefined) continue;
+         const own = viewNotesOf(node.def, f, scope);
+         if (materializeRouteNotes(own).length > 0) continue;
+         const notes = own.filter((n) => routeOfNote(n.text) === "@");
+         if (!readNotesIfAny(notes, "@")?.has("persist")) continue;
+         // A line with a key problem fails the load (persist-retired-key,
+         // persist-unknown-key), with its own rewrite: not reported twice.
+         const annotations = new Annotations({ notes } as ConstructorParameters<
+            typeof Annotations
+         >[0]);
+         if (
+            persistKeysRetiredFindings(annotations, "view").length > 0 ||
+            readRouteTag(annotations, "@", RECOGNIZED_PERSIST_KEYS).findings
+               .length > 0
+         ) {
+            continue;
+         }
+         const at = persistNoteAt(notes);
+         out.push({
+            sourceName: declared.name,
+            viewName,
+            ...(at ? { at } : {}),
+         });
+      }
    }
+   return out;
+}
+
+/**
+ * A persisted view's refusal: `malformed` under `outcome.malformed`, or
+ * refused alone as `outcome.refused`, its record keyed by the build source it
+ * would have had.
+ */
+export function viewRefusal(
+   view: Pick<
+      PersistedViewPlan,
+      "sourceID" | "sourceName" | "viewName" | "spelling"
+   >,
+   why: string,
+   outcome: { malformed: string } | { refused: RefusedReason },
+): ViewRefusal {
    return {
-      route,
-      outcome: "unservable",
-      code: refusal.spelling
-         ? MATERIALIZE_VIEW_NOT_BUILT_CODE
-         : PERSIST_VIEW_NOT_BUILT,
-      message: `${on} is not built, ${answered}: ${refusal.reason}.`,
-      subject,
-      model,
-      refused: resultRefusalKey(
-         persistedViewBuildName(refusal.sourceName, refusal.viewName),
-         parseSourceID(refusal.sourceID)?.url ?? "",
-         outcome.refused,
-      ),
+      kind: "view",
+      sourceID: view.sourceID,
+      sourceName: view.sourceName,
+      viewName: view.viewName,
+      reason: why,
+      outcome:
+         "malformed" in outcome
+            ? outcome
+            : {
+                 refused: resultRefusalKey(
+                    persistedViewBuildName(view.sourceName, view.viewName),
+                    parseSourceID(view.sourceID)?.url ?? "",
+                    outcome.refused,
+                 ),
+              },
+      ...(view.spelling ? { spelling: view.spelling } : {}),
    };
 }
 
 /**
- * The `sourceID` a refused persisted view's record is keyed by: the build
- * source it would have had (see {@link persistedViewRefusalFinding}).
+ * A persisted query's refusal, refused alone as `reason`, its record keyed by
+ * the build source it would have had.
  */
-export function persistedViewRefusalSourceID(
-   refusal: Pick<PersistedViewRefusal, "sourceID" | "sourceName" | "viewName">,
-): string {
-   return resultSourceID(
-      persistedViewBuildName(refusal.sourceName, refusal.viewName),
-      parseSourceID(refusal.sourceID)?.url ?? "",
-   );
+export function queryRefusal(
+   query: Pick<PersistedQueryPlan, "queryName" | "declaringURL" | "spelling">,
+   why: string,
+   reason: RefusedReason,
+): QueryRefusal {
+   return {
+      kind: "query",
+      queryName: query.queryName,
+      reason: why,
+      outcome: {
+         refused: resultRefusalKey(
+            persistedQueryBuildName(query.queryName),
+            query.declaringURL,
+            reason,
+         ),
+      },
+      ...(query.spelling ? { spelling: query.spelling } : {}),
+   };
 }
 
 /** Why a persisted view or query whose result reads a given is not built. */
 export const READS_A_GIVEN =
    "its result reads a given, so it differs per caller and a table holds one caller's result";
-
-/** The refusal of a planned persisted view whose result reads a given. */
-export function persistedViewReadsGivenRefusal(
-   plan: Pick<
-      PersistedViewPlan,
-      "sourceID" | "sourceName" | "viewName" | "spelling"
-   >,
-): PersistedViewRefusal {
-   return {
-      sourceID: plan.sourceID,
-      sourceName: plan.sourceName,
-      viewName: plan.viewName,
-      reason: READS_A_GIVEN,
-      outcome: { refused: "reads_given" },
-      ...(plan.spelling ? { spelling: plan.spelling } : {}),
-   };
-}
-
-/**
- * The refusal of a planned persisted query whose result reads a given: the
- * query's own stages, its source's own given-reading `where:`, or one it
- * inherits.
- */
-export function persistedQueryReadsGivenRefusal(
-   plan: Pick<PersistedQueryPlan, "queryName" | "declaringURL" | "spelling">,
-): PersistedQueryRefusal {
-   return {
-      queryName: plan.queryName,
-      reason: READS_A_GIVEN,
-      refusal: "reads_given",
-      declaringURL: plan.declaringURL,
-      ...(plan.spelling ? { spelling: plan.spelling } : {}),
-   };
-}
 
 /** A persisted result's generated build source's `sourceID`. */
 function resultSourceID(buildSourceName: string, declaringURL: string): string {
@@ -500,26 +483,6 @@ function resultRefusalKey(
    );
 }
 
-/** A persisted query the planner would not build. */
-export interface PersistedQueryRefusal {
-   queryName: string;
-   reason: string;
-   refusal: RefusedReason;
-   declaringURL: string;
-   /** `materialize` for a query declared with `#(materialize)`. */
-   spelling?: "materialize";
-}
-
-/** The `refusedSources` key of a persisted query's refusal. */
-export function persistedQueryRefusalSourceID(
-   refusal: Pick<PersistedQueryRefusal, "queryName" | "declaringURL">,
-): string {
-   return resultSourceID(
-      persistedQueryBuildName(refusal.queryName),
-      refusal.declaringURL,
-   );
-}
-
 /** The generated build source's name for query `q`. */
 function persistedQueryBuildName(query: string): string {
    return `${query}__query`;
@@ -533,9 +496,9 @@ function persistedQueryBuildName(query: string): string {
 export function planModelPersistedQueries(
    modelDef: unknown,
    declaredHere?: (declaringURL: string) => boolean,
-): { plans: PersistedQueryPlan[]; refused: PersistedQueryRefusal[] } {
+): { plans: PersistedQueryPlan[]; refused: QueryRefusal[] } {
    const plans: PersistedQueryPlan[] = [];
-   const refused: PersistedQueryRefusal[] = [];
+   const refused: QueryRefusal[] = [];
    const contents =
       (modelDef as { contents?: Record<string, unknown> })?.contents ?? {};
    for (const query of declaredPersistQueries(modelDef, declaredHere)) {
@@ -548,13 +511,17 @@ export function planModelPersistedQueries(
       const placed = placementOf(tag);
       if ("refused" in placed) continue;
       const refuse = (reason: string, refusal: RefusedReason) =>
-         refused.push({
-            queryName: query.name,
-            reason,
-            refusal,
-            declaringURL: query.declaringURL,
-            ...(query.spelling ? { spelling: query.spelling } : {}),
-         });
+         refused.push(
+            queryRefusal(
+               {
+                  queryName: query.name,
+                  declaringURL: query.declaringURL,
+                  ...(query.spelling ? { spelling: query.spelling } : {}),
+               },
+               reason,
+               refusal,
+            ),
+         );
       // Valid, but a copy limit of Publisher's: refused alone.
       if (notes.some((n) => n.text.trim().includes("\n"))) {
          refuse(
@@ -565,7 +532,7 @@ export function planModelPersistedQueries(
       }
       // The run target: a source declared by name in the query's own file, or
       // one written inline. A name declared in another file needs an overlay
-      // of two files to serve, which comes later.
+      // of two files to serve.
       let runTarget: { sourceID: string; sourceName: string } | undefined;
       const ref = query.def.structRef;
       if (typeof ref === "string") {
@@ -628,35 +595,4 @@ export function planModelPersistedQueries(
       });
    }
    return { plans, refused };
-}
-
-/** A refusal as a package finding (unservable: the query is answered live). */
-export function persistedQueryRefusalFinding(
-   refusal: PersistedQueryRefusal,
-   model: string,
-): PackageAnnotationFinding {
-   return persistQueryNotBuiltFinding(
-      refusal.queryName,
-      model,
-      persistedQueryRefusalKey(
-         refusal.queryName,
-         refusal.declaringURL,
-         refusal.refusal,
-      ),
-      refusal.reason,
-      refusal.spelling,
-   );
-}
-
-/** {@link resultRefusalKey} for the named query `queryName`. */
-function persistedQueryRefusalKey(
-   queryName: string,
-   declaringURL: string,
-   reason: RefusedReason,
-): RefusalKey {
-   return resultRefusalKey(
-      persistedQueryBuildName(queryName),
-      declaringURL,
-      reason,
-   );
 }

@@ -15,7 +15,7 @@ import type { PackagePlan } from "../service/materialization/domain/package_plan
 import { CompiledBuildPlan } from "../service/materialization/plan/build_plan";
 import { plannedSources } from "../service/materialization/plan/addressing";
 import { setTestAddressForTarget } from "../service/materialization/plan/addressing";
-import type { WorkerBuildPlan } from "../package_load/protocol";
+import type { WorkerBuildPlan } from "../service/package/load/protocol";
 import type {
    PersistSourceGateOutcome,
    TablePlan,
@@ -45,6 +45,7 @@ export function makeMaterialization(
       version: null,
       createdAt: new Date("2026-01-01"),
       updatedAt: new Date("2026-01-01"),
+      revision: 1,
       ...overrides,
    };
 }
@@ -82,6 +83,7 @@ export function makeInstruction(
       materializedTableId: "mt-1",
       physicalTableName: '"orders_v1"',
       realization: "COPY",
+      generation: 1,
       ...overrides,
    };
 }
@@ -250,6 +252,14 @@ export function fakeSource(opts: {
             type: "string",
             isAtomicField: () => true,
          })),
+         // The compiled output a built entry's `schema` is derived from when
+         // the fake connection reads no columns back (a string column each,
+         // or one when the test declares none).
+         structDef: {
+            fields: (opts.columns?.length ? opts.columns : ["value"]).map(
+               (name) => ({ name, type: "string" }),
+            ),
+         },
       },
       annotations: {
          // No notes, so `parseRouteTag` drops nothing and calls `parseAsTag`.

@@ -28,8 +28,8 @@ import {
 } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { installSettings } from "../../test_helpers/settings_env";
-import { type ConsideredVariant, routeQuery } from "../query_router";
-import { variantsOf } from "../query_serving";
+import { type ConsideredVariant, routeQuery } from "../query/query_router";
+import { variantsOf } from "../query/query_serving";
 import { type Binding, makeSnapshot, pin } from "./domain/binding";
 import type { ColumnContract } from "./domain/column_contract";
 import {
@@ -317,7 +317,6 @@ async function routed(args: {
       makeSnapshot(
          [],
          {},
-         undefined,
          undefined,
          contractsOf({
             ...args,
@@ -1367,7 +1366,6 @@ describe("the admission shell gathers the facts admitRead is held to", () => {
                         makeSnapshot(
                            [],
                            {},
-                           undefined,
                            undefined,
                            contractsOf({ tables: bindings }),
                         ),

@@ -8,9 +8,10 @@
  * - `GET …/entities`, `GET …/build-plan`, `GET …/classification` and
  *   `GET …/embedding-index` read the loaded package.
  * - `GET …/status` reads the package's serving state without loading it.
- * - With `PUBLISHER_PACKAGE_INLINE_FIELDS=off` a package response carries only
- *   the package's own fields, and its `GET /status` entry only what a reconcile
- *   reads; that is the default. With it on the moved fields are still inline.
+ * - A package response carries only the package's own fields, and its
+ *   `GET /status` entry only what a reconcile reads. 0.27.0 removed
+ *   `PUBLISHER_PACKAGE_INLINE_FIELDS`, which kept the moved fields inline; set
+ *   to `on`, it changes nothing.
  * - A package whose `#(index)` or required `#(filter)` an index cannot honor
  *   loads, with a coded warning the compile dry run reports too.
  */
@@ -25,17 +26,21 @@ type ApiPackage = components["schemas"]["Package"];
 
 const ENV_NAME = "package-resources-env";
 const INLINE = "PUBLISHER_PACKAGE_INLINE_FIELDS";
+// The cases read hidden entities over REST, which the server refuses unless
+// rest.includeHiddenFilesAndSources is on.
+const HIDDEN = { PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES: "true" };
+let restoreHidden: (() => void) | undefined;
 
 let restoreInline: (() => void) | undefined;
 
 /**
- * PUBLISHER_PACKAGE_INLINE_FIELDS for the rest of the case, unset when
- * `mode` is undefined. The in-process server reads it through the settings,
- * so it is installed there rather than written to process.env.
+ * The retired PUBLISHER_PACKAGE_INLINE_FIELDS for the rest of the case, unset
+ * when `mode` is undefined. The in-process server reads it through the
+ * settings, so it is installed there rather than written to process.env.
  */
 function inline(mode: "on" | "off" | undefined): void {
    restoreInline?.();
-   restoreInline = installVariables({ [INLINE]: mode });
+   restoreInline = installVariables({ ...HIDDEN, [INLINE]: mode });
 }
 
 const ROWS = `duckdb.sql("select * from (values (1, 'web', 'us'), (2, 'store', 'eu')) as t(id, channel, region)")`;
@@ -72,7 +77,6 @@ const MOVED = [
    "manifestEntryCount",
    "boundManifestUri",
    "boundManifestDigest",
-   "storageServeBindings",
 ] as const;
 
 /**
@@ -113,6 +117,7 @@ describe("the package resource and its sub-resources", () => {
    }
 
    beforeAll(async () => {
+      restoreHidden = installVariables(HIDDEN);
       r = await startResourcesEnv(ENV_NAME);
       const location = writePackage(
          "shop",
@@ -127,7 +132,10 @@ describe("the package resource and its sub-resources", () => {
       restoreInline = undefined;
    });
 
-   afterAll(() => r.stop());
+   afterAll(async () => {
+      await r.stop();
+      restoreHidden?.();
+   });
 
    it("GET …/entities reports the surface by default, and every model with includeHiddenFilesAndSources", async () => {
       const surface = await get(pkgUrl("shop", "/entities"));
@@ -298,73 +306,58 @@ source: shown is ${ROWS} extend {
       expect((await get(pkgUrl("nope", "/status"))).status).toBe(404);
    }, 60_000);
 
-   it("each response's field set, with inline fields off and on", async () => {
+   it("each response's field set, with the retired inline setting unset and on", async () => {
       const shapes: Record<string, string[]> = {};
-      for (const mode of ["off", "on"] as const) {
+      for (const mode of [undefined, "on"] as const) {
          inline(mode);
+         const label = mode ?? "unset";
          const pkg = (await get(pkgUrl("shop"))).json;
          const listed = (
             (await get(`/environments/${ENV_NAME}/packages`))
                .json as unknown as Record<string, unknown>[]
          ).find((p) => p.name === "shop")!;
-         shapes[`${mode}: package`] = Object.keys(pkg).sort();
-         shapes[`${mode}: listing`] = Object.keys(listed).sort();
-         shapes[`${mode}: /status entry`] = Object.keys(
+         shapes[`${label}: package`] = Object.keys(pkg).sort();
+         shapes[`${label}: listing`] = Object.keys(listed).sort();
+         shapes[`${label}: /status entry`] = Object.keys(
             await statusEntry("shop"),
          ).sort();
-         shapes[`${mode}: …/status`] = Object.keys(
+         shapes[`${label}: …/status`] = Object.keys(
             (await get(pkgUrl("shop", "/status"))).json,
          ).sort();
       }
       inline(undefined);
+      // The setting is retired: on answers exactly what unset does.
+      for (const key of ["package", "listing", "/status entry", "…/status"]) {
+         expect(shapes[`on: ${key}`]).toEqual(shapes[`unset: ${key}`]);
+      }
       expect(shapes).toMatchSnapshot();
    }, 60_000);
 
-   it("with inline fields off (the default), the package carries only its own fields and the /status entry only what a reconcile reads", async () => {
-      inline(undefined);
-      const { status, json } = await get(pkgUrl("shop"));
-      expect(status).toBe(200);
-      const pkg = json as ApiPackage;
-      expect(pkg.name).toBe("shop");
-      for (const field of MOVED) expect(field in pkg).toBe(false);
-      expect("entities" in pkg).toBe(false);
+   for (const mode of [undefined, "on"] as const) {
+      it(`the package carries only its own fields and the /status entry only what a reconcile reads (inline setting ${mode ?? "unset"})`, async () => {
+         inline(mode);
+         const { status, json } = await get(pkgUrl("shop"));
+         expect(status).toBe(200);
+         const pkg = json as ApiPackage;
+         expect(pkg.name).toBe("shop");
+         for (const field of MOVED) expect(field in pkg).toBe(false);
+         expect("entities" in pkg).toBe(false);
 
-      const listed = (await get(`/environments/${ENV_NAME}/packages`))
-         .json as unknown as ApiPackage[];
-      const shop = listed.find((p) => p.name === "shop")!;
-      for (const field of MOVED) expect(field in shop).toBe(false);
+         const listed = (await get(`/environments/${ENV_NAME}/packages`))
+            .json as unknown as ApiPackage[];
+         const shop = listed.find((p) => p.name === "shop")!;
+         for (const field of MOVED) expect(field in shop).toBe(false);
 
-      const entry = await statusEntry("shop");
-      expect(entry.status).toMatchObject({ serving: true });
-      expect(entry.manifestBindingStatus).toBe("unbound");
-      for (const field of Object.keys(entry)) {
-         expect(STATUS_ENTRY_FIELDS.has(field)).toBe(true);
-      }
-   }, 60_000);
+         const entry = await statusEntry("shop");
+         expect(entry.status).toMatchObject({ serving: true });
+         expect(entry.manifestBindingStatus).toBe("unbound");
+         for (const field of Object.keys(entry)) {
+            expect(STATUS_ENTRY_FIELDS.has(field)).toBe(true);
+         }
+      }, 60_000);
+   }
 
-   it("with inline fields on, the moved fields are still on the package and its /status entry", async () => {
-      inline("on");
-      const entry = await statusEntry("shop");
-      expect(entry.servedRevision).toBeString();
-      expect(entry.sourceContentSha).toBeString();
-      // The package's own fields too, as before: more than a slim entry.
-      expect(
-         Object.keys(entry).some((field) => !STATUS_ENTRY_FIELDS.has(field)),
-      ).toBe(true);
-      const pkg = (await get(pkgUrl("shop"))).json as ApiPackage;
-      expect(pkg.status).toMatchObject({ serving: true });
-      expect(pkg.servedRevision).toBeString();
-      expect(pkg.manifestBindingStatus).toBeString();
-      expect("buildPlan" in pkg).toBe(true);
-      expect(pkg.secureGivens?.map((g) => g.name)).toEqual(["ROLES"]);
-      expect(pkg.embeddingIndex?.status).toBeString();
-      // Never inline: entities has only its own route.
-      expect("entities" in pkg).toBe(false);
-      // Absent when nothing published is classified, as in 0.12.0.
-      expect("classification" in pkg).toBe(false);
-   }, 60_000);
-
-   it("a classified package's summary is at GET …/classification, and inline on the package read only while inline fields are on", async () => {
+   it("a classified package's summary is at GET …/classification, never inline on the package read", async () => {
       const location = writePackage("labeled", {
          "index.malloy": `source: people is ${ROWS} extend {
   #(classification) "pii"
@@ -379,16 +372,6 @@ source: shown is ${ROWS} extend {
       expect((summary.sources as unknown[]).length).toBeGreaterThan(0);
 
       inline("on");
-      expect((await get(pkgUrl("labeled"))).json.classification).toEqual(
-         summary,
-      );
-      const listed = (
-         (await get(`/environments/${ENV_NAME}/packages`))
-            .json as unknown as Record<string, unknown>[]
-      ).find((p) => p.name === "labeled")!;
-      expect("classification" in listed).toBe(false);
-
-      inline("off");
       expect("classification" in (await get(pkgUrl("labeled"))).json).toBe(
          false,
       );

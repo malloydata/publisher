@@ -1,33 +1,14 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
-        "model": "cti.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"cti_daily\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "daily"
-      },
-      {
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
-        "model": "cti.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"cti_rollup\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "rollup"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "orders_pg",
         "dependsOn": {
           "daily@<hammer>/cti/cti.malloy": [],
-          "rollup@<hammer>/cti/cti.malloy": []
+          "rollup@<hammer>/cti/cti.malloy": [
+            "daily@<hammer>/cti/cti.malloy"
+          ]
         },
         "order": [
           "daily@<hammer>/cti/cti.malloy",
@@ -57,7 +38,6 @@
         "persist": {
           "name": "cti_daily"
         },
-        "persistSynonym": true,
         "sourceID": "daily@<hammer>/cti/cti.malloy",
         "sourceName": "daily",
         "storedColumns": [
@@ -74,6 +54,39 @@
       },
       "rollup@<hammer>/cti/cti.malloy": {
         "buildSourceName": "rollup__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 8
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/cti/cti.malloy"
+          },
+          "mode": {},
+          "path": [
+            {
+              "range": {
+                "end": {
+                  "character": 1,
+                  "line": 12
+                },
+                "start": {
+                  "character": 8,
+                  "line": 10
+                }
+              },
+              "url": "<hammer>/cti/cti.malloy"
+            }
+          ],
+          "sourceID": "daily@<hammer>/cti/cti.malloy",
+          "sourceName": "daily"
+        },
         "columns": [
           {
             "column": "grand_total",
@@ -84,7 +97,6 @@
         "persist": {
           "name": "cti_rollup"
         },
-        "persistSynonym": true,
         "sourceID": "rollup@<hammer>/cti/cti.malloy",
         "sourceName": "rollup",
         "storedColumns": [
@@ -124,7 +136,9 @@
               "sourceID": "daily@<hammer>/cti/cti.malloy"
             },
             {
-              "dependsOn": [],
+              "dependsOn": [
+                "daily@<hammer>/cti/cti.malloy"
+              ],
               "sourceID": "rollup@<hammer>/cti/cti.malloy"
             }
           ]
@@ -136,6 +150,7 @@
     "refusedSources": {},
     "sources": {
       "daily@<hammer>/cti/cti.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "cti_daily"
         },
@@ -164,11 +179,12 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "e65255304b213b45b04d9021f7bce7502de93d2f49b6f8ca33b364b6206fd293",
+        "sourceEntityId": "12229874d7add804e3d68b8681d3e1e32766ee6d15ce8f827914429ad614982d",
         "sourceID": "daily@<hammer>/cti/cti.malloy",
-        "sql": "sha256:48ac916c6bc104b9"
+        "sql": "sha256:94b597505461b315"
       },
       "rollup@<hammer>/cti/cti.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "cti_rollup"
         },
@@ -193,9 +209,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "40f5f840284ecb473274db7715d9d756feb8ff569add70721df0c8653074be25",
+        "sourceEntityId": "10d816e05b4d6f482d0983acd1f2651f582f9dfffe5dc81ec0c0fdeddf0ad387",
         "sourceID": "rollup@<hammer>/cti/cti.malloy",
-        "sql": "sha256:6d4fbc2dfb809b52"
+        "sql": "sha256:5415d82ca553e190"
       }
     }
   }

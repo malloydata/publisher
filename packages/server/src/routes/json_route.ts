@@ -9,11 +9,14 @@ import {
    WriteRollbackFailedError,
    WriteRolledBackError,
 } from "../errors";
+import { errorCodeOf } from "../error_code";
 import { logger } from "../logger";
 
 type RouteHandler = (
    req: express.Request,
    res: express.Response,
+   /** With `cancelOnDisconnect`: aborted when the client goes away. */
+   disconnect?: AbortSignal,
 ) => Promise<unknown> | unknown;
 
 /**
@@ -39,37 +42,51 @@ export function disconnectSignal(res: express.Response): AbortSignal {
  *
  * A 4xx is the caller's (a report that does not exist, an ambiguous name), so
  * it is logged once at `warn` with its message, never at `error`; a 5xx once
- * at `error` (see {@link sendRouteError}). `errorBody` reshapes the mapped
- * `{ code, message }` for a route whose clients expect another shape.
+ * at `error` (see {@link sendRouteError}).
  */
 export function apiRoute(
    handler: RouteHandler,
    {
       status = 200,
-      errorBody,
-   }: { status?: number; errorBody?: ErrorBodyShape } = {},
+      cancelOnDisconnect = false,
+   }: {
+      status?: number;
+      /**
+       * Hand the handler a {@link disconnectSignal}, for work it cancels when
+       * the client goes away (a package load). The cancel itself (the
+       * signal's own reason) is logged as cancelled and answered nothing:
+       * nobody is waiting. Any other failure is answered as usual.
+       */
+      cancelOnDisconnect?: boolean;
+   } = {},
 ): express.RequestHandler {
    return async (req, res) => {
+      const disconnect = cancelOnDisconnect ? disconnectSignal(res) : undefined;
       try {
-         const result = await handler(req, res);
+         const result = await handler(req, res, disconnect);
          if (!res.headersSent) res.status(status).json(result);
       } catch (error) {
-         sendRouteError(
-            res,
-            error as Error,
-            logRefusal(req, error as Error),
-            errorBody,
-         );
+         // Only the cancel itself: any other failure (a 5xx after the load
+         // committed, say) is answered and logged as it always is.
+         if (disconnect?.aborted && error === disconnect.reason) {
+            logger.info("Request cancelled: the client disconnected", {
+               method: req.method,
+               path: req.path,
+               // A body's name only when it is a string: never an object
+               // a caller sent, logged as it is.
+               packageName:
+                  req.params.packageName ??
+                  (typeof req.body?.name === "string"
+                     ? req.body.name
+                     : undefined),
+               code: errorCodeOf(error),
+            });
+            return;
+         }
+         sendRouteError(res, error as Error, logRefusal(req, error as Error));
       }
    };
 }
-
-type ErrorBodyShape = (mapped: { code: number; message: string }) => object;
-
-/** The `{ error }` body the main API's oldest routes answer a failure with. */
-export const legacyErrorBody: ErrorBodyShape = ({ message }) => ({
-   error: message,
-});
 
 /** The `refused` callback every JSON route logs a 4xx through. */
 export function logRefusal(
@@ -78,7 +95,8 @@ export function logRefusal(
 ): (status: number) => void {
    return (status) =>
       logger.warn("Request refused", {
-         path: req.path,
+         // `baseUrl` is empty on a route; a handler mounted on a path sees only what follows it.
+         path: req.baseUrl + (req.path === "/" ? "" : req.path),
          packageName: req.params.packageName,
          status,
          error: error.message,
@@ -97,7 +115,6 @@ export function sendRouteError(
    res: express.Response,
    error: Error,
    refused: (status: number) => void,
-   errorBody: ErrorBodyShape = (mapped) => mapped,
 ): void {
    let logged = false;
    const { json, status, headers } = internalErrorToHttpError(error, {
@@ -116,7 +133,7 @@ export function sendRouteError(
       logInternalFailure("Request failed", error);
    }
    if (headers) res.set(headers);
-   res.status(status).json(errorBody(json));
+   res.status(status).json(json);
 }
 
 /**
@@ -133,32 +150,7 @@ export function unhandledErrorMiddleware(
    sendRouteError(res, err, logRefusal(req, err));
 }
 
-/**
- * A route-level handler for a query route: records what its concurrency gate
- * refused before any controller ran, then hands the error on to be answered.
- */
-export function recordGateRefusal(
-   record: (req: express.Request, error: Error) => Promise<void>,
-): express.ErrorRequestHandler {
-   return (error, req, _res, next) => {
-      // Answered whether or not the record was written, so a refusal never hangs.
-      void record(req, error).then(
-         () => next(error),
-         () => next(error),
-      );
-   };
-}
-
 /** Express's wildcard match, the rest of the path after the route's prefix. */
 export function wildcardParam(req: express.Request): string {
    return (req.params as Record<string, string>)["0"];
 }
-
-/**
- * Marks a response from a main-API route the admin API now serves (the storage
- * destinations' table routes, watch mode): `Deprecation: true`.
- */
-export const markDeprecated: express.RequestHandler = (_req, res, next) => {
-   res.set("Deprecation", "true");
-   next();
-};

@@ -26,14 +26,17 @@
  * Pure.
  */
 
-import { createHash } from "crypto";
 import {
    BINARY_COLLATION,
    canonicalCollation,
    collationOf,
    type TableCollations,
 } from "./collation";
+import { columnNamed, diffColumns, namesOf } from "./column_diff";
 import { capabilitiesOf, STORAGE_DIALECT } from "./dialect";
+import { integerReadAsFloat, losslessWidening } from "./lossless_widening";
+import { releaseSpelling } from "./native_synonyms";
+import { spelledNative } from "./native_type";
 
 /** The contract shape this release writes and reads. */
 const CONTRACT_VERSION = 1;
@@ -382,19 +385,6 @@ export function servableContract(raw: unknown): ColumnContract | undefined {
    return contract && contract.columns.length > 0 ? contract : undefined;
 }
 
-/** The column named `name`: exactly, else the one that matches it case-blind. */
-function columnNamed<C extends { name: string }>(
-   columns: readonly C[],
-   name: string,
-): C | undefined {
-   const exact = columns.find((c) => c.name === name);
-   if (exact) return exact;
-   const folded = columns.filter(
-      (c) => c.name.toLowerCase() === name.toLowerCase(),
-   );
-   return folded.length === 1 ? folded[0] : undefined;
-}
-
 /** A DuckDB GEOMETRY's CRS parameter: `GEOMETRY('OGC:CRS84')`, any case and spacing. */
 const DUCKDB_GEOMETRY_CRS = /\bGEOMETRY\s*\(\s*'(?:[^']|'')*'\s*\)/gi;
 
@@ -432,29 +422,7 @@ export function spelledType(
    nativeType: string,
    dialect: string | undefined,
 ): string {
-   return committedNativeType(nativeType, dialect)
-      .replace(/\s+/g, " ")
-      .replace(/\s*([(),])\s*/g, "$1")
-      .trim()
-      .toUpperCase();
-}
-
-/**
- * A digest of what a reader of the table depends on: each column's name,
- * native type (spelled) and collation, in table order. Two contracts with
- * the same columns digest alike whatever else they carry, so a downstream's
- * `builtFrom[].contractDigest` moves only when its upstream's table did.
- */
-export function contractDigest(contract: ColumnContract): string {
-   const canonical = contract.columns.map((c) => [
-      c.name,
-      spelledType(c.nativeType, contract.dialect),
-      c.collation,
-   ]);
-   return createHash("sha256")
-      .update(JSON.stringify(canonical))
-      .digest("hex")
-      .slice(0, 32);
+   return spelledNative(committedNativeType(nativeType, dialect));
 }
 
 /** Whether the key check named `key` ({@link contractKeyName}) is recorded as passed. */
@@ -591,15 +559,23 @@ interface ObservedTable {
 
 /** What {@link compatible} found. */
 type Compatibility =
-   | { ok: true }
+   | {
+        ok: true;
+        /**
+         * The columns read now as a lossless widening of the type recorded
+         * (`load-type-field-widened`): the table holds as built.
+         */
+        widened?: string[];
+     }
    | { ok: false; code: IncompatibleCode; columns: string[] };
 
 /**
  * Whether a stored table, as a bind reads it now, still matches the contract
  * its build recorded: the one comparator every drift trigger asks. A column
- * the contract records that is gone, holds another native type (case and
- * spacing aside), or, on an engine whose collations are read, another
- * collation, is incompatible; a column the table gained is not. So is a
+ * the contract records that is gone, holds a native type that neither spells
+ * the recorded one nor losslessly widens it ({@link holdsAsRecorded}), or,
+ * on an engine whose collations are read, another collation (case aside
+ * where the dialect's names ignore it), is incompatible; a column the table gained is not. So is a
  * destination whose session default collation is not the one the build
  * recorded (`defaultCollation`), which every string column declared with no
  * collation of its own compares under. The first of gone, retyped and
@@ -612,39 +588,45 @@ export function compatible(
    contract: ColumnContract,
    observed: ObservedTable,
 ): Compatibility {
-   const gone: string[] = [];
-   const retyped: string[] = [];
-   const recollated: string[] = [];
-   for (const c of contract.columns) {
-      const now = columnNamed(observed.columns, c.name);
-      if (!now) {
-         gone.push(c.name);
-         continue;
-      }
-      const type = now.nativeType ?? now.type;
-      if (
-         type === undefined ||
-         spelledType(type, contract.dialect) !==
-            spelledType(c.nativeType, contract.dialect)
-      ) {
-         retyped.push(c.name);
-         continue;
-      }
-      if (
-         c.collation !== null &&
-         observed.collations !== undefined &&
-         collationOf(observed.collations, now.name) !== c.collation
-      ) {
-         recollated.push(c.name);
-      }
-   }
-   if (gone.length > 0)
-      return { ok: false, code: "column_gone", columns: gone };
-   if (retyped.length > 0) {
-      return { ok: false, code: "column_retyped", columns: retyped };
-   }
-   if (recollated.length > 0) {
-      return { ok: false, code: "collation_changed", columns: recollated };
+   const diff = diffColumns(
+      contract.columns,
+      observed.columns,
+      (
+         c,
+         now,
+      ): "column_retyped" | "collation_changed" | "widened" | undefined => {
+         const type = now.nativeType ?? now.type;
+         if (
+            type === undefined ||
+            !holdsAsRecorded(c.nativeType, type, contract.dialect)
+         ) {
+            return "column_retyped";
+         }
+         if (
+            c.collation !== null &&
+            observed.collations !== undefined &&
+            !sameCollation(
+               collationOf(observed.collations, now.name),
+               c.collation,
+               contract.dialect,
+            )
+         ) {
+            return "collation_changed";
+         }
+         // Read only when the table is compatible, so no column judged
+         // recollated is ever left out of it.
+         return widens(c.nativeType, type, contract.dialect)
+            ? "widened"
+            : undefined;
+      },
+   );
+   for (const [kind, code] of [
+      ["gone", "column_gone"],
+      ["column_retyped", "column_retyped"],
+      ["collation_changed", "collation_changed"],
+   ] as const) {
+      const columns = namesOf(diff, kind);
+      if (columns.length > 0) return { ok: false, code, columns };
    }
    const defaultNow = observed.collations?.defaultCollation;
    if (
@@ -661,7 +643,77 @@ export function compatible(
          return { ok: false, code: "collation_changed", columns: underDefault };
       }
    }
-   return { ok: true };
+   const widened = namesOf(diff, "widened");
+   return widened.length > 0 ? { ok: true, widened } : { ok: true };
+}
+
+/**
+ * Whether a column recorded as `recorded` and read now as `now` still holds
+ * every value it was built with, by the rule an input's check uses
+ * (`nativeChange`): the same type whatever its spelling (case, spacing, a
+ * synonym such as `INT4` for `INTEGER`), or a lossless widening of it other
+ * than an integer read as a float. A reader that spells a type another way
+ * never withdraws the table.
+ */
+function holdsAsRecorded(
+   recorded: string,
+   now: string,
+   dialect: string | undefined,
+): boolean {
+   if (sameType(recorded, now, dialect)) return true;
+   const from = committedNativeType(recorded, dialect);
+   const to = committedNativeType(now, dialect);
+   // An integer read now as a float holds each value, but not a sum past
+   // 2^53: a served aggregate could differ from live's, so it is retyped.
+   return losslessWidening(from, to) && !integerReadAsFloat(from, to);
+}
+
+/**
+ * Whether `recorded` and `now` are one type spelled two ways: as written
+ * (case, spacing), or as another release spells it (`releaseSpelling`, the
+ * synonyms an input's check folds: `TIMESTAMPTZ` and `TIMESTAMP WITH TIME
+ * ZONE`, `BOOL` and `BOOLEAN`).
+ */
+function sameType(
+   recorded: string,
+   now: string,
+   dialect: string | undefined,
+): boolean {
+   return (
+      spelledType(now, dialect) === spelledType(recorded, dialect) ||
+      releaseSpelling(now, dialect) === releaseSpelling(recorded, dialect)
+   );
+}
+
+/**
+ * Whether `now` is a wider type than `recorded`, not the same one spelled
+ * another way: a lossless widening that does not widen back.
+ */
+function widens(
+   recorded: string,
+   now: string,
+   dialect: string | undefined,
+): boolean {
+   if (sameType(recorded, now, dialect)) return false;
+   const from = committedNativeType(recorded, dialect);
+   const to = committedNativeType(now, dialect);
+   return losslessWidening(from, to) && !losslessWidening(to, from);
+}
+
+/**
+ * Two collations alike: on a dialect whose collation names are case
+ * sensitive (Postgres, where `"en_US"` and `"en_us"` are two collations)
+ * exactly, elsewhere but for case.
+ */
+function sameCollation(
+   a: string | null,
+   b: string | null,
+   dialect: string | undefined,
+): boolean {
+   if (a === null || b === null) return a === b;
+   return capabilitiesOf(dialect).caseSensitiveCollationNames
+      ? a === b
+      : a.toLowerCase() === b.toLowerCase();
 }
 
 /**

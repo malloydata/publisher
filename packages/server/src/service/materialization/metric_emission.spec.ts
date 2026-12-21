@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { Package } from "../package";
+import { Package } from "../package/package";
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import type { DuckDBConnection as BuildSession } from "@malloydata/db-duckdb";
 import {
@@ -32,7 +32,7 @@ import {
    startMetricsHarness,
    type MetricsHarness,
 } from "../../test_helpers/metrics_harness";
-import type { EnvironmentStore } from "../environment_store";
+import type { EnvironmentStore } from "../server_root/environment_store";
 import type { BuildInstruction, MaterializationStatus } from "./domain/types";
 import {
    PackageMaterialization,
@@ -97,14 +97,14 @@ const ELIGIBILITY_REFUSALS_PER_REFUSED_SOURCE = 1;
 // time.
 const NOW_SOURCE = `##! experimental { persistence givens }
 given: ORG :: number is 1
-#@ persist
+#(materialize)
 source: recent is duckdb.sql("select 1 as id, now() as at") -> { where: at > now() - 1 day; select: id } extend { where: id = $ORG }
 `;
 
 const FREE_PARAMETER_SOURCE = `##! experimental { persistence parameters }
 source: orders is duckdb.sql("select 1 as id, 'a' as category")
 
-#@ persist
+#(materialize)
 source: by_category(x::number) is orders -> { group_by: category; aggregate: n is count() }
 `;
 
@@ -332,6 +332,7 @@ describe("the build loop's instruments", () => {
    ): BuildInstruction => ({
       sourceEntityId,
       materializedTableId: `mt-${physicalTableName}`,
+      generation: 1,
       physicalTableName,
       realization: "COPY",
    });
@@ -471,9 +472,9 @@ describe("a package load's build-plan instruments", () => {
 
    it("publisher_materialization_build_plan_compute_duration_ms: one sample per load, by where it was computed", async () => {
       const { pm, pkg } = await materialization(ONE_PERSIST_SOURCE);
-      expect(await pm.applyLoadBuildPlan(undefined)).toBeNumber();
+      expect(await pm.plan.load(undefined)).toBeNumber();
       const outcome = await computePackageBuildPlan(pkg);
-      await pm.applyLoadBuildPlan({
+      await pm.plan.load({
          ok: true,
          packagePlan: outcome,
          durationMs: 42,
@@ -498,7 +499,7 @@ describe("a package load's build-plan instruments", () => {
    it("publisher_materialization_build_plan_compute_failed_total: a plan the worker failed, its refusals still counted", async () => {
       const { pm } = await materialization(ONE_PERSIST_SOURCE);
       expect(
-         await pm.applyLoadBuildPlan({
+         await pm.plan.load({
             ok: false,
             error: "compile failed",
             durationMs: 5,
@@ -588,5 +589,25 @@ describe("publisher_materialization_scheduled_fires_total", () => {
             ),
          ).toBe(1);
       }
+   });
+
+   it("counts a fire held behind the run in its slot as held, once", async () => {
+      const before = await harness.collectCounter(
+         "publisher_materialization_scheduled_fires_total",
+         { outcome: "held" },
+      );
+      const s = scheduler(async () => {
+         throw new MaterializationConflictError("busy", {
+            materializationId: "run-9",
+         });
+      });
+      await s.tick(t0); // arm
+      await s.tick(t0 + 60_001); // due: held behind run-9
+      expect(
+         await harness.collectCounter(
+            "publisher_materialization_scheduled_fires_total",
+            { outcome: "held" },
+         ),
+      ).toBe(before + 1);
    });
 });

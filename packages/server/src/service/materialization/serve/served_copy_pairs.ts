@@ -9,14 +9,16 @@
  * record.
  */
 
+import type { CompileFacts } from "../../model/compile_facts";
+import { activeName } from "../../model/ir/fields";
 import {
    buildRowLevelProbe,
    gateFilterText,
    liftProbeFilterCondition,
-} from "../../authorize";
-import type { FieldClassification } from "../../classification";
-import { collectEntryPointGates } from "../../gate_classification";
-import { hiddenAccess } from "../../governance/ir/compiled_model";
+} from "../../governance/authorize";
+import type { FieldClassification } from "../../governance/classification";
+import { collectEntryPointGates } from "../../governance/gate_classification";
+import { hiddenAccess } from "../../model/ir/compiled_model";
 import {
    flatPairQueryVerdict,
    pairConditionReads,
@@ -24,13 +26,12 @@ import {
    pairMeasurePresence,
    pairQueryReadLevel,
    type FlatPair,
-} from "../../governance/ir/pair_flat_query";
-import { resolveStructRefSource } from "../../governance/ir/prepared_query";
+} from "../../model/ir/pair_flat_query";
+import { resolveStructRefSource } from "../../model/ir/prepared_query";
 import type { MaterializePair, MaterializePlan } from "../domain/table_plans";
 import type { BigIntegerRead } from "../stored_column_types";
 import { fieldNotes } from "../text/field_notes";
 import { SourceMap } from "../text/source_map";
-import { sqlTableReads } from "./bindings";
 import type {
    JoinedColumn,
    PairBlockReroot,
@@ -125,7 +126,7 @@ async function queriedChain(attempt: AnswerAttempt): Promise<{
  */
 export async function pairsReadPerTable(
    attempt: AnswerAttempt,
-   sql: string,
+   compiledSql: Pick<CompileFacts, "tableReadCount">,
    pairsRead: NonNullable<Compiled["pairs"]>,
 ): Promise<NonNullable<Compiled["pairs"]>> {
    const byPath = new Map<string, NonNullable<Compiled["pairs"]>>();
@@ -136,7 +137,9 @@ export async function pairsReadPerTable(
    const { chain } = await queriedChain(attempt);
    return [...byPath].flatMap(([tablePath, sharers]) => {
       const own = sharers.find((p) => chain.includes(p.sourceID));
-      return sharers.length > 1 && own && sqlTableReads(sql, tablePath) === 1
+      return sharers.length > 1 &&
+         own &&
+         compiledSql.tableReadCount(tablePath) === 1
          ? [own]
          : sharers;
    });
@@ -490,7 +493,7 @@ function pairRecordsOf(
                e?: unknown;
                timeframe?: unknown;
             }[]
-         ).map((f) => [String(f.as ?? f.name), f] as const),
+         ).map((f) => [activeName(f), f] as const),
       );
       const at = names.join(".");
       const out: (JoinedColumn & { internalName: string })[] = [];
@@ -551,8 +554,8 @@ function pairRecordsOf(
       }
       return out;
    };
-   // A join the author hides keeps its modifier on its record (known
-   // limitation 24), read off the author's compiled source.
+   // A join the author hides keeps its modifier on its record, read off the
+   // author's compiled source.
    const joinAccess = (join: string) => {
       const def = (
          sourceFields as {
@@ -561,7 +564,7 @@ function pairRecordsOf(
             join?: unknown;
             accessModifier?: unknown;
          }[]
-      ).find((f) => f.join !== undefined && String(f.as ?? f.name) === join);
+      ).find((f) => f.join !== undefined && activeName(f) === join);
       return def ? hiddenAccess(def) : undefined;
    };
    const recordOf = (p: MaterializePair, own: boolean) => {
@@ -621,7 +624,7 @@ function pairParentMeasures(
       as?: unknown;
       accessModifier?: unknown;
    }[]) {
-      const name = String(f.as ?? f.name);
+      const name = activeName(f);
       const level = levels.get(name);
       if (!level || level.size !== 1) continue;
       const only = [...level][0];

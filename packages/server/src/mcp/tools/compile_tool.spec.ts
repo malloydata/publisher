@@ -3,12 +3,12 @@
 
 import { describe, expect, it } from "bun:test";
 import { formatDiagnosticsText, registerCompileTool } from "./compile_tool";
-import { QuerySlots } from "../../query_concurrency";
-import type { EnvironmentStore } from "../../service/environment_store";
+import { QuerySlots } from "../../service/query/query_concurrency";
+import type { EnvironmentStore } from "../../service/server_root/environment_store";
 import {
    EnvironmentNotFoundError,
    PackageNotFoundError,
-   ServiceUnavailableError,
+   AdmissionRefusedError,
 } from "../../errors";
 import { CompileController } from "../../controller/compile.controller";
 
@@ -311,7 +311,7 @@ describe("compile_model tool", () => {
    it("reports back-pressure as retryable, not as a Malloy syntax problem", async () => {
       const handler = captureHandler({
          getEnvironment: async () => {
-            throw new ServiceUnavailableError("Memory limit reached");
+            throw new AdmissionRefusedError("Memory limit reached");
          },
       });
       const parsed = parse(await handler(args));

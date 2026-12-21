@@ -4,17 +4,24 @@
 // Where a version's contractLocation may be (docs/inputs.md, §2): under the
 // environment's package storage or a configured contractLocationRoots root,
 // matched by whole path segments of the same scheme and bucket.
-import { afterAll, describe, expect, it } from "bun:test";
+import { RestError } from "@azure/storage-blob";
+import { afterAll, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { pathToFileURL } from "url";
 import { BadRequestError } from "../../errors";
+import * as materialization from "../materialization";
+import { classifyFetchFailure } from "../package_sources/https_fetch";
 import {
    assertContractLocationAllowed,
+   isTransientRead,
+   readContractLocation,
+   setContractReadRetryDelaysForTests,
    hasDotSegment,
    localPathRefusal,
    localRootsOf,
+   requestContractLocation,
    within,
 } from "./contract_location";
 
@@ -26,7 +33,13 @@ for (const d of [storage, hostRoot, elsewhere]) fs.mkdirSync(d);
 
 afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-const ROOTS = ["gs://bucket/prefix", "gs://b/a/b", "s3://whole/", hostRoot];
+const ROOTS = [
+   "gs://bucket/prefix",
+   "gs://b/a/b",
+   "s3://whole/",
+   "https://acct.blob.core.windows.net/contracts/v1",
+   hostRoot,
+];
 const check = (location: string, roots: readonly string[] = ROOTS) =>
    assertContractLocationAllowed(location, { storageRoot: storage, roots });
 
@@ -38,6 +51,9 @@ describe("a contractLocation under a configured root", () => {
       expect(await check("s3://whole/any/contract.json")).toBe(
          "s3://whole/any/contract.json",
       );
+      const azure =
+         "https://acct.blob.core.windows.net/contracts/v1/pkg/contract.json";
+      expect(await check(azure)).toBe(azure);
       const local = path.join(hostRoot, "c.json");
       fs.writeFileSync(local, "{}");
       expect(await check(local)).toBe(local);
@@ -66,6 +82,30 @@ describe("a contractLocation under a configured root", () => {
       ["a .. segment", "gs://bucket/prefix/../secret/c.json"],
       ["an encoded .. segment", "gs://bucket/prefix/%2e%2e/secret/c.json"],
       ["a backslash", "gs://bucket/prefix/..\\secret.json"],
+      [
+         "another Azure account",
+         "https://other.blob.core.windows.net/contracts/v1/c.json",
+      ],
+      [
+         "another Azure container",
+         "https://acct.blob.core.windows.net/contracts2/v1/c.json",
+      ],
+      [
+         "an Azure prefix that only starts the same",
+         "https://acct.blob.core.windows.net/contracts/v10/c.json",
+      ],
+      [
+         "an empty segment in an Azure key",
+         "https://acct.blob.core.windows.net/contracts/v1//c.json",
+      ],
+      [
+         "a .. segment in an Azure key",
+         "https://acct.blob.core.windows.net/contracts/v1/../c.json",
+      ],
+      [
+         "the ADLS Gen2 form, which is DuckLake storage's",
+         "abfss://contracts@acct.dfs.core.windows.net/v1/pkg/contract.json",
+      ],
       ["a local path through ..", `${hostRoot}/../elsewhere/c.json`],
       ["a local path under no root", path.join(elsewhere, "c.json")],
       // A file:// URL's parse would resolve these away, inside the root.
@@ -114,6 +154,21 @@ describe("a contractLocation under a configured root", () => {
       const inside = path.join(hostRoot, "inside.json");
       fs.symlinkSync(target, inside);
       expect(await check(inside)).toBe(target);
+   });
+});
+
+describe("an empty contractLocation on a request", () => {
+   it("is a 400 on every carrier, as the manifest bind answers it; only an absent field names none", () => {
+      for (const empty of ["", null]) {
+         expect(() => requestContractLocation(empty)).toThrow(BadRequestError);
+         expect(() => requestContractLocation(empty)).toThrow(
+            "omit it to name none",
+         );
+      }
+      expect(requestContractLocation(undefined)).toBeUndefined();
+      expect(requestContractLocation("/abs/contract.json")).toBe(
+         "/abs/contract.json",
+      );
    });
 });
 
@@ -245,5 +300,155 @@ describe("a local contractLocation, as POSIX and Windows read it", () => {
          "/srv/contracts",
          "C:\\contracts",
       ]);
+   });
+});
+
+describe("requestContractLocation", () => {
+   it("stays local-only: an https URL, signed or not, is a 400, whatever the manifestLocation next to it may be", () => {
+      for (const value of [
+         "https://h.test/contract.json",
+         "https://h.test/contract.json?sig=s3cr3t",
+         "http://h.test/contract.json",
+      ]) {
+         expect(() => requestContractLocation(value), value).toThrow(
+            BadRequestError,
+         );
+      }
+   });
+
+   it("takes an object-store URI, a file URL or an absolute path, and reads absent as none", () => {
+      expect(requestContractLocation("gs://b/c.json")).toBe("gs://b/c.json");
+      expect(requestContractLocation("/mnt/c.json")).toBe("/mnt/c.json");
+      expect(requestContractLocation(undefined)).toBeUndefined();
+   });
+});
+
+// A transient read is tried again before it answers 500 (docs/inputs.md,
+// §2): an object store's 5xx, a timeout or a dropped connection.
+describe("a contract read that fails for now", () => {
+   const contractFile = path.join(storage, "retried-contract.json");
+   fs.writeFileSync(contractFile, JSON.stringify({ schema: {} }));
+   const flaky = (failures: unknown[]) => {
+      const original = materialization.readLocationBounded;
+      let calls = 0;
+      const spy = spyOn(
+         materialization,
+         "readLocationBounded",
+      ).mockImplementation(async (...args: Parameters<typeof original>) => {
+         const failure = failures[calls++];
+         if (failure !== undefined) throw failure;
+         return original(...args);
+      });
+      return { spy, calls: () => calls };
+   };
+
+   it("is read again after an object store's 503 or a timeout, and answers what it then reads", async () => {
+      setContractReadRetryDelaysForTests([1, 1]);
+      const { spy, calls } = flaky([
+         Object.assign(new Error("Service Unavailable"), { code: 503 }),
+         Object.assign(
+            new Error(`Timed out after 30000ms reading ${contractFile}`),
+            { code: "ETIMEDOUT" },
+         ),
+      ]);
+      try {
+         // Read whole on the third try: what is there is decoded (and
+         // is no contract), never a read failure.
+         await expect(readContractLocation(contractFile)).rejects.toThrow(
+            /is unusable/,
+         );
+         expect(calls()).toBe(3);
+      } finally {
+         spy.mockRestore();
+         setContractReadRetryDelaysForTests(undefined);
+      }
+   });
+
+   it("answers 500 once its retries are spent, and never retries what is not transient", async () => {
+      setContractReadRetryDelaysForTests([1, 1]);
+      const reset = Object.assign(new Error("socket hang up"), {
+         code: "ECONNRESET",
+      });
+      const spent = flaky([reset, reset, reset, reset]);
+      try {
+         await expect(readContractLocation(contractFile)).rejects.toThrow(
+            /Could not read the contract/,
+         );
+         expect(spent.calls()).toBe(3);
+      } finally {
+         spent.spy.mockRestore();
+      }
+      const denied = flaky([
+         Object.assign(new Error("Forbidden"), { code: 403 }),
+      ]);
+      try {
+         await expect(readContractLocation(contractFile)).rejects.toThrow(
+            /Could not read the contract/,
+         );
+         expect(denied.calls()).toBe(1);
+      } finally {
+         denied.spy.mockRestore();
+         setContractReadRetryDelaysForTests(undefined);
+      }
+   });
+
+   it("names an object-store location without its userinfo, query or fragment when the read fails", async () => {
+      const SECRET = "s3cr3t-key";
+      const location = `gs://u:${SECRET}@b/c.json?key=${SECRET}#${SECRET}`;
+      for (const [failure, words] of [
+         [
+            Object.assign(new Error("No such object"), { code: 404 }),
+            "No contract at",
+         ],
+         [Object.assign(new Error("denied"), { code: 403 }), "Could not read"],
+      ] as const) {
+         const { spy } = flaky([failure]);
+         try {
+            const error = await readContractLocation(location).then(
+               () => undefined,
+               (e: Error) => e,
+            );
+            expect(error?.message).toContain(words);
+            expect(error?.message).toContain("gs://b/c.json");
+            expect(error?.message).not.toContain(SECRET);
+         } finally {
+            spy.mockRestore();
+         }
+      }
+   });
+
+   it("tells a transient failure from one that is not", () => {
+      for (const transient of [
+         { code: 500 },
+         { code: 429 },
+         { $metadata: { httpStatusCode: 503 } },
+         { $retryable: {} },
+         { code: "ETIMEDOUT" },
+         { name: "TimeoutError" },
+         // @azure/storage-blob's RestError
+         { code: "ServerBusy", statusCode: 503 },
+         { code: "REQUEST_SEND_ERROR" },
+         // As the fetch path reads them: S3 answers a RequestTimeout 400, and a TLS error is the network's.
+         { name: "RequestTimeout", $metadata: { httpStatusCode: 400 } },
+         { code: "CERT_HAS_EXPIRED" },
+         { code: "ERR_TLS_CERT_ALTNAME_INVALID" },
+      ]) {
+         expect(isTransientRead(transient)).toBe(true);
+         expect(classifyFetchFailure(transient)).toBe("unreachable");
+      }
+      for (const permanent of [
+         { code: 403 },
+         { code: 404 },
+         { code: "ENOENT" },
+         { code: "EISDIR" },
+         { $metadata: { httpStatusCode: 400 } },
+         { code: "AuthorizationPermissionMismatch", statusCode: 403 },
+         new RestError("The specified blob does not exist.", {
+            statusCode: 404,
+         }),
+         new Error("x is not a regular file"),
+      ]) {
+         expect(isTransientRead(permanent)).toBe(false);
+      }
    });
 });

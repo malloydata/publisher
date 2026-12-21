@@ -18,7 +18,7 @@
  * lock's own verdict: a caller it does not admit gets no answer about this
  * source at all, rather than a zero-row result it could mistake for data.
  *
- * See packages/server/src/service/authorize_lock.ts (the decision) and
+ * See packages/server/src/service/governance/authorize_lock.ts (the decision) and
  * `Model.authorizeAndBindRunnable` (the graft, which a refused caller never
  * reaches).
  */

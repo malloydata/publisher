@@ -16,8 +16,11 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { managedSchemas, recordConnectionType } from "../connection_type";
-import { recordManagedScope } from "../dialects/ducklake_catalog";
+import {
+   managedSchemas,
+   recordConnectionType,
+} from "../connections/connection_type";
+import { recordManagedScope } from "../connections/types/ducklake_catalog";
 import { testFileURL } from "../../test_helpers/test_file_url";
 import { ExtractBinder, ExtractBoundConnection } from "./extract_binding";
 import { malloyTypePredictor } from "./extract_columns";
@@ -154,10 +157,10 @@ beforeAll(async () => {
          physicalTableName: `${address}__g1`,
          destination: "credible",
          dataAsOf: new Date().toISOString(),
+         generation: 1,
          extract: {
             target: "credible.orders",
             address,
-            generation: 1,
             snapshot,
          },
       },

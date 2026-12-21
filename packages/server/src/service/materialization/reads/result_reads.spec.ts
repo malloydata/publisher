@@ -7,6 +7,7 @@ import {
 } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { postgresJudged } from "../domain/collation";
+import { queryFilterReadsOfQuery } from "./gate_reads";
 import { type ResultReads, resultReadsOfQuery } from "./result_reads";
 
 const MODEL = `
@@ -21,12 +22,16 @@ source: t is duckdb.sql("SELECT 1 AS id, 'books' AS category, 'toys' AS category
   measure: lo is min(lc)
   dimension: late is category > 'M'
   dimension: lc is lower(category)
+  dimension: len is length(category)
   dimension: cst is cast(amt - 75 as string)
   view: by_cat is { group_by: category; aggregate: c; order_by: category }
   view: by_n is { group_by: category; aggregate: c }
+  view: by_len is { group_by: l is length(category); aggregate: c }
 }
 source: qs is t -> { group_by: category; aggregate: c }
 source: qs_r is qs extend { rename: kind is category }
+source: qg is t -> { group_by: id, category }
+source: jq is k extend { join_one: g is qg on w = g.id }
 `;
 
 let conn: DuckDBConnection;
@@ -325,6 +330,81 @@ describe("resultReadsOfQuery: what a result orders and groups strings by", () =>
       expect(paths(pick.grouped)).toEqual(["category"]);
    });
 
+   // A condition is judged by the gate walk's rule (`string_uses.ts`), which
+   // fails closed: a string it compares by anything but equality, or through
+   // a value an expression computed from it, is ordered. These terms were
+   // read as grouped (or as no string read) before the two walks shared that
+   // rule; a deterministic-collation copy now declines them, and they are
+   // answered live.
+   it("reads a condition that compares a string by anything but equality as ordered", async () => {
+      for (const term of [
+         "length(category) > 3",
+         "lower(category) = 'x'",
+         "upper(category) = 'B'",
+         "concat(category, 'y') = 'y'",
+         "starts_with(category, 'b')",
+         "category ~ 'b%'",
+         "amt > 1 and category = 'x'",
+         "lc = 'x'",
+         "len > 3",
+      ]) {
+         const r = await reads(
+            `run: t -> { where: ${term}; group_by: amt; aggregate: c }`,
+         );
+         expect(paths(r.ordered), term).toEqual(["category"]);
+      }
+      const having = await reads(
+         "run: t -> { group_by: amt, l is lower(category); aggregate: c; having: l = 'x' }",
+      );
+      expect(paths(having.ordered)).toEqual(["category"]);
+   });
+
+   it("orders a condition's strings exactly where the gate walk reads it as not equality-only", async () => {
+      for (const term of [
+         "length(category) > 3",
+         "lower(category) = 'x'",
+         "category ~ 'b%'",
+         "amt > 1 and category = 'x'",
+         "lc = 'x'",
+         "len > 3",
+         "category = 'x'",
+         "category = category2",
+         "amt > 1",
+      ]) {
+         const query = `run: t -> { where: ${term}; group_by: amt; aggregate: c }`;
+         const gate = await queryFilterReadsOfQuery(
+            model.loadQuery(query),
+            new Set(),
+            { fromStage: 0, namedMeasures: true },
+         );
+         const ordersAString = !gate!.comparesNoString && !gate!.equalityOnly;
+         expect((await reads(query)).ordered.comparesNoString, term).toBe(
+            !ordersAString,
+         );
+      }
+   });
+
+   it("reads a condition that compares strings only by equality as grouped", async () => {
+      for (const term of [
+         "category = 'x'",
+         "category != 'x'",
+         "category = 'x' or category = 'y'",
+         "amt = 2 and category = 'x'",
+         "category = category2",
+      ]) {
+         const r = await reads(
+            `run: t -> { where: ${term}; group_by: amt; aggregate: c }`,
+         );
+         expect(r.ordered.comparesNoString, term).toBe(true);
+         expect(paths(r.grouped), term).toContain("category");
+      }
+      // A condition comparing no string orders none.
+      const none = await reads(
+         "run: t -> { where: amt > 1; group_by: amt; aggregate: c }",
+      );
+      expect(none.ordered.comparesNoString).toBe(true);
+   });
+
    it("reads a window's own order_by as ordered and its partition_by as grouped", async () => {
       const own = await reads(
          "run: t -> { group_by: category; aggregate: c; calculate: r is rank() { order_by: category } }",
@@ -376,6 +456,16 @@ describe("resultReadsOfQuery: what a result orders and groups strings by", () =>
       expect(paths(filtered.grouped)).toEqual(["category", "kk.kname"]);
    });
 
+   it("judges a joined query-shaped source's own stages when the join is reached", async () => {
+      // The joined source's query runs when the answer is read: its
+      // `group_by: category` groups that string, as any stage's does.
+      const r = await reads("run: jq -> { select: kname, gid is g.id }");
+      expect(r.grouped.elsewhereColumns?.map((c) => c.names)).toEqual([
+         ["category"],
+      ]);
+      expect(r.grouped.entryPathsComplete).toBe(false);
+   });
+
    it("on a stored result, judges only the ordering its read applies again, then the later stages", async () => {
       const exact = await reads("run: t -> by_cat", {
          fromStage: 1,
@@ -395,6 +485,52 @@ describe("resultReadsOfQuery: what a result orders and groups strings by", () =>
       );
       expect(later.ordered.comparesNoString).toBe(true);
       expect(paths(later.grouped)).toEqual(["category"]);
+   });
+
+   it("reads a stored stage's output by its own type, not by the expression its build computed it with", async () => {
+      // The view's table holds `l`, a number: a later filter on it
+      // compares no string, whatever `length(category)` read at build time.
+      const stored = { fromStage: 1, orderOnly: 0 };
+      const onLength = await reads(
+         "run: t -> by_len -> { where: l = 5; select: l, c }",
+         stored,
+      );
+      expect(onLength.ordered.comparesNoString).toBe(true);
+      expect(onLength.grouped.comparesNoString).toBe(true);
+      // A later stage evaluated when the table is read reads it as well.
+      const through = await reads(
+         "run: t -> by_len -> { group_by: m is l + 1; aggregate: s is c.sum() } -> { where: m = 6; select: m, s }",
+         stored,
+      );
+      expect(through.ordered.comparesNoString).toBe(true);
+      expect(through.ordered.unresolved).toBe(false);
+   });
+
+   it("still follows a stage evaluated when the table is read, and a stored string", async () => {
+      // Not stored: the stage computes `length(category)` at read time.
+      const live = await reads(
+         "run: t -> by_len -> { where: l = 5; select: l, c }",
+      );
+      expect(paths(live.ordered)).toEqual(["category"]);
+      const stored = { fromStage: 1, orderOnly: 0 };
+      // A stored string compared by a computation over it.
+      const computed = await reads(
+         "run: t -> by_n -> { where: length(category) > 3; select: category, c }",
+         stored,
+      );
+      expect(paths(computed.ordered)).toEqual(["category"]);
+      // A number computed from a stored string by a later, read-time stage.
+      const later = await reads(
+         "run: t -> by_n -> { group_by: n is length(category); aggregate: s is c.sum() } -> { where: n = 5; select: n, s }",
+         stored,
+      );
+      expect(paths(later.ordered)).toEqual(["category"]);
+      // A stored string compared by order.
+      const ranged = await reads(
+         "run: t -> by_n -> { where: category > 'b'; select: category, c }",
+         stored,
+      );
+      expect(paths(ranged.ordered)).toEqual(["category"]);
    });
 
    it("judges a query-shaped source's own query, unless its table is stored", async () => {

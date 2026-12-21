@@ -26,7 +26,7 @@ import { hostCollated, type HostTableCollations } from "./bigquery";
 import {
    RELAYED_COLUMNS_CUT,
    TOO_MANY_FIELD_PATHS,
-} from "../../../dialects/types";
+} from "../../../connections/types/types";
 import type { GateReads } from "../../reads/gate_reads_types";
 
 const LIVE = "a stored table compares strings under a unknown collation";
@@ -142,13 +142,7 @@ async function decline(
       tables: COPY,
       authorRunnable: materializer.loadQuery("run: s -> { group_by: region }"),
       reads: STRING_READS,
-      bind: makeSnapshot(
-         [],
-         {},
-         undefined,
-         undefined,
-         new Map([["h", BYTEWISE_COPY]]),
-      ),
+      bind: makeSnapshot([], {}, undefined, new Map([["h", BYTEWISE_COPY]])),
    });
    return { refusal, sql, asked, unread };
 }

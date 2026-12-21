@@ -20,16 +20,22 @@
  *   Its claim is its address's head row in the destination's catalog, taken
  *   in the generation's own transaction, and its owner is the build that
  *   committed it under its tagged snapshot (run/extract_catalog.ts); neither
- *   is a run-store claim or an ownership mark. It is given back only with
- *   its version, and then by {@link dropVerdict} as any table is, its
- *   snapshot expired with it unless another run names that snapshot
- *   ({@link droppedGenerationSnapshots}).
+ *   is a run-store claim or an ownership mark. It is given back with its
+ *   version, or once superseded on its serving line
+ *   ({@link supersededGenerations}), and then by {@link dropVerdict} as any
+ *   table is, its snapshot expired with it unless another run names that
+ *   snapshot ({@link droppedGenerationSnapshots}).
+ * - {@link supersededGenerations}: which of a serving line's generations a
+ *   standalone run that committed and bound may give back: all but the
+ *   bound one and the one before it.
  *
  * Pure: the reclaimer gathers the facts (the run store, the serving line)
  * and acts on the verdict (the drop, the record of what it kept).
  */
 
+import { entryGeneration } from "./generation";
 import { namesExtractGeneration } from "./extract_generation";
+import { recordedTableKey } from "./physical_table";
 import {
    entryDestination,
    type KeptTableReason,
@@ -146,13 +152,133 @@ export function isExtractGeneration(
 
 /**
  * Whether a reclaim keeps an extract's generation without asking
- * {@link dropVerdict}: every reclaim but an archived or deleted version's
- * own (`versionReclaimed`). Deleting a run is record-only for an extract, a
- * host's generations are the host's, and an incremental generation's table
- * is an earlier one's.
+ * {@link dropVerdict}: every reclaim but the two that decide generations
+ * (`decidesGenerations`), an archived or deleted version's own and a
+ * serving line's superseded ones ({@link supersededGenerations}). Deleting
+ * a run is record-only for an extract, a host's generations are the host's,
+ * and an incremental generation's table is an earlier one's.
  */
-export function generationKept(facts: { versionReclaimed: boolean }): boolean {
-   return !facts.versionReclaimed;
+export function generationKept(facts: {
+   decidesGenerations: boolean;
+}): boolean {
+   return !facts.decidesGenerations;
+}
+
+/** One committed standalone run of a serving line, as the retention rule reads it. */
+export interface LineRun {
+   id: string;
+   /** When it committed, in ms. */
+   committedAt: number;
+   /**
+    * Whether its package bound it (its record's `autoLoad: "loaded"`). A run
+    * that did not bind never served, so it never starts an older
+    * generation's grace. Absent: bound.
+    */
+   bound?: boolean;
+   entries: readonly ManifestEntry[];
+}
+
+/**
+ * The generation tables of a serving line that a reclaim may give back, once
+ * its newest run (`newestId`) has committed and its package has bound it,
+ * each with every generation on it (an incremental generation shares its
+ * base's table). Per extract address and destination, among the generations
+ * the line's runs name:
+ *
+ * - every generation the newest run names is kept (the bound one), and the
+ *   newest one older than the newest of those (the previous one, which a
+ *   rollback by deleting the newest run serves); with none named by the
+ *   newest run (its extract left the model), the newest one is kept;
+ * - a generation is superseded only once the first BOUND run that named a
+ *   newer one committed no later than `settledBefore`, so a statement that
+ *   began on it before the rebind has ended: a run whose bind failed left
+ *   the older generation serving, so its commit starts no grace;
+ * - a table is given back only when every generation on it is superseded.
+ *
+ * A generation with no address or number is kept. What else keeps a table
+ * (another run's reference, a loaded copy's binding, a registered manifest)
+ * is the reclaim's keep-set, asked after this.
+ */
+export function supersededGenerations(
+   line: readonly LineRun[],
+   newestId: string,
+   settledBefore: number,
+): ManifestEntry[][] {
+   interface Seen {
+      entry: ManifestEntry;
+      generation: number;
+      /** The first commit of a bound run naming it; Infinity if none. */
+      firstNamedAt: number;
+   }
+   const newest = line.find((r) => r.id === newestId);
+   if (!newest) return [];
+   const byAddress = new Map<string, Map<number, Seen>>();
+   const tableHolds = new Map<string, { kept: boolean; entries: Seen[] }>();
+   const addressOf = (e: ManifestEntry) =>
+      e.extract?.address === undefined
+         ? undefined
+         : JSON.stringify([e.extract.address, entryDestination(e) ?? ""]);
+   for (const run of line) {
+      for (const entry of run.entries) {
+         if (!isExtractGeneration(entry)) continue;
+         const table = recordedTableKey(entry);
+         const holds = tableHolds.get(table) ?? { kept: false, entries: [] };
+         tableHolds.set(table, holds);
+         const address = addressOf(entry);
+         const generation = entryGeneration(entry);
+         if (address === undefined || generation === undefined) {
+            holds.kept = true;
+            continue;
+         }
+         const gens = byAddress.get(address) ?? new Map<number, Seen>();
+         byAddress.set(address, gens);
+         const seen = gens.get(generation);
+         const namedAt = run.bound === false ? Infinity : run.committedAt;
+         if (!seen) {
+            const s = { entry, generation, firstNamedAt: namedAt };
+            gens.set(generation, s);
+            holds.entries.push(s);
+         } else if (namedAt < seen.firstNamedAt) {
+            seen.firstNamedAt = namedAt;
+         }
+      }
+   }
+   const keptGenerations = new Set<Seen>();
+   for (const [address, gens] of byAddress) {
+      const bound = newest.entries
+         .filter((e) => addressOf(e) === address)
+         .map(entryGeneration)
+         .filter((g): g is number => g !== undefined);
+      for (const g of bound) keptGenerations.add(gens.get(g)!);
+      const ordered = [...gens.values()].sort(
+         (a, b) => b.generation - a.generation,
+      );
+      const top = bound.length > 0 ? Math.max(...bound) : undefined;
+      const previous =
+         top === undefined
+            ? ordered[0]
+            : ordered.find((s) => s.generation < top);
+      if (previous) keptGenerations.add(previous);
+      // When each stopped serving: the first bound commit of a newer one.
+      // Walked newest first, carrying the earliest such commit, so the
+      // pass is linear in the generations (a long history has thousands).
+      let supersededAt = Infinity;
+      for (const s of ordered) {
+         if (!(supersededAt <= settledBefore)) keptGenerations.add(s);
+         supersededAt = Math.min(supersededAt, s.firstNamedAt);
+      }
+   }
+   const out: ManifestEntry[][] = [];
+   for (const holds of tableHolds.values()) {
+      if (holds.kept || holds.entries.length === 0) continue;
+      if (holds.entries.some((s) => keptGenerations.has(s))) continue;
+      out.push(
+         holds.entries
+            .sort((a, b) => a.generation - b.generation)
+            .map((s) => s.entry),
+      );
+   }
+   return out;
 }
 
 /**

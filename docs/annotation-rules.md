@@ -15,7 +15,7 @@ every checker prints its findings in is the [check format](check-format.md).
 
 **Terms.** A *route* is the word in an annotation's prefix: `#(materialize)` is on route
 `materialize`, `#@ persist` on Malloy's `@` route, and a bare `# x` on the empty route. The
-*registry* is `PUBLISHER_ROUTES` in `packages/server/src/service/annotation_reader.ts`, which lists
+*registry* is `PUBLISHER_ROUTES` in `packages/server/src/service/core/annotations/annotation_reader.ts`, which lists
 each route Publisher reads, where it attaches, how its payload reads, and, for a closed route, its
 accepted and retired keys. *Fails the load* means the publish answers 4xx and the package does not
 serve (it is listed in `loadErrors`). *Refused alone* means one item is not built or not served,
@@ -59,23 +59,22 @@ one line in its registry entry.
 | `#(index_values)`, the retired spelling of `#(index)` | `index-values-retired`, with the rewrite to `#(index)` | fails the load |
 | A note on `#(dbt)` or `#(ingest)`, wherever it is written and in any case (`#(DBT)`): reserved routes retired for `#(pipeline)`, which dbt and dlt share, each by its own key | `dbt-retired`, `ingest-retired`, with the rewrite to `#(pipeline) dbt=…` or `#(pipeline) dlt=…` | fails the load |
 | A near miss of `#(dbt)` or `#(ingest)` (`#(dbtt)`) | `annotation-near-miss`, pointing at `#(pipeline)` | warns |
-| The index rule: only `#(index)`, exactly, on a line of its own, on a dimension, with `refresh=`, `freshness.window=` and `freshness.fallback=`; a spaced or glued spelling, a bare word, text after it on the line, or a value its key does not take | `index-invalid` (`index-unparseable`, `index-unknown-key`, `index-retired-key` as above) | fails the load |
+| The index rule: only `#(index)`, exactly, on a line of its own, on a dimension, with `freshness.window=` (`refresh=` and `freshness.fallback=` pass this check, and the load then fails on them as `freshness-key-unknown` and `freshness-fallback-not-allowed`); a spaced or glued spelling, a bare word, text after it on the line, or a value its key does not take | `index-invalid` (`index-unparseable`, `index-unknown-key`, `index-retired-key` as above) | fails the load |
 | `#(column)` on any field, outputs included: only `compare="exact"` | `column-unparseable`, `column-unknown-key`, `column-invalid` | fails the load |
 | `#(dbmeta)` with a key other than `description=`, or a path under it (`description.lang=`) | `dbmeta-unknown-key` | fails the load |
-| `freshness.fallback` other than `live` or `stale_ok` (`"fail"` is retired), or a `freshness.window` that is not a whole number above zero and one unit, on any route that takes them | the route's `-invalid` (`persist-invalid`, `materialize-invalid`, `rollup-invalid`, `index-invalid`); `materialize-invalid` on a model file's `##` | fails the load |
+| `freshness.fallback` other than `live` or `refuse` (the retired `"fail"` and `"stale_ok"` included, each named with its fix), or a `freshness.window` or `freshness.max` that is not a whole number above zero and one unit, on any route that takes them | the route's `-invalid` (`persist-invalid`, `materialize-invalid`, `rollup-invalid`, `index-invalid`); `materialize-invalid` on a model file's `##` | fails the load |
 | `#@ persist` with a Publisher key (`name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`) on a view or named query | `persist-retired-key`, with the `#(materialize)` rewrite | fails the load |
-| The same keyed `#@ persist` on a source | `deprecated-persist-keys`, with the rewrite and a note that the source rebuilds once | warns; will fail the load in a future release |
-| A bare `#@ persist` | none | read, everywhere |
+| Any other positive `#@ persist`, bare or keyed, on a source, a view or a named query | `persist-retired`, with the `#(materialize)` rewrite carrying the same keys | fails the load |
+| `#@ -persist` | none | read, everywhere |
 | `#(materialize)` on a view or named query: `inline=`, an incremental key, or beside `#@ persist` on the same object | `materialize-view-invalid`, `materialize-query-invalid` | fails the load |
 | `#(materialize) storage=` on a view or named query | `materialize-retired-key`, with the `#(extract) into=` rewrite | fails the load |
 | `#@ persist storage=` on a view or named query | `persist-retired-key`, with the `#(extract) into=` rewrite | fails the load |
-| `storage=` on a source (`#(materialize)` or `#@ persist`) | `storage-rewritten`, with the `#(extract) into=` rewrite | warns, and is served as that extract; will fail the load in a future release |
-| On a rewritten `storage=` source, `merge_key=` naming one column as a string, camelCase `queryMetadata`, a `freshness.*` key other than `window` and `max`, or `query_metadata` a bag of names and text cannot hold | `storage-rewritten-key` | warns: the first two are translated (`merge_key=["id"]`, `query_metadata`), the rest are dropped |
-| `storage="<dest>"` on a rollup | `storage-rewritten` | warns, and is dropped: the rollup is built in its base's warehouse |
+| `storage=` on a source (`#(materialize)` or `#@ persist`) | `storage-retired`, with the `#(extract) into=` rewrite | fails the load |
+| `storage="<dest>"` on a rollup | `storage-retired`: remove it, the rollup is built in its base's warehouse | fails the load |
 | `storage=""` on a rollup | `rollup-invalid` | fails the load |
 | `#(extract)` beside `#(materialize)` or `#@ persist` on the same object | `extract-and-stored` | fails the load |
 | An annotation walk that ran out of budget, so some notes were not checked | `annotation-walk-incomplete` | fails the load |
-| `#@ preaggregate`, `#@ -preaggregate` or `#(preaggregate)`, the retired spellings of `#(rollup)` | `preaggregate-retired`, with the exact `#(rollup)` rewrite | fails the load |
+| `#@ preaggregate`, `#@ -preaggregate` or `#(preaggregate)`, the retired spellings of `#(rollup)` | `preaggregate-retired`, saying to write `#(rollup)` with the same keys | fails the load |
 
 **Held: renderer and report tags.** The quoting of report, given and drill values (`layout=grid`,
 `kind=text`, `control=select`, `drill given=X`), a boolean written `autorun=false`, and `break=false`
@@ -98,7 +97,7 @@ Malloy's own sigil routes are not bare tags and keep their spelling: `#@` (persi
 `#@ persist`, `#@ -persist`), `##!` (compiler flags) and `#"`
 (a doc string).
 
-Where it is enforced (`packages/server/src/service/annotation_near_miss.ts`):
+Where it is enforced (`packages/server/src/service/model/annotation_near_miss.ts`):
 
 - **A bare tag named for an owned route fails the load.** A bare `#` or `##` tag whose first word is
   a route Publisher owns or reserves is a render tag nothing reads, so it fails with the route's
@@ -112,21 +111,20 @@ Where it is enforced (`packages/server/src/service/annotation_near_miss.ts`):
   `annotation-near-miss` warning, because a route that merely looks like one of Publisher's may be
   another app's. A misspelled gate (`#(authorise)`) is refused by the gate check itself.
 
-**Given helper text follows the rule.** A given's description is presentation, so it is the bare
-tag `# description="…"`, which the server returns as `Given.description` and the report builder
-writes. `#(description="…")` is an app route that does not exist: for a value of more than one word
-Malloy reports `malformed-route`, and it is listed as deprecated in
-[publisher-v1.md](publisher-v1.md#model-annotations). See [givens](givens.md#annotations) for
-which spelling the Console's given control renders today.
+**Given helper text is a description.** A given is described the way every other object is, with
+`#(doc)`, the one author-written description; its control tags (`label`, `control`, `range_min`,
+`range_max`, `suggest`) stay bare `#` tags. The older bare tag `# description="…"`, which the server
+returns as `Given.description`, is still read when there is no `#(doc)`. `#(description="…")` is an
+app route that does not exist: for a value of more than one word Malloy reports `malformed-route`,
+and it is listed as deprecated in [publisher-v1.md](publisher-v1.md#model-annotations). See
+[givens](givens.md#annotations).
 
 **Not yet.**
 
-- Model-file tags that change behaviour are bare: `## freshness.window=` / `## freshness.fallback=`
-  (and the same keys under `## materialization.freshness`), read as the model layer of a stored
-  table's freshness ([materialization.md](materialization.md#freshness-a-window-and-a-fallback)), and
-  `## query_metadata.*`, read by `model.ts` ([query-metadata.md](query-metadata.md)). Their values
-  are checked: a bad fallback or window fails the load (`materialize-invalid`), and
-  `## queryMetadata.*` is an old key form.
+- Model-file tags that change behaviour are bare: `## query_metadata.*`, read by `model.ts`
+  ([query-metadata.md](query-metadata.md)); `## queryMetadata.*` is an old key form. A model
+  file's `## freshness.*` (and `## materialization.freshness.*`) is no longer read since 0.26.0,
+  and warns `freshness-key-unknown` ([freshness.md](freshness.md#22-where-a-window-comes-from)).
 - Route names mix casing: `access_filter` is snake_case and `agent-hidden` is kebab-case.
 - `#(agent-hidden)` is deprecated, warns, and has no effect: nothing reads it, so a marked source
   appears in agent retrieval and the agent catalog like any other (`ignored` in its registry entry).
@@ -142,7 +140,7 @@ which spelling the Console's given control renders today.
 |---|---|---|---|
 | A code an author or agent reads: a package warning's `code`, a load line's `[code]`, an `ExtractFinding.code`, a check problem's `code` | kebab-case | `persist-unknown-key`, `extract-origin-unreachable`, `annotation-old-key-form` | `codesOfLines` in `annotation_reader.ts` reads a load line's trailing `[code]` as `[a-z][a-z0-9-]*`, so a code spelled any other way is not carried into `loadErrors[].codes`; `extract_findings.ts` states the same for extract findings |
 | An HTTP error `reason`, a path-report reason, and every v1 `reason` | SCREAMING_SNAKE | `EXTRACT_AWAITING_BUILD`, `PACKAGE_IS_VERSIONED`, `MANIFEST_UNAVAILABLE`, `READ_FAILED`, `STALE` (`SkipReason`), v1's `EXTRACT_READER_STORED` | `errors.ts`; `SkipReason` in `api-doc.yaml`; reasons in `api-doc.v1.yaml` |
-| A v0 refusal reason, a state, an enum value an author writes, a log code, a v1 enum value other than a `reason` (but see publisher-v1.md A31's exceptions), and, as an exception to the kebab-case row, a `SourceFailure.code` | lower_snake | `free_parameter`, `extract_reader_stored` (`RefusedSource.reason`), `awaiting_build`, `bound`, `stale_ok`, `live_fallback`, `ducklake_catalog_unavailable`, `table_owned_elsewhere` (`SourceFailure.code`) | `RefusedSource` and `SourceFailure` in `api-doc.yaml`; the enum rule in [publisher-v1.md](publisher-v1.md) (decision A31) |
+| A v0 refusal reason, a state, an enum value an author writes, a log code, a v1 enum value other than a `reason` (but see publisher-v1.md A31's exceptions), and, as an exception to the kebab-case row, a `SourceFailure.code` | lower_snake | `free_parameter`, `extract_reader_stored` (`RefusedSource.reason`), `awaiting_build`, `bound`, `live_fallback`, `ducklake_catalog_unavailable`, `table_owned_elsewhere` (`SourceFailure.code`) | `RefusedSource` and `SourceFailure` in `api-doc.yaml`; the enum rule in [publisher-v1.md](publisher-v1.md) (decision A31) |
 
 A reason has one spelling per API: v0 spells a refusal reason lower_snake and v1 spells the same
 reason SCREAMING_SNAKE (`extract_reader_stored` / `EXTRACT_READER_STORED`, as
@@ -195,8 +193,6 @@ parser, because the parsed tag cannot tell `"100"` from `100`; each fails the lo
 - Below the top level, only the `freshness` group, `#(index)`'s keys and `#(dbmeta)`'s `description`
   are checked. Any other
   dotted key under an accepted key is not.
-- A model file's `## freshness.*` and `## materialization.freshness.*` both stay read: the second is
-  not yet an old form.
 
 ## 4. Suffix to outcome
 
@@ -231,7 +227,7 @@ about, and for some findings by whether a generation is already bound, not by it
 - An author's or configuration's finding fails the load whether or not a generation is bound.
 - An origin-state finding (`extract-origin-unreachable`, `extract-type-unmapped`,
   `extract-origin-incompatible` and the others in that row) refuses that extract alone when nothing
-  is bound (409 `EXTRACT_REFUSED`), and the rest of the package serves. With a generation bound it
+  is bound (409 `SOURCE_REFUSED` with its own `extract-*` finding), and the rest of the package serves. With a generation bound it
   holds: it keeps serving that generation, warned. Whether its next build is attempted, and what a
   run then serves, is in [extracts.md](extracts.md#findings). A query that cannot compile against its
   origin, with no generation bound at its address, fails the load instead when a file reads its
@@ -253,10 +249,9 @@ column compares is `#(column)`'s, with its own codes.
   the load, says so (`filter_note_warnings.ts`).
 - "Retired" has two outcomes in this release. `partition=`, `sharing=`, `schedule=`,
   `realization=`, and `storage=` on a `#(materialize)` view or named query, are retired keys and fail
-  the load. `storage=` everywhere else is retired but loads, rewritten into an extract with a
-  `storage-rewritten` warning ([extracts.md](extracts.md#rewritten-storage-declarations)), and
-  Publisher keys on an `#@ persist` source warn `deprecated-persist-keys`. Both will fail the load in a
-  future release.
+  the load, and `storage=` everywhere else fails it as `storage-retired`
+  ([extracts.md](extracts.md#retired-storage-declarations)). A positive `#@ persist` is a retired
+  directive and fails the load (`persist-retired`).
 
 ## 5. Line base and severity
 
@@ -275,8 +270,8 @@ column compares is `#(column)`'s, with its own codes.
   Printed text uses the compiler's words, `error:` and `warning:` (and `publisher --check`'s
   `note:` for a materialized item's state), while the JSON and the API spell it `warn`.
 
-**Not yet.** Lines the materialization planner writes outside the annotation scan, such as the
-`storage-rewritten` warning, still lead `<file>:<line>:`. Both forms count from 1.
+**Not yet.** Lines the materialization planner writes outside the annotation scan, such as an
+extract's load line, still lead `<file>:<line>:`. Both forms count from 1.
 
 ## 6. Placement
 

@@ -20,8 +20,8 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import {
    describeExtractColumns,
    type ExtractDescription,
-   extractQueryOf,
 } from "./describe_extract";
+import { extractQueryOf } from "../../test_helpers/extract_query";
 
 const PROJECT = process.env.PUBLISHER_TEST_BIGQUERY_PROJECT;
 

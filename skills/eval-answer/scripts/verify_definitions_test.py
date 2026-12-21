@@ -534,11 +534,20 @@ class WhatTheScoreRestsOn(unittest.TestCase):
     def basis(self, case, ledger=None, stale=()):
         return vd.case_basis(case, ledger or {}, set(stale), self.set_dir)
 
+    def derived_twice(self):
+        """gold/q.json holding the rows of both derivations."""
+        (self.set_dir / "gold").mkdir(exist_ok=True)
+        (self.set_dir / "gold" / "q.json").write_text(json.dumps({"truthRows": [{"m": 1}],
+                                                                  "verifyRows": [{"m": 1}]}))
+
     def test_a_second_derivation_makes_a_key_independent(self):
         # It was established twice, in differently shaped ways, so no single
-        # model bug could have certified it.
+        # model bug could have certified it. A verification note alone names
+        # a route nobody ran, and does not count.
         c = self.case()
         c["golden"]["verification"] = {"primaryAxis": "a", "variesAxis": "b"}
+        self.assertEqual(self.basis(c), "unchecked")
+        self.derived_twice()
         self.assertEqual(self.basis(c), "independent")
 
     def test_free_text_verifiedby_is_not_the_signal(self):
@@ -548,7 +557,7 @@ class WhatTheScoreRestsOn(unittest.TestCase):
         # unvalidated is the same over-claim, pointed the other way.
         c = self.case(verifiedBy="authored and re-derived against ecommerce-truth")
         self.assertEqual(self.basis(c, self.ledger()), "unchecked")
-        c["golden"]["verification"] = {"primaryAxis": "a", "variesAxis": "b"}
+        self.derived_twice()
         self.assertEqual(self.basis(c, self.ledger()), "independent")
 
     def test_a_value_free_golden_is_independent(self):
@@ -624,7 +633,7 @@ class WhatTheScoreRestsOn(unittest.TestCase):
         # own total_sales still contradicts its docs. Both are true, and the
         # second is the finding the run exists to surface.
         c = self.case()
-        c["golden"]["verification"] = {"primaryAxis": "a", "variesAxis": "b"}
+        self.derived_twice()
         ev = vd.evidence_basis([c], self.ledger(**{"measure:s:m": "disagrees"}),
                                set(), self.set_dir)
         self.assertEqual(ev["counts"], {"independent": 1})

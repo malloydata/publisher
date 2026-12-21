@@ -7,7 +7,7 @@
  * `POST …/models/{path}/compile` at `scope: "package"` over real HTTP: a clean
  * package dry-runs clean, an edit that breaks ANOTHER file is reported against
  * that file, and an unknown scope is a 400 naming the valid set. The scope
- * semantics themselves are unit-tested in `src/service/compile_scopes.spec.ts`;
+ * semantics themselves are unit-tested in `src/service/environment/compile_scopes.spec.ts`;
  * this pins the route's status/body contract on the real stack.
  */
 

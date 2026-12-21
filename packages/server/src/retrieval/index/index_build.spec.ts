@@ -7,12 +7,12 @@ import * as os from "os";
 import * as path from "path";
 import { DuckDBConnection as MalloyDuckDB } from "@malloydata/db-duckdb";
 import type { Connection } from "@malloydata/malloy";
-import { Model } from "../../service/model";
-import { DEFAULT_PACKAGE_RETRIEVAL } from "../../service/package_retrieval_settings";
+import { Model } from "../../service/package/model";
+import { DEFAULT_PACKAGE_RETRIEVAL } from "../../service/package/package_retrieval_settings";
 import { getPackageIndex } from "../model/package_entities";
 import { storeServing } from "../../test_helpers/get_context_join_fixture";
-import { setRetrievalConfig } from "../config";
-import { DEFAULT_FCJ_SETTINGS } from "../../service/package_retrieval_settings";
+import { setRetrievalConfig } from "../../settings/retrieval_config";
+import { DEFAULT_FCJ_SETTINGS } from "../../service/package/package_retrieval_settings";
 import { createCatalogTables } from "../../storage/duckdb/schema";
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import {
@@ -53,6 +53,32 @@ describe("doc parts by rules", () => {
          what: "Order amount in dollars.",
          values: [],
          rules: ["Exclude test orders when summing."],
+         examples: [],
+      });
+   });
+
+   it("keeps a first sentence that defines the field, rule words and all", () => {
+      expect(
+         splitDocByRules(
+            "Number of distinct checklists, valid rows only. A checklist that reported no birds at all has no valid row, so it is not counted.",
+         ),
+      ).toEqual({
+         what: "Number of distinct checklists, valid rows only. A checklist that reported no birds at all has no valid row, so it is not counted.",
+         values: [],
+         rules: ["Number of distinct checklists, valid rows only."],
+         examples: [],
+      });
+   });
+
+   it("seeds the value list from a first sentence that lists values, and still searches it", () => {
+      expect(
+         splitDocByRules(
+            "Values: DTC, B2B or Amazon. The sales channel of the order.",
+         ),
+      ).toEqual({
+         what: "Values: DTC, B2B or Amazon. The sales channel of the order.",
+         values: ["DTC", "B2B", "Amazon"],
+         rules: [],
          examples: [],
       });
    });
@@ -394,28 +420,44 @@ describe("index build", () => {
    it("names the vectors step, its progress and the deadline when embedding fails", async () => {
       const stub = stubEmbeddingProvider();
       const failing = Object.create(stub) as typeof stub;
-      failing.embedBatch = async () => {
+      const deadlines: number[] = [];
+      failing.embedBatch = async (_texts, timeoutMs) => {
+         deadlines.push(timeoutMs);
          throw new Error("Embedding request failed: timed out after 30000ms");
       };
-      const err = await buildFcjIndex({
-         pkgIndex: fixture.pkgIndex,
-         db,
-         provider: failing,
-         environmentName: "env",
-         packageName: "fixture",
-         settings: DEFAULT_FCJ_SETTINGS,
-      }).then(
-         () => undefined,
-         (e: Error) => e,
-      );
+      const build = () =>
+         buildFcjIndex({
+            pkgIndex: fixture.pkgIndex,
+            db,
+            provider: failing,
+            environmentName: "env",
+            packageName: "fixture",
+            settings: DEFAULT_FCJ_SETTINGS,
+         }).then(
+            () => undefined,
+            (e: Error) => e,
+         );
+      const err = await build();
       expect(err).toBeInstanceOf(VectorSyncError);
       expect(err!.message).toBe(
          "The vectors step failed after embedding 0 of 51 new rows (0 reused): " +
             "Embedding request failed: timed out after 30000ms. Each embedding request of up to " +
-            "256 rows has a 30000 ms deadline (EMBEDDING_BATCH_TIMEOUT_MS), and a timeout, a 429 " +
+            "256 rows has a 30000 ms deadline (retrieval.embedding.timeoutMs), and a timeout, a 429 " +
             "or a 5xx is retried up to 5 attempts. The rows already embedded are stored, so the " +
             "next build embeds only the rest.",
       );
+
+      setRetrievalConfig({
+         embedding: { queryPrefix: "", documentPrefix: "", timeoutMs: 120_000 },
+      });
+      try {
+         expect((await build())!.message).toContain(
+            "has a 120000 ms deadline (retrieval.embedding.timeoutMs)",
+         );
+      } finally {
+         setRetrievalConfig(undefined);
+      }
+      expect(deadlines).toEqual([30_000, 120_000]);
    });
 
    describe("value vectors", () => {

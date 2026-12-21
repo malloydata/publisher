@@ -17,6 +17,7 @@ import {
    type ExtractBuildOrder,
    type PlannedExtract,
 } from "../domain/extract_generation";
+import { entryGeneration } from "../domain/generation";
 import { readEchoedGeneration } from "../domain/extract_instructions";
 import { taggedSnapshots } from "../domain/extract_snapshots";
 import type { ManifestEntry } from "../domain/types";
@@ -26,7 +27,7 @@ import { rowsOf, siteOf, tableHead } from "./extract_catalog";
 import { withDestinationSession } from "./materialization_build_session";
 
 /** What a standalone run's orders read of its environment and request. */
-export interface AutoOrdersContext {
+interface AutoOrdersContext {
    environment: Pick<
       BuildEnvironment,
       "getStorageDestination" | "getEnvironmentPath"
@@ -80,8 +81,7 @@ export async function autoExtractOrders(
       const newestTable = Object.values(prior)
          .filter((e) => e.extract?.address === p.address)
          .sort(
-            (a, b) =>
-               (b.extract?.generation ?? 0) - (a.extract?.generation ?? 0),
+            (a, b) => (entryGeneration(b) ?? 0) - (entryGeneration(a) ?? 0),
          )[0]?.physicalTableName;
       const { listed, tagged, head } = await withDestinationSession(
          site,
@@ -115,9 +115,10 @@ export async function autoExtractOrders(
          mine[0] !== undefined &&
          head === mine[0].snapshot &&
          !tagged.some((t) => t.generation > mine[0].generation);
-      const mode = autoMode(p, extendable ? mine[0] : undefined, {
+      const mode = autoMode(p, mine[0], {
          reseed: context.reseed,
          tableHeld: (table) => listed.includes(table),
+         notHead: !extendable,
       });
       const upstreamEntries: Record<string, EchoedGeneration> = {};
       for (const target of p.upstreams) {
@@ -143,8 +144,8 @@ export async function autoExtractOrders(
             materializedTableId: `${context.runId}:${p.address}__g${generation}`,
             physicalTableName: table,
             destination: site.destinationName,
+            generation,
             extract: {
-               generation,
                ...(mode.mode === "incremental"
                   ? { mode: "incremental", base: { generation: mode.base } }
                   : {}),
@@ -155,7 +156,9 @@ export async function autoExtractOrders(
          mode: mode.mode,
          ...(mode.mode === "incremental"
             ? { base: mode.base, baseEntry: mine[0] }
-            : {}),
+            : mode.reason
+              ? { fullReason: mode.reason }
+              : {}),
          table,
          upstreamEntries,
       });

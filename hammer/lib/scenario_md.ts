@@ -74,7 +74,7 @@
 //   ## Ledger                           + `count: <n>|all` and/or an Expect: table `version [| name |
 //                                        checksum | compatible]`, rows matched by version ->
 //                                        assert the stopped store's schema_migrations; a checksum of
-//                                        `this release` is this build's; the ledger is printed
+//                                        `this release` is what this build records; the ledger is printed
 //   ## Move store                       -> move the active publisher's server root to another
 //                                        directory (a volume at a new mount point); its next boot
 //                                        takes different ports
@@ -96,6 +96,7 @@ import { log, sleep } from "./util";
 const PRIMARY_ENV = "default";
 import {
    Assert,
+   KNOWN_RED_TAG,
    type ConnectionDecl,
    type PackageSpec,
    type Scenario,
@@ -326,7 +327,14 @@ type Step =
      }
    | { kind: "stop" }
    | { kind: "store"; label: string; sql: string }
-   | { kind: "ledger"; expect?: Table; count?: number | "all" }
+   /** `## Rows <label>`: read the stopped store with SQL, compared to Expect:. */
+   | { kind: "rows"; label: string; sql: string; expect: Table }
+   | {
+        kind: "ledger";
+        expect?: Table;
+        /** A row total, or `all` less `fewer` of this build's migrations. */
+        count?: number | { all: true; fewer: number };
+     }
    | { kind: "move" }
    | {
         /** `## Version <pkg>@<x.y.z>`: publish an immutable version. */
@@ -372,6 +380,8 @@ interface ParsedMd {
    note?: { since?: string; text: string };
    defaultPackage: string;
    steps: Step[];
+   /** Steps marked `(known-red)`, with the check-name filter (`true`: all). */
+   knownRedSteps: Map<Step, string | true>;
    dataSeeds: { conn: string; table: string; data: Table }[];
    connectionDecls: ConnectionDecl[];
 }
@@ -391,7 +401,10 @@ interface ParsedMd {
  * Adding a handler means adding its keys here — the parse error names the section
  * and lists what is legal, so the next author is told rather than left guessing.
  */
-const UNIVERSAL_ATTRS = ["pub", "env"] as const;
+// `known-red` (or `known-red=<substring>`) marks the checks a step records as
+// known-red: all of them, or those whose name contains the substring. Only a
+// scenario tagged `known-red` may mark steps, and it must mark at least one.
+const UNIVERSAL_ATTRS = ["pub", "env", "known-red"] as const;
 const SECTION_SPEC: Record<string, { attrs?: string[]; keys?: string[] }> = {
    note: { attrs: ["since"] },
    attention: { attrs: ["since"] },
@@ -441,6 +454,7 @@ const SECTION_SPEC: Record<string, { attrs?: string[]; keys?: string[] }> = {
    restart: { attrs: ["init", "refused"], keys: ["cites"] },
    stop: {},
    store: {},
+   rows: {},
    ledger: { keys: ["count"] },
    move: {},
    // Package versions: publish one, move latest, archive, and assert the list.
@@ -474,6 +488,34 @@ const SECTION_SPEC: Record<string, { attrs?: string[]; keys?: string[] }> = {
  */
 export function stepMustAssert(kind: string): boolean {
    return !SIDE_EFFECT_ONLY_STEPS.has(kind);
+}
+
+/**
+ * Close a step that ran to completion: apply its `(known-red)` mark to the
+ * checks it recorded since `checksBefore`, THEN record "asserted nothing" if it
+ * recorded none. The order is the point: a mark covers only what the step
+ * verified, never the harness's own guard, so a marked step that verifies
+ * nothing still fails the run. (A step that throws, such as a query that
+ * errors, never reaches here: the scenario records `scenario threw`, which no
+ * mark reaches, and reports FAIL.)
+ */
+export function closeStep(
+   assert: Assert,
+   kind: string,
+   checksBefore: number,
+   knownRedFilter: string | true | undefined,
+): void {
+   if (knownRedFilter !== undefined)
+      assert.markKnownRed(checksBefore, knownRedFilter);
+   // A step that verified nothing is a false green in the making: it looks
+   // like coverage in the report and is not. See SIDE_EFFECT_ONLY_STEPS.
+   if (stepMustAssert(kind) && assert.checks.length === checksBefore) {
+      assert.fail(
+         `step "${kind}" asserted nothing`,
+         `this step ran but contributed no check — it needs an Expect: table, ` +
+            `a cites:/excludes: key, or (rows=N), or it is not verifying anything`,
+      );
+   }
 }
 
 const SIDE_EFFECT_ONLY_STEPS = new Set([
@@ -605,8 +647,46 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
 
    let note: { since?: string; text: string } | undefined;
 
+   // A `(known-red)` section marks the step(s) it adds; resolved when the next
+   // section starts, so a section that adds no step is refused.
+   const knownRedSteps = new Map<Step, string | true>();
+   let pendingKnownRed: {
+      from: number;
+      filter: string | true;
+      header: string;
+   } | null = null;
+   const flushKnownRed = (): void => {
+      if (!pendingKnownRed) return;
+      const added = steps.slice(pendingKnownRed.from);
+      if (!added.length) {
+         throw new Error(
+            `## ${pendingKnownRed.header}: (known-red) on a section that runs no step`,
+         );
+      }
+      for (const st of added) knownRedSteps.set(st, pendingKnownRed.filter);
+      pendingKnownRed = null;
+   };
+
    for (const sec of sections) {
+      flushKnownRed();
       const { kind, arg, attrs } = parseHeader(sec.header);
+      const krAttr = attrs["known-red"];
+      // `known-red=` with nothing after it would be the substring "", which every
+      // check name contains: a whole-step mark spelled as a filter. Refused, so
+      // a filter that lost its text cannot silently widen to the whole step.
+      if (krAttr === "") {
+         throw new Error(
+            `## ${sec.header}: known-red= needs a check-name substring; ` +
+               `write (known-red) to mark every check the step records`,
+         );
+      }
+      if (krAttr !== undefined) {
+         pendingKnownRed = {
+            from: steps.length,
+            filter: krAttr === true ? true : String(krAttr),
+            header: sec.header,
+         };
+      }
       validateSection(kind, sec.header, attrs, sec.body);
       validateSubstitutions(sec.header, sec.body);
       if (kind === "note" || kind === "attention") {
@@ -1096,9 +1176,10 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                    : attrs.clear
                      ? "clear"
                      : "full";
-            // `fresh=<seconds>` / `asof=<iso>` / `fallback=<live|stale_ok>`
-            // stamp freshness fields onto each bound entry — for exercising the
-            // freshness gate (age = now - asof vs the window).
+            // `asof=<iso>` stamps each bound entry's `dataAsOf`, for exercising
+            // the freshness gate (age = now - asof vs the declared window).
+            // `fresh=<seconds>` / `fallback=<live|stale_ok>` stamp the window
+            // and fallback a host sent before 0.25.0, which Publisher ignores.
             steps.push({
                kind: "bind",
                pub,
@@ -1159,6 +1240,27 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
             steps.push({ kind: "store", label: arg.trim(), sql });
             break;
          }
+         case "rows": {
+            // A read of the stopped store, for what no route answers yet (a
+            // column the API does not carry). Read-only: a write belongs in
+            // `## Store`.
+            const sql = extractCode(sec.body, "sql");
+            if (!sql) {
+               throw new Error(`## ${sec.header}: needs a \`\`\`sql block`);
+            }
+            if (!/^\s*(select|with)\b/i.test(sql)) {
+               throw new Error(
+                  `## ${sec.header}: the sql must be a read (SELECT or WITH); a write is ## Store`,
+               );
+            }
+            steps.push({
+               kind: "rows",
+               label: arg.trim(),
+               sql,
+               expect: requireExpectTable(sec.body, sec.header),
+            });
+            break;
+         }
          case "ledger": {
             const expect = parseExpectTable(sec.body);
             const countKey = firstKey(sec.body, "count");
@@ -1188,21 +1290,23 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                   );
                }
             }
-            // `all`: as many rows as this build has migrations, so a scenario
-            // does not need editing each time a migration is added.
-            const count: number | "all" | undefined =
+            // `all`: as many rows as this build has migrations, and `all - n`
+            // that many fewer, so a scenario does not need editing each time a
+            // migration is added.
+            const relative = countKey?.trim().match(/^all(?:\s*-\s*(\d+))?$/);
+            const count: number | { all: true; fewer: number } | undefined =
                countKey === undefined
                   ? undefined
-                  : countKey.trim() === "all"
-                    ? "all"
+                  : relative
+                    ? { all: true, fewer: Number(relative[1] ?? 0) }
                     : Number(countKey);
             if (
                count !== undefined &&
-               count !== "all" &&
+               typeof count === "number" &&
                !Number.isInteger(count)
             ) {
                throw new Error(
-                  `## ${sec.header}: count: must be a whole number or \`all\``,
+                  `## ${sec.header}: count: must be a whole number, \`all\` or \`all - <n>\``,
                );
             }
             steps.push({ kind: "ledger", expect, count });
@@ -1306,6 +1410,22 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
       }
    }
 
+   flushKnownRed();
+   // A known-red scenario names exactly which checks it expects to fail, so
+   // every other check in it still fails the run (hammer/README.md).
+   const taggedKnownRed = tags.includes(KNOWN_RED_TAG);
+   if (taggedKnownRed && knownRedSteps.size === 0) {
+      throw new Error(
+         `scenario "${id}" is tagged ${KNOWN_RED_TAG} but marks no step (known-red): ` +
+            `mark the steps whose checks are expected to fail`,
+      );
+   }
+   if (!taggedKnownRed && knownRedSteps.size > 0) {
+      throw new Error(
+         `scenario "${id}" marks a step (known-red) but is not tagged ${KNOWN_RED_TAG}`,
+      );
+   }
+
    // A package is either configured (`## Model`) or published (`## Version`),
    // never both: their files would compete for which model a query reads.
    const configured = new Set<string>();
@@ -1333,6 +1453,7 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
       note,
       defaultPackage,
       steps,
+      knownRedSteps,
       dataSeeds,
       connectionDecls,
    };
@@ -1620,10 +1741,10 @@ function parseOrchestratedBody(body: string[]): {
  *   cannot look up its `sourceEntityId` and uses the source name as the handle.
  *   Say it out loud in the markdown: without the attribute an unknown source is
  *   a typo and still throws.
- * - `fallback=<live|stale_ok>`, `asof=<iso>`, `fresh=<seconds>` — stamp the
- *   freshness fields on THIS entry. `## Bind` stamps every entry with one value,
- *   so a MIXED set is only expressible here — and mixed is the normal case for a
- *   host, since it stamps per generation.
+ * - `asof=<iso>` — stamp THIS entry's `dataAsOf`, the age its source's declared
+ *   freshness is measured from. `fallback=<live|stale_ok>` and
+ *   `fresh=<seconds>` stamp the window and fallback a host sent before 0.25.0,
+ *   which Publisher now ignores: a scenario sends them to prove so.
  */
 function parseManifestBody(body: string[]): ManifestEntrySpec[] {
    const out: ManifestEntrySpec[] = [];
@@ -1972,12 +2093,58 @@ interface OrchestratedBody {
          materializedTableId: string;
          physicalTableName: string;
          realization: string;
+         generation: number;
       }[];
       referenceManifest?: {
          sourceEntityId: string;
          physicalTableName: string;
          connectionName?: string;
       }[];
+   };
+}
+
+/**
+ * The generations this harness has handed out, per server, package and
+ * address: a host never mints one twice, whether or not its build committed.
+ */
+const mintedGenerations = new Map<string, number>();
+
+/**
+ * Mints each address's generation as a host does (every build instruction
+ * names one): one past the newest it knows there, from every run's manifest
+ * entries on the server and every generation this harness already handed out.
+ */
+async function generationMinter(
+   rest: Rest,
+   pkg: string,
+): Promise<(address: string) => number> {
+   const known = new Map<string, number>();
+   const note = (address: string, generation: unknown) => {
+      if (
+         typeof generation === "number" &&
+         generation > (known.get(address) ?? 0)
+      ) {
+         known.set(address, generation);
+      }
+   };
+   for (const run of await rest.listMaterializations(pkg)) {
+      const entries =
+         (
+            run.manifest as
+               | { entries?: Record<string, { generation?: unknown }> }
+               | undefined
+         )?.entries ?? {};
+      for (const [address, entry] of Object.entries(entries)) {
+         note(address, entry?.generation);
+      }
+   }
+   return (address) => {
+      const key = `${rest.baseUrl}|${rest.env}|${pkg}|${address}`;
+      note(address, mintedGenerations.get(key));
+      const next = (known.get(address) ?? 0) + 1;
+      known.set(address, next);
+      mintedGenerations.set(key, next);
+      return next;
    };
 }
 
@@ -2007,6 +2174,7 @@ async function buildOrchestratedBody(
    reuseEids: Map<string, UpstreamReuse>;
 }> {
    const eids = await rest.sourceEntityIds(step.pkg);
+   const mint = await generationMinter(rest, step.pkg);
    const failedEids = new Set<string>();
    const reuseEids = new Map<string, UpstreamReuse>();
    const sources = step.sources.map((s) => {
@@ -2023,6 +2191,7 @@ async function buildOrchestratedBody(
          materializedTableId: `mt-${s.name}`,
          physicalTableName: s.name,
          realization: "COPY",
+         generation: mint(eid),
       };
    });
    const referenceManifest: {
@@ -3007,7 +3176,8 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                         : await source.latestManifestEntries(step.pkg);
                   // Stamp freshness fields onto each entry when requested, so the
                   // scenario can drive the age-vs-window gate (dataAsOf is the age
-                  // anchor; the window + fallback decide stale handling).
+                  // anchor; the declared window and fallback decide stale
+                  // handling, and a stamped window or fallback is ignored).
                   if (step.asof || step.fresh !== undefined || step.fallback) {
                      for (const e of Object.values(entries)) {
                         const entry = e as Record<string, unknown>;
@@ -3206,6 +3376,25 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                );
                break;
             }
+            case "rows": {
+               if (ctx.isRunning(activeName)) {
+                  throw new Error(
+                     `## Rows ${step.label}: the publisher is running and holds publisher.db; add ## Stop before it`,
+                  );
+               }
+               // Read-only, so a statement that writes after its SELECT is
+               // refused by DuckDB rather than changing the fixture.
+               const rows = await withStore(
+                  ctx.storePathOf(activeName),
+                  async (c) =>
+                     (
+                        await c.runAndReadAll(step.sql)
+                     ).getRowObjectsJS() as Record<string, unknown>[],
+                  { readOnly: true },
+               );
+               compareRows(assert, `rows ${step.label}`, step.expect, rows);
+               break;
+            }
             case "ledger": {
                if (ctx.isRunning(activeName)) {
                   throw new Error(
@@ -3236,9 +3425,10 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                );
                if (step.count !== undefined) {
                   const want =
-                     step.count === "all"
-                        ? Object.keys(await releaseChecksums()).length
-                        : step.count;
+                     typeof step.count === "number"
+                        ? step.count
+                        : Object.keys(await releaseChecksums()).length -
+                          step.count.fewer;
                   assert.eq("ledger: rows", rows.length, want);
                }
                if (step.expect) {
@@ -3433,18 +3623,12 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                break;
             }
          }
-         // A step that verified nothing is a false green in the making: it looks
-         // like coverage in the report and is not. See SIDE_EFFECT_ONLY_STEPS.
-         if (
-            stepMustAssert(step.kind) &&
-            assert.checks.length === checksBefore
-         ) {
-            assert.fail(
-               `step "${step.kind}" asserted nothing`,
-               `this step ran but contributed no check — it needs an Expect: table, ` +
-                  `a cites:/excludes: key, or (rows=N), or it is not verifying anything`,
-            );
-         }
+         closeStep(
+            assert,
+            step.kind,
+            checksBefore,
+            parsed.knownRedSteps.get(step),
+         );
          if (stepTiming) {
             const took = performance.now() - stepStart;
             if (took >= 500) {
@@ -3479,9 +3663,13 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
 async function withStore<T>(
    dbPath: string,
    fn: (c: import("@duckdb/node-api").DuckDBConnection) => Promise<T>,
+   { readOnly = false }: { readOnly?: boolean } = {},
 ): Promise<T> {
    const { DuckDBInstance } = await import("@duckdb/node-api");
-   const instance = await DuckDBInstance.create(dbPath);
+   const instance = await DuckDBInstance.create(
+      dbPath,
+      readOnly ? { access_mode: "READ_ONLY" } : undefined,
+   );
    const connection = await instance.connect();
    try {
       return await fn(connection);
@@ -3491,10 +3679,23 @@ async function withStore<T>(
    }
 }
 
-/** This build's migration checksums, keyed by label (`0005_themes`). */
+/**
+ * What this build records for each migration, keyed by label (`0005_themes`):
+ * the original checksum of one rewritten since a release applied it
+ * (MIGRATION_PREVIOUS_CHECKSUMS lists it first), so no store is ever
+ * restamped; otherwise its own.
+ */
 async function releaseChecksums(): Promise<Readonly<Record<string, string>>> {
    const mod = (await import(
       "../../packages/server/src/storage/migrations/checksums"
-   )) as { MIGRATION_CHECKSUMS: Readonly<Record<string, string>> };
-   return mod.MIGRATION_CHECKSUMS;
+   )) as {
+      MIGRATION_CHECKSUMS: Readonly<Record<string, string>>;
+      MIGRATION_PREVIOUS_CHECKSUMS: Readonly<Record<string, readonly string[]>>;
+   };
+   return Object.fromEntries(
+      Object.entries(mod.MIGRATION_CHECKSUMS).map(([label, checksum]) => [
+         label,
+         mod.MIGRATION_PREVIOUS_CHECKSUMS[label]?.[0] ?? checksum,
+      ]),
+   );
 }

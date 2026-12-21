@@ -3,11 +3,13 @@
 
 import { logger } from "../../logger";
 import { EnvironmentRecord } from "../DatabaseInterface";
-import { DuckDBConnection, TransactionQueries } from "./DuckDBConnection";
-import { newId, Row, rowTimestamps, updateRow } from "./rows";
+import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
+import type { RevisionedWrite } from "../revision";
+import { deleteEnvironmentSecrets } from "../secrets";
+import { newId, Row, rowRevision, rowTimestamps, updateRow } from "./rows";
 
 export class EnvironmentRepository {
-   constructor(private db: DuckDBConnection) {}
+   constructor(private db: CatalogDriver) {}
 
    async listEnvironments(): Promise<EnvironmentRecord[]> {
       const rows = await this.db.all<Row>(
@@ -33,9 +35,12 @@ export class EnvironmentRepository {
    }
 
    async createEnvironment(
-      environment: Omit<EnvironmentRecord, "id" | "createdAt" | "updatedAt">,
+      environment: Omit<
+         EnvironmentRecord,
+         "id" | "createdAt" | "updatedAt" | "revision"
+      > & { id?: string },
    ): Promise<EnvironmentRecord> {
-      const id = newId();
+      const id = environment.id ?? newId();
       const now = new Date();
 
       try {
@@ -47,9 +52,8 @@ export class EnvironmentRepository {
                environment.name,
                environment.path,
                environment.description || null,
-               environment.metadata
-                  ? JSON.stringify(environment.metadata)
-                  : null,
+               // No wire-shaped JSON in the row (docs/publisher-v1.md, step 3).
+               null,
                now.toISOString(),
                now.toISOString(),
             ],
@@ -59,43 +63,44 @@ export class EnvironmentRepository {
             id,
             ...environment,
             createdAt: now,
+            revision: 1,
             updatedAt: now,
          };
       } catch (err: unknown) {
-         const error = err as Error;
-         // If unique constraint violation, return existing environment
-         if (
-            error.message?.includes("UNIQUE") ||
-            error.message?.includes("Constraint")
-         ) {
+         // A duplicate name: another create got there first.
+         if (this.db.isUniqueViolation(err)) {
             const existing = await this.getEnvironmentByName(environment.name);
             if (existing) {
                logger.info("Returning existing environment");
                return existing;
             }
          }
-         throw error;
+         throw err;
       }
    }
 
    async updateEnvironment(
       id: string,
       updates: Partial<EnvironmentRecord>,
+      options: RevisionedWrite = {},
    ): Promise<EnvironmentRecord> {
       const existing = await this.getEnvironmentById(id);
       if (!existing) {
          throw new Error(`Environment with id ${id} not found`);
       }
 
-      await updateRow(this.db, "environments", id, {
-         name: updates.name !== existing.name ? updates.name : undefined,
-         path: updates.path !== existing.path ? updates.path : undefined,
-         description: updates.description,
-         metadata:
-            updates.metadata !== undefined
-               ? JSON.stringify(updates.metadata)
-               : undefined,
-      });
+      await updateRow(
+         this.db,
+         "environments",
+         id,
+         {
+            name: updates.name !== existing.name ? updates.name : undefined,
+            path: updates.path !== existing.path ? updates.path : undefined,
+            description: updates.description,
+         },
+         [],
+         options,
+      );
 
       return this.getEnvironmentById(id) as Promise<EnvironmentRecord>;
    }
@@ -120,14 +125,19 @@ export class EnvironmentRepository {
     */
    async deleteEnvironmentCascade(
       id: string,
-      within?: (tx: TransactionQueries) => Promise<void>,
+      within?: (tx: CatalogQueries) => Promise<void>,
    ): Promise<void> {
       await this.db.transaction(async (tx) => {
+         // The secrets its connections, destinations and syncs own go with them.
+         await deleteEnvironmentSecrets(tx, "connections", id);
+         await deleteEnvironmentSecrets(tx, "syncs", id);
+         await deleteEnvironmentSecrets(tx, "storage_destinations", id);
          for (const table of [
             "version_contracts",
-            "incremental_ledger",
+            "materialization_targets",
             "materializations",
             "connections",
+            "syncs",
             "storage_destinations",
             "versions",
             "packages",
@@ -148,7 +158,7 @@ function mapToEnvironment(row: Row): EnvironmentRecord {
       name: row.name as string,
       path: row.path as string,
       description: row.description as string | undefined,
-      metadata: row.metadata ? JSON.parse(row.metadata as string) : undefined,
       ...rowTimestamps(row),
+      ...rowRevision(row),
    };
 }

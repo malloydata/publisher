@@ -6,7 +6,7 @@
  *
  * Splits a load into Malloy compile vs. connection schema fetches, which are
  * tuned very differently (worker sizing vs. warehouse round-trips). The worker
- * measures them (see `package_load/rpc_wait_accountant.ts`).
+ * measures them (see `service/package/load/rpc_wait_accountant.ts`).
  *
  * Labels: `status` only, never the package name, to bound cardinality;
  * per-package latency belongs to traces.
@@ -20,6 +20,7 @@ import {
    lazyHistogram,
    resetInstrumentsForTesting,
 } from "./telemetry";
+import { assertTestSeam } from "./test_seam";
 
 /**
  * Load-duration buckets (ms), shared by every load-timing histogram. OTel's
@@ -185,6 +186,7 @@ export function recordIndexUpstreamsUnknown(reasons: readonly string[]): void {
 
 /** Test-only: drop cached instruments so a fresh `MeterProvider` captures emissions. */
 export function resetPackageLoadMetricsForTesting(): void {
+   assertTestSeam("resetPackageLoadMetricsForTesting");
    resetInstrumentsForTesting();
 }
 

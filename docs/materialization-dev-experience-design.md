@@ -38,7 +38,7 @@ through the [connection stats API](#the-connection-stats-api).
 | [3. Worth it](#step-3-worth-it)                                   | Is it worth building?         | An `estimating` skill reference over existing tools              |
 | [4. Skills](#step-4-skills-land-with-2065-in-2039s-shape)         | How does an agent drive it?   | Skill content shipping with #2065, in #2039's shape              |
 
-Kyle builds the simulation mode and the estimating reference. The ladder: local simulation (no data),
+The maintainers build the simulation mode and the estimating reference. The ladder: local simulation (no data),
 then a [draft on a DuckLake branch](#next-rung-a-draft-on-a-branch-future) (real tables, isolated),
 then publish as a merge. An earlier design that wrote tables locally is withdrawn.
 
@@ -80,8 +80,8 @@ It feeds four surfaces:
 
 ## The connection stats API
 
-Only the build reads warehouse metadata today: the collation readers (`COLLATION_READERS` and
-`bigquery_build.ts` in `mat/serve/collation/`), the contract capture
+Only the build reads warehouse metadata today: the collation readers (`COLLATION_READERS`, keyed by a dialect's `stringCollation`
+scope rather than by dialect, and `bigquery_build.ts` in `mat/serve/collation/`), the contract capture
 (`mat/run/column_contract_capture.ts`) and `nativeTypeCatalogRead` (`mat/run/warehouse_sql.ts`). That
 code moves behind the connection resource, for the build, simulation and estimating alike.
 
@@ -95,7 +95,8 @@ code moves behind the connection resource, for the build, simulation and estimat
 **Envelope:** `method` (`catalog`, `counted`, `sampled`, `history`, `host`), `asOf`, and a band where
 the number is approximate (Postgres `reltuples`, not BigQuery's exact count). An operation a connection
 cannot answer returns `unsupported` with a reason, so there is no capabilities call. Collation is read
-only for DuckDB, Postgres and BigQuery (`COLLATION_READERS`), so Snowflake, MySQL, Trino and the rest
+only for a dialect whose `stringCollation` scope has a reader in `COLLATION_READERS` (DuckDB's
+`instance`, Postgres's `column`, BigQuery's `dataset`), so Snowflake, MySQL, Trino and the rest
 answer `unsupported` for it. Neither response can hold a row, unlike `run-sql`, which is recorded as
 `ungated`.
 
@@ -125,7 +126,7 @@ destination connection (`connectionUri: …/connections/<lake>`), and sets
 `PUBLISHER_ALLOW_PROXY_CONNECTIONS=true` (`allow.proxyConnections`). The two GETs on it return the
 host's existing tables, their columns and row counts.
 
-- **Its type.** A proxy resolves only the remote `dialectName` (`server/service/dialects/publisher.ts`),
+- **Its type.** A proxy resolves only the remote `dialectName` (`packages/server/src/service/connections/types/publisher.ts`),
   and a dialect does not tell DuckDB from DuckLake. The remote connection type comes from
   `getConnection`'s `connectionData`, which `server/service/connection_type.ts` records for **every**
   proxy, source or destination ([step 2.1](#1-load-and-plan-predicting-the-host)). DuckLake compares
@@ -164,7 +165,7 @@ host's existing tables, their columns and row counts.
 ## Step 2: Simulated materialization
 
 Simulation is the real serving code over placeholder tables, so it cannot drift and every surface
-shows it. #1611 (Kyle's parked what-if) proved the core against real builds; its `routeWithoutRunning`
+shows it. #1611 (a parked what-if) proved the core against real builds; its `routeWithoutRunning`
 and Malloy-typed bindings move into this mode, and it closes.
 
 ### 1. Load and plan, predicting the host
@@ -333,11 +334,11 @@ for the estimating skill's own queries, does not apply to it.
 
 ### 6. Watch mode
 
-Simulation runs in watch mode's recompile, only for packages `--watch-env` mounts in place
+Simulation runs in watch mode's recompile, only for packages `--watch-env` serves from their source
 (`watchEnvironments`, `server/settings/registry/launch.ts`); a published version plans as today, and
 the author never publishes locally. A save that compiles re-runs plan, simulated build and rebind; one
 that fails keeps the previous simulation and marks the package `stale: true`. A package published
-before watch mode needs `--watch-env <env> --init` once (AGENTS.md section 6); a scaffolded
+before watch mode is served from its source on the next `--watch-env` boot (AGENTS.md section 6); a scaffolded
 `npm start` is already in watch mode. Only the first watched environment recompiles on a save, so a
 second one is simulated at load and on `reload_package` only.
 
@@ -381,8 +382,7 @@ the `Reclaimer` (`mat/run/reclaimer.ts`) drops tables at startup and on delete. 
   version-deleted hook for each version it removes), and an environment delete (whose cascade drops
   its packages' rows) answer 409 `SIMULATION_ACTIVE`, since the reclaimer is skipped and its debt
   would be orphaned;
-- a runtime watch-mode change (`PUT` and `DELETE /watch-mode` on the admin API, and the deprecated
-  `…/watch-mode/start` and `…/watch-mode/stop` on the main API) answers 409 `SIMULATION_ACTIVE`,
+- a runtime watch-mode change (`PUT` and `DELETE /watch-mode` on the admin API) answers 409 `SIMULATION_ACTIVE`,
   since the watched set is fixed at startup;
 - a manifest binding (`PATCH …/packages/{pkg}`, and `PUT …/versions/{v}/manifest`, which exists
   today) answers 409 `SIMULATION_ACTIVE`;
@@ -444,7 +444,7 @@ come in two tiers:
 2. **Last resort, shape changes:** a child-grain source, a selective extension, a domain rollup source,
    any restructuring; each with its diff, approved one by one.
 
-**Kept from #945** (Girish's skills, minus v1 tag placement and the probe package): the
+**Kept from #945** (the skills from #945, minus v1 tag placement and the probe package): the
 **narrow-table rule** (a narrow table backs a source only if the source statically pins everything it
 narrows on, or a caller-varied filter returns empty); **measure first** (per-entity rows, filter
 selectivity, then grain and fan-out censuses); and **honesty** (catalog facts apart from counted ones,

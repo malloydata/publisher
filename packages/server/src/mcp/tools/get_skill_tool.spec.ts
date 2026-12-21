@@ -13,7 +13,7 @@ import { fitsReply } from "../../service/skills/package_workflows";
 import { measuredWhile } from "../../test_helpers/skill_tool_harness";
 import { registerGetSkillTool } from "./get_skill_tool";
 import { fakeOf } from "../../test_helpers/store_fakes";
-import type { PackageLookup } from "../../service/environment_ports";
+import type { PackageLookup } from "../../service/server_root/environment_ports";
 
 type Handler = (
    params: unknown,
@@ -112,10 +112,10 @@ function register(
       {
          registerTool: (
             _n: string,
-            { inputSchema: s }: { inputSchema: z.ZodRawShape },
+            { inputSchema: s }: { inputSchema: { shape: z.ZodRawShape } },
             h: Handler,
          ) => {
-            shape = s;
+            shape = s.shape;
             handler = h;
          },
       } as never,

@@ -36,7 +36,7 @@ import {
    describeDialects,
    dialectsWith,
 } from "../domain/dialect";
-import { DURATION_UNIT_TEXT } from "../domain/freshness";
+import { DURATION_UNIT_TEXT, durationTooLong } from "../domain/freshness";
 import {
    MAX_LOOKBACK_SECONDS,
    STORED_LOOKBACK_TYPES,
@@ -98,14 +98,12 @@ function quoteList(names: string[]): string {
    return names.map((n) => `"${n}"`).join(", ");
 }
 
-/** The declared names that did not resolve to an output column. */
 function unresolved(names: (ResolvedName | undefined)[]): ResolvedName[] {
    return names.filter(
       (n): n is ResolvedName => n !== undefined && n.kind === "unresolved",
    );
 }
 
-/** The declared names that resolved to an `aggregate:`-produced column. */
 function aggregateBacked(names: (ResolvedName | undefined)[]): ResolvedName[] {
    return names.filter(
       (n): n is ResolvedName => n !== undefined && n.kind === "aggregate",
@@ -430,9 +428,13 @@ function lookbackRejections(
 ): string[] {
    if (d.lookback === undefined) return [];
    const out: string[] = [];
+   // A duration past the longest any route reads parses to no seconds, but
+   // is past this bound too, so it is told this bound.
+   const tooLong = durationTooLong(d.lookback.text);
    if (
-      d.lookback.seconds !== undefined &&
-      d.lookback.seconds > MAX_LOOKBACK_SECONDS
+      tooLong ||
+      (d.lookback.seconds !== undefined &&
+         d.lookback.seconds > MAX_LOOKBACK_SECONDS)
    ) {
       out.push(
          `${where} declares lookback=${JSON.stringify(d.lookback.text)}, ` +
@@ -441,7 +443,7 @@ function lookbackRejections(
             `table (reseed) instead.`,
       );
    }
-   if (d.lookback.seconds === undefined) {
+   if (d.lookback.seconds === undefined && !tooLong) {
       out.push(
          `${where} declares lookback=${JSON.stringify(d.lookback.text)}, ` +
             `which is not a duration. Write a positive whole number and one ` +

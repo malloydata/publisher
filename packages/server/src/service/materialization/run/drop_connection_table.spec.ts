@@ -25,12 +25,17 @@ import {
    startMetricsHarness,
    type MetricsHarness,
 } from "../../../test_helpers/metrics_harness";
-import { TablePath } from "../../quoting";
+import { TablePath } from "../../core/quoting";
 import type { DialectName } from "../domain/dialect";
 import type { ManifestEntry } from "../domain/types";
-import { backupSuffix, stagingSuffix } from "./build_table_names";
+import {
+   backupSuffix,
+   runBackupNameOf,
+   stagingSuffix,
+} from "./build_table_names";
 import { Reclaimer } from "./reclaimer";
-import { ownedTableComment } from "./table_ownership";
+import { KeyedLock } from "../../locks";
+import { ownedTableComment, withOwnedNameLock } from "./table_ownership";
 
 const ENV = "e1";
 const ENV_ID = "env-1";
@@ -102,10 +107,14 @@ function harness(
       runs?: Materialization[];
       bound?: string[];
       versionBound?: string[];
+      /** What the loaded package is bound to in a storage destination. */
+      storageBound?: string[];
       /** The loaded package's host lacks boundTableNames (old types, plain JS). */
       unboundHost?: boolean;
       /** What the warehouse throws for the table's DROP. */
       dropError?: unknown | ((sql: string) => unknown);
+      /** The package's lock, as a real one, which a load also takes. */
+      packageLock?: KeyedLock;
    } = {},
 ): Harness {
    const statements: string[] = [];
@@ -139,10 +148,12 @@ function harness(
       : {
            getPackageName: () => PKG,
            boundTableNames: () => options.bound ?? [],
+           boundStorageTableNames: () => options.storageBound ?? [],
         };
    const version = {
       getPackageName: () => "pv",
       boundTableNames: () => options.versionBound ?? [],
+      boundStorageTableNames: () => [],
    };
    const environment = {
       getEnvironmentName: () => ENV,
@@ -151,6 +162,12 @@ function harness(
       getVersionService: () => (options.versionBound ? {} : null),
       peekVersion: (pkg: string, v: string) =>
          pkg === "pv" && v === "1.0.0" ? version : undefined,
+      // No registered manifest (drop_registered_manifest.spec.ts has them).
+      registeredManifests: async () => [],
+      readRegisteredManifest: async () => ({
+         tableNameManifest: {},
+         extractEntries: {},
+      }),
    };
    const runs = options.runs ?? [];
    const reclaimer = new Reclaimer({
@@ -160,16 +177,15 @@ function harness(
             listVersionsByEnvironment: async () => [
                { packageName: "pv", versionId: "1.0.0" },
             ],
-            deleteIncrementalLedgerEntry: async () => {
-               locks.push("forget");
-            },
          }) as never,
       host: {} as never,
       lifecycle: {} as never,
       dropManifestEntries: async () => [],
       withRunLock: async (_e, _i, pkg, versionId, fn) => {
          locks.push(`run:${pkg}:${versionId ?? "-"}`);
-         return fn();
+         return options.packageLock
+            ? options.packageLock.withLock(pkg, fn)
+            : fn();
       },
       withTableLock: async (_i, pkg, fn) => {
          locks.push(`table:${pkg}`);
@@ -235,6 +251,15 @@ async function expectReason(
    if (text) expect(err.message).toContain(text);
 }
 
+/** The holder a `TABLE_IN_USE` refusal names (`heldBy`). */
+async function heldBy(p: Promise<unknown>): Promise<unknown> {
+   const err = await refusal(p);
+   expect((err as MaterializedTableDropRefusedError).reason as string).toBe(
+      "TABLE_IN_USE",
+   );
+   return (err as MaterializedTableDropRefusedError).heldBy;
+}
+
 let metrics: MetricsHarness;
 beforeEach(async () => {
    resetMaterializationTelemetryForTesting();
@@ -251,12 +276,7 @@ describe("ownership", () => {
       expect(h.statements).toEqual([
          `DROP TABLE IF EXISTS "analytics"."orders_t"`,
       ]);
-      expect(h.locks).toEqual([
-         `run:${PKG}:-`,
-         `table:${PKG}`,
-         "drop",
-         "forget",
-      ]);
+      expect(h.locks).toEqual([`run:${PKG}:-`, `table:${PKG}`, "drop"]);
       expect(
          await metrics.collectCounter(
             "publisher_materialization_drop_tables_total",
@@ -302,6 +322,8 @@ describe("ownership", () => {
          `DROP TABLE IF EXISTS "analytics"."orders_t"`,
          `DROP TABLE IF EXISTS ${TablePath.renderManifest(`${TABLE}${stagingSuffix(id)}`, "postgres")}`,
          `DROP TABLE IF EXISTS ${TablePath.renderManifest(`${TABLE}${backupSuffix(id)}`, "postgres")}`,
+         // The named run's own backup name, its swap's.
+         `DROP TABLE IF EXISTS ${TablePath.renderManifest(runBackupNameOf(TABLE, "r1"), "postgres")}`,
       ]);
    });
 
@@ -319,6 +341,7 @@ describe("ownership", () => {
          `DROP TABLE IF EXISTS "Sales"."orders"`,
          `DROP TABLE IF EXISTS "Sales"."orders${stagingSuffix(id)}"`,
          `DROP TABLE IF EXISTS "Sales"."orders${backupSuffix(id)}"`,
+         `DROP TABLE IF EXISTS ${runBackupNameOf(name, "r1")}`,
       ]);
    });
 
@@ -416,15 +439,36 @@ describe("the mark names its table, where the warehouse resolves it", () => {
       expect(await h.drop()).toBe("dropped");
    });
 
-   it("a mark an earlier release wrote (no table=) is not proof", async () => {
+   it("a mark an earlier release wrote (no table=) is not proof, and the refusal says the route cannot match it to where the table is", async () => {
       const h = harness(table(ownedTableComment(`${ENV}/${PKG}`)));
-      await expectReason(h.drop(), "TABLE_OWNERSHIP_UNVERIFIED");
+      await expectReason(
+         h.drop(),
+         "TABLE_OWNERSHIP_UNVERIFIED",
+         "no Publisher ownership mark this route can match to where the table is",
+      );
       expect(h.statements).toEqual([]);
    });
 
-   it("a probe that reports no location proves nothing (fails closed)", async () => {
+   it("says the same when a run is named that does not record the table", async () => {
+      const h = harness(table(ownedTableComment(`${ENV}/${PKG}`)), {
+         runs: [
+            run("r1", "FAILED", [entry(TABLE, { connectionName: "other" })]),
+         ],
+      });
+      await expectReason(
+         h.drop({ materializationId: "r1" }),
+         "TABLE_OWNERSHIP_UNVERIFIED",
+         "no Publisher ownership mark this route can match to where the table is, and run r1 does not record it on this connection",
+      );
+   });
+
+   it("a probe that reports no location proves nothing (fails closed), and the refusal does not claim the table has no mark", async () => {
       const h = harness(table(OWN, null));
-      await expectReason(h.drop(), "TABLE_OWNERSHIP_UNVERIFIED");
+      await expectReason(
+         h.drop(),
+         "TABLE_OWNERSHIP_UNVERIFIED",
+         "this route can match to where the table is",
+      );
    });
 
    it("compares the catalog's own spelling exactly: another case is another place", async () => {
@@ -453,7 +497,9 @@ describe("what the warehouse refuses", () => {
          ),
       });
       await expectReason(h.drop(), "TABLE_IN_USE", "depend on it");
-      expect(await failures()).toBe(1);
+      // Nothing on this server holds it: no holder is named.
+      expect(await heldBy(h.drop())).toBeUndefined();
+      expect(await failures()).toBe(2);
    });
 
    it("a missing privilege (42501): TABLE_OWNED_ELSEWHERE", async () => {
@@ -515,7 +561,6 @@ describe("what the warehouse refuses", () => {
          `DROP TABLE IF EXISTS "analytics"."orders_t"`,
          `DROP TABLE IF EXISTS ${TablePath.renderManifest(`${TABLE}${backupSuffix(recorded.sourceEntityId)}`, "postgres")}`,
       ]);
-      expect(h.locks).toContain("forget");
       expect(await failures()).toBe(1);
       expect(
          await metrics.collectCounter(
@@ -535,6 +580,61 @@ describe("what the warehouse refuses", () => {
       expect(err).not.toBeInstanceOf(MaterializedTableDropRefusedError);
       expect(err.message).not.toContain("secret-bucket");
       expect(await failures()).toBe(1);
+   });
+});
+
+/** Whether `promise` has settled by the time pending callbacks have run. */
+async function settled(promise: Promise<unknown>): Promise<boolean> {
+   let done = false;
+   void promise.then(
+      () => (done = true),
+      () => (done = true),
+   );
+   await new Promise((resolve) => setTimeout(resolve, 0));
+   return done;
+}
+
+/** Hold the owned-name lock on `name`, as a `name=` build does, until the returned release is called. */
+async function holdOwnedName(name: string): Promise<() => void> {
+   let release!: () => void;
+   const done = new Promise<void>((resolve) => (release = resolve));
+   let entered!: () => void;
+   const held = new Promise<void>((resolve) => (entered = resolve));
+   void withOwnedNameLock(name, async () => {
+      entered();
+      await done;
+   });
+   await held;
+   return release;
+}
+
+describe("a build at the same table name (0.26.0)", () => {
+   it("refuses the drop at once with MATERIALIZATION_CONFLICT, and the package's locks are free while that build runs", async () => {
+      // Another package's build at the same table segment, in another schema.
+      const release = await holdOwnedName("other_schema.ORDERS_T");
+      try {
+         const packageLock = new KeyedLock("package");
+         const h = harness(table(OWN), { packageLock });
+         const drop = h.drop();
+         expect(await settled(drop)).toBe(true);
+         const err = await refusal(drop);
+         expect(err).toBeInstanceOf(MaterializationConflictError);
+         expect(err.message).toContain("orders_t");
+         expect(h.statements).toEqual([]);
+         // A load of the package takes its lock while the build still runs.
+         const load = packageLock.withLock(PKG, async () => "loaded");
+         expect(await settled(load)).toBe(true);
+         expect(await load).toBe("loaded");
+      } finally {
+         release();
+      }
+   });
+
+   it("drops once that build lets the name go", async () => {
+      const release = await holdOwnedName("other_schema.orders_t");
+      release();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(await harness(table(OWN)).drop()).toBe("dropped");
    });
 });
 
@@ -558,6 +658,12 @@ describe("in use", () => {
          ],
       });
       await expectReason(h.drop(), "TABLE_IN_USE", "committed run r1");
+      expect(await heldBy(h.drop())).toEqual({
+         packageName: PKG,
+         versionId: "2.0.0",
+         loaded: false,
+         via: "run",
+      });
       expect(h.statements).toEqual([]);
    });
 
@@ -575,12 +681,23 @@ describe("in use", () => {
          "TABLE_IN_USE",
          "newest run",
       );
+      // The package's own run, of its loaded unversioned slot.
+      expect(await heldBy(served.drop({ materializationId: "r1" }))).toEqual({
+         packageName: PKG,
+         loaded: true,
+         via: "run",
+      });
       expect(served.statements).toEqual([]);
    });
 
    it("refuses a table a loaded package is bound to, quoted or not", async () => {
       const h = harness(table(OWN), { bound: ['"analytics"."orders_t"'] });
       await expectReason(h.drop(), "TABLE_IN_USE", `package '${PKG}'`);
+      expect(await heldBy(h.drop())).toEqual({
+         packageName: PKG,
+         loaded: true,
+         via: "binding",
+      });
       expect(h.statements).toEqual([]);
    });
 
@@ -594,6 +711,12 @@ describe("in use", () => {
       expect(h.statements).toEqual([]);
    });
 
+   it("refuses a table a loaded package is bound to in a storage destination, as every reclaim keeps it", async () => {
+      const h = harness(table(OWN), { storageBound: ["ORDERS_T"] });
+      await expectReason(h.drop(), "TABLE_IN_USE", `package '${PKG}'`);
+      expect(h.statements).toEqual([]);
+   });
+
    it("refuses a table a loaded version of another package is bound to", async () => {
       const h = harness(table(OWN), { versionBound: ["orders_t"] });
       await expectReason(
@@ -601,6 +724,12 @@ describe("in use", () => {
          "TABLE_IN_USE",
          "version 1.0.0 of package 'pv'",
       );
+      expect(await heldBy(h.drop())).toEqual({
+         packageName: "pv",
+         versionId: "1.0.0",
+         loaded: true,
+         via: "binding",
+      });
    });
 
    it("refuses a build's staging or backup copy alone, however it is reached: it goes with its table", async () => {

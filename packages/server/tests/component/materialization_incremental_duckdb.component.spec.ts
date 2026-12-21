@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * An incremental `#@ persist` source on a DuckDB connection is built and
+ * An incremental `#(materialize)` source on a DuckDB connection is built and
  * served in that connection, as on any warehouse that derives a bounded
  * range: a full build first, then deltas that start at the newest watermark
  * the table holds, a `merge_key=` that replaces a restated row, a row stamped
@@ -13,12 +13,12 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { Environment } from "../../src/service/environment/environment";
+import { parsePackageName } from "../../src/service/core/identity";
 import type { MaterializationService } from "../../src/service/materialization/run/materialization_service";
-import { QueryPrivileges } from "../../src/service/model_query_request";
-import { __setPackageLoadPoolForTests } from "../../src/package_load/package_load_pool";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
+import { __setPackageLoadPoolForTests } from "../../src/service/package/load/package_load_pool";
 import type {
    Materialization,
    ResourceRepository,
@@ -49,6 +49,8 @@ type Entry = {
    physicalTableName: string;
    refresh?: string;
    lateRows?: { count: number };
+   schema?: { name: string; type: string }[];
+   dataAsOf?: string;
 };
 
 describe("an incremental #(materialize) source on a DuckDB connection", () => {
@@ -212,6 +214,27 @@ describe("an incremental #(materialize) source on a DuckDB connection", () => {
       expect(live).toEqual({ n: 3, total: 330 });
       expect(entryOf(delta).lateRows).toBeUndefined();
       expect(await lateRowWarnings()).toEqual([]);
+   });
+
+   it("writes schema and dataAsOf on a delta's entry and a skip's, as on a full build's", async () => {
+      const columns = (e: Entry) => e.schema?.map((c) => c.name);
+      const seed = await build();
+      expect(columns(entryOf(seed))).toEqual(["id", "loaded_at", "amt"]);
+      await sql(
+         `INSERT INTO ev VALUES (3, date_trunc('second', LOCALTIMESTAMP - INTERVAL 1 HOUR)::TIMESTAMP, 300.0)`,
+      );
+      await tick();
+      const delta = await build();
+      expect(entryOf(delta).refresh).toBe("delta");
+      expect(columns(entryOf(delta))).toEqual(["id", "loaded_at", "amt"]);
+      expect(entryOf(delta).dataAsOf).toBeDefined();
+      // A source with no rows past the stored watermark: the build skips.
+      await sql(`DELETE FROM ev`);
+      await tick();
+      const skip = await build();
+      expect(entryOf(skip).refresh).toBe("none");
+      expect(columns(entryOf(skip))).toEqual(["id", "loaded_at", "amt"]);
+      expect(entryOf(skip).dataAsOf).toBeDefined();
    });
 
    it("replaces a restated row by its merge key", async () => {

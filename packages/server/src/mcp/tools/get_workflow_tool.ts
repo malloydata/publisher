@@ -1,16 +1,19 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod/v3";
 import { API_PREFIX } from "../../constants";
-import type { PackageLookup } from "../../service/environment_ports";
+import type { PackageLookup } from "../../service/server_root/environment_ports";
 import { SkillSetsUnavailableError } from "../../errors";
 import { buildMalloyUri } from "../handler_utils";
 import { registerGuardedTool } from "../register_tool";
 import type { RequestExtra } from "../request_extra";
 import { jsonResource } from "../tool_response";
-import { parseEnvironmentName, parsePackageName } from "../../service/identity";
+import {
+   parseEnvironmentName,
+   parsePackageName,
+} from "../../service/core/identity";
 import {
    INSTALL_RULE,
    restQuery,
@@ -144,12 +147,11 @@ export function registerGetWorkflowTool(
                message: `${unserved.message} No workflow can be listed: ${error.message}`,
             });
          }
-         const id = extra?.requestId;
          // An answer short by nature: sent with the list cut to what is left, whether or not that is enough.
          const send = (payload: Payload) =>
             jsonResource(
                uri,
-               withAvailable(uri, id, WORKFLOWS, available, payload).payload,
+               withAvailable(uri, extra, WORKFLOWS, available, payload).payload,
             );
          if (name === undefined) return send({ workflow: null });
          const unserved = pkg.workflowNotServed(name);
@@ -161,7 +163,7 @@ export function registerGetWorkflowTool(
          // Each set's size was recorded when its rows were built, so a view the sets alone overfill is skipped unmeasured.
          const chars = pkg.skillSetChars(whole.skillSets.map((s) => s.name));
          // The instructions are what a caller adopts a workflow for, so they stay whenever they fit, beside each set's pin.
-         return sendLadder(uri, id, WORKFLOWS, available, [
+         return sendLadder(uri, extra, WORKFLOWS, available, [
             ...(params.skills === "summary"
                ? []
                : [

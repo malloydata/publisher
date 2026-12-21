@@ -25,13 +25,23 @@ import { redactSecrets } from "../../../redaction";
 import {
    Materialization,
    MaterializationUpdate,
+   INTERRUPTED_RUN_METADATA,
+   RUN_TIMED_OUT_CODE,
+   SHUTDOWN_INTERRUPTED_RUN_ERROR,
 } from "../../../storage/DatabaseInterface";
 import type { RunStore } from "../host";
 import { errMessage } from "../../../utils";
+import { withheldFatalMessage } from "../../../duckdb_fatal";
 import { MaterializationStatus } from "../domain/types";
-import { VALID_TRANSITIONS } from "./run_status";
+import {
+   interruptedByShutdown,
+   ShutdownInterruptError,
+   VALID_TRANSITIONS,
+} from "./run_status";
 import { errorCodeOf } from "../../../error_code";
 import { runFailureReported } from "./run_telemetry";
+import { locks } from "../../locks";
+import { settings } from "../../../settings";
 import {
    trackedRunIds,
    LEASE_RENEW_INTERVAL_MS,
@@ -45,6 +55,10 @@ import {
  * and records CANCELLED, or until its lease lapses because its process died.
  */
 export const STOP_UNWIND_WARN_MS = 10_000;
+
+/** The `error` of a run `materialization.runTimeoutSeconds` ended. */
+export const RUN_TIMED_OUT_ERROR =
+   "Timed out: the run passed materialization.runTimeoutSeconds";
 
 /** The clock and timers a run's lease and stop use; a spec injects its own. */
 export interface RunTimers {
@@ -94,6 +108,12 @@ export class RunLifecycle {
     */
    private readonly retiring = new Set<string>();
 
+   /** Every run's settle, from hand-off, so a shutdown can wait for them. */
+   private readonly settles = new Map<string, Promise<void>>();
+
+   /** Set once a shutdown has interrupted the runs: a run or create that begins after it is interrupted at once. */
+   private shuttingDown = false;
+
    /** Each create whose run has not started yet, so a retiring package's abort reaches it. */
    private readonly creating = new Set<{
       environmentName: string;
@@ -130,6 +150,9 @@ export class RunLifecycle {
       });
       const entry = { ...owner, controller, settled };
       this.creating.add(entry);
+      // A create that begins once the shutdown has interrupted the runs
+      // starts none: it records its run interrupted instead.
+      if (this.shuttingDown) controller.abort(new ShutdownInterruptError());
       return {
          signal: controller.signal,
          done: () => {
@@ -160,10 +183,47 @@ export class RunLifecycle {
       next: MaterializationStatus,
       extra?: Omit<MaterializationUpdate, "status">,
    ): Promise<Materialization> {
+      const updated = await this.transitionWhere(id, next, extra);
+      if (updated === null) {
+         // Admitted now, but not when written: it moved meanwhile.
+         throw new InvalidStateTransitionError(
+            `Cannot transition to ${next}: materialization ${id} changed while it was written`,
+         );
+      }
+      return updated;
+   }
+
+   /**
+    * {@link transition}, landing only while the run's package's `latest` is
+    * `version` (or unset), read in the same statement as the write: null,
+    * with nothing written, when `latest` has moved off it.
+    */
+   async transitionWhileLatest(
+      id: string,
+      next: MaterializationStatus,
+      extra: Omit<MaterializationUpdate, "status">,
+      version: string,
+   ): Promise<Materialization | null> {
+      return this.transitionWhere(id, next, extra, version);
+   }
+
+   /**
+    * The conditional write {@link transition} and
+    * {@link transitionWhileLatest} share. Throws when the run is gone or its
+    * status does not admit `next`; null when the status admits it but the
+    * write missed anyway (it moved meanwhile, or `latest` did).
+    */
+   private async transitionWhere(
+      id: string,
+      next: MaterializationStatus,
+      extra: Omit<MaterializationUpdate, "status"> | undefined,
+      whileLatest?: string,
+   ): Promise<Materialization | null> {
       const updated = await this.repository().updateMaterializationFrom(
          id,
          { status: next, ...extra },
          statusesInto(next),
+         whileLatest,
       );
       if (updated === null) {
          const current = await this.repository().getMaterializationById(id);
@@ -173,10 +233,7 @@ export class RunLifecycle {
             );
          }
          this.validateTransition(current.status, next);
-         // Admitted now, but not when written: it moved meanwhile.
-         throw new InvalidStateTransitionError(
-            `Cannot transition to ${next}: materialization ${id} changed while it was written`,
-         );
+         return null;
       }
       // Debug: `materialization.run.finished` is the run's terminal event.
       logger.debug("Materialization transition", {
@@ -195,20 +252,13 @@ export class RunLifecycle {
    async cancel(id: string): Promise<Materialization | undefined> {
       const abortController = this.runningAbortControllers.get(id);
       if (abortController) {
-         abortController.abort();
-         // A second stop of the same run arms no second warning.
-         if (this.stopWatches.has(id)) return undefined;
          // The run records CANCELLED itself as it unwinds, and only then
          // frees its slot. Recording it here instead would free the slot
          // while the run may still write: a second build of the package
          // would share its staging tables, and a commit already under way
          // would bind tables under a CANCELLED record. So a run that has not
          // unwound after a while is reported, and keeps its slot.
-         const cancelWatch = this.timers.after(
-            this.options.stopWarnMs ?? STOP_UNWIND_WARN_MS,
-            () => this.warnStuckStop(id),
-         );
-         this.stopWatches.set(id, cancelWatch);
+         this.abortRunning(id, abortController);
          return undefined;
       }
       return this.transition(id, "CANCELLED", {
@@ -219,6 +269,48 @@ export class RunLifecycle {
 
    /** Pending stop warnings, cleared when their run settles. */
    private readonly stopWatches = new Map<string, () => void>();
+
+   /**
+    * Abort `id` as {@link cancel} does a run in this process, and warn if it
+    * has not unwound after the grace. A second abort arms no second warning.
+    */
+   private abortRunning(id: string, abortController: AbortController): void {
+      abortController.abort();
+      if (this.stopWatches.has(id)) return;
+      this.stopWatches.set(
+         id,
+         this.timers.after(this.options.stopWarnMs ?? STOP_UNWIND_WARN_MS, () =>
+            this.warnStuckStop(id),
+         ),
+      );
+   }
+
+   /**
+    * Arm `id`'s whole-run deadline, `materialization.runTimeoutSeconds`
+    * (`0`: none): a run still running at it is aborted as a stop is, and
+    * records FAILED with {@link RUN_TIMED_OUT_CODE}, not CANCELLED, which reads as
+    * a person's stop. Returns the function that disarms it, and whether it
+    * fired before anything else aborted the run.
+    */
+   private deadline(
+      id: string,
+      abortController: AbortController,
+   ): { end: () => void; fired: () => boolean } {
+      const seconds = settings.get("materialization.runTimeoutSeconds");
+      if (seconds <= 0) return { end: () => {}, fired: () => false };
+      let fired = false;
+      const end = this.timers.after(seconds * 1000, () => {
+         // Already stopped by hand: that stop stands.
+         if (abortController.signal.aborted) return;
+         fired = true;
+         logger.warn("materialization.run.timed_out", {
+            runId: id,
+            runTimeoutSeconds: seconds,
+         });
+         this.abortRunning(id, abortController);
+      });
+      return { end, fired: () => fired };
+   }
 
    private warnStuckStop(id: string): void {
       this.stopWatches.delete(id);
@@ -334,6 +426,94 @@ export class RunLifecycle {
       return this.retiring.has(id);
    }
 
+   /**
+    * What a run the shutdown interrupted records as it settles, over its
+    * record's `metadata`: the interrupted code and `errorRetryable: true`.
+    */
+   interruptedSettle(
+      metadata: Record<string, unknown> | null | undefined,
+   ): Omit<MaterializationUpdate, "status"> {
+      return {
+         completedAt: new Date(),
+         error: SHUTDOWN_INTERRUPTED_RUN_ERROR,
+         metadata: { ...(metadata ?? {}), ...INTERRUPTED_RUN_METADATA },
+      };
+   }
+
+   /**
+    * What a shutdown does with the runs in this process, before the store
+    * closes. First, with `drainMs` above 0, it waits up to `drainMs` for
+    * every run (and every create not yet started) to settle on its own.
+    * Then it aborts each one left, as a stop does, so the in-process
+    * cancels fire (a BigQuery job's cancel, a Postgres cancel, a DuckDB
+    * interrupt), and waits up to `cancelMs` for them to unwind. Each run it
+    * aborted records FAILED with {@link SHUTDOWN_INTERRUPTED_RUN_ERROR}, never
+    * CANCELLED. A run still unwound when the wait ends (a statement that
+    * ignores its cancel) is left as it is: its record stays active, and the
+    * next boot's open sweep settles it. Any run or create that begins after
+    * the abort is interrupted at once. Never throws.
+    */
+   async stopForShutdown(options: {
+      drainMs: number;
+      cancelMs: number;
+   }): Promise<void> {
+      if (options.drainMs > 0 && this.runsInFlight > 0) {
+         logger.info(
+            "Shutdown: waiting for materialization runs to finish before interrupting them",
+            { runs: this.runsInFlight, drainMs: options.drainMs },
+         );
+         await this.waitForRuns(options.drainMs);
+      }
+      this.shuttingDown = true;
+      // Only what is still running: a run or create already aborted (a stop,
+      // its package's retirement) keeps that first cause, and its outcome.
+      let aborted = 0;
+      for (const controller of [
+         ...this.runningAbortControllers.values(),
+         ...[...this.creating].map((c) => c.controller),
+      ]) {
+         if (controller.signal.aborted) continue;
+         controller.abort(new ShutdownInterruptError());
+         aborted++;
+      }
+      if (aborted === 0 && this.runsInFlight === 0) return;
+      logger.info("Shutdown: interrupted the materialization runs in flight", {
+         runs: aborted,
+         cancelMs: options.cancelMs,
+      });
+      await this.waitForRuns(options.cancelMs);
+      if (this.runsInFlight > 0) {
+         logger.warn(
+            "Shutdown: materialization runs had not unwound when the wait ended; the next boot settles them",
+            { runs: this.runsInFlight, runIds: [...this.settles.keys()] },
+         );
+      }
+   }
+
+   /**
+    * Wait until no run or create is in flight, or `ms` has passed. Runs that
+    * begin meanwhile are waited for too. The timer is not unref'd: a
+    * shutdown waiting on it must keep the process alive.
+    */
+   private async waitForRuns(ms: number): Promise<void> {
+      const deadline = Date.now() + ms;
+      while (this.runsInFlight > 0) {
+         const left = deadline - Date.now();
+         if (left <= 0) return;
+         const pending = [
+            ...this.settles.values(),
+            ...[...this.creating].map((c) => c.settled),
+         ];
+         let timer: ReturnType<typeof setTimeout> | undefined;
+         await Promise.race([
+            Promise.all(pending),
+            new Promise<void>((resolve) => {
+               timer = setTimeout(resolve, left);
+            }),
+         ]).finally(() => clearTimeout(timer));
+      }
+   }
+
    /** The single-active conflict error, with the winning run's id when known. */
    activeConflict(
       packageName: string,
@@ -347,7 +527,18 @@ export class RunLifecycle {
          : "";
       return new MaterializationConflictError(
          `Package ${packageName} already has an active materialization${suffix}`,
+         activeId
+            ? {
+                 materializationId: activeId,
+                 ...(activeVersion ? { version: activeVersion } : {}),
+              }
+            : undefined,
       );
+   }
+
+   /** Whether a shutdown has interrupted the runs: nothing new should start. */
+   get interrupting(): boolean {
+      return this.shuttingDown;
    }
 
    /**
@@ -374,148 +565,229 @@ export class RunLifecycle {
       const abortController = new AbortController();
       this.runningAbortControllers.set(id, abortController);
       trackedRunIds.add(id);
+      // Handed off after the shutdown interrupted the runs: interrupted at once.
+      if (this.shuttingDown)
+         abortController.abort(new ShutdownInterruptError());
       const endHeartbeat = this.heartbeat(id, abortController);
+      const deadline = this.deadline(id, abortController);
 
-      const settled = run(abortController.signal)
-         .catch(async (err) => {
-            // Per-source failures arrive already redacted. A whole-run throw has
-            // no connection to redact against but can still echo a DSN, so
-            // redactSecrets (which needs none) is the floor for log and record,
-            // storage paths included: the record is read back by callers.
-            const message = redactSecrets(errMessage(err));
-            const cancelled = abortController.signal.aborted;
-            const next = cancelled ? "CANCELLED" : "FAILED";
-            const code = errorCodeOf(err);
-            // Whether retrying the run could help, for a consumer that
-            // decides on retries. A run that built nothing also records each
-            // source's own answer, in its manifest's `failures`; any other
-            // failed run commits no manifest. Omitted when unclassified, and
-            // for a cancel, which was asked for.
-            const retryable = cancelled ? undefined : classifyRunFailure(err);
-            // Publisher never serves or binds it: every reader that binds or
-            // reuses a run counts MANIFEST_FILE_READY runs only. A host may
-            // still bind the sources it reused, from its own records.
-            const failed = cancelled ? undefined : failedRunManifestOf(err);
-            const extra: Record<string, unknown> = {
-               ...(retryable !== undefined
-                  ? { errorRetryable: retryable }
-                  : {}),
-               // A cancel that raced a genuine failure records "Cancelled" as
-               // the run's error, and the logs carry only its code: the real
-               // message is kept here, on the record.
-               ...(cancelled && !isOwnCancellation(err)
-                  ? { errorAtCancel: message }
-                  : {}),
-               // Refused sources its `failures` does not report (one beside
-               // another source's failure on its address), as a committed
-               // run records them.
-               ...(failed?.refusedSources
-                  ? { refusedSources: failed.refusedSources }
-                  : {}),
-            };
-            // A background throw answers no request, so log it (with the
-            // stack's frames) or it is invisible in the server's output,
-            // unless the run's own `materialization.run.finished` reported it
-            // already. Its code, never its message: a whole-run failure joins
-            // its sources' driver errors, which can quote SQL or a value. The
-            // message is on the run's record either way.
-            const report = () => {
-               if (runFailureReported(err)) return;
-               if (cancelled) {
-                  logger.info("Materialization run cancelled", {
-                     runId: id,
-                     code,
-                  });
-               } else {
-                  logger.error("Materialization run failed", {
-                     runId: id,
-                     code,
-                     stack: stackFrames(err),
-                  });
-               }
-            };
-            try {
-               // Read only for the metadata the settle merges into. A failed
-               // read never costs the status write, which would leave the run
-               // active and block the package's next one.
-               let metadata: Record<string, unknown> | undefined;
-               if (Object.keys(extra).length > 0) {
+      // The run holds nothing its starter holds (a publish's or a route's
+      // locks): it takes its own, by rank.
+      let settled!: Promise<void>;
+      locks.detach(
+         () =>
+            (settled = run(abortController.signal)
+               .catch(async (err) => {
+                  // Per-source failures arrive already redacted. A whole-run throw has
+                  // no connection to redact against but can still echo a DSN, so
+                  // redactSecrets (which needs none) is the floor for log and record,
+                  // storage paths included: the record is read back by callers.
+                  // A DuckDB INTERNAL or FATAL error's text is withheld, as a
+                  // source's is.
+                  const message =
+                     withheldFatalMessage(err) ??
+                     redactSecrets(errMessage(err));
+                  const { aborted, timedOut, interrupted, cancelled } =
+                     endingOf(abortController.signal, deadline.fired());
+                  const next = cancelled ? "CANCELLED" : "FAILED";
+                  const code = timedOut ? RUN_TIMED_OUT_CODE : errorCodeOf(err);
+                  const retryable = retryableOf(err, aborted, timedOut);
+                  // Publisher never serves or binds it: every reader that binds or
+                  // reuses a run counts MANIFEST_FILE_READY runs only. A host may
+                  // still bind the sources it reused, from its own records.
+                  const failed = aborted ? undefined : failedRunManifestOf(err);
+                  const extra: Record<string, unknown> = {
+                     ...(retryable !== undefined
+                        ? { errorRetryable: retryable }
+                        : {}),
+                     // Interrupted, its inputs say nothing of why: a
+                     // retry can succeed.
+                     ...(interrupted ? INTERRUPTED_RUN_METADATA : {}),
+                     // A cancel that raced a genuine failure records "Cancelled" as
+                     // the run's error, and the logs carry only its code: the real
+                     // message is kept here, on the record.
+                     ...(cancelled && !isOwnCancellation(err)
+                        ? { errorAtCancel: message }
+                        : {}),
+                     ...(timedOut
+                        ? { timedOut: true, errorCode: RUN_TIMED_OUT_CODE }
+                        : {}),
+                     // Refused sources its `failures` does not report (one beside
+                     // another source's failure on its address), as a committed
+                     // run records them.
+                     ...(failed?.refusedSources
+                        ? { refusedSources: failed.refusedSources }
+                        : {}),
+                  };
+                  // A background throw answers no request, so log it (with the
+                  // stack's frames) or it is invisible in the server's output,
+                  // unless the run's own `materialization.run.finished` reported it
+                  // already. Its code, never its message: a whole-run failure joins
+                  // its sources' driver errors, which can quote SQL or a value. The
+                  // message is on the run's record either way.
+                  const report = () => {
+                     if (runFailureReported(err) && !timedOut) return;
+                     if (timedOut || interrupted) {
+                        // Not a defect; a timeout was warned when it fired.
+                        logger.info(
+                           timedOut
+                              ? "Materialization run failed"
+                              : "Materialization run interrupted by the shutdown",
+                           { runId: id, code },
+                        );
+                     } else if (cancelled) {
+                        logger.info("Materialization run cancelled", {
+                           runId: id,
+                           code,
+                        });
+                     } else {
+                        logger.error("Materialization run failed", {
+                           runId: id,
+                           code,
+                           stack: stackFrames(err),
+                        });
+                     }
+                  };
                   try {
-                     const current =
-                        await this.repository().getMaterializationById(id);
-                     metadata = { ...(current?.metadata ?? {}), ...extra };
-                  } catch (readErr) {
-                     logger.warn(
-                        "Could not read a run's record; recording its status without its metadata",
-                        { runId: id, code: errorCodeOf(readErr) },
-                     );
-                  }
-               }
-               // The settle is a transition like any other: a record already
-               // terminal (this run's manifest committed before a late throw,
-               // or another process stopped it) is kept, and the late throw
-               // is not reported as the run's failure.
-               const settled =
-                  await this.repository().updateMaterializationFrom(
-                     id,
-                     {
-                        status: next,
-                        completedAt: new Date(),
-                        error: cancelled ? "Cancelled" : message,
-                        ...(metadata ? { metadata } : {}),
-                        ...(failed
-                           ? {
-                                // No `builtAt`: nothing was built. The
-                                // run's `completedAt` says when it ended.
-                                manifest: {
-                                   entries: {},
-                                   failures: failed.failures,
-                                   strict: false,
-                                },
-                             }
-                           : {}),
-                     },
-                     statusesInto(next),
-                  );
-               if (settled !== null) {
-                  report();
-               } else {
-                  const now = await this.repository()
-                     .getMaterializationById(id)
-                     .catch(() => undefined);
-                  logger.warn(
-                     now
-                        ? "Materialization run threw after its status was recorded; keeping it"
-                        : "Materialization run threw after its record was deleted",
-                     {
+                     // Read only for the metadata the settle merges into. A failed
+                     // read never costs the status write, which would leave the run
+                     // active and block the package's next one.
+                     let metadata: Record<string, unknown> | undefined;
+                     if (Object.keys(extra).length > 0) {
+                        try {
+                           const current =
+                              await this.repository().getMaterializationById(
+                                 id,
+                              );
+                           metadata = {
+                              ...(current?.metadata ?? {}),
+                              ...extra,
+                           };
+                        } catch (readErr) {
+                           logger.warn(
+                              "Could not read a run's record; recording its status without its metadata",
+                              { runId: id, code: errorCodeOf(readErr) },
+                           );
+                        }
+                     }
+                     // The settle is a transition like any other: a record already
+                     // terminal (this run's manifest committed before a late throw,
+                     // or another process stopped it) is kept, and the late throw
+                     // is not reported as the run's failure.
+                     const settled =
+                        await this.repository().updateMaterializationFrom(
+                           id,
+                           {
+                              status: next,
+                              completedAt: new Date(),
+                              error: timedOut
+                                 ? RUN_TIMED_OUT_ERROR
+                                 : cancelled
+                                   ? "Cancelled"
+                                   : interrupted
+                                     ? SHUTDOWN_INTERRUPTED_RUN_ERROR
+                                     : message,
+                              ...(metadata ? { metadata } : {}),
+                              ...(failed
+                                 ? {
+                                      // No `builtAt`: nothing was built. The
+                                      // run's `completedAt` says when it ended.
+                                      manifest: {
+                                         entries: {},
+                                         failures: failed.failures,
+                                         strict: false,
+                                      },
+                                   }
+                                 : {}),
+                           },
+                           statusesInto(next),
+                        );
+                     if (settled !== null) {
+                        report();
+                     } else {
+                        const now = await this.repository()
+                           .getMaterializationById(id)
+                           .catch(() => undefined);
+                        logger.warn(
+                           now
+                              ? "Materialization run threw after its status was recorded; keeping it"
+                              : "Materialization run threw after its record was deleted",
+                           {
+                              runId: id,
+                              ...(now ? { status: now.status } : {}),
+                              code,
+                              stack: stackFrames(err),
+                           },
+                        );
+                     }
+                  } catch (transitionErr) {
+                     report();
+                     logger.error("Failed to record materialization failure", {
                         runId: id,
-                        ...(now ? { status: now.status } : {}),
                         code,
-                        stack: stackFrames(err),
-                     },
-                  );
-               }
-            } catch (transitionErr) {
-               report();
-               logger.error("Failed to record materialization failure", {
-                  runId: id,
-                  code,
-                  transitionErrorCode: errorCodeOf(transitionErr),
-               });
-            }
-         })
-         .finally(() => {
-            endHeartbeat();
-            trackedRunIds.delete(id);
-            this.stopWatches.get(id)?.();
-            this.stopWatches.delete(id);
-            this.runningAbortControllers.delete(id);
-            this.runningPackages.delete(id);
-            this.retiring.delete(id);
-            onSettled?.();
-         });
+                        transitionErrorCode: errorCodeOf(transitionErr),
+                     });
+                  }
+               })
+               .finally(() => {
+                  endHeartbeat();
+                  deadline.end();
+                  trackedRunIds.delete(id);
+                  this.stopWatches.get(id)?.();
+                  this.stopWatches.delete(id);
+                  this.runningAbortControllers.delete(id);
+                  this.runningPackages.delete(id);
+                  this.retiring.delete(id);
+                  this.settles.delete(id);
+                  onSettled?.();
+               })),
+      );
+      this.settles.set(id, settled);
       if (owner) this.runningPackages.set(id, { ...owner, settled });
    }
+}
+
+/**
+ * How a run that threw ended. Ended by its deadline
+ * (`materialization.runTimeoutSeconds`), or aborted by the shutdown, it
+ * FAILED, since no one asked for it to stop; aborted otherwise, it was
+ * stopped (CANCELLED).
+ */
+function endingOf(
+   signal: AbortSignal,
+   deadlineFired: boolean,
+): {
+   aborted: boolean;
+   timedOut: boolean;
+   interrupted: boolean;
+   cancelled: boolean;
+} {
+   const aborted = signal.aborted;
+   const timedOut = deadlineFired;
+   const interrupted = !timedOut && interruptedByShutdown(signal);
+   return {
+      aborted,
+      timedOut,
+      interrupted,
+      cancelled: aborted && !interrupted && !timedOut,
+   };
+}
+
+/**
+ * Whether retrying the run could help, for a consumer that decides on
+ * retries. A run that built nothing also records each source's own answer,
+ * in its manifest's `failures`; any other failed run commits no manifest.
+ * Omitted when unclassified, and for a cancel, which was asked for. An
+ * interrupted run's is `true`, with its code (INTERRUPTED_RUN_METADATA); a
+ * timed-out run's `false`: it would likely run as long again.
+ */
+function retryableOf(
+   err: unknown,
+   aborted: boolean,
+   timedOut: boolean,
+): boolean | undefined {
+   if (timedOut) return false;
+   return aborted ? undefined : classifyRunFailure(err);
 }
 
 /** The statuses `VALID_TRANSITIONS` admits a move to `next` from. */

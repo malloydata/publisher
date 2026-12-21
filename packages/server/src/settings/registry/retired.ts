@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Settings that were removed. None is read any more; each name a deployment
- * may still set (its variables, flags and file key, the ones it shipped
- * under) is warned about at startup as ignored, rather than dropped in
- * silence. An entry stays for as long as a deployment may still carry the
- * name.
+ * Settings that were removed or deprecated. None is read as itself any more; each name a
+ * deployment may still set (its variables, flags and file key, the ones it
+ * shipped under) is warned about at startup as ignored, rather than dropped in
+ * silence, unless its entry `becomes` another setting's value. An entry stays
+ * for as long as a deployment may still carry the name.
  */
 export interface RetiredSetting {
    /** The removed setting's key. */
@@ -24,9 +24,28 @@ export interface RetiredSetting {
    file: string;
    /** What happens now instead, for the warning. */
    now: string;
+   /**
+    * A switch whose `false` is still read, deprecated, as this value of
+    * another setting, because ignoring it would change what the process is.
+    * `true` (the switch's default) only warns, and fails startup when that
+    * setting holds this value. A value that is neither fails startup.
+    */
+   becomes?: { key: "role"; value: string };
 }
 
+/** What replaced the per-database session cap, for its warnings. */
+const PER_CONNECTION_POOLS =
+   "pools are per connection now: it sizes nothing, and nothing is translated from it. Size each connection with sessions.queryPoolSize and sessions.buildPoolSize (a connection's own queryPoolSize and buildPoolSize), against the database's max_connections; it is refused in a later release";
+
 export const RETIRED_SETTINGS: readonly RetiredSetting[] = [
+   {
+      key: "servingApiEnabled",
+      env: ["PUBLISHER_SERVING_API_ENABLED"],
+      flags: ["--serving-api-enabled", "--no-serving-api-enabled"],
+      file: "servingApiEnabled",
+      now: "`true` is the default (`role: serve`), so remove the line",
+      becomes: { key: "role", value: "admin" },
+   },
    {
       key: "materialize.enabled",
       env: ["PUBLISHER_MATERIALIZE_ENABLED", "PUBLISHER_MATERIALIZE"],
@@ -40,7 +59,7 @@ export const RETIRED_SETTINGS: readonly RetiredSetting[] = [
       flags: ["--persist-storage-mode"],
       takesValue: true,
       file: "persist.storageMode",
-      now: "a storage= declaration is rewritten at load into an extract",
+      now: "a storage= declaration fails the load (storage-retired): write #(extract) into=…",
    },
    {
       key: "persist.collisionEnforcementEnabled",
@@ -121,6 +140,42 @@ export const RETIRED_SETTINGS: readonly RetiredSetting[] = [
       now: "the #(index) tag alone decides whether a dimension's values reach the configured embedding provider and LLM; to keep them on this machine, set retrieval.dimensionValues.enabled to false",
    },
    {
+      // Never had a flag.
+      key: "packageInlineFields",
+      env: ["PUBLISHER_PACKAGE_INLINE_FIELDS"],
+      flags: [],
+      file: "packageInlineFields",
+      now: "a package response never carries the fields that moved off it: read each at its own route (GET …/packages/{pkg}/status, …/build-plan, …/entities, …/embedding-index, …/classification)",
+   },
+   {
+      // Its old names too: postgres.poolMax was read as this setting.
+      // deprecation:sessions-per-database
+      key: "sessions.perDatabase",
+      env: ["PUBLISHER_SESSIONS_PER_DATABASE", "PUBLISHER_POSTGRES_POOL_MAX"],
+      flags: ["--sessions-per-database", "--postgres-pool-max"],
+      takesValue: true,
+      file: "sessions.perDatabase",
+      now: PER_CONNECTION_POOLS,
+   },
+   {
+      // sessions.perDatabase's old file key, which lived in a block of its own.
+      // deprecation:sessions-per-database
+      key: "postgres.poolMax",
+      env: [],
+      flags: [],
+      file: "postgres",
+      now: PER_CONNECTION_POOLS,
+   },
+   {
+      // deprecation:sessions-per-database
+      key: "sessions.statementsPerDatabase",
+      env: ["PUBLISHER_SESSIONS_STATEMENTS_PER_DATABASE"],
+      flags: ["--sessions-statements-per-database"],
+      takesValue: true,
+      file: "sessions.statementsPerDatabase",
+      now: "a connection's pool size is its statement limit (sessions.queryPoolSize, sessions.buildPoolSize); it is refused in a later release",
+   },
+   {
       // Never had a variable or a flag.
       key: "retrieval.indexing.maxEntities",
       env: [],
@@ -135,5 +190,16 @@ export function retiredSettingWarning(
    name: string,
    retired: RetiredSetting,
 ): string {
-   return `${name} is ignored: ${retired.key} was removed, and ${retired.now} (see the release notes).`;
+   const { becomes } = retired;
+   return becomes
+      ? `${name} is ignored: ${retired.key} is deprecated, replaced by \`${becomes.key}\`, and ${retired.now} (see the release notes).`
+      : `${name} is ignored: ${retired.key} was removed, and ${retired.now} (see the release notes).`;
+}
+
+/** The startup failure for one name of a retired switch set to neither true nor false. */
+export function retiredSettingRefusal(
+   name: string,
+   retired: RetiredSetting,
+): string {
+   return `${name} is refused: \`${retired.key}\` is deprecated, replaced by \`${retired.becomes?.key}\`, and this value is neither true nor false (see the release notes).`;
 }

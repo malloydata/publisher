@@ -5,8 +5,8 @@
 -- ==== source orders__by_region__view
 -- sourceID: orders__by_region__view@<pkg>/m.malloy.persist-view.malloy
 -- connection: duckdb
--- sourceEntityId: 2fbc1e225d9431d76c336dc2997792c7d30e8ee6ca6c0a0aa793502eb420db5a
--- compiler key: 2fbc1e225d9431d76c336dc2997792c7d30e8ee6ca6c0a0aa793502eb420db5a (the sourceEntityId)
+-- sourceEntityId: 0e3fee989f243af9b3d85e6d6117828256c4cf6399851ec6eb60ee49d400de13
+-- compiler key: 2fbc1e225d9431d76c336dc2997792c7d30e8ee6ca6c0a0aa793502eb420db5a
 -- build SQL:
 SELECT 
    base."region" as "region",
@@ -27,8 +27,8 @@ ORDER BY 2 desc NULLS LAST
 -- ==== source orders__by_status__view
 -- sourceID: orders__by_status__view@<pkg>/m.malloy.persist-view.malloy
 -- connection: duckdb
--- sourceEntityId: 5581630f251fc69bee0819ff474a90427bd2332f845afe9236e0fc1b1bcee5e4
--- compiler key: 5581630f251fc69bee0819ff474a90427bd2332f845afe9236e0fc1b1bcee5e4 (the sourceEntityId)
+-- sourceEntityId: cc14df9628199f93a05e9428ab69bfebd01083341c3b5646905558cb3baf1d89
+-- compiler key: 5581630f251fc69bee0819ff474a90427bd2332f845afe9236e0fc1b1bcee5e4
 -- build SQL:
 SELECT 
    base."status" as "status",
@@ -48,8 +48,8 @@ ORDER BY 2 desc NULLS LAST
 -- ==== source orders__two_stage__view
 -- sourceID: orders__two_stage__view@<pkg>/m.malloy.persist-view.malloy
 -- connection: duckdb
--- sourceEntityId: b3fc9bd92fd43c859fd061bf8bd1333035de41bb7a77730d0fc9aa70cba70d88
--- compiler key: b3fc9bd92fd43c859fd061bf8bd1333035de41bb7a77730d0fc9aa70cba70d88 (the sourceEntityId)
+-- sourceEntityId: 65b763cb0f42334a56ee59169d3dfb21c51baeda6bbe9502ca115bbf59707383
+-- compiler key: b3fc9bd92fd43c859fd061bf8bd1333035de41bb7a77730d0fc9aa70cba70d88
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -75,8 +75,8 @@ WHERE base."n">1
 -- ==== source orders__recent__view
 -- sourceID: orders__recent__view@<pkg>/m.malloy.persist-view.malloy
 -- connection: duckdb
--- sourceEntityId: 00eaeafe019005432a365f1f947144998fe8a0f11656a6fd56c848514a06b7c1
--- compiler key: 00eaeafe019005432a365f1f947144998fe8a0f11656a6fd56c848514a06b7c1 (the sourceEntityId)
+-- sourceEntityId: 61dff1ef7c8a16c8a3d7a668397fd89c9b2625e5e73225c6fd56bbb4a48b3dfb
+-- compiler key: 00eaeafe019005432a365f1f947144998fe8a0f11656a6fd56c848514a06b7c1
 -- build SQL:
 SELECT 
    base."region" as "region",

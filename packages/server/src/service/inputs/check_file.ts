@@ -3,14 +3,14 @@
 
 /**
  * A declared contract's check file (docs/inputs.md, §4): one
- * `source: chk_<n> is <conn>.table('<bound path>')::<T_n>` per declared
- * input, each `T_n` written by the served copy's type generator
+ * `source: chk_<n> is <conn>.table('<handle>')::<T_n>` per declared input
+ * (the handle, not an environment binding's target), each `T_n` written by the served copy's type generator
  * (`typeDeclaration`, which emits a `sql native` column quoted). Written on
  * the main thread, which may read materialization's entry, and compiled once
  * by the package-load worker against the live schemas.
  */
 
-import { identifier, stringLiteral } from "../malloy_text";
+import { identifier, stringLiteral } from "../core/malloy_text";
 import { typeDeclaration, type ServedColumn } from "../materialization";
 import { typeText, type CheckFile, type VersionContract } from "./contract";
 

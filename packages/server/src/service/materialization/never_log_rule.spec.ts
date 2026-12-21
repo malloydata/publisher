@@ -4,7 +4,7 @@
 /**
  * The never-log rule, read from the source: a log call anywhere in
  * materialization, and in the modules that load a package and serve its
- * queries (package_load/, model_serving.ts, query_serving.ts) and settle its
+ * queries (service/package/load/, model_serving.ts, query_serving.ts) and settle its
  * runs (StorageManager.ts), carries an error's code (`errorCodeOf`), never
  * its text. A driver's message can quote SQL or a row value, and an error's
  * stack starts with its message, so neither may reach a log line in any
@@ -24,7 +24,13 @@ const ERR = String.raw`(?:\w*(?:[eE]rr|[cC]ause)\w*(?<![cC]odes?)|e|ex)`;
  * any form (`error`, `{ err }`, `reason: err`, `result.error`) or as a
  * positional argument,
  * or as text (`String(err)`, `${err}`, `err.toString()`,
- * `JSON.stringify(err)`), or what it wraps (`.cause`).
+ * `JSON.stringify(err)`), or what it wraps (`.cause`), or a failure's
+ * `detail` held in a variable (`{ detail }`, `detail: read.detail`). Within
+ * the modules this rule covers ({@link modules}), a `detail` is by convention
+ * a driver's message, redacted or not, carried for a reading or a response
+ * and never for a log; a `detail` written as a literal is prose. The
+ * convention holds only there: elsewhere in src a log's `detail` carries a
+ * model's diagnostics or prose, so this form is not a rule for the whole tree.
  */
 const RAW_ERROR = new RegExp(
    [
@@ -41,6 +47,8 @@ const RAW_ERROR = new RegExp(
       String.raw`JSON\.stringify\(\s*${ERR}\s*[,)]`,
       String.raw`\binspect\(\s*${ERR}\b`,
       String.raw`\.cause\b`,
+      String.raw`[{,]\s*detail\s*[,}]`,
+      String.raw`\bdetail:\s*(?!["'\x60\s])`,
       // A field whose value is a property holding an error (`result.error`),
       // not a type (`as NodeJS.ErrnoException`) or a code's argument.
       String.raw`\w+:\s*[\w.]+\.(?=[a-z])${ERR}\s*[,}]`,
@@ -112,14 +120,14 @@ function loggerCalls(text: string): { text: string; line: number }[] {
 
 /** Every module the rule covers, relative to materialization/. */
 function modules(): string[] {
-   const packageLoad = path.join(__dirname, "../../package_load");
+   const packageLoad = path.join(__dirname, "../package/load");
    return [
       ...fs.readdirSync(__dirname, { recursive: true, encoding: "utf8" }),
       ...fs
          .readdirSync(packageLoad, { recursive: true, encoding: "utf8" })
-         .map((f) => path.join("../../package_load", f)),
-      "../model_serving.ts",
-      "../query_serving.ts",
+         .map((f) => path.join("../package/load", f)),
+      "../query/model_serving.ts",
+      "../query/query_serving.ts",
       "../../storage/StorageManager.ts",
    ]
       .filter((f) => f.endsWith(".ts") && !f.endsWith(".spec.ts"))
@@ -209,6 +217,10 @@ describe("materialization logs an error's code, never its text", () => {
          "logger.warn('x', { detail: inspect(err) })",
          "logger.warn('x', { detail: util.inspect(error) })",
          "logger.warn('x', { error: variant.error })",
+         "logger.warn('x', { table, detail })",
+         "logger.warn('x', { ...(detail !== undefined ? { detail } : {}) })",
+         "logger.warn('x', { detail: read.detail })",
+         "logger.warn('x', { detail: redacted })",
       ];
       expect(raw.filter((t) => !RAW_ERROR.test(t))).toEqual([]);
       expect(
@@ -232,6 +244,8 @@ describe("materialization logs an error's code, never its text", () => {
          "logger.debug('x', { code: (err as NodeJS.ErrnoException).code })",
          "logger.error('x', { code: errorCodeOf(failure.error) })",
          "logger.warn('x', { packageName, sourceName })",
+         "logger.warn('x', { detail: 'its columns read empty' })",
+         "logger.warn('x', { detailed: true, details })",
       ];
       expect(clean.filter((t) => RAW_ERROR.test(t))).toEqual([]);
    });

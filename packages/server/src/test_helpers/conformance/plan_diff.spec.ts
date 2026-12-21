@@ -110,6 +110,9 @@ describe("diffPlans", () => {
          "E13_unbound_parameter_refused",
          "E14_unkeyable_refused_by_name",
          "E15_storage_over_pair_table_planned",
+         "F1_address_scheme_changed",
+         "F2_parent_edge_added",
+         "F3_shared_address_split",
          "unexpected",
       ]);
    });
@@ -319,7 +322,7 @@ describe("diffPlans", () => {
          unboundParameters,
       });
 
-      it("a database #@ persist source the base planned: its refusal and its warning, from a v1 or a v2 base", () => {
+      it("a database #(materialize) source the base planned: its refusal and its warning, from a v1 or a v2 base", () => {
          for (const rows of [
             diffPlans(base, candidate),
             diffAny(
@@ -459,7 +462,7 @@ describe("diffPlans", () => {
          code: "materialize-not-built",
          subject: "ext",
          message:
-            '#(materialize) on source "ext" is not built: it inherits #@ persist',
+            '#(materialize) on source "ext" is not built: it inherits #(materialize)',
          tier: "unservable",
       };
       const base = snapshot({
@@ -706,7 +709,7 @@ describe("diffPlans", () => {
    it("E5: persist-not-materializable gone from an inherited-only extension, the load failing either way", () => {
       const finding = (subject: string) => ({
          code: "persist-not-materializable",
-         message: `m.malloy: #@ persist source "${subject}" is not a source Malloy can materialize.`,
+         message: `m.malloy: #(materialize) source "${subject}" is not a source Malloy can materialize.`,
          tier: "malformed",
       });
       const base = snapshot({
@@ -854,6 +857,10 @@ describe("diffPlans", () => {
                { window: "1h", fallback: "live" },
                { window: "1h", fallback: "stale_ok" },
             ],
+            [
+               { window: "1h", fallback: "refuse" },
+               { window: "1h", fallback: "live" },
+            ],
             [{ window: "soon" }, { window: "1h" }],
          ]) {
             expect(
@@ -941,7 +948,7 @@ describe("diffPlans", () => {
          code: "persist-view-not-built",
          subject: "s -> by_id",
          message:
-            '#@ persist on view "by_id" of source "s" is not built, so the view is served live',
+            '#(materialize) on view "by_id" of source "s" is not built, so the view is served live',
          tier: "warn",
       };
       const advisory = {
@@ -1060,7 +1067,7 @@ describe("diffPlans", () => {
          const rows = diffPlans(
             refusedBase(),
             failing(
-               '#@ persist source "q" declares refresh="incremental" but no watermark=. An incremental refresh derives its range from a monotone non-decreasing output dimension.',
+               '#(materialize) source "q" declares refresh="incremental" but no watermark=. An incremental refresh derives its range from a monotone non-decreasing output dimension.',
             ),
          );
          expect(rows.length).toBe(4);
@@ -1075,7 +1082,7 @@ describe("diffPlans", () => {
                diffPlans(
                   refusedBase(),
                   failing(
-                     '#@ persist source "other" declares refresh="incremental" but no watermark=.',
+                     '#(materialize) source "other" declares refresh="incremental" but no watermark=.',
                   ),
                ),
             ),
@@ -1084,7 +1091,7 @@ describe("diffPlans", () => {
             classes(
                diffPlans(
                   refusedBase(),
-                  failing('#@ persist source "q" reads the environment'),
+                  failing('#(materialize) source "q" reads the environment'),
                ),
             ),
          ).not.toContain("E12_incremental_judged_on_refused");
@@ -1274,13 +1281,17 @@ describe("each expected class holds to its definition", () => {
       const base = snapshot({
          sources: {
             "base@<pkg>/m.malloy": at(
-               { window: "5s", fallback: "stale_ok" },
+               { window: "5s", fallback: "live" },
                "base",
             ),
-            "twin@<pkg>/m.malloy": at(null, "twin"),
+            "twin@<pkg>/m.malloy": at(
+               { window: "10s", fallback: "refuse" },
+               "twin",
+            ),
          },
       });
-      const folded = { window: "5s", fallback: "live" };
+      // The narrowest window and the strictest fallback.
+      const folded = { window: "5s", fallback: "refuse" };
       const candidate = snapshot({
          sources: {
             "base@<pkg>/m.malloy": at(folded, "base"),
@@ -1295,11 +1306,11 @@ describe("each expected class holds to its definition", () => {
       const other = snapshot({
          sources: {
             "base@<pkg>/m.malloy": at(
-               { window: "5s", fallback: "stale_ok" },
+               { window: "5s", fallback: "live" },
                "base",
             ),
             "twin@<pkg>/m.malloy": at(
-               { window: "5s", fallback: "stale_ok" },
+               { window: "5s", fallback: "live" },
                "twin",
             ),
          },
@@ -1425,7 +1436,7 @@ describe("each expected class holds to its definition", () => {
    it("E5: losing a finding on a source that extends no kept declarer is unexpected", () => {
       const f = (s: string) => ({
          code: "persist-not-materializable",
-         message: `m.malloy: #@ persist source "${s}" is not a source Malloy can materialize.`,
+         message: `m.malloy: #(materialize) source "${s}" is not a source Malloy can materialize.`,
          tier: "malformed",
       });
       const rows = diffPlans(
@@ -1656,7 +1667,7 @@ describe("runPlanDiff", () => {
             path.join(pkg, "m.malloy"),
             [
                "source: orders is duckdb.table('orders.csv')",
-               '#@ persist name="pd_by_category"',
+               '#(materialize) name="pd_by_category"',
                "source: by_category is orders -> { group_by: category; aggregate: total is amount.sum() }",
                "source: by_category_ext is by_category extend { dimension: big is total > 10 }",
                '#(materialize) name="pd_orders"',
@@ -1676,7 +1687,7 @@ describe("runPlanDiff", () => {
          expect(result.base.version).toBe(result.candidate.version);
          // Not vacuous: both sides planned the package's sources (the
          // persisted source and the materialized one; the extension that
-         // only inherits #@ persist has no table of its own).
+         // only inherits #(materialize) has no table of its own).
          expect(result.base.sources).toBeGreaterThanOrEqual(2);
          expect(result.candidate.sources).toBe(result.base.sources);
       },
@@ -1746,5 +1757,274 @@ describe("runPlanDiff", () => {
             packageDir: "/nonexistent-package",
          }),
       ).rejects.toBeInstanceOf(PlanDiffCannotRun);
+   });
+});
+
+describe("F1: across the address flip", () => {
+   const TEXT = "b".repeat(64);
+   const ID = "base@<pkg>/m.malloy";
+   const flip = (candidate: Partial<SnapshotSource>) =>
+      diffAny(
+         snapshot({ persistLeg: "v2" }),
+         snapshot({
+            persistLeg: "v2",
+            sources: { [ID]: source({ name: "base", ...candidate }) },
+         }),
+         { flip: true },
+      );
+
+   it("accepts the address moving to the text address, and nothing else", () => {
+      const rows = flip({ textAddress: TEXT });
+      expect(classes(rows)).toEqual(["F1_address_scheme_changed"]);
+      expect(onlyExpected(rows)).toBe(true);
+   });
+
+   it("takes no row when the text address equals the base's address", () => {
+      expect(flip({ textAddress: ADDR })).toEqual([]);
+   });
+
+   it("reads a flipped candidate's address from its sourceEntityId", () => {
+      expect(
+         classes(flip({ sourceEntityId: TEXT, addressScheme: "stored/1" })),
+      ).toEqual(["F1_address_scheme_changed"]);
+      expect(
+         classes(
+            flip({
+               sourceEntityId: TEXT,
+               textAddress: TEXT,
+               addressScheme: "stored/1",
+            }),
+         ),
+      ).toEqual(["F1_address_scheme_changed"]);
+   });
+
+   it("is unexpected for a flipped candidate whose wire address is not its text address", () => {
+      const rows = flip({
+         sourceEntityId: "c".repeat(64),
+         textAddress: TEXT,
+         addressScheme: "stored/1",
+      });
+      expect(classes(rows)).toEqual(["unexpected"]);
+      expect(rows[0].detail).toContain("is not its text address");
+   });
+
+   it("is unexpected for a source with no text address, saying why", () => {
+      expect(classes(flip({}))).toEqual(["unexpected"]);
+      const rows = flip({
+         textAddressMissing: "the plan that computes it failed: boom",
+      });
+      expect(classes(rows)).toEqual(["unexpected"]);
+      expect(rows[0].detail).toContain("boom");
+      // Its own sourceEntityId, equal to the base's, is no pass.
+      expect(classes(flip({ sourceEntityId: TEXT }))).toEqual(["unexpected"]);
+   });
+
+   it("leaves a diff without --flip unaffected by a missing text address", () => {
+      const rows = diffAny(
+         snapshot({ persistLeg: "v2" }),
+         snapshot({
+            persistLeg: "v2",
+            sources: {
+               [ID]: source({
+                  name: "base",
+                  textAddressMissing: "the plan that computes it failed",
+               }),
+            },
+         }),
+      );
+      expect(rows).toEqual([]);
+   });
+
+   it("requires every other fact byte-identical", () => {
+      for (const moved of [
+         { compilerKey: "c".repeat(64) },
+         { sql: "SELECT 2" },
+         { tableName: "t2" },
+         { refresh: "incremental" },
+         { incremental: { watermark: "at" } },
+      ] as Partial<SnapshotSource>[]) {
+         const rows = flip({ textAddress: TEXT, ...moved });
+         expect(classes(rows)).toContain("unexpected");
+         expect(classes(rows)).toContain("F1_address_scheme_changed");
+      }
+   });
+
+   /** The flip's diff of `base` gaining an edge to `edge`, with `extra` on the candidate. */
+   const added = (
+      edge: string,
+      extra: Partial<SnapshotSource>,
+      parent: Partial<SnapshotSource> = {},
+   ) => {
+      const other = "other@<pkg>/m.malloy";
+      return diffAny(
+         snapshot({
+            persistLeg: "v2",
+            sources: {
+               [ID]: source({ name: "base" }),
+               [other]: source({ name: "other", ...parent }),
+            },
+         }),
+         snapshot({
+            persistLeg: "v2",
+            sources: {
+               [ID]: source({
+                  name: "base",
+                  textAddress: TEXT,
+                  dependsOn: [edge],
+                  ...extra,
+               }),
+               [other]: source({ name: "other", textAddress: TEXT, ...parent }),
+            },
+         }),
+         { flip: true },
+      );
+   };
+
+   it("expects an edge the candidate adds to the parent its query reads", () => {
+      const rows = added("other@<pkg>/m.malloy", { inputName: "other" });
+      expect(classes(rows).sort()).toEqual([
+         "F1_address_scheme_changed",
+         "F1_address_scheme_changed",
+         "F2_parent_edge_added",
+      ]);
+      expect(onlyExpected(rows)).toBe(true);
+      // A persisted .sql() parent too, before the class it takes without the flip.
+      const sql = added(
+         "other@<pkg>/m.malloy",
+         { inputName: "other" },
+         { sqlSelect: true },
+      );
+      expect(classes(sql)).toContain("F2_parent_edge_added");
+      expect(onlyExpected(sql)).toBe(true);
+   });
+
+   it("refuses an added edge to a source its query does not read, or to itself", () => {
+      for (const rows of [
+         added("other@<pkg>/m.malloy", {}),
+         added("other@<pkg>/m.malloy", { inputName: "elsewhere" }),
+         added(ID, { inputName: "base" }),
+      ]) {
+         expect(classes(rows)).toContain("unexpected");
+         expect(classes(rows)).not.toContain("F2_parent_edge_added");
+      }
+   });
+
+   it("still refuses an edge the candidate loses", () => {
+      const other = "other@<pkg>/m.malloy";
+      const rows = diffAny(
+         snapshot({
+            persistLeg: "v2",
+            sources: {
+               [ID]: source({ name: "base", dependsOn: [other] }),
+               [other]: source({ name: "other" }),
+            },
+         }),
+         snapshot({
+            persistLeg: "v2",
+            sources: {
+               [ID]: source({ name: "base", textAddress: TEXT }),
+               [other]: source({ name: "other", textAddress: TEXT }),
+            },
+         }),
+         { flip: true },
+      );
+      expect(classes(rows)).toContain("unexpected");
+   });
+
+   const OLD = "pkg__m__other__p11111111";
+   const OWN = "pkg__m__base__p22222222";
+   /**
+    * Two sources at one base address, `other` naming the shared table; on
+    * the candidate `base` moves to `moved`, `other` to its own fields.
+    */
+   const split = (candidateOther: Partial<SnapshotSource>, moved = OWN) => {
+      const other = "other@<pkg>/m.malloy";
+      return diffAny(
+         snapshot({
+            persistLeg: "v2",
+            sources: {
+               [ID]: source({ name: "base", tableName: OLD }),
+               [other]: source({ name: "other", tableName: OLD }),
+            },
+         }),
+         snapshot({
+            persistLeg: "v2",
+            sources: {
+               [ID]: source({
+                  name: "base",
+                  textAddress: TEXT,
+                  tableName: moved,
+               }),
+               [other]: source({
+                  name: "other",
+                  tableName: OLD,
+                  ...candidateOther,
+               }),
+            },
+         }),
+         { flip: true },
+      );
+   };
+   const APART = { textAddress: "c".repeat(64) };
+
+   it("expects a split source's own readable name, with a sharer keeping the old one", () => {
+      const rows = split(APART);
+      expect(classes(rows).sort()).toEqual([
+         "F1_address_scheme_changed",
+         "F1_address_scheme_changed",
+         "F3_shared_address_split",
+      ]);
+      expect(onlyExpected(rows)).toBe(true);
+   });
+
+   it("refuses a table name that moves while the address is still shared", () => {
+      const rows = split({ textAddress: TEXT });
+      expect(classes(rows)).toContain("unexpected");
+      expect(classes(rows)).not.toContain("F3_shared_address_split");
+   });
+
+   it("refuses a move to any name but the source's own readable one", () => {
+      for (const moved of [
+         "pkg__m__other__p33333333",
+         "author_table",
+         "pkg__m__base_x__p22222222",
+         "pkg__m__x_base__p22222222",
+      ]) {
+         const rows = split(APART, moved);
+         expect([moved, classes(rows)]).toContainEqual(
+            expect.arrayContaining(["unexpected"]),
+         );
+         expect(classes(rows)).not.toContain("F3_shared_address_split");
+      }
+   });
+
+   it("refuses a move when no sharer keeps the old name", () => {
+      for (const other of [
+         { ...APART, tableName: "pkg__m__other__p44444444" },
+         { ...APART, tableName: undefined },
+      ]) {
+         const rows = split(other);
+         expect(classes(rows)).not.toContain("F3_shared_address_split");
+         expect(classes(rows)).toContain("unexpected");
+      }
+   });
+
+   it("refuses a table name that moves with no address shared on the base", () => {
+      const rows = flip({ textAddress: TEXT, tableName: "t2" });
+      expect(classes(rows)).toContain("unexpected");
+      expect(classes(rows)).not.toContain("F3_shared_address_split");
+   });
+
+   it("is not claimed without the flip's comparison", () => {
+      const rows = diffAny(
+         snapshot({ persistLeg: "v2" }),
+         snapshot({
+            persistLeg: "v2",
+            sources: {
+               [ID]: source({ name: "base", sourceEntityId: TEXT }),
+            },
+         }),
+      );
+      expect(classes(rows)).toEqual(["unexpected"]);
    });
 });

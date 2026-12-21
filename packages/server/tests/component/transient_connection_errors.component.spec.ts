@@ -10,9 +10,11 @@
  *
  * - a refresh (`?reload=true`) that cannot read an upstream keeps the stored
  *   tables built from it, never answering their sources live (a query fails
- *   with the database's own error while it is full), says so
- *   (`upstream_unread`), and reads the upstream again in the background, so
- *   a column change made meanwhile stops them once the database answers.
+ *   with the database's own error while it is full), and reports the failed
+ *   reload as stale. A column change made meanwhile leaves the stored tables
+ *   serving within their bound once the database answers (docs/inputs.md,
+ *   §5; since 0.25.0 a changed upstream no longer sends them live), until a
+ *   reload reads the change, moves the address and answers live.
  * - a version rebound from the store while the database is full keeps
  *   serving, from the tables the store names (not live); a transient error
  *   that stops the rebind outright leaves the version serving its previous
@@ -33,13 +35,13 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import { Client } from "pg";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { Environment } from "../../src/service/environment";
-import { packageLoadProblems } from "../../src/service/environment_store";
-import { parsePackageName, VersionRef } from "../../src/service/identity";
-import { QueryPrivileges } from "../../src/service/model_query_request";
-import type { Package } from "../../src/service/package";
-import { setTransientRetryPolicyForTesting } from "../../src/service/transient_retry";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { Environment } from "../../src/service/environment/environment";
+import { packageLoadProblems } from "../../src/service/server_root/environment_store";
+import { parsePackageName, VersionRef } from "../../src/service/core/identity";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
+import type { Package } from "../../src/service/package/package";
+import { setTransientRetryPolicyForTesting } from "../../src/service/package/transient_retry";
 import type { ManifestEntry } from "../../src/storage/DatabaseInterface";
 import type { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
 import { freshLoadPool } from "../../src/test_helpers/conformance/package_runner";
@@ -67,7 +69,33 @@ class Hogs {
 
    constructor(private readonly url: string) {}
 
-   async holdAll(): Promise<void> {
+   /**
+    * With `serverHoldsNone`, no other client holds a session anywhere on the
+    * Postgres server first, so the refusal holds until {@link release}: a
+    * backend closed before the hold (this server's at idle 0, or a one-shot
+    * client's in another database, such as an earlier spec's) can still be
+    * exiting, and `max_connections` counts the whole server, so its slot
+    * would free after the database refused a hog.
+    */
+   async holdAll({ serverHoldsNone = false } = {}): Promise<void> {
+      if (serverHoldsNone) {
+         const probe = new Client({ connectionString: this.url });
+         probe.on("error", () => undefined);
+         await probe.connect();
+         this.clients.push(probe);
+         let others = "";
+         await eventually(
+            () =>
+               `every other session on the server has exited (still open: ${others})`,
+            async () => {
+               const { rows } = await probe.query(
+                  "SELECT pid, datname, application_name, state FROM pg_stat_activity WHERE backend_type = 'client backend' AND pid <> pg_backend_pid()",
+               );
+               others = JSON.stringify(rows);
+               return rows.length === 0;
+            },
+         );
+      }
       for (let i = 0; i < 200; i++) {
          const client = new Client({ connectionString: this.url });
          client.on("error", () => undefined);
@@ -94,15 +122,31 @@ class Hogs {
    }
 }
 
-/** Poll `check` until it holds, or fail after `ms`. */
+/**
+ * Poll `check` until it holds, or fail after `ms`. A check that throws counts
+ * as not holding, and the last error it threw is in the failure's message.
+ */
 async function eventually(
-   what: string,
+   what: string | (() => string),
    check: () => boolean | Promise<boolean>,
    ms = 30_000,
 ): Promise<void> {
    const deadline = Date.now() + ms;
-   while (!(await check())) {
-      if (Date.now() > deadline) throw new Error(`never: ${what}`);
+   let lastError: unknown;
+   for (;;) {
+      try {
+         if (await check()) return;
+      } catch (error) {
+         lastError = error;
+      }
+      if (Date.now() > deadline) {
+         const why =
+            lastError === undefined
+               ? ""
+               : ` (last error: ${lastError instanceof Error ? lastError.message : String(lastError)})`;
+         const said = typeof what === "string" ? what : what();
+         throw new Error(`never: ${said}${why}`);
+      }
       await new Promise((resolve) => setTimeout(resolve, 100));
    }
 }
@@ -138,7 +182,6 @@ describe.skipIf(!POSTGRES_URL)(
       let reloadError = "";
       let during = "";
       let stale = "";
-      let kept: string[] = [];
       let problems: ReturnType<typeof packageLoadProblems> = [];
 
       beforeAll(async () => {
@@ -161,7 +204,7 @@ describe.skipIf(!POSTGRES_URL)(
             kind: "materialized",
          });
 
-         await hogs.holdAll();
+         await hogs.holdAll({ serverHoldsNone: true });
          try {
             await pg.reload();
          } catch (error) {
@@ -172,7 +215,6 @@ describe.skipIf(!POSTGRES_URL)(
             (error: Error) => error.message,
          );
          stale = pg.env.getStaleCompileErrors().get("pkg")?.message ?? "";
-         kept = (await currentPackage()).keptUnreadSources();
          problems = packageLoadProblems("e1", pg.env);
       }, 300_000);
 
@@ -181,9 +223,6 @@ describe.skipIf(!POSTGRES_URL)(
          await pg?.close();
          setTransientRetryPolicyForTesting(undefined);
       });
-
-      const currentPackage = () =>
-         pg.env.getPackage(parsePackageName("pkg"), false);
 
       it("ran the database out of sessions, and the reload failed on it", () => {
          expect(hogs.refusal).toContain("too many clients");
@@ -196,51 +235,50 @@ describe.skipIf(!POSTGRES_URL)(
          expect(during).toContain(NO_FREE_SESSION);
       });
 
-      it("says the upstream is unread, not changed, and that deals keep serving", () => {
-         expect(kept).toEqual(["deals"]);
-         expect(stale).toContain(
-            "Upstream table public.deals could not be read (upstream_unread)",
-         );
-         expect(stale).toContain("deals keep serving their stored tables");
-         expect(stale).not.toContain("changed since the last build, so");
-         // One /status entry for the package: stale, and transient, naming
-         // the source kept serving and why its upstream was not read.
+      it("reports the failed reload as stale, with its error alone, and never as transient for the unread upstream", () => {
+         expect(stale).toContain(NO_FREE_SESSION);
+         expect(stale).not.toContain("could not be read");
+         // One /status entry for the package: stale, as a failed reload is;
+         // the package serves, so it is not reported transient.
          expect(problems).toEqual([
-            expect.objectContaining({
-               package: "pkg",
-               stale: true,
-               transient: true,
-               sources: ["deals"],
-               // Waiting for a session: the broker's deadline, or the
-               // read's own shorter one, whichever ends first.
-               lastError: expect.stringMatching(
-                  /has no free database session|catalog read timed out/,
-               ),
-            }),
+            expect.objectContaining({ package: "pkg", stale: true }),
          ]);
+         expect(problems[0]).not.toHaveProperty("transient");
+         expect(problems[0]).not.toHaveProperty("sources");
       });
 
-      it("reads the upstream again once the database answers, and stops serving a table whose upstream changed", async () => {
-         // A column change made while the database was full, which only a
-         // read once it answers can see.
+      it("keeps serving a table whose upstream changed once the database answers", async () => {
+         // A column change made while the database was full.
          await hogs.run(
             "ALTER TABLE deals ALTER COLUMN amt TYPE numeric(12,2)",
          );
          await hogs.run("INSERT INTO deals VALUES ('d4', 40)");
          await hogs.release();
-         const pkg = await currentPackage();
-         await eventually(
-            "the background read finds deals' upstream",
-            () => pkg.keptUnreadSources().length === 0,
-         );
-         const live = await pg.ask("m.malloy", Q("deals_live"));
-         expect(live.rows).toEqual([{ n: "4", total_text: "100.00" }]);
+         // The session broker refuses until its cool-down after the
+         // refused login ends.
+         let live: Awaited<ReturnType<typeof pg.ask>> | undefined;
+         await eventually("the database answers a query again", async () => {
+            live = await pg.ask("m.malloy", Q("deals_live"));
+            return true;
+         });
+         expect(live?.rows).toEqual([{ n: "4", total_text: "100.00" }]);
+         // Within its bound the stored table answers, as built (docs/inputs.md,
+         // §5): the upstream changed, but that no longer sends deals live.
          const after = await pg.ask("m.malloy", Q("deals"));
-         expect(after.kind).toBe("live");
-         expect(after.rows).toEqual(live.rows);
+         expect(after.kind).toBe("materialized");
+         expect(after.rows).toEqual([{ n: "3", total_text: "60" }]);
          expect(
             packageLoadProblems("e1", pg.env).filter((p) => p.transient),
          ).toEqual([]);
+
+         // A reload once the database answers reads the retyped column: it
+         // compiles, clears the stale report, and moves deals' address, so
+         // deals answers live until a run builds its new table.
+         await pg.reload();
+         expect(pg.env.getStaleCompileErrors().get("pkg")).toBeUndefined();
+         const reloaded = await pg.ask("m.malloy", Q("deals"));
+         expect(reloaded.kind).toBe("live");
+         expect(reloaded.rows).toEqual([{ n: "4", total_text: "100.00" }]);
       });
    },
 );

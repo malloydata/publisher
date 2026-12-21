@@ -5,7 +5,7 @@
 
 /**
  * The materialization summary over the real stack: the digest on each
- * package's `GET /api/v0/status` entry (inline fields on and off), the rows
+ * package's `GET /api/v0/status` entry, the rows
  * on a reload's response, and the rows a package-scope compile answers. The
  * rows themselves are unit-tested beside `materialization_summary.ts`.
  */
@@ -54,69 +54,66 @@ async function statusEntry(
       ?.packages?.find((p) => p.name === name);
 }
 
-for (const inline of ["on", "off"]) {
-   describe(`the materialization digest on /status (inline fields ${inline})`, () => {
-      let server: SpawnedServer;
-      const cleanups: (() => void)[] = [];
+describe("the materialization digest on /status", () => {
+   let server: SpawnedServer;
+   const cleanups: (() => void)[] = [];
 
-      beforeAll(async () => {
-         const persisted = writeSourcePackage("persisted", {
-            "orders.malloy": MODEL,
-         });
-         const plain = writeSourcePackage("plain");
-         cleanups.push(persisted.cleanup, plain.cleanup);
-         server = await spawnServer({
-            env: { PUBLISHER_PACKAGE_INLINE_FIELDS: inline },
-            config: {
-               frozenConfig: false,
-               environments: [
-                  {
-                     name: ENV,
-                     packages: [
-                        { name: "persisted", location: persisted.dir },
-                        { name: "plain", location: plain.dir },
-                     ],
-                     connections: [],
-                  },
-               ],
-            },
-         });
-         await server.waitUntilServing();
+   beforeAll(async () => {
+      const persisted = writeSourcePackage("persisted", {
+         "orders.malloy": MODEL,
       });
-
-      afterAll(async () => {
-         await server?.stop();
-         for (const cleanup of cleanups) cleanup();
-      });
-
-      it("counts a materializing package's items by state, and lists what is not served", async () => {
-         const entry = await statusEntry(server, "persisted");
-         expect(entry?.materializationDigest).toMatchObject({
-            counts: {
-               bound: 0,
-               awaiting_build: 1,
-               not_buildable: 0,
-               refused: 0,
-               failed: 0,
-            },
-            hiddenNotServed: 0,
-            notServed: [
+      const plain = writeSourcePackage("plain");
+      cleanups.push(persisted.cleanup, plain.cleanup);
+      server = await spawnServer({
+         config: {
+            frozenConfig: false,
+            environments: [
                {
-                  name: "orders",
-                  state: "awaiting_build",
-                  serves: "after_build",
+                  name: ENV,
+                  packages: [
+                     { name: "persisted", location: persisted.dir },
+                     { name: "plain", location: plain.dir },
+                  ],
+                  connections: [],
                },
             ],
-         });
+         },
       });
+      await server.waitUntilServing();
+   });
 
-      it("leaves the digest off a package that materializes nothing", async () => {
-         const entry = await statusEntry(server, "plain");
-         expect(entry).toBeDefined();
-         expect(entry?.materializationDigest).toBeUndefined();
+   afterAll(async () => {
+      await server?.stop();
+      for (const cleanup of cleanups) cleanup();
+   });
+
+   it("counts a materializing package's items by state, and lists what is not served", async () => {
+      const entry = await statusEntry(server, "persisted");
+      expect(entry?.materializationDigest).toMatchObject({
+         counts: {
+            bound: 0,
+            awaiting_build: 1,
+            not_buildable: 0,
+            refused: 0,
+            failed: 0,
+         },
+         hiddenNotServed: 0,
+         notServed: [
+            {
+               name: "orders",
+               state: "awaiting_build",
+               serves: "after_build",
+            },
+         ],
       });
    });
-}
+
+   it("leaves the digest off a package that materializes nothing", async () => {
+      const entry = await statusEntry(server, "plain");
+      expect(entry).toBeDefined();
+      expect(entry?.materializationDigest).toBeUndefined();
+   });
+});
 
 describe("the materialization summary on reload and compile", () => {
    let server: SpawnedServer;

@@ -4,7 +4,7 @@
 /**
  * A database rollup over a database `#(materialize)` base builds from the
  * base's stored table when the run holds it, rather than from the warehouse,
- * and stores the same rows, as one over a `#@ persist` base does
+ * and stores the same rows, as one over a `#(materialize)` base does
  * (materialization_rollup_over_stored_base.component.spec.ts). End to end
  * through a real Environment and MaterializationService on DuckDB:
  *
@@ -28,6 +28,7 @@
  */
 
 import { DuckDBConnection as MalloyDuckDBConnection } from "@malloydata/db-duckdb";
+import { spyOnDuckDB } from "../../src/test_helpers/duckdb_prototype_spy";
 import {
    afterEach,
    beforeEach,
@@ -39,17 +40,17 @@ import {
 } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { Environment } from "../../src/service/environment/environment";
+import { parsePackageName } from "../../src/service/core/identity";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
-import { QueryPrivileges } from "../../src/service/model_query_request";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
 import type {
    Materialization,
    ResourceRepository,
 } from "../../src/storage/DatabaseInterface";
 import { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
-import { __setPackageLoadPoolForTests } from "../../src/package_load/package_load_pool";
+import { __setPackageLoadPoolForTests } from "../../src/service/package/load/package_load_pool";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
 import {
@@ -163,10 +164,7 @@ describe("a database rollup over a database #(materialize) base", () => {
       ));
       statements = [];
       const runSQL = MalloyDuckDBConnection.prototype.runSQL;
-      spy = spyOn(
-         MalloyDuckDBConnection.prototype,
-         "runSQL",
-      ).mockImplementation(function (
+      spy = spyOnDuckDB("runSQL").mockImplementation(function (
          this: MalloyDuckDBConnection,
          sql: string,
          ...rest: unknown[]
@@ -488,7 +486,7 @@ describe("a database rollup over a database #(materialize) base", () => {
       // stores neither, so its re-rooted copy cannot rename `mark` and does
       // not compile. Its rollup is refused at plan (upstream_table_unusable)
       // and answered live, never built from the warehouse, while the
-      // `#@ persist` and the other `#(materialize)` rollups still read their
+      // `#(materialize)` and the other `#(materialize)` rollups still read their
       // bases' tables.
       await setUp(`##! experimental.persistence
 source: raw is ${RAW}
@@ -571,19 +569,21 @@ source: clipped is raw extend {
    });
 
    describe("with freshness", () => {
-      it("rebuilds a carried base of unknown age for a windowed rollup, builds the rollup from it, and serves it", async () => {
+      // A rollup over a stored base follows its window: a window of the
+      // rollup's own fails the load (freshness-key-on-follower).
+      it("rebuilds a carried base of unknown age for the rollup that follows its window, builds the rollup from it, and serves it", async () => {
          const windowed = ' freshness.window="1h"';
-         await setUp(modelOf("cat", windowed));
+         await setUp(modelOf("cat", "", windowed));
          const first = await build();
          expect(rollupOf(first, "orders").upstreamReuse).toBe("reused");
          // An entry an earlier release committed carries no anchor.
          expect(entryOf(first, "orders").dataAsOf).toBeDefined();
          await withoutAnchor(first, "orders");
-         await rewrite(modelOf("sub", windowed));
+         await rewrite(modelOf("sub", "", windowed));
          const started = Date.now();
          const second = await build();
-         // The rollup's edge to its base: a table of unknown age is rebuilt,
-         // not carried, and the rollup reads the rebuilt table.
+         // A windowed base of unknown age is rebuilt, not carried, and the
+         // rollup reads the rebuilt table.
          const rollup = rollupOf(second, "orders");
          expect(rollup.upstreamReuse).toBe("reused");
          expect(createdBy(rollup.physicalTableName)).not.toContain(RAW_MARK);
@@ -593,19 +593,18 @@ source: clipped is raw extend {
          await expectBySubFromRollup(second);
       });
 
-      it("rebuilds a carried base older than a rollup's narrower window, and builds the rollup from it", async () => {
-         const base = ' freshness.window="1h"';
+      it("rebuilds a carried base past its window, and builds the rollup that follows it from it", async () => {
          // Wide enough that the rebuilt rollup is still fresh when the
          // query below runs on a loaded runner; the wait outlasts it.
-         const rollupWindow = ' freshness.window="8s"';
-         await setUp(modelOf("cat", rollupWindow, base));
+         const base = ' freshness.window="8s"';
+         await setUp(modelOf("cat", "", base));
          const first = await build();
          const baseAnchor = entryOf(first, "orders").dataAsOf!;
          await until(baseAnchor, 8500);
-         await rewrite(modelOf("sub", rollupWindow, base));
+         await rewrite(modelOf("sub", "", base));
          const started = Date.now();
          const second = await build();
-         // Past the rollup's window, so rebuilt for it.
+         // Past its window, so rebuilt, and the rollup built from it.
          expect(
             Date.parse(entryOf(second, "orders").dataAsOf!),
          ).toBeGreaterThanOrEqual(started - 1000);
@@ -615,12 +614,12 @@ source: clipped is raw extend {
          await expectBySubFromRollup(second);
       });
 
-      it("builds a windowed rollup from a carried base inside its window, anchored at the base", async () => {
+      it("builds the rollup from a carried base inside its window, anchored at the base", async () => {
          const windowed = ' freshness.window="1h"';
-         await setUp(modelOf("cat", windowed, windowed));
+         await setUp(modelOf("cat", "", windowed));
          const first = await build();
          const baseAnchor = entryOf(first, "orders").dataAsOf!;
-         await rewrite(modelOf("sub", windowed, windowed));
+         await rewrite(modelOf("sub", "", windowed));
          const second = await build();
          const rollup = rollupOf(second, "orders");
          expect(rollup.upstreamReuse).toBe("reused");
@@ -641,6 +640,7 @@ source: clipped is raw extend {
                   sourceEntityId: rollup.sourceEntityId,
                   materializedTableId: "host-rollup",
                   physicalTableName: `host_rollup_${Math.random().toString(36).slice(2, 8)}`,
+                  generation: 1,
                   realization: "COPY",
                },
             ],

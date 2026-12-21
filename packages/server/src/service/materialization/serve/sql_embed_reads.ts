@@ -22,7 +22,7 @@
  */
 
 import type { ModelDef } from "@malloydata/malloy";
-import { labelOf, sqlSelectsWithin } from "../../governance/ir/sql_embeds";
+import { labelOf, sqlSelectsWithin } from "../../model/ir/sql_embeds";
 import { reachableSourceIDs } from "../text/source_map";
 
 /** One `.sql()` whose text embeds stored sources. */

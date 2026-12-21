@@ -4,6 +4,7 @@
 import { describe, expect, it } from "bun:test";
 import type { ManifestEntry } from "../materialization/domain/types";
 import { pinnedExtractEntries, withPinnedExtracts } from "./extract_pin";
+import { makeSnapshot, pin } from "../materialization/domain/binding";
 import {
    agedStatuses,
    ExtractStatusCache,
@@ -70,10 +71,10 @@ describe("an extract status cache", () => {
       h.bind([
          {
             physicalTableName: "orders__x0123456789abcdef__g1",
+            generation: 2,
             extract: {
                target: "credible.orders",
                address: BOUND.address,
-               generation: 2,
                snapshot: 5,
             },
          } as ManifestEntry,
@@ -89,6 +90,30 @@ describe("an extract status cache", () => {
                "the bound manifest names generation 2, not yet verified on this replica",
          },
       ]);
+   });
+
+   it("reads again when only an entry's top-level generation changes", async () => {
+      const h = harness();
+      const entry = (generation: number) =>
+         ({
+            physicalTableName: "orders__x0123456789abcdef__g1",
+            generation,
+            extract: {
+               target: "credible.orders",
+               address: BOUND.address,
+               snapshot: 3,
+            },
+         }) as ManifestEntry;
+      h.bind([entry(1)]);
+      h.cache.now();
+      h.pending[0].resolve([BOUND] as never);
+      await sleep(1);
+      expect(h.cache.now()).toEqual([BOUND]);
+      // The top-level field alone moves: the state is read again, not answered from the read before.
+      h.bind([entry(2)]);
+      const now = h.cache.now();
+      expect(h.pending).toHaveLength(2);
+      expect(now).not.toEqual([BOUND]);
    });
 
    it("abandons a read at its bound, and starts none beside it until it settles or its ceiling passes", async () => {
@@ -203,9 +228,17 @@ describe("a background status read a query starts", () => {
          },
          { staleMs: 5, timeoutMs: 20, abandonMs: 40 },
       );
-      await withPinnedExtracts([{} as ManifestEntry], async () => {
-         cache.now();
-      });
+      await withPinnedExtracts(
+         pin(
+            makeSnapshot([], {}, undefined, undefined, undefined, [
+               {} as ManifestEntry,
+            ]),
+            new Date(),
+         ),
+         async () => {
+            cache.now();
+         },
+      );
       expect(pinnedAtRead).toEqual([undefined]);
    });
 });

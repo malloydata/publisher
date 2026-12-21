@@ -18,8 +18,8 @@
 
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { components } from "../../../api";
-import type { FederatedSourceType } from "../../dialects";
-import type { QueryMetadata } from "../../query_metadata";
+import type { FederatedSourceType } from "../../connections/types";
+import type { QueryMetadata } from "../../connections/query_metadata";
 import type { BuildReadCost } from "./build_read_cost";
 import {
    postgresNumericColumns,
@@ -190,10 +190,9 @@ const PASSTHROUGH_BUILDS: Readonly<
          ),
       keepsWarehouseTypes: true,
    },
-   // An extract origin only (no `storage=` build reads it): read as written.
+   // An extract origin only: read as written.
    mysql: {
       prepareRead: readAsWritten,
-      windowRows: false,
    },
 });
 

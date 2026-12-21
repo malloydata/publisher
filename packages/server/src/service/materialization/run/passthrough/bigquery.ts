@@ -38,8 +38,8 @@ import type { components } from "../../../../api";
 import { logger } from "../../../../logger";
 import { recordAttributionSkipped } from "../run_telemetry";
 import { BilledReadNotCapturedError } from "../billed_read_error";
-import { escapeSQL } from "../../../duckdb_session_setup";
-import type { QueryMetadata } from "../../../query_metadata";
+import { escapeSQL } from "../../../duckdb/duckdb_session_setup";
+import type { QueryMetadata } from "../../../connections/query_metadata";
 import {
    bigQueryReadCost,
    resultRows,
@@ -47,7 +47,7 @@ import {
    type BuildReadCost,
 } from "../build_read_cost";
 import { BIGQUERY_COST_COLUMNS } from "../warehouse_sql";
-import { runSQLBounded } from "../../../bounded_sql";
+import { runSQLBounded } from "../../../core/bounded_sql";
 
 type ApiConnection = components["schemas"]["Connection"];
 

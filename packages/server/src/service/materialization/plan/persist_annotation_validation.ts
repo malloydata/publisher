@@ -17,9 +17,9 @@ import {
    codedLine,
    sigilLineOpens,
    PERSIST_INVALID_CODE,
-} from "../../annotation_reader";
+} from "../../core/annotations/annotation_reader";
 import type { Annotations } from "@malloydata/malloy";
-import { hasEnvReference, routeReadsEnv } from "../../motly";
+import { hasEnvReference, routeReadsEnv } from "../../core/annotations/motly";
 import { isPlainNamePath, tableNameProblem } from "../domain/table_name";
 import {
    EMPTY_STORAGE_REASON,
@@ -50,8 +50,6 @@ const UNQUOTED_NAME_PATTERN = /(?<![.\w])name\s*=\s*(?!["'])/;
 // backslash), and matches the value the tag parser reads once unescaped.
 const QUOTED_NAME_VALUE_PATTERN =
    /(?<![.\w])name\s*=\s*(["'])((?:\\.|(?!\1)[^\\])*)\1/g;
-
-/** One `#@ persist name=` mistake: its load-failure line, and an unsafe value. */
 
 /**
  * The `#@ persist name=<value>` annotations of one model whose name is

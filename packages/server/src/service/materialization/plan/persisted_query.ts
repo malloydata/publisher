@@ -21,39 +21,43 @@
  * persisted views'.
  */
 
-import { mkSourceID } from "../../source_identity";
+import { mkSourceID } from "../../core/source_identity";
 import { Annotations } from "@malloydata/malloy";
 import {
    byCodepoint,
    sigilLineOpens,
    PERSIST_QUERY_INVALID_CODE,
    PERSIST_QUERY_UNPARSEABLE_CODE,
-   MATERIALIZE_QUERY_NOT_BUILT_CODE,
    persistAnnotationFindings,
+   persistRetired,
    persistKeysRetiredFindings,
    routeOfNote,
    type PackageAnnotationFinding,
-   type RefusalKey,
-} from "../../annotation_reader";
-import { ownLevelNotes, type AnnotationNote } from "../../annotations";
-import { declares, readNotes, readNotesIfAny } from "./declaration";
+} from "../../core/annotations/annotation_reader";
+import {
+   ownLevelNotes,
+   type AnnotationNote,
+} from "../../core/annotations/annotations";
+import {
+   declares,
+   persistNoteAt,
+   readNotes,
+   readNotesIfAny,
+} from "./declaration";
+import { spellingText } from "./refusal";
 import { persistDeclarationProblems } from "./persist_annotation_validation";
 import {
    bothSpellingsProblem,
    INCREMENTAL_KEYS,
-   materializeNotes,
+   materializeRouteNotes,
    readMaterializeResult,
    type ResultProblem,
 } from "./materialize_result";
-
-/** The package warning for a persisted query that is not built, or not served. */
-export const PERSIST_QUERY_NOT_BUILT = "persist-query-not-built";
 
 /** A named query a model file declares with `#@ persist` on its own statement. */
 export interface DeclaredPersistQuery {
    /** The query's name in its declaring file. */
    name: string;
-   /** The declaring file's URL. */
    declaringURL: string;
    /** The compiled `NamedQueryDef`. */
    def: NamedQueryLike;
@@ -68,11 +72,6 @@ export interface DeclaredPersistQuery {
    spelling?: "materialize";
    /** Why a `#(materialize)` declaration is invalid. */
    materializeProblems?: ResultProblem[];
-}
-
-/** How a declaration is spelled in a message. */
-export function spellingText(spelling: "materialize" | undefined): string {
-   return spelling === "materialize" ? "#(materialize)" : "#@ persist";
 }
 
 /**
@@ -112,10 +111,11 @@ interface NamedQueryLike {
 
 /**
  * The named queries in a compiled model whose own statement declares
- * `#@ persist` or `#(materialize)`, the `#@` line read as Malloy reads it (presence, any spelling a parser
- * accepts, an `@env.` line included). With `declaredHere`, only those whose
- * declaring file it admits; every query is listed once, under the name its
- * declaring file gives it. Fail-open: an unreadable entry is skipped.
+ * `#@ persist` or `#(materialize)`, the `#@` line read as Malloy reads it
+ * (presence, any spelling a parser accepts, an `@env.` line included). With
+ * `declaredHere`, only those whose declaring file it admits; every query is
+ * listed once, under the name its declaring file gives it. Fail-open: an
+ * unreadable entry is skipped.
  */
 export function declaredPersistQueries(
    modelDef: unknown,
@@ -133,7 +133,7 @@ export function declaredPersistQueries(
       const name = typeof def.name === "string" ? def.name : key;
       const own = ownLevelNotes(def.annotations);
       const notes = own.filter((n) => routeOfNote(n.text) === "@");
-      const materialize = materializeNotes(own);
+      const materialize = materializeRouteNotes(own);
       if (notes.length === 0 && materialize.length === 0) continue;
       // A `#@ persist` line that does not parse is an invalid declaration,
       // reported by the planner, never dropped silently.
@@ -202,8 +202,9 @@ export function persistQueryKeyFindings(
    // A line that does not parse has no keys to read; the planner reports it.
    // A `#(materialize)` declaration's keys are among its problems.
    if (query.unparseable !== undefined || query.spelling) return [];
+   let findings: PackageAnnotationFinding[];
    try {
-      return persistAnnotationFindings(
+      findings = persistAnnotationFindings(
          new Annotations({ blockNotes: query.notes }),
          query.name,
          model,
@@ -212,6 +213,21 @@ export function persistQueryKeyFindings(
    } catch {
       return [];
    }
+   // Its positive `#@ persist`, which fails the load, unless a key on the line
+   // already fails it (persist-retired-key).
+   if (
+      findings.length === 0 &&
+      readNotesIfAny(query.notes, "@")?.has("persist")
+   ) {
+      const finding = persistRetired("query", persistNoteAt(query.notes));
+      findings.push({
+         ...finding,
+         message: `#@ persist query "${query.name}": ${finding.message}`,
+         subject: query.name,
+         model,
+      });
+   }
+   return findings;
 }
 
 /**
@@ -283,44 +299,4 @@ export function persistQueryInvalidFindings(
       subject: query.name,
       model,
    }));
-}
-
-/** The workaround a not-built persisted query's warning names. */
-function workaround(name: string, spelling?: "materialize"): string {
-   return (
-      `To store its result, persist a source over it instead ` +
-      `(\`${spellingText(spelling)}\` on \`source: ${name}_result is ${name}\`) and query ` +
-      `that source.`
-   );
-}
-
-/**
- * A persisted query that is not built, as a package finding (unservable: the
- * query is answered live) carrying its refusal record. `reason` says why;
- * absent, the feature is off.
- */
-export function persistQueryNotBuiltFinding(
-   name: string,
-   model: string,
-   refused: RefusalKey,
-   reason?: string,
-   spelling?: "materialize",
-   /** What answers it, in place of "live" (`so the query is answered live`). */
-   answered = "so the query is answered live",
-): PackageAnnotationFinding {
-   const on = `${spellingText(spelling)} on query "${name}"`;
-   return {
-      route: spelling ?? "@",
-      outcome: "unservable",
-      code: spelling
-         ? MATERIALIZE_QUERY_NOT_BUILT_CODE
-         : PERSIST_QUERY_NOT_BUILT,
-      message:
-         reason === undefined
-            ? `${on} is not built, ${answered}. ${workaround(name, spelling)}`
-            : `${on} is not built, ${answered}: ${reason}. ${workaround(name, spelling)}`,
-      subject: name,
-      model,
-      refused,
-   };
 }

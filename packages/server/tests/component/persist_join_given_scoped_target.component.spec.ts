@@ -5,7 +5,7 @@
  * The per-user visibility idiom on the database tier, on DuckDB (the
  * component form of hammer partitioned-mz/07): `opps` is scoped to the
  * caller's org and joins `grants`, a source scoped to the caller's org AND
- * user. Both are `#@ persist` sources stored in the warehouse, each one table
+ * user. Both are `#(materialize)` sources stored in the warehouse, each one table
  * holding every caller's rows: neither build applies an extend-block `where:`,
  * and `opps`'s join is not in its build.
  *
@@ -16,7 +16,7 @@
  * get different answers from the same two tables.
  *
  * So is every other read-time position of a given that admitGivenPositions
- * classifies `reads_given` (persist_dynamic_terms.ts), with `#@ persist` and
+ * classifies `reads_given` (persist_dynamic_terms.ts), with `#(materialize)` and
  * with `#(materialize)`: a given in the join's `on:`, a target refined inline,
  * a target that is not materialized, a dimension that reads a given. None is
  * in a stored table; each is kept as written and evaluated per caller.
@@ -25,12 +25,12 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { Environment } from "../../src/service/environment/environment";
+import { parsePackageName } from "../../src/service/core/identity";
 import type { MaterializationService } from "../../src/service/materialization/run/materialization_service";
-import { QueryPrivileges } from "../../src/service/model_query_request";
-import { __setPackageLoadPoolForTests } from "../../src/package_load/package_load_pool";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
+import { __setPackageLoadPoolForTests } from "../../src/service/package/load/package_load_pool";
 import type {
    Materialization,
    ResourceRepository,

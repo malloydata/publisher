@@ -194,6 +194,77 @@ entry's environment and package (the causes stay on `/status`), while anything i
 where plain `/health/readiness` stays `200` once the server is ready
 ([readiness probes](configuration.md#readiness-probes)).
 
+### A load that runs out of time
+
+One deadline bounds each package load, `PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS` (by default twice
+`PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS`, 4 minutes), until the package is committed. A request load (a
+publish, a dry run, a reload, an MCP `reload_package`) counts from the request's arrival, so the fetch
+of the package's location and the waits for the package's lock and for a package-load worker count
+against it. A load nobody waits on (a boot load, a watch-mode recompile, a background retry, a
+manifest bind's recompile) counts from when a package-load worker takes its job, so a boot whose
+packages queue behind one worker loads every one of them however deep the queue. Until a worker takes
+its job, such a load's fetch and lock wait are not bounded. A rebind that compiles nothing (a manifest
+naming the tables the models already compile over, with other schemas or freshness) takes no worker,
+so it counts from its own start. The first load of a published version is the exception: every request and query
+needing that version shares it, and it counts from its own start, so restoring its files and its waits
+for the files lock and for a worker count against it. A request that runs out of time waiting on it
+answers 504 and stops waiting; the shared load keeps its own deadline and, if it finishes, serves later
+requests. So is the copy a manifest bind loads beside the one served (a bind naming another contract
+location): it counts from its own start, and when it runs out of time the bind answers 504, the copy
+served keeps serving, and the version's manifest and contract location are put back.
+Either way it covers the compile and its schema reads, and the work after it.
+Separately, a compile still running at twice `PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS` has its worker
+stopped.
+
+At either bound the load is cancelled: the git clone is killed and an S3 request aborted, the worker
+job is taken off the queue or its worker terminated, and a cancel is sent to the database for each
+Postgres statement it sent. The cancel is an attempt: one that does not reach the database (its
+connection fails first) leaves that statement running on its session until it finishes. Nothing is
+committed, so a package that was serving keeps serving what it served before, with two exceptions,
+each of which the 504's message names. A publish of a version this server already holds with a new
+`manifestLocation` records the location before the version loads, and a load that then runs out of
+time leaves it recorded. And a published version's first load, with no stored contract, stores the
+input contract it captured before it returns, so a deadline that refuses it after that leaves the
+contract stored (it is the one the next load would capture).
+
+Some work is not cancelled, and is only no longer waited on, or still waited on:
+
+- **A GCS download** is no longer waited on, but its request runs on until it finishes: the GCS client
+  takes no cancel.
+- **A `.zip` archive's extraction** (from S3, GCS or a local path) and **a local directory's copy** run
+  to the end, and the load answers once they have finished.
+- **A published version reclaiming what a deleted predecessor of the same id owed** runs to the end
+  before the load answers.
+- **A statement on a database other than Postgres** (DuckDB, BigQuery, Snowflake and the rest) is not
+  cancelled: it runs to its end on the database. The load still answers promptly, because a schema
+  read the worker sent ends with the worker, which is terminated, and a main-thread phase stops being
+  waited on at its next phase check, so the answer can overshoot the deadline by that one step.
+
+None of these commits anything (the recorded `manifestLocation` and the stored input contract above
+are the two exceptions). Every
+load commits just before its copy serves, after its manifest bind: a reload from the location an
+unversioned package was installed from whose bind is cancelled, or runs past the deadline, puts the
+previous tree back and the previous copy serves on. If putting the tree back fails, which is logged,
+the package stops serving until the next start finishes putting it back (from `.restoring/`, see
+[local-state.md](local-state.md)). A published version's same-version publish with a new manifest
+location is the exception named above: it records the location before it binds. A bind that simply fails (a manifest that cannot be fetched or read) is not
+a cancel: the new copy installs and serves live. A request answers `504` with `reason: PACKAGE_LOAD_TIMEOUT`, and its message names the phase
+the load was in (`fetching the package`, `waiting for the package lock`, `waiting for a package-load
+worker`, `compiling`, and so on) and the setting. A boot or watch load reports the same message in
+`loadErrors`, with `codes: ["package-load-timeout"]`. That entry refuses nothing: a reload that only
+ran out of time found nothing wrong with the files, so a standalone build of the package still runs
+(a build answers 409 only after a reload that refused the files, and a timeout after one keeps that
+refusal). A publish, a reload or an MCP `reload_package`
+whose client disconnects is cancelled the same way, logged as cancelled and answered nothing. A reload
+of a package not loaded yet loads it first as a load of its own: a disconnect during that first load
+only stops the request's wait, and the first load runs on. A report write whose reload runs out of
+time puts the previous text back and reloads it under a deadline of its own, then answers the same
+`504`, so it can hold its client for up to about twice `PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS`.
+
+A package that needs longer, or a database that answers its schema reads slowly, needs a higher
+`PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS`; raise `PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS` too when the message
+says the compile ran out.
+
 ### Recovering from a fatal DuckDB error
 
 A fatal DuckDB error (an `INTERNAL` or `FATAL` error) invalidates one DuckDB instance. Publisher replaces it
@@ -325,6 +396,27 @@ and never carry a DuckDB message:
 | `duckdb_store_invalidated` | The `publisher.db` instance was invalidated by a fatal error (`fatalType`) and is being replaced. |
 | `duckdb_store_reopen_failed` | The replacement `publisher.db` instance did not open (`errorCode`); the next statement tries once more, and a second failure fails liveness (`store`). A cleanup that failed while reopening is not retried: the store is already unrecoverable. |
 
+## Process roles
+
+`role` (`PUBLISHER_ROLE`, `--role`, or `role` in the config) says what one process is, so a deployment can split
+the work across processes with different reach:
+
+- `serve` (the default) runs the main API, MCP and the Console.
+- `build` is a build host that serves no query. It runs the main API, but answers only the host-driven routes
+  listed under [Process roles](configuration.md#process-roles) and refuses every other with `403`
+  `ROLE_NOT_SERVING`. It mounts neither MCP nor the Console, so give it no MCP port to expose: a
+  `PUBLISHER_MCP_PORT` that is set is not bound, and the startup log says so. Set `adminApiEnabled: false` on a build
+  process, which withholds the admin API. A build process never holds the admin API's catalog credential: it
+  refuses to start with `PUBLISHER_ADMIN_CATALOG_DATABASE` set, whatever the admin port or `adminApiEnabled`. It still
+  holds the database writer role the environment push hands it, which its builds commit with.
+- `admin` runs only the admin API, for the process that holds the catalog credential
+  ([ducklake.md](ducklake.md), "Running it on its own").
+
+`servingApiEnabled` is deprecated. `servingApiEnabled: false`, as a file key, `PUBLISHER_SERVING_API_ENABLED` or
+`--no-serving-api-enabled`, is read as `role: admin` with a warning: replace it with `role: admin`. A `true` only
+warns; delete it. Given beside a `role` it disagrees with (`false` with `serve` or `build`, or `true` with
+`admin`), it fails startup, naming both. Keep `servingApiEnabled: false` (or `PUBLISHER_SERVING_API_ENABLED=false`) beside `role: admin` until no rollback target predates 0.26.3, or roll an admin process back only to an image that reads `role`: an older image ignores `role` and defaults `servingApiEnabled` to true, so it would start the main API and MCP beside the admin listener while holding the catalog credential. Set together, the two start as admin with one deprecation warning.
+
 ## Checking packages in CI
 
 To fail a pull request that breaks a model, run the server in [check mode](configuration.md#check-mode-for-ci):
@@ -431,8 +523,8 @@ docker run -d \
 - `:0.N`: the newest release of a line, which never crosses into a breaking release (while
   Publisher is pre-1.0, a new `0.N` is a breaking release).
 - `:latest`: the newest release.
-- `:canary`, and an exact `0.N.M-canary.<time>.g<hash>` per build: `main` as it stands, rebuilt at most
-  hourly, the same version as the npm `canary`. For trying a change before it is released, not for production.
+- `:canary`, and an exact `0.N.M-canary.<time>.g<hash>` per build: `main` as it stands, built on demand by a maintainer
+  (`gh workflow run release.yml -f task=canary`), the same version as the npm `canary`. For trying a change before it is released, not for production.
 
 [RELEASING.md](../RELEASING.md) describes the channels and when each moves. Images are signed; its
 Permissions section shows how to verify one. The old `*-dev` tags (e.g. `:0.0.198-dev`) are frozen at

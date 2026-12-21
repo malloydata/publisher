@@ -13,6 +13,8 @@ import {
    type Histogram,
    type Meter,
 } from "@opentelemetry/api";
+import { redactSecrets } from "./redaction";
+import { assertTestSeam } from "./test_seam";
 
 /**
  * Single source of truth for the OpenTelemetry meter name. Every
@@ -149,6 +151,7 @@ export function lazyHistogram(
 
 /** Drop every lazily created instrument so the next use binds to the current provider. */
 export function resetInstrumentsForTesting(): void {
+   assertTestSeam("resetInstrumentsForTesting");
    for (const reset of instrumentResets) reset();
 }
 
@@ -157,8 +160,9 @@ const tracer = () => trace.getTracer(METER_NAME);
 /**
  * Run `fn` inside a span that is active for everything it awaits, so spans the
  * SDK's auto-instrumentation makes (HTTP, database drivers) nest under it. A
- * throw marks the span as an error and is rethrown. Before a tracer provider is
- * registered the tracer is a no-op.
+ * throw marks the span as an error and is rethrown unchanged; the message and
+ * stack the span records are masked as a log line's are. Before a tracer
+ * provider is registered the tracer is a no-op.
  */
 export async function withSpan<T>(
    name: string,
@@ -170,11 +174,45 @@ export async function withSpan<T>(
       try {
          return await fn(span);
       } catch (error) {
-         span.recordException(error as Error);
-         span.setStatus({
-            code: SpanStatusCode.ERROR,
-            message: error instanceof Error ? error.message : String(error),
-         });
+         // The span records the error masked, as the logger does; the caller
+         // gets the original. An Error-like object keeps its code, which the
+         // SDK records as exception.type.
+         const thrown =
+            typeof error === "object" && error !== null
+               ? (error as {
+                    name?: unknown;
+                    message?: unknown;
+                    stack?: unknown;
+                    code?: unknown;
+                 })
+               : undefined;
+         const message = redactSecrets(
+            typeof thrown?.message === "string"
+               ? thrown.message
+               : String(error),
+            "operator",
+         );
+         span.recordException(
+            thrown
+               ? {
+                    name:
+                       typeof thrown.name === "string"
+                          ? thrown.name
+                          : undefined,
+                    message,
+                    stack:
+                       typeof thrown.stack === "string"
+                          ? redactSecrets(thrown.stack, "operator")
+                          : undefined,
+                    code:
+                       typeof thrown.code === "string" ||
+                       typeof thrown.code === "number"
+                          ? thrown.code
+                          : undefined,
+                 }
+               : message,
+         );
+         span.setStatus({ code: SpanStatusCode.ERROR, message });
          throw error;
       } finally {
          span.end();

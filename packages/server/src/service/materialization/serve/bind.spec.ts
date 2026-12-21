@@ -136,6 +136,45 @@ describe("deriveDatabaseServeBindings", () => {
       ]);
    });
 
+   it("adds a captured list or struct holding a zoned timestamp, which the plan cannot spell either", () => {
+      const [binding] = derive({
+         entry: {
+            schema: [
+               { name: "id", type: "BIGINT" },
+               { name: "region", type: "VARCHAR" },
+               { name: "seen", type: "TIMESTAMP WITH TIME ZONE[]" },
+               {
+                  name: "visit",
+                  type: 'STRUCT("t" TIMESTAMP WITH TIME ZONE, "s" VARCHAR)',
+               },
+               { name: "naive", type: "TIMESTAMP[]" },
+               { name: "m", type: "MAP(VARCHAR, TIMESTAMP WITH TIME ZONE)" },
+            ],
+         },
+      });
+      expect(binding?.schema).toEqual([
+         { name: "id", type: "BIGINT" },
+         { name: "region", type: "VARCHAR" },
+         { name: "seen", type: "TIMESTAMP WITH TIME ZONE[]" },
+         {
+            name: "visit",
+            type: 'STRUCT("t" TIMESTAMP WITH TIME ZONE, "s" VARCHAR)',
+         },
+      ]);
+   });
+
+   it("binds a table whose every column is a captured zoned timestamp, though the plan spells none", () => {
+      const [binding] = derive({
+         plan: { storedColumns: [] },
+         entry: {
+            schema: [{ name: "seen", type: "TIMESTAMP WITH TIME ZONE[]" }],
+         },
+      });
+      expect(binding?.schema).toEqual([
+         { name: "seen", type: "TIMESTAMP WITH TIME ZONE[]" },
+      ]);
+   });
+
    it("reads a zoned timestamp from the captured warehouse types when the build captured no columns (a Postgres table, whose name its schema reader refuses)", () => {
       const [binding] = derive({
          entry: {
@@ -159,7 +198,7 @@ describe("deriveDatabaseServeBindings", () => {
       expect(derive({ plan: { storedColumns: [] } })).toEqual([]);
    });
 
-   it("binds nothing for a v1 #@ persist source (no #(materialize) plan) or a manifest without its address", () => {
+   it("binds nothing for a v1 #(materialize) source (no #(materialize) plan) or a manifest without its address", () => {
       expect(
          deriveDatabaseServeBindings({
             entries: { addr1: { tableName: "t" } },
@@ -249,7 +288,7 @@ describe("storedColumnsOfOutput", () => {
    });
 });
 
-describe("deriveDatabaseServeBindings: v1 database #@ persist (the v1 cutover, G1)", () => {
+describe("deriveDatabaseServeBindings: v1 database #(materialize) (the v1 cutover, G1)", () => {
    const V1 = "daily@file:///pkg/m.malloy";
    const VIEW = "ov__by_region__view@file:///pkg/m.malloy";
    const sources = {
@@ -295,7 +334,7 @@ describe("deriveDatabaseServeBindings: v1 database #@ persist (the v1 cutover, G
               }),
       });
 
-   it("binds nothing for a #@ persist source when the bind is given no persistSchema", () => {
+   it("binds nothing for a #(materialize) source when the bind is given no persistSchema", () => {
       expect(derive({ v1: false })).toEqual([]);
    });
 
@@ -376,6 +415,45 @@ function oneConnection(...addresses: string[]): Map<string, Set<string>> {
 }
 
 describe("bindDatabaseEntries", () => {
+   it("declines an entry whose builtAddress is not its key, and binds one with none or its own", () => {
+      // `moved`: a source's filter edit moved its address to `moved`, and a
+      // host filed the table built at `before` (the pre-edit definition's)
+      // under it. `legacy` predates the field; `own` was built at its key.
+      const addresses = ["moved", "legacy", "own"];
+      const bound = bindDatabaseEntries({
+         entries: {
+            moved: {
+               tableName: "t_old",
+               connectionName: "pg",
+               builtAddress: "before",
+            },
+            legacy: { tableName: "t_legacy", connectionName: "pg" },
+            own: {
+               tableName: "t_own",
+               connectionName: "pg",
+               builtAddress: "own",
+            },
+         },
+         eligibility: {
+            eligibleEntityIds: new Set(addresses),
+            refused: {},
+         },
+         dialects: new Map(addresses.map((a) => [a, "postgres"])),
+         connections: oneConnection(...addresses),
+      });
+      expect(Object.keys(bound.entries).sort()).toEqual(["legacy", "own"]);
+      expect(bound.entries.own?.builtAddress).toBe("own");
+      expect(
+         bound.declined.map((d) => [d.sourceEntityId, d.reason, d.detail]),
+      ).toEqual([
+         [
+            "moved",
+            "address_moved",
+            "its table was built at another content address than the one it is filed under, so it holds another definition's rows",
+         ],
+      ]);
+   });
+
    it("binds an entry only on the connection its address's sources are on", () => {
       const bound = bindDatabaseEntries({
          entries: {
@@ -565,6 +643,7 @@ describe("applyObservedColumns: each table held to its column contract", () => {
          tableName: "orders_t",
          schema: built,
          contract,
+         generation: 7,
          builtAt: "2026-11-20T00:00:00.000Z",
       },
    };
@@ -598,6 +677,36 @@ describe("applyObservedColumns: each table held to its column contract", () => {
       expect(out.contractMissing).toEqual([]);
    });
 
+   it("binds a table at the path its observation serves it at, and keeps its entry's name", () => {
+      // A managed connection's table, read through a package's extract-bound
+      // view at the storage destination's name for it.
+      const out = apply({ ...asBuilt, servedAt: "store.main.orders_t" });
+      expect(out.bindings).toEqual([
+         { ...binding, tablePath: "store.main.orders_t" },
+      ]);
+      expect(out.entries).toEqual(entries);
+   });
+
+   it("keeps a table whose column was losslessly widened, and names it", () => {
+      const out = apply({
+         ...asBuilt,
+         columns: [
+            { name: "id", nativeType: "numeric(22,2)" },
+            { name: "name", nativeType: "text" },
+         ],
+      });
+      expect(out.bindings).toEqual([binding]);
+      expect(out.incompatible).toEqual([]);
+      expect(out.widened).toEqual([
+         {
+            sourceEntityId: "addr1",
+            tableName: "orders_t",
+            sourceName: "orders",
+            columns: ["id"],
+         },
+      ]);
+   });
+
    it("tolerates a column the table gained, and case and spacing in a type", () => {
       const out = apply({
          ...asBuilt,
@@ -616,7 +725,8 @@ describe("applyObservedColumns: each table held to its column contract", () => {
             {
                ...asBuilt,
                columns: [
-                  { name: "id", nativeType: "numeric(22,2)" },
+                  // A narrowing: a widening (numeric(22,2)) holds as built.
+                  { name: "id", nativeType: "integer" },
                   { name: "name", nativeType: "text" },
                ],
             },
@@ -647,6 +757,7 @@ describe("applyObservedColumns: each table held to its column contract", () => {
             {
                sourceEntityId: "addr1",
                tableName: "orders_t",
+               generation: 7,
                builtAt: "2026-11-20T00:00:00.000Z",
                code,
                columns: [...columns],
@@ -662,6 +773,149 @@ describe("applyObservedColumns: each table held to its column contract", () => {
          { sourceEntityId: "addr1", reason: "timed_out" },
       ]);
       expect(out.incompatible).toEqual([]);
+   });
+
+   it("keeps a table whose read the session broker turned away bound on its contract, read again", () => {
+      // A full metadata lane refused the bind's catalog read: it says
+      // nothing of the table, so the table keeps serving, never live.
+      for (const unread of ["catalog_query_failed", "timed_out"] as const) {
+         const out = apply({ unread, transient: true, brokerRefused: true });
+         expect(out.bindings).toEqual([binding]);
+         expect(Object.keys(out.entries)).toEqual(["addr1"]);
+         expect(out.unread).toEqual([
+            { sourceEntityId: "addr1", reason: unread, kept: true },
+         ]);
+         expect(out.incompatible).toEqual([]);
+      }
+   });
+
+   it("still leaves out a broker-refused table whose source now declares another type: declared_moved, not kept", () => {
+      const rollup = {
+         r1: {
+            tableName: "orders_by_d",
+            schema: [{ name: "total__partial", type: "DOUBLE" }],
+            contract: {
+               v: 1,
+               dialect: "postgres",
+               columns: [
+                  {
+                     name: "total__partial",
+                     nativeType: "double precision",
+                     collation: null,
+                     compare: "exact",
+                     gateExact: false,
+                     declaredType: "number",
+                  },
+               ],
+            },
+         },
+      };
+      const out = applyObservedColumns({
+         entries: rollup as never,
+         bindings: [],
+         observed: new Map([
+            [
+               "r1",
+               {
+                  unread: "catalog_query_failed",
+                  transient: true,
+                  brokerRefused: true,
+               },
+            ],
+         ]),
+         declared: () => ({
+            columns: [{ name: "total__partial", type: "date" }],
+         }),
+      });
+      expect(out.entries).toEqual({});
+      expect(out.unread).toEqual([]);
+      expect(out.incompatible).toMatchObject([
+         { sourceEntityId: "r1", code: "declared_moved" },
+      ]);
+   });
+
+   it("leaves a DuckLake 128-bit column out of a broker-refused table it keeps, as a read would", () => {
+      const lake = {
+         l1: {
+            tableName: "lake_t",
+            connectionName: "lake",
+            schema: [
+               { name: "id", type: "BIGINT" },
+               { name: "big", type: "NUMBER" },
+            ],
+            contract: {
+               v: 1,
+               dialect: "duckdb",
+               columns: [
+                  {
+                     name: "id",
+                     nativeType: "BIGINT",
+                     collation: null,
+                     compare: "exact",
+                     gateExact: true,
+                  },
+                  {
+                     // A DuckLake 128-bit integer, recorded as the DOUBLE
+                     // its files hold (deriveContract).
+                     name: "big",
+                     nativeType: "DOUBLE",
+                     collation: null,
+                     compare: "exact",
+                     gateExact: false,
+                  },
+               ],
+            },
+         },
+      };
+      const out = applyObservedColumns({
+         entries: lake as never,
+         bindings: [],
+         observed: new Map([
+            [
+               "l1",
+               { unread: "timed_out", transient: true, brokerRefused: true },
+            ],
+         ]),
+      });
+      expect(out.entries.l1?.leftOutColumns).toEqual(["big"]);
+      expect(out.unread).toEqual([
+         { sourceEntityId: "l1", reason: "timed_out", kept: true },
+      ]);
+   });
+
+   it("keeps a DOUBLE column of an older contract that recorded no gateExact in a broker-refused table it keeps", () => {
+      const older = {
+         d1: {
+            tableName: "older_t",
+            connectionName: "duck",
+            schema: [{ name: "x", type: "DOUBLE" }],
+            contract: {
+               v: 1,
+               dialect: "duckdb",
+               // Recorded before gateExact was: unknown, never a DuckLake double.
+               columns: [
+                  {
+                     name: "x",
+                     nativeType: "DOUBLE",
+                     collation: null,
+                     compare: "exact",
+                  },
+               ],
+            },
+         },
+      };
+      const out = applyObservedColumns({
+         entries: older as never,
+         bindings: [],
+         observed: new Map([
+            [
+               "d1",
+               { unread: "timed_out", transient: true, brokerRefused: true },
+            ],
+         ]),
+      });
+      expect(Object.keys(out.entries)).toEqual(["d1"]);
+      expect(out.entries.d1?.leftOutColumns).toBeUndefined();
    });
 
    it("leaves out a table whose entry carries no contract, with or without an observation", () => {

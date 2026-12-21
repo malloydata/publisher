@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The v1 cutover serving v1 `#@ persist` tables: gates on database tables
+ * The v1 cutover serving v1 `#(materialize)` tables: gates on database tables
  * (G3), hidden columns (G2), the derived schema (G1), wide types, a drill
  * expression, and gated queries on rollups.
  * Every answer is compared with live.
@@ -17,7 +17,6 @@ import {
    loadFixture,
    type Outcome,
    withSwitch,
-   type Switch,
 } from "../../../src/test_helpers/conformance/package_runner";
 import {
    rowDifference,
@@ -32,7 +31,7 @@ import { renderFiles, SHAPES } from "./conformance/shapes";
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- reads internals */
 /**
- * Database v1 `#@ persist` sources behind gates,
+ * Database v1 `#(materialize)` sources behind gates,
  * under the cutover (contracts at read for database, G3), two callers per
  * gate kind, each answer against live (the switch off, before any bind).
  * Gates on the persisted source itself, on a same-file base it extends, and
@@ -46,7 +45,7 @@ given: REGIONS :: string[]
 given: ROLE :: string
 
 #(access_filter) region in $REGIONS
-#@ persist name="own_gate"
+#(materialize) name="own_gate"
 source: own_gate is orders_raw -> {
   select: id, region, status, amount
 } extend {
@@ -57,7 +56,7 @@ source: own_gate is orders_raw -> {
 source: gated_base is orders_raw extend {
   measure: n is count()
 }
-#@ persist name="over_gated_base"
+#(materialize) name="over_gated_base"
 source: over_gated_base is gated_base -> {
   select: id, region, status, amount
 } extend {
@@ -65,14 +64,14 @@ source: over_gated_base is gated_base -> {
 }
 
 #(authorize) $ROLE = 'admin'
-#@ persist name="authz"
+#(materialize) name="authz"
 source: authz is orders_raw -> {
   select: id, region, status, amount
 } extend {
   measure: total is amount.sum()
 }
 
-#@ persist name="plain"
+#(materialize) name="plain"
 source: plain is orders_raw -> {
   select: id, region, status, amount
 } extend {
@@ -155,15 +154,15 @@ source: gated_ext is plain extend {}
 
       beforeAll(async () => {
          await freshLoadPool();
-         restore = withSwitch("cutover");
+         restore = withSwitch();
          const loader = await loadFixture(FILES);
          dispose = loader.dispose;
          restore();
-         restore = withSwitch("off");
+         restore = withSwitch();
          for (const [name, q, g] of CASES)
             live.set(name, await loader.run("m.malloy", q, g));
          restore();
-         restore = withSwitch("cutover");
+         restore = withSwitch();
          fixture = await loader.bind();
       });
       afterAll(async () => {
@@ -212,14 +211,13 @@ describe("database parity", () => {
    };
 
    async function probe(
-      sw: Switch,
       files: Record<string, string>,
       qs: Q[],
    ): Promise<{ live: Map<string, Outcome>; served: Map<string, Outcome> }> {
       const live = new Map<string, Outcome>();
       const served = new Map<string, Outcome>();
       await freshLoadPool();
-      const restore = withSwitch(sw);
+      const restore = withSwitch();
       const loader = await loadFixture({
          ...DATA_FILES,
          "raw.malloy": RAW_MODEL,
@@ -275,7 +273,7 @@ given: TENANTS :: string[]
 given: ROLE :: string
 
 // A row-scoping given term on a database persisted source's extend block.
-#@ persist name="scoped"
+#(materialize) name="scoped"
 source: scoped is orders_raw -> {
   select: id, customer_id, region, amount
 } extend {
@@ -286,7 +284,7 @@ source: scoped is orders_raw -> {
 // A row-level gate and a whole-source gate, over a table with hidden columns.
 #(authorize) 'analyst' = $ROLE
 #(access_filter) home_region in $TENANTS
-#@ persist name="cust"
+#(materialize) name="cust"
 source: cust is customers_raw -> {
   select: id, segment, home_region, name
 } include { internal: home_region; private: name; public: * } extend {
@@ -300,7 +298,7 @@ source: cust_ext is cust extend {
   dimension: region_copy is home_region
 }
 
-#@ persist name="facts"
+#(materialize) name="facts"
 source: facts is orders_raw -> {
   select: id, customer_id, amount
 } extend {
@@ -388,7 +386,7 @@ source: facts is orders_raw -> {
       describe(`[${sw}] database gates, givens and hidden columns`, () => {
          let r: Awaited<ReturnType<typeof probe>>;
          it("loads", async () => {
-            r = await probe(sw, { "g.malloy": GOVERNED }, GOVERNED_QS);
+            r = await probe({ "g.malloy": GOVERNED }, GOVERNED_QS);
          }, 300_000);
          for (const q of GOVERNED_QS) {
             it(q.name, () => check(r, q));
@@ -406,10 +404,10 @@ source: wide_raw is duckdb.sql("""
   ) AS t(id, big, amt, tz)
 """)
 
-#@ persist name="wide"
+#(materialize) name="wide"
 source: wide is wide_raw -> { select: id, big, amt }
 
-#@ persist name="wide_tz"
+#(materialize) name="wide_tz"
 source: wide_tz is wide_raw -> { select: id, tz }
 `;
    // A BIGINT beyond 2^53 reads back as a double after the cutover (the type:
@@ -431,7 +429,7 @@ source: wide_tz is wide_raw -> { select: id, tz }
       describe(`[${sw}] database wide types`, () => {
          let r: Awaited<ReturnType<typeof probe>>;
          it("loads", async () => {
-            r = await probe(sw, { "w.malloy": WIDE }, WIDE_QS);
+            r = await probe({ "w.malloy": WIDE }, WIDE_QS);
          }, 300_000);
          for (const q of WIDE_QS) {
             it(q.name, () => check(r, q));
@@ -473,7 +471,7 @@ source: wide_tz is wide_raw -> { select: id, tz }
      SELECT * FROM (VALUES (1, ${cols})) AS t(id, x)
    """)
 
-   #@ persist name="wide"
+   #(materialize) name="wide"
    source: wide is wide_raw -> { select: ${select} }
    `;
       // Values a read through a double, or a lost fraction, would change.
@@ -487,7 +485,7 @@ source: wide_tz is wide_raw -> { select: id, tz }
       ]) {
          it(`a ${name} column is still served from the table under the cutover, equal to live`, async () => {
             await freshLoadPool();
-            const restore = withSwitch("cutover");
+            const restore = withSwitch();
             const loader = await loadFixture({
                "w.malloy": variant(cols, "id, x"),
             });
@@ -520,7 +518,7 @@ source: wide_tz is wide_raw -> { select: id, tz }
 
       it("a TIMESTAMP WITH TIME ZONE column keeps live's result type when served from the build's captured schema", async () => {
          await freshLoadPool();
-         const restore = withSwitch("cutover");
+         const restore = withSwitch();
          const loader = await loadFixture({
             "w.malloy": variant(
                "TIMESTAMPTZ '2026-01-15 23:30:00+00'",
@@ -595,7 +593,7 @@ describe("a drill expression", () => {
    const MODEL = `##! experimental { persistence sql_functions }
 source: ev is duckdb.table('ev')
 
-#@ persist name="t"
+#(materialize) name="t"
 source: t is ev -> {
   select: id, amt, d is sql_date("\${ts}"), flag is sql_boolean("\${flag_int}"), m is ts.month
 }
@@ -621,7 +619,7 @@ source: t is ev -> {
 
 /**
  * The v1 cutover's G2 (materialization v2, phase 3 pull request 6): a v1
- * `#@ persist` table holds its source's hidden
+ * `#(materialize)` table holds its source's hidden
  * columns (built from the source's own query), so the served copy binds them
  * and keeps the author's text after the query, which hides them again. A
  * measure over an `internal` column is served from the table, and the column
@@ -746,7 +744,7 @@ describe("hidden columns (G2)", () => {
 
          beforeAll(async () => {
             await freshLoadPool();
-            restore = withSwitch("cutover");
+            restore = withSwitch();
             const loader = await loadFixture({
                ...DATA_FILES,
                ...renderFiles(shapeNamed(shapeName), "database"),
@@ -864,11 +862,11 @@ ${exposed}}
 
       beforeAll(async () => {
          await freshLoadPool();
-         restore = withSwitch("cutover");
+         restore = withSwitch();
          const loader = await loadFixture({
             ...DATA_FILES,
             ...renderFiles({ name: "carries", files: {} } as never, "database"),
-            ...carriesModel("#@ persist", ""),
+            ...carriesModel("#(materialize)", ""),
          });
          dispose = loader.dispose;
          for (const q of queries) live.set(q, await loader.run("c.malloy", q));
@@ -924,7 +922,7 @@ ${exposed}}
                   "database",
                ),
                ...carriesModel(
-                  "#@ persist",
+                  "#(materialize)",
                   "  dimension: region_copy is home_region\n",
                ),
             });
@@ -957,7 +955,7 @@ given: REGIONS :: string[]
 
 #(authorize) 'analyst' = $ROLE
 #(access_filter) region in $REGIONS
-#@ persist name="locked_orders"
+#(materialize) name="locked_orders"
 source: locked_orders is orders_raw -> {
   select: id, region, status, amount
 } extend {
@@ -965,7 +963,7 @@ source: locked_orders is orders_raw -> {
 }
 
 #(access_filter) home_region in $REGIONS
-#@ persist name="cust_hidden"
+#(materialize) name="cust_hidden"
 source: cust_hidden is customers_raw -> {
   select: id, segment, home_region
 } include { internal: home_region; public: * } extend {
@@ -973,7 +971,7 @@ source: cust_hidden is customers_raw -> {
   measure: n is count()
 }
 
-#@ persist name="facts"
+#(materialize) name="facts"
 source: facts is orders_raw -> {
   select: id, customer_id, amount
 } extend {
@@ -985,7 +983,7 @@ source: facts is orders_raw -> {
    const DERIVED = `##! experimental { persistence }
 import "raw.malloy"
 
-#@ persist name="shadowed"
+#(materialize) name="shadowed"
 source: shadowed is orders_raw -> {
   select: id, region, amount
 } extend {
@@ -995,7 +993,7 @@ source: shadowed is orders_raw -> {
   measure: total_raw is amount_raw.sum()
 }
 
-#@ persist name="dropped"
+#(materialize) name="dropped"
 source: dropped is orders_raw -> {
   select: id, region, status, amount
 } extend {
@@ -1056,7 +1054,7 @@ source: dropped is orders_raw -> {
       const live = new Map<string, Outcome>();
       const served = new Map<string, Outcome>();
       await freshLoadPool();
-      const restore = withSwitch("cutover");
+      const restore = withSwitch();
       const loader = await loadFixture({
          ...DATA_FILES,
          "raw.malloy": RAW_MODEL,
@@ -1156,7 +1154,7 @@ source: dropped is orders_raw -> {
       const FILE = DERIVED;
       it("database, with the build's captured schema", async () => {
          await freshLoadPool();
-         const restore = withSwitch("cutover");
+         const restore = withSwitch();
          const loader = await loadFixture({
             ...DATA_FILES,
             "raw.malloy": RAW_MODEL,
@@ -1209,7 +1207,7 @@ source: dropped is orders_raw -> {
 
       it("database, built and bound as a build binds it, served by the served copy", async () => {
          await freshLoadPool();
-         const restore = withSwitch("cutover");
+         const restore = withSwitch();
          const loader = await loadFixture({
             ...DATA_FILES,
             "raw.malloy": RAW_MODEL,
@@ -1236,7 +1234,7 @@ source: dropped is orders_raw -> {
       const FILE = `##! experimental { persistence access_modifiers }
 import "raw.malloy"
 
-#@ persist name="cust_a"
+#(materialize) name="cust_a"
 source: cust_a is customers_raw -> {
   select: id, segment, home_region
 } extend {
@@ -1245,7 +1243,7 @@ source: cust_a is customers_raw -> {
   measure: n is count()
 }
 
-#@ persist name="cust_b"
+#(materialize) name="cust_b"
 source: cust_b is customers_raw -> {
   select: id, segment, home_region
 } extend {
@@ -1301,14 +1299,14 @@ source: cust_b is customers_raw -> {
       const FILE = `##! experimental { persistence access_modifiers }
 import "raw.malloy"
 
-#@ persist name="plain"
+#(materialize) name="plain"
 source: plain is orders_raw -> {
   select: id, region, amount
 } extend {
   measure: total is amount.sum()
 }
 
-#@ persist name="cust_b"
+#(materialize) name="cust_b"
 source: cust_b is customers_raw -> {
   select: id, segment, home_region
 } extend {
@@ -1338,7 +1336,7 @@ source: cust_b is customers_raw -> {
    });
 
    describe("v1 cutover on: containment beside a re-hidden sibling", () => {
-      const A = `#@ persist name="cust_a"
+      const A = `#(materialize) name="cust_a"
 source: cust_a is customers_raw -> {
   select: id, segment, home_region
 } extend {
@@ -1347,7 +1345,7 @@ source: cust_a is customers_raw -> {
   measure: n is count()
 }
 `;
-      const B = `#@ persist name="cust_b"
+      const B = `#(materialize) name="cust_b"
 source: cust_b is customers_raw -> {
   select: id, segment, home_region
 } extend {

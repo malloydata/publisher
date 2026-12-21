@@ -19,7 +19,7 @@ import {
    StoreUnrecoverableError,
 } from "./errors";
 import { classifyToolError } from "./mcp/handler_utils";
-import { abandonedDuckDBInstanceCount } from "./service/duckdb_hard_close";
+import { abandonedDuckDBInstanceCount } from "./service/duckdb/duckdb_hard_close";
 import { resetInstrumentsForTesting } from "./telemetry";
 import { holdDownConnection } from "./test_helpers/held_down_connection";
 import {

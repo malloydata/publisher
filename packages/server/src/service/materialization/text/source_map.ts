@@ -11,7 +11,7 @@
  * compiled IR themselves. It records structure only: no content address (the build
  * plan's), no Malloy text (the rewriter's and generator's), and no IR edits. It
  * reads the chain through the governance IR's hop readers
- * (`governance/ir/source_graph.ts`), shared with the gate walks.
+ * (`model/ir/source_graph.ts`), shared with the gate walks.
  *
  * The keying rule: a declaration is identified by its `sourceID`, a stored
  * table by `(sourceEntityId, destination)`, and a name is for display and logs
@@ -21,9 +21,10 @@
  * Pure: it reads the compiled IR it is handed and nothing else.
  */
 
-import { parseSourceID } from "../../source_identity";
+import { fieldNameOf } from "../../model/ir/fields";
+import { parseSourceID } from "../../core/source_identity";
 import { isSourceDef, type ModelDef, type SourceDef } from "@malloydata/malloy";
-import { embeddedStructs } from "../../governance/ir/sql_embeds";
+import { embeddedStructs } from "../../model/ir/sql_embeds";
 import {
    columnComputedThroughJoin,
    fieldJoinUsage,
@@ -39,12 +40,9 @@ import {
    sourceJoins,
    type FieldJoinReads,
    type SourceJoin,
-} from "../../governance/ir/source_graph";
+} from "../../model/ir/source_graph";
 
-export type {
-   FieldJoinReads,
-   SourceJoin,
-} from "../../governance/ir/source_graph";
+export type { FieldJoinReads, SourceJoin } from "../../model/ir/source_graph";
 
 /** The compiled source shape the map reads: compiler-set IR fields only. */
 interface MappedSourceDef {
@@ -248,6 +246,39 @@ export class SourceMap {
    joinsOf(sourceID: string): SourceJoin[] {
       const node = this.nodesById.get(sourceID);
       return node ? sourceJoins(node.def) : [];
+   }
+
+   /**
+    * The joins of the source a query source's query reads from (its input):
+    * the named source's, or, for an input written in place (`t extend {
+    * join_one: s … } -> { … }`), which the compiler embeds with no sourceID,
+    * the embedded definition's, its own and those it inherits. Empty for any
+    * other declaration.
+    */
+   queryInputJoinsOf(sourceID: string): SourceJoin[] {
+      const base = this.nodesById.get(sourceID)?.base;
+      if (base?.hop !== "query") return [];
+      if (base.sourceID !== undefined) return this.joinsOf(base.sourceID);
+      return base.def ? sourceJoins(base.def) : [];
+   }
+
+   /**
+    * The named source a query source's query reads from: its input's
+    * sourceID, or, for an input written in place (`pa extend { … } -> { … }`),
+    * which the compiler embeds with no sourceID, the source that embedded
+    * definition is built on, followed through further inputs written in
+    * place. The definitions written in place are the declaration's own text,
+    * so none of them is named. Undefined for any other declaration, and when
+    * the walk reaches no named source.
+    */
+   queryInputSourceID(sourceID: string): string | undefined {
+      let base = this.nodesById.get(sourceID)?.base;
+      if (base?.hop !== "query") return undefined;
+      for (let hops = 0; base && hops < 64; hops++) {
+         if (base.sourceID !== undefined) return base.sourceID;
+         base = base.def ? baseEdgeOf(base.def, this.modelDef) : undefined;
+      }
+      return undefined;
    }
 
    /**
@@ -619,10 +650,9 @@ interface ReachedSources {
    visited: string[];
 }
 
+/** A field's name, `""` when it has none to match by. */
 function fieldKey(field: unknown): string {
-   const f = field as { as?: unknown; name?: unknown };
-   if (typeof f?.as === "string") return f.as;
-   return typeof f?.name === "string" ? f.name : "";
+   return fieldNameOf(field) ?? "";
 }
 
 /**
@@ -656,27 +686,6 @@ function joinsBeyondInferredBase(
 }
 
 /**
- * The joins the tables of the persisted sources on `sourceID`'s chain of
- * extensions and renames hold, as `storedJoins` names them
- * ({@link reachPersisted}): a join one of them holds is read from its table,
- * not followed. None for a source that is not named by a sourceID.
- */
-function joinsHeldOnChain(
-   chain: SourceMap,
-   sourceID: unknown,
-   storedJoins:
-      | ((sourceID: string) => ReadonlySet<string> | undefined)
-      | undefined,
-): ReadonlySet<string> {
-   const held = new Set<string>();
-   if (typeof sourceID !== "string" || !storedJoins) return held;
-   for (const at of chain.refinementChain(sourceID)) {
-      for (const join of storedJoins(at) ?? []) held.add(join);
-   }
-   return held;
-}
-
-/**
  * What a source reaches, walking from `name` through the sources it is built
  * from and stopping at each persist source, as `isPersisted` (answered from the
  * build plan) says.
@@ -698,17 +707,11 @@ function joinsHeldOnChain(
  * missing upstream; a raw path reads the warehouse, which no stored table
  * stands in for; a source reaching neither that still cannot be carried is a
  * carrying limit. Each is refused with its own reason.
- *
- * `storedJoins` names, for a persisted stop, the joins its table holds (a
- * pair table's inlined join_many, read back over the table with the join put
- * back): those are not followed, since a build over the table reads them
- * from it.
  */
 export function reachPersisted(
    ctx: ReachContext,
    name: string,
    isPersisted: (sourceName: string, sourceID: string) => boolean,
-   storedJoins?: (sourceID: string) => ReadonlySet<string> | undefined,
 ): ReachedSources {
    const persisted = new Map<string, { name: string; sourceID: string }>();
    const chain = SourceMap.of({ contents: ctx.contents });
@@ -773,12 +776,10 @@ export function reachPersisted(
    const followJoins = (
       fields: unknown[] | undefined,
       sourceName: string,
-      heldBy?: unknown,
    ): void => {
-      const held = joinsHeldOnChain(chain, heldBy, storedJoins);
       for (const field of fields ?? []) {
          const f = field as { join?: unknown; sourceID?: unknown };
-         if (typeof f.join !== "string" || held.has(fieldKey(field))) continue;
+         if (typeof f.join !== "string") continue;
          follow(
             typeof f.sourceID === "string" ? f.sourceID : field,
             sourceName,
@@ -821,11 +822,7 @@ export function reachPersisted(
             // joins are applied when it is read: a build reading through
             // it joins them over their tables, so it reaches them. (A
             // query-shaped stop records its joins as its own edges.)
-            followJoins(
-               joinsBeyondInferredBase(def, ctx),
-               sourceName,
-               sourceID,
-            );
+            followJoins(joinsBeyondInferredBase(def, ctx), sourceName);
          }
          return;
       }
@@ -884,7 +881,7 @@ export function reachPersisted(
             follow(ref, label);
          }
       }
-      followJoins(def.fields, label, def.extends);
+      followJoins(def.fields, label);
    };
    visit(ctx.contents[name], name, true, name);
    return {

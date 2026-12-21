@@ -50,7 +50,7 @@ describe("a stored source over an extract's reader is refused under its own mech
          ),
       ).toEqual({ route: "rollup", code: "rollup-not-built" });
    });
-   it("a #@ persist source: persist-not-built, on route @", () => {
+   it("a #(materialize) source: persist-not-built, on route @", () => {
       expect(
          notBuiltOfMechanism(
             table("persist", testSourceID("pbase", "p", "b.malloy"), "pbase"),

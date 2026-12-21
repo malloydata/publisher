@@ -191,7 +191,6 @@ describe.serial("MCP getContext semantic retrieval (E2E Integration)", () => {
       );
       fs.cpSync(STOREFRONT, sourceDir, { recursive: true });
       const { environmentStore } = await bootMainServer();
-      environmentStore.markInPlace(ENVIRONMENT_NAME);
       await environmentStore.addEnvironment({
          name: ENVIRONMENT_NAME,
          packages: [{ name: PACKAGE_NAME, location: sourceDir }],

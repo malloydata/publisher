@@ -13,8 +13,12 @@
 
 import type { BuildInstruction, ManifestEntry } from "./types";
 import {
-   generationTable,
+   instructionGeneration,
    isGeneration,
+   namedGeneration,
+} from "./generation";
+import {
+   generationTable,
    tableGeneration,
    type EchoedGeneration,
    type ExtractBuildOrder,
@@ -49,11 +53,14 @@ export function readEchoedGeneration(
          problem: `its extract.address ${String(x.address)} is not this version's plan's, ${expected.address}`,
       };
    }
-   if (!isGeneration(x.generation)) {
+   const named = namedGeneration(entry);
+   if ("problem" in named) return { problem: named.problem };
+   if (!isGeneration(named.generation)) {
       return {
-         problem: `its extract.generation ${String(x.generation)} is not an integer of 1 or more`,
+         problem: `its generation ${String(named.generation)} is not an integer of 1 or more`,
       };
    }
+   const generation = named.generation;
    const snapshot = x.snapshot;
    const base = x.base?.generation;
    if (snapshot === undefined) {
@@ -71,9 +78,9 @@ export function readEchoedGeneration(
          problem: `its extract.snapshot ${String(snapshot)} is not a DuckLake snapshot id`,
       };
    }
-   if (x.base !== undefined && (!isGeneration(base) || base >= x.generation)) {
+   if (x.base !== undefined && (!isGeneration(base) || base >= generation)) {
       return {
-         problem: `its extract.base.generation ${String(base)} is not a generation before ${x.generation}`,
+         problem: `its extract.base.generation ${String(base)} is not a generation before ${generation}`,
       };
    }
    // A full generation is read from its own table. An incremental one is
@@ -82,17 +89,17 @@ export function readEchoedGeneration(
    // when the base is full).
    let table: string;
    if (base === undefined) {
-      table = generationTable(expected.address, x.generation);
+      table = generationTable(expected.address, generation);
       if (entry.physicalTableName !== table) {
          return {
-            problem: `it names the table ${String(entry.physicalTableName)}, where generation ${x.generation} is written to ${table}`,
+            problem: `it names the table ${String(entry.physicalTableName)}, where generation ${generation} is written to ${table}`,
          };
       }
    } else {
       const k = tableGeneration(entry.physicalTableName, expected.address);
       if (k === undefined || k > base) {
          return {
-            problem: `it names the table ${String(entry.physicalTableName)}, where incremental generation ${x.generation} is read from ${expected.address}__g<n>, the table of a generation no later than its base ${base}`,
+            problem: `it names the table ${String(entry.physicalTableName)}, where incremental generation ${generation} is read from ${expected.address}__g<n>, the table of a generation no later than its base ${base}`,
          };
       }
       table = entry.physicalTableName;
@@ -108,7 +115,7 @@ export function readEchoedGeneration(
    return {
       target: expected.target,
       address: expected.address,
-      generation: x.generation,
+      generation,
       table,
       snapshot,
       ...(base !== undefined ? { base } : {}),
@@ -117,11 +124,18 @@ export function readEchoedGeneration(
 }
 
 /**
+ * Whether a stored table's instruction must name its generation: every
+ * build commits one, the host's number for it (docs/materialization.md).
+ */
+const STORED_GENERATION_REQUIRED = true;
+
+/**
  * A host's instructions, split: those whose `sourceEntityId` is an extract's
  * plan entry, each checked against the contract, and the rest, untouched.
  * Every problem found is listed in `problems` (each the text of a 400):
  * an extract's instruction with no `extract`, or one that is not an
- * extract's with one; a generation that is not an integer of 1 or more; a
+ * extract's with one; a generation, on any instruction, that is missing or
+ * not an integer of 1 or more; a
  * table name that is not exactly `<address>__g<generation>`, bare (its
  * base's for an incremental generation); a destination that is not the one
  * over the target connection's catalog; an `incremental` mode on an extract
@@ -148,6 +162,19 @@ export function checkExtractInstructions(
             problems.push(
                `buildInstructions for '${instruction.sourceEntityId}' carry extract, which only an extract's instruction takes: it is not an extract's plan entry`,
             );
+            others.push(instruction);
+            continue;
+         }
+         // A stored table's generation, held to the rule an extract's is:
+         // written back on the entry its build commits.
+         const named = instructionGeneration(
+            { generation: instruction.generation },
+            STORED_GENERATION_REQUIRED,
+         );
+         if ("problem" in named) {
+            problems.push(
+               `buildInstructions for '${instruction.sourceEntityId}' ${named.problem}`,
+            );
          }
          others.push(instruction);
          continue;
@@ -161,29 +188,32 @@ export function checkExtractInstructions(
       }
       seen.add(p.sourceEntityId);
       const checked = checkExtractInstruction(instruction, p, planned);
-      if (typeof checked === "string") problems.push(`${at} ${checked}`);
-      else extracts.push(checked);
+      if (typeof checked === "string") {
+         problems.push(`${at} ${checked}`);
+         continue;
+      }
+      extracts.push(checked);
    }
    return { extracts, others, problems };
 }
 
 /** One extract's instruction as an order, or what is wrong with it. */
 function checkExtractInstruction(
-   instruction: BuildInstruction,
+   given: BuildInstruction,
    p: PlannedExtract,
    planned: readonly PlannedExtract[],
 ): ExtractBuildOrder | string {
-   const extract = instruction.extract;
    if (p.refusal) {
       return `name an extract refused when the package loaded (${p.refusal.code}): it is never built`;
    }
-   if (extract === undefined) {
-      return "carry no extract: an extract's instruction names the generation it builds, as extract: {generation: <n>}";
+   if ("problem" in namedGeneration(given)) {
+      return "name their generation only as extract.generation, which is no longer read: an extract's instruction names the generation it builds as generation: <n>";
    }
-   if (!isGeneration(extract.generation)) {
-      return `name generation ${String(extract.generation)}, which is not an integer of 1 or more`;
-   }
-   const generation = extract.generation;
+   const named = instructionGeneration(given, true);
+   if ("problem" in named) return named.problem;
+   const generation = named.generation!;
+   const extract = { ...given.extract };
+   const instruction: BuildInstruction = { ...given, generation, extract };
    const mode = extract.mode ?? "full";
    if (mode !== "full" && mode !== "incremental") {
       return `name mode ${String(mode)}, where an extract's build is full or incremental`;
@@ -272,8 +302,8 @@ function checkMode(
       return "ask for an incremental generation with no base generation: name the generation whose table it commits onto, as base: {generation: <n>}";
    }
    const base = extract.base!.generation;
-   if (base >= extract.generation) {
-      return `name base generation ${base}, which is not before generation ${extract.generation}`;
+   if (base >= instruction.generation!) {
+      return `name base generation ${base}, which is not before generation ${String(instruction.generation)}`;
    }
    return base;
 }

@@ -1,24 +1,23 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/server";
 import type {
    EnvironmentCatalog,
    StatusReader,
-} from "../../service/environment_ports";
-import { scopedPackageKnown } from "./get_status_tool";
+} from "../../service/server_root/environment_ports";
+import { scopedEnvironmentServed, scopedPackageKnown } from "./get_status_tool";
 import { compareNamesIgnoringCase } from "../../compare_text";
 import {
    type CatalogEnvironment,
    readPackageCatalog,
-} from "../../retrieval/model/package_catalog";
-import { getNotFoundError } from "../error_messages";
+} from "../package_catalog";
 import { buildMalloyUri } from "../handler_utils";
 import { registerGuardedTool } from "../register_tool";
 import { jsonResource, jsonToolError } from "../tool_response";
 import {
    inPackageScope,
-   packageNotFoundContext,
+   packageNotFoundDetails,
    type PackageUrlScope,
 } from "../package_scope";
 
@@ -70,19 +69,21 @@ export function registerListPackagesTool(
          const catalog = await readPackageCatalog(environmentStore, {
             includeLoading: scope !== undefined,
          });
-         if (
-            scope &&
-            !scopedPackageListed(catalog, scope) &&
-            !scopedPackageKnown(
-               await environmentStore.getStatus({ includeLoading: true }),
-               scope,
-            )
-         ) {
-            return jsonToolError(
-               uri,
-               getNotFoundError(packageNotFoundContext(scope)),
-               { environments: [] },
-            );
+         if (scope && !scopedPackageListed(catalog, scope)) {
+            const status = await environmentStore.getStatus({
+               includeLoading: true,
+            });
+            if (!scopedPackageKnown(status, scope)) {
+               return jsonToolError(
+                  uri,
+                  packageNotFoundDetails(
+                     scope,
+                     catalog.some((env) => env.name === scope.environment) ||
+                        scopedEnvironmentServed(status, scope),
+                  ),
+                  { environments: [] },
+               );
+            }
          }
          return jsonResource(uri, {
             environments: catalog

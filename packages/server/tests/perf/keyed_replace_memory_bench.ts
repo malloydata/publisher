@@ -38,13 +38,13 @@ import { parseArgs } from "node:util";
 import {
    applySessionResourceLimits,
    escapeSQL,
-} from "../../src/service/duckdb_session_setup";
-import { duckDBInstanceOf } from "../../src/service/duckdb_lockdown";
+} from "../../src/service/duckdb/duckdb_session_setup";
+import { duckDBInstanceOf } from "../../src/service/duckdb/duckdb_lockdown";
 import {
    applyLoadSessionSettings,
    createIsolatedBuildSession,
 } from "../../src/service/materialization/run/materialization_build_session";
-import { mergeIntoTable } from "../../src/service/materialization/run/storage_table_load";
+import { mergeIntoTable } from "../../src/service/admin/storage_table_load";
 
 const { values } = parseArgs({
    options: {

@@ -38,9 +38,8 @@ class Passed(unittest.TestCase):
     def test_one_reading_of_a_verdict(self):
         import flip_table
         self.assertIs(flip_table.passed("match"), True)
-        for v in ("no_match", "wrong", "refused_wrongly"):
-            self.assertIs(flip_table.passed(v), False)
-        for v in ("near_match", "needs_human", None, "something new"):
+        self.assertIs(flip_table.passed("no_match"), False)
+        for v in ("near_match", "needs_human", None, "something new", "wrong"):
             self.assertIsNone(flip_table.passed(v))
 
 
@@ -83,6 +82,9 @@ class TableAnnotations(unittest.TestCase):
              "  view:\n    #@ persist\n    by_d is { group_by: d }\n}\n"
              "// #@ persist\n"
              "#@ persist name=\"q\"\nquery: q is usage -> by_d\n")
+    # The same model as written today: `#(materialize)` on the view and the query.
+    CURRENT = MODEL.replace("#@ persist\n    by_d", "#(materialize)\n    by_d").replace(
+        "#@ persist name=", "#(materialize) name=")
 
     def test_each_annotation_names_what_it_sits_on(self):
         got = [(a["tag"], a["on"], a["name"]) for a in rules.table_annotations(self.MODEL)]
@@ -90,22 +92,22 @@ class TableAnnotations(unittest.TestCase):
                                ("#@ persist", "view", "by_d"), ("#@ persist", "query", "q")])
 
     def test_an_edit_may_not_add_persist_on_a_source_or_preaggregate(self):
-        after = self.MODEL + ("#@ persist\nsource: old is bq.table('o')\n"
+        after = self.CURRENT + ("#@ persist\nsource: old is bq.table('o')\n"
                               "source: s is usage extend {\n  measure:\n    #@ preaggregate\n"
                               "    n is count()\n}\n")
-        got = rules.check_annotations(self.MODEL, after)
+        got = rules.check_annotations(self.CURRENT, after)
         self.assertEqual([(a["tag"], a["name"]) for a in got["added"]],
                          [("#@ persist", "old"), ("#@ preaggregate", "n")])
         self.assertEqual(got["refused"], [
-            "`#@ persist` on source `old`: it belongs on a view or a named query. "
-            "Fix: `#(materialize)` on the source.",
+            "`#@ persist` on source `old`: it is retired, and fails the load (`persist-retired`). "
+            "Fix: `#(materialize)` in its place.",
             "`#@ preaggregate` on measure `n`: it is retired, and fails the load. "
             "Fix: `#(rollup) grain=[...]`."])
         self.assertEqual(got["legacy"], [])
 
     def test_an_old_form_the_model_already_had_is_reported_not_refused(self):
         before = "#@ persist\nsource: old is bq.table('o')\n"
-        got = rules.check_annotations(before, before + self.MODEL)
+        got = rules.check_annotations(before, before + self.CURRENT)
         self.assertEqual(got["refused"], [])
         self.assertEqual(len(got["legacy"]), 1)
         self.assertIn("`#@ persist` on source `old`", got["legacy"][0])

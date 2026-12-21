@@ -7,7 +7,9 @@ import {
    DuplicateActiveMaterializationError,
    MaterializationRepository,
 } from "./MaterializationRepository";
-import { initializeSchema } from "./schema";
+import type { CatalogDriver } from "../catalog_driver";
+import { Client } from "pg";
+import { openSpecCatalog, SPEC_BACKEND } from "../../test_helpers/spec_catalog";
 
 // Capture the SQL + params of reads (all) and writes (run) without touching a
 // real DuckDB.
@@ -22,6 +24,7 @@ function fakeRepo() {
       run: async (sql: string, params: unknown[]) => {
          runCalls.push({ sql, params });
       },
+      transaction: async <T>(fn: (tx: unknown) => Promise<T>) => fn(db),
    } as unknown as DuckDBConnection;
    return { repo: new MaterializationRepository(db), calls, runCalls };
 }
@@ -51,20 +54,20 @@ describe("MaterializationRepository list bounds", () => {
 describe("MaterializationRepository.getLatestScheduledFireAt (real DuckDB)", () => {
    const ENV_ID = "env-sched";
    const PKG = "pkg-a";
-   const dbs: DuckDBConnection[] = [];
+   const dbs: { close: () => Promise<void> }[] = [];
 
    afterEach(async () => {
       while (dbs.length) await dbs.pop()!.close();
    });
 
    async function freshRepo(): Promise<{
-      db: DuckDBConnection;
+      db: CatalogDriver;
       repo: MaterializationRepository;
    }> {
-      const db = new DuckDBConnection(":memory:");
-      dbs.push(db);
-      await db.initialize();
-      await initializeSchema(db);
+      // On this run's backend (PUBLISHER_TEST_CATALOG): DuckDB, or Postgres.
+      const catalog = await openSpecCatalog();
+      dbs.push(catalog);
+      const db = catalog.db;
       // materializations.environment_id is a FK to environments(id).
       await db.run(
          `INSERT INTO environments (id, name, path, created_at, updated_at)
@@ -85,7 +88,7 @@ describe("MaterializationRepository.getLatestScheduledFireAt (real DuckDB)", () 
    // stores metadata NULL; `null` stores a trigger-less object; a string stores
    // that trigger.
    async function insertRun(
-      db: DuckDBConnection,
+      db: CatalogDriver,
       id: string,
       createdAt: string,
       trigger: string | null | undefined,
@@ -171,13 +174,17 @@ describe("MaterializationRepository.getLatestScheduledFireAt (real DuckDB)", () 
 // in the warehouse). #901's best-effort drop-before-teardown lives ABOVE these
 // methods, so adding it completes the design and leaves this test green.
 describe("MaterializationRepository cascade deletes are records-only", () => {
-   it("deleteByEnvironmentId issues a single DELETE and no DDL", async () => {
+   it("deleteByEnvironmentId deletes the runs and their targets, and issues no DDL", async () => {
       const { repo, runCalls } = fakeRepo();
       await repo.deleteByEnvironmentId("env-1");
-      expect(runCalls.length).toBe(1);
-      expect(runCalls[0].sql).toContain("DELETE FROM materializations");
-      expect(runCalls[0].sql).not.toContain("DROP");
-      expect(runCalls[0].params).toEqual(["env-1"]);
+      expect(runCalls.map((c) => c.sql)).toEqual([
+         "DELETE FROM materialization_targets WHERE environment_id = ?",
+         "DELETE FROM materializations WHERE environment_id = ?",
+      ]);
+      for (const call of runCalls) {
+         expect(call.sql).not.toContain("DROP");
+         expect(call.params).toEqual(["env-1"]);
+      }
    });
 });
 
@@ -187,17 +194,17 @@ describe("MaterializationRepository cascade deletes are records-only", () => {
 describe("MaterializationRepository versions (real DuckDB)", () => {
    const ENV_ID = "env-v";
    const PKG = "pkg-v";
-   const dbs: DuckDBConnection[] = [];
+   const dbs: { close: () => Promise<void> }[] = [];
 
    afterEach(async () => {
       while (dbs.length) await dbs.pop()!.close();
    });
 
    async function freshRepo(): Promise<MaterializationRepository> {
-      const db = new DuckDBConnection(":memory:");
-      dbs.push(db);
-      await db.initialize();
-      await initializeSchema(db);
+      // On this run's backend (PUBLISHER_TEST_CATALOG): DuckDB, or Postgres.
+      const catalog = await openSpecCatalog();
+      dbs.push(catalog);
+      const db = catalog.db;
       await db.run(
          `INSERT INTO environments (id, name, path, created_at, updated_at)
           VALUES (?, 'v-env', '/tmp/v-env', now(), now())`,
@@ -293,20 +300,20 @@ describe("MaterializationRepository versions (real DuckDB)", () => {
 describe("MaterializationRepository edges (real DuckDB)", () => {
    const ENV_ID = "env-e";
    const PKG = "pkg-e";
-   const dbs: DuckDBConnection[] = [];
+   const dbs: { close: () => Promise<void> }[] = [];
 
    afterEach(async () => {
       while (dbs.length) await dbs.pop()!.close();
    });
 
    async function freshDb(): Promise<{
-      db: DuckDBConnection;
+      db: CatalogDriver;
       repo: MaterializationRepository;
    }> {
-      const db = new DuckDBConnection(":memory:");
-      dbs.push(db);
-      await db.initialize();
-      await initializeSchema(db);
+      // On this run's backend (PUBLISHER_TEST_CATALOG): DuckDB, or Postgres.
+      const catalog = await openSpecCatalog();
+      dbs.push(catalog);
+      const db = catalog.db;
       await db.run(
          `INSERT INTO environments (id, name, path, created_at, updated_at)
           VALUES (?, 'e-env', '/tmp/e-env', now(), now())`,
@@ -325,6 +332,31 @@ describe("MaterializationRepository edges (real DuckDB)", () => {
       expect(updated.id).toBe(run.id);
       expect(updated.status).toBe("MANIFEST_ROWS_READY");
       expect(updated.metadata).toEqual({ a: 1 });
+   });
+
+   it("never reads back a failed source an older release mirrored into a run's entries", async () => {
+      // Releases before 0.25.0 also wrote a failed source into `entries`,
+      // carrying `error` and naming a table its build never created: under
+      // auto-run's stable names, the previous generation's real table. A
+      // run at rest in publisher.db must not hand it to serving or reuse.
+      const { repo } = await freshDb();
+      const run = await repo.create(ENV_ID, PKG, "PENDING");
+      await repo.update(run.id, {
+         status: "MANIFEST_FILE_READY",
+         manifest: {
+            builtAt: "2026-12-01T00:00:00.000Z",
+            entries: {
+               ok: { sourceEntityId: "ok", physicalTableName: "ok_t" },
+               failed: {
+                  sourceEntityId: "failed",
+                  physicalTableName: "failed_prior_generation",
+                  error: "Permission denied while writing",
+               },
+            },
+         } as never,
+      });
+      const [read] = await repo.list(ENV_ID, PKG);
+      expect(Object.keys(read.manifest?.entries ?? {})).toEqual(["ok"]);
    });
 
    it("update of a run that is gone throws", async () => {
@@ -371,6 +403,8 @@ describe("MaterializationRepository edges (real DuckDB)", () => {
                'Constraint Error: Duplicate key "id: dup" violates primary key constraint.',
             );
          },
+         // How the embedded store tells a duplicate on one key column.
+         isUniqueViolation: DuckDBConnection.prototype.isUniqueViolation,
       } as unknown as DuckDBConnection);
       const err = await repo.create(ENV_ID, PKG, "PENDING").catch((e) => e);
       expect(err).not.toBeInstanceOf(DuplicateActiveMaterializationError);
@@ -384,4 +418,99 @@ describe("MaterializationRepository edges (real DuckDB)", () => {
          DuplicateActiveMaterializationError,
       );
    });
+});
+
+describe("MaterializationRepository.updateFrom while latest (both backends)", () => {
+   const ENV_ID = "env-l";
+   const PKG = "pkg-l";
+   const dbs: { close: () => Promise<void> }[] = [];
+
+   afterEach(async () => {
+      while (dbs.length) await dbs.pop()!.close();
+   });
+
+   /** A package whose `latest` is `latest`, and a run of 1.0.0 at its commit. */
+   async function committing(latest: string | null) {
+      // On this run's backend (PUBLISHER_TEST_CATALOG): DuckDB, or Postgres.
+      const catalog = await openSpecCatalog();
+      dbs.push(catalog);
+      const db = catalog.db;
+      await db.run(
+         `INSERT INTO environments (id, name, path, created_at, updated_at)
+          VALUES (?, 'l-env', '/tmp/l-env', now(), now())`,
+         [ENV_ID],
+      );
+      await db.run(
+         `INSERT INTO packages (id, environment_id, name, manifest_path, latest_version, created_at, updated_at)
+          VALUES ('p-l', ?, ?, '/tmp/l-env/pkg', ?, now(), now())`,
+         [ENV_ID, PKG, latest],
+      );
+      const repo = new MaterializationRepository(db);
+      const run = await repo.create(ENV_ID, PKG, "MANIFEST_ROWS_READY", null, {
+         version: "1.0.0",
+      });
+      return { db, repo, run };
+   }
+
+   const commit = (repo: MaterializationRepository, id: string) =>
+      repo.updateFrom(
+         id,
+         { status: "MANIFEST_FILE_READY" },
+         ["MANIFEST_ROWS_READY"],
+         "1.0.0",
+      );
+
+   it("writes while the package's latest is the run's version, or unset", async () => {
+      for (const latest of ["1.0.0", null]) {
+         const { repo, run } = await committing(latest);
+         expect((await commit(repo, run.id))?.status).toBe(
+            "MANIFEST_FILE_READY",
+         );
+      }
+   });
+
+   it("writes nothing once latest has moved off the run's version", async () => {
+      const { repo, run } = await committing("2.0.0");
+      expect(await commit(repo, run.id)).toBeNull();
+      expect((await repo.getById(run.id))?.status).toBe("MANIFEST_ROWS_READY");
+   });
+
+   it.skipIf(SPEC_BACKEND !== "postgres")(
+      "on Postgres, waits for a move of latest not yet committed, and writes nothing once it commits",
+      async () => {
+         const { db, repo, run } = await committing("1.0.0");
+         const schema = (await db.get<{ schema: string }>(
+            "SELECT current_schema() AS schema",
+         ))!.schema;
+         const mover = new Client({
+            connectionString: process.env.PUBLISHER_TEST_POSTGRES_URL,
+         });
+         await mover.connect();
+         try {
+            await mover.query(`SET search_path TO "${schema}"`);
+            let settled = false;
+            // A failed expectation before the COMMIT leaves the move to
+            // mover.end(), which ends its session and so rolls it back.
+            await mover.query("BEGIN TRANSACTION");
+            await mover.query(
+               "UPDATE packages SET latest_version = '2.0.0' WHERE environment_id = $1 AND name = $2",
+               [ENV_ID, PKG],
+            );
+            const writing = commit(repo, run.id).finally(() => {
+               settled = true;
+            });
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            // Held by the move's row lock, not answered from the value
+            // before it.
+            expect(settled).toBe(false);
+            await mover.query("COMMIT");
+            expect(await writing).toBeNull();
+         } finally {
+            await mover.end();
+         }
+         expect((await repo.getById(run.id))?.status).toBe(
+            "MANIFEST_ROWS_READY",
+         );
+      },
+   );
 });

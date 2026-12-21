@@ -1,12 +1,18 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { RestError } from "@azure/storage-blob";
 import { Mutex } from "async-mutex";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { PackageVersionError } from "../../errors";
+import { Readable } from "stream";
+import {
+   BadRequestError,
+   PackageFetchFailedError,
+   PackageVersionError,
+} from "../../errors";
 import { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import { createDuckDBRepository } from "../../storage/duckdb/DuckDBRepository";
 import type { ResourceRepository } from "../../storage/DatabaseInterface";
@@ -16,17 +22,19 @@ import {
    emptyRepository,
    stubStorageManager,
 } from "../../test_helpers/storage_manager_stub";
-import { EnvironmentStore } from "../environment_store";
+import { EnvironmentStore } from "../server_root/environment_store";
 import { VersionHost, VersionService } from "./version_service";
 import { VersionStore } from "./version_store";
+import { startClosingListener } from "../../test_helpers/closing_listener";
+import { standaloneVersionSlots } from "../../test_helpers/version_slots";
 
 /**
  * Publishing a version again, for every kind of location a publish fetches
- * from: a local folder, a local `.zip`, a `gs://` or `s3://` `.zip` (how
- * those stores hold packages), and a Git repository. Each is staged as a
+ * from: a local folder, a local `.zip`, a `gs://`, `s3://` or Azure Blob
+ * Storage `.zip` (how those stores hold packages), and a Git repository. Each is staged as a
  * plain folder by the real
  * downloader (EnvironmentStore.downloadPackageInto) and hashed; only the
- * network is faked (the GCS and S3 clients, and the clone).
+ * network is faked (the GCS, S3 and Azure clients, and the clone).
  *
  * The rule, the same for every kind: the same content under a published
  * version is placement (200, nothing replaced or written), even when the
@@ -37,17 +45,29 @@ import { VersionStore } from "./version_store";
  * A fake simple-git and an empty storage manager are injected into the store.
  */
 
+/** The `gitRef` each version load was handed, in order. */
+let loadedRefs: (string | null)[] = [];
+
 /** What the fake clone writes: the repository's files, by relative path. */
 let repoFiles: Record<string, string> = {};
 let clones = 0;
+/** A `--branch` the fake repository has no branch or tag for. */
+let missingRef: string | null = null;
 
 const fakeSimpleGit = (() => ({
+   env() {
+      return this;
+   },
    clone: (
       _repoUrl: string,
       dir: string,
-      _opts: unknown,
+      opts: Record<string, unknown>,
       cb: (err: Error | null) => void,
    ) => {
+      if (missingRef !== null && opts["--branch"] === missingRef) {
+         cb(new Error(`fatal: Remote branch ${missingRef} not found`));
+         return;
+      }
       clones++;
       writeTree(dir, repoFiles);
       // Repository state differs on every clone, as a fresh clone's does.
@@ -136,13 +156,14 @@ function keysUnder(bucket: string, prefix: string): string[] {
       .map((k) => k.slice(bucket.length + 1));
 }
 
-/** A GCS client over the fake bucket, shaped as the store calls it. */
+/** A GCS client over the fake bucket, shaped as the store calls it: each object is read as a stream. */
 const fakeGcs = {
    bucket: (bucket: string) => ({
       getFiles: async ({ prefix }: { prefix: string }) => [
          keysUnder(bucket, prefix).map((name) => ({
             name,
-            download: async () => [objects.get(`${bucket}/${name}`)!],
+            createReadStream: () =>
+               Readable.from([objects.get(`${bucket}/${name}`)!]),
          })),
       ],
    }),
@@ -163,13 +184,42 @@ const fakeS3 = {
    },
 };
 
+/**
+ * An Azure Blob service over the fake bucket, shaped as the store calls it:
+ * a container is a bucket, whatever the account.
+ */
+const fakeAzure = () => ({
+   getContainerClient: (container: string) => ({
+      listBlobsFlat: ({ prefix = "" }: { prefix?: string }) =>
+         (async function* () {
+            for (const name of keysUnder(container, prefix)) yield { name };
+         })(),
+      getBlobClient: (name: string) => ({
+         download: async () => {
+            const body = objects.get(`${container}/${name}`);
+            if (!body) {
+               throw new RestError("The specified blob does not exist.", {
+                  statusCode: 404,
+               });
+            }
+            return { readableStreamBody: Readable.from([body]) };
+         },
+      }),
+   }),
+});
+
+/** The fake bucket's `zips/<name>` as an Azure location names it. */
+const AZURE_ZIP_FORMS = [
+   (name: string) => `https://acct.blob.core.windows.net/bucket/zips/${name}`,
+];
+
 function host(): VersionHost<Loaded> {
    const packageLock = new Mutex();
    return {
-      loadVersion: async (_packageName, versionPath, version) => ({
-         versionId: version.versionId,
-         path: versionPath,
-      }),
+      loadVersion: async (_packageName, versionPath, version) => {
+         loadedRefs.push(version.gitRef ?? null);
+         return { versionId: version.versionId, path: versionPath };
+      },
       releaseVersion: () => {},
       bindVersionManifest: async () => {},
       downloaderFor: (packageName, location) => (stagingPath) =>
@@ -180,10 +230,13 @@ function host(): VersionHost<Loaded> {
             stagingPath,
          ),
       admit: () => {},
+      ...standaloneVersionSlots(),
       withPackageLock: (_packageName, fn) => packageLock.runExclusive(fn),
+      assertNoPackageCaseConflict: async () => {},
       isWatchMounted: async () => false,
       holdingUnversionedReads: (_packageName, fn) => fn(),
       retireUnversioned: () => {},
+      notePackageScope: () => {},
    };
 }
 
@@ -278,10 +331,13 @@ beforeEach(async () => {
       simpleGit: fakeSimpleGit,
       gcsClient: fakeGcs as never,
       s3Client: fakeS3 as never,
+      azureBlobService: fakeAzure as never,
    });
    objects = new Map();
    repoFiles = {};
    clones = 0;
+   missingRef = null;
+   loadedRefs = [];
 });
 
 afterEach(async () => {
@@ -365,14 +421,43 @@ describe("publishing a version again, by location kind", () => {
       },
    );
 
-   for (const scheme of ["gs", "s3"]) {
-      it(`a ${scheme}:// .zip that does not extract: refused, leaving no archive behind`, async () => {
+   for (const location of [
+      "gs://bucket/zips/broken.zip",
+      "s3://bucket/zips/broken.zip",
+      ...AZURE_ZIP_FORMS.map((form) => form("broken.zip")),
+   ]) {
+      it(`${location} that does not extract: refused, leaving no archive behind`, async () => {
          objects.set("bucket/zips/broken.zip", Buffer.from("not a zip"));
-         await expect(
-            publish(`${scheme}://bucket/zips/broken.zip`),
-         ).rejects.toThrow();
+         await expect(publish(location)).rejects.toThrow();
          await expectNothingPublished();
       });
+   }
+
+   for (const form of AZURE_ZIP_FORMS) {
+      it.skipIf(!hasZip)(
+         `${form("<name>")}: the same files packed again are placement; a changed file is 409`,
+         async () => {
+            objects.set(
+               "bucket/zips/first.zip",
+               fs.readFileSync(zipOf("first", FIRST)),
+            );
+            objects.set(
+               "bucket/zips/repacked.zip",
+               fs.readFileSync(
+                  zipOf("repacked", FIRST, new Date("2026-02-02T00:00:00Z")),
+               ),
+            );
+            objects.set(
+               "bucket/zips/changed.zip",
+               fs.readFileSync(zipOf("changed", CHANGED)),
+            );
+            await expectTheRule(
+               form("first.zip"),
+               [form("repacked.zip")],
+               form("changed.zip"),
+            );
+         },
+      );
    }
 
    it("a Git repository: a fresh clone of the same files is placement; a changed file is 409", async () => {
@@ -398,6 +483,31 @@ describe("publishing a version again, by location kind", () => {
       expect(conflict).toBeInstanceOf(PackageVersionError);
       expect((conflict as PackageVersionError).reason).toBe("VERSION_CONFLICT");
       expect(fs.readFileSync(modelFile(), "utf8")).toBe("source: s is x");
+   });
+});
+
+describe("the ref a Git location was cloned at (#2225)", () => {
+   it("is recorded on the version: the ref named, or the default branch it fell back to", async () => {
+      repoFiles = FIRST;
+      missingRef = "deadbeef";
+      await publish("https://github.com/example/sales/tree/deadbeef");
+      const row = await repo.getVersion(ENV_ID, PKG, "1.0.0");
+      expect(row?.gitRef).toBe("main");
+      expect(loadedRefs).toEqual(["main"]);
+   });
+
+   it("is the ref named when the repository has it", async () => {
+      repoFiles = FIRST;
+      await publish("https://github.com/example/sales/tree/main");
+      expect((await repo.getVersion(ENV_ID, PKG, "1.0.0"))?.gitRef).toBe(
+         "main",
+      );
+   });
+
+   it("is not recorded for a location that names no ref", async () => {
+      repoFiles = FIRST;
+      await publish("https://github.com/example/sales");
+      expect((await repo.getVersion(ENV_ID, PKG, "1.0.0"))?.gitRef).toBeNull();
    });
 });
 
@@ -462,6 +572,17 @@ const LOCATION_KINDS: {
          return "s3://bucket/zips/sales.zip";
       },
    },
+   ...AZURE_ZIP_FORMS.map((form) => ({
+      kind: `an Azure .zip (${form("<name>").split(":")[0]})`,
+      needsZip: true,
+      setUp: (files: Record<string, string>) => {
+         objects.set(
+            "bucket/zips/sales.zip",
+            fs.readFileSync(zipOf("azure", files)),
+         );
+         return form("sales.zip");
+      },
+   })),
    {
       kind: "a Git repository",
       setUp: (files) => {
@@ -504,15 +625,13 @@ describe("what a publish fetches, by location kind", () => {
       );
    }
 
-   it("a relative path: nothing, as before versions (only a configured package resolves one)", async () => {
+   it("a relative path: refused with a 400 (only a configured package resolves one), where it once fetched nothing", async () => {
       sourceFolder("relative", FIRST);
       const target = path.join(root, "staged");
-      await downloads.downloadPackageInto(
-         ENV_NAME,
-         PKG,
-         "./sources/relative",
-         target,
-      );
+      const error = await downloads
+         .downloadPackageInto(ENV_NAME, PKG, "./sources/relative", target)
+         .catch((e: unknown) => e as Error);
+      expect(error).toBeInstanceOf(BadRequestError);
       expect(filesUnder(target)).toEqual([]);
    });
 });
@@ -588,6 +707,29 @@ describe("a configured package's local location, absolute or relative", () => {
       writeTree(dir, FIRST);
       return dir;
    }
+
+   it("a location that fails to fetch keeps its own class, never a not-found", async () => {
+      const failure = (location: string) =>
+         mount(location, path.join(root, "failed")).then(
+            () => undefined,
+            (e: Error) => e,
+         );
+      const missing = await failure(path.join(root, "no-such-folder"));
+      expect(missing).toBeInstanceOf(PackageFetchFailedError);
+      expect((missing as PackageFetchFailedError).failure).toBe("refused");
+      // A loopback port that accepts and drops the connection: no host service is assumed.
+      const closing = await startClosingListener();
+      const unreachable = await failure(
+         `https://${closing.host}:${closing.port}/pkg.zip?sig=x`,
+      ).finally(() => closing.close());
+      expect(unreachable).toBeInstanceOf(PackageFetchFailedError);
+      expect((unreachable as PackageFetchFailedError).failure).toBe(
+         "unreachable",
+      );
+      const invalid = await failure("https://[bad/pkg.zip");
+      expect(invalid).toBeInstanceOf(PackageVersionError);
+      expect((invalid as PackageVersionError).reason).toBe("INVALID_REQUEST");
+   });
 
    it("an absolute folder", async () => {
       const target = path.join(root, "mounted");

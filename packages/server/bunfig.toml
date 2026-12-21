@@ -4,8 +4,13 @@
 [test]
 # Each DuckDB instance a test opens gets a capped thread pool
 # (duckdb_test_threads.ts says why).
+# The lock-order check of service/locks runs in every spec
+# (lock_order_checks.ts). A restored spy left on a shared prototype fails the
+# spec that left it (prototype_leak_checks.ts).
 preload = [
    "./src/test_helpers/duckdb_test_threads.ts",
+   "./src/test_helpers/lock_order_checks.ts",
+   "./src/test_helpers/prototype_leak_checks.ts",
 ]
 # The coverage settings are read only when a run asks for coverage (`bun run
 # test:coverage`); a plain `bun test` collects none. Reported, not enforced:

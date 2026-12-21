@@ -205,6 +205,7 @@ describe.skipIf(!url)(
             sources: sources.map((s) => ({
                sourceEntityId: s.id,
                materializedTableId: s.table,
+               generation: 1,
                physicalTableName: s.table,
                ...(s.destination ? { destination: s.destination } : {}),
             })),
@@ -437,34 +438,39 @@ describe.skipIf(!url)(
       let destTable: string;
       let destRun: Run;
 
-      it("accepts and ignores, with a warning, an instruction that names a destination", async () => {
+      it("refuses (400) an instruction that names a destination for a managed connection's stored table", async () => {
          const ids = await planned("one");
          const table = `amounts_dest_${token}`;
+         const refused = await call(
+            "POST",
+            `${api("one")}/materializations`,
+            instructed([{ id: ids.amounts, table, destination: "lake" }]),
+         );
+         expect([refused.status, refused.body.reason]).toEqual([
+            400,
+            "BUILD_INSTRUCTIONS_INVALID",
+         ]);
+         expect(String(refused.body.message)).toContain(
+            "BuildInstruction.destination is retired for a stored table",
+         );
+         // Without it, the table builds in the connection.
          destTable = table;
          const built = await run(
             "one",
-            instructed([{ id: ids.amounts, table, destination: "lake" }]),
+            instructed([{ id: ids.amounts, table }]),
          );
          expect([built.status, built.error ?? null]).toEqual([
             "MANIFEST_FILE_READY",
             null,
          ]);
          destRun = built;
-         // The entry names no destination, so it binds as a database
-         // table: neither the ignored destination nor any other is echoed.
          const entry = built.manifest!.entries![ids.amounts];
-         expect(entry).not.toHaveProperty("storageDestinationName");
-         expect(entry).not.toHaveProperty("destination");
-         expect(entry).not.toHaveProperty("extract");
          expect(entry).toMatchObject({
             physicalTableName: table,
             connectionName: "credible",
          });
          expect(Object.keys(await tablesIn("main", [table]))).toEqual([table]);
          expect(await tablesIn("extracts", [table])).toEqual({});
-         expect(server.output()).toContain(
-            "Ignoring BuildInstruction.destination on a stored table of a managed connection",
-         );
       });
 
       it("keeps the 400 for a destination on any other stored table", async () => {

@@ -40,25 +40,25 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    hardCloseOutcome,
    hardCloseWhenIdle,
-} from "../../service/duckdb_hard_close";
+} from "../../service/duckdb/duckdb_hard_close";
 import type { ColumnContract } from "../../service/materialization/domain/column_contract";
 import { type GivenValue } from "@malloydata/malloy";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { unrecordedAudit } from "../../service/access_record";
+import { unrecordedAudit } from "../../service/governance/access_record";
 import {
    __setPackageLoadPoolFactoryForTests,
    __setPackageLoadPoolForTests,
    getPackageLoadWorkerCount,
    PackageLoadPool,
-} from "../../package_load/package_load_pool";
+} from "../../service/package/load/package_load_pool";
 import { Settings } from "../../settings/settings";
-import { Environment } from "../../service/environment";
-import { parsePackageName } from "../../service/identity";
-import { QueryPrivileges } from "../../service/model_query_request";
-import type { Model } from "../../service/model";
-import type { Package } from "../../service/package";
+import { Environment } from "../../service/environment/environment";
+import { parsePackageName } from "../../service/core/identity";
+import { QueryPrivileges } from "../../service/query/model_query_request";
+import type { Model } from "../../service/package/model";
+import type { Package } from "../../service/package/package";
 import { installSettings } from "../settings_env";
 import { readableTableName } from "../../service/materialization/domain/table_name";
 import { writePackageFiles } from "../temp_package";
@@ -76,7 +76,7 @@ import type { FinishedBuildPlan } from "../../service/materialization/plan/build
 import { captureTableContract } from "../../service/materialization/run/column_contract_capture";
 import {
    declaredFreshnessIndex,
-   stampDeclaredFreshness,
+   stampDataAsOf,
 } from "../../service/materialization/run/freshness_stamp";
 import type { ManifestEntry } from "../../service/materialization/domain/types";
 import {
@@ -250,17 +250,8 @@ function settingsFor(env: Record<string, string> = {}) {
    };
 }
 
-/**
- * Install the fixture's settings with the switches as given. The router reads
- * them per query, so a loaded package can be queried every way; the v1
- * cutover's bindings are pushed at bind, so a fixture queried under
- * `cutover` is rebound first ({@link LoadedFixture.rebind}).
- */
-export function withSwitch(
-   _materialize: Switch,
-   /** Settings of the fixture's own, over the switch's. */
-   env: Record<string, string> = {},
-): () => void {
+/** Install the fixture's own settings; the returned function restores them. */
+export function withSwitch(env: Record<string, string> = {}): () => void {
    return installSettings(settingsFor(env)).restore;
 }
 
@@ -682,7 +673,9 @@ export async function loadFixture(
                // the served copy compiled in the bind's commit.
                await mz.bindCompiled({
                   database: database as never,
-                  observed: await mz.readDatabaseColumns(database as never),
+                  observed: await mz.binding.readDatabaseColumns(
+                     database as never,
+                  ),
                });
                await settle();
             },
@@ -1084,11 +1077,12 @@ async function buildAll(
    // its own.
    const declared = declaredFreshnessIndex(
       pkg.getBuildPlan({ mechanism: "stored" }),
+      pkg.getExtractPlan?.(),
    );
    const stamp = (entries: Record<string, Record<string, unknown>>) =>
       Object.assign(
          entries,
-         stampDeclaredFreshness(
+         stampDataAsOf(
             entries as unknown as Record<string, ManifestEntry>,
             declared,
             new Set(),
@@ -1104,7 +1098,7 @@ async function buildAll(
    const mz = pkg.materialization();
    await mz.bindCompiled({
       database: database as never,
-      observed: await mz.readDatabaseColumns(database as never),
+      observed: await mz.binding.readDatabaseColumns(database as never),
    });
    return { built, buildErrors, database };
 }

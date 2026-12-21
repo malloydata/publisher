@@ -59,7 +59,7 @@ const MIRROR = (process.env.CI_DUCKDB_EXTENSION_MIRROR ?? "").replace(
 // server tolerates but a spec's or a tool's own INSTALL does not.
 const USE_MIRROR = STRICT && /^https?:\/\/[^\s']+$/.test(MIRROR);
 
-// Every extension the connection layer (packages/server/src/service/connection.ts)
+// Every extension the connection layer (packages/server/src/service/connections/connection.ts)
 // and storage manager INSTALL/LOAD at runtime, for cloud attach, the per-package
 // sandbox, federated-database attach, and the materialization catalog. Keep this
 // in sync with the install sites in those files. `excel` is the exception: it

@@ -3,12 +3,12 @@
 
 /**
  * The materialization rewriters' name and position helpers over the
- * statement tokens of the Malloy lexer core (`service/malloy_lexer_core.ts`).
+ * statement tokens of the Malloy lexer core (`service/core/malloy_lexer_core.ts`).
  *
  * Pure.
  */
 
-import type { Token } from "../../malloy_lexer_core";
+import type { Token } from "../../core/malloy_lexer_core";
 
 /** Whether `t` can name a definition: a word or a quoted identifier. */
 export function isName(t: Token | undefined): t is Token {

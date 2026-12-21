@@ -1,9 +1,9 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod/v3";
-import type { PackageLookup } from "../../service/environment_ports";
+import type { PackageLookup } from "../../service/server_root/environment_ports";
 import { buildMalloyUri } from "../handler_utils";
 import { registerGuardedTool } from "../register_tool";
 import type { RequestExtra } from "../request_extra";
@@ -23,7 +23,10 @@ import {
 import { SKILL_MD } from "../../service/skills/skill_files";
 import { largest, wireChars } from "../reply_budget";
 import { jsonResource } from "../tool_response";
-import { parseEnvironmentName, parsePackageName } from "../../service/identity";
+import {
+   parseEnvironmentName,
+   parsePackageName,
+} from "../../service/core/identity";
 
 const GET_SKILL_DESCRIPTION = `Fetch a task guide, or list the guides available. Guides are concise procedural instructions for working with Malloy and this server: query patterns, chart and rendering tags, analysis pitfalls, how to build or review a model.
 
@@ -110,7 +113,7 @@ function guideAnswer(
    skill: ResolvedSkill,
    text: string,
    uri: string,
-   id?: string | number,
+   extra?: RequestExtra,
 ) {
    const entries = skillFileList(skill);
    const answer = (
@@ -145,7 +148,7 @@ function guideAnswer(
       };
    };
    const full = answer(true, true, entries.length, 0);
-   const wire = wireChars(uri, full, id);
+   const wire = wireChars(uri, full, extra);
    if (wire <= FCJ_MAX_CHARS) return full;
    for (const [content, frontmatter] of [
       [true, true],
@@ -159,7 +162,7 @@ function guideAnswer(
          (n) =>
             // The whole answer was measured above and did not fit.
             !(content && frontmatter && n === entries.length) &&
-            wireChars(uri, answer(content, frontmatter, n, wire), id) <=
+            wireChars(uri, answer(content, frontmatter, n, wire), extra) <=
                FCJ_MAX_CHARS,
          entries.length,
       );
@@ -175,7 +178,7 @@ function availableAnswer(
    skills: ResolvedSkill[],
    scoped: boolean,
    uri: string,
-   id: string | number | undefined,
+   extra?: RequestExtra,
    message?: string,
 ) {
    const entries = summarize(skills);
@@ -216,7 +219,7 @@ function availableAnswer(
       };
    };
    const listed = largest(
-      (n) => wireChars(uri, answer(n), id) <= FCJ_MAX_CHARS,
+      (n) => wireChars(uri, answer(n), extra) <= FCJ_MAX_CHARS,
       entries.length,
    );
    return answer(listed ?? 0);
@@ -227,7 +230,7 @@ async function fileAnswer(
    skill: ResolvedSkill,
    relative: string,
    uri: string,
-   id?: string | number,
+   extra?: RequestExtra,
 ) {
    const read = await readSkillFile(skill, relative);
    if ("changed" in read) return { message: fileChangedMessage(relative) };
@@ -237,9 +240,9 @@ async function fileAnswer(
          message: read.message,
       };
    }
-   if (relative === SKILL_MD) return guideAnswer(skill, read.text, uri, id);
+   if (relative === SKILL_MD) return guideAnswer(skill, read.text, uri, extra);
    const full = { skill: skillFileView(skill, relative, read.text) };
-   const wire = wireChars(uri, full, id);
+   const wire = wireChars(uri, full, extra);
    return wire <= FCJ_MAX_CHARS
       ? full
       : {
@@ -310,12 +313,7 @@ export function registerGetSkillTool(
          if (params.skill_name === undefined || params.skill_name === null) {
             return jsonResource(
                uri,
-               availableAnswer(
-                  resolved,
-                  scope !== undefined,
-                  uri,
-                  extra?.requestId,
-               ),
+               availableAnswer(resolved, scope !== undefined, uri, extra),
             );
          }
 
@@ -334,13 +332,7 @@ export function registerGetSkillTool(
             }`;
             return jsonResource(
                uri,
-               availableAnswer(
-                  resolved,
-                  scope !== undefined,
-                  uri,
-                  extra?.requestId,
-                  fix,
-               ),
+               availableAnswer(resolved, scope !== undefined, uri, extra, fix),
             );
          }
 
@@ -352,7 +344,7 @@ export function registerGetSkillTool(
          }
          return jsonResource(
             uri,
-            await fileAnswer(skill, relative, uri, extra?.requestId),
+            await fileAnswer(skill, relative, uri, extra),
          );
       },
    });

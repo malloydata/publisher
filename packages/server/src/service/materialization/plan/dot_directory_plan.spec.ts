@@ -11,6 +11,10 @@
  * of parts every model is collected into (a run's plan on the main thread).
  */
 
+import {
+   storedAddressFor,
+   withStoredAddress,
+} from "../../../test_helpers/text_address_packages";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
@@ -102,7 +106,7 @@ async function planPackage(
          });
          if (mode === "per-model parts") mergeBuildPlanParts(parts, own);
       }
-      return parts;
+      return await withStoredAddress(parts, dir);
    } finally {
       restore();
    }
@@ -112,6 +116,7 @@ async function planPackage(
 function outcome(parts: BuildPlanParts) {
    const plan = derivePackagePlan(
       finishBuildPlan(parts, {
+         ...storedAddressFor(parts),
          connectionDigests: { duckdb: "digest" },
          connections: new Map(),
          versionScoped: false,
@@ -140,7 +145,7 @@ function outcome(parts: BuildPlanParts) {
 
 const SHARED = `##! experimental { persistence }
 source: raw is duckdb.sql("SELECT 1 AS a, 2 AS b")
-#@ persist name="dd_a"
+#(materialize) name="dd_a"
 source: a is raw -> { group_by: a, b }
 #(materialize) name="dd_c"
 source: c is a extend { where: a > 0 }
@@ -156,6 +161,7 @@ source: s is ${name} extend { measure: n is count() }
 function refusedOf(parts: BuildPlanParts): string[][] {
    const plan = derivePackagePlan(
       finishBuildPlan(parts, {
+         ...storedAddressFor(parts),
          connectionDigests: { duckdb: "digest" },
          connections: new Map(),
          versionScoped: false,
@@ -280,10 +286,14 @@ source: both is raw -> { select: a }
          ).toEqual([["materialize-invalid", "both", "malformed"]]);
       });
 
-      it(`warns deprecated-persist-keys for a keyed #@ persist line (${mode})`, async () => {
+      it(`refuses a keyed #@ persist line, persist-retired (${mode})`, async () => {
          const parts = await planPackage(
             {
-               ".shared/base.malloy": SHARED,
+               ".shared/base.malloy": `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 1 AS a")
+#@ persist name="dk_a"
+source: a is raw -> { select: a }
+`,
                "m.malloy": importing(".shared", "a"),
             },
             ["m.malloy"],
@@ -291,9 +301,9 @@ source: both is raw -> { select: a }
          );
          expect(
             parts.annotationFindings
-               .filter((f) => f.code === "deprecated-persist-keys")
-               .map((f) => [f.subject, f.model]),
-         ).toEqual([["a", ".shared/base.malloy"]]);
+               .filter((f) => f.outcome === "malformed")
+               .map((f) => [f.code, f.subject, f.model]),
+         ).toEqual([["persist-retired", "a", ".shared/base.malloy"]]);
       });
 
       it(`reports a reached source's #@ line that does not parse (${mode})`, async () => {
@@ -363,10 +373,12 @@ source: a is raw -> { select: a }
 });
 
 // `a` is stored in a model's own file; `e`, in a dot-directory file, is
-// served through `a`'s table and writes a tighter window.
+// served through `a`'s table and writes a tighter window, which the
+// freshness checks fail the load on (freshness v1); it never folds into
+// that table.
 describe("a dot-directory reader served through a stored table", () => {
    for (const mode of MODES) {
-      it(`votes its freshness into that table's (${mode})`, async () => {
+      it(`records its own keys for the freshness checks, and leaves that table's (${mode})`, async () => {
          const parts = await planPackage(
             {
                "a.malloy": `##! experimental { persistence }
@@ -387,21 +399,30 @@ query: qe is e -> { aggregate: n is count() }
             ["a.malloy", "m.malloy"],
             mode,
          );
-         const plan = derivePackagePlan(
+         const derived = derivePackagePlan(
             finishBuildPlan(parts, {
+               ...storedAddressFor(parts),
                connectionDigests: { duckdb: "digest" },
                connections: new Map(),
                versionScoped: false,
                keepIncrementalUnbuildable: true,
             }),
             null,
-         ).plan;
+         );
          expect(
-            Object.values(plan?.sources ?? {}).map((s) => [
+            Object.values(derived.plan?.sources ?? {}).map((s) => [
                s.name,
                s.freshness,
             ]),
-         ).toEqual([["a", { window: "1h" }]]);
+         ).toEqual([["a", { window: "24h" }]]);
+         // Reported by the freshness checks (freshness-key-on-follower).
+         expect(derived.freshnessFacts?.extensions).toEqual([
+            expect.objectContaining({
+               name: "e",
+               table: "a",
+               keys: ['freshness.window="1h"'],
+            }),
+         ]);
       });
    }
 });
@@ -432,6 +453,56 @@ source: ord3 is ord2 extend {
   view: v is { group_by: cat; aggregate: t is amt.sum() }
 }
 `),
+            ["b.malloy", "m.malloy"],
+            mode,
+         );
+         expect(outcome(parts).planned).toEqual([]);
+         expect(refusedOf(parts)).toEqual([
+            ["ord3__v__view", "upstream_table_unusable"],
+         ]);
+      });
+
+      it(`refuses a persisted view three files from the base (${mode})`, async () => {
+         // .shared/a.malloy -> b -> c -> m: the view is on ord3, over c's ord2b.
+         const parts = await planPackage(
+            {
+               ...FILES(`##! experimental { persistence }
+import { ord2b } from "c.malloy"
+source: ord3 is ord2b extend {
+  #(materialize) name="dd_v3"
+  view: v is { group_by: cat; aggregate: t is amt.sum() }
+}
+`),
+               "c.malloy": `##! experimental { persistence }
+import { ord2 } from "b.malloy"
+source: ord2b is ord2 extend { dimension: c3 is c2 }
+`,
+            },
+            ["b.malloy", "c.malloy", "m.malloy"],
+            mode,
+         );
+         expect(outcome(parts).planned).toEqual([]);
+         expect(refusedOf(parts)).toEqual([
+            ["ord3__v__view", "upstream_table_unusable"],
+         ]);
+      });
+
+      it(`refuses a persisted view over a #@ persist base (${mode})`, async () => {
+         const parts = await planPackage(
+            {
+               ...FILES(`##! experimental { persistence }
+import { ord2 } from "b.malloy"
+source: ord3 is ord2 extend {
+  #(materialize) name="dd_vp"
+  view: v is { group_by: cat; aggregate: t is amt.sum() }
+}
+`),
+               ".shared/a.malloy": `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 'a' AS cat, 1.5 AS amt")
+#@ persist
+source: orders is raw -> { select: cat, amt }
+`,
+            },
             ["b.malloy", "m.malloy"],
             mode,
          );

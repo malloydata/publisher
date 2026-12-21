@@ -8,7 +8,8 @@
 
 // Redact Postgres credentials from a string before it goes into a log line
 // or HTTP response body. Covers both libpq forms: keyword `password=...`
-// (bare and quoted values) and URI userinfo (`scheme://user:pass@host`).
+// (bare and quoted values) and URI userinfo (`scheme://user:pass@host`, or
+// `https:user:pass@host` after a special scheme).
 // The input is arbitrary error prose that may carry zero or more connection
 // strings: attach failures echo user-supplied connection strings verbatim
 // (DuckDB's postgres extension embeds the full DSN), so URL-parsing is not
@@ -17,7 +18,9 @@
 // Three passes, and the order is load-bearing (URI passes first: the
 // keyword pass's \S+ would otherwise eat a URI's `@host/db` tail whenever
 // a password contains the text `password=`):
-//   1. Any-scheme URI userinfo. The password class ([^/\s]+) is greedy to
+//   1. URI userinfo after `scheme://` for any scheme, or after a special scheme
+//      (http, https, ws, wss, ftp) and any run of `/` and `\`, none included,
+//      as the URL parser reads it. The password class ([^/\s]+) is greedy to
 //      the LAST `@` before a `/`, matching how WHATWG URL and libpq split
 //      userinfo, so a literal `@` in a password redacts fully; bounding at
 //      `/` keeps path-@ URLs (https://h:443/@scope/pkg) and comma-joined
@@ -38,17 +41,23 @@
 //   3. The keyword-form pass. A single-quoted value is matched whole, escaped
 //      quotes included, since libpq conninfo quoting backslash-escapes `'`.
 //
-// The scheme has no leading `\b`/anchor on purpose: a scheme abutting a
-// word char (`x_postgres://u:pw@h`) should still redact. Over-matching is the
-// safe direction; usernames stay visible to aid debugging. Over-redacted
-// non-secret shapes include `?password=a&sslmode=b` (loses `&sslmode=b`) and a
+// The scheme before a `://` has no leading `\b`/anchor on purpose: a scheme
+// abutting a word char (`x_postgres://u:pw@h`) should still redact. A special
+// scheme without `//` is anchored, or `rows:2024:q1@v2` would open at its
+// `ws:`; a connection digest's opener is stricter still (DIGEST_URL_OPENER).
+// Over-matching is the safe direction; usernames stay visible to aid
+// debugging. Over-redacted
+// non-secret shapes include `?password=a&sslmode=b` (loses `&sslmode=b`), a
 // passwordless `@`-username URI with a raw `@` later in its query/fragment
-// (`postgres://u@srv:5432/db?x=a@b`, tail replaced by `***`). Residual gaps (accepted): the pass-2 shape above
-// (a raw `@` and then a raw `/` in one password, doubly invalid) keeps its
-// post-`@` tail; and a raw (unencoded) whitespace inside a password ends
-// the match early. A valid URI/libpq string encodes whitespace, and
-// dropping the `\s` bound would let a match run across surrounding
-// message text.
+// (`postgres://u@srv:5432/db?x=a@b`, tail replaced by `***`), and a special
+// scheme's `:` followed by text shaped like userinfo (`ws:a:b@c`). Residual
+// gaps (accepted): the pass-2 shape above (a raw `@` and then a raw `/` in one
+// password, doubly invalid) keeps its post-`@` tail; and whitespace ends a
+// match early, so a raw space, or a tab, LF, CR or non-ASCII space the URL
+// parser reads past (it drops the first three, keeps the last), inside a URL's
+// userinfo or password can hide the password from this pass. A valid URI/libpq
+// string encodes whitespace, and dropping the `\s` bound would let a match run
+// across surrounding message text.
 //
 // The two URI passes are scanners rather than regular expressions, because
 // both regex forms are quadratic on attacker-controlled input (the message
@@ -56,27 +65,38 @@
 // retried at every position of a long run of letters; pass 2's password class
 // crosses `/`, so each of many `postgres://` with no `@` rescans to the end.
 // Each scanner matches exactly what its regex
-// (`[a-z][a-z0-9+.-]*://[^:/?#\s]*:[^/\s]+@` and
-// `(?:postgres|postgresql)://[^:/?#\s]*:[^@\s]+@`, case-insensitive) matches,
-// in one left-to-right pass (40,000 letters: 1.6s for the pass-1 regex, under
+// (`(?:(?<![a-z0-9+.-])(?:https?|wss?|ftp):[/\\]*|[a-z][a-z0-9+.-]*://)[^:/?#\s]*:[^/\s]+@`,
+// whose special alternative the digest replaces with DIGEST_URL_OPENER's,
+// and `(?:postgres|postgresql)://[^:/?#\s]*:[^@\s]+@`, case-insensitive)
+// matches, in one left-to-right pass (40,000 letters: 1.6s for the pass-1 regex, under
 // 1ms for its scanner). The keyword pass is linear and stays a regex.
-function redactPgSecrets(s: string): string {
+function redactPgSecrets(s: string, urlOpener = URL_OPENER): string {
    return redactUserinfoPasswords(
-      redactUserinfoPasswords(s, ANY_SCHEME_LAST_AT),
+      redactUserinfoPasswords(s, ANY_SCHEME_LAST_AT, urlOpener),
       PG_SCHEME_FIRST_AT,
+      urlOpener,
    ).replace(/password=('(?:\\.|[^'\\])*'|"[^"]*"|\S+)/gi, "password=***");
 }
 
-// One URI-userinfo pass: which schemes it accepts and where the password ends.
+// One URI-userinfo pass: which openers it accepts and where the password ends.
 interface UserinfoPass {
-   // Whether a scheme this pass accepts ends at `sep` (the index of its `://`)
-   // and starts at or after `floor`, the end of the previous match.
-   hasScheme(s: string, sep: number, floor: number): boolean;
+   // Whether this pass accepts `opener`, a match of the URL opener: a special
+   // scheme's, or the `://` of a scheme that ends there and starts at or after
+   // `floor`, the end of the previous match.
+   accepts(s: string, opener: RegExpExecArray, floor: number): boolean;
    // Sticky; reads the run of characters a password may contain.
    passwordRun: RegExp;
    // The index of the `@` that ends a password starting at `from` whose run
-   // ends at `stop`, or -1 when the userinfo carries no password.
-   passwordEnd(s: string, from: number, stop: number): number;
+   // ends at `stop`, or -1 when the userinfo carries no password. `lastAt()` is
+   // the last `@` in the run from its first password start, or -1: read once
+   // per run, so an unbounded run (`https:u:p,` repeated) is not sliced per
+   // match. It can precede `from`, so a pass must check `at > from`.
+   passwordEnd(
+      s: string,
+      from: number,
+      stop: number,
+      lastAt: () => number,
+   ): number;
 }
 
 // This and each pass's `passwordRun` are sticky, so a read starts exactly at
@@ -93,16 +113,18 @@ const PG_SCHEMES = ["postgres", "postgresql"];
 // first such letter is where the regex's leftmost match began. The password
 // runs to the LAST `@` before a `/`, and holds at least one character.
 const ANY_SCHEME_LAST_AT: UserinfoPass = {
-   hasScheme(s, sep, floor) {
-      for (let i = sep - 1; i >= floor && SCHEME_CHAR.test(s[i]); i--) {
+   accepts(s, opener, floor) {
+      if (opener[0][0] !== ":") return true;
+      for (let i = opener.index - 1; i >= floor; i--) {
+         if (!SCHEME_CHAR.test(s[i])) return false;
          if (SCHEME_LETTER.test(s[i])) return true;
       }
       return false;
    },
    passwordRun: /[^/\s]*/y,
-   passwordEnd(s, from, stop) {
-      const at = s.slice(from, stop).lastIndexOf("@");
-      return at > 0 ? from + at : -1;
+   passwordEnd(_s, from, _stop, lastAt) {
+      const at = lastAt();
+      return at > from ? at : -1;
    },
 };
 
@@ -112,11 +134,15 @@ const ANY_SCHEME_LAST_AT: UserinfoPass = {
 // words: the only non-ASCII characters that lowercase to ASCII letters become
 // `i` or `k`, which neither contains.
 const PG_SCHEME_FIRST_AT: UserinfoPass = {
-   hasScheme(s, sep, floor) {
-      return PG_SCHEMES.some(
-         (scheme) =>
-            sep - scheme.length >= floor &&
-            s.slice(sep - scheme.length, sep).toLowerCase() === scheme,
+   accepts(s, opener, floor) {
+      const sep = opener.index;
+      return (
+         opener[0][0] === ":" &&
+         PG_SCHEMES.some(
+            (scheme) =>
+               sep - scheme.length >= floor &&
+               s.slice(sep - scheme.length, sep).toLowerCase() === scheme,
+         )
       );
    },
    passwordRun: /[^@\s]*/y,
@@ -125,15 +151,27 @@ const PG_SCHEME_FIRST_AT: UserinfoPass = {
    },
 };
 
+// A special scheme (not inside a longer scheme name) opens an authority after any run of `/` and `\`, any other scheme after `://`; the search resumes at each match's end, so the pass stays linear.
+const URL_OPENER = /(?<![a-z0-9+.-])(?:https?|wss?|ftp):[/\\]*|:\/\//gi;
+
+// A connection digest's opener: a special scheme without `//` needs a URL start (the parser strips leading C0 controls and spaces), so a path like `/data/ws:2024:q1@v2` keeps its text.
+const DIGEST_URL_OPENER =
+   // eslint-disable-next-line no-control-regex
+   /(?<=^|[\s\x00-\x20"'=(<[,;])(?:https?|wss?|ftp):[/\\]*|:\/\//gi;
+
 function runEnd(run: RegExp, s: string, from: number): number {
    run.lastIndex = from;
    run.exec(s); // A run may be empty, so this always matches.
    return run.lastIndex;
 }
 
-// Replace each `scheme://user:password@` password with `***`, leaving the
-// scheme and username as they were.
-function redactUserinfoPasswords(s: string, pass: UserinfoPass): string {
+// Replace each `scheme://user:password@` password (or `https:user:password@`,
+// for a special scheme) with `***`, leaving the scheme and username as they were.
+function redactUserinfoPasswords(
+   s: string,
+   pass: UserinfoPass,
+   urlOpener: RegExp,
+): string {
    let out = "";
    // Everything before `copied` is already in `out`; no match starts before it.
    let copied = 0;
@@ -143,22 +181,37 @@ function redactUserinfoPasswords(s: string, pass: UserinfoPass): string {
    // keeps pass 2 linear: its run crosses `/`, so many `postgres://`
    // occurrences can share one run.
    let stop = -1;
-   let sep = s.indexOf("://");
-   while (sep !== -1) {
-      const userEnd = runEnd(USERNAME_RUN, s, sep + 3);
+   // The last `@` in the run read from `runFrom`, or -1; UNREAD until asked for.
+   const UNREAD = -2;
+   let runFrom = 0;
+   let lastAt = UNREAD;
+   const lastAtInRun = () => {
+      if (lastAt === UNREAD) {
+         lastAt = stop - 1;
+         while (lastAt >= runFrom && s[lastAt] !== "@") lastAt--;
+         if (lastAt < runFrom) lastAt = -1;
+      }
+      return lastAt;
+   };
+   urlOpener.lastIndex = 0;
+   let opener: RegExpExecArray | null;
+   while ((opener = urlOpener.exec(s)) !== null) {
+      if (!pass.accepts(s, opener, copied)) continue;
+      const userEnd = runEnd(USERNAME_RUN, s, opener.index + opener[0].length);
       let at = -1;
-      if (s[userEnd] === ":" && pass.hasScheme(s, sep, copied)) {
+      if (s[userEnd] === ":") {
          const from = userEnd + 1;
-         if (stop < from) stop = runEnd(pass.passwordRun, s, from);
-         at = pass.passwordEnd(s, from, stop);
+         if (stop < from) {
+            runFrom = from;
+            stop = runEnd(pass.passwordRun, s, from);
+            lastAt = UNREAD;
+         }
+         at = pass.passwordEnd(s, from, stop, lastAtInRun);
       }
-      if (at === -1) {
-         sep = s.indexOf("://", sep + 1);
-         continue;
-      }
+      if (at === -1) continue;
       out += s.slice(copied, userEnd + 1) + "***@";
       copied = at + 1;
-      sep = s.indexOf("://", copied);
+      urlOpener.lastIndex = copied;
    }
    return out + s.slice(copied);
 }
@@ -201,6 +254,8 @@ export const SECRET_FIELD_NAMES = [
    "credential",
    "token",
    "secret",
+   // A sync's credentials, held under keys of its source's choosing.
+   "secrets",
    // Credential-bearing HTTP headers.
    "authorization",
    "proxyAuthorization",
@@ -222,6 +277,29 @@ const NORMALIZED_SECRET_NAMES: ReadonlySet<string> = new Set(
 /** Whether a field or header name is one of {@link SECRET_FIELD_NAMES}. */
 export function isSecretFieldName(name: string): boolean {
    return NORMALIZED_SECRET_NAMES.has(normalizedName(name));
+}
+
+/**
+ * A settings key as {@link containsSecretName} compares it: lower case, with no
+ * whitespace, `_`, `-` or `.`. Wider than {@link normalizedName}, which the
+ * logger's mask and the store's secret split also use, so a name written
+ * `private.key` or `api key` is one here without moving what those mask or split.
+ */
+export function normalizeSettingKey(key: string): string {
+   return key.toLowerCase().replace(/[\s_.-]/g, "");
+}
+
+/**
+ * Whether a settings key contains any of {@link SECRET_FIELD_NAMES}, with no
+ * exclusions (`connection_string` and `sas_url` count, unlike in
+ * {@link namesSecretConfigValue}): for a check that must fail closed.
+ */
+export function containsSecretName(key: string): boolean {
+   const k = normalizeSettingKey(key);
+   for (const name of NORMALIZED_SECRET_NAMES) {
+      if (k.includes(name)) return true;
+   }
+   return false;
 }
 
 /**
@@ -271,6 +349,7 @@ const DIGEST_FIELD_NAMES = SECRET_FIELD_NAMES.filter(
          "setCookie",
          "xApiKey",
          "xPeakaKey",
+         "secrets",
       ].includes(name),
 );
 
@@ -492,7 +571,8 @@ const DIGEST_BARE = secretBarePattern(DIGEST_FIELD_NAMES);
  * The shape pass a connection digest's inputs take: the passes, and the
  * names, as they stood when digests were first computed (no bare JWT, no
  * unquoted `:` values, {@link DIGEST_FIELD_NAMES}), so that no stored
- * table's address moves when a pass is added for output.
+ * table's address moves when a pass is added for output; the one change since
+ * is a special scheme's password at a URL start ({@link DIGEST_URL_OPENER}).
  */
 function digestSecretShapes(s: string): string {
    return redactPgSecrets(
@@ -503,6 +583,7 @@ function digestSecretShapes(s: string): string {
          .replace(PEM_UNTERMINATED_PATTERN, "***")
          .replace(DIGEST_QUOTED, "$1***")
          .replace(DIGEST_BARE, "$1***"),
+      DIGEST_URL_OPENER,
    );
 }
 
@@ -583,6 +664,8 @@ function redactStorageUrls(s: string): string {
    // Sentence punctuation after a URL stays: `gs://b/p.zip;` keeps its `;`.
    return s.replace(STORAGE_URL_PATTERN, (url) => {
       if (/^https?:/i.test(url) && !isStorageHttpUrl(url)) return url;
+      // redactLocation's own placeholder for text it could not parse (the match stops before its `>`).
+      if (/^https?:\/\/<unparsed$/i.test(url)) return url;
       const trailing = /[.,;:!?]+$/.exec(url)?.[0] ?? "";
       return REDACTED_STORAGE_URL + trailing;
    });
@@ -744,9 +827,192 @@ export function initFailedLine(message: string): string {
    )}\n`;
 }
 
+/** `userinfoOnly` and `recorded` cut the written text, since the parser's serialization percent-encodes a ref or directory that a clone and a restore read. */
+export interface LocationScope {
+   userinfoOnly?: boolean;
+   /**
+    * The form a version row records and a restore fetches again: a GitHub
+    * location keeps its ref, and a `gs://` or `s3://` location its whole key,
+    * since a `?` or `#` in one is part of the object's name (only a location
+    * that was fetched is recorded). Userinfo is dropped either way.
+    */
+   recorded?: boolean;
+   /** Name text the parser rejects by its host and path, for a message the author reads (see {@link unparsedHostAndPath}); the default is its scheme alone. */
+   showUnparsed?: boolean;
+}
+
+/**
+ * Text the URL parser rejects, by what follows its opener (`scheme://`, or the
+ * `//` of a scheme-relative one): past the LAST `@` anywhere in it, cut at the
+ * first `?` or `#` after that. A password can hold any of `/`, `\\`, `?`, `#`
+ * and `@`, so nothing short of the last `@` is known not to be userinfo; but
+ * when that `@` comes after a `?` or `#` it may be a query's or a fragment's
+ * (`?cred=a@b&sig=…`) as well as a password's, and the text cannot be told
+ * apart, so only the opener is shown.
+ */
+function unparsedHostAndPath(text: string, opener: string): string {
+   const after = text.slice(opener.length);
+   const lastAt = /^[^]*@/.exec(after)?.[0].length;
+   const query = after.search(/[?#]/);
+   if (lastAt !== undefined && query >= 0 && lastAt - 1 > query) {
+      return `${opener}<unparsed>`;
+   }
+   const tail = lastAt === undefined ? after : after.slice(lastAt);
+   // By index: a `.` stops at a line terminator, and what follows a query's break is still the query.
+   const cut = tail.search(/[?#]/);
+   return opener + (cut >= 0 ? tail.slice(0, cut) : tail);
+}
+
+/** The schemes the URL parser treats as special: it skips extra `/` and `\\` after one and reads `\\` as `/`. */
+const SPECIAL_SCHEME = /^(?:https?|wss?|ftp|file)$/i;
+
+/**
+ * A URL of a scheme the parser does not treat as special (`gs://`, `s3://`,
+ * `abfss://`, `ssh://`), cut from the text as written so a bucket key the
+ * parser would percent-encode survives: the userinfo of a `scheme://`
+ * authority (up to its last `@`) is dropped, and so are the query and the
+ * fragment (a `gs://` or `s3://` key is kept whole in the `recorded` form).
+ * Any other form (`scheme:///…`, `scheme:…`) is cut as unparsed text is,
+ * past its last `@`.
+ */
+function nonSpecialLocation(
+   text: string,
+   scheme: string,
+   recorded: boolean,
+): string {
+   const lowered = scheme.toLowerCase();
+   const rest = text.slice(scheme.length + 1);
+   if (!/^\/\/[^/]/.test(rest)) {
+      const slashes = /^\/*/.exec(rest)![0];
+      return unparsedHostAndPath(`${lowered}:${rest}`, `${lowered}:${slashes}`);
+   }
+   const afterSlashes = rest.slice(2);
+   const authorityEnd = afterSlashes.search(/[/?#]/);
+   const authority =
+      authorityEnd < 0 ? afterSlashes : afterSlashes.slice(0, authorityEnd);
+   // The userinfo runs to the authority's last `@`.
+   const host = authority.replace(/^[^]*@/, "");
+   const tail = authorityEnd < 0 ? "" : afterSlashes.slice(authorityEnd);
+   if (recorded && /^(?:gs|s3)$/.test(lowered)) {
+      return `${lowered}://${host}${tail}`;
+   }
+   const pathEnd = tail.search(/[?#]/);
+   return `${lowered}://${host}${pathEnd < 0 ? tail : tail.slice(0, pathEnd)}`;
+}
+
+/**
+ * A location as an error, a log line, a stored row or an answer may name it:
+ * any URL without its userinfo, query and fragment. A special scheme's
+ * (`https:`, `file:`) is read as the URL parser reads it (it skips extra `/`
+ * and `\\` after one, and drops tabs and newlines), so a textual cut misses
+ * `https:///u:pw@h/`, and unparsed text shows its scheme alone; any other
+ * scheme's is cut from the text ({@link nonSpecialLocation}). A path, a
+ * Windows drive path and a scp-style git address (`git@host:o/r`) stay as
+ * written unless they could hold a credential.
+ */
+export function redactLocation(
+   location: string,
+   {
+      userinfoOnly = false,
+      recorded = false,
+      showUnparsed = false,
+   }: LocationScope = {},
+): string {
+   const unspaced = location.replace(/[\t\n\r]/g, "");
+   let lead = 0;
+   // The parser also drops any leading C0 control or space.
+   while (lead < unspaced.length && unspaced.charCodeAt(lead) <= 0x20) lead++;
+   const text = unspaced.slice(lead);
+   // Two letters at least: `D:\\pkgs` is a Windows drive path, not a URL.
+   const scheme = /^[a-z][a-z0-9+.-]+(?=:)/i.exec(text)?.[0];
+   if (scheme !== undefined && !SPECIAL_SCHEME.test(scheme)) {
+      return nonSpecialLocation(text, scheme, recorded);
+   }
+   if (scheme === undefined) {
+      // A drive path holds a credential only where a URL would: past an `@`, `?` or `#`.
+      if (/^[a-z]:/i.test(text)) {
+         return /[@?#]/.test(text)
+            ? unparsedHostAndPath(text, text.slice(0, 2))
+            : location;
+      }
+      // Text with no scheme at all but an authority (`ht!tp://u:p@h/x?s=1`, `//u:p@h/x?s=1`) is cut as unparsed text is.
+      // A `://` after a `/`, `?`, `#` or `@` is inside a path, query or userinfo, not an opener.
+      const opener = /^[^/?@#]*:\/\//.exec(text)?.[0];
+      if (opener !== undefined) return unparsedHostAndPath(text, opener);
+      if (text.startsWith("//")) return unparsedHostAndPath(text, "//");
+      // A POSIX path holds a credential only where a URL would: past an `@`, `?` or `#`.
+      if (text.startsWith("/") && !/[@?#]/.test(text)) return location;
+      return text.includes("://") ? "<unparsed>" : location;
+   }
+   let url: URL;
+   try {
+      url = new URL(text);
+   } catch {
+      return showUnparsed && text.slice(scheme.length).startsWith("://")
+         ? unparsedHostAndPath(text, `${scheme.toLowerCase()}://`)
+         : `${scheme.toLowerCase()}://<unparsed>`;
+   }
+   const github = url.protocol === "https:" && url.hostname === "github.com";
+   if (
+      /^https?:$/.test(url.protocol) &&
+      (userinfoOnly || (recorded && github))
+   ) {
+      // The authority starts after the scheme and the slashes the parser skips; the path onward is kept as written.
+      const open = /^[a-z][a-z0-9+.-]*:[/\\]*/i.exec(text)![0].length;
+      const end = text.slice(open).search(/[/\\?#]/);
+      const rest = end < 0 ? "" : text.slice(open + end);
+      return `${url.protocol}//${url.host}${
+         userinfoOnly ? rest : rest.replace(/^([^?#]*)\?[^#]*/, "$1")
+      }`;
+   }
+   url.username = "";
+   url.password = "";
+   url.search = "";
+   url.hash = "";
+   return url.toString();
+}
+
+/** The fields and query parameters that hold a package, manifest or contract location. */
+export const LOCATION_FIELDS: ReadonlySet<string> = new Set([
+   "location",
+   "manifestLocation",
+   "sourceLocation",
+   "contractLocation",
+]);
+
+/**
+ * A request's target (`/path?query`) with each location-bearing query
+ * parameter ({@link LOCATION_FIELDS}) shown as {@link redactLocation} shows
+ * it; its path and any other parameter stay as written.
+ */
+export function redactRequestTarget(target: string): string {
+   const at = target.indexOf("?");
+   if (at < 0) return target;
+   const query = redactLocationParams(target.slice(at + 1));
+   return query === undefined ? target : `${target.slice(0, at + 1)}${query}`;
+}
+
+/** A query string (no leading `?`) with its location parameters redacted, or undefined when it holds none. */
+export function redactLocationParams(query: string): string | undefined {
+   const hash = query.indexOf("#");
+   const params = new URLSearchParams(hash < 0 ? query : query.slice(0, hash));
+   if (![...params.keys()].some((name) => LOCATION_FIELDS.has(name))) {
+      return undefined;
+   }
+   const out = new URLSearchParams();
+   for (const [name, value] of params) {
+      out.append(
+         name,
+         LOCATION_FIELDS.has(name) ? redactLocation(value) : value,
+      );
+   }
+   return out.toString();
+}
+
 /** The passes {@link redactSecrets} composes, for their specs only. */
 export const REDACTION_PASSES_FOR_TESTS = {
    redactPgSecrets,
+   DIGEST_URL_OPENER,
    redactConnectionSecretShapes,
    redactStorageUrls,
    redactSignedUrlParams,

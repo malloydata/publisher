@@ -68,10 +68,10 @@ source: via_join is trips extend {
 } -> { group_by: st.region_id; aggregate: trip_count }
 
 #(access_filter) subscriber_type = $SUB
-#@ persist
+#(materialize)
 source: gated_table is trips -> { group_by: subscriber_type, start_station_id; aggregate: trip_count }
 
-#@ persist
+#(materialize)
 source: open_table is trips -> { group_by: subscriber_type, start_day; aggregate: trip_count }
 #(access_filter) subscriber_type = $SUB
 source: gated_entry is open_table extend {}
@@ -129,6 +129,7 @@ function instruct(
       sourceID: p.idOf(name),
       sourceEntityId: p.addressOf(name),
       materializedTableId: `mt-${name}`,
+      generation: 1,
       physicalTableName: `host_${name}`,
       realization: "COPY",
    };
@@ -232,8 +233,8 @@ describe("a host-instructed run with an uninstructed gated extension", () => {
       const failure = result.failures[p.addressOf("inherits")];
       expect(failure).toBeDefined();
       expect(JSON.stringify(failure)).toContain("access_filter");
-      // Never built: only the refusal's error entry.
-      expect(result.entries[p.addressOf("inherits")]?.error).toBeDefined();
+      // Never built: no entry, only the failure.
+      expect(result.entries[p.addressOf("inherits")]).toBeUndefined();
    });
 
    it("admits gated_entry through its own gate when a host instructs its address without a sourceID", async () => {
@@ -243,6 +244,7 @@ describe("a host-instructed run with an uninstructed gated extension", () => {
          {
             sourceEntityId: p.addressOf("open_table"),
             materializedTableId: "mt-open",
+            generation: 1,
             physicalTableName: "host_open_table",
             realization: "COPY",
          },
@@ -263,6 +265,7 @@ describe("a host-instructed run with an uninstructed gated extension", () => {
          {
             sourceEntityId: p.addressOf("via_join"),
             materializedTableId: "mt-via_join",
+            generation: 1,
             physicalTableName: "host_via_join",
             realization: "COPY",
          },

@@ -1,6 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { syncDirectory, writeFileDurably } from "../core/durable_file";
+import type { PackageFetched } from "../package_sources";
 import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
@@ -12,12 +14,22 @@ import {
    assertSafePackageName,
    safeJoinUnderRoot,
 } from "../../path_safety";
-import { hashPackageTree } from "./package_content_hash";
-import { isSemver, versionDirName } from "./semver";
+import { noteLoadFailure } from "../sessions/package_load_deadline";
+import {
+   hashPackageTreeWithFiles,
+   type VersionFiles,
+} from "./package_content_hash";
+import { normalizePackageTree } from "./normalize_package_tree";
+import {
+   decodeVersionFiles,
+   versionFilesDiffer,
+   withDropped,
+} from "./version_file_hashes";
+import { isSemver, versionDirName } from "../../semver";
 import {
    type PackageManifestRead,
    readPackageManifest,
-} from "../package_manifest";
+} from "../core/package_manifest";
 
 /** Downloads in progress, shared with the unversioned install path. */
 const STAGING_DIR_NAME = ".staging";
@@ -28,6 +40,56 @@ const STAGING_DIR_NAME = ".staging";
  * startup unless the package has versions by then.
  */
 const LEGACY_DIR_NAME = ".legacy";
+/**
+ * Under `.staging/`: one file per version folder a publish has placed and
+ * not yet settled, at `.placing/<pkg>/<dir>`. A crash in that window leaves
+ * a version folder no row may name; its marker says how far the publish got
+ * (#2345). It holds {@link PLACING} from the placement, and
+ * {@link COMMITTING} from just before the row's transaction: a `placing`
+ * marker proves the row never committed, and a `committing` one proves
+ * nothing on its own (see {@link PendingPhase}).
+ */
+export const PENDING_PLACEMENTS_DIR = path.join(STAGING_DIR_NAME, ".placing");
+const PLACING = "placing";
+const COMMITTING = "committing";
+/**
+ * How far a pending placement got. `placing`: its row's transaction never
+ * began, so the folder is provably uncommitted. `committing`: it may have
+ * committed, which only rows read after a replayed write-ahead log settle.
+ * A marker that reads as anything else (a torn write) is `committing`.
+ */
+export type PendingPhase = typeof PLACING | typeof COMMITTING;
+
+/**
+ * Each pending placement under `environmentPath`, by package then version
+ * folder, with its {@link PendingPhase}.
+ */
+export async function readPendingPlacements(
+   environmentPath: string,
+): Promise<Map<string, Map<string, PendingPhase>>> {
+   const root = path.join(environmentPath, PENDING_PLACEMENTS_DIR);
+   const pending = new Map<string, Map<string, PendingPhase>>();
+   const packages = await fs.promises
+      .readdir(root, { withFileTypes: true })
+      .catch(() => [] as fs.Dirent[]);
+   for (const entry of packages) {
+      if (!entry.isDirectory()) continue;
+      const phases = new Map<string, PendingPhase>();
+      const markers = await fs.promises
+         .readdir(path.join(root, entry.name))
+         .catch(() => [] as string[]);
+      for (const dirName of markers) {
+         // A write in flight (writeFileDurably's temporary file).
+         if (dirName.startsWith(".")) continue;
+         const content = await fs.promises
+            .readFile(path.join(root, entry.name, dirName), "utf8")
+            .catch(() => "");
+         phases.set(dirName, content === PLACING ? PLACING : COMMITTING);
+      }
+      pending.set(entry.name, phases);
+   }
+   return pending;
+}
 
 /**
  * A version folder name: `versionDirName` of a semantic version, so the
@@ -45,14 +107,42 @@ export interface StagedVersion {
    versionId: string;
    dirName: string;
    contentHash: string;
+   /**
+    * Its file manifest, read in the same pass as `contentHash`: what a
+    * stored source that reads one of its files folds. Not kept yet.
+    */
+   files?: VersionFiles;
    /** The `description` of the version's own publisher.json. */
    description: string | null;
+   /** The ref a GitHub clone came from (PackageFetched.gitRef). */
+   gitRef?: string;
 }
 
 /** An unversioned tree held in `.legacy/` while a first versioned publish runs. */
 export interface LegacyTree {
    packageName: string;
    heldPath: string;
+}
+
+/**
+ * A staged tree as a version places it: its content hash as fetched (a
+ * version republished from the same source keeps it, whatever normalizing
+ * changes), then the tree made plain (every link copied or removed), and the
+ * file manifest of the plain tree, read again only when normalizing changed
+ * it. What a publish keeps and a dry run of it loads with alike.
+ */
+export async function placeableTree(
+   stagingPath: string,
+): Promise<{ contentHash: string; files: VersionFiles }> {
+   const walked = await hashPackageTreeWithFiles(stagingPath);
+   const dropped = await normalizePackageTree(stagingPath);
+   const files = withDropped(
+      walked.files.refused.size > 0 || dropped.length > 0
+         ? (await hashPackageTreeWithFiles(stagingPath)).files
+         : walked.files,
+      dropped,
+   );
+   return { contentHash: walked.contentHash, files };
 }
 
 /**
@@ -90,7 +180,7 @@ export class VersionStore {
     */
    async stage(
       packageName: string,
-      downloader: (stagingPath: string) => Promise<void>,
+      downloader: (stagingPath: string) => Promise<PackageFetched | void>,
    ): Promise<StagedVersion> {
       assertSafePackageName(packageName);
       const stagingPath = safeJoinUnderRoot(
@@ -100,17 +190,25 @@ export class VersionStore {
       );
       await fs.promises.mkdir(path.dirname(stagingPath), { recursive: true });
       try {
-         await downloader(stagingPath);
+         const fetched = await downloader(stagingPath);
          const manifest = await readManifestVersion(stagingPath);
+         const { contentHash, files } = await placeableTree(stagingPath);
          return {
             packageName,
             stagingPath,
             versionId: manifest.versionId,
             dirName: versionDirName(manifest.versionId),
-            contentHash: await hashPackageTree(stagingPath),
+            contentHash,
+            files,
             description: manifest.description,
+            ...(fetched?.gitRef !== undefined
+               ? { gitRef: fetched.gitRef }
+               : {}),
          };
       } catch (err) {
+         // Before the cleanup's awaits: a cancel during them must not
+         // replace this failure (a failed clone, say) with the cancel.
+         noteLoadFailure(err);
          await removeQuietly(stagingPath);
          throw err;
       }
@@ -142,13 +240,33 @@ export class VersionStore {
    /**
     * Move a staged tree into `<pkg>/<dir>/`. Write-once: a folder already
     * there is never replaced, and the staged tree is discarded instead.
-    * Returns whether this call placed it.
+    * Returns whether this call placed it. `pending`, for a placement whose
+    * row is not yet committed: its marker is written first, as `placing`,
+    * and stays until {@link settle} or {@link remove}.
     */
-   async place(staged: StagedVersion): Promise<boolean> {
+   async place(
+      staged: StagedVersion,
+      options: { pending?: boolean } = {},
+   ): Promise<boolean> {
       const target = this.versionPath(staged.packageName, staged.dirName);
       if (await exists(target)) {
          await this.discard(staged);
          return false;
+      }
+      if (options.pending) {
+         const marker = this.pendingMarker(staged.packageName, staged.dirName);
+         // A settle of another version can remove the emptied folder between
+         // the two calls; then the folder is made again.
+         for (let attempt = 1; ; attempt++) {
+            await fs.promises.mkdir(path.dirname(marker), { recursive: true });
+            try {
+               await fs.promises.writeFile(marker, PLACING);
+               break;
+            } catch (err) {
+               if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+               if (attempt >= 3) throw err;
+            }
+         }
       }
       await fs.promises.mkdir(path.dirname(target), { recursive: true });
       await fs.promises.rename(
@@ -158,17 +276,69 @@ export class VersionStore {
       return true;
    }
 
+   /**
+    * A pending placement's row is about to be written: from here its marker
+    * no longer proves the row never committed (#2345). Called just before
+    * the transaction, so a failure here leaves a `placing` marker.
+    */
+   async markCommitting(packageName: string, dirName: string): Promise<void> {
+      const marker = this.pendingMarker(packageName, dirName);
+      // On disk, with the folders that hold it, before the transaction: a
+      // boot that finds its row and a `placing` marker, or none, would read
+      // a committed version as one that never committed.
+      for (const dir of [
+         this.environmentPath,
+         path.join(this.environmentPath, STAGING_DIR_NAME),
+         path.join(this.environmentPath, PENDING_PLACEMENTS_DIR),
+      ]) {
+         await syncDirectory(dir);
+      }
+      await writeFileDurably(marker, COMMITTING);
+   }
+
    /** Whether a version's folder is on disk. */
    async isPlaced(packageName: string, dirName: string): Promise<boolean> {
       return exists(this.versionPath(packageName, dirName));
    }
 
    /**
+    * A pending placement's row committed: its marker goes, and the folders
+    * that held it once they are empty, so a settled publish leaves nothing.
+    */
+   async settle(packageName: string, dirName: string): Promise<void> {
+      const marker = this.pendingMarker(packageName, dirName);
+      await removeQuietly(marker);
+      // rmdir refuses a folder that is not empty: another placement's marker.
+      for (const dir of [
+         path.dirname(marker),
+         path.dirname(path.dirname(marker)),
+      ]) {
+         await fs.promises.rmdir(dir).catch(() => {});
+      }
+   }
+
+   /**
     * Remove one version's folder. Only for a version with no registry row: a
-    * placement whose publish failed, or an orphan.
+    * placement whose publish failed, or an orphan. A pending marker goes only
+    * once the folder is known to be gone, so a folder a failed remove leaves,
+    * or one that cannot be read, keeps it.
     */
    async remove(packageName: string, dirName: string): Promise<void> {
       await removeQuietly(this.versionPath(packageName, dirName));
+      if (await isAbsent(this.versionPath(packageName, dirName))) {
+         await this.settle(packageName, dirName);
+      }
+   }
+
+   private pendingMarker(packageName: string, dirName: string): string {
+      assertSafePackageName(packageName);
+      assertSafeDirName(dirName);
+      return safeJoinUnderRoot(
+         this.environmentPath,
+         PENDING_PLACEMENTS_DIR,
+         packageName,
+         dirName,
+      );
    }
 
    /** Remove every version folder of a package, with the package folder. */
@@ -179,19 +349,54 @@ export class VersionStore {
 
    /**
     * Put a registered version's missing folder back, from `downloader` (its
-    * `source_location`). Kept only when it hashes to the published hash: a
-    * location whose content has changed must not be served under the old
-    * version's name. A folder already present is left alone. Returns `placed`
-    * when the folder is in place afterwards, `mismatch` when the location was
-    * fetched but holds other content (fetching it again would only repeat
-    * that), and `failed` when the fetch itself failed.
+    * `source_location`): {@link fetchForRestore}, then {@link place}. A
+    * folder already present is left alone. Returns `placed` when the folder
+    * is in place afterwards, `mismatch` when the location was fetched but
+    * holds other content (fetching it again would only repeat that), and
+    * `failed` when the fetch itself failed.
     */
    async restore(
       packageName: string,
-      expected: { versionId: string; dirName: string; contentHash: string },
-      downloader: (stagingPath: string) => Promise<void>,
+      expected: {
+         versionId: string;
+         dirName: string;
+         contentHash: string;
+         /** The manifest it was published with, when one was kept. */
+         fileManifest?: string | null;
+      },
+      downloader: (stagingPath: string) => Promise<PackageFetched | void>,
    ): Promise<"placed" | "mismatch" | "failed"> {
       if (await this.isPlaced(packageName, expected.dirName)) return "placed";
+      const fetched = await this.fetchForRestore(
+         packageName,
+         expected,
+         downloader,
+      );
+      if (typeof fetched === "string") return fetched;
+      await this.place(fetched);
+      return "placed";
+   }
+
+   /**
+    * Fetch a registered version's missing folder again into staging, kept
+    * only when it hashes to the published hash: a location whose content
+    * has changed must not be served under the old version's name. Takes no
+    * lock and places nothing: the caller places the staged tree (or discards
+    * it) once it has checked, under the folder's lock, that the version still
+    * wants it. `mismatch` when the location holds other content, `failed`
+    * when the fetch itself failed.
+    */
+   async fetchForRestore(
+      packageName: string,
+      expected: {
+         versionId: string;
+         dirName: string;
+         contentHash: string;
+         /** The manifest it was published with, when one was kept. */
+         fileManifest?: string | null;
+      },
+      downloader: (stagingPath: string) => Promise<PackageFetched | void>,
+   ): Promise<StagedVersion | "mismatch" | "failed"> {
       let staged: StagedVersion;
       try {
          staged = await this.stage(packageName, downloader);
@@ -203,9 +408,15 @@ export class VersionStore {
          });
          return "failed";
       }
+      // A file a link reaches is named by the content hash only by its
+      // target: the kept manifest holds its content.
+      const kept = decodeVersionFiles(expected.fileManifest);
+      const differ =
+         kept && staged.files ? versionFilesDiffer(kept, staged.files) : [];
       if (
          staged.versionId !== expected.versionId ||
-         staged.contentHash !== expected.contentHash
+         staged.contentHash !== expected.contentHash ||
+         differ.length > 0
       ) {
          logger.warn(
             "A missing version's location no longer holds what was published; it stays missing",
@@ -213,13 +424,15 @@ export class VersionStore {
                packageName,
                versionId: expected.versionId,
                fetchedVersion: staged.versionId,
+               ...(differ.length > 0
+                  ? { filesDiffer: differ.slice(0, 5) }
+                  : {}),
             },
          );
          await this.discard(staged);
          return "mismatch";
       }
-      await this.place(staged);
-      return "placed";
+      return staged;
    }
 
    /**
@@ -375,7 +588,10 @@ export class VersionStore {
     *    folders, each with a publisher.json, and no publisher.json of its
     *    own: a new package's first publish placed it and crashed before its
     *    commit wrote the rows. A real package always has its own
-    *    publisher.json, and a symlink (a watch mount) is never touched.
+    *    publisher.json, and a symlink (an older release's watch mount) is
+    *    never touched.
+    *  - Last, a pending placement's marker goes once a row owns its folder
+    *    or the folder is known to be gone, and is kept otherwise.
     */
    async cleanup(
       versionedPackages: Map<string, Set<string>>,
@@ -440,6 +656,37 @@ export class VersionStore {
 
       if (packagesWithRows)
          await this.removeUnownedPlacements(packagesWithRows);
+      await this.settleResolvedPlacements(versionedPackages);
+   }
+
+   /**
+    * See cleanup: each pending placement's marker goes once its placement is
+    * settled, its row found or its folder known to be gone. Not before: a
+    * boot cut earlier leaves the marker for the next boot's check (#2345).
+    */
+   private async settleResolvedPlacements(
+      versionedPackages: Map<string, Set<string>>,
+   ): Promise<void> {
+      for (const [packageName, phases] of await readPendingPlacements(
+         this.environmentPath,
+      )) {
+         for (const dirName of phases.keys()) {
+            try {
+               if (
+                  versionedPackages.get(packageName)?.has(dirName) ||
+                  (await isAbsent(this.versionPath(packageName, dirName)))
+               ) {
+                  await this.settle(packageName, dirName);
+               }
+            } catch (err) {
+               logger.warn("Could not settle a pending placement's marker", {
+                  packageName,
+                  dirName,
+                  error: err,
+               });
+            }
+         }
+      }
    }
 
    /** See cleanup: a crashed first publish's folder, with no package row. */
@@ -456,7 +703,8 @@ export class VersionStore {
       }
       for (const entry of entries) {
          const name = entry.name;
-         // A symlink is a watch mount, and a dot-folder the server's own.
+         // A symlink is an older release's watch mount, and a dot-folder the
+         // server's own.
          if (!entry.isDirectory() || name.startsWith(".")) continue;
          if (packagesWithRows.has(name)) continue;
          try {
@@ -628,6 +876,17 @@ async function exists(target: string): Promise<boolean> {
       .lstat(target)
       .then(() => true)
       .catch(() => false);
+}
+
+/**
+ * Whether `target` is known to be gone: a read that fails for any reason
+ * but ENOENT (a permission error) leaves it unknown, so not absent.
+ */
+async function isAbsent(target: string): Promise<boolean> {
+   return fs.promises.lstat(target).then(
+      () => false,
+      (err: unknown) => (err as NodeJS.ErrnoException)?.code === "ENOENT",
+   );
 }
 
 async function removeQuietly(target: string): Promise<void> {

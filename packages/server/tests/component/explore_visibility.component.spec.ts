@@ -19,19 +19,19 @@
  *
  * The deprecated `explores` key is pinned in the labelled block at the end.
  */
-import { unrecordedAudit } from "../../src/service/access_record";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { expectRefused } from "../../src/test_helpers/expect_refused";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { AccessDeniedError, NotQueryableError } from "../../src/errors";
-import { Package } from "../../src/service/package";
+import { Package } from "../../src/service/package/package";
 import {
    duckdbMalloyConfig,
    usePackageLoadPool,
 } from "../../src/test_helpers/temp_package";
-import { QueryPrivileges } from "../../src/service/model_query_request";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
 
 describe("Explore Visibility via worker pool", () => {
    let tempDir: string;
@@ -295,9 +295,10 @@ source: open_src is duckdb.sql("select 1 as id")`,
 run: x -> { group_by: h.id }`;
          const joined = await run("index.malloy", joinHelper, true);
          expect(joined.result.data).toBeDefined();
-         await expect(
-            run("index.malloy", joinHelper, false),
-         ).rejects.toBeInstanceOf(NotQueryableError);
+         // Without it, helper names nothing in the namespace the text sees.
+         await expect(run("index.malloy", joinHelper, false)).rejects.toThrow(
+            "Reference to undefined object 'helper'",
+         );
          // The option lifts curation, never the lock, and the refusal stays
          // the lock's 403 however the text reaches it: directly, through an
          // alias, or through a caller join.

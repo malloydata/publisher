@@ -17,14 +17,13 @@
 import {
    materializePlansIn,
    sourcesIn,
-   targetsIn,
 } from "../../../test_helpers/materialization_test_fixtures";
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { DatabaseTier } from "./database_build_strategy";
 import { tempBuildPlanPackages } from "../../../test_helpers/incremental_test_harness";
 import { installSettings } from "../../../test_helpers/settings_env";
-import { computeSourceEntityId } from "../plan/addressing";
+import { plannedAddressOf } from "../plan/addressing";
 import { compilePackageBuildPlan } from "../plan/build_plan_compile";
 import type { MaterializePlan } from "../domain/table_plans";
 import {
@@ -75,11 +74,7 @@ async function scenario() {
    const [sourceID] = Object.keys(materializePlansIn(compiled) ?? {});
    const source = sourcesIn(compiled)[sourceID ?? ""];
    if (!sourceID || !source) throw new Error("no planned pair source");
-   const address = computeSourceEntityId(
-      source,
-      compiled.connectionDigests,
-      targetsIn(compiled)?.[sourceID],
-   );
+   const address = plannedAddressOf(compiled, source.sourceID, source);
    const [leaf] = pairLeafKeyChecksOf(materializePlansIn(compiled)?.[sourceID]);
    if (!leaf) throw new Error("no leaf key check planned");
    const environment = {
@@ -94,6 +89,7 @@ async function scenario() {
    const instruction = {
       sourceEntityId: address,
       materializedTableId: "mt-pairs",
+      generation: 1,
       physicalTableName: "flights_pairs_t",
       realization: "COPY",
    } as BuildInstruction;
@@ -259,7 +255,7 @@ describe("a pair table's leaf key check, on a build", () => {
          eligibleEntityIds: new Set(["a"]),
       } as never;
       const bound = (): Binding | undefined =>
-         materialization
+         materialization.binding
             .snapshot()
             .bindings.find((b) => b.virtualHandle === "a");
       await materialization.bindCompiled({
@@ -273,7 +269,7 @@ describe("a pair table's leaf key check, on a build", () => {
          },
       });
       expect(bound()?.primaryKeys).toEqual({ "segs@m": true });
-      materialization.forgetKeyUniqueness(["a"]);
+      materialization.binding.forgetKeyUniqueness(["a"]);
       expect(bound()?.tablePath).toBe('"flights_pairs"');
       expect(bound()?.primaryKeys).toBeUndefined();
       // A later bind whose contract records a check again pushes it.

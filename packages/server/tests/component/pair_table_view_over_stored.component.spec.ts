@@ -42,13 +42,13 @@ import {
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { Environment } from "../../src/service/environment/environment";
+import { parsePackageName } from "../../src/service/core/identity";
 import { DatabaseTier } from "../../src/service/materialization/run/database_build_strategy";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
-import { QueryPrivileges } from "../../src/service/model_query_request";
-import type { Package } from "../../src/service/package";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
+import type { Package } from "../../src/service/package/package";
 import type {
    Materialization,
    ResourceRepository,
@@ -244,10 +244,12 @@ interface Entry {
    physicalTableName: string;
    upstreamReuse?: string;
    builtAt?: string;
+   generation?: number;
    builtFrom?: {
       sourceEntityId: string;
       physicalTableName: string;
       builtAt?: string;
+      generation?: number;
    }[];
    contract?: {
       keys?: Record<
@@ -550,11 +552,14 @@ for (const [tier, mechanism] of tiers.flatMap((t) =>
          );
          expect(downstream).toHaveLength(1);
          expect(downstream[0].upstreamReuse).toBe("reused");
+         // A build writes its generation: never absent on either side.
+         expect(upEntry.generation).toBeGreaterThanOrEqual(1);
          expect(downstream[0].builtFrom).toEqual([
             {
                sourceEntityId: address,
                physicalTableName: upEntry.physicalTableName,
                builtAt: upEntry.builtAt,
+               generation: upEntry.generation,
             },
          ]);
       });
@@ -638,14 +643,11 @@ for (const tier of tiers) {
       });
 
       it("refuses the view as schema_incompatible, naming the upstream and the check, and never builds it from raw", () => {
-         // Recorded as failed: an entry with the error and no build.
+         // Recorded as failed, with no entry: the failure only.
          const view = Object.values(entriesOf(run)).filter((e) =>
             MECHANISMS[0].downstream.test(e.sourceName ?? ""),
-         ) as (Entry & { error?: string })[];
-         expect(view).toHaveLength(1);
-         expect(view[0].error).toEqual(expect.any(String));
-         expect(view[0].builtAt).toBeUndefined();
-         expect(view[0].contract).toBeUndefined();
+         );
+         expect(view).toHaveLength(0);
          const failures = failuresOf(run).filter((x) =>
             MECHANISMS[0].downstream.test(x.sourceName ?? ""),
          );

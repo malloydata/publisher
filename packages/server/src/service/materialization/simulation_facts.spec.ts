@@ -9,7 +9,7 @@
 
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { testFilePath, testSourceID } from "../../test_helpers/test_file_url";
-import { recordConnectionType } from "../connection_type";
+import { recordConnectionType } from "../connections/connection_type";
 import * as addressing from "./plan/addressing";
 import type { RunPlan } from "./run/run_plan";
 import * as metadata from "./run/table_metadata_read";
@@ -609,7 +609,9 @@ describe("a predicted grain join key check with a key type probe", () => {
                   join: "carriers",
                   sourceID: "carriers@x",
                   keyColumn: "code",
-                  connectionName: undefined,
+                  // The rollup's own connection: a build runs a grain join
+                  // check on no other.
+                  connectionName: "warehouse",
                   sql: "SELECT code FROM carriers GROUP BY 1 HAVING count(*) > 1",
                   keyTypesSql: "SELECT j.code AS k0_joined, b.ck AS k0_joining",
                },

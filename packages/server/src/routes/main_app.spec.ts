@@ -12,7 +12,7 @@ import { describe, expect, it, spyOn } from "bun:test";
 import request from "supertest";
 import { MAX_OVERLAY_BYTES } from "../constants";
 import { logger } from "../logger";
-import { QuerySlots } from "../query_concurrency";
+import { QuerySlots } from "../service/query/query_concurrency";
 import { API_PREFIX, buildRouteApp } from "../test_helpers/route_app";
 import { createMainApp } from "./main_app";
 
@@ -43,9 +43,9 @@ describe("createMainApp", () => {
          "loggerMiddleware",
          "httpMetricsMiddleware",
          "<anonymous>", // frame-ancestors
+         "<anonymous>", // legacy package name (URL)
          "route /health",
          "<anonymous>", // rate limit
-         "<anonymous>", // legacy package name (URL)
          "route /sdk",
          "route /environments",
          "corsMiddleware",
@@ -54,13 +54,35 @@ describe("createMainApp", () => {
          "<anonymous>", // legacy package name (body)
          "drainingGuard",
          "<api routes>",
+         "refuseBadBody", // the manifest PUT's body-parse 400 (INVALID_REQUEST)
+         "<api routes>",
+         "countLegacyProjectsRoute", // the legacy /projects routes, counted
+         "<api routes>",
          "unhandledErrorMiddleware",
       ]);
+   });
+
+   it("puts a build process's role guard after the frame-ancestors policy and the legacy name rewrite, ahead of the probes, and only for a build process", () => {
+      const base = layout(buildRouteApp());
+      expect(layout(buildRouteApp({}, { role: "serve" }))).toEqual(base);
+      const buildHost = layout(buildRouteApp({}, { role: "build" }));
+      expect(
+         buildHost.filter((name) => name === "buildRoleGuard"),
+      ).toHaveLength(1);
+      expect(buildHost.filter((name) => name !== "buildRoleGuard")).toEqual(
+         base,
+      );
+      expect(buildHost.indexOf("buildRoleGuard")).toBe(
+         buildHost.indexOf("route /health") - 1,
+      );
+      // After the legacy package-name rewrite (index 5), which it must judge.
+      expect(buildHost.indexOf("buildRoleGuard")).toBe(6);
    });
 
    it("serves the Console and its fallback only when given its root, and /metrics only when given its handler", () => {
       const app = createMainApp({
          controllers: { querySlots: new QuerySlots() } as never,
+         role: "serve",
          dataAppRuntimePath: "/nonexistent/publisher.js",
          consoleRoot: "/nonexistent/app",
          metricsHandler: (_req, res) => {
@@ -84,6 +106,7 @@ describe("createMainApp", () => {
       const names = layout(
          createMainApp({
             controllers: { querySlots: new QuerySlots() } as never,
+            role: "serve",
             dataAppRuntimePath: "/nonexistent/publisher.js",
             proxyConsoleToDevServer: true,
          }),
@@ -126,6 +149,8 @@ describe("createMainApp", () => {
          expect(refused.body).toEqual({
             code: 413,
             message: "request entity too large",
+            retry: "none",
+            scope: "all",
          });
       } finally {
          for (const spy of quiet) spy.mockRestore();

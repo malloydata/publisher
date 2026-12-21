@@ -3,31 +3,34 @@
 
 /**
  * A declaring file's own `#@` lines on its sources, before anything is
- * compiled. `#@ persist` on a source is a synonym of `#(materialize)`
- * (`materializeNotes`, declaration.ts), which plans its table; what is left
- * here is what only the `#@` route says: a line that does not parse, a
- * source whose `#@ persist` cannot be attributed to its own statement
- * (refused alone), and the `#@ persist` keys that warn
- * `deprecated-persist-keys` (or fail on that route's closed key set).
+ * compiled: a line that does not parse, a source whose `#@ persist` cannot
+ * be attributed to its own statement (refused alone), and a positive
+ * `#@ persist`, which fails the load as `persist-retired` with the
+ * `#(materialize)` line it means (`materializeNotes`, declaration.ts) as
+ * its rewrite.
  *
  * Pure: it reads a compiled model's contents.
  */
 
-import { parseSourceID } from "../../source_identity";
+import { parseSourceID } from "../../core/source_identity";
 import { Annotations } from "@malloydata/malloy";
 import type { Tag } from "@malloydata/malloy-tag";
 import {
    PERSIST_NOT_BUILT_CODE,
    persistAnnotationFindings,
+   persistRetired,
+   PERSIST_RETIRED_CODE,
    persistUnparseableFinding,
    routeDeletesKey,
    routeOfNote,
    type PackageAnnotationFinding,
-} from "../../annotation_reader";
-import { declaredNotes } from "../../governance/ir/declared_notes";
-import { refusalKey } from "./refusal_key";
+} from "../../core/annotations/annotation_reader";
+import { declaredNotes } from "../../model/ir/declared_notes";
+import { refusalKey } from "./refusal";
 import {
    materializeNotes,
+   notesDeclarePersist,
+   persistNoteAt,
    readNotes,
    readRouteIfAny,
    tableOwnerOf,
@@ -78,8 +81,11 @@ export function persistLineFindings(
                typeof Annotations
             >[0],
          );
-         findings.push(
-            ...persistAnnotationFindings(annotations, name, modelPath, {
+         const keyFindings = persistAnnotationFindings(
+            annotations,
+            name,
+            modelPath,
+            {
                incremental:
                   readRouteIfAny(annotations, "@")?.text("refresh") ===
                   "incremental",
@@ -87,8 +93,31 @@ export function persistLineFindings(
                   def as { annotations?: unknown },
                   own,
                ),
-            }),
+            },
          );
+         // A refusal points at the `#@ persist` line it is about.
+         const at = persistNoteAt(own);
+         findings.push(
+            ...keyFindings.map((f) =>
+               f.code === PERSIST_RETIRED_CODE && !f.at && at
+                  ? { ...f, at }
+                  : f,
+            ),
+         );
+         // Its own positive `#@ persist`, which fails the load: once, with
+         // its keys' rewrite when the line writes Publisher keys.
+         if (
+            notesDeclarePersist(own) &&
+            !keyFindings.some((f) => f.code === PERSIST_RETIRED_CODE)
+         ) {
+            const finding = persistRetired("source", at);
+            findings.push({
+               ...finding,
+               message: `#@ persist source "${name}": ${finding.message}`,
+               subject: name,
+               model: modelPath,
+            });
+         }
       } else if (owner === "ambiguous") {
          findings.push({
             route: "@",
@@ -113,7 +142,6 @@ export function persistLineFindings(
    return findings;
 }
 
-/** Each of a source's own `#@` lines that does not parse, as a finding. */
 function unparseableFindings(
    notes: readonly { text: string; at?: unknown }[],
    name: string,

@@ -4,15 +4,24 @@
 /**
  * What a build needs from the plan about its stored upstreams: the plan's
  * facts ({@link ChainedPlanFacts}, {@link chainedPlanFacts}) and the manifest
- * the compiler renders over ({@link manifestForCompiler},
- * {@link upstreamReuseFromManifest}); which upstream entries are current for
- * their source, and the refusal of one a host supplied that the build cannot
- * use ({@link HostSuppliedWrongTierError}); the environment surface a build
+ * the compiler renders over (the build pin's `compilerManifest`,
+ * {@link upstreamReuseFromManifest}); the refusals of an upstream a build
+ * cannot read, decided at the build's pin (`domain/build_resolution.ts`):
+ * one whose entry does not prove its connection, and one a host supplied
+ * ({@link HostSuppliedWrongTierError}); the environment surface a build
  * reads ({@link BuildEnvironment}); and a run's results named
  * package-relative.
  */
 
-import { underCompilerKeys } from "../domain/binding";
+import { isGeneration } from "../domain/generation";
+import {
+   connectionRefusalDetail,
+   pinBuild,
+   refusedForConnection,
+   resolveUpstream,
+   type BuildPin,
+   type UpstreamFacts,
+} from "../domain/build_resolution";
 import { readsTable } from "../domain/table_name";
 import {
    compiledSourceIDOf,
@@ -21,7 +30,6 @@ import {
    plannedAddressOf,
    type PlanAddresses,
    withheldKeysOf,
-   withoutWithheldKeys,
 } from "./run_plan";
 import { type MaterializePlan } from "../domain/table_plans";
 import type { PersistSource } from "@malloydata/malloy";
@@ -38,7 +46,7 @@ import {
    entryDestination,
 } from "../domain/types";
 import { groupAliasesByName, planSourceIds } from "../domain/source_aliases";
-import type { ApiConnection } from "../../model";
+import type { ApiConnection } from "../../package/model";
 import { packageRelativeText } from "../../../package_relative_text";
 
 /**
@@ -49,7 +57,7 @@ import { packageRelativeText } from "../../../package_relative_text";
  * say which name wrote the annotation. Every name whose SQL hashes to one
  * content address is that table (`aliasesBySourceName`).
  */
-export interface ChainedPlanFacts {
+export interface ChainedPlanFacts extends UpstreamFacts {
    /**
     * Every persist source's `sourceID`, inheritors and renames included. By id
     * because a name is not unique across a package's models.
@@ -75,34 +83,11 @@ export interface ChainedPlanFacts {
     * leaves upstreams matched by name.
     */
    sourceIDsFor?: (sourceName: string, sourceEntityId: string) => string[];
-   /**
-    * The plan's source names at each content address, for messages; an
-    * address it holds is one the plan knows ({@link upstreamEntryIsCurrent}).
-    * Absent without a plan, which leaves every entry trusted.
-    */
-   namesByAddress?: Record<string, readonly string[]>;
-   /**
-    * The connections the plan's sources at each content address are on. An
-    * entry built on another connection is not their table
-    * ({@link upstreamEntryIsCurrent}). Absent without a plan.
-    */
-   connectionsByAddress?: Record<string, readonly string[]>;
-   /**
-    * The keys the plan withheld because sources on two connections share
-    * them (`withheldKeysOf`): no manifest handed to the compiler holds one
-    * ({@link manifestForCompiler}), since Malloy substitutes a table by its
-    * key alone.
-    */
-   withheldKeys?: ReadonlySet<string>;
-   /**
-    * The configured connections that may share a digest with another
-    * (connection_digest_peers.ts): an entry that names no connection is never
-    * read as an upstream on one ({@link upstreamEntryIsCurrent}).
-    */
-   digestSharedConnections?: {
-      has(connectionName: string): boolean;
-      unread?(connectionName: string): boolean;
-   };
+   // `namesByAddress`, `connectionsByAddress`, `withheldKeys` and
+   // `digestSharedConnections` are the upstream facts a build's pin
+   // resolves its upstreams by (`UpstreamFacts`). No manifest handed to the
+   // compiler holds a withheld key (`BuildPin.compilerManifest`), since
+   // Malloy substitutes a table by its key alone.
    /**
     * Whether the host instructed this run (orchestrated), supplying its
     * manifest and references. A host-supplied upstream entry the build
@@ -124,77 +109,6 @@ export const NO_PLAN_FACTS: ChainedPlanFacts = {
    addressBySourceId: {},
    compilerKeyBySourceId: {},
 };
-
-/**
- * The run's manifest as the compiler must see it: the entry of a source whose
- * address folds in its destination also under the compiler's own key, since `persistedTableFor` looks it up by
- * that key and would otherwise inline (or strictly miss) the upstream. Only for
- * the compiler's renders; the ledger stays keyed by address.
- *
- * Sources folded apart share one compiler key. `reached`, the persisted
- * sources the rendered source can read (by sourceID, through every upstream
- * the render may inline: {@link persistedReach}), decides which of them may
- * fill it: a key a reached source maps to holds only a reached source's own
- * entry, or none, never a same-SQL sibling's, whose table may be of another
- * age. Absent, the first source with an entry fills it.
- */
-export function manifestForCompiler(
-   given: Manifest["buildManifest"],
-   planFacts: Pick<
-      ChainedPlanFacts,
-      "addressBySourceId" | "compilerKeyBySourceId" | "withheldKeys"
-   >,
-   reached?: ReadonlySet<string>,
-): Manifest["buildManifest"] {
-   // A key sources on two connections share is never handed to the
-   // compiler: it would substitute one connection's table for the other's.
-   const withheld = planFacts.withheldKeys ?? new Set<string>();
-   const kept = withoutWithheldKeys(given.entries, withheld);
-   const full = kept === given.entries ? given : { ...given, entries: kept };
-   const entries = { ...full.entries };
-   let changed = false;
-   // A reached source's key holds a reached source's own table, or nothing:
-   // a sibling's entry under it (filed below, or a sibling whose address IS
-   // the key) is never read in its place. Every reached source with an entry
-   // fills its key first; only a key none of them filled is cleared.
-   const claimed = new Set<string>();
-   if (reached !== undefined) {
-      const filled = new Set<string>();
-      for (const sourceID of reached) {
-         const key = planFacts.compilerKeyBySourceId[sourceID];
-         const address = planFacts.addressBySourceId[sourceID];
-         if (key === undefined || address === undefined) continue;
-         claimed.add(key);
-         if (!(address in full.entries)) continue;
-         filled.add(key);
-         if (key !== address) {
-            entries[key] = full.entries[address];
-            changed = true;
-         }
-      }
-      for (const key of claimed) {
-         if (!filled.has(key) && key in entries) {
-            delete entries[key];
-            changed = true;
-         }
-      }
-   }
-   const keyed = changed ? { ...full, entries } : full;
-   // Every other key: the first source with an entry fills it, as every
-   // manifest handed to Malloy is filed (underCompilerKeys).
-   return underCompilerKeys(
-      keyed,
-      Object.entries(planFacts.addressBySourceId).flatMap(
-         ([sourceID, address]) => {
-            const key = planFacts.compilerKeyBySourceId[sourceID];
-            return address === undefined || key === undefined
-               ? []
-               : [[address, key] as const];
-         },
-      ),
-      claimed,
-   );
-}
 
 /**
  * How a build read the stored tables its source depends on, decided from the
@@ -385,7 +299,7 @@ export function presentedSourceName(
  * which `build_targets_address_equality.spec.ts` pins equal to
  * `target.buildId` where the address folds in nothing more. The compiler's
  * key is kept beside it (`compilerKeyBySourceId`, read by
- * `manifestForCompiler`).
+ * `fileForCompiler`).
  */
 export function chainedPlanFacts(
    /** The plan's tables, with what it addresses them by. */
@@ -449,139 +363,16 @@ export function chainedPlanFacts(
 }
 
 /**
- * Whether a manifest entry describes the table its source has NOW (pinned by
- * build_upstreams.spec.ts): a warehouse table on a connection the address's
- * sources are on. An entry that names a storage destination (written by an
- * older release, or a host's) keeps its source's content address but is no
- * table a warehouse build reads, so it is never used as an upstream. An
- * address the plan does not know, or a run with no plan, keeps every entry.
- */
-export function upstreamEntryIsCurrent(
-   address: string,
-   entry: Pick<
-      ManifestEntry,
-      "destination" | "storageDestinationName" | "connectionName"
-   >,
-   planFacts: Pick<
-      ChainedPlanFacts,
-      | "namesByAddress"
-      | "connectionsByAddress"
-      | "withheldKeys"
-      | "digestSharedConnections"
-   >,
-): boolean {
-   // An address sources on two connections share names neither's table.
-   if (planFacts.withheldKeys?.has(address)) return false;
-   // Built on a connection none of the address's sources is on: another
-   // connection's table, whatever its tier.
-   const connections = planFacts.connectionsByAddress?.[address];
-   if (
-      connections &&
-      entry.connectionName !== undefined &&
-      !connections.includes(entry.connectionName)
-   ) {
-      return false;
-   }
-   // Naming no connection, on a connection whose digest another may share:
-   // its address does not say which connection built it.
-   if (
-      entry.connectionName === undefined &&
-      connections?.some((c) => planFacts.digestSharedConnections?.has(c))
-   ) {
-      return false;
-   }
-   if (!planFacts.namesByAddress?.[address]) return true;
-   return !entryDestination(entry);
-}
-
-/**
- * Why `entry`, the run's entry for the upstream `name` at `address`, does not
- * prove it was built on the connection the plan's sources there are on, or
- * undefined when it does or the plan does not know the address: it names
- * another connection, or none while another configured connection may share
- * that connection's digest, or the address is withheld. The cases
- * {@link upstreamEntryIsCurrent} leaves out for their connection.
- */
-export function upstreamConnectionUnproven(
-   name: string,
-   address: string,
-   entry: Pick<ManifestEntry, "connectionName">,
-   planFacts: Pick<
-      ChainedPlanFacts,
-      "connectionsByAddress" | "withheldKeys" | "digestSharedConnections"
-   >,
-): string | undefined {
-   if (planFacts.withheldKeys?.has(address)) {
-      return (
-         `'${name}' shares its content address with a source on another ` +
-         `connection, so no stored table at it is told apart by connection`
-      );
-   }
-   const connections = planFacts.connectionsByAddress?.[address];
-   if (!connections) return undefined;
-   if (
-      entry.connectionName !== undefined &&
-      !connections.includes(entry.connectionName)
-   ) {
-      return (
-         `'${name}' is read on ${connections.map((c) => `'${c}'`).join(" or ")}, ` +
-         `but its manifest entry was built on '${entry.connectionName}'`
-      );
-   }
-   if (
-      entry.connectionName === undefined &&
-      connections.some((c) => planFacts.digestSharedConnections?.has(c))
-   ) {
-      if (digestUnread(connections, planFacts)) {
-         return (
-            `'${name}''s manifest entry names no connectionName, and the ` +
-            `digest of a connection that could share ` +
-            `${connections.map((c) => `'${c}'`).join(" or ")}'s could not be ` +
-            `read, so its address does not say which connection built it ` +
-            `(a later run reads the digests again)`
-         );
-      }
-      return (
-         `'${name}''s manifest entry names no connectionName, and another ` +
-         `configured connection may share the digest of ` +
-         `${connections.map((c) => `'${c}'`).join(" or ")}, so its address ` +
-         `does not say which connection built it`
-      );
-   }
-   return undefined;
-}
-
-/**
- * Whether `connections` have peers only because a digest could not be read
- * (`DigestPeers.unread`).
- */
-function digestUnread(
-   connections: readonly string[],
-   planFacts: Pick<ChainedPlanFacts, "digestSharedConnections">,
-): boolean {
-   const peers = planFacts.digestSharedConnections;
-   return connections.some(
-      (c) => peers?.has(c) && (peers.unread?.(c) ?? false),
-   );
-}
-
-/**
  * Refuse a build that reads an upstream whose entry does not prove its
- * connection ({@link upstreamConnectionUnproven}), with
- * {@link UpstreamConnectionUnprovenError}: never a recompute, never a read of
- * another connection's rows.
+ * connection (the build pin refuses it for that, `refusedForConnection`),
+ * with {@link UpstreamConnectionUnprovenError}: never a recompute, never a
+ * read of another connection's rows.
  */
 export function refuseUnprovenUpstreams(
    sourceName: string,
    reached: readonly { name: string; sourceID: string }[],
    builtEntries: Readonly<Record<string, ManifestEntry>>,
-   planFacts: Pick<
-      ChainedPlanFacts,
-      | "addressBySourceId"
-      | "connectionsByAddress"
-      | "withheldKeys"
-      | "digestSharedConnections"
-   >,
+   planFacts: Pick<ChainedPlanFacts, "addressBySourceId"> & UpstreamFacts,
 ): void {
    const unproven: {
       name: string;
@@ -594,24 +385,15 @@ export function refuseUnprovenUpstreams(
       if (address === undefined) continue;
       const entry = builtEntries[address];
       if (!entry) continue;
-      const detail = upstreamConnectionUnproven(
+      const r = resolveUpstream(address, entry, planFacts);
+      if (!refusedForConnection(r)) continue;
+      unproven.push({
          name,
+         detail: connectionRefusalDetail(name, address, entry, r, planFacts)!,
          address,
-         entry,
-         planFacts,
-      );
-      if (detail !== undefined) {
-         const connections = planFacts.connectionsByAddress?.[address] ?? [];
-         unproven.push({
-            name,
-            detail,
-            address,
-            unread:
-               entry.connectionName === undefined &&
-               !planFacts.withheldKeys?.has(address) &&
-               digestUnread(connections, planFacts),
-         });
-      }
+         unread:
+            r.state === "refused" && r.code === "upstream-connection-unread",
+      });
    }
    if (unproven.length > 0) {
       throw new UpstreamConnectionUnprovenError(
@@ -625,7 +407,7 @@ export function refuseUnprovenUpstreams(
 
 /**
  * A host-instructed build refused because the host supplied an upstream's
- * entry that is not a table the build can use ({@link wrongTierDetail}).
+ * entry that is not a table the build can use (`unusableEntryDetail`).
  * Deterministic:
  * the same instructions fail the same way, so `retryable: false`
  * (build_failure_class.ts), and the host sees why.
@@ -648,58 +430,6 @@ export class HostSuppliedWrongTierError extends Error {
       this.name = "HostSuppliedWrongTierError";
       this.missing = upstreams.map((u) => u.name);
    }
-}
-
-/**
- * Why an upstream's entry is not current ({@link upstreamEntryIsCurrent}): it
- * names a storage destination, shares its address with a source on another
- * connection, names another connection, or names none where another
- * connection may share its connection's digest.
- */
-export function wrongTierDetail(
-   name: string,
-   address: string,
-   entry: Pick<
-      ManifestEntry,
-      "destination" | "storageDestinationName" | "connectionName"
-   >,
-   planFacts: Pick<
-      ChainedPlanFacts,
-      "connectionsByAddress" | "withheldKeys" | "digestSharedConnections"
-   >,
-): string {
-   const destination = entryDestination(entry);
-   if (destination) {
-      return (
-         `'${name}''s manifest entry is a table in storage destination ` +
-         `'${destination}', which a warehouse build cannot ` +
-         `read, so this build does not use it`
-      );
-   }
-   if (planFacts.withheldKeys?.has(address)) {
-      return (
-         `'${name}' shares its content address with a source on another ` +
-         `connection, so no stored table is told apart by connection and ` +
-         `this build does not use its manifest entry`
-      );
-   }
-   const connections = planFacts.connectionsByAddress?.[address];
-   if (
-      connections &&
-      entry.connectionName !== undefined &&
-      !connections.includes(entry.connectionName)
-   ) {
-      return (
-         `'${name}' is read on ${connections.map((c) => `'${c}'`).join(" or ")}, ` +
-         `but its manifest entry was built on '${entry.connectionName}', so ` +
-         `this build does not use it`
-      );
-   }
-   return (
-      `'${name}''s manifest entry names no connection, and another ` +
-      `configured connection may share its connection's digest, so this ` +
-      `build does not use it`
-   );
 }
 
 /**
@@ -776,48 +506,39 @@ export function withPackageScope<E extends BuildEnvironment>(
 }
 
 /**
- * The build manifest a warehouse build renders over, with every entry it
- * cannot read removed: one in a storage destination, or one that is not
- * current ({@link upstreamEntryIsCurrent}). Dropping them makes the compiler
- * INLINE the upstream (or strictly miss) instead of emitting a cross-engine
- * reference. Database entries keep their dialect-quoted table path so the
- * downstream FROM resolves a case-preserved table on a case-folding engine.
- * Preserves `strict`.
+ * The build manifest a warehouse build renders over: the entries its pin
+ * binds (`pinBuild`), every one it refuses left out (one in a storage
+ * destination, one whose entry does not prove its connection, one whose
+ * table moved). Leaving one out makes the compiler INLINE the upstream (or
+ * strictly miss) instead of emitting a cross-engine reference. Database
+ * entries keep their dialect-quoted table path so the downstream FROM
+ * resolves a case-preserved table on a case-folding engine. Preserves
+ * `strict`.
  */
 export function manifestExcludingStorage(
    manifest: Manifest,
    builtEntries: Record<string, ManifestEntry>,
-   planFacts: Pick<
-      ChainedPlanFacts,
-      | "namesByAddress"
-      | "connectionsByAddress"
-      | "withheldKeys"
-      | "digestSharedConnections"
-   > = NO_PLAN_FACTS,
+   planFacts: UpstreamFacts = NO_PLAN_FACTS,
+   pin: BuildPin = pinBuild(builtEntries, planFacts),
 ): Manifest["buildManifest"] {
-   const reduced = new Manifest();
-   reduced.strict = manifest.strict;
-   // Reuse the already dialect-quoted names, not the raw physical names.
-   const quoted = manifest.buildManifest.entries;
-   for (const [id, entry] of Object.entries(builtEntries)) {
-      if (
-         !entryDestination(entry) &&
-         quoted[id] &&
-         upstreamEntryIsCurrent(id, entry, planFacts)
-      ) {
-         if (planFacts.namesByAddress && !(id in planFacts.namesByAddress)) {
+   const reduced = pin.manifestOf({
+      entries: manifest.buildManifest.entries,
+      strict: manifest.strict,
+   });
+   if (planFacts.namesByAddress) {
+      for (const id of Object.keys(reduced.entries)) {
+         if (!(id in planFacts.namesByAddress)) {
             // Kept: the plan does not know this address, so nothing
             // says whether it is current. Logged, since an unlabeled reference
             // here could still be a stored table's name.
             logger.debug(
                "Kept an unlabeled manifest entry for an address the plan does not know",
-               { sourceEntityId: id, sourceName: entry.sourceName },
+               { sourceEntityId: id, sourceName: builtEntries[id]?.sourceName },
             );
          }
-         reduced.update(id, { tableName: quoted[id].tableName });
       }
    }
-   return reduced.buildManifest;
+   return reduced as Manifest["buildManifest"];
 }
 
 /**
@@ -845,10 +566,7 @@ export function packageRelativeRun(
    ): Record<string, T> =>
       Object.fromEntries(Object.entries(record).map(([k, v]) => [k, map(v)]));
    return {
-      entries: each(run.entries, (e) => ({
-         ...e,
-         ...(typeof e.error === "string" ? { error: rel(e.error) } : {}),
-      })),
+      entries: run.entries,
       failures: each(run.failures, (f) => ({ ...f, reason: rel(f.reason) })),
       refused: each(run.refused, (r) =>
          typeof r.message === "string" ? { ...r, message: rel(r.message) } : r,
@@ -860,8 +578,9 @@ export function packageRelativeRun(
  * The stored upstream tables a database build's SQL reads, as
  * `ManifestEntry.builtFrom` records them: each entry of the run's manifest,
  * other than the table being built (`rootAddress`), whose table the SQL reads
- * by its whole name ({@link readsTable}), with its entry's `builtAt`. Sorted
- * by address. Undefined when it reads none.
+ * by its whole name ({@link readsTable}), with the build of it read: its
+ * entry's generation (and `builtAt`, when that build finished: provenance,
+ * never compared). Sorted by address. Undefined when it reads none.
  */
 export function builtFromOf(
    buildSQL: string,
@@ -885,8 +604,8 @@ export function builtFromOf(
 
 /**
  * `ManifestEntry.builtFrom` for the stored tables at `addresses` a build
- * read, each with its entry's `builtAt`. Sorted by address. Undefined when
- * none has a table.
+ * read, each with its entry's generation and `builtAt` ({@link builtFromOf}).
+ * Sorted by address. Undefined when none has a table.
  */
 function builtFromAddresses(
    addresses: readonly string[],
@@ -903,6 +622,10 @@ function builtFromAddresses(
             ? { storageDestinationName: entryDestination(entry) }
             : {}),
          ...(entry.builtAt ? { builtAt: entry.builtAt } : {}),
+         // Which build of it was read, counted at its own address.
+         ...(isGeneration(entry.generation)
+            ? { generation: entry.generation }
+            : {}),
          // An incremental upstream's boundary as read: an extension's range
          // ends no later (incremental_upstream.ts).
          ...(entry.ledger

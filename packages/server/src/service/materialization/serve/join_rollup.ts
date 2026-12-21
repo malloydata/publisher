@@ -60,11 +60,11 @@
  * (`ROW_LEVEL_GATE`).
  */
 
-import { parseSourceID } from "../../source_identity";
+import { parseSourceID } from "../../core/source_identity";
 import { requireUnique, type KeyVerdict } from "../domain/key_check";
 import type { SourceJoin } from "../text/source_map";
-import { argumentsOtherThanDefaults } from "../../governance/ir/source_graph";
-import { describeKeyType, keyTypeProblem } from "../../governance/ir/key_type";
+import { argumentsOtherThanDefaults } from "../../model/ir/source_graph";
+import { describeKeyType, keyTypeProblem } from "../../model/ir/key_type";
 import { capabilitiesOf } from "../domain/dialect";
 import { bigintKeySides, isWideInteger } from "../domain/key_type_probe";
 import { type RollupVariantPlan } from "../domain/table_plans";
@@ -72,7 +72,9 @@ import type { MeasureExpr } from "../domain/rollup_measures";
 import type {
    QueryLevelFacts,
    QueryLevelField,
-} from "../../governance/ir/prepared_query";
+} from "../../model/ir/prepared_query";
+import { assertTestSeam } from "../../../test_seam";
+import { backtickedName } from "../../core/malloy_text";
 
 /** One join of the query's source that a rollup of its joined source can answer through. */
 export interface JoinRollupBranch {
@@ -100,6 +102,7 @@ let givenTermJoinsForTests = false;
  * Returns the restore.
  */
 export function allowGivenTermJoinsForTests(): () => void {
+   assertTestSeam("allowGivenTermJoinsForTests");
    givenTermJoinsForTests = true;
    return () => {
       givenTermJoinsForTests = false;
@@ -263,11 +266,6 @@ function refusalOf(
    return {};
 }
 
-/** A name as a refusal message shows it, in backticks. */
-function quotedName(name: string): string {
-   return "`" + name + "`";
-}
-
 /**
  * Why a join that invokes its source with arguments other than its
  * declaration's defaults (`segs(k is 'q')`) cannot read that source's rollup,
@@ -283,7 +281,7 @@ function boundArgumentsDetail(
    const bound = argumentsOtherThanDefaults(join.arguments, declaration);
    if (bound.length === 0) return undefined;
    const named = parseSourceID(join.sourceID ?? "")?.name ?? join.name;
-   const params = bound.map(quotedName).join(", ");
+   const params = bound.map(backtickedName).join(", ");
    return (
       `\`${join.name}\` joins \`${named}\` with arguments (${params}), and the ` +
       `rollup of \`${named}\` was built over it as declared, at its default ` +

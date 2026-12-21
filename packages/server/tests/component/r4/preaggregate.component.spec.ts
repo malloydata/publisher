@@ -589,7 +589,7 @@ describe("R4: a #(rollup) rollup over a persisted base (#6293)", () => {
       fixture = await buildScenario({
          files: {
             "m.malloy": `##! experimental.persistence
-#@ persist
+#(materialize)
 source: daily is duckdb.table('orders_raw') -> {
   group_by: category, region, d is order_time.day
   aggregate: amount_sum is amount.sum()
@@ -601,6 +601,7 @@ source: daily is duckdb.table('orders_raw') -> {
          },
          seedSql,
          preaggregate: true,
+         materialize: true,
       });
    });
    afterAll(async () => {
@@ -1013,10 +1014,10 @@ describe("R4: a persisted view of the name answers before a rollup (R1, row 11)"
 source: orders is duckdb.table('orders_raw') extend {
   #(rollup) grain=["category"]
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: by_category is { group_by: category; aggregate: total }
   view: by_category_too is { group_by: category; aggregate: total }
-  #@ persist
+  #(materialize)
   view: by_category_a is by_category_too + { where: category = 'A' }
   view: by_category_b is by_category + { where: category = 'B' }
 }

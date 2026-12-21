@@ -22,7 +22,8 @@ import {
    type LoadedAuthorizeModel,
 } from "../../test_helpers/authorize_fixture";
 import { governorOf } from "../../test_helpers/governor";
-import type { GraftScope } from "../gate_classification";
+import { callerMaterializer } from "./governed_runnable";
+import type { GraftScope } from "./gate_classification";
 import type { GovernRequest } from "./query_governor";
 
 const MODEL = `##! experimental.givens
@@ -101,7 +102,10 @@ async function governRouted(
       runnable,
       live: live === undefined ? undefined : compile(loaded, live),
    });
-   const result = await governed.run({ rowLimit: 1000, givens });
+   const result = await callerMaterializer(governed).run({
+      rowLimit: 1000,
+      givens,
+   });
    return result.data.value.map((r) => Number(r.id));
 }
 
