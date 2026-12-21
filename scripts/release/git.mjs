@@ -79,47 +79,70 @@ export function lastRelease(
 }
 
 // A release branch lands on main as a merge commit (docs/release-process.md,
-// section 3): GitHub's "Merge pull request #N from <owner>/release/<x.y>" or
+// section 3): GitHub's "Merge pull request #N from malloydata/release/<x.y>" or
 // git's "Merge branch 'release/<x.y>'". Its PRs are squashes on the branch's own
 // first-parent line, not on main's.
-const MERGE_SUBJECT =
-  /^Merge (?:pull request #\d+ from [^/\s]+\/(\S+)|branch '([^']+)'(?: into \S+)?)$/;
+const LANDING_SUBJECT =
+  /^Merge (?:pull request #\d+ from malloydata\/(\S+)|branch '([^']+)')$/;
+
+const succeeds = (args, cwd) => {
+  try {
+    git(args, cwd);
+    return true;
+  } catch {
+    return false;
+  }
+};
 
 /**
- * Whether `tip` is on the release branch for `version`, so a merge whose subject
- * names that branch really landed it: `tip` is an ancestor of (or is) the
- * branch's tip as fetched, `origin/release/<version>`, or, once the branch is
- * gone, `tag`, the tag its release made.
+ * Why merge `sha` of `parents` is not the landing of `release/<version>`, or
+ * null when it is: its second parent is on the
+ * branch's first-parent line as fetched, is not already on main, and the merge
+ * adds no content of its own.
  */
-function onReleaseBranch(tip, version, tag, cwd) {
-  return [`refs/remotes/origin/release/${version}`, `refs/tags/${tag}`].some(
-    (ref) => {
-      try {
-        git(["merge-base", "--is-ancestor", tip, ref], cwd);
-        return true;
-      } catch {
-        return false; // not an ancestor, or no such ref
-      }
-    },
-  );
+function landingProblem(sha, parents, version, cwd) {
+  const [main, branch] = parents;
+  const ref = `refs/remotes/origin/release/${version}`;
+  if (!succeeds(["rev-parse", "--verify", "--quiet", ref], cwd))
+    return `origin/release/${version} is not fetched`;
+  const line = git(["rev-list", "--first-parent", ref], cwd).split("\n");
+  if (!line.includes(branch))
+    return `its second parent is not on origin/release/${version}'s first-parent line`;
+  if (succeeds(["merge-base", "--is-ancestor", branch, main], cwd))
+    return "its second parent is already on main";
+  let merged;
+  try {
+    merged = git(["merge-tree", "--write-tree", main, branch], cwd).split(
+      "\n",
+    )[0];
+  } catch {
+    return "its parents do not merge cleanly";
+  }
+  if (merged !== git(["rev-parse", `${sha}^{tree}`], cwd).trim())
+    return "its tree is not the clean merge of its parents";
+  return null;
 }
 
 /**
  * The range of a release-branch landing's own commits, `<merge base>..<sha>^2`,
- * or null when `sha` with these parents and subject is not a landing. A merge
- * whose subject names a release branch but whose second parent is not on it
- * is read as an ordinary commit, with a warning.
+ * or null when `sha` is not a landing. A merge whose subject names a release
+ * branch but fails the landing checks is read as an ordinary commit, so its
+ * own content and changesets still count, with a warning (an error under
+ * RELEASE_LANDINGS=strict).
  */
 function landingRange(sha, parents, subject, cwd) {
   if (parents.length !== 2) return null;
-  const m = MERGE_SUBJECT.exec(subject);
+  const m = LANDING_SUBJECT.exec(subject);
   const version = m && RELEASE_BRANCH.exec(m[1] ?? m[2])?.[1];
   if (!version) return null;
-  const tag = `v${/^\d+\.\d+$/.test(version) ? `${version}.0` : version}`;
-  if (!onReleaseBranch(parents[1], version, tag, cwd)) {
-    console.warn(
-      `release: ${sha} names release/${version} but its second parent is not on origin/release/${version} or tag ${tag}; its PRs are not read from the branch`,
-    );
+  const problem = landingProblem(sha, parents, version, cwd);
+  if (problem) {
+    const message = `${sha} names release/${version} but is not its landing: ${problem}. It reads as one commit, not the branch's PRs.`;
+    // Set on the release paths (release.yml, release-gates.yml), so a release
+    // never plans from a merge it could not verify.
+    if (process.env.RELEASE_LANDINGS === "strict")
+      throw new Error(`release: ${message}`);
+    console.warn(`release: ${message}`);
     return null;
   }
   const base = git(["merge-base", parents[0], parents[1]], cwd).trim();
@@ -244,26 +267,4 @@ export function isAncestor(sha, ref = "HEAD", cwd = process.cwd()) {
 /** The release tags on one commit. */
 export function tagsAt(sha, cwd = process.cwd()) {
   return git(["tag", "--points-at", sha], cwd).split("\n").filter(Boolean);
-}
-
-/**
- * The PRs a push carries: the PR number of every first-parent commit after
- * `before` up to `after`. A merge queue may land several PRs in one push. When
- * `before` is not an ancestor (a new branch), only `after` is read.
- */
-export function prsInPush(before, after, cwd = process.cwd()) {
-  let limit = ["-1"];
-  let range = after;
-  if (before && !/^0+$/.test(before)) {
-    try {
-      git(["merge-base", "--is-ancestor", before, after], cwd);
-      limit = [];
-      range = `${before}..${after}`;
-    } catch {
-      // not an ancestor, or not fetched
-    }
-  }
-  return firstParentLog({ before: limit, after: [] }, range, cwd)
-    .map(({ subject }) => prNumberOf(subject))
-    .filter((pr) => pr !== null);
 }
