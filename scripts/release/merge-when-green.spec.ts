@@ -30,6 +30,7 @@ import {
   tipVerdict,
 } from "./merge-when-green.mjs";
 import { isGitTransient, requiredCheckNames } from "./required-checks.mjs";
+import { scriptsVersion } from "./review-tier.mjs";
 
 const T0 = Date.parse("2026-12-20T12:00:00Z");
 const MIN = 60_000;
@@ -148,6 +149,8 @@ describe("checksVerdict", () => {
 });
 
 type Fixture = {
+  /** The target branch's own security paths (branchPaths). */
+  branchPaths?: string[];
   state?: string;
   head?: string;
   base?: string;
@@ -356,6 +359,7 @@ async function run(
     interval: 1,
     branchState: () => fx.branch ?? { state: "green" },
     repoAt: () => fakeRepo(fx.repo),
+    branchPaths: () => fx.branchPaths ?? [],
     mergeExtra: opts.mergeExtra ?? (() => fx.mergeExtra ?? []),
     env: opts.env ?? {},
   });
@@ -896,7 +900,7 @@ describe("mergeWhenGreen into a release branch", () => {
   it("holds a PR with no review marker", async () => {
     const r = await run({ ...into, files: ["README.md"] });
     expect(r.merges).toEqual([]);
-    expect(r.lines).toContain(`<!-- review: pass @${HEAD} tier: low checks: ${ALWAYS_PASS} -->`);
+    expect(r.lines).toContain(`<!-- review: pass @${HEAD} tier: low scripts: ${scriptsVersion()} checks: ${ALWAYS_PASS} -->`);
     expect(r.lines).toContain("no agent review");
   });
   it("holds a marker naming a short sha, and says to post the full sha", async () => {
@@ -949,7 +953,7 @@ describe("mergeWhenGreen into a release branch", () => {
     const lines: string[] = [];
     const result = await mergeWhenGreen({
       prs: [7], gh, rules, base: "release/0.29", log: (l: string) => lines.push(l), sleep: async () => { states.shift(); }, interval: 0,
-      branchState: () => states[0], repoAt: () => fakeRepo(),
+      branchState: () => states[0], repoAt: () => fakeRepo(), branchPaths: () => [],
     });
     expect(result.merged).toEqual([7]);
     expect(merges).toHaveLength(1);
@@ -1065,6 +1069,65 @@ describe("mergeWhenGreen into a release branch", () => {
   it("merges a sync merge with a merge commit", async () => {
     const r = await run({ ...into, ...pureSync(), files: ["README.md"], comments: [reviewed] });
     expect(r.merges[0][3]).toBe("--merge");
+  });
+});
+
+describe("a review marker records the version of the scripts that derived it", () => {
+  const into = { base: "release/0.29", required: ["DCO"], checks: [dco] };
+  const OTHER = "ffffffffffff";
+  const at = (scripts: string, checks = ALWAYS_PASS) =>
+    member(`<!-- review: pass @${HEAD} tier: medium scripts: ${scripts} checks: ${checks} -->`);
+  const files = ["packages/server/src/service/query/q.ts"];
+  it("merges a marker from this checkout's scripts", async () => {
+    const r = await run({ ...into, files, comments: [at(scriptsVersion())] });
+    expect(r.result.merged).toEqual([7]);
+  });
+  it("refuses a marker from other scripts in one line naming both versions and the rerun, with no check diff", async () => {
+    // Its checks differ too (#2919: a marker from a newer review-tier); the version speaks, not the list.
+    const r = await run({ ...into, files, comments: [at(OTHER, "drift=pass,typecheck=pass")] });
+    expect(r.merges).toEqual([]);
+    const line = r.lines.split("\n").find((l) => l.includes(OTHER)) ?? "";
+    expect(line).toContain(`a review marker from scripts ${scriptsVersion()} (it records scripts ${OTHER})`);
+    expect(line).toContain(`review-tier.mjs origin/release/0.29...${HEAD} --run`);
+    expect(r.lines).not.toContain("lacks");
+    expect(r.lines).not.toContain("which the diff does not derive");
+  });
+  it("accepts a marker with no version only while its checks match exactly (the transition)", async () => {
+    const ok = await run({ ...into, files, comments: [reviewed] });
+    expect(ok.result.merged).toEqual([7]);
+    const differs = await run({
+      ...into, files, comments: [member(`<!-- review: pass @${HEAD} tier: medium checks: ${ALWAYS_PASS},spec:x.spec.ts=pass -->`)],
+    });
+    expect(differs.merges).toEqual([]);
+    expect(differs.lines).toContain("lists spec:x.spec.ts, which the diff does not derive");
+  });
+});
+
+describe("the target branch's own security paths count beside main's", () => {
+  const into = { base: "release/0.29", required: ["DCO"], checks: [dco] };
+  // A gate file main renamed after the branch was cut keeps its old name on the branch.
+  const files = ["scripts/release/old-gate.mjs"];
+  it("needs the security review for a path only the branch lists", async () => {
+    const held = await run({ ...into, files, comments: [reviewed], branchPaths: ["/scripts/release/old-gate.mjs"] });
+    expect(held.merges).toEqual([]);
+    expect(held.lines).toContain("the diff needs high");
+    const ok = await run({
+      ...into, files, comments: [reviewedAt("high"), secReviewed], branchPaths: ["/scripts/release/old-gate.mjs"],
+    });
+    expect(ok.result.merged).toEqual([7]);
+    const notListed = await run({ ...into, files, comments: [reviewed] });
+    expect(notListed.result.merged).toEqual([7]);
+  });
+  it("refuses when the branch's list cannot be read", async () => {
+    const { gh, merges } = fakeGh({ ...into, files, comments: [reviewed] });
+    const lines: string[] = [];
+    await mergeWhenGreen({
+      prs: [7], gh, rules, base: "release/0.29", dryRun: true, log: (l: string) => lines.push(l), sleep: async () => {}, interval: 0,
+      branchState: () => ({ state: "green" }), repoAt: () => fakeRepo(), env: {},
+      branchPaths: () => { throw new Error("could not fetch release/0.29 to read its security paths (x); refused"); },
+    });
+    expect(merges).toEqual([]);
+    expect(lines.join("\n")).toContain("could not fetch release/0.29 to read its security paths");
   });
 });
 

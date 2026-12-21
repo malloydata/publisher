@@ -222,9 +222,10 @@ release (section 3).
    them and prints the result block: the sha, the tier, and each check with its result. Every agent
    pushes as the maintainer, so an author's own run is self-reported and counts for nothing; the
    author may run them too. The reviewer's summary at that head carries the block as its marker,
-   `<!-- review: pass @<full head sha> tier: <tier> checks: drift=pass,typecheck=pass,lint=pass,spec:<path>=pass -->`, posted by whoever started it.
+   `<!-- review: pass @<full head sha> tier: <tier> scripts: <version> checks: drift=pass,typecheck=pass,lint=pass,spec:<path>=pass -->`, posted by whoever started it.
    The merge check derives the list again at the pinned sha and refuses a marker whose checks differ
-   from it or whose results are not all `pass`. The block is the reviewer's run, from its own
+   from it or whose results are not all `pass`. Both run from a checkout of `main`, whatever the
+   target branch ([Where the gate scripts run](#where-the-gate-scripts-run)). The block is the reviewer's run, from its own
    scratch worktree, and only the reviewer (or whoever started it) posts it; an author never posts
    one for its own PR, so a low-tier PR, which merges on the block alone, still merges on someone
    else's run. With the agent Apps on (`PUBLISHER_AGENT_IDENTITY=apps`), the merge check takes the
@@ -336,6 +337,41 @@ first on the release branch and the second the `main` commit its name carries, a
 head's tree with `git merge-tree --write-tree` of those parents. Anything else,
 whatever its name (an extra commit on top, another minor, `main` itself), is reviewed at its tier
 and squashed.
+
+### Where the gate scripts run
+
+`review-tier.mjs`, `merge-when-green.mjs`, `markers.mjs` and what they import always run from one
+checkout of `main`, up to date, for every target branch: `main`, `release/<minor>` and
+`release/<x.y.z>`. A fix to how checks are derived then applies to every branch the moment it
+merges, rather than once each release branch syncs it. The reviewer runs the block from a scratch
+worktree of the head, with main's script:
+
+```bash
+git -C <main checkout> pull --ff-only
+cd <worktree of the head>
+node <main checkout>/scripts/release/review-tier.mjs origin/release/<minor>...HEAD --run
+```
+
+The block records `scripts: <version>`, the first 12 hex of a hash over the git blob shas of the
+deriving scripts (`DERIVING_SCRIPTS` in `review-tier.mjs`: itself, `codeowners.mjs` and
+`security-paths.mjs`), so a commit to `main` that leaves them alone keeps every marker valid.
+`merge-when-green.mjs --base release/<minor>`, run from the same checkout, refuses a block from
+another version in one line naming both versions and the command to rerun; it prints no check-list
+diff, since the lists of two versions are expected to differ. The match is strict even when the two
+lists agree: the scripts also decide how a check passes (its timeout, its runner), so a block from
+other scripts is rerun. A block with no `scripts:` counts while its checks match exactly the list
+derived at the pinned sha; that allowance lasts until a follow-up removes it, once no open PR
+carries a block from before 2026-12-21.
+
+The rules the scripts read beside the diff are main's too, from the checkout they run from: the
+[security paths](#security-paths), `.github/CODEOWNERS` and the agent identities, as the Exceptions
+log is already read from `main`. A release branch is cut from `main` and changes only by reviewed
+PRs, so main's rules are the newest confirmed ones, and a PR into a release branch cannot weaken
+the rules it is judged by. One addition: the target branch's own security paths, read from its tip
+with git and parsed, never run, are added to main's, so a file main renamed or removed after the
+branch was cut stays a security path on that branch under its old name. Otherwise only the head's
+own tree is read from the branch: the specs the derivation finds, and the spec timeouts in its
+package scripts.
 
 ### Security paths
 

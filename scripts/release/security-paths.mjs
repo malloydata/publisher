@@ -16,7 +16,7 @@
 // (.claude/skills/security-review/SKILL.md), on top of the ordinary
 // independent review; there is no per-PR human gate.
 //
-// Patterns are CODEOWNERS-style globs (merge-when-green.mjs `patternToRegex`):
+// Patterns are CODEOWNERS-style globs (codeowners.mjs `patternToRegex`):
 // a leading slash anchors at the repository root, a trailing slash is a
 // directory and covers everything under it, and a file matches exactly.
 // security-paths.spec.ts (in test:drift) fails an entry that names nothing in
@@ -117,6 +117,7 @@ export const SECURITY_PATHS = [
   // Factory gate: the scripts, rules and briefs that decide what merges.
   "/scripts/release/review-tier.mjs", // sets the review depth and the checks
   "/scripts/release/security-paths.mjs", // this list
+  "/scripts/release/codeowners.mjs", // matches CODEOWNERS and these patterns
   "/scripts/release/branch-watch.mjs", // holds, bisects and reverts
   "/scripts/release/ledger.mjs", // the release run's record
   "/REVIEW.md", // the review checklist
@@ -143,6 +144,17 @@ export const SECURITY_PATHS = [
  * each one to SECURITY_PATHS when its file lands. Empty while none is pending.
  */
 export const PENDING_SECURITY_PATHS = [];
+
+/**
+ * The patterns another copy of this file lists (a release branch's, read from
+ * git): each quoted entry beginning with "/" on a line of its own. The text is
+ * parsed, never run. The gate unions them with this checkout's list, so a
+ * file main renamed after the branch was cut keeps its old name's coverage on
+ * that branch (docs/release-process.md, "Where the gate scripts run").
+ */
+export function listedPaths(text) {
+  return [...String(text ?? "").matchAll(/^\s*"(\/[^"]+)",/gm)].map((m) => m[1]);
+}
 
 /** Every security path: the confirmed list and the pending gate files. */
 export const ALL_SECURITY_PATHS = [

@@ -260,12 +260,16 @@ waits, reviewed, and its missing cells (Consumers, Rollout, Monitoring) go into 
 
 - A ready PR into `release/<minor>` (it runs no CI): its independent review, with fixes until no
   major finding remains, posted with
-  the result block of `review-tier.mjs <base>..<head> --run`,
-  `<!-- review: pass @<full head sha> tier: <tier> checks: <check>=pass,... -->` (a low tier needs no review), the checks run
+  the result block of `node <main checkout>/scripts/release/review-tier.mjs origin/release/<minor>...HEAD --run`,
+  `<!-- review: pass @<full head sha> tier: <tier> scripts: <version> checks: <check>=pass,... -->` (a low tier needs no review), the checks run
   clean by the REVIEWER on a scratch worktree of that head (`pr-review`), never the author's own
   run; and on a security path (`scripts/release/security-paths.mjs`)
   a separate agent's security review (`security-review`) posted with
-  `<!-- security-review: pass @<full head sha> -->`. Then `merge-when-green.mjs --base release/<minor> <pr>` squash-merges it.
+  `<!-- security-review: pass @<full head sha> -->`. Then `node <main checkout>/scripts/release/merge-when-green.mjs --base release/<minor> <pr>` squash-merges it.
+  Both scripts run from one up-to-date checkout of `main`, never the release branch's copy
+  (docs/release-process.md, "Where the gate scripts run"). A refusal naming two scripts versions
+  means the marker came from other scripts: pull the main checkout and have the reviewer rerun the
+  command it prints.
   Conflicts are resolved on the PR. Code fixes are PRs into the branch with their own review.
 - The branch watcher: from the cut until the landing, keep
   `node scripts/release/branch-watch.mjs release/<minor> --act --worktree <scratch dir>` running in

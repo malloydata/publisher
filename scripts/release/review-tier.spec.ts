@@ -18,6 +18,7 @@ import {
   parseRange,
   resultBlock,
   runChecks,
+  scriptsVersion,
 } from "./review-tier.mjs";
 
 const mod = (file: string, patch = "") => ({ file, status: "modified", patch });
@@ -337,8 +338,13 @@ describe("the local checks a diff derives", () => {
       "100000",
       "./scripts/x.spec.ts",
     ]);
-    expect(resultBlock({ sha: "abc", tier: "low", results })).toBe(
-      "<!-- review: fail @abc tier: low checks: drift=pass,typecheck=pass,lint=fail,spec:packages/server/src/a.spec.ts=pass,spec:scripts/x.spec.ts=pass -->",
+    expect(
+      resultBlock({ sha: "abc", tier: "low", results, scripts: "0123456789ab" }),
+    ).toBe(
+      "<!-- review: fail @abc tier: low scripts: 0123456789ab checks: drift=pass,typecheck=pass,lint=fail,spec:packages/server/src/a.spec.ts=pass,spec:scripts/x.spec.ts=pass -->",
+    );
+    expect(resultBlock({ sha: "abc", tier: "low", results })).toContain(
+      ` scripts: ${scriptsVersion()} checks: `,
     );
   });
 });
