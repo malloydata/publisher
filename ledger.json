@@ -607,20 +607,28 @@
       "inputs": {
         "row": "23",
         "feature": "Snowflake 42000 by Snowflake code (#2663)",
-        "pr": null,
+        "pr": 2997,
         "issue": 2663,
         "base": "release/0.29",
-        "note": "branch fix/028-snowflake-42000-by-code at e07ae8e639 (local, unpushed); codes verified on the CI Snowflake account first"
+        "note": "branch fix/028-snowflake-42000-by-code at e07ae8e639 (local, unpushed); codes verified on the CI Snowflake account first",
+        "blockedBy": [
+          "warehouse-conformance.yml cannot reach Snowflake from a branch: dispatch run 50871832023 refused, environment 'warehouse-conformance' deploys from main only. Needs a maintainer to add the 'warehouse-conformance' label to #2997 and approve the 'warehouse-conformance-pr' environment (the PR touches the suite, so the pull_request trigger fires), or to allow this branch on the environment"
+        ]
       },
       "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
-      "status": "claimed",
-      "claimedBy": "agent-0290-pr-23",
-      "leaseUntil": "2026-12-21T20:35:32.830Z",
-      "outputs": {},
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 2997,
+        "commit": "97c35757f533887ae6cb3a788eef3890da249d02"
+      },
       "evidence": [
         {
           "note": "manual claim, apply deferred (Kyle 2026-12-21); brief coord029/briefs/pr-23.md"
-        }
+        },
+        "https://github.com/malloydata/publisher/pull/2997 draft into release/0.29; red at base (3 fail), green at head (299 pass, 2 live legs skipped locally)",
+        "https://github.com/malloydata/publisher/actions/runs/50871832023 dispatch refused: branch not allowed to deploy to warehouse-conformance"
       ]
     },
     {
