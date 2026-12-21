@@ -10,6 +10,7 @@
 // which for a tag on main is the tagged commit itself.
 
 import { execFileSync } from "node:child_process";
+import process from "node:process";
 import { parseChangeset } from "./changesets.mjs";
 import { RELEASE_BRANCH } from "./markers.mjs";
 import { compareVersions } from "./plan.mjs";
@@ -85,13 +86,42 @@ const MERGE_SUBJECT =
   /^Merge (?:pull request #\d+ from [^/\s]+\/(\S+)|branch '([^']+)'(?: into \S+)?)$/;
 
 /**
+ * Whether `tip` is on the release branch for `version`, so a merge whose subject
+ * names that branch really landed it: `tip` is an ancestor of (or is) the
+ * branch's tip as fetched, `origin/release/<version>`, or, once the branch is
+ * gone, `tag`, the tag its release made.
+ */
+function onReleaseBranch(tip, version, tag, cwd) {
+  return [`refs/remotes/origin/release/${version}`, `refs/tags/${tag}`].some(
+    (ref) => {
+      try {
+        git(["merge-base", "--is-ancestor", tip, ref], cwd);
+        return true;
+      } catch {
+        return false; // not an ancestor, or no such ref
+      }
+    },
+  );
+}
+
+/**
  * The range of a release-branch landing's own commits, `<merge base>..<sha>^2`,
- * or null when `sha` with these parents and subject is not a landing.
+ * or null when `sha` with these parents and subject is not a landing. A merge
+ * whose subject names a release branch but whose second parent is not on it
+ * is read as an ordinary commit, with a warning.
  */
 function landingRange(sha, parents, subject, cwd) {
   if (parents.length !== 2) return null;
   const m = MERGE_SUBJECT.exec(subject);
-  if (!m || !RELEASE_BRANCH.test(m[1] ?? m[2])) return null;
+  const version = m && RELEASE_BRANCH.exec(m[1] ?? m[2])?.[1];
+  if (!version) return null;
+  const tag = `v${/^\d+\.\d+$/.test(version) ? `${version}.0` : version}`;
+  if (!onReleaseBranch(parents[1], version, tag, cwd)) {
+    console.warn(
+      `release: ${sha} names release/${version} but its second parent is not on origin/release/${version} or tag ${tag}; its PRs are not read from the branch`,
+    );
+    return null;
+  }
   const base = git(["merge-base", parents[0], parents[1]], cwd).trim();
   return `${base}..${parents[1]}`;
 }
@@ -103,7 +133,7 @@ function landingRange(sha, parents, subject, cwd) {
  * branch's first-parent line, read the same way with `onBranch` (no merges, so
  * a sync merge of main, whose patches are on main's own line, is skipped).
  */
-function firstParentLog(args, range, cwd, onBranch = []) {
+function firstParentLog(args, range, cwd, onBranch = [], landings = true) {
   const log = git(
     [
       "log",
@@ -121,7 +151,7 @@ function firstParentLog(args, range, cwd, onBranch = []) {
     const [header, ...rest] = chunk.split("\n");
     const [sha, parents, committedAt, subject] = header.split("\t");
     const parentList = parents.split(" ").filter(Boolean);
-    const branch = landingRange(sha, parentList, subject, cwd);
+    const branch = landings && landingRange(sha, parentList, subject, cwd);
     if (branch) {
       commits.push(...firstParentLog(args, branch, cwd, ["--no-merges"]));
     } else {
@@ -134,13 +164,21 @@ function firstParentLog(args, range, cwd, onBranch = []) {
 /**
  * The commits on `ref`'s first-parent history after `base`, oldest first, each
  * with the files it changed. A release branch's landing reads as the branch's
- * own commits.
+ * own commits; with `landings: false` it reads as the landing commit itself,
+ * which is what the release gates mark and a release takes.
  */
-export function commitsBetween(base, ref = "HEAD", cwd = process.cwd()) {
+export function commitsBetween(
+  base,
+  ref = "HEAD",
+  cwd = process.cwd(),
+  { landings = true } = {},
+) {
   return firstParentLog(
     { before: ["--no-renames", "--name-only"], after: [] },
     `${base}..${ref}`,
     cwd,
+    [],
+    landings,
   ).map(({ sha, committedAt, subject, rest }) => ({
     sha,
     committedAt,

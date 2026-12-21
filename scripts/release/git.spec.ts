@@ -3,7 +3,9 @@
 
 // The release readers over a release branch that lands on main as a merge
 // commit: the minor's own PRs are read from the branch's first-parent line,
-// and a sync merge of main into the branch counts nothing twice.
+// and a sync merge of main into the branch counts nothing twice. A landing is
+// trusted only when its second parent is on the branch as fetched, or on the
+// tag its release made; the release preview's candidates stay main's own.
 
 import { afterAll, beforeAll, describe, expect, it as bunIt } from "bun:test";
 import { execFileSync } from "node:child_process";
@@ -12,6 +14,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { changesetsBetween, commitsBetween, prsInPush } from "./git.mjs";
 import { planRelease } from "./plan.mjs";
+import { releaseCandidates } from "./preview.mjs";
 import { prNumberOf } from "./titles.mjs";
 
 // Many git starts per test; a Windows runner is slow at them (next-release.spec.ts).
@@ -56,6 +59,10 @@ const changeset = (title: string) =>
 const prs = (base: string, ref = "HEAD") =>
   commitsBetween(base, ref, dir).map((c) => prNumberOf(c.subject));
 
+/** The fetched branch, as a checkout with every branch has it. */
+const fetched = (branch: string) =>
+  git("update-ref", `refs/remotes/origin/${branch}`, branch);
+
 let base: string;
 
 beforeAll(() => {
@@ -78,6 +85,7 @@ describe("a minor's release branch landing on main", () => {
     land("fix(server): without a changeset (#102)", {
       "packages/server/src/c.ts": "1",
     });
+    fetched("release/0.29");
     git("checkout", "-q", "main");
     before = git("rev-parse", "HEAD");
     git(
@@ -103,6 +111,17 @@ describe("a minor's release branch landing on main", () => {
     expect(entries.map((e) => [e.pr, e.changesets.length])).toEqual([
       [101, 1],
       [102, 0],
+    ]);
+  });
+
+  it("keeps the landing commit, not the branch's, as the preview's candidate", () => {
+    const landing = git("rev-parse", "HEAD");
+    expect(releaseCandidates(base, "HEAD", dir)).toEqual([
+      {
+        sha: landing,
+        subject: "Merge pull request #106 from malloydata/release/0.29",
+        ships: true,
+      },
     ]);
   });
 });
@@ -136,6 +155,7 @@ describe("a landing that includes a sync merge of main", () => {
     land("fix(server): after the sync (#114)", {
       "packages/server/src/f.ts": "1",
     });
+    fetched("release/0.30");
     git("checkout", "-q", "main");
     const before = git("rev-parse", "HEAD");
     git(
@@ -161,7 +181,7 @@ describe("a landing that includes a sync merge of main", () => {
 });
 
 describe("a patch line's release branch landing on main", () => {
-  it("reads release/x.y.z the same way", () => {
+  it("reads release/x.y.z the same way, from its tag once the branch is deleted", () => {
     const start = git("rev-parse", "HEAD");
     git("checkout", "-q", "-b", "release/0.30.1");
     land("fix(server): a patch-line fix (#121)", {
@@ -170,11 +190,43 @@ describe("a patch line's release branch landing on main", () => {
     });
     git("checkout", "-q", "main");
     git("merge", "-q", "--no-ff", "--no-edit", "release/0.30.1");
+    // Released from the landing, and the branch deleted after.
+    git("tag", "v0.30.1");
+    git("branch", "-q", "-D", "release/0.30.1");
 
     expect(prs(start)).toEqual([121]);
     expect(
       changesetsBetween(start, "HEAD", dir).map((c) => [c.id, c.pr]),
     ).toEqual([["g", 121]]);
+  });
+});
+
+describe("a merge that names a release branch it did not come from", () => {
+  it("is read as one commit, not expanded", () => {
+    const start = git("rev-parse", "HEAD");
+    git("checkout", "-q", "-b", "elsewhere");
+    land("fix(server): not on any release branch (#141)", {
+      "packages/server/src/i.ts": "1",
+      ".changeset/i.md": changeset("I is fixed"),
+    });
+    git("checkout", "-q", "main");
+    git(
+      "merge",
+      "-q",
+      "--no-ff",
+      "-m",
+      "Merge pull request #142 from malloydata/release/0.29",
+      "elsewhere",
+    );
+    const merge = git("rev-parse", "HEAD");
+
+    expect(commitsBetween(start, "HEAD", dir).map((c) => c.sha)).toEqual([
+      merge,
+    ]);
+    expect(prsInPush(start, merge, dir)).toEqual([]);
+    expect(
+      changesetsBetween(start, "HEAD", dir).map((c) => [c.id, c.pr]),
+    ).toEqual([["i", null]]);
   });
 });
 
