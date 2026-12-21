@@ -175,3 +175,80 @@ describe("the upgrade gate on a release branch", () => {
     ).not.toContain("statuses.mjs");
   });
 });
+
+// The hammer, the macOS and Windows suites and warehouse conformance are
+// release gates, not scheduled runs (docs/process-decisions.md, 2026-12-21).
+describe("the suites the gates run", () => {
+  type Wf = {
+    on: Record<string, Record<string, unknown> | null>;
+    jobs: Record<
+      string,
+      Job & {
+        secrets?: string | Record<string, string>;
+        with?: Record<string, unknown>;
+        if?: string;
+        steps?: { name?: string; run?: string; env?: Record<string, string> }[];
+      }
+    >;
+  };
+  const read = (file: string) =>
+    Bun.YAML.parse(
+      readFileSync(path.join(ROOT, ".github/workflows", file), "utf8"),
+    ) as Wf;
+  const gates = read("release-gates.yml");
+
+  it("runs none of them, nor nightly's hammer and upgrade hooks, on a schedule", () => {
+    for (const file of [
+      "hammer-nightly.yml",
+      "cross-platform-nightly.yml",
+      "warehouse-conformance.yml",
+      "upgrade-test.yml",
+    ]) {
+      expect(Object.keys(read(file).on)).not.toContain("schedule");
+    }
+    const nightly = read("nightly.yml");
+    for (const hook of ["hammer", "upgrade"]) {
+      expect(nightly.jobs[hook].if).not.toContain("schedule");
+      expect(nightly.jobs[hook].if).not.toContain("vars.");
+    }
+  });
+
+  it("calls the hammer and warehouse conformance as gates, each taking a ref", () => {
+    expect(gates.jobs.hammer.uses).toBe(
+      "./.github/workflows/hammer-nightly.yml",
+    );
+    expect(gates.jobs["warehouse-conformance"].uses).toBe(
+      "./.github/workflows/warehouse-conformance.yml",
+    );
+    for (const file of ["hammer-nightly.yml", "warehouse-conformance.yml"]) {
+      const call = read(file).on.workflow_call as {
+        inputs: Record<string, unknown>;
+      };
+      expect(Object.keys(call.inputs)).toContain("ref");
+      const text = readFileSync(
+        path.join(ROOT, ".github/workflows", file),
+        "utf8",
+      );
+      expect(text).toContain("ref: ${{ inputs.ref || '' }}");
+    }
+  });
+
+  it("passes the warehouse secrets to the conformance gate, which fails without them", () => {
+    const job = gates.jobs["warehouse-conformance"];
+    expect(job.secrets).toBe("inherit");
+    expect(job.with?.gate).toBe(true);
+    const wc = read("warehouse-conformance.yml");
+    const skip = wc.jobs.conformance.steps?.find(
+      (s) => s.name === "Skip without credentials",
+    );
+    expect(skip?.env?.GATE).toBe("${{ inputs.gate == true }}");
+    expect(skip?.run).toMatch(
+      /elif \[ "\$GATE" = "true" \]; then[\s\S]*?exit 1/,
+    );
+    // The roll-up the gate is judged by runs only under the gate, and fails
+    // unless the legs passed.
+    expect(wc.jobs.rollup.name).toBe("warehouse conformance");
+    expect(wc.jobs.rollup.if).toContain("inputs.gate == true");
+    expect(wc.jobs.rollup.steps?.[0].run).toContain('[ "$RESULT" != success ]');
+  });
+});

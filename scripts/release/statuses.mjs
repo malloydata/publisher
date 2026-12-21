@@ -27,11 +27,13 @@ export const GATES = [
   "publisher/cross-platform",
   "publisher/main-thread",
   "publisher/upgrade",
+  "publisher/hammer",
+  "publisher/warehouse-conformance",
 ];
 
 /** What the gates test, in prose, for the messages that name them. */
 export const GATES_PROSE =
-  "macOS, Windows, the main-thread check and the upgrade test";
+  "macOS, Windows, the main-thread check, the upgrade test, the hammer and warehouse conformance";
 
 /** The marks the release flow adds to a commit. */
 export const MARKS = {

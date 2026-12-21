@@ -2,10 +2,11 @@
 # SPDX-License-Identifier: MIT
 
 # Nightly checks too slow for every pull request (issue #1897). None is a PR
-# check and nothing depends on them. The hammer runs nightly from
-# hammer-nightly.yml. The upgrade test, which ran here, is a release gate now:
-# release-gates.yml runs it (upgrade-test.yml) on main as it moves and marks
-# each commit it tests (publisher/upgrade).
+# check and nothing depends on them. The hammer and the upgrade test are
+# release gates, not nightly checks (docs/process-decisions.md, 2026-12-21):
+# release-gates.yml runs them (hammer-nightly.yml, upgrade-test.yml) and marks
+# each commit it tests (publisher/hammer, publisher/upgrade). Their hooks here
+# run on dispatch only, never on the schedule.
 #
 # mixed-version: the upgrade test's reverse, as in a rolling deploy. main's
 # build writes the manifest, and the last released server, bound to it
@@ -27,10 +28,6 @@
 #   soak            NIGHTLY_SOAK            an hour of churn under query load, after
 #                                           an hour's baseline window (load-test.yml
 #                                           churn, #1897 item 5)
-#   hammer          NIGHTLY_HAMMER          hammer-nightly.yml; set this only
-#                                           with that file's own cron removed
-#   upgrade         NIGHTLY_UPGRADE         upgrade-test.yml, which release-gates.yml
-#                                           already runs on main
 #   goldens         NIGHTLY_GOLDENS         the characterization goldens (lifecycle
 #                                           status, registries); once #2919 lands
 #                                           they skip unless PUBLISHER_TEST_NIGHTLY
@@ -39,15 +36,16 @@
 #                                           one REST query and one MCP call
 #                                           (#1897 item 3): not written yet
 #
-# Turning one on is setting its variable; no change to this file. The runner
+# Turning one on is setting its variable; no change to this file. Two more
+# hooks, `hammer` (hammer-nightly.yml) and `upgrade` (upgrade-test.yml), run
+# on dispatch only: both are release gates. The runner
 # the load test and the soak need is the maintainer's decision (#2903).
 
 name: nightly
 
 on:
   schedule:
-    # 06:41 UTC: off the hour, and clear of hammer-nightly (07:17) and the
-    # warehouse conformance run (08:23).
+    # 06:41 UTC: off the hour.
     - cron: "41 6 * * *"
   workflow_dispatch:
     inputs:
@@ -183,14 +181,16 @@ jobs:
 
   hammer:
     name: hammer
-    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.hammer) || (github.event_name == 'schedule' && vars.NIGHTLY_HAMMER == 'true') }}
+    # Dispatch only: the hammer is a release gate.
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.hammer }}
     permissions:
       contents: read
     uses: ./.github/workflows/hammer-nightly.yml
 
   upgrade:
     name: upgrade test
-    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.upgrade) || (github.event_name == 'schedule' && vars.NIGHTLY_UPGRADE == 'true') }}
+    # Dispatch only: the upgrade test is a release gate.
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.upgrade }}
     permissions:
       contents: read
     uses: ./.github/workflows/upgrade-test.yml

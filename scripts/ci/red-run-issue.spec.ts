@@ -379,4 +379,16 @@ describe("red-run-issue.yml", () => {
     const watched = yaml("red-run-issue.yml").on.workflow_run!.workflows!;
     expect([...watched].sort()).toEqual([...new Set(expected)].sort());
   });
+
+  it("does not watch the release gates' suites, which run on no schedule", () => {
+    const watched = yaml("red-run-issue.yml").on.workflow_run!.workflows!;
+    for (const file of [
+      "hammer-nightly.yml",
+      "cross-platform-nightly.yml",
+      "warehouse-conformance.yml",
+      "upgrade-test.yml",
+    ]) {
+      expect(watched).not.toContain(yaml(file).name);
+    }
+  });
 });

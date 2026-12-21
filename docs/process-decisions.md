@@ -15,6 +15,8 @@ Below them is the log of exceptions the process allows only on the record.
 One line per decision, newest first. The tables below carry the reasons and what would reopen the
 larger ones.
 
+- 2026-12-21: hammer, cross-platform (macOS, Windows), warehouse conformance and the upgrade test
+  run as release gates, not on a schedule (maintainer).
 - 2026-12-21: a release-branch PR behind its base is refused only on overlap (files or package),
   lockfiles, security paths or high tier (Kyle).
 - 2026-12-21: no release window; one patch-release rule (Kyle).

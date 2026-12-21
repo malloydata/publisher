@@ -1,28 +1,32 @@
 # Copyright (c) Credible Data Inc.
 # SPDX-License-Identifier: MIT
 
-# The hammer scenario suite (hammer/README.md), nightly and on demand. It runs
-# a real Publisher against a throwaway Postgres (Docker) and a local DuckLake,
-# so it is too slow for every pull request; it is not a PR check, and nothing
-# else depends on it.
+# The hammer scenario suite (hammer/README.md), a release gate and on demand.
+# It runs a real Publisher against a throwaway Postgres (Docker) and a local
+# DuckLake, so it is too slow for every pull request; it is not a PR check.
+# It runs on no schedule (docs/process-decisions.md, 2026-12-21):
+# release-gates.yml calls it on a release candidate (`ref`) and marks the
+# commit with the result (publisher/hammer). The file keeps its name for now;
+# the workflow is `hammer`, and its job (the gate's roll-up) is still `hammer`.
 
-name: hammer-nightly
+name: hammer
 
 on:
-  schedule:
-    # 07:17 UTC: off the hour, when scheduled runs queue longest.
-    - cron: "17 7 * * *"
   workflow_dispatch:
     inputs:
       scenarios:
         description: "Scenario ids to run (substring, comma-separated); empty runs all"
         required: false
         default: ""
-  # nightly.yml's `hammer` hook, off until the nightly suite takes the hammer
-  # over from the schedule above (#1897).
+  # release-gates.yml's gate, and nightly.yml's `hammer` hook (dispatch only).
   workflow_call:
     inputs:
       scenarios:
+        type: string
+        required: false
+        default: ""
+      ref:
+        description: "The commit to check out; empty is the caller's github.sha. release-gates.yml passes the commit it gates."
         type: string
         required: false
         default: ""
@@ -34,8 +38,8 @@ env:
 permissions:
   contents: read
 
-# One hammer run at a time per ref, never cancelled: a dispatch while the
-# nightly runs waits for it (and a later one replaces that waiting run), so two
+# One hammer run at a time per ref, never cancelled: a dispatch while a gate
+# run is running waits for it (and a later one replaces that waiting run), so two
 # full suites never run at once and a finished run's logs are never cut short.
 concurrency:
   group: hammer-nightly-${{ github.ref }}
@@ -50,6 +54,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          # Under release-gates.yml, the commit it gates (`ref`).
+          ref: ${{ inputs.ref || '' }}
           persist-credentials: false
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
