@@ -432,6 +432,22 @@ export function filesFromGit(range, git = defaultGit) {
   return out;
 }
 
+/**
+ * CodeRabbit skips a pull request with more changed files than this ("Review
+ * skipped: 1795 files exceed the limit of 100", #2839). The limit is
+ * CodeRabbit's, not set in .coderabbit.yaml.
+ */
+export const CODERABBIT_FILE_LIMIT = 100;
+
+/** A warning when `count` changed files are over CodeRabbit's limit, else null. Never a block. */
+export function sizeWarning(count, limit = CODERABBIT_FILE_LIMIT) {
+  if (count <= limit) return null;
+  return (
+    `warning: ${count} changed files, over CodeRabbit's limit of ${limit}: it will skip the review. ` +
+    "Split the change by domain (docs/design/server-structure.md, \"Changing the structure\")."
+  );
+}
+
 function defaultGit(args) {
   const r = spawnSync("git", args, { encoding: "utf8", maxBuffer: 256 << 20 });
   if (r.status !== 0)
@@ -463,6 +479,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     );
   }
   const files = filesFromGit(range);
+  const tooBig = sizeWarning(files.length);
+  if (tooBig) console.error(tooBig);
   const head = defaultGit(["rev-parse", parsed.head]).trim();
   const r = {
     ...computeTier(files),
