@@ -282,6 +282,22 @@ describe("the local checks a diff derives", () => {
       deriveChecks([mod("packages/app/tests/playwright/a.spec.ts")], repo(files)),
     ).toEqual(ALWAYS);
   });
+  it("leaves out any *.playwright.spec.*, such as e2e/tests/, which Playwright runs by hand", () => {
+    const files = {
+      "e2e/tests/givens.playwright.spec.ts": 'import { h } from "./helpers";',
+      "e2e/tests/helpers.spec.ts": 'import { h } from "./helpers";',
+    };
+    expect(
+      deriveChecks(
+        [
+          mod("e2e/tests/givens.playwright.spec.ts"),
+          mod("packages/sdk/src/w.playwright.spec.tsx"),
+          mod("e2e/tests/helpers.ts"),
+        ],
+        repo(files),
+      ),
+    ).toEqual([...ALWAYS, "spec:e2e/tests/helpers.spec.ts"]);
+  });
   it("reads static and dynamic relative imports", () => {
     expect(
       importsOf(

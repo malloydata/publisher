@@ -208,11 +208,15 @@ export function imports(spec, text, module) {
 
 /**
  * Playwright's specs: they run in a browser under `playwright test`, never
- * `bun test`, in app-playwright.yml behind the required `playwright` gate, so
- * none is a local check (a Playwright-only change runs ALWAYS).
+ * `bun test`, so none is a local check (a Playwright-only change runs
+ * ALWAYS). packages/app/tests/playwright/** runs in app-playwright.yml behind
+ * the required `playwright` gate. A `*.playwright.spec.*` (e2e/tests/) runs
+ * only by hand, `bun run test:e2e` in e2e/ (`bunx playwright test`); no CI
+ * workflow runs it.
  */
 const PLAYWRIGHT = "packages/app/tests/playwright/";
-const isPlaywright = (f) => f.startsWith(PLAYWRIGHT);
+const isPlaywright = (f) =>
+  f.startsWith(PLAYWRIGHT) || /\.playwright\.spec\.[cm]?[jt]sx?$/.test(f);
 
 /**
  * The local checks a change needs, in a stable order: ALWAYS, then
