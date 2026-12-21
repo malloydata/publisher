@@ -105,7 +105,10 @@ describe("release-gates.yml and GATES", () => {
       "${{ needs.upgrade.outputs.from_version }}",
     );
     expect(script).toMatch(
-      /mark publisher\/upgrade "\$\w+" "\$\w+\$\{UPGRADE_FROM:\+ from \$UPGRADE_FROM\}"/,
+      /mark publisher\/upgrade "\$\w+" "\$\w+\$\{UPGRADE_FROM:\+ from \$UPGRADE_FROM\}\$\{UPGRADE_DOWNGRADE:\+; downgrade \$UPGRADE_DOWNGRADE\}"/,
+    );
+    expect(step?.env?.UPGRADE_DOWNGRADE).toBe(
+      "${{ needs.upgrade.outputs.downgrade }}",
     );
     const called = Bun.YAML.parse(
       readFileSync(
@@ -118,5 +121,57 @@ describe("release-gates.yml and GATES", () => {
     expect(called.on.workflow_call.outputs.from_version.value).toBe(
       "${{ jobs.upgrade.outputs.from_version }}",
     );
+    expect(called.on.workflow_call.outputs.downgrade.value).toBe(
+      "${{ jobs.upgrade.outputs.downgrade }}",
+    );
+  });
+});
+
+describe("the upgrade gate on a release branch", () => {
+  type Wf = {
+    on: Record<
+      string,
+      { branches?: string[]; "paths-ignore"?: string[] } | null
+    >;
+    jobs: Record<string, Job & { steps?: { name?: string; run?: string }[] }>;
+  };
+  const read = (file: string) =>
+    Bun.YAML.parse(readFileSync(path.join(ROOT, file), "utf8")) as Wf;
+  const upgrade = read(".github/workflows/upgrade-test.yml");
+  const gates = read(".github/workflows/release-gates.yml");
+
+  it("runs on a push to a minor's release branch, skipping what the gates skip", () => {
+    expect(upgrade.on.push?.branches).toEqual(["release/[0-9]*"]);
+    expect(upgrade.on.push?.["paths-ignore"]).toEqual(
+      gates.on.push?.["paths-ignore"],
+    );
+  });
+
+  it("passes the branch's minor as --target, and nothing elsewhere", () => {
+    const run =
+      upgrade.jobs.upgrade.steps?.find((s) => s.name === "Run the upgrade test")
+        ?.run ?? "";
+    const block = /^\s*if \[\[ "\$REF_NAME" =~ .*?^\s*fi$/ms.exec(run)?.[0];
+    expect(block).toBeDefined();
+    const target = (ref: string) =>
+      Bun.spawnSync(
+        ["bash", "-c", `args=(); ${block}\nprintf '%s ' "\${args[@]}"`],
+        { env: { REF_NAME: ref } },
+      )
+        .stdout.toString()
+        .trim();
+    expect(target("release/0.30")).toBe("--target 0.30.0");
+    expect(target("release/1.2")).toBe("--target 1.2.0");
+    expect(target("main")).toBe("");
+    expect(target("release/sdk-0.0.191")).toBe("");
+  });
+
+  it("marks nothing: the marks come from release-gates.yml on main alone", () => {
+    expect(
+      readFileSync(
+        path.join(ROOT, ".github/workflows/upgrade-test.yml"),
+        "utf8",
+      ),
+    ).not.toContain("statuses.mjs");
   });
 });

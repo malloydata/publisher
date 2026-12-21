@@ -184,7 +184,7 @@ describe("MySQL string literals cannot break out of their quotes", () => {
       "\\'\\'",
       "plain_table",
    ];
-   // Every MySQL session clears NO_BACKSLASH_ESCAPES (dialects/mysql.ts), so
+   // Every MySQL session clears NO_BACKSLASH_ESCAPES (connections/types/mysql.ts), so
    // each writer must read back exactly under backslash escapes.
    const writers: Array<[string, (v: string) => string]> = [
       ["quoting.sqlString", (v) => sqlString(v, "mysql")],

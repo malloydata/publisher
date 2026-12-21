@@ -17,7 +17,7 @@
  * `buildGatedModel` to skip `Model.create`'s load-time preflight — same
  * convention, and same two helpers (copied rather than imported, this
  * file's own convention already documented in
- * `tests/component/authorize/load_validation.spec.ts`), as that file.
+ * `tests/component/authorize/load_validation.component.spec.ts`), as that file.
  *
  * `org_id`/`owner` are deliberately DIFFERENT per row (see `SEED_SQL`) so a
  * misbound query returns a DIFFERENT row set than the correctly-bound query,
@@ -101,7 +101,7 @@ async function createModel(
  * DuckDB, so a table this process seeded via `runSQL` is invisible there —
  * every fixture below reads its rows from an inline `duckdb.sql("select …
  * union all select …")` literal instead of `duckdb.table(...)`, the same
- * workaround `tests/component/authorize/row_level_enforcement.spec.ts`'s own worker-pool test
+ * workaround `tests/component/authorize/row_level_enforcement.component.spec.ts`'s own worker-pool test
  * uses.
  */
 async function createPackageWithFiles(
@@ -238,7 +238,7 @@ async function expectServesWithCount(
 /**
  * Build a `Model` from real compiled Malloy IR while skipping `Model.create`'s
  * pre-flight `validateAuthorizeProbes` call — see
- * `tests/component/authorize/load_validation.spec.ts`'s identical helper (that file
+ * `tests/component/authorize/load_validation.component.spec.ts`'s identical helper (that file
  * owns the canonical version; duplicated per its own documented convention).
  * Used ONLY for gates deliberately unexpressible at the one entry point
  * under test, so the test reaches request time instead of aborting at load.

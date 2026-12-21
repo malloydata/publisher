@@ -49,17 +49,6 @@ export const MATERIALIZATION_IMPORT_ALLOWLIST = {
       "2n",
    "service/admin/catalog_admin.ts -> service/materialization/run/storage_admin":
       "2n",
-   // The admin API's table load, which left run/ for admin/ with its only
-   // importer; the server structure plan's split of its SQL from its
-   // execution removes both (docs/design/server-structure.md, section 4).
-   "service/admin/storage_table_load.ts -> service/materialization/run/incremental_apply":
-      "SS",
-   "service/admin/storage_table_load.ts -> service/materialization/run/materialization_build_session":
-      "SS",
-   // R12: the staged origin read's Trino row stream, which moved into run/;
-   // trino_describe's split removes it (the same plan, section 4).
-   "service/materialization/run/trino_row_stream.ts -> service/extracts/trino_describe":
-      "SS",
    "service/environment/environment.ts -> service/materialization/run/manifest_loader":
       "2n",
    "service/model/model_policy.ts -> service/materialization/serve/query_path":

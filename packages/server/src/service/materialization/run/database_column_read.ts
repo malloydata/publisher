@@ -28,7 +28,7 @@ import type { Connection } from "@malloydata/malloy";
 import { isTransientDatabaseError } from "../../../transient_database_errors";
 import { BadRequestError, sessionBrokerRefusal } from "../../../errors";
 import { causeChain } from "../../../driver_errors";
-import { packageLoadDeadlineEpochMs } from "../../core/package_load_deadline";
+import { packageLoadDeadlineEpochMs } from "../../sessions/package_load_deadline";
 import { errMessage } from "../../../utils";
 import { TablePath } from "../../core/quoting";
 import { connectionTypeOf } from "../../connections/connection_type";

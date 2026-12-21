@@ -37,7 +37,7 @@ const build = workflow("build.yml");
 
 describe("the train tier", () => {
   it("runs build.yml on a push to a train/ branch, as on main", () => {
-    expect(build.on.push.branches).toEqual(["main", "train/**"]);
+    expect(build.on.push.branches).toEqual(["main", "release/**", "train/**"]);
     // no paths filter: a train tip runs everything
     expect(build.on.push.paths).toBeUndefined();
     expect(build.on.push["paths-ignore"]).toBeUndefined();
@@ -52,8 +52,9 @@ describe("the train tier", () => {
     const group = build.concurrency!.group;
     expect(group).toContain("startsWith(github.ref, 'refs/heads/train/')");
     expect(group).toContain("!inputs.checkpoint");
+    // cancels only a pull request's and main's superseded runs, never a train's
     expect(build.concurrency!["cancel-in-progress"]).toBe(
-      "${{ github.event_name == 'pull_request' }}",
+      "${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}",
     );
   });
 
@@ -110,6 +111,7 @@ describe("the checkpoint", () => {
     // a push to a train/ branch starts no gate run
     expect(gates.on.push.branches).toEqual(["main"]);
     const nightly = workflow("cross-platform-nightly.yml");
-    expect(nightly.on.push).toBeUndefined();
+    // It runs on a push to a release branch (a sensitive merge), never a train's.
+    expect(nightly.on.push.branches).toEqual(["release/**"]);
   });
 });

@@ -78,6 +78,7 @@ import { logger } from "../../../logger";
 import { externalEnv } from "../../../settings/external";
 import type { Materialization } from "../../../storage/DatabaseInterface";
 import { errMessage } from "../../../utils";
+import { field } from "./sql/port";
 import { isContainerGone } from "../../../relation_errors";
 import { deriveAnnotationFields, type RunPlan } from "./run_plan";
 import { type ManifestEntry, entryDestination } from "../domain/types";
@@ -375,13 +376,6 @@ export function markedFor(
    return holder;
 }
 
-/** A column of a result row, whatever case the driver reports it in. */
-function field(row: Record<string, unknown>, name: string): unknown {
-   if (name in row) return row[name];
-   const key = Object.keys(row).find((k) => k.toLowerCase() === name);
-   return key === undefined ? undefined : row[key];
-}
-
 /** Where a table lives, as a manifest entry or an instruction says. */
 export interface OwnedTableTarget {
    physicalTableName: string;
@@ -622,7 +616,7 @@ export async function markedElsewhere(
    site: Pick<TableSite, "dialect" | "segments" | "run">,
    physicalTableName: string,
    owner: string,
-): Promise<{ markedBy?: string; unread?: string }> {
+): Promise<{ markedBy?: string; unread?: string; unreadCode?: string }> {
    if (!tableOwnershipDialectSupported(site.dialect)) return {};
    let rows: Record<string, unknown>[];
    try {
@@ -633,7 +627,7 @@ export async function markedElsewhere(
    } catch (err) {
       // Its dataset or schema is gone: no table, and so no mark.
       if (isContainerGone(err)) return {};
-      return { unread: errMessage(err) };
+      return { unread: errMessage(err), unreadCode: errorCodeOf(err) };
    }
    for (const row of rows) {
       if (String(field(row, "kind") ?? "").toUpperCase() === "VIEW") {

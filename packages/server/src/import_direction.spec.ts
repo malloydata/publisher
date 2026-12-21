@@ -172,6 +172,23 @@ describe("import-direction rule: fixtures", () => {
             ),
          ),
       ).toEqual(["R1"]);
+      // The files that left service/ in the reorganisation are still domain.
+      expect(
+         ruleIds(
+            lint(
+               "usecases/x.ts",
+               `import { a } from "../controller/c.controller";`,
+            ),
+         ),
+      ).toEqual(["R1"]);
+      expect(
+         ruleIds(lint("duckdb_fatal.ts", `import { a } from "./mcp/server";`)),
+      ).toEqual(["R1"]);
+      expect(
+         ruleIds(
+            lint("http_retry.ts", `import type { R } from "./routes/api";`),
+         ),
+      ).toEqual(["R1"]);
    });
 
    it("R2: an MCP tool may import a controller's type, never its value", () => {
@@ -205,7 +222,7 @@ describe("import-direction rule: fixtures", () => {
       ).toEqual([]);
    });
 
-   it("R3: governance may not import service/model.ts", () => {
+   it("R3: governance may not import service/package/model.ts", () => {
       expect(
          ruleIds(
             lint(
@@ -264,6 +281,24 @@ describe("import-direction rule: fixtures", () => {
                "service/x.ts",
                `export async function f() { return import("../retrieval/registry"); }`,
             ),
+         ),
+      ).toEqual(["R4"]);
+      expect(
+         ruleIds(
+            lint("usecases/x.ts", `import { a } from "../retrieval/registry";`),
+         ),
+      ).toEqual(["R4"]);
+      expect(
+         ruleIds(
+            lint(
+               "duckdb_fatal.ts",
+               `import type { T } from "./retrieval/service";`,
+            ),
+         ),
+      ).toEqual(["R4"]);
+      expect(
+         ruleIds(
+            lint("http_retry.ts", `import { r } from "./retrieval/registry";`),
          ),
       ).toEqual(["R4"]);
       // The other direction is the intended one.
@@ -940,17 +975,14 @@ function listTs(dir: string): string[] {
 const ALLOWLIST_SIZE = {
    materialization: 44,
    serverDomain: 8,
-   serverStructure: 6,
 };
 
 describe("import-direction allowlist", () => {
    it("only shrinks", () => {
       const tags = Object.values(allowlist);
       expect({
-         materialization: tags.filter((t) => !t.startsWith("SD-") && t !== "SS")
-            .length,
+         materialization: tags.filter((t) => !t.startsWith("SD-")).length,
          serverDomain: tags.filter((t) => t.startsWith("SD-")).length,
-         serverStructure: tags.filter((t) => t === "SS").length,
       }).toEqual(ALLOWLIST_SIZE);
    });
 
@@ -975,10 +1007,9 @@ describe("import-direction allowlist", () => {
       for (const slice of Object.values(allowlist)) {
          // An architecture-plan slice, a materialization phase 5 step, or a
          // live server-domain phase (docs/design/server-domain.md, section
-         // 5.2; SD-P2b, SD-P4 and SD-P9 are dropped, SD-Q11), or SS, an edge
-         // the server structure plan cuts (docs/design/server-structure.md).
+         // 5.2; SD-P2b, SD-P4 and SD-P9 are dropped, SD-Q11).
          expect(slice).toMatch(
-            /^(U[1-4]|D[1-6]|V[1-5]|C[1-4]|L|R|2[a-r]|2g\.[1-4]|5|SS|SD-P(1|1L|1b|2a|2c|3|5|6|7|8))$/,
+            /^(U[1-4]|D[1-6]|V[1-5]|C[1-4]|L|R|2[a-r]|2g\.[1-4]|5|SD-P(1|1L|1b|2a|2c|3|5|6|7|8))$/,
          );
       }
    });

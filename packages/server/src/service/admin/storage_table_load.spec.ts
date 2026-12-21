@@ -29,7 +29,6 @@ import {
    LoadRefusalError,
    loadLayout,
    loadStorageTable,
-   lostCreateRace,
    mergeIntoTable,
    mergeStatements,
    notNullViolation,
@@ -46,6 +45,7 @@ import {
    writeTableAs,
    type CopyRecord,
 } from "./storage_table_load";
+import { lostCreateRace } from "../materialization";
 import {
    CommitOutcomeUnknownError,
    createIsolatedBuildSession,

@@ -4,7 +4,7 @@
 import { beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { sanitizeLunrQuery as sanitizeQuery } from "../shared";
 import { logger } from "../../logger";
-import { setRetrievalConfig } from "../config";
+import { setRetrievalConfig } from "../../settings/retrieval_config";
 import { EmbeddingProvider } from "../llm/embedding_provider";
 import { DEFAULT_EMBEDDING_MIN_SIMILARITY } from "../../config";
 import {

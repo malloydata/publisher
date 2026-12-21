@@ -20,9 +20,6 @@ import { AsyncLocalStorage } from "node:async_hooks";
  */
 export type Lane = "query" | "metadata" | "build";
 
-/** Every lane. */
-export const LANES: readonly Lane[] = ["query", "metadata", "build"];
-
 /** A reservation a build holds: its size, and its own statements running under it now. */
 export interface ReservationGrant {
    k: number;

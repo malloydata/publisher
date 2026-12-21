@@ -175,7 +175,7 @@ def attempt_key(e: dict[str, Any]) -> tuple:
 # `test_kinds_by_target_matches_the_server` pins it against that file, because
 # this module stays stdlib-only and cannot import TypeScript. That map, not the
 # one in get_context_request.ts, is what a default server answers with: value
-# search is on by default (retrieval/defaults.ts), and it answers a value
+# search is on by default (settings/registry/retrieval_defaults.ts), and it answers a value
 # target with the dimension that holds the value. Getting this wrong in either
 # direction misattributes a miss: too narrow and the agent is blamed for not
 # asking when it did, too wide and a real never-asked reads as a retrieval

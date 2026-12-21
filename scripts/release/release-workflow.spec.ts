@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 // The release workflow's plan step, run as the workflow runs it: a hold stops
-// a scheduled release quietly, and refuses a dispatch's chosen version.
+// a plain dispatched release quietly, and refuses a dispatch's chosen version
+// or commit. And the workflow has no schedule: a release is dispatched.
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -10,12 +11,12 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-const workflow = Bun.YAML.parse(
-  readFileSync(
-    path.join(import.meta.dir, "../../.github/workflows/release.yml"),
-    "utf8",
-  ),
-) as {
+const workflowText = readFileSync(
+  path.join(import.meta.dir, "../../.github/workflows/release.yml"),
+  "utf8",
+);
+const workflow = Bun.YAML.parse(workflowText) as {
+  on: Record<string, unknown>;
   jobs: Record<
     string,
     {
@@ -46,7 +47,12 @@ function runPlan(env: Record<string, string>) {
 
 describe("the plan step under a hold", () => {
   it("releases nothing, and ends green, when no version is chosen", () => {
-    const run = runPlan({ HELD: "true", VERSION: "", SKIP_GATES: "false" });
+    const run = runPlan({
+      HELD: "true",
+      VERSION: "",
+      COMMIT: "",
+      SKIP_GATES: "false",
+    });
     expect(run.status).toBe(0);
     expect(run.stdout).toContain("::notice title=Release::");
     expect(run.output).toBe("action=none\n");
@@ -56,6 +62,7 @@ describe("the plan step under a hold", () => {
     const run = runPlan({
       HELD: "true",
       VERSION: "0.19.1",
+      COMMIT: "",
       SKIP_GATES: "false",
     });
     expect(run.status).toBe(1);
@@ -67,9 +74,35 @@ describe("the plan step under a hold", () => {
   });
 
   it("fails when it cannot tell whether releases are held", () => {
-    const run = runPlan({ HELD: "", VERSION: "0.19.1", SKIP_GATES: "false" });
+    const run = runPlan({
+      HELD: "",
+      VERSION: "0.19.1",
+      COMMIT: "",
+      SKIP_GATES: "false",
+    });
     expect(run.status).toBe(1);
     expect(run.stdout).toContain("could not tell whether releases are held");
+  });
+});
+
+describe("the release's triggers", () => {
+  it("has no schedule: a repository admin dispatches each release", () => {
+    expect(Object.keys(workflow.on).sort()).toEqual([
+      "push",
+      "workflow_dispatch",
+    ]);
+    expect(workflowText).not.toContain("'schedule'");
+  });
+
+  it("refuses a dispatch's chosen commit under a hold", () => {
+    const run = runPlan({
+      HELD: "true",
+      VERSION: "",
+      COMMIT: "abc1234",
+      SKIP_GATES: "false",
+    });
+    expect(run.status).toBe(1);
+    expect(run.stdout).toContain("commit abc1234");
   });
 });
 

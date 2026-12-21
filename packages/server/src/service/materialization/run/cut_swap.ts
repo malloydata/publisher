@@ -348,7 +348,11 @@ async function settleBesideServed(
    // name empty, and the record is what the next boot finishes it from.
    try {
       await args.intent?.record({ parked, backup: perRun });
-   } catch {
+   } catch (err) {
+      logger.debug("A cut's settle could not be recorded before its swap", {
+         physicalTableName: physical,
+         code: errorCodeOf(err),
+      });
       return refuse(
          "its settle could not be recorded before the table at its name was moved aside",
          [perRun, ...owesBeside],

@@ -51,6 +51,7 @@ export function fromCheckRun(c) {
     detail: c.status === "completed" ? c.conclusion : c.status,
     url: c.html_url ?? c.details_url ?? "",
     at: c.started_at ?? "",
+    done: c.completed_at ?? "",
     id: c.id,
   };
 }

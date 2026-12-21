@@ -19,6 +19,7 @@ import { MaterializationController } from "../../controller/materialization.cont
 import { PackageController } from "../../controller/package.controller";
 import { WatchModeController } from "../../controller/watch-mode.controller";
 import { internalErrorToHttpError, SimulationActiveError } from "../../errors";
+import { PUBLISHER } from "../connections/types/publisher";
 import { startMaterializationSchedulerFromEnv } from "../../boot/main_server";
 import { createAdminApp } from "../../routes/admin";
 import { createMocks } from "../../test_helpers/materialization_service_harness";
@@ -193,6 +194,8 @@ describe("the refusal's message", () => {
 describe("a proxy destination", () => {
    it("is an entry of type publisher, and nothing else", () => {
       expect(isProxyDestination({ type: "publisher" })).toBe(true);
+      // The type the connection registry gives a proxy, spelled once there.
+      expect(isProxyDestination({ type: PUBLISHER.type })).toBe(true);
       expect(isProxyDestination({ type: "ducklake" })).toBe(false);
       expect(isProxyDestination(undefined)).toBe(false);
    });

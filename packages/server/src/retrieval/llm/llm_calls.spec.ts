@@ -12,12 +12,8 @@
 
 import { describe, expect, it } from "bun:test";
 import { createChatModel } from "./registry";
-import type {
-   ChatModel,
-   ChatRequest,
-   JsonChatRequest,
-   LlmSettings,
-} from "./types";
+import type { ChatModel, ChatRequest, JsonChatRequest } from "./types";
+import type { LlmSettings } from "../../settings/retrieval_config";
 import type { RetryPolicy } from "../../http_retry";
 import {
    instantRetry,

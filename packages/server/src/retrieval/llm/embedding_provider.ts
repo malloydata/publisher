@@ -8,7 +8,7 @@ import {
    RetryPolicy,
    withRetry,
 } from "../../http_retry";
-import { loadedRetrievalConfig } from "../config";
+import { loadedRetrievalConfig } from "../../settings/retrieval_config";
 import { credentialStatus, type CredentialStatus } from "./credential_file";
 import { EMBEDDING_BATCH_TIMEOUT_MS } from "./embedding_http";
 import { createEmbeddingModel } from "./registry";

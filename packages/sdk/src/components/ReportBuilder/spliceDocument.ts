@@ -1579,6 +1579,30 @@ function keepUnstatedCharts(
    };
 }
 
+/**
+ * A given with no `annotations` stated keeps the notes the file gives it. The
+ * writer never writes a given's notes, so a document that leaves them out (a
+ * draft saved before the reader kept them, a host's own document) asks for no
+ * change to them; filled in rather than ignored, so the gate still catches a
+ * note that moves to another given.
+ */
+function keepUnstatedNotes(
+   current: DashboardDocument,
+   next: DashboardDocument,
+): DashboardDocument {
+   if (!next.localGivens) return next;
+   const was = new Map((current.localGivens ?? []).map((g) => [g.name, g]));
+   return {
+      ...next,
+      localGivens: next.localGivens.map((given) => {
+         const notes = was.get(given.name)?.annotations;
+         return given.annotations === undefined && notes
+            ? { ...given, annotations: notes }
+            : given;
+      }),
+   };
+}
+
 /** Why a text tile's markdown cannot be written into a block, or undefined when it can: the writer's refusals, for an editor to show live. */
 export function markdownProblem(markdown: string): string | undefined {
    if (markdown.includes("\r"))
@@ -2163,7 +2187,10 @@ async function spliceLines(
       };
    }
    const current = before.document;
-   const next = keepUnstatedCharts(current, requested);
+   const next = keepUnstatedNotes(
+      current,
+      keepUnstatedCharts(current, requested),
+   );
    const shape = checkShape(current, next, options.visibleSources);
    if ("reason" in shape) return shape;
    const problem = unwritable(current, next);

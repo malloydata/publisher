@@ -30,8 +30,6 @@ import { logStoreExporter } from "../service/logs/log_store_exporter";
 import { publisherMeter } from "../telemetry";
 import { SERVER_VERSION } from "../version";
 
-export { httpMetricsMiddleware } from "../http_metrics";
-
 /**
  * The process's one SDK and its Prometheus exporter. Kept on `globalThis`
  * because the server ships as two bundles that both hold this module

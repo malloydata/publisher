@@ -436,7 +436,7 @@ describe("generated project serves against a real server", () => {
       const model = fs.readFileSync(path.join(pkgDir, "budget.malloy"), "utf8");
       const snippet = model
          .slice(model.indexOf("STEP 1"), model.indexOf("Two reasons"))
-         .split("\n")
+         .split(/\r?\n/)
          .filter((line) => line.startsWith("//   "))
          .map((line) => line.slice("//   ".length).replace(/\s+--.*$/, ""));
       const exportLine = snippet.find((line) => line.startsWith("export {"));

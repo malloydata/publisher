@@ -10,9 +10,9 @@
  * config refuses a hand-set `Deprecation` header or a hand-written
  * "deprecated" warning), so its text and code live in one place.
  *
- * It sits beside the register, not in deprecations/, because it logs and
- * counts: deprecations/ imports nothing from the rest of the server, so it
- * stays a leaf of the directory graph (import_cycles.spec.ts).
+ * It is a module apart from the register because it logs and counts: the
+ * register (registry.ts) imports nothing from the rest of the server, so
+ * everything may read it.
  */
 
 import type express from "express";
