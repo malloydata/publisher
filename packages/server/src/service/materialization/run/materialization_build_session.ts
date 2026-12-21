@@ -1721,8 +1721,12 @@ async function readCollationsOrFail(
          const result = await runSQLBounded(session, batch.sql);
          const rows = Array.isArray(result) ? result : (result.rows ?? []);
          read = batch.collationsOf(rows as Record<string, unknown>[]).get("t");
-      } catch {
+      } catch (err) {
          read = undefined;
+         logger.debug("A stored table's column collations did not read", {
+            physicalTableName: target,
+            code: errorCodeOf(err),
+         });
       }
    }
    if (!read) {

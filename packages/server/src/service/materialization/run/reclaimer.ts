@@ -111,6 +111,7 @@ import { BuildEnvironment } from "./build_upstreams";
 import { statementRunOptions } from "./build_query_tag";
 import { isActiveRun } from "./run_status";
 import { redactConnectionSecrets } from "./connection_redaction";
+import { redactSecrets } from "../../../redaction";
 import { packageOwner } from "./table_mark_sql";
 import {
    markedElsewhere,
@@ -848,8 +849,14 @@ async function keptInPlace(
    const {
       markedBy,
       unread,
+      unreadCode,
       unreachable,
-   }: { markedBy?: string; unread?: string; unreachable?: true } =
+   }: {
+      markedBy?: string;
+      unread?: string;
+      unreadCode?: string;
+      unreachable?: true;
+   } =
       (await atTableSite(
          {
             connectionName,
@@ -868,7 +875,7 @@ async function keptInPlace(
          // found gone holds no mark.
          (
             err: unknown,
-         ): { markedBy?: string; unread?: string; unreachable?: true } => {
+         ): { unread?: string; unreadCode?: string; unreachable?: true } => {
             if (
                leaveUnreachable &&
                err instanceof UnconfiguredConnectionError
@@ -876,7 +883,7 @@ async function keptInPlace(
                return { unreachable: true };
             }
             if (isContainerGone(err)) return {};
-            return { unread: errMessage(err) };
+            return { unread: errMessage(err), unreadCode: errorCodeOf(err) };
          },
       )) ?? {};
    if (unreachable) {
@@ -904,13 +911,16 @@ async function keptInPlace(
       return "kept";
    }
    if (unread !== undefined) {
+      // The driver's text, masked as every other log line's is.
+      const unreadMasked = redactSecrets(unread, "operator");
       logger.warn(
          "Keeping a table a reclaim would drop: its ownership could not be read, so it stays owed",
          {
             runId: materializationId,
             physicalTableName,
             destinationName: destForKey,
-            error: unread,
+            code: unreadCode,
+            error: unreadMasked,
          },
       );
       return "owed";
