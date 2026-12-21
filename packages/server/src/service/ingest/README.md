@@ -16,7 +16,8 @@ when a run starts: nothing outside this directory calls `runChild` yet.
 
 ## Interface
 
-No file is declared public in `MODULE_PUBLIC`; the callers are:
+Declared public files (`MODULE_PUBLIC` in `packages/server/module_public.mjs`):
+[`child_transport.ts`](./child_transport.ts) and [`work_dir.ts`](./work_dir.ts). The callers:
 
 - `boot/main_server.ts`: `assertSyncConfig` and `prepareWorkDir` at startup.
 - `service/server_root/health.ts`: `killChildren` at shutdown.
