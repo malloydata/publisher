@@ -8,9 +8,15 @@ SPDX-License-Identifier: MIT
 Copy this file to `docs/plans/<minor>-plan.md` and open it as a PR, so its review is on record.
 Fill every part. [release-process.md](../release-process.md) explains how the plan is reviewed and
 run. The plan has sixteen parts; the three design reviews are sections of part 2, not parts of
-their own. After kickoff, parts 1 to 15 change only through a reviewed edit, logged under
-Decisions. Part 16, Steps, seeds the ledger on the `release-state/<minor>` branch (the version
-without dots, such as `release-state/0290`).
+their own. Decisions are settled on the open plan PR through its daily digest, and the PR merges
+once, at kickoff, never as a draft. After kickoff, parts 1 to 15 change only through a reviewed
+edit, logged under Decisions.
+
+`node scripts/release/plan-check.mjs docs/plans/<minor>-plan.md` reports, for each row of Part 4,
+whether it is ready to start and ready to land. When the plan merges, its `--generate` mode turns
+each row into a ledger step on the `release-state/<minor>` branch (the version without dots, such
+as `release-state/0290`), a tracking issue and an agent brief; Part 16 adds the steps that are not
+PR rows.
 
 - **Tracking issue:** #
 - **Milestone:**
@@ -41,31 +47,43 @@ An approved design doc or decision record for each behavior change. Nothing left
 | --------------- | ---------------------- | ----------- |
 |                 |                        |             |
 
-### 2.1 Target-design diff
+### 2.1 Design-doc diff
 
-The change this plan makes to the target design (`docs/design/architecture.md` and
-`docs/design/domain/<area>.md`), carried in this plan PR, and the gaps it opens or closes. Write
-"none" only if the plan changes no design; the reviewer checks that claim.
+Where this plan, or the code it touches, disagrees with the design docs that exist:
+[architecture.md](../architecture.md), [publisher-v1.md](../publisher-v1.md) and
+[design/server-structure.md](../design/server-structure.md) (with
+[design/server-domain.md](../design/server-domain.md)). For each, the edit to that doc this plan
+PR carries, or a decision under part 10 to accept the gap. Write "none" only if the plan changes no
+design; the reviewer checks that claim.
 
-| Target file | Change | Gaps opened or closed | Area owner's approval |
-| ----------- | ------ | --------------------- | --------------------- |
-|             |        |                       |                       |
+| Design doc and section | Disagreement | Edit carried, or decision | Approved by |
+| ---------------------- | ------------ | ------------------------- | ----------- |
+|                        |              |                           |             |
 
-### 2.2 The engineer's five lines
+### 2.2 The five lines, or the drafter's assumptions
 
-Written by the reviewing engineer before the agent drafts 2.3 to 2.5: the resources, their owners,
-the invariants, and what must not change.
+The resources, their owners, the invariants, and what must not change. A reviewing engineer other
+than the maintainer writes them before `design-drafter` drafts 2.3 to 2.5. When the maintainer is
+the only reviewer, the drafter takes them from the PR rows and the code instead, and lists here
+each assumption it made, for the maintainer to correct.
 
 -
 
 ### 2.3 API review
 
-Each new or changed endpoint, wire field, reason value and error, read against the API spec and
-[consumer-contract.md](../consumer-contract.md).
+The release's one list of API changes: each new or changed endpoint, wire field, setting, reason
+value, error code and message, read against the API spec and
+[consumer-contract.md](../consumer-contract.md). The maintainer signs the whole list once, on the
+plan PR, rather than each change as it lands.
 
 | Endpoint, field, reason or error | What it produces or changes | Owning surface | Public | What a consumer one version older can still do | Consumers row |
 | -------------------------------- | --------------------------- | -------------- | ------ | ---------------------------------------------- | ------------- |
 |                                  |                             |                |        |                                                |               |
+
+API surface signed:
+
+<!-- One line, `API surface signed (YYYY-MM-DD): <maintainer>`, added by the maintainer when the
+list above is final. A later change to the list needs a new line. -->
 
 ### 2.4 Architecture review
 
@@ -97,11 +115,29 @@ Who is affected, the drafted upgrade-guide row, and the deprecation-register ent
 
 ## 4. PR breakdown
 
-One feature per PR, the dependencies between PRs, and the boarding order.
+One feature per PR, the dependencies between PRs, and the order. Each row is one unit of work: one
+ledger step, one tracking issue and one agent brief, generated when the plan merges.
 
-| Order | PR  | Feature | Depends on (real code dependency) |
-| ----- | --- | ------- | --------------------------------- |
-|       |     |         |                                   |
+- **Domains:** the domain directories the row changes, from the target tree in
+  [design/server-structure.md](../design/server-structure.md#2-target-tree) (such as
+  `service/materialization/` or `storage/`), or `none`. Split a row that crosses more than one.
+- **Size:** the files it is likely to change. Split a row likely over 100 files, CodeRabbit's
+  limit.
+- **Depends on:** real code dependencies only, naming other rows by their Order (`PR 3`, `M0`), or
+  `none`. An ordering preference is a note below the table, not a dependency.
+- **Design, Reservations:** the part 2 rows or decisions the row relies on, and its part 5 claims,
+  or `none`. With the Feature cell, these make the row **ready to start**.
+- **Consumers, Rollout, Monitoring:** its part 6 row, part 14 stage check and part 15 signal, or
+  `none`. These make a row that is ready to start **ready to land**.
+
+A cell left empty, `TBD`, `unknown`, `unset`, `pending`, `to confirm` or ending in `?` is not
+filled; `none` is. A row whose PR cell starts `deferred`, `dropped` or `moved` is skipped.
+
+| Order | PR  | Feature | Domains | Size | Depends on (real code dependency) | Design | Reservations | Consumers | Rollout | Monitoring |
+| ----- | --- | ------- | ------- | ---- | --------------------------------- | ------ | ------------ | --------- | ------- | ---------- |
+|       |     |         |         |      |                                   |        |              |           |         |            |
+
+Critical path:
 
 ## 5. Reservations
 
@@ -114,14 +150,14 @@ PRs as well as this plan.
 
 ## 6. Consumers
 
-Each change a downstream consumer must absorb, the consumer PR that absorbs it, and who confirms it
-by when. A removal also needs a production usage scan showing nothing depends on it.
+Each change a downstream consumer must absorb, the consumer PR that absorbs it, who confirms it,
+and the step it must be confirmed before. A removal also needs a production usage scan showing nothing depends on it.
 [consumer-contract.md](../consumer-contract.md) lists what a consumer reads. The consumer's own
 steps are rows in the ledger; for Credible they are the bump steps in the Credible service repository.
 
-| Change | Consumer PR | Confirmer | By  | Usage scan (removals) |
-| ------ | ----------- | --------- | --- | --------------------- |
-|        |             |           |     |                       |
+| Change | Consumer PR | Confirmer | Before | Usage scan (removals) |
+| ------ | ----------- | --------- | ------ | --------------------- |
+|        |             |           |        |                       |
 
 ## 7. Deploy order
 
@@ -165,12 +201,13 @@ Proven by (test):
 
 ## 10. Decisions
 
-Each open question with a recommended answer, an owner and a deadline. Mark each "settle before
-kickoff" or "the agent may take the default".
+Each open question with a recommended answer, an owner and the rows it blocks. Mark each "settle
+before kickoff" or "the agent may take the default". Every open question goes into the plan PR's
+daily digest, ordered by the rows it blocks; the answer is written back here the same day.
 
-| Question | Recommended answer | Owner | Deadline | Marking |
-| -------- | ------------------ | ----- | -------- | ------- |
-|          |                    |       |          |         |
+| Question | Recommended answer | Owner | Blocks (rows) | Marking |
+| -------- | ------------------ | ----- | ------------- | ------- |
+|          |                    |       |               |         |
 
 ## 11. Autonomy
 
@@ -182,19 +219,22 @@ release's own.
 - **Asks:**
 - **Never:**
 
-## 12. Budget and dates
+## 12. Budget and release trigger
 
-Caps on CI minutes, tokens and concurrent agents; the target date; external dependencies.
+What must be true to cut the release, the caps, and external dependencies. No dates and no effort
+or calendar estimates: the release is cut when its trigger holds. A cap left as `default` takes the
+default given.
 
-| Cap or date               | Value |
-| ------------------------- | ----- |
-| Linux CI minutes          |       |
-| Windows and macOS minutes |       |
-| Tokens                    |       |
-| Concurrent agents         |       |
-| Review rounds per PR      |       |
-| Target date               |       |
-| External dependencies     |       |
+| Cap or trigger            | Value                                                                                                                                                                                                         |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Release trigger           | The conditions that cut the release, such as "every row marked `holds release` has landed; the previous minor is released and the consumer runs it"                                                           |
+| Scope cap                 | default: a row not landed when every other trigger condition holds moves to the next minor's plan, logged under Decisions, unless the trigger names it; no new row after kickoff without a reviewed plan edit |
+| Linux CI minutes          | default: no cap beyond the [Costs](../release-process.md#costs) rules                                                                                                                                         |
+| Windows and macOS minutes | default: the heavy tier only                                                                                                                                                                                  |
+| Tokens                    | default: no cap; the ledger records each run                                                                                                                                                                  |
+| Concurrent agents         | default: one per ready row                                                                                                                                                                                    |
+| Review rounds per PR      | default: one full review and at most two delta reviews; a third goes to the maintainer                                                                                                                        |
+| External dependencies     |                                                                                                                                                                                                               |
 
 ## 13. Done
 
@@ -227,9 +267,12 @@ showing it works. The queries themselves live with the consumer; link them.
 
 ## 16. Steps
 
-The work as steps an agent can pick up, each with its dependencies, inputs and done check. The
-consumer's rollout steps are rows here too. This table seeds the ledger; status, leases, outputs and
-evidence are kept there, not here.
+The steps that are not PR rows (kickoff, checkpoints, the landing, the release, each rollout
+stage), each with its dependencies, inputs and done check. Each PR row of part 4 is a step already,
+`pr-<order>`, generated with it. The consumer's rollout steps are rows here too. A step id is one
+token (`kickoff`, `checkpoint-storage`); Depends on names step ids or PR rows (`PR M0`), comma
+separated, or `none`. With part 4 this table seeds the ledger (`plan-check.mjs --generate`); status,
+leases, outputs and evidence are kept there, not here.
 
 | Step | Depends on | Inputs | Done check |
 | ---- | ---------- | ------ | ---------- |
@@ -237,32 +280,34 @@ evidence are kept there, not here.
 
 ## Rubric
 
-The reviewer marks each of the sixteen parts pass or fail. The train starts only when every row
-passes, the three design reviews included.
+The reviewer marks each of the sixteen parts pass or fail. Kickoff is gated per PR row, by
+`plan-check.mjs`, not by the whole rubric: a row starts as soon as it is ready to start (Scope,
+Design, Reservations), and lands only once it is ready to land (Consumers, Rollout, Monitoring).
+The release review needs every part passing, the three design reviews included.
 
-| Part               | Passes when                                                                                                                       | Pass/fail |
-| ------------------ | --------------------------------------------------------------------------------------------------------------------------------- | --------- |
-| Scope              | Every item has an outcome and an issue; the deferred list exists                                                                  |           |
-| Design             | No behavior change lacks a linked, approved design; the target-design diff is present or "none" holds                             |           |
-| Breaking changes   | Every breaking item has its upgrade row and register entry                                                                        |           |
-| PR breakdown       | No PR holds two features; every dependency is a real code dependency                                                              |           |
-| Reservations       | No number or name is claimed twice, here or in open PRs                                                                           |           |
-| Consumers          | Every consumer change names its consumer PR, confirmer and date; every removal has a usage scan                                   |           |
-| Deploy order       | Each change works with its neighbor one deploy older, in both directions                                                          |           |
-| Test plan          | Every PR has its tiers; every platform-sensitive or storage change has a checkpoint                                               |           |
-| Risks and rollback | The floor is stated: the oldest version that can serve what this release wrote, proven by a test                                  |           |
-| Decisions          | None marked "settle before kickoff" is open                                                                                       |           |
-| Autonomy           | The ask list and the never list are written down                                                                                  |           |
-| Budget and dates   | Caps and the target date are set                                                                                                  |           |
-| Done               | Each exit criterion can be checked by a script or a named person                                                                  |           |
-| Rollout            | Every stage has a validation, a watch window, a promoter and a rollback trigger                                                   |           |
-| Monitoring         | Every signal is a runnable query with a threshold and a previous-tag baseline; each breaking change has a signal showing it works |           |
-| Steps              | Every step has its dependencies, inputs and done check                                                                            |           |
+| Part               | Passes when                                                                                                                                       | Pass/fail |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
+| Scope              | Every item has an outcome and an issue; the deferred list exists                                                                                  |           |
+| Design             | No behavior change lacks a linked, approved design; the design-doc diff is present or "none" holds                                                |           |
+| Breaking changes   | Every breaking item has its upgrade row and register entry                                                                                        |           |
+| PR breakdown       | No PR holds two features, crosses two domains or is likely over 100 files; every dependency is a real code dependency; the critical path is named |           |
+| Reservations       | No number or name is claimed twice, here or in open PRs                                                                                           |           |
+| Consumers          | Every consumer change names its consumer PR, confirmer and date; every removal has a usage scan                                                   |           |
+| Deploy order       | Each change works with its neighbor one deploy older, in both directions                                                                          |           |
+| Test plan          | Every PR has its tiers; every platform-sensitive or storage change has a checkpoint                                                               |           |
+| Risks and rollback | The floor is stated: the oldest version that can serve what this release wrote, proven by a test                                                  |           |
+| Decisions          | None marked "settle before kickoff" is open; each names the rows it blocks                                                                        |           |
+| Autonomy           | The ask list and the never list are written down                                                                                                  |           |
+| Budget and trigger | The release trigger is written as conditions; each cap is set or `default`; no date or estimate appears                                           |           |
+| Done               | Each exit criterion can be checked by a script or a named person                                                                                  |           |
+| Rollout            | Every stage has a validation, a watch window, a promoter and a rollback trigger                                                                   |           |
+| Monitoring         | Every signal is a runnable query with a threshold and a previous-tag baseline; each breaking change has a signal showing it works                 |           |
+| Steps              | Every step has its dependencies, inputs and done check                                                                                            |           |
 
 The three design reviews, marked with part 2:
 
-| Review       | Passes when                                                                                                            | Pass/fail |
-| ------------ | ---------------------------------------------------------------------------------------------------------------------- | --------- |
-| API          | Every endpoint is placed by its resource, spec-first, and agreed with its owner; every wire change has a Consumers row |           |
-| Architecture | No responsibility has two owners; every new dependency has a failure mode and a rollback; no boundary is crossed       |           |
-| Domain model | Every concept has one type and one owner; no fact is stored twice or inferred from another system's state              |           |
+| Review       | Passes when                                                                                                                             | Pass/fail |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------- | --------- |
+| API          | Every endpoint is placed by its resource, spec-first; every wire change has a Consumers row; the maintainer signed the list once        |           |
+| Architecture | No responsibility has two owners; every new dependency has a failure mode and a rollback; no boundary in server-structure.md is crossed |           |
+| Domain model | Every concept has one type and one owner; no fact is stored twice or inferred from another system's state                               |           |
