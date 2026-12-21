@@ -35,19 +35,21 @@
         ]
       },
       "doneCheck": "plan edit merged to main; plan-check.mjs docs/plans/0.29.0-plan.md exits 0 or 1 (parses); --generate dry run reviewed; then --generate --apply run by the coordinator",
-      "status": "blocked",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {
         "pr": 2990,
-        "commit": "a417e13ca4fad285f5791bad441d9c43c36663d8"
+        "commit": "a417e13ca4fad285f5791bad441d9c43c36663d8",
+        "mergeCommit": "06ebd09e0b1b30b0400e1f030976a25a1b501dec"
       },
       "evidence": [
         {
           "note": "2026-12-21: ledger initialized by hand in plan-check --generate shape (pr-<order> ids, blocked rows) because plan-check.mjs exits 2 on this plan: Part 4 lacks the template columns. A later --generate --apply refreshes the unstarted rows and opens their issues."
         },
         "plan-check docs/plans/0.29.0-plan.md at c54ef5e7c9: exit 1 (parses; was exit 2), 24 PR rows, 14 ready to start, 0 ready to land; --generate dry run against release-state/0290 exit 0, adds s1b/s1c/s1d/s10-s14, unblocks 14 rows, removes nothing; https://github.com/malloydata/publisher/pull/2990",
-        "plan-check at a417e13ca4: exit 1, 25 PR rows, 14 ready to start, 0 ready to land; adds row 31 (#2915), reserves the row 3/30 codes, proposes migrations 0034-0037"
+        "plan-check at a417e13ca4: exit 1, 25 PR rows, 14 ready to start, 0 ready to land; adds row 31 (#2915), reserves the row 3/30 codes, proposes migrations 0034-0037",
+        "merged to main 2026-12-21; plan-check at 06ebd09e0b: 26 rows, 19 ready to start, 0 ready to land"
       ]
     },
     {
@@ -56,10 +58,13 @@
       "inputs": {
         "minor": "0.29",
         "mainSha": "543fbbf6897cc7c74f487ff3f447d1d7639cfbff",
-        "text": "merge main (27 commits ahead, incl. v0.28.4, v0.28.5 and the release tooling) into release/0.29 with sync-release-branch.mjs; git merge-tree reports a clean merge"
+        "text": "merge main (27 commits ahead, incl. v0.28.4, v0.28.5 and the release tooling) into release/0.29 with sync-release-branch.mjs; git merge-tree reports a clean merge",
+        "blockedBy": [
+          "#2989 open, not merged: waits on a DCO override from the maintainer (done check is the merge)"
+        ]
       },
       "doneCheck": "sync PR from sync/0.29-<main sha 10> merged into release/0.29 as a merge commit (merge-when-green.mjs --base release/0.29)",
-      "status": "done",
+      "status": "blocked",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {
@@ -67,7 +72,10 @@
         "commit": "9467dfd140cd83746ac24d271c534c6240b9290a"
       },
       "evidence": [
-        "https://github.com/malloydata/publisher/pull/2989 opened, clean merge of main 543fbbf689 (0.28.5); NOT yet merged, merge-when-green pending"
+        "https://github.com/malloydata/publisher/pull/2989 opened, clean merge of main 543fbbf689 (0.28.5); NOT yet merged, merge-when-green pending",
+        {
+          "note": "2026-12-21: status corrected from done to blocked: the PR is open, not merged"
+        }
       ]
     },
     {
@@ -416,13 +424,11 @@
         "pr": 2884,
         "issue": null,
         "base": "release/0.29",
-        "blockedBy": [
-          "plan-check cannot parse Part 4 (no Domains/Size/Design/Reservations/Consumers/Rollout/Monitoring columns), so no row is ready to start until step plan-part4-template merges"
-        ],
-        "note": "draft PR opened against main before release/0.29 existed: retarget with gh pr edit --base release/0.29 and rebase onto release/0.29 after the main sync; second PR #2886 carries the #2752 item"
+        "note": "draft PR opened against main before release/0.29 existed: retarget with gh pr edit --base release/0.29 and rebase onto release/0.29 after the main sync; second PR #2886 carries the #2752 item",
+        "deferred": "retired 2026-12-21: hand-made step replaced by plan rows pr-16a, pr-16b (#2990)"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
-      "status": "blocked",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {
@@ -553,7 +559,7 @@
         "row": "22",
         "feature": "MOTLY 0.10 / Malloy 0.0.444 (#2502)",
         "pr": null,
-        "issue": 2502,
+        "issue": null,
         "base": "release/0.29",
         "blockedBy": [
           "plan-check cannot parse Part 4 (no Domains/Size/Design/Reservations/Consumers/Rollout/Monitoring columns), so no row is ready to start until step plan-part4-template merges",
@@ -565,7 +571,11 @@
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        {
+          "note": "2026-12-21: hand-set issue #2502 cleared: it was opened by another account, so the generator refuses it (plan-check --apply exit 2)"
+        }
+      ]
     },
     {
       "id": "pr-23",
@@ -767,12 +777,10 @@
         "issue": 2831,
         "feature": "never mint a deleted run stored generation again (#2831), draft on main, in milestone 0.29.0 but no Part 4 row",
         "base": "release/0.29",
-        "blockedBy": [
-          "no Part 4 row: maintainer to add a row or route it to 0.30.0"
-        ]
+        "deferred": "retired 2026-12-21: hand-made step replaced by plan rows pr-31 (#2990)"
       },
       "doneCheck": "squash-merged into release/0.29 with its review marker at the head",
-      "status": "blocked",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {
