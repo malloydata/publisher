@@ -85,8 +85,9 @@ the case and its control travel together:
 
 Your record is how many cases you catch when replayed at their `head_sha`
 (`node scripts/release/review-cases.mjs check <dir>`), alongside your live reviews. A replay runs
-in a worktree at the case's `head_sha` with `.claude/review-cases/` removed
-(`review-cases.mjs replay <id> <worktree-dir>` prints the commands), and the replaying reviewer gets
+in a fresh repository that fetches only the case's two SHAs, checked out at `head_sha` with
+`.claude/review-cases/` removed, never a worktree, whose shared refs would show the case
+(`review-cases.mjs replay <id> <dir>` prints the commands), and the replaying reviewer gets
 only the PR number and the diff. That record, not
 a staged rollout, is what earns a role more trust (decided 2026-12-20).
 

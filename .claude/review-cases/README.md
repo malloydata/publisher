@@ -46,10 +46,11 @@ gather the PR's reviews and checks, classify the miss, pick the cheapest control
 `node scripts/release/review-cases.mjs list` lists and validates the cases, and checks that each
 `base_sha` is an ancestor of its `head_sha`. To score a reviewer, an agent replays the `pr-review`
 skill on each case's `base_sha..head_sha`, given only the PR number and the diff, never the case
-file, and writes its report to `<dir>/<id>.md`. The replay runs in a worktree at `head_sha` with
-`.claude/review-cases/` removed, so the reviewer cannot read the expected finding:
-`node scripts/release/review-cases.mjs replay <id> <worktree-dir>` prints the commands that set it
-up. Then
+file, and writes its report to `<dir>/<id>.md`. The replay runs in a fresh repository that fetches only
+`base_sha` and `head_sha` by SHA, checked out at `head_sha` with `.claude/review-cases/` removed,
+so no branch or tag is there to read a case from: a worktree of an existing clone shares its refs,
+and `git show origin/main:.claude/review-cases/<id>.md` would reveal the expected finding.
+`node scripts/release/review-cases.mjs replay <id> <dir>` prints the commands that set it up. Then
 `node scripts/release/review-cases.mjs check <dir>` scores each case: `found` when one finding of
 the report (a top-level paragraph, list item or heading block, with its nested sub-bullets) cites the anchor's path within 15 lines and uses
 every key term, `missed` otherwise. The score is mechanical; nothing the reviewer says about its own

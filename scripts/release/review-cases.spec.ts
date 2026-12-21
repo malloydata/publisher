@@ -146,10 +146,23 @@ describe("findings", () => {
 });
 
 describe("replayCommands", () => {
-  it("checks out head_sha and removes the cases before the review", () => {
-    const cmds = replayCommands(parseCase(caseText()), "/tmp/r");
-    expect(cmds[0]).toBe(`git worktree add --detach /tmp/r ${SHA}`);
-    expect(cmds[1]).toBe("rm -rf /tmp/r/.claude/review-cases");
+  it("fetches only the two SHAs into a fresh repository and removes the cases", () => {
+    const c = parseCase(caseText({ base_sha: "b".repeat(40) }));
+    const cmds = replayCommands(c, "/tmp/my replay");
+    expect(cmds).toEqual([
+      "git init -q '/tmp/my replay'",
+      `git -C '/tmp/my replay' fetch -q --no-tags 'https://github.com/malloydata/publisher.git' ${"b".repeat(40)} ${SHA}`,
+      `git -C '/tmp/my replay' checkout -q --detach ${SHA}`,
+      "rm -rf '/tmp/my replay/.claude/review-cases'",
+      `git -C '/tmp/my replay' diff ${"b".repeat(40)} ${SHA}`,
+    ]);
+    expect(cmds.join("\n")).not.toContain("worktree");
+  });
+
+  it("quotes a path holding a single quote", () => {
+    expect(replayCommands(parseCase(caseText()), "/tmp/it's")[0]).toBe(
+      "git init -q '/tmp/it'\\''s'",
+    );
   });
 });
 

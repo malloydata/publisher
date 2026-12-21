@@ -4,7 +4,7 @@
 // Review cases: lists them, and scores a reviewer's replay of them.
 //
 //   node scripts/release/review-cases.mjs list [--cases <dir>]
-//   node scripts/release/review-cases.mjs replay <id> <worktree-dir> [--cases <dir>]
+//   node scripts/release/review-cases.mjs replay <id> <dir> [--cases <dir>]
 //   node scripts/release/review-cases.mjs check <reviewer-output-dir> [--cases <dir>]
 //
 // A case is `.claude/review-cases/<id>.md` (README.md there gives the shape).
@@ -18,9 +18,11 @@
 //           its anchor, and holds every key term of the case;
 //   missed  anything else, a missing report included.
 //
-// `replay` prints the commands that set up one case's replay: a detached
-// worktree at head_sha with `.claude/review-cases/` removed, so the reviewer
-// cannot read the expected finding, and the diff it reviews.
+// `replay` prints the commands that set up one case's replay: a fresh
+// repository that fetches only base_sha and head_sha by SHA (no branch, so
+// no `origin/main:.claude/review-cases/…` to read), checked out at head_sha
+// with `.claude/review-cases/` removed, and the diff the reviewer reviews.
+// A worktree of an existing clone would not do: it shares the clone's refs.
 //
 // The score is mechanical on purpose: nothing the reviewer writes about its
 // own result counts, and the reviewer replaying a case is given only the PR
@@ -212,13 +214,27 @@ export function ancestryError(c, git = defaultGit) {
   return null;
 }
 
-/** The shell commands that set up the replay of case `c` in `dir`. */
+/** `s` single-quoted for a POSIX shell. */
+export function shellQuote(s) {
+  return `'${String(s).replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * The shell commands that set up the replay of case `c` in `dir`: a fresh
+ * repository holding only base_sha and head_sha, fetched by SHA so no branch
+ * or tag (origin/main among them) is there to read a case from, checked out
+ * at head_sha with the case directory removed.
+ */
 export function replayCommands(c, dir) {
-  const { base_sha: base, head_sha: head, introducing_pr: pr } = c.fields;
+  const { repo, base_sha: base, head_sha: head } = c.fields;
+  const d = shellQuote(dir);
+  const url = shellQuote(`https://github.com/${repo}.git`);
   return [
-    `git worktree add --detach ${dir} ${head}`,
-    `rm -rf ${dir}/.claude/review-cases`,
-    `git -C ${dir} diff ${base} ${head}   # the diff of #${pr} the reviewer reviews, from ${dir}`,
+    `git init -q ${d}`,
+    `git -C ${d} fetch -q --no-tags ${url} ${base} ${head}`,
+    `git -C ${d} checkout -q --detach ${head}`,
+    `rm -rf ${shellQuote(`${dir}/.claude/review-cases`)}`,
+    `git -C ${d} diff ${base} ${head}`,
   ];
 }
 
@@ -251,7 +267,7 @@ function main(argv) {
     (cmd === "replay" && (!out || !args[2]))
   ) {
     console.error(
-      "usage: review-cases.mjs list | replay <id> <worktree-dir> | check <reviewer-output-dir> [--cases <dir>]",
+      "usage: review-cases.mjs list | replay <id> <dir> | check <reviewer-output-dir> [--cases <dir>]",
     );
     return 2;
   }
