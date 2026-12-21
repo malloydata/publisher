@@ -341,8 +341,9 @@ red run and how many in a row, and the last green run; the workflow's next green
 and a later red run reopens it. A
 cancelled run says nothing. A run that fails at startup has no job, shows no check and does not wake
 `workflow_run`, so each completed watched run on `main` also sweeps for workflows whose last 3
-runs, on any event and any branch, all failed at startup, and opens one
-`CI: <workflow file> fails at startup` issue for each, closed once the workflow starts again.
+runs of this repository's own on one event, on any branch, all failed at startup, and opens one
+`CI: <workflow file> fails at startup on <event>` issue for each (at most 5 per sweep), closed
+once the workflow starts again on that event.
 [`red-run-issue.yml`](../.github/workflows/red-run-issue.yml) runs
 `scripts/ci/red-run-issue.mjs` on each completed run, and its spec fails when a scheduled workflow
 is not watched. Workflow files are linted with actionlint on change

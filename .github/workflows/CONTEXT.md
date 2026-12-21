@@ -173,10 +173,12 @@ that fails at startup (an invalid workflow file, an event an Actions policy bloc
 shows no check, and does not fire `workflow_run` (`red-run-issue.mjs` cites the run that showed it), and most workflows that fail
 that way are unwatched or run on a pull request event. So the workflow's second job,
 `startup_failures`, runs after `report` whenever a watched run completes on `main`
-(`red-run-issue.mjs --startup-failures`): any workflow with a `startup_failure` in the last seven
-days, on any event and any branch, or with its startup issue open, is read, and one whose last 3
-completed runs all failed at startup gets one issue, `CI: <workflow file> fails at startup`
-(same labels), closed once its newest completed run starts. A broken workflow it reports cannot
+(`red-run-issue.mjs --startup-failures`). It reads this repository's own runs only, never a fork's,
+per workflow and event: any pair with a `startup_failure` in the last seven days, on any branch, or
+with its startup issue open, is read, and one whose last 3 completed runs on that event all failed
+at startup gets one issue, `CI: <workflow file> fails at startup on <event>` (same labels; the body
+holds the file path and links, no run-supplied text), closed once its newest run on that event
+starts. A sweep opens at most 5 and logs the rest. A broken workflow it reports cannot
 stop it, since it runs from this trigger. Pull request runs and release-branch runs
 are left to their PR and the branch watcher. `workflow_run` runs with main's token, which is safe because it checks out only
 `main`'s own tree and reads the run's fields as data. `red-run-issue.spec.ts` covers each decision

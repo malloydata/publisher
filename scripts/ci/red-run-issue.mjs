@@ -22,12 +22,14 @@
 // failure on `main` on 2026-12-07 (run 47900178572) woke no run of
 // rerun-preempted.yml, which watches build. Most such workflows are not
 // watched, or run on a pull request event, so `--startup-failures` sweeps on a
-// rule of its own: any workflow with a `startup_failure` in the last
-// SWEEP_DAYS days, on any event and any branch, or with its startup issue
-// open, is read; one whose last STARTUP_RUNS completed runs all failed at
-// startup gets one issue, `CI: <file> fails at startup`, labelled as above,
-// closed once its newest completed run starts. red-run-issue.yml runs the
-// sweep whenever a watched workflow completes on `main`.
+// rule of its own, per workflow and event, reading this repository's own runs
+// only (never a fork's): any pair with a `startup_failure` in the last
+// SWEEP_DAYS days, on any branch, or with its startup issue open, is read; one
+// whose last STARTUP_RUNS completed runs on that event all failed at startup
+// gets one issue, `CI: <file> fails at startup on <event>`, labelled as above,
+// closed once its newest run on that event starts. At most MAX_STARTUP_OPENS
+// issues open per sweep. red-run-issue.yml runs the sweep whenever a watched
+// workflow completes on `main`.
 //
 // The issue's state follows the workflow's newest counted run, read from its
 // run history rather than from the run that woke this script, so runs that
@@ -50,6 +52,10 @@ export const MAX_JOBS = 20;
 export const SWEEP_DAYS = 7;
 /** How many newest runs, all `startup_failure`, mark a workflow that cannot start. */
 export const STARTUP_RUNS = 3;
+/** How many of a workflow's newest runs on one event the sweep reads. */
+export const STARTUP_HISTORY = 30;
+/** The most startup issues one sweep opens or reopens; the rest wait. */
+export const MAX_STARTUP_OPENS = 5;
 const WORKFLOW_FILE = ".github/workflows/red-run-issue.yml";
 
 /**
@@ -279,26 +285,44 @@ export async function report(run) {
   return { action, issue: created.number };
 }
 
-/** The issue title for a workflow that keeps failing at startup. */
-export function startupTitle(workflowPath) {
-  return `CI: ${workflowPath.split("/").pop()} fails at startup`;
+/** A workflow file path as the base repository names it, or null. */
+const WORKFLOW_PATH = /^\.github\/workflows\/[A-Za-z0-9._-]+\.ya?ml$/;
+/** An event name as GitHub writes one. */
+const EVENT = /^[a-z_]+$/;
+
+/** The issue title for a workflow that keeps failing at startup on an event. */
+export function startupTitle(workflowPath, event) {
+  return `CI: ${workflowPath.split("/").pop()} fails at startup on ${event}`;
 }
 
-/** The marker naming a startup issue's workflow, so a sweep can re-check it. */
-const startupMarker = (workflow) =>
-  `<!-- ci:startup-failure workflow_id=${workflow.id} workflow=${workflow.path} -->`;
+/** The marker naming a startup issue's workflow and event, for later sweeps. */
+const startupMarker = (key) =>
+  `<!-- ci:startup-failure workflow_id=${key.id} workflow=${key.path} event=${key.event} -->`;
 
-/** The workflow a startup issue's body names, or null. */
+/** The workflow and event a startup issue's body names, or null. */
 export function startupWorkflow(body) {
-  const m = /<!-- ci:startup-failure workflow_id=(\d+) workflow=(\S+) -->/.exec(
-    body ?? "",
-  );
-  return m ? { id: Number(m[1]), path: m[2] } : null;
+  const m =
+    /<!-- ci:startup-failure workflow_id=(\d+) workflow=(\S+) event=([a-z_]+) -->/.exec(
+      body ?? "",
+    );
+  if (!m || !WORKFLOW_PATH.test(m[2])) return null;
+  return { id: Number(m[1]), path: m[2], event: m[3] };
 }
 
 /**
- * Whether a workflow's newest completed runs (newest first, any event, any
- * branch) say it cannot start: STARTUP_RUNS of them, all `startup_failure`.
+ * A workflow's runs on one event that this script reads: this repository's
+ * own runs only, newest first, so a fork's pull request never feeds it.
+ */
+export function ownRuns(runs, repository) {
+  return runs
+    .filter((run) => run.head_repository?.full_name === repository)
+    .sort((a, b) => b.run_number - a.run_number);
+}
+
+/**
+ * Whether a workflow's newest completed runs on one event (newest first, this
+ * repository's own) say it cannot start there: STARTUP_RUNS of them, all
+ * `startup_failure`.
  */
 export function failsAtStartup(runs) {
   return (
@@ -307,48 +331,57 @@ export function failsAtStartup(runs) {
   );
 }
 
-/** What to do with a workflow's startup issue: `open`, `update`, `close` or `none`. */
+/** What to do with a startup issue: `open`, `update`, `close` or `none`. */
 export function decideStartup(runs, existing) {
   if (failsAtStartup(runs)) return existing ? "update" : "open";
-  // Closed once its newest completed run started, whatever its outcome.
+  // Closed once its newest completed run on the event started, whatever its outcome.
   if (existing && runs.length > 0 && runs[0].conclusion !== "startup_failure") {
     return "close";
   }
   return "none";
 }
 
-/** The body of a workflow's startup issue. */
-export function startupBody(workflow, runs) {
+/**
+ * The body of a startup issue. It holds the workflow's path and event, checked
+ * against fixed patterns, and links and dates; no text a run supplies (its
+ * `name:`, its branch) goes in it.
+ */
+export function startupBody(key, runs) {
   const newest = runs[0];
   return `${[
-    startupMarker(workflow),
-    `\`${noMentions(workflow.name)}\` (\`${workflow.path}\`) fails at startup: its last ${STARTUP_RUNS} runs all ended in \`startup_failure\`, so none of its jobs ran and no check showed it.`,
+    startupMarker(key),
+    `\`${key.path}\` fails at startup on \`${key.event}\`: its last ${STARTUP_RUNS} runs on that event all ended in \`startup_failure\`, so none of their jobs ran and no check showed it.`,
     "",
-    `- **Newest:** ${link(newest)}, ${newest.event} on \`${noMentions(newest.head_branch ?? "")}\`, ${day(newest.created_at)}.`,
+    `- **Newest:** ${link(newest)}, ${day(newest.created_at)}.`,
     "- **Why:** open the run for its annotation: usually an invalid workflow file (actionlint finds most) or an event an Actions policy blocks (actionlint cannot see that).",
     "",
-    `Opened and kept current by \`${WORKFLOW_FILE}\`'s startup sweep, which closes this issue once the workflow's newest completed run starts. The triage agent owns it (the patch-triage skill).`,
+    `Opened and kept current by \`${WORKFLOW_FILE}\`'s startup sweep, which closes this issue once the workflow's newest completed run on that event starts. The triage agent owns it (the patch-triage skill).`,
   ].join("\n")}\n`;
 }
 
 /**
- * Check every workflow that failed at startup in the last SWEEP_DAYS days, on
- * any event and any branch, and every workflow with a startup issue open, and
- * open, update, reopen or close its startup issue. `now` is for the spec.
+ * Check every workflow and event with a startup failure of this repository's
+ * own in the last SWEEP_DAYS days, on any branch, and every one with a startup
+ * issue open, and open, update, reopen or close its startup issue. At most
+ * MAX_STARTUP_OPENS issues are opened or reopened per sweep; the rest are
+ * logged and wait for the next. `now` is for the spec.
  */
 export async function sweepStartupFailures(now = new Date()) {
   const R = repo();
   const since = new Date(now.getTime() - SWEEP_DAYS * 86_400_000);
-  const workflows = new Map();
+  const keys = new Map();
+  const add = (key) => {
+    if (!WORKFLOW_PATH.test(key.path) || !EVENT.test(key.event)) return;
+    const k = `${key.id}/${key.event}`;
+    if (!keys.has(k)) keys.set(k, key);
+  };
   for (let page = 1; ; page++) {
     const { workflow_runs: some } = await request(
       "GET",
       `/repos/${R}/actions/runs?status=startup_failure&created=${encodeURIComponent(`>=${day(since.toISOString())}`)}&per_page=100&page=${page}`,
     );
-    for (const run of some) {
-      if (!workflows.has(run.workflow_id)) {
-        workflows.set(run.workflow_id, { id: run.workflow_id, path: run.path });
-      }
+    for (const run of ownRuns(some, R)) {
+      add({ id: run.workflow_id, path: run.path, event: run.event });
     }
     if (some.length < 100) break;
   }
@@ -359,23 +392,25 @@ export async function sweepStartupFailures(now = new Date()) {
       `/repos/${R}/issues?state=open&labels=${encodeURIComponent(LABEL)}&per_page=100&page=${page}`,
     );
     for (const issue of issues) {
-      const workflow = !issue.pull_request && startupWorkflow(issue.body);
-      if (!workflow) continue;
+      const key = !issue.pull_request && startupWorkflow(issue.body);
+      if (!key) continue;
       open.push(issue);
-      if (!workflows.has(workflow.id)) workflows.set(workflow.id, workflow);
+      add(key);
     }
     if (issues.length < 100) break;
   }
   const results = [];
-  for (const workflow of workflows.values()) {
-    const { workflow_runs: runs } = await request(
+  let opened = 0;
+  for (const key of keys.values()) {
+    const { workflow_runs: some } = await request(
       "GET",
-      `/repos/${R}/actions/workflows/${workflow.id}/runs?status=completed&per_page=${STARTUP_RUNS}`,
+      `/repos/${R}/actions/workflows/${key.id}/runs?status=completed&event=${key.event}&per_page=${STARTUP_HISTORY}`,
     );
-    const title = startupTitle(workflow.path);
+    const runs = ownRuns(some, R);
+    const title = startupTitle(key.path, key.event);
     const existing = open.find((i) => i.title === title) ?? null;
     const action = decideStartup(runs, existing);
-    const result = { workflow: workflow.path, action };
+    const result = { workflow: key.path, event: key.event, action };
     results.push(result);
     if (action === "none") continue;
     if (action === "close") {
@@ -389,8 +424,7 @@ export async function sweepStartupFailures(now = new Date()) {
       result.issue = existing.number;
       continue;
     }
-    const named = { ...workflow, name: runs[0].name };
-    const body = startupBody(named, runs);
+    const body = startupBody(key, runs);
     if (action === "update") {
       if (existing.body !== body) {
         await request("PATCH", `/repos/${R}/issues/${existing.number}`, {
@@ -400,6 +434,14 @@ export async function sweepStartupFailures(now = new Date()) {
       result.issue = existing.number;
       continue;
     }
+    if (opened >= MAX_STARTUP_OPENS) {
+      result.action = "capped";
+      console.log(
+        `red-run-issue: not opening "${title}": ${MAX_STARTUP_OPENS} startup issues opened this sweep; the next sweep opens it.`,
+      );
+      continue;
+    }
+    opened++;
     const closed = await findIssue(title, "closed");
     if (closed) {
       await request("PATCH", `/repos/${R}/issues/${closed.number}`, {

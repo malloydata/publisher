@@ -18,8 +18,9 @@
 # `workflow_run` (red-run-issue.mjs says how we know), and most workflows that
 # fail that way are unwatched or run on a pull request event. So the
 # `startup_failures` job sweeps whenever a watched run completes on `main`:
-# every workflow whose last 3 runs, on any event and any branch, all failed at
-# startup gets one issue, "CI: <workflow file> fails at startup". It runs from
+# every workflow whose last 3 runs of this repository's own on one event, on
+# any branch, all failed at startup gets one issue, "CI: <workflow file> fails
+# at startup on <event>", at most 5 opened per sweep. It runs from
 # this trigger, so a workflow it reports (label-community.yml, say) cannot stop
 # it; only this file failing at startup could, and actionlint.yml checks this
 # file on every PR that changes it.
