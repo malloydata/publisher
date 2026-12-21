@@ -262,8 +262,12 @@ describe("main", () => {
         [keychainService("author")]: { acct: "5", pem: PEM },
       }),
     };
-    await main(["author"], opts);
-    await main(["author"], opts);
+    const first = { ...opts, stdout: sink() };
+    const second = { ...opts, stdout: sink() };
+    expect(await main(["author"], first)).toBe(0);
+    expect(await main(["author"], second)).toBe(0);
+    expect(first.stdout.text).toBe(`${TOKEN}\n`);
+    expect(second.stdout.text).toBe(`${TOKEN}\n`);
     expect(gh.calls).toHaveLength(2);
   });
 
