@@ -21,7 +21,7 @@ naming is called from `service/extracts/extract_binding.ts`
 
 ## Interface
 
-**Public files:** every file; no rule declares this module's surface.
+**Public files:** every file (an open library).
 
 - [`digest.ts`](./digest.ts): `sha256Hex`, `sha256Bytes`, `sha256Stream`,
   `canonicalJson`, `digest([schemeTag, ...parts])`, `short`, and the

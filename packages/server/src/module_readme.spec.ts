@@ -7,9 +7,12 @@ import * as path from "path";
 import { MODULE_PUBLIC } from "../module_public.mjs";
 
 /**
- * Every code directory under `service/` (the domain modules,
- * docs/design/server-structure.md) has a README.md in the shape of
- * docs/design/module-readme-template.md: the five sections Purpose,
+ * Every module has a README.md: each code directory under `service/` (the
+ * domain modules, docs/design/server-structure.md), each other directory the
+ * domain rules R1 and R4 recognise (`isDomainFile`: `usecases/`), and each
+ * module `module_public.mjs` declares (`boot/`, `routes/`, `controller/`,
+ * `mcp/`, `retrieval/`, `storage/`, `settings/`, `deprecations/`). It has in the shape of
+ * the shape of docs/design/module-readme-template.md: the five sections Purpose,
  * Interface, Domain model, Architecture and Where to start reading, as its
  * only `##` headings, in that order. Its Interface section holds one
  * `**Public files:**` paragraph naming exactly the files outside code may
@@ -35,10 +38,19 @@ const NOT_CODE = new Set([
 
 // eslint.config.mjs is plain JavaScript; require keeps tsc from asking for
 // its declarations.
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const { SD_ENVIRONMENT_PUBLIC } = require("../eslint.config.mjs") as {
+type LintConfig = {
    SD_ENVIRONMENT_PUBLIC: Set<string>;
+   isDomainFile: (f: string) => boolean;
 };
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const config = require("../eslint.config.mjs") as LintConfig;
+const { SD_ENVIRONMENT_PUBLIC, isDomainFile } = config;
+
+/**
+ * Module directories that have no README, each with why. Empty today; an
+ * entry here is a decision a reviewer sees.
+ */
+const NO_README: Record<string, string> = {};
 
 /**
  * The two modules that declare their surface in their own rules rather than
@@ -76,7 +88,16 @@ function codeDirectories(): string[] {
          if (e.isDirectory() && !NOT_CODE.has(e.name)) walk(`${rel}/${e.name}`);
    };
    walk("service");
-   return out.sort();
+   // The other domain directories (R1 and R4's `isDomainFile`) and every
+   // declared module, each as one directory: their subdirectories are parts.
+   const tops = fs
+      .readdirSync(SRC, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && e.name !== "service")
+      .map((e) => e.name)
+      .filter((d) => isDomainFile(`${d}/x.ts`));
+   for (const dir of [...tops, ...Object.keys(MODULE_PUBLIC)])
+      if (!out.includes(dir)) out.push(dir);
+   return out.filter((d) => !Object.hasOwn(NO_README, d)).sort();
 }
 
 /** A module entry as the file it names, relative to the module: `load/x` -> `load/x.ts`, `types` -> `types/index.ts`. */
@@ -212,6 +233,8 @@ describe("module READMEs", () => {
       expect(dirs).toContain("service/package");
       expect(dirs).toContain("service/materialization/run");
       expect(dirs.some((d) => d.includes("test_fixtures"))).toBe(false);
+      for (const d of ["usecases", "retrieval", "storage", "settings", "boot"])
+         expect(dirs).toContain(d);
    });
 
    it("each code directory under service/ has the five sections and its public files", () => {

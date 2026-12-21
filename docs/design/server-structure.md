@@ -39,7 +39,10 @@ changes the module layout follows four rules:
    #2839 rewrote them in the same push, quietly loosened R1 and R4 (they stopped covering files that
    left `service/`), and let the directory cycle grow from 42 to 56. `scripts/path-guards.spec.ts` (in
    `test:drift`) now fails a guard that names nothing, or an import-direction rule that covers fewer
-   files than it records.
+   files than it records. Those records, `FROM_FLOORS` in that spec, are floors: a rule may grow, but
+   one that covers fewer files fails. When files a rule covered are deleted, lower its floor in the
+   same pull request and name the files; when files moved out of its reach, widen the rule's `from`
+   instead. Either way the drop is a line a reviewer reads.
 2. **Split by domain, each pull request under CodeRabbit's file limit.** CodeRabbit skips a pull
    request with more than 100 changed files (#2839, at 1,796, got "Review skipped: 1795 files exceed
    the limit of 100"). Ship one pull request per domain module, or per few small ones, each under 100
@@ -52,8 +55,10 @@ changes the module layout follows four rules:
    confirm each reaches commits from before the move. An edit large enough to break git's rename
    detection breaks this, which is one more reason to keep edits out of the moves commit.
 
-Each code directory under `service/` (the domain modules of §1, principle 1) has a README in the shape
-of [module-readme-template.md](module-readme-template.md): Purpose, Interface, Domain model,
+Each code directory under `service/` (the domain modules of §1, principle 1), `usecases/`, and each
+other module `module_public.mjs` declares (`boot/`, `routes/`, `controller/`, `mcp/`, `retrieval/`,
+`storage/`, `settings/`, `deprecations/`) has a README in the shape of
+[module-readme-template.md](module-readme-template.md): Purpose, Interface, Domain model,
 Architecture, Where to start reading. Its Interface names the module's public files, which
 `src/module_readme.spec.ts` checks against `module_public.mjs`, so a move that changes a surface
 changes the README with it.

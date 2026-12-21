@@ -332,7 +332,7 @@ const isRootLeaf = (m) => !m.includes("/") && !SD_ROOT_ENTRY_POINTS.has(m);
 // server's reorganisation for usecases/ and the root (duckdb_fatal.ts and
 // http_retry.ts, root leaves every layer reads).
 const DOMAIN_ROOT_FILES = new Set(["duckdb_fatal.ts", "http_retry.ts"]);
-const isDomainFile = (f) =>
+export const isDomainFile = (f) =>
    /^(service|usecases)\//.test(f) || DOMAIN_ROOT_FILES.has(f);
 export const IMPORT_DIRECTION_RULES = [
    // R21: a module's internals are its own (module_public.mjs).

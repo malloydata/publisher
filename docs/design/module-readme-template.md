@@ -5,7 +5,8 @@ SPDX-License-Identifier: MIT
 
 # Module README template
 
-Every code directory under `packages/server/src/service/` has a `README.md` in this shape: the five
+Every code directory under `packages/server/src/service/`, `usecases/`, and each other module
+`packages/server/module_public.mjs` declares, has a `README.md` in this shape: the five
 `##` sections below, in this order, and no other `##` headings (use `###` inside a section).
 `packages/server/src/module_readme.spec.ts`, in `test:drift`, checks the sections, the Interface's
 `**Public files:**` paragraph, and that every relative link resolves. The modules and their layers are
