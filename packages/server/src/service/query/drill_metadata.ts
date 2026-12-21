@@ -50,7 +50,7 @@ import { identifier, quotedIdentifier } from "../core/malloy_text";
  * rule has a spec in drill_metadata.spec.ts that runs Malloy without it and
  * fails once Malloy is fixed.
  */
-export function correctDrillMetadata(result: Result): boolean {
+function correctDrillMetadata(result: Result): boolean {
    const queryResult = result._queryResult;
    const structs = queryResult?.structs as unknown as ResultField[] | undefined;
    const root = structs?.[structs.length - 1];

@@ -18,7 +18,7 @@ import { redactLocation } from "../../redaction";
 import { PACKAGE_FIELD_DEFAULTS, isEmpty, isUnset } from "./package_patch";
 
 /** The fields a PATCH of a versioned package applies, rather than checks. */
-export const APPLIED_TO_A_VERSIONED_PACKAGE = new Set([
+const APPLIED_TO_A_VERSIONED_PACKAGE = new Set([
    "resource",
    "manifestLocation",
    "description",
@@ -30,7 +30,7 @@ export const APPLIED_TO_A_VERSIONED_PACKAGE = new Set([
  * fields 0.27.0 removed from a package response, which a client of an older
  * server may still echo, so a client that echoes either back changes nothing.
  */
-export const READ_ONLY_PACKAGE_FIELDS = new Set([
+const READ_ONLY_PACKAGE_FIELDS = new Set([
    "versionId",
    "latestVersion",
    "loaded",

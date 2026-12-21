@@ -233,7 +233,7 @@ const CHAR_EXACT_NOTE =
    "the stored copy holds each value padded to its length and compares it exactly: a value or literal shorter than the column (= 'AB') that matched at the origin by ignoring trailing spaces no longer matches, so a filter, a grouping, a join or an access gate over it answers differently, and a deny-list gate fails open";
 
 /** `t` as an {@link OriginType}. */
-export function databricksOriginType(t: DatabricksType): OriginType {
+function databricksOriginType(t: DatabricksType): OriginType {
    const origin = typeText(t);
    if (t.element) {
       return { kind: "list", origin, element: databricksOriginType(t.element) };

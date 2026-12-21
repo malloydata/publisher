@@ -44,7 +44,7 @@ import { ModelCompilationError } from "../../errors";
 import { gatePlan, modelDefGateGraph } from "./gate_plan";
 
 /** One embedded gated (or unreadable) source in one model entry's `sql()`. */
-export interface SqlEmbedFinding {
+interface SqlEmbedFinding {
    /**
     * What carries the `sql()`: a `modelDef.contents` entry (source or named
     * query) by name, or a `run:` statement by position.
@@ -63,7 +63,7 @@ export interface SqlEmbedFinding {
 }
 
 /** Where to look: every model entry, or only a notebook cell's own `run:`s. */
-export interface SqlEmbedScope {
+interface SqlEmbedScope {
    /**
     * A notebook cell's 1-based position. Only that cell's `run:` statements
     * (its `modelDef.queryList`, which an extended model does not accumulate)

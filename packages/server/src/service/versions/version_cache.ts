@@ -33,7 +33,7 @@ export type { NotLoadedCause } from "../environment/version_slot";
 /** An unload's cause, for {@link VersionCache.evict} and {@link VersionCache.detach}. */
 export type UnloadCause = Exclude<NotLoadedCause, { kind: "load_failed" }>;
 
-export interface VersionCacheHooks<T> {
+interface VersionCacheHooks<T> {
    /** Load one version. Runs at most once at a time per version. */
    load(packageName: string, versionId: string): Promise<T>;
    /** Release a loaded version that leaves the cache (close its connections). */

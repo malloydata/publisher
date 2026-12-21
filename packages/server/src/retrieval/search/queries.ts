@@ -13,8 +13,6 @@ import type { EmbeddingModel } from "../llm/types";
 import { toUnit } from "../index/vectors";
 import type { Query, Target } from "./find";
 
-export type { Query };
-
 /**
  * The Queries of `targets`, in their order. A `dimension` target's
  * `exampleValues` are embedded in the same batch, one vector each, for box

@@ -750,7 +750,7 @@ function noticingNoKey(chat: ChatModel, onNoKey: () => void): ChatModel {
 }
 
 /** Which configured credential files hold no key a call could use, now. */
-export function credentialLack(registry: RetrievalRegistry): CredentialLack {
+function credentialLack(registry: RetrievalRegistry): CredentialLack {
    const embedding = embeddingCredential();
    return {
       embedding: embedding !== undefined && embedding.state !== "live",

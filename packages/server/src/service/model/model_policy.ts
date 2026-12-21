@@ -119,7 +119,7 @@ const UNDECIDED_PACKAGE_BOUNDARY: QueryBoundaryPolicy = Object.freeze({
 });
 
 /** Fields of a {@link ModelPolicy.fixed} policy; anything omitted is the standalone answer. */
-export interface FixedModelPolicy {
+interface FixedModelPolicy {
    discoveryCuration?: boolean;
    queryBoundary?: QueryBoundaryPolicy;
    siblingModelDefResolver?: SiblingModelDefResolver;

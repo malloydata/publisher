@@ -80,7 +80,7 @@ export type RefusedCode =
 export type MovedCode = "upstream-moved";
 
 /** Why the facts do not admit a table at the pin: a code, and its destination. */
-export interface Admission {
+interface Admission {
    readonly code: string;
    readonly destination?: string;
 }

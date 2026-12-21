@@ -138,7 +138,7 @@ export type BoundBuild = Pick<
  * Distinct from {@link BuildManifestResult} (the wire build output, which also
  * carries caller bookkeeping like materializedTableId and rowCount).
  */
-export interface BuildManifestEntry {
+interface BuildManifestEntry {
    tableName: string;
 }
 

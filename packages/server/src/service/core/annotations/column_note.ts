@@ -14,9 +14,9 @@
 import { Annotations, type DocumentLocation } from "@malloydata/malloy";
 import { readRouteTag, type AnnotationFinding } from "./annotation_reader";
 
-export const COLUMN_UNPARSEABLE_CODE = "column-unparseable";
-export const COLUMN_UNKNOWN_KEY_CODE = "column-unknown-key";
-export const COLUMN_INVALID_CODE = "column-invalid";
+const COLUMN_UNPARSEABLE_CODE = "column-unparseable";
+const COLUMN_UNKNOWN_KEY_CODE = "column-unknown-key";
+const COLUMN_INVALID_CODE = "column-invalid";
 
 /** The one value `compare=` takes. */
 export const COLUMN_COMPARE_VALUE = "exact";

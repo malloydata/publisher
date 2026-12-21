@@ -34,7 +34,7 @@
 import { sourceDefOf } from "./compiled_model";
 
 /** One warehouse table a build reads. */
-export interface TableRead {
+interface TableRead {
    connectionName: string;
    table: string;
    /** For a `virtual()` read, the handle the table was bound under. */
@@ -42,7 +42,7 @@ export interface TableRead {
 }
 
 /** A `virtualMap`: connection name -> handle -> table path. */
-export type HandleBindings = ReadonlyMap<string, ReadonlyMap<string, string>>;
+type HandleBindings = ReadonlyMap<string, ReadonlyMap<string, string>>;
 
 type Obj = Record<string, unknown>;
 

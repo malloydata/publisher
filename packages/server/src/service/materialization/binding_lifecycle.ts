@@ -187,7 +187,7 @@ export const REREAD_REFUSALS: ReadonlySet<RefusedReason> =
  * tables that no longer match their contracts, and those with a contract it
  * did not read (a failed read, the budget, the run's cancel).
  */
-export interface CarriedHold {
+interface CarriedHold {
    moved: ReadonlySet<string>;
    unread: ReadonlySet<string>;
 }
@@ -340,7 +340,7 @@ async function servedThroughBoundViews(
 const GAVE_UP_TABLES_LOGGED = 10;
 
 /** What a {@link BindingLifecycle} reads of the package that holds it. */
-export interface BindingLifecycleOwner {
+interface BindingLifecycleOwner {
    packageName(): string;
    versionId(): string | undefined;
    /** The models in service now; replaced wholesale on a reload. */
@@ -393,7 +393,7 @@ export interface BindUpdate {
 }
 
 /** See {@link BindUpdate.staged}. */
-export interface StagedModels {
+interface StagedModels {
    models: Map<string, Model>;
    install: () => void;
 }

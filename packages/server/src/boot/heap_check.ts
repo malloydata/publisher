@@ -66,7 +66,7 @@ export function resetHeapTelemetryForTesting(): void {
 const MIN_RECOMMENDED_HEAP_BYTES = 2 * 1024 * 1024 * 1024;
 
 /** Test seam: ES modules cannot be stubbed, so the dependencies are injectable. */
-export interface CheckHeapOptions {
+interface CheckHeapOptions {
    getHeapStatistics?: () => Pick<v8.HeapInfo, "heap_size_limit">;
    log?: HeapCheckLogger;
 }

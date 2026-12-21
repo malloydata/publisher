@@ -90,7 +90,7 @@ interface SdkColumn {
  * on: then it rejects, so the pool destroys its session even when
  * Snowflake never answers the cancel.
  */
-export const CANCEL_GRACE_MS = 2_000;
+const CANCEL_GRACE_MS = 2_000;
 
 /** The part of a snowflake-sdk connection a describe uses. */
 interface SdkConnection {
@@ -112,7 +112,7 @@ interface SdkConnection {
 }
 
 /** The part of `@malloydata/db-snowflake`'s executor a describe uses. */
-export interface SnowflakeExecutorPart {
+interface SnowflakeExecutorPart {
    pool_?: { use<T>(run: (conn: unknown) => Promise<T>): Promise<T> };
    ensureSessionInitialized?: (
       conn: unknown,

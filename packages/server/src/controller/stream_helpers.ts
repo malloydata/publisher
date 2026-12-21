@@ -32,7 +32,7 @@ export function isStreamingConnection(
    );
 }
 
-export interface StreamBudget {
+interface StreamBudget {
    /** `0` disables the row cap (`runSQLOptions.rowLimit` may still bound it). */
    maxRows: number;
    /**

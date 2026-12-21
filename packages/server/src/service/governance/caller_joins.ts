@@ -96,7 +96,7 @@ export class CallerJoinWalkError extends Error {}
 /** Caller joins nested deeper than this are refused rather than walked. */
 export const CALLER_JOIN_MAX_DEPTH = 16;
 /** More caller joins than this in one query are refused rather than walked. */
-export const CALLER_JOIN_MAX_COUNT = 256;
+const CALLER_JOIN_MAX_COUNT = 256;
 /** Objects the completeness scan visits before it gives up and refuses. */
 const IR_SCAN_MAX_NODES = 200_000;
 /** Budget for one derivation-chain walk over caller text. */
@@ -143,7 +143,7 @@ export interface PreparedQueryIr {
 }
 
 /** What only `Model` knows about the on-disk model. */
-export interface CallerJoinContext {
+interface CallerJoinContext {
    /** The on-disk model declares a source by this name. */
    isModelSource(name: string): boolean;
    /** The on-disk model declares a named query by this name. */

@@ -4,7 +4,7 @@
 import { redactLocation } from "./redaction";
 
 /** What the outgoing-request instrumentations override: the URL, without userinfo, query and fragment. */
-export type RedactedUrlAttributes = {
+type RedactedUrlAttributes = {
    "url.full": string;
    "url.query": string;
 };

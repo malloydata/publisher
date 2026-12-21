@@ -8,7 +8,7 @@ export const REFUSAL_REASONS = [
    "HOST_NOT_ALLOWED",
    "CROSS_ORIGIN_REFUSED",
 ] as const;
-export type Refusal = (typeof REFUSAL_REASONS)[number];
+type Refusal = (typeof REFUSAL_REASONS)[number];
 
 const LOOPBACK_NAMES: readonly string[] = ["localhost", "[::1]"];
 

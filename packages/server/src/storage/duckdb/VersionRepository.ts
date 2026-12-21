@@ -35,7 +35,7 @@ const VERSION_OWNED_RUN =
  * A version-owned auto-run: the runs whose tables a version's reclaim drops
  * when it is archived or deleted.
  */
-export const OWED_RECLAIM_RUN = `${VERSION_OWNED_RUN} AND coalesce(mode, metadata->>'mode', '') = 'auto'`;
+const OWED_RECLAIM_RUN = `${VERSION_OWNED_RUN} AND coalesce(mode, metadata->>'mode', '') = 'auto'`;
 
 /**
  * A version's run still going. No delete of a version or a package removes
@@ -44,7 +44,7 @@ export const OWED_RECLAIM_RUN = `${VERSION_OWNED_RUN} AND coalesce(mode, metadat
  * version (the caller owns it), and a version's own auto-run is stopped by
  * that delete and settles shortly after.
  */
-export const RUNNING_VERSION_RUN =
+const RUNNING_VERSION_RUN =
    "version IS NOT NULL AND status IN ('PENDING', 'MANIFEST_ROWS_READY')";
 
 /**

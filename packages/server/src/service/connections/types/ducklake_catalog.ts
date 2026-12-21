@@ -63,7 +63,7 @@ export async function recordedCatalogSettings(
 }
 
 /** The path a catalog records for a schema, and whether it is relative to the data path. */
-export interface RecordedSchemaPath {
+interface RecordedSchemaPath {
    path: string;
    relative: boolean;
 }

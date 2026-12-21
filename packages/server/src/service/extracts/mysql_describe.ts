@@ -491,7 +491,7 @@ async function readDeclaredTypes(
  * Where a MySQL session connects, as Malloy's MySQL connection
  * (`@malloydata/db-mysql`) and a `mysql` connection's configuration name it.
  */
-export interface MysqlConfig {
+interface MysqlConfig {
    host?: string;
    port?: number;
    user?: string;
@@ -504,7 +504,7 @@ export interface MysqlConfig {
  * (`multipleStatements: false`), every step within `deadline`. A session the
  * describe gave up on is destroyed, ending what it was running.
  */
-export async function withMysqlSession<T>(
+async function withMysqlSession<T>(
    config: MysqlConfig | undefined,
    deadline: DescribeDeadline,
    run: (session: MysqlDescribeSession) => Promise<T>,
