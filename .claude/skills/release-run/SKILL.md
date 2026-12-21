@@ -353,7 +353,9 @@ When `PUBLISHER_AGENT_IDENTITY=apps` is set, push and open pull requests as the 
 merge into `release/*` as the reviewer App, with tokens from
 `node scripts/release/app-token.mjs <author|reviewer>` (stdout only; never echo or store one).
 Commits keep `Signed-off-by: Kyle Nesbit <kjnesbit@ms2.co>`. Only the reviewer App or a maintainer
-may post a review marker that counts, and no App merges into `main`. See
+may post a review marker that counts, and no App merges into `main`. Whoever posts a marker on a
+release-branch PR marks the PR ready (`gh pr ready <pr>`) in the same step, so a marked PR is never
+left as a draft. See
 [docs/agents/github-apps.md](../../../docs/agents/github-apps.md).
 
 Setting `PUBLISHER_AGENT_IDENTITY=apps` alone activates none of this. No release script calls the

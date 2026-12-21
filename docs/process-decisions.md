@@ -17,6 +17,8 @@ larger ones.
 
 - 2026-12-21: agents optimize for throughput and latency: parallel by default, start work when its
   inputs are ready (Kyle).
+- 2026-12-21: posting a review marker on a release-branch PR also marks the PR ready
+  (`gh pr ready`), in the same step, so a marked PR is never left as a draft (retro, Kyle).
 - 2026-12-21: factory PRs (into `main`) no longer wait for CodeRabbit. One whose independent
   review and delta reviews passed merges once CI is green and every CodeRabbit thread is answered.
   When CodeRabbit did not review it (its quota), `@coderabbitai review` is posted after the merge

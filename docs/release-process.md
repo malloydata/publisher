@@ -242,6 +242,8 @@ release (section 3).
    pushes as the maintainer, so an author's own run is self-reported and counts for nothing; the
    author may run them too. The reviewer's summary at that head carries the block as its marker,
    `<!-- review: pass @<full head sha> tier: <tier> checks: drift=pass,typecheck=pass,lint=pass,spec:<path>=pass -->`, posted by whoever started it.
+   Posting it also marks the PR ready (`gh pr ready <pr>`), in the same step, so a marked PR is
+   never left as a draft.
    The merge check derives the list again at the pinned sha and refuses a marker whose checks differ
    from it or whose results are not all `pass`. The block is the reviewer's run, from its own
    scratch worktree, and only the reviewer (or whoever started it) posts it; an author never posts
