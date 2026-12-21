@@ -68,11 +68,12 @@ diff needs ([Review depth](../../../docs/release-process.md#review-depth)).
    earlier finding against the code now, and comments only on changed lines, with no nits.
 4. **The cap.** A PR gets at most two counted delta reviews. If fixes need a third, stop and hand the
    PR to the maintainer with the open findings: a third round means the change or the review went
-   wrong, which a person decides. A round counts only when it changes behavior or a gate. A round
-   of wording, comments, docs, tests only, or a nit fix that only narrows behavior (it fails closed)
-   does not count, and still gets its delta review. Every delta summary classifies its round in one
-   line: `Round counts: yes|no (<why>)`. A security-path PR and a PR that loosens a gate still go to
-   the maintainer at the end, however their rounds count.
+   wrong, which a person decides. A round counts unless every changed line is docs, comments or
+   specs, or you name each code change and why it only narrows behavior (it fails closed). A change
+   to a gate's decision (what passes, holds or merges) always counts. Every round still gets its
+   delta review, and every delta summary classifies it in one line: `Round counts: yes|no (<why>)`;
+   a `no` lists the code changes it relies on. A security-path PR and a PR that loosens a gate still
+   go to the maintainer at the end, however their rounds count.
 
 ## Report
 

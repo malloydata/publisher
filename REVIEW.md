@@ -42,8 +42,10 @@ checks the fixes. It reads each earlier finding against the code now, and commen
 changed since the last review, with no nits. A fix that is incomplete, or that breaks something
 elsewhere, is a finding on the changed line, naming where it breaks. A line the earlier review read and did not comment on gets no
 comment now. A delta review by the release process's reviewer agent also classifies its round in
-one line of its summary, `Round counts: yes|no (<why>)`: only a round that changes behavior or a
-gate counts toward its two-round limit (`pr-review`).
+one line of its summary, `Round counts: yes|no (<why>)`, and a `no` lists the code changes it relies
+on. A round counts toward the two-round limit unless every changed line is docs, comments or specs,
+or the reviewer names each code change and why it only narrows behavior (fails closed); a change to
+a gate's decision always counts (`pr-review`).
 
 **Every finding is an inline comment** on the line where the fix goes. That includes an
 architecture, design, security or rollout finding: put it on the line that would change, not

@@ -968,6 +968,16 @@ options and a recommendation, answerable with "all recommended" or by number. Th
 (`release-run`) posts it and applies the defaults. Before kickoff, planning decisions go into the
 plan PR's own daily digest instead ([Review before kickoff](#review-before-kickoff)).
 
+### Factory PRs
+
+A factory PR changes only the factory the agents run on, never the product: CI workflows
+(`.github/workflows/`), `scripts/`, the release and process docs (this file, `RELEASING.md`,
+`REVIEW.md`, `docs/process-decisions.md`, the release plans in `docs/plans/`) and the process skills
+in `.claude/skills/` (`factory-agent-rules`, `pr-review`, `security-review`, `release-run`,
+`patch-triage`, `publisher-release`, `community-usher`, `design-drafter`, `plan-dry-run`, `rollout`,
+`fix-scan-finding`). A PR that also touches anything else is not one. Factory PRs into `main` do not
+wait for CodeRabbit ([Costs](#costs)).
+
 ### Standing reviews
 
 The weekly standing review rotates by area, one area a week: governance; materialization and
@@ -1072,12 +1082,13 @@ Most of the cost was in waiting and in re-running work nobody needed.
   ([Flake quarantine](../.github/workflows/CONTEXT.md#flake-quarantine)).
 - **AI tokens.** Agents never wait on CI; a shell watcher resumes them on a failure. Each PR gets one
   full review, then delta reviews of its fixes. After two counted delta reviews of a PR, a third
-  goes to the maintainer instead of another agent round (`pr-review`). A round counts only when it
-  changes behavior or a gate; wording, comments, docs, tests only, or a nit fix that only narrows
-  behavior (fails closed) still gets a delta review but does not count, and each delta summary says
-  `Round counts: yes|no (<why>)`. Security-path and gate-loosening PRs still go to the maintainer at
-  the end. CodeRabbit is requested once and never
-  waited for. A factory PR into `main` whose reviews passed merges once CI is green and every
+  goes to the maintainer instead of another agent round (`pr-review`). A round counts unless every
+  changed line is docs, comments or specs, or the reviewer names each code change and why it only
+  narrows behavior (fails closed); a change to a gate's decision (what passes, holds or merges)
+  always counts. Every round still gets a delta review, and each delta summary says
+  `Round counts: yes|no (<why>)`, a `no` listing the code changes it relies on. Security-path and
+  gate-loosening PRs still go to the maintainer at the end. CodeRabbit is requested once and never
+  waited for. A [factory PR](#factory-prs) into `main` whose reviews passed merges once CI is green and every
   CodeRabbit thread is answered; when CodeRabbit did not review it, `@coderabbitai review` is posted
   after the merge and any finding becomes a follow-up.
 - **Model tiers.** Each agent runs on the model its kind of work names in [Models](#models); scripts

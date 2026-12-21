@@ -17,6 +17,12 @@ larger ones.
 
 - 2026-12-21: agents optimize for throughput and latency: parallel by default, start work when its
   inputs are ready (Kyle).
+- 2026-12-21: a delta review round counts toward the two-delta limit unless every changed line is
+  docs, comments or specs, or the reviewer names each code change and why it only narrows behavior
+  (fails closed); a change to a gate's decision (what passes, holds or merges) always counts. Every
+  round still gets a delta review, and every delta summary says `Round counts: yes|no (<why>)`, a
+  `no` listing the code changes it relies on. Security-path and gate-loosening PRs still go to the
+  maintainer at the end (retro, Kyle).
 - 2026-12-21: a delta review round counts toward the two-delta limit only when it changes behavior
   or a gate; wording, comments, docs, tests only, or a nit fix that only narrows behavior (fails
   closed) still gets a delta review but does not count. Every delta summary says
@@ -24,7 +30,7 @@ larger ones.
   the end (retro, Kyle).
 - 2026-12-21: posting a review marker on a release-branch PR also marks the PR ready
   (`gh pr ready`), in the same step, so a marked PR is never left as a draft (retro, Kyle).
-- 2026-12-21: factory PRs (into `main`) no longer wait for CodeRabbit. One whose independent
+- 2026-12-21: [factory PRs](release-process.md#factory-prs) (into `main`) no longer wait for CodeRabbit. One whose independent
   review and delta reviews passed merges once CI is green and every CodeRabbit thread is answered.
   When CodeRabbit did not review it (its quota), `@coderabbitai review` is posted after the merge
   and any finding becomes a follow-up PR (retro, Kyle).
