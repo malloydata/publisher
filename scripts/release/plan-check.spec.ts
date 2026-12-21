@@ -115,10 +115,12 @@ const FIXTURES = path.join(import.meta.dir, "fixtures", "plans");
 const PLAN = "docs/plans/0.99.0-plan.md";
 const text = readFileSync(path.join(FIXTURES, "0.99.0-plan.md"), "utf8");
 const old = readFileSync(path.join(FIXTURES, "old-shape-plan.md"), "utf8");
+// A Windows checkout's core.autocrlf gives the template CRLF; the specs below
+// match it with \n.
 const TEMPLATE = readFileSync(
   path.join(import.meta.dir, "..", "..", "docs", "plans", "TEMPLATE-plan.md"),
   "utf8",
-);
+).replace(/\r\n/g, "\n");
 
 function run(...args: string[]) {
   return spawnSync(

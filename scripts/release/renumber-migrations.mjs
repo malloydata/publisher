@@ -123,7 +123,7 @@ export function findListingProblems(dir, entries) {
   };
   const read = (file) => {
     try {
-      return fs.readFileSync(path.join(dir, file), "utf8");
+      return text(dir, file);
     } catch {
       problems.push(`${file} is missing`);
       return null;
@@ -254,6 +254,7 @@ export function releasedMigrations(root) {
   return out;
 }
 
+/** A file's text with LF endings, as a Windows checkout's core.autocrlf may give it CRLF. */
 function text(dir, file) {
   return fs.readFileSync(path.join(dir, file), "utf8").replace(/\r\n/g, "\n");
 }
@@ -457,7 +458,7 @@ export function run(argv, cwd = process.cwd()) {
   // index.ts is rewritten in memory first, so a list it cannot parse stops
   // the run before any file moves.
   const indexPath = path.join(dir, "index.ts");
-  const index = rewriteIndex(fs.readFileSync(indexPath, "utf8"), moves);
+  const index = rewriteIndex(text(dir, "index.ts"), moves);
   // Every file this run creates, so a stop names exactly what to delete.
   const created = new Set();
   try {
@@ -479,7 +480,7 @@ export function run(argv, cwd = process.cwd()) {
     const checksumsPath = path.join(dir, "checksums.ts");
     fs.writeFileSync(
       checksumsPath,
-      rewriteChecksums(fs.readFileSync(checksumsPath, "utf8"), moves, (label) =>
+      rewriteChecksums(text(dir, "checksums.ts"), moves, (label) =>
         fileChecksum(dir, `${label}.ts`),
       ),
     );
