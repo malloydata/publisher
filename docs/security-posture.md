@@ -563,7 +563,7 @@ deliberate property, not an accident of scope. It is not absolute today: gap 3 b
 declarative artifact still carries author-controlled HTML.
 
 **Ingest's dlt sources (proposed, not shipped; [ingest](ingest-design.md#7-execution-and-security)).** Once ingest lands,
-a dlt child runs Python, but never a package's: a sync names its source as `builtin:<name>`, the skill's own source or one that a package installed into the runner's environment declares (an image built `FROM` the `-dlt` image), or as a file inside `sync.sourcesDir`. Every `sync.*` setting is a launch setting the operator sets by
+a dlt child runs Python, but never a package's: a sync names its source as `builtin:<name>`, the skill's own source or one that a Python distribution installed in the runner's environment declares (an image built `FROM` the `-dlt` image), or as a file inside `sync.sourcesDir`. Every `sync.*` setting is a launch setting the operator sets by
 environment variable or flag, never by the config file, REST or a push. A path is refused when the sync is written, and with the setting unset
 only built-in sources run. So publishing a package never runs code on the server. Standalone, the child runs as
 Publisher's own user and is not a sandbox: install only sources you trust.

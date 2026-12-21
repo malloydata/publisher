@@ -782,6 +782,8 @@ MANIFEST_RULE_KEYS = frozenset({"enum", "pattern", "maxLength", "minimum", "prop
 
 def rule_fault(rule: Mapping[str, Any]) -> str | None:
     """What is malformed in the values of one rule (and, for an object, of each of its properties' rules), so `rule_breach` never meets one it cannot read."""
+    if "type" in rule and not (isinstance(rule["type"], str) and rule["type"] in support.MANIFEST_TYPES):
+        return f"a type is not one of {', '.join(support.MANIFEST_TYPES)}"
 
     def whole(value: Any) -> bool:
         return isinstance(value, int) and not isinstance(value, bool)

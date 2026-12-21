@@ -155,7 +155,7 @@ components:
           description: >-
             `<file>:<source>`, resolved inside `sources.dir`; or `builtin:<name>`, one of the child's own sources (`stripe`,
             `github` or `url`, or one an installed package registers under the entry-point group `malloy_publisher.dlt_sources`),
-            which `sources.dir` never shadows. An unknown or path-like name, a source whose module will not import, a
+            which `sources.dir` never shadows. An unknown or path-like name, a name that is not a source function, a source whose module will not import, a
             manifest the runner cannot derive (a source function parameter dlt never reads from config, a malformed `MANIFEST`), and a
             registry fault (a name defined twice, a name outside `[a-z][a-z0-9_]*`, an editable install, an install with
             no `RECORD` rows, a source module its `RECORD` does not list, unreadable distribution metadata, a distribution installed more
@@ -174,7 +174,7 @@ components:
             Each secret's name, and the environment variable of the child that holds its value:
             `DLT_SECRET_<n>`. The host sets the values in the child's environment when it starts it and never writes
             one on stdin; the child reads them from there, and redacts them from anything it keeps. Never logged. A name the
-            source does not declare as a secret fails the run `credential-rejected`.
+            source does not declare as a secret fails the run `config-rejected`.
           type: object
           additionalProperties:
             type: string

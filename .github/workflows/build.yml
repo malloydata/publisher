@@ -351,11 +351,13 @@ jobs:
           base="$(git merge-base HEAD "origin/$BASE_REF")"
           if git cat-file -e "$base:$golden" 2>/dev/null; then
             git show "$base:$golden" > "$RUNNER_TEMP/manifest_base.json"
-            if ! uv run --with-requirements ../requirements.lock.txt --with pydantic==2.14.4 --with pandas==3.1.2 python dlt_sync.py manifest --against "$RUNNER_TEMP/manifest_base.json"; then
-              case "$PR_TITLE" in
-                *!:*) echo "The title carries '!': these breaks are declared." ;;
-                *) exit 1 ;;
-              esac
+            status=0
+            uv run --with-requirements ../requirements.lock.txt --with pydantic==2.14.4 --with pandas==3.1.2 python dlt_sync.py manifest --against "$RUNNER_TEMP/manifest_base.json" || status=$?
+            # Exit 1 is a break, which a breaking title (scripts/release/titles.mjs) declares; 2 is a comparison that failed.
+            if [ "$status" -eq 1 ] && [[ "$PR_TITLE" =~ ^[a-z]+(\([^()]+\))?!:\  ]]; then
+              echo "The title carries '!': these breaks are declared."
+            elif [ "$status" -ne 0 ]; then
+              exit "$status"
             fi
           else
             echo "No manifest golden at the merge base: nothing to compare."

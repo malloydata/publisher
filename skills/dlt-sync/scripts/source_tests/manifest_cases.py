@@ -57,6 +57,8 @@ BAD_RULES = {
     "properties as a list": {"properties": []},
     "a property that is not a rule": {"properties": {"a": 1}},
     "a property whose rule is malformed": {"properties": {"a": {"pattern": "("}}},
+    "a property whose type is a list": {"properties": {"a": {"type": ["string"]}}},
+    "a property whose type is unknown": {"properties": {"a": {"type": "number"}}},
     "additionalProperties that is not a boolean": {"additionalProperties": "no"},
 }
 
