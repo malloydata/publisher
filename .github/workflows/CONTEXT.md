@@ -18,7 +18,7 @@ dispatch whose `checkpoint` input also starts `release-gates.yml` and `hammer-ni
 train; docs/release-process.md). It does not run the test suites itself: it holds
 `lint` (typecheck), `lint_format` (prettier, eslint, and the DuckDB/pg version-consistency guards),
 `runtime_test` (starts the built server bin under both `npx` with the Node shebang and a direct
-`bun run` on the bundle), `docker_smoke_test`, `dlt_image` (builds, scans and smoke-tests the `-dlt` image, which no release publishes yet), and `cross_platform_test`, which calls
+`bun run` on the bundle), `docker_smoke_test`, `dlt_image` (builds, scans and smoke-tests the `-dlt` image, which each release publishes as `<version>-dlt`), and `cross_platform_test`, which calls
 `cross-platform-tests.yml`.
 
 `cross-platform-tests.yml` is `workflow_call`-only and is where the tests actually run: the SDK and
@@ -590,7 +590,7 @@ reuse` and tests its own context in `if`; `gate-reuse.spec.ts` holds that to `GA
   |---|---|
   | push to `main` | `push-comment` (the status comment on every PR in the push: queued, or ships nothing), `preview` (the "Next release" issue) |
   | `workflow_dispatch` with `task=canary` | `canary-plan`; then `canary-build` (no key), `canary-npm` (publishes, installs nothing) and `canary-image` (`docker-image.yml`); then `canary-image-tag` (moves the image's `canary` only when `canary-npm` gave npm's `canary` the same version), `canary-comment` and `mark-canary` (`publisher/canary`) |
-  | `workflow_dispatch` | `release` (`plan`, then `deprecation-gate`, then `stage-npm`, `stage-docker` and `stage-draft`, then `tag`, then `publish-npm`, `publish-docker`, `github-release` and `mark-release`, from the marks `release-gates.yml` left; nothing runs it on a schedule; with `skip_gates`, a repository admin releases `main`'s newest commit without its gate marks, and the notes say so; with `version`, a repository admin numbers the Publisher line by hand, checked by `overrideProblems` and recorded in the plan, the job summary and the tags' record; with `commit`, a repository admin releases that commit instead of the newest marked one, which `chooseCandidate` refuses unless it is on `main`'s first-parent line since the last release and carries every gate mark), `canary`, `abandon` (delete an unfinished release of which nothing shipped, so the next release moves past it), or `set-latest` (point the latest names at a finished release, and hold releases when that moves them back) |
+  | `workflow_dispatch` | `release` (`plan`, then `deprecation-gate`, then `stage-npm`, `stage-docker`, `stage-docker-dlt` and `stage-draft`, then `tag`, then `publish-npm`, `publish-docker`, `github-release` and `mark-release`, from the marks `release-gates.yml` left; nothing runs it on a schedule; with `skip_gates`, a repository admin releases `main`'s newest commit without its gate marks, and the notes say so; with `version`, a repository admin numbers the Publisher line by hand, checked by `overrideProblems` and recorded in the plan, the job summary and the tags' record; with `commit`, a repository admin releases that commit instead of the newest marked one, which `chooseCandidate` refuses unless it is on `main`'s first-parent line since the last release and carries every gate mark), `canary`, `abandon` (delete an unfinished release of which nothing shipped, so the next release moves past it), or `set-latest` (point the latest names at a finished release, and hold releases when that moves them back) |
 
 The release chain, in three phases: stage (nothing public), commit (the tags), publish (only what
 was staged).
@@ -635,19 +635,28 @@ was staged).
   page on Docker Hub, with a one-line description naming Credible, so the page is written with the
   image and says what that commit's README says. A canary leaves the page alone; a failed write
   leaves the image as it is.
+- **`stage-docker-dlt`** is `stage-docker` for the `dlt` target (`stage-<version>-dlt`), without the
+  Docker Hub page, and required: `stage-draft` waits on it, so a failed build leaves no draft or
+  tag. `publish-docker` tags it `<version>-dlt` from the digest the tag's record holds
+  (`image-dlt`), verifying both images before any tag moves; no floating tag names it. It runs only
+  when the plan's `dlt_image` is true, a fact about the commit (it has
+  `docker/dlt/publisher-dlt-supervisor`): an older commit has no target to build, and
+  `record.mjs tag` refuses a missing -dlt digest for any commit that has it.
 - **`stage-draft`** creates the draft GitHub Release with the tarballs, the plan and the notes as
   assets, and outputs its id.
 - **`tag`** reads the commit's gate marks again before a fresh release tags; a resumed release is
   tagged already, so a later gate re-run cannot hold it. A fresh release creates its tags,
   annotated with the record (`record.mjs tag`): the commit, each staged tarball's integrity and the
-  signed image's digest, the first tag first. A tag that already exists with the same record is
+  signed digests of the image and of the `-dlt` image, the first tag first. A tag that already exists with the same record is
   fine; any other fails the job. A resumed release's tags must already carry the record, on the
   commit the plan resumes, and any tag the record lists that a failed run did not create is created
   from the record (`record.mjs tag --from-tag`). Everything that can fail because of the commit has run by now.
 - **`publish-npm`** publishes the staged tarballs (`publish-npm.mjs`). It installs nothing.
 - **`publish-docker`** runs only after `publish-npm` succeeds, so a release whose npm publish fails
-  moves no Docker tag. It verifies the staged digest again and points the version tag, and the floating
-  ones `forward.mjs` allows, at it (`tag-image.sh`).
+  moves no Docker tag. It verifies both staged digests again before any tag moves, then points the
+  version tag, and the floating ones `forward.mjs` allows, at the plain image and `<version>-dlt` at the
+  `-dlt` one (`tag-image.sh`). A resumed release takes both digests from its record; one from before
+  the `-dlt` image has none, and is published without it.
 - **`github-release`** checks the draft's files against the record (a tarball must match its
   recorded integrity; anything the release did not stage is removed) and publishes the draft, by its
   id, at the record's tag and commit, whatever the draft says. It then adds the released line to each
@@ -764,7 +773,7 @@ No branch ruleset requires a mark, so a gate never holds up a merge.
 ### Docker image signing
 
 `docker-image.yml`'s `merge` job pushes the manifest list under a staging tag (`stage-<version>` for
-a release, `stage-canary` for a canary), signs it with cosign, keyless, and verifies the signature.
+a release, `stage-<version>-dlt` for its `-dlt` image, `stage-canary` for a canary), signs it with cosign, keyless, and verifies the signature.
 Only then does any other tag name it: the caller's `tags` (a canary's exact version), then
 `canary-image-tag` (`canary`), or for a release the `publish-docker` job after the release is
 tagged. `tag-image.sh` reads each tag back and fails if it
@@ -779,7 +788,7 @@ names any other digest. Things that are not obvious from the YAML:
   Renaming or moving `docker-image.yml` changes that identity and breaks every consumer pinned to
   it; treat the filename as a public contract.
 - **`id-token: write` has to be granted twice.** The `merge` job requests it, and `release.yml`'s
-  `stage-docker` and `canary-image` jobs must grant it, since a called workflow cannot hold more
+  `stage-docker`, `stage-docker-dlt` and `canary-image` jobs must grant it, since a called workflow cannot hold more
   than its caller grants. Dropping it from a caller fails that job before any step starts.
 - **One signature covers the attestations.** The manifest list references each platform image and
   its BuildKit SBOM and provenance attestation manifests by digest, so signing the list binds all of
@@ -796,7 +805,7 @@ names any other digest. Things that are not obvious from the YAML:
 - **The ref in the identity is the branch that published.** `release.yml` publishes only from
   `main`, so a release image carries `@refs/heads/main`, and `verify-image.sh` accepts exactly that
   identity. A signature proves who built an image, not which release it is, so every check also
-  names the exact digest: from `stage-docker` in the same run, or from the tag's record on a resume.
+  names the exact digest: from `stage-docker` or `stage-docker-dlt` in the same run, or from the tag's record on a resume.
 
 ### Adding a published package
 

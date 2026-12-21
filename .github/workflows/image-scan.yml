@@ -101,7 +101,7 @@ jobs:
           - platform: linux/arm64
             arch: arm64
             runner: ubuntu-24.04-arm
-          # The -dlt image (Dockerfile target `dlt`), which no release publishes yet.
+          # The -dlt image (Dockerfile target `dlt`), which each release publishes as `<version>-dlt`.
           - platform: linux/amd64
             arch: amd64
             target: dlt

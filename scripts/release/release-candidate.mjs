@@ -38,7 +38,7 @@
 //     finished was tagged but not finished. Everything it publishes was built,
 //     checked and staged before the tag, so it is finished first. Its draft is
 //     not trusted: anyone with push access can edit one. The tag's record
-//     (record.mjs) gives the commit, the tags and the image digest, and every
+//     (record.mjs) gives the commit, the tags and the image digests, and every
 //     tarball taken from the release has to match the integrity the record
 //     holds. Its plan and notes go to --out (for the notes and PR comments
 //     only), its tarballs to --staged.
@@ -51,7 +51,9 @@
 // Prints the GitHub Actions outputs: `action` (release, resume or none),
 // `sha`, `primary`, `tags`, `publisher_version`, `dist_tag`, `latest`,
 // `computed_version` (the version an override replaced, or empty), and for a
-// resume `digest` (the staged image) and `draft_id`.
+// resume `digest` (the staged image), `dlt_digest` (the staged -dlt image;
+// empty for a release from before it) and `draft_id`; and `dlt_image`, whether
+// the commit has the -dlt image to stage.
 
 import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
@@ -219,6 +221,33 @@ function git(...args) {
   return execFileSync("git", args, { encoding: "utf8" }).trim();
 }
 
+/** The file whose presence in a commit means that commit has the -dlt image's Dockerfile target. */
+const DLT_IMAGE_FILE = "docker/dlt/publisher-dlt-supervisor";
+
+// Removable, with `dlt_image` and its release.yml branches, once a release carrying the image is tagged: no plan or resume reaches an older commit then.
+/**
+ * Whether `sha` contains the -dlt image. A release stages that image only for
+ * a commit that does: the workflow runs from main, but the image builds from
+ * the commit, and an older one has no target to build. A sha that is not a
+ * commit here throws, so a shallow clone cannot read as "no image".
+ */
+export function hasDltImage(
+  sha,
+  run = (...args) => execFileSync("git", args, { stdio: "ignore" }),
+) {
+  try {
+    run("cat-file", "-e", `${sha}^{commit}`);
+  } catch {
+    throw new Error(`${sha} is not a commit in this checkout`);
+  }
+  try {
+    run("cat-file", "-e", `${sha}:${DLT_IMAGE_FILE}`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function option(name) {
   const index = process.argv.indexOf(`--${name}`);
   return index === -1 ? undefined : process.argv[index + 1];
@@ -371,6 +400,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       primary: resume.tag,
       tags: record.tags.join(","),
       digest: record.digest,
+      dlt_digest: record.dltDigest,
+      dlt_image: hasDltImage(record.sha),
       draft_id: resume.id,
       computed_version: record.override?.computed ?? "",
       ...destinations(releasesOfTags(record.tags)),
@@ -433,6 +464,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         primary: plan.primary.tag,
         tags: plan.releases.map((r) => r.tag).join(","),
         digest: "",
+        dlt_digest: "",
+        dlt_image: hasDltImage(plan.sha),
         draft_id: "",
         computed_version: plan.override?.computed ?? "",
         ...destinations(plan),
