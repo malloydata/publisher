@@ -580,14 +580,10 @@ describe("runChild over a command", () => {
       }
    });
 
-   it("fails an event whose field holds a secret value the host set, as a plan that breaks the protocol, and forwards none of it", async () => {
+   it("loses a run whose event holds a secret value the host set in a field the grammar accepts, and forwards none of it", async () => {
       useFixture("child_liar", "secret-in-field");
       const { outcome, events } = await run();
-      expect(outcome).toEqual({
-         kind: "failed",
-         code: "ingest-plan-rejected",
-         stream: "orders",
-      });
+      expect(outcome).toEqual({ kind: "lost" });
       expect(JSON.stringify(events)).not.toContain("SEKRET-VALUE");
    });
 

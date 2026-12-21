@@ -849,13 +849,16 @@ describe("run directories", () => {
 
       it("logs and leaves the server up when a subtree is unsafe, sweeping nothing", async () => {
          const root = useWorkDir({ command: ["uv"] });
-         fs.mkdirSync(path.join(root, "host", "keep"), { recursive: true });
+         const run = path.join(root, "host", "run-stripe-0123456789abcdef");
+         fs.mkdirSync(run, { recursive: true });
          fs.chmodSync(root, 0o755);
          fs.mkdirSync(path.join(root, "staging"));
+         fs.writeFileSync(path.join(root, "staging", "left"), "x");
          fs.chmodSync(path.join(root, "host"), 0o770);
          fs.chmodSync(path.join(root, "staging"), 0o3770);
          await prepareWorkDir();
-         expect(fs.existsSync(path.join(root, "host", "keep"))).toBe(true);
+         expect(fs.existsSync(run)).toBe(true);
+         expect(fs.existsSync(path.join(root, "staging", "left"))).toBe(true);
       });
 
       it("stops every child when the directories cannot be prepared, though the fault is fixed afterwards", async () => {

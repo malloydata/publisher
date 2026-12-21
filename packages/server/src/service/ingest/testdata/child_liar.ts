@@ -110,18 +110,18 @@ const script: Record<string, () => void> = {
          detail: "secret-value in here",
       });
    },
-   // The secret the host set in this child's environment, which a source's own code can read and print.
+   // The secret the host set in this child's environment, which a source's own code can read and print, in a field the grammar accepts.
    "secret-in-field": () => {
       const secret = Bun.env[Object.values<string>(input.secrets)[0]]!;
       emit(peer, PROTOCOL);
-      emit(
-         peer,
-         planned(stream, {
-            ranges: [
-               { range: 0, from: `t-${secret}`, to: "2024-01-02T00:00:00Z" },
-            ],
-         }),
-      );
+      emit(peer, {
+         type: "range_complete",
+         stream,
+         range: 0,
+         from: "2024-01-01T00:00:00Z",
+         to: "2024-01-02T00:00:00Z",
+         objects: [{ path: `/s/${secret}.parquet`, rows: 1, bytes: 1 }],
+      });
       emit(peer, { type: "finished", outcome: "done" });
    },
    // Free text outside `detail` is refused, whatever event carries it.

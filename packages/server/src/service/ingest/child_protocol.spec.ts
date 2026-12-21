@@ -93,17 +93,13 @@ describe("parseRunEvent", () => {
    });
 
    it("refuses an event whose bound or path holds a secret value anywhere in it, and never rewrites one", () => {
-      const secrets = ["hunter2-token"];
+      const secrets = ["7041536"];
+      const withBound = (from: number) =>
+         line(planned({ ranges: [{ range: 0, from, to: 5 }] }));
+      // The grammar accepts this bound, so only the secret check can refuse it.
+      expect(parseRunEvent(withBound(7_041_536), STREAMS)).toBeTruthy();
       expect(() =>
-         parseRunEvent(
-            line(
-               planned({
-                  ranges: [{ range: 0, from: "x-hunter2-token", to: 5 }],
-               }),
-            ),
-            STREAMS,
-            secrets,
-         ),
+         parseRunEvent(withBound(7_041_536), STREAMS, secrets),
       ).toThrow(PlanViolation);
       expect(() =>
          parseRunEvent(
@@ -118,7 +114,7 @@ describe("parseRunEvent", () => {
                ],
             }),
             STREAMS,
-            secrets,
+            ["hunter2-token"],
          ),
       ).toThrow(ChildProtocolViolation);
    });
