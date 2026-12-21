@@ -1225,24 +1225,23 @@ class PathTests(unittest.TestCase):
                 dlt_sync.resolve_source(source, self.sources)
 
     def test_a_builtin_is_the_skills_own_file_and_names_exactly_the_three_sources(self):
-        path, attribute = dlt_sync.resolve_source("builtin:url", self.sources)
-        self.assertEqual((path, attribute), (dlt_sync.BUILTIN_DIR / "url.py", "url"))
+        origin = dlt_sync.resolve_builtin("builtin:url")
+        self.assertEqual((origin.name, origin.path, origin.entry), ("url", dlt_sync.BUILTIN_DIR / "url.py", None))
         self.assertEqual(dlt_sync.builtin_names(), ["github", "stripe", "url"])
 
     def test_a_builtin_never_looks_in_the_sources_directory(self):
         for name in ("stripe", "url"):
             open(os.path.join(self.sources, f"{name}.py"), "w").close()
-            path, _ = dlt_sync.resolve_source(f"builtin:{name}", self.sources)
-            self.assertEqual(path, dlt_sync.BUILTIN_DIR / f"{name}.py")
-        self.assertEqual(dlt_sync.resolve_source("builtin:github", "/does/not/exist")[0], dlt_sync.BUILTIN_DIR / "github.py")
+            self.assertEqual(dlt_sync.resolve_builtin(f"builtin:{name}").path, dlt_sync.BUILTIN_DIR / f"{name}.py")
 
-    def test_an_unknown_or_path_like_builtin_is_refused_before_anything_is_opened(self):
+    def test_an_unknown_or_path_like_builtin_is_refused_as_unavailable_before_anything_is_opened(self):
         for name in ("nope", "", "../x", "../sources/url", "url.py", "url/", "sub/url", "/etc/passwd", "URL", ".url", "vendor", "stripe_analytics"):
             with self.assertRaises(Refusal, msg=name) as raised:
-                dlt_sync.resolve_source(f"builtin:{name}", self.sources)
-            self.assertEqual(raised.exception.code, "source-error")
-            with self.assertRaises(Refusal, msg=name):
+                dlt_sync.resolve_builtin(f"builtin:{name}")
+            self.assertEqual(raised.exception.code, "source-unavailable")
+            with self.assertRaises(Refusal, msg=name) as raised:
                 dlt_sync.load_source(f"builtin:{name}")
+            self.assertEqual(raised.exception.code, "source-unavailable")
 
     def test_a_source_without_a_name_is_refused(self):
         for source in ("shop.py", "shop.py:", ":shop"):

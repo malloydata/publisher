@@ -43,7 +43,6 @@ def builtin(name: str) -> Any:
     if key not in sys.modules:
         spec = importlib.util.spec_from_file_location(key, SCRIPTS / "sources" / f"{name}.py")
         sys.modules[key] = module = importlib.util.module_from_spec(spec)
-        dlt_sync.inject_builtin(module)
         spec.loader.exec_module(module)
     return sys.modules[key]
 

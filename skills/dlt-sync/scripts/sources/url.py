@@ -38,6 +38,7 @@ from typing import Any, Optional
 from urllib.parse import urljoin
 
 import dlt
+import dlt_sync_support
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.csv as pacsv
@@ -115,22 +116,6 @@ MANIFEST: dict[str, Any] = {
 }
 
 
-# The child sets `staging_check` before this file runs, so a download stops at staging.maxBytes; elsewhere there is no staging to check.
-staging_check: Callable[[], None] = globals().get("staging_check", lambda: None)
-
-
-def _from_child(name: str) -> Callable[..., Any]:
-    """What the child (`__main__`, so not importable) sets before this file runs: the dictionary decoder, the JSON-text writer and the number rule."""
-
-    def missing(*_args: Any, **_kwargs: Any) -> Any:
-        raise RuntimeError(f"{name} is set by dlt_sync.py, which loads this file")
-
-    return globals().get(name, missing)
-
-
-dense: Callable[[pa.RecordBatch], pa.RecordBatch] = _from_child("dense")
-json_text: Callable[..., pa.Array] = _from_child("json_text")
-number_of_text: Callable[[str], float] = _from_child("number_of_text")
 # A number written in at most this many characters is at most 15 digits, which a double always prints back as written.
 EXACT_CHARS = 15
 
@@ -261,8 +246,8 @@ def download(url: str, dest: Path, max_bytes: int, session: Any = None) -> None:
                         if written - checked >= DOWNLOAD_CHECK_BYTES:
                             out.flush()  # the check counts bytes on disk
                             checked = written
-                            staging_check()
-                staging_check()  # the bytes since the last check
+                            dlt_sync_support.staging_check()
+                dlt_sync_support.staging_check()  # the bytes since the last check
                 return
         except requests.RequestException:
             raise StreamFailure("TRANSIENT_UPSTREAM") from None
@@ -427,7 +412,7 @@ def _inexact(values: pa.Array) -> bool:
     tried = pc.filter(values, pc.or_kleene(pc.greater(pc.utf8_length(values), EXACT_CHARS), pc.match_substring_regex(values, "[eE]")))
     for text in tried.to_pylist():
         try:
-            number_of_text(text)
+            dlt_sync_support.number_of_text(text)
         except Exception:  # noqa: BLE001 - the child's refusal, and text that is no number at all
             return True
     return False
@@ -464,7 +449,7 @@ def _parquet(path: Path, _options: dict[str, Any], limits: Limits) -> Iterator[p
     pending: list[pa.RecordBatch] = []
     size = rows = 0
     for raw in file.iter_batches(batch_size=PARQUET_DECODE_ROWS, use_threads=False):
-        for batch in _nested_to_json(_seconds(dense(raw))):
+        for batch in _nested_to_json(_seconds(dlt_sync_support.dense(raw))):
             pending.append(batch)
             size, rows = size + batch.nbytes, rows + batch.num_rows
             if size >= BATCH_BYTES or rows >= BATCH_ROWS:
@@ -525,7 +510,7 @@ def _nested_to_json(batch: pa.RecordBatch) -> Iterator[pa.RecordBatch]:
     elif size > MAX_OBJECT_BYTES:
         raise StreamFailure("stream-too-large")
     else:
-        columns = [json_text(c.to_pylist(), map_type=pa.types.is_map(c.type)) if pa.types.is_nested(c.type) else c for c in batch.columns]
+        columns = [dlt_sync_support.json_text(c.to_pylist(), map_type=pa.types.is_map(c.type)) if pa.types.is_nested(c.type) else c for c in batch.columns]
         yield pa.RecordBatch.from_arrays(columns, names=batch.schema.names)
 
 
@@ -543,7 +528,7 @@ def _exact_float(text: str) -> float | str:
     if len(text) <= EXACT_CHARS and "e" not in text and "E" not in text:
         return float(text)
     try:
-        return number_of_text(text)
+        return dlt_sync_support.number_of_text(text)
     except Exception:  # noqa: BLE001 - the child's refusal: a double would round or overflow
         return text
 
@@ -686,7 +671,7 @@ def _key_type(kinds: set[Any], low: int, high: int) -> pa.DataType:
 def _column(values: list[Any], kind: pa.DataType, name: str = "") -> pa.Array:
     """The values as `kind`; a value that is not one raises, since the file was walked for the kind."""
     if kind == pa.json_():
-        return json_text(values)
+        return dlt_sync_support.json_text(values)
     if kind == pa.string():
         return pa.array([None if v is None else str(v) for v in values], type=pa.string())
     if kind == _TIMESTAMP:

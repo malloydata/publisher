@@ -15,11 +15,12 @@ import itertools
 import json
 import os
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any, Optional
 
 import dlt
+import dlt_sync_support
 from dlt.sources.helpers.requests import Client
 from dlt.sources.helpers.rest_client.paginators import BasePaginator, HeaderLinkPaginator
 from requests import Request, Response, Session
@@ -55,10 +56,6 @@ TIMEOUT_SECONDS = 30
 REQUEST_ATTEMPTS = 3
 FLOOR = datetime(2000, 1, 1, tzinfo=UTC)
 ISO_STAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})")
-
-
-# The child sets `mismatch` before this file runs: the refusal that fails the stream `type-mismatch`. Standalone it is a ValueError.
-mismatch: Callable[[str], Exception] = globals().get("mismatch", ValueError)
 
 
 def api_base() -> str:
@@ -98,11 +95,11 @@ def _before(row: dict[str, Any], field: str, end: datetime) -> bool:
     value = row.get(field)
     if value is None:
         # Ascending by the field, so a row without it has no place against the end of the range.
-        raise mismatch("a row has no timestamp to place against the end of the range")
+        raise dlt_sync_support.mismatch("a row has no timestamp to place against the end of the range")
     try:
         return datetime.fromisoformat(value) < end
     except (TypeError, ValueError):
-        raise mismatch("a row's timestamp cannot be placed against the end of the range") from None
+        raise dlt_sync_support.mismatch("a row's timestamp cannot be placed against the end of the range") from None
 
 
 def _identity(row: Any) -> Any:
@@ -206,7 +203,7 @@ class _KeysetPaginator(BasePaginator):
             stamp = datetime.fromisoformat(last)
             later = self._anchor is None or stamp > datetime.fromisoformat(self._anchor)
         except (TypeError, ValueError):
-            raise mismatch("a row's updated_at cannot move the next page") from None
+            raise dlt_sync_support.mismatch("a row's updated_at cannot move the next page") from None
         # A page wholly inside the anchor's second can't advance `since`, so it falls back to the next offset.
         return (last, 1, False) if later else (self._anchor, self._page + 1, True)
 

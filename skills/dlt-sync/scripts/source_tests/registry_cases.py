@@ -1,0 +1,140 @@
+"""The registry of built-in sources: the skill's `sources/*.py` and the entry points of installed distributions, and the `codeVersion` of each."""
+from __future__ import annotations
+
+import importlib
+import sys
+
+import dlt_sync
+from dlt_builtin_testing import Support
+from source_mocks.installed import SOURCE, install
+
+EXPECTED_SKILL = ["github", "stripe", "url"]
+
+
+class RegistryTests(Support):
+    def site(self, *dists: tuple) -> object:
+        """A directory on `sys.path` holding each `(dist, version, entries, modules, options)` as installed."""
+        root = self.tmp_path()
+        for dist, version, entries, modules, *options in dists:
+            install(root, dist, version, entries, modules, **(options[0] if options else {}))
+        monkeypatch = self.monkeypatch()
+        monkeypatch.setattr(sys, "path", [str(root), *sys.path])
+        importlib.invalidate_caches()
+        self.addCleanup(importlib.invalidate_caches)
+        self.addCleanup(dlt_sync.environment_digest.cache_clear)
+        dlt_sync.environment_digest.cache_clear()
+        return root
+
+    def refused(self, call) -> str:
+        with self.assertRaises(dlt_sync.Refusal) as raised:
+            call()
+        self.assertEqual(raised.exception.code, "source-unavailable")
+        return str(raised.exception)
+
+    def test_an_installed_source_joins_the_skills_own_in_one_registry(self):
+        self.site(("acme_dlt", "1.2.3", {"acme_fixture": "acme_mod:fixture"}, {"acme_mod": SOURCE}))
+        registry = dlt_sync.builtin_registry()
+        self.assertEqual(sorted(registry), sorted([*EXPECTED_SKILL, "acme_fixture"]))
+        origin = registry["acme_fixture"]
+        self.assertEqual((origin.entry, origin.distribution, origin.path), ("acme_mod:fixture", ("acme_dlt", "1.2.3"), None))
+        self.assertEqual(registry["url"].path, dlt_sync.BUILTIN_DIR / "url.py")
+        self.assertEqual(dlt_sync.builtin_names(), sorted(registry))
+
+    def test_building_the_registry_imports_nothing(self):
+        self.site(("acme_dlt", "1", {"acme_fixture": "acme_mod:fixture"}, {"acme_mod": SOURCE}))
+        sys.modules.pop("acme_mod", None)
+        dlt_sync.builtin_registry()
+        self.assertNotIn("acme_mod", sys.modules)
+
+    def test_an_installed_source_loads_and_a_run_imports_only_the_module_it_names(self):
+        self.site(("acme_dlt", "1", {"acme_fixture": "acme_mod:fixture"}, {"acme_mod": SOURCE, "other_mod": "raise SystemExit(7)"}), ("other_dlt", "1", {"other": "other_mod:fixture"}, {}))
+        self.addCleanup(sys.modules.pop, "acme_mod", None)
+        module, attribute = dlt_sync.load_module("builtin:acme_fixture")
+        self.assertEqual((module.__name__, attribute), ("acme_mod", "fixture"))
+        self.assertNotIn("other_mod", sys.modules)
+
+    def test_a_name_the_skill_already_has_is_refused_naming_both_origins(self):
+        self.site(("acme_dlt", "1", {"url": "acme_mod:fixture"}, {"acme_mod": SOURCE}))
+        message = self.refused(dlt_sync.builtin_registry)
+        self.assertIn("sources/url.py", message)
+        self.assertIn("acme_dlt 1", message)
+        self.refused(lambda: dlt_sync.resolve_builtin("builtin:stripe"))  # a clash anywhere fails the resolution of every name
+        self.refused(dlt_sync.manifest_text)
+
+    def test_a_name_two_distributions_define_is_refused_naming_both(self):
+        self.site(("first_dlt", "1", {"shared": "m1:fixture"}, {"m1": SOURCE}), ("second_dlt", "2", {"shared": "m2:fixture"}, {"m2": SOURCE}))
+        message = self.refused(dlt_sync.builtin_registry)
+        self.assertIn("first_dlt 1", message)
+        self.assertIn("second_dlt 2", message)
+
+    def test_a_name_that_is_not_a_source_name_is_refused(self):
+        for bad in ("Acme", "1acme", "acme-x", "acme.x", "_acme"):
+            with self.subTest(name=bad):
+                self.site(("acme_dlt", "1", {bad: "acme_mod:fixture"}, {"acme_mod": SOURCE}))
+                self.assertIn(bad, self.refused(dlt_sync.builtin_registry))
+                self.doCleanups()
+
+    def test_a_value_that_is_not_module_and_function_is_refused(self):
+        for bad in ("acme_mod", "acme_mod:", ":fixture", "acme-mod:fixture", "acme_mod:fix.ture"):
+            with self.subTest(value=bad):
+                self.site(("acme_dlt", "1", {"acme_fixture": bad}, {}))
+                self.assertIn("module:function", self.refused(dlt_sync.builtin_registry))
+                self.doCleanups()
+
+    def test_an_editable_install_is_refused(self):
+        self.site(("acme_dlt", "1", {"acme_fixture": "acme_mod:fixture"}, {"acme_mod": SOURCE}, {"editable": True}))
+        self.assertIn("editable", self.refused(dlt_sync.builtin_registry))
+
+    def test_a_distribution_without_a_record_is_refused(self):
+        self.site(("acme_dlt", "1", {"acme_fixture": "acme_mod:fixture"}, {"acme_mod": SOURCE}, {"record": False}))
+        self.assertIn("RECORD", self.refused(dlt_sync.builtin_registry))
+
+    def test_an_unknown_name_and_a_module_that_will_not_import_are_unavailable(self):
+        self.site(
+            ("acme_dlt", "1", {"broken": "broken_mod:fixture", "missing": "missing_mod:fixture", "bare": "bare_mod:nothing", "exits": "exits_mod:fixture"},
+             {"broken_mod": "raise RuntimeError('boom')", "bare_mod": "X = 1", "exits_mod": "raise SystemExit(3)"}),
+        )
+        for name in ("nope", "broken", "missing", "bare", "exits"):
+            with self.subTest(name=name):
+                self.addCleanup(sys.modules.pop, f"{name}_mod", None)
+                self.refused(lambda: dlt_sync.load_module(f"builtin:{name}"))
+        self.assertIn("boom", self.refused(lambda: dlt_sync.load_module("builtin:broken")))
+        self.refused(dlt_sync.manifest_text)  # `manifest` imports every module, so one that fails fails it
+
+    def test_one_wheel_in_two_environments_has_one_code_version_and_a_changed_entry_point_another(self):
+        def version(stamp: str, value: str = "acme_mod:fixture") -> str:
+            self.site(("acme_dlt", "1", {"acme_fixture": value}, {"acme_mod": SOURCE}, {"stamp": stamp}))
+            result = dlt_sync.code_version(dlt_sync.builtin_registry()["acme_fixture"])
+            self.doCleanups()
+            return result
+
+        first = version("/venv-a/bin/python wheel mtime 1")
+        self.assertRegex(first, r"^[0-9a-f]{64}$")
+        self.assertEqual(version("/venv-b/bin/python wheel mtime 2"), first, "the dist-info and a `../` script differ between installs of one wheel")
+        self.assertNotEqual(version("/venv-a/bin/python wheel mtime 1", "acme_mod:other"), first)
+
+    def test_a_changed_module_changes_the_code_version_of_its_distribution_alone(self):
+        def versions(text: str) -> dict[str, str]:
+            self.site(("acme_dlt", "1", {"acme_fixture": "acme_mod:fixture"}, {"acme_mod": text}))
+            registry = dlt_sync.builtin_registry()
+            result = {name: dlt_sync.code_version(registry[name]) for name in ("acme_fixture", "url")}
+            self.doCleanups()
+            return result
+
+        before, after = versions(SOURCE), versions(SOURCE + "\n# changed\n")
+        self.assertNotEqual(before["acme_fixture"], after["acme_fixture"])
+        self.assertNotEqual(before["url"], after["url"], "a distribution's rows are in the environment every source's version covers")
+
+    def test_the_record_rows_that_count_are_the_ones_inside_the_install_and_outside_the_dist_info(self):
+        root = self.site(("acme_dlt", "1", {"acme_fixture": "acme_mod:fixture"}, {"acme_mod": SOURCE}))
+        dist = dlt_sync.installed_distributions()["acme-dlt"]
+        self.assertEqual([path for path, _ in dlt_sync.record_rows(dist)], ["acme_mod.py"])
+        self.assertTrue((root / "acme_dlt-1.dist-info" / "RECORD").is_file())
+
+    def test_the_manifest_entry_of_an_installed_source_names_its_distribution(self):
+        self.site(("acme_dlt", "1.2.3", {"acme_fixture": "acme_mod:fixture"}, {"acme_mod": SOURCE}))
+        self.addCleanup(sys.modules.pop, "acme_mod", None)
+        entries = {entry["name"]: entry for entry in dlt_sync.builtin_manifest()["builtins"]}
+        self.assertEqual(entries["acme_fixture"]["distribution"], {"name": "acme_dlt", "version": "1.2.3"})
+        self.assertRegex(entries["acme_fixture"]["codeVersion"], r"^[0-9a-f]{64}$")
+        self.assertNotIn("distribution", entries["url"])

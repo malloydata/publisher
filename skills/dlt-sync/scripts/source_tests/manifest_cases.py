@@ -29,7 +29,9 @@ class ManifestTests(Support):
         self.assertEqual([b["name"] for b in manifest["builtins"]], dlt_sync.builtin_names())
         self.assertEqual(sorted(PLACEHOLDERS), dlt_sync.builtin_names(), "a new built-in needs placeholders here")
         for built in manifest["builtins"]:
-            self.assertRegex(built["version"], r"^[0-9a-f]{64}$")
+            self.assertRegex(built["codeVersion"], r"^[0-9a-f]{64}$")
+            self.assertNotIn("version", built)
+            self.assertNotIn("distribution", built, "a skill source has no distribution")
             self.assertTrue(built["streams"], built["name"])
             for stream in built["streams"]:
                 self.assertEqual(sorted(stream), ["cursor", "key", "mode", "name"])
@@ -142,16 +144,19 @@ class ManifestTests(Support):
         self.assertEqual(first, dlt_sync.manifest_text())
         self.assertTrue(first.endswith("}\n"))
 
-    def test_a_version_changes_with_whatever_a_built_ins_behaviour_depends_on(self):
+    def test_a_code_version_changes_with_whatever_a_built_ins_behaviour_depends_on(self):
         tmp = self.tmp_path()
         shutil.copytree(SCRIPTS, tmp / "skill", ignore=shutil.ignore_patterns("__pycache__", "*_test.py", "source_*"))
         copied = tmp / "skill"
         monkeypatch = self.monkeypatch()
         monkeypatch.setattr(dlt_sync, "BUILTIN_DIR", copied / "sources")
         monkeypatch.setattr(dlt_sync, "__file__", str(copied / "dlt_sync.py"))
+        self.addCleanup(dlt_sync.environment_digest.cache_clear)  # the copy's digest must not outlive the patch
 
         def versions() -> dict[str, str]:
-            return {name: dlt_sync.builtin_version(name) for name in PLACEHOLDERS}
+            dlt_sync.environment_digest.cache_clear()
+            registry = dlt_sync.builtin_registry()
+            return {name: dlt_sync.code_version(registry[name]) for name in PLACEHOLDERS}
 
         def touch(path) -> None:
             path.write_text(path.read_text() + "\n# changed\n")
@@ -171,7 +176,9 @@ class ManifestTests(Support):
         changed(set(PLACEHOLDERS))
         touch(copied / "dlt_sync.py")  # the child
         changed(set(PLACEHOLDERS))
-        touch(copied / "dlt_sync.py.lock")  # the locked dependencies
+        touch(copied / "dlt_sync_support.py")  # what the sources import from it
         changed(set(PLACEHOLDERS))
+        touch(copied / "dlt_sync.py.lock")  # not hashed: the installed distributions are
+        changed(set())
         monkeypatch.setattr(dlt_sync, "PYTHON_VERSION", "3.0.0")  # the interpreter
         changed(set(PLACEHOLDERS))

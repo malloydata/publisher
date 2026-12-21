@@ -22,6 +22,7 @@ import requests
 from openpyxl.worksheet._read_only import ReadOnlyWorksheet
 
 import dlt_sync
+import dlt_sync_support
 from dlt_builtin_testing import SCRIPTS, Support, builtin, parametrize
 from source_mocks.served import Dripping, Held, Served, Stalled
 
@@ -517,18 +518,20 @@ class UrlSourceTests(Support):
             url.download(f"{served.base}/bomb", tmp_path / "f", 100_000, requests.Session())
         self.assertEqual(raised.exception.code, "stream-too-large")
 
-    def test_the_file_imported_without_the_child_says_what_it_lacks_instead_of_a_key_error(self):
-        import importlib.util
-
-        spec = importlib.util.spec_from_file_location("url_without_the_child", SCRIPTS / "sources" / "url.py")
-        bare = importlib.util.module_from_spec(spec)
-        sys.modules[spec.name] = bare
-        self.addCleanup(sys.modules.pop, spec.name, None)
-        spec.loader.exec_module(bare)
-        with self.assertRaisesRegex(RuntimeError, "dense is set by dlt_sync.py"):
-            bare.dense(None)
-        with self.assertRaisesRegex(RuntimeError, "number_of_text is set by dlt_sync.py"):
-            bare.number_of_text("1")
+    def test_the_file_imported_without_the_runner_uses_the_support_module_and_never_loads_the_runner(self):
+        probe = (
+            "import importlib.util, sys\n"
+            f"sys.path.insert(0, {str(SCRIPTS)!r})\n"
+            f"spec = importlib.util.spec_from_file_location('url_without_the_runner', {str(SCRIPTS / 'sources' / 'url.py')!r})\n"
+            "bare = importlib.util.module_from_spec(spec)\n"
+            "sys.modules[spec.name] = bare\n"
+            "spec.loader.exec_module(bare)\n"
+            "bare.dlt_sync_support.staging_check()\n"
+            "assert bare.dlt_sync_support.number_of_text('1') == 1.0\n"
+            "assert 'dlt_sync' not in sys.modules\n"
+        )
+        done = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
 
     def test_a_server_that_stops_answering_fails_the_download_at_the_read_timeout(self):
         tmp_path = self.tmp_path()
@@ -1428,7 +1431,7 @@ class UrlSourceTests(Support):
         ],
     )
     def test_a_dictionary_at_any_depth_of_a_nested_type_is_decoded_to_its_values(self, build):
-        self.assertEqual(dlt_sync._dense_type(build(pa.dictionary(pa.int32(), pa.string()))), build(pa.string()))
+        self.assertEqual(dlt_sync_support.dense_type(build(pa.dictionary(pa.int32(), pa.string()))), build(pa.string()))
 
     def test_a_parquet_footer_larger_than_its_cap_is_refused_before_it_is_parsed(self):
         tmp_path = self.tmp_path()
@@ -1770,7 +1773,7 @@ class UrlSourceTests(Support):
         self.assertEqual(url.DOWNLOAD_CHECK_BYTES, 8 << 20)
         monkeypatch.setattr(url, "DOWNLOAD_CHECK_BYTES", 100)
         calls = []
-        monkeypatch.setattr(url, "staging_check", lambda: calls.append(1))
+        monkeypatch.setattr(dlt_sync_support, "staging_check", lambda: calls.append(1))
 
         class Counting(_Reply):
             read = 0
@@ -1791,7 +1794,7 @@ class UrlSourceTests(Support):
         def refuse():
             raise RuntimeError("the staging is full")
 
-        monkeypatch.setattr(url, "staging_check", refuse)
+        monkeypatch.setattr(dlt_sync_support, "staging_check", refuse)
         reply = Counting(200, {}, [b"x" * 60] * 10)
         with self.assertRaises(RuntimeError):
             url.download("https://example.test/a", tmp_path / "f", 10_000, _Session(reply))

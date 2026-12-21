@@ -28,6 +28,8 @@ import unittest.mock
 
 import dlt_sync
 from source_mocks import mock_github, mock_stripe
+from source_mocks.installed import SOURCE as INSTALLED_SOURCE
+from source_mocks.installed import install
 from source_mocks.served import Served
 
 try:
@@ -1366,9 +1368,61 @@ class ChildContractTests(unittest.TestCase):
         for name in ("nope", "../x", "../sources/url", "url.py"):
             events, stderr = self.run_to_end(self.run_input(source=f"builtin:{name}", streams=[self.stream("file")]))
             self.assertEqual([e["type"] for e in events], ["started", "finished"], name)
-            self.assertEqual(events[-1]["code"], "source-error", name)
+            self.assertEqual(events[-1]["code"], "source-unavailable", name)
             self.assertIn("is not a built-in source", stderr, name)
             self.assertEqual(list(self.out.iterdir()), [], name)
+
+    def install_fixture(self, text=INSTALLED_SOURCE + "\nprint('chatter at import')\n", **options):
+        """`acme_fixture`, an installed source whose module is `text`, on the child's `PYTHONPATH`; the directory it lives in."""
+        site = self.root / "site"
+        site.mkdir(exist_ok=True)
+        install(site, "acme_dlt", "1.2.3", {"acme_fixture": "acme_mod:fixture"}, {"acme_mod": text}, **options)
+        self.child_env["PYTHONPATH"] = str(site)
+        return site
+
+    def manifest_of_child(self):
+        env = {name: os.environ[name] for name in ENV_ALLOWLIST if name in os.environ}
+        env.update(self.child_env)
+        argv = ["uv", "run", str(SCRIPT), "manifest"] if shutil.which("uv") else [sys.executable, str(SCRIPT), "manifest"]
+        done = subprocess.run(argv, cwd=self.outside, env=env, capture_output=True, text=True, check=True)
+        return json.loads(done.stdout)
+
+    def test_an_installed_source_runs_and_its_planned_event_carries_the_code_version_the_manifest_reports(self):
+        self.install_fixture()
+        manifest = self.manifest_of_child()  # valid JSON though the module prints at import
+        (entry,) = [b for b in manifest["builtins"] if b["name"] == "acme_fixture"]
+        self.assertEqual(entry["distribution"], {"name": "acme_dlt", "version": "1.2.3"})
+        events, stderr = self.run_to_end(self.run_input(source="builtin:acme_fixture", secrets={}, streams=[self.stream("items")], planOnly=True))
+        self.assertEqual(events[-1], {"type": "finished", "outcome": "done"}, stderr)
+        (planned,) = [e for e in events if e["type"] == "planned"]
+        self.assertEqual(planned["codeVersion"], entry["codeVersion"])
+        self.assertRegex(planned["codeVersion"], r"^[0-9a-f]{64}$")
+
+    def test_a_source_of_the_skills_own_has_a_code_version_too_and_a_file_source_has_none(self):
+        events, _ = self.run_to_end(self.run_input(source="shop.py:shop", planOnly=True))
+        self.assertEqual([e for e in events if e["type"] == "planned" and "codeVersion" in e], [])
+        manifest = self.manifest_of_child()
+        self.assertTrue(all(len(b["codeVersion"]) == 64 and "distribution" not in b for b in manifest["builtins"]))
+
+    def test_an_installed_source_that_will_not_load_fails_the_run_as_unavailable(self):
+        self.install_fixture("raise RuntimeError('boom')")
+        events, stderr = self.run_to_end(self.run_input(source="builtin:acme_fixture", secrets={}, streams=[self.stream("items")]))
+        self.assertEqual(events[-1]["code"], "source-unavailable", stderr)
+
+    def test_a_registry_fault_fails_every_run_and_the_manifest_as_unavailable(self):
+        self.install_fixture(editable=True)
+        events, stderr = self.run_to_end(self.run_input(source="builtin:stripe", secrets={"key": "sk_test_x"}, streams=[self.stream("customers")], planOnly=True))
+        self.assertEqual((events[-1]["outcome"], events[-1]["code"]), ("failed", "source-unavailable"), stderr)
+        self.assertIn("editable", stderr)
+
+    def test_dlts_own_plugins_are_not_loaded_by_a_run(self):
+        site = self.install_fixture()
+        marker = self.root / "plugin-imported"
+        (site / "plug_mod.py").write_text(f"open({str(marker)!r}, 'w').close()\n")
+        install(site, "plug_dlt", "1", {"plug": "plug_mod:run"}, group="dlt")
+        events, stderr = self.run_to_end(self.run_input(source="builtin:acme_fixture", secrets={}, streams=[self.stream("items")], planOnly=True))
+        self.assertEqual(events[-1], {"type": "finished", "outcome": "done"}, stderr)
+        self.assertFalse(marker.exists(), "a package's `dlt` entry point ran in the child")
 
     def refused_run(self, run):
         """The `finished` of a run the child fails before it plans a stream, and its stderr."""

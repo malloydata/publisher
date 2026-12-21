@@ -6,11 +6,11 @@
 """Run a dlt source locally and check it as Publisher's ingest would: plan, stage and type-check each stream, load nothing.
 
     dlt_sync.py check <file.py>:<source> [--streams a,b] [--start V] [--end V] [--type stream.column=type ...]
-    (takes builtin:stripe, builtin:github or builtin:url for the skill's own sources/)
+    (takes builtin:stripe, builtin:github or builtin:url for the skill's own sources/, and builtin:<name> for an installed source)
     dlt_sync.py run   <file.py>:<source> [same] [--sync S] [--admin URL] [--api URL] [--environment E] [--connection C] [--catalog C] [--network N]
     dlt_sync.py reset <sync> [--admin URL] [--catalog C]
     dlt_sync.py sync                       (Publisher's child: one RunInput line on stdin, NDJSON events on stdout)
-    dlt_sync.py manifest                   (the built-in sources' manifest as JSON on stdout)
+    dlt_sync.py manifest                   (every built-in source's manifest, the installed ones included, as JSON on stdout)
 
 `check` runs the same code `sync` does, over a temporary staging directory; it needs no Publisher.
 `run` pulls the source in this process the same way and commits each range through Publisher's admin API; its progress is
@@ -22,16 +22,19 @@ from __future__ import annotations
 import argparse
 import base64
 import contextlib
+import csv
 import errno
 import fcntl
+import functools
 import hashlib
 import http.client
+import importlib.metadata
 import importlib.util
 import inspect
 import ipaddress
 import json
-import math
 import os
+import posixpath
 import re
 import signal
 import shutil
@@ -52,6 +55,22 @@ from typing import Any, BinaryIO, Callable, Iterable, Iterator, Mapping, Sequenc
 
 UTC = timezone.utc
 
+
+def _load_support() -> Any:
+    """`dlt_sync_support.py`, loaded by path before any source loads; its directory never joins `sys.path`, which `python -I` keeps closed."""
+    loaded = sys.modules.get("dlt_sync_support")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location("dlt_sync_support", Path(__file__).resolve().with_name("dlt_sync_support.py"))
+        loaded = importlib.util.module_from_spec(spec)
+        sys.modules["dlt_sync_support"] = loaded
+        spec.loader.exec_module(loaded)
+    return loaded
+
+
+support = _load_support()
+Refusal = support.Refusal
+mismatch = support.mismatch
+
 RERUN_FIX = "fix the error above in the source, or run again if it was transient"
 OS_FIX = "check the staging directory's permissions and free space, then run again"
 DISK_ERRNOS = frozenset({errno.ENOSPC, errno.EDQUOT, errno.EROFS, errno.EIO})
@@ -69,7 +88,9 @@ DLT_ENV = {
     "LOAD__WORKERS": "2",
     "LOAD__RAISE_ON_FAILED_JOBS": "true",  # env outranks the author's config.toml; false would let a refused file become a partial load
     "LOAD__DELETE_COMPLETED_JOBS": "true",
+    "DLT_DISABLE_PLUGINS": "true",  # else `import dlt` runs every installed package's dlt-group plugin, in every vendor's sync
 }
+os.environ.update(DLT_ENV)  # before the first `import dlt`, which reads it
 DESTINATION = {
     "batch_size": 0,
     "loader_file_format": "parquet",
@@ -98,22 +119,10 @@ IDENTIFIER = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
 IDENTIFIER_TEXT = "lowercase letters, digits and underscores, at most 63"
 RESERVED_COLUMNS = ("file_row_number", "rowid")  # what Publisher's keyed merge calls a staged row (storage_table_load.ts RESERVED_NAMES), which admin loads refuse
 RESERVED_COLUMN_PREFIX = "__publisher_"
-INTEGER_TEXT = re.compile(r"[+-]?[0-9]+")
-HEX_TEXT = re.compile(r"0x[0-9a-fA-F]+")
-DECIMAL_TEXT = re.compile(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 ADD_MAP_EXAMPLE = "resource.add_map(lambda row: {**row, 'updated_at': datetime.fromisoformat(row['updated_at'])})"
 
 REWRITE_BATCH_ROWS = 65_536
 RENAME_SAMPLE_ROWS = 1000
-
-
-class Refusal(Exception):
-    """A rule the run breaks, with the fix; printed, and the run exits 1. `code` is what `sync` reports it as."""
-
-    def __init__(self, message: str, fix: str | None = None, code: str = "source-error") -> None:
-        super().__init__(message)
-        self.fix = fix
-        self.code = code
 
 
 class ManifestRefusal(Refusal):
@@ -280,6 +289,7 @@ FIXED_MESSAGES = {
     "config-rejected": "The sync's settings are missing or malformed.",
     "credential-rejected": "The source rejected the sync's credentials.",
     "source-error": "The source could not be read.",
+    "source-unavailable": "The runner cannot provide the source.",
     "staging-full": "The run's staging directory is full.",
     "stream-too-large": "The stream is too large for one run.",
     "stream-unknown": "The source has no such stream.",
@@ -288,6 +298,9 @@ FIXED_MESSAGES = {
 BUILTIN_PREFIX = "builtin:"
 BUILTIN_DIR = Path(__file__).resolve().parent / "sources"  # /opt/dlt/skill/sources in the -dlt image
 BUILTIN_NAME = re.compile(r"[a-z][a-z0-9_]*")
+ENTRY_POINT_GROUP = "malloy_publisher.dlt_sources"  # each entry point is `name = "module:function"`, one dlt source
+ENTRY_VALUE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*:[A-Za-z_][A-Za-z0-9_]*")
+UNAVAILABLE = "source-unavailable"  # the runner cannot provide the source: a name it lacks, a registry fault, or a module that will not import
 MIN_SECRET_SCAN = 8  # a shorter secret would refuse an id it merely happens to be inside
 GUARD_MESSAGE = "a connection to a non-public address is refused"
 PUBLIC_REFUSAL = (
@@ -522,54 +535,17 @@ def window_value(bound: Any, cursor_type: str, first: bool = False) -> datetime 
     return moment
 
 
-MAX_EXACT_INT = 2**53
-
-
-def mismatch(what: str) -> Refusal:
-    return Refusal(what, None, "type-mismatch")
-
-
 def text_of(value: Any) -> str:
     """A value as text: a string as is, a nested value as compact JSON, a date or time as ISO 8601, bytes as base64, else `str`."""
     if isinstance(value, str):
         return value
     if isinstance(value, (dict, list, tuple)):
-        return _dumps(value)
+        return support.dumps(value)
     if isinstance(value, (datetime, date)):
         return value.isoformat()
     if isinstance(value, (bytes, bytearray)):
         return base64.b64encode(value).decode("ascii")
     return str(value)
-
-
-def exact_integer(value: int) -> float:
-    if abs(value) > MAX_EXACT_INT:
-        raise mismatch("an integer past 2**53 has no exact double")
-    return float(value)
-
-
-def exact_fraction(value: float, exact: Decimal) -> float:
-    """A double for a non-integer number only when it is finite and prints back as the same number, so `0.1` passes and `1e400` does not."""
-    if not math.isfinite(value) or Decimal(repr(value)) != exact:
-        raise mismatch("a number that a double cannot hold exactly")
-    return value
-
-
-def number_of_text(text: str) -> float:
-    """A numeric string as a number: an integer literal (ASCII decimal, or `0x` and hex digits) within 2**53, or a finite fraction that a double holds exactly; space around it is ignored.
-
-    The literals are matched before Python reads them, since `int` and `float` take more than a number is written with: an underscore, another script's digits, a sign after `0x`."""
-    trimmed = text.strip(" \t\r\n\f\v")
-    try:
-        if INTEGER_TEXT.fullmatch(trimmed):
-            return exact_integer(int(trimmed))
-        if HEX_TEXT.fullmatch(trimmed):
-            return exact_integer(int(trimmed, 16))
-        if DECIMAL_TEXT.fullmatch(trimmed):
-            return exact_fraction(float(trimmed), Decimal(trimmed))
-        raise ValueError(trimmed)
-    except (ValueError, ArithmeticError):
-        raise mismatch(f"{text[:40]!r} is not a number a double holds exactly") from None
 
 
 def number_of_decimal(value: Decimal) -> float:
@@ -578,8 +554,8 @@ def number_of_decimal(value: Decimal) -> float:
     if value.adjusted() > 15:  # 1e16 and up is past 2**53, and int() of a huge exponent would be a huge number
         raise mismatch("an integer past 2**53 has no exact double")
     if value == value.to_integral_value():
-        return exact_integer(int(value))
-    return exact_fraction(float(value), value)
+        return support.exact_integer(int(value))
+    return support.exact_fraction(float(value), value)
 
 
 def convert_value(value: Any, kind: str) -> Any:
@@ -594,13 +570,13 @@ def convert_value(value: Any, kind: str) -> Any:
         if isinstance(value, bool):
             raise mismatch("a boolean is not a number")
         if isinstance(value, int):
-            return exact_integer(value)
+            return support.exact_integer(value)
         if isinstance(value, float):
             return value
         if isinstance(value, Decimal):
             return number_of_decimal(value)
         if isinstance(value, str):
-            return number_of_text(value)
+            return support.number_of_text(value)
         raise mismatch(f"a {type(value).__name__} is not a number")
     if kind == "boolean":
         if isinstance(value, bool):
@@ -627,8 +603,70 @@ def inside(path: str | os.PathLike[str], root: str | os.PathLike[str]) -> bool:
     return resolved == base or resolved.startswith(base.rstrip(os.sep) + os.sep)
 
 
+@dataclass(frozen=True)
+class Origin:
+    """Where a source's code is: a file of the skill's `sources/`, or an entry point of an installed distribution."""
+
+    name: str
+    path: Path | None = None
+    entry: str | None = None  # `module:function`
+    distribution: tuple[str, str] | None = None  # name and version
+
+    def describe(self) -> str:
+        if self.path:
+            return f"the skill's sources/{self.path.name}"
+        return f"the entry point {self.name} = {self.entry} of {self.distribution[0]} {self.distribution[1]}"
+
+
+def installed_distributions() -> dict[str, importlib.metadata.Distribution]:
+    """Each installed distribution once, by normalized name: the first on `sys.path`, as the import system sees it."""
+    found: dict[str, importlib.metadata.Distribution] = {}
+    for dist in importlib.metadata.distributions():
+        if name := dist.metadata["Name"]:
+            found.setdefault(re.sub(r"[-_.]+", "-", name).lower(), dist)
+    return found
+
+
+def installable(origin: Origin, dist: importlib.metadata.Distribution) -> None:
+    """Refuses an entry point the runner could not hash: a malformed value, an editable install, or a distribution with no `RECORD`."""
+    fix = "install the package normally, and give its entry point as module:function"
+    if not ENTRY_VALUE.fullmatch(origin.entry):
+        raise Refusal(f"{origin.describe()} is not module:function", fix, UNAVAILABLE)
+    try:
+        direct = json.loads(dist.read_text("direct_url.json") or "{}")
+    except ValueError:
+        direct = {}
+    if isinstance(direct, dict) and isinstance(direct.get("dir_info"), dict) and direct["dir_info"].get("editable"):
+        raise Refusal(f"{origin.describe()} is an editable install, which has no installed code to hash", fix, UNAVAILABLE)
+    if dist.read_text("RECORD") is None:
+        raise Refusal(f"{origin.describe()} has no RECORD, so its installed code cannot be hashed", fix, UNAVAILABLE)
+
+
+def builtin_registry() -> dict[str, Origin]:
+    """Each source's name and where its code is: the skill's `sources/*.py`, then the entry points of group `malloy_publisher.dlt_sources`. Reads metadata only; nothing is imported.
+
+    Refuses, for every run and for `manifest`, a name defined twice, a name that is not `BUILTIN_NAME`, and an entry point `installable` refuses."""
+    found: dict[str, Origin] = {}
+
+    def add(origin: Origin) -> None:
+        if not BUILTIN_NAME.fullmatch(origin.name):
+            raise Refusal(f"{origin.describe()} is not a source name: it must match [a-z][a-z0-9_]*", "rename it", UNAVAILABLE)
+        if origin.name in found:
+            raise Refusal(f"the source {origin.name!r} is defined twice: by {found[origin.name].describe()} and by {origin.describe()}", "rename one of them (a source that is not Publisher's takes an owner prefix)", UNAVAILABLE)
+        found[origin.name] = origin
+
+    for path in sorted(BUILTIN_DIR.glob("*.py")):
+        add(Origin(path.stem, path=path))
+    for _, dist in sorted(installed_distributions().items()):
+        for point in sorted((point for point in dist.entry_points if point.group == ENTRY_POINT_GROUP), key=lambda point: point.name):
+            origin = Origin(point.name, entry=point.value, distribution=(dist.metadata["Name"], dist.version))
+            installable(origin, dist)
+            add(origin)
+    return found
+
+
 def builtin_names() -> list[str]:
-    return sorted(path.stem for path in BUILTIN_DIR.glob("*.py"))
+    return sorted(builtin_registry())
 
 
 MANIFEST_SCHEMA = 1
@@ -637,30 +675,57 @@ MANIFEST_SCHEMA = 1
 PYTHON_VERSION = ".".join(str(part) for part in sys.version_info[:3])
 
 
-def builtin_version(name: str) -> str:
-    """A sha256 over what a built-in's behaviour can depend on: this script, its lock, the interpreter's version, the built-in's own file and everything under `sources/vendor/` (each file by relative path, `__pycache__` aside)."""
-    base = Path(__file__).resolve().parent
-    files = [Path(__file__).resolve(), BUILTIN_DIR / f"{name}.py"]
-    lock = Path(__file__).resolve().with_name(Path(__file__).name + ".lock")
-    if lock.is_file():  # a copy made without it hashes without it
-        files.append(lock)
-    files += [path for path in (BUILTIN_DIR / "vendor").rglob("*") if path.is_file() and "__pycache__" not in path.parts]
+def record_rows(dist: importlib.metadata.Distribution) -> list[tuple[str, str]]:
+    """A distribution's `RECORD` rows (path, hash) inside the install root and outside `*.dist-info/`, sorted.
+
+    The rest differ between installs of identical code: uv's `.dist-info` files hold the wheel's mtime and path, and a `../` console script's shebang holds the venv's path."""
+    rows = []
+    for row in csv.reader((dist.read_text("RECORD") or "").splitlines()):
+        if not row:
+            continue
+        path = posixpath.normpath(row[0])
+        if re.match(r"/|[A-Za-z]:|\.\.(/|$)", path) or any(part.endswith(".dist-info") for part in path.split("/")):
+            continue
+        rows.append((row[0], row[1] if len(row) > 1 else ""))  # a distribution with no `RECORD` has no rows, so it counts by name and version only
+    return sorted(rows)
+
+
+@functools.cache
+def environment_digest() -> bytes:
+    """What every source's behaviour depends on, hashed once per process: the interpreter, this script and its support module, and each installed distribution's name, version and `record_rows`."""
+    here = Path(__file__).resolve()
     digest = hashlib.sha256(f"python {PYTHON_VERSION}\0".encode())
-    for path in sorted(files, key=lambda f: f.relative_to(base).as_posix()):
-        digest.update(path.relative_to(base).as_posix().encode() + b"\0")
-        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    for file in (here, here.with_name("dlt_sync_support.py")):
+        digest.update(hashlib.sha256(file.read_bytes()).digest())
+    for key, dist in sorted(installed_distributions().items()):
+        digest.update(json.dumps([key, dist.version, record_rows(dist)]).encode() + b"\0")
+    return digest.digest()
+
+
+def code_version(origin: Origin) -> str:
+    """A sha256 over the environment and the source's own code: a skill file, and everything under `sources/vendor/` (each file by relative path, `__pycache__` aside); an installed source's entry-point value, its package's rows being in the environment."""
+    digest = hashlib.sha256(environment_digest())
+    if origin.path:
+        base = Path(__file__).resolve().parent
+        files = [origin.path, *(path for path in (BUILTIN_DIR / "vendor").rglob("*") if path.is_file() and "__pycache__" not in path.parts)]
+        for path in sorted(files, key=lambda f: f.relative_to(base).as_posix()):
+            digest.update(path.relative_to(base).as_posix().encode() + b"\0")
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
+    else:
+        digest.update(origin.entry.encode())
     return digest.hexdigest()
 
 
 def builtin_manifest() -> dict[str, Any]:
-    """Each built-in as its own code declares it (`MANIFEST` in its file): settings, secret keys and streams with key, cursor and mode, and a version that changes with its code."""
+    """Each source as its own code declares it (`MANIFEST` in its module): settings, secret keys and streams with key, cursor and mode, and a `codeVersion` that changes with its code; an installed source adds its `distribution`."""
     builtins = []
-    for name in builtin_names():
+    for name, origin in sorted(builtin_registry().items()):
         module, _ = load_module(f"{BUILTIN_PREFIX}{name}")
         declared = getattr(module, "MANIFEST", None)
         if not isinstance(declared, dict):
-            raise Refusal(f"{name}.py declares no MANIFEST")
-        builtins.append({"name": name, "version": builtin_version(name), **declared})
+            raise Refusal(f"{origin.describe()} declares no MANIFEST")
+        distribution = {"distribution": {"name": origin.distribution[0], "version": origin.distribution[1]}} if origin.distribution else {}
+        builtins.append({"name": name, "codeVersion": code_version(origin), **distribution, **declared})
     return {"schema": MANIFEST_SCHEMA, "builtins": builtins}
 
 
@@ -739,19 +804,17 @@ def manifest_text() -> str:
     return json.dumps(builtin_manifest(), indent=2, sort_keys=True) + "\n"
 
 
-def resolve_builtin(source: str) -> tuple[Path, str]:
-    """`builtin:<name>` as the skill's own `sources/<name>.py` and the source's name, which is the file's."""
-    name = source[len(BUILTIN_PREFIX) :]
-    path = BUILTIN_DIR / f"{name}.py"
-    if not BUILTIN_NAME.fullmatch(name) or not path.is_file():
-        raise Refusal(f"{source!r} is not a built-in source", f"use one of {', '.join(f'builtin:{known}' for known in builtin_names())}")
-    return path, name
+def resolve_builtin(source: str) -> Origin:
+    """`builtin:<name>` as the registry's origin for that name."""
+    registry = builtin_registry()
+    origin = registry.get(source[len(BUILTIN_PREFIX) :])
+    if origin is None:
+        raise Refusal(f"{source!r} is not a built-in source", f"use one of {', '.join(f'builtin:{known}' for known in registry)}", UNAVAILABLE)
+    return origin
 
 
 def resolve_source(source: str, sources_dir: str) -> tuple[Path, str]:
-    """The file and the source's name: `builtin:<name>` is the skill's own source, never one of `sources_dir`'s; `<file>:<source>` is the file inside `sources_dir`, by realpath."""
-    if source.startswith(BUILTIN_PREFIX):
-        return resolve_builtin(source)
+    """The file and the source's name: `<file>:<source>` is the file inside `sources_dir`, by realpath."""
     file_text, _, attribute = source.rpartition(":")
     if not file_text or not attribute:
         raise Refusal(f"{source!r} is not <file>:<source>")
@@ -924,6 +987,9 @@ def check_staging() -> None:
     """Fails the stream `staging-full` when staging, scratch included, is past `staging.maxBytes`; a built-in calls it as a download grows."""
     if STAGING_BUDGET:
         STAGING_BUDGET.check()
+
+
+support.staging_check = check_staging
 
 
 @dataclass(frozen=True)
@@ -1162,28 +1228,9 @@ def snake_case() -> Callable[[str], str]:
     return NamingConvention().normalize_identifier
 
 
-def inject_builtin(module: Any) -> None:
-    """What a built-in cannot import (this script is `__main__`): the staging check, the refusal a value that breaks its type raises, the JSON helpers for nested columns, and the rule a text meets to be a number."""
-    module.staging_check = check_staging
-    module.mismatch = mismatch
-    module.dense = _dense
-    module.json_text = _json_text
-    module.number_of_text = number_of_text
-
-
-def load_module(target: str) -> tuple[Any, str]:
-    """Import `builtin:<name>` or `<file.py>:<source>` with dlt's project dir on the file's directory, so its .dlt/ config is read; the module and the source's name."""
-    if target.startswith(BUILTIN_PREFIX):
-        path, attribute = resolve_builtin(target)
-    else:
-        path_text, _, attribute = target.rpartition(":")
-        if not path_text or not attribute:
-            raise Refusal(f"{target!r} is not <file.py>:<source>", "name the file and the dlt source in it, like example_source.py:shop")
-        path = Path(path_text).resolve()
-        if not path.is_file():
-            raise Refusal(f"{path} does not exist")
+def import_file(path: Path, attribute: str) -> tuple[Any, str]:
+    """Import a source file with dlt's project dir on its directory, so its .dlt/ config is read; a skill file keeps its own name out of the way of the package it imports."""
     builtin = inside(path, BUILTIN_DIR)
-    os.environ.update(DLT_ENV)
     os.environ["DLT_PROJECT_DIR"] = CHILD_HOME or str(path.parent)
     name = f"dlt_sync_builtin_{path.stem}" if builtin else path.stem  # a built-in's own name (stripe) must not shadow the package it imports
     if not builtin:
@@ -1191,12 +1238,40 @@ def load_module(target: str) -> tuple[Any, str]:
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
-    if builtin:
-        inject_builtin(module)
     spec.loader.exec_module(module)
     if not hasattr(module, attribute):
         raise Refusal(f"{path.name} has no {attribute!r}")
     return module, attribute
+
+
+def import_installed(origin: Origin) -> tuple[Any, str]:
+    """An installed source's module, imported by name, and its function's name; dlt's project dir is the module's directory unless the child has its own."""
+    module_name, _, attribute = origin.entry.partition(":")
+    spec = importlib.util.find_spec(module_name)
+    if spec is None or not spec.origin:
+        raise ModuleNotFoundError(module_name)
+    os.environ["DLT_PROJECT_DIR"] = CHILD_HOME or str(Path(spec.origin).parent)
+    module = importlib.import_module(module_name)
+    if not hasattr(module, attribute):
+        raise AttributeError(f"{module_name} has no {attribute!r}")
+    return module, attribute
+
+
+def load_module(target: str) -> tuple[Any, str]:
+    """Import `builtin:<name>` or `<file.py>:<source>`; the module and the source's name. A built-in that will not import is `source-unavailable`."""
+    if target.startswith(BUILTIN_PREFIX):
+        origin = resolve_builtin(target)
+        try:
+            return import_file(origin.path, origin.name) if origin.path else import_installed(origin)
+        except (Exception, SystemExit) as error:  # noqa: BLE001 - whatever a module does at import, the run fails as the runner's fault, with the child alive to say so
+            raise Refusal(f"{origin.describe()} could not be loaded: {type(error).__name__}: {error}", "fix the package, or reinstall it in the runner's environment", UNAVAILABLE) from error
+    path_text, _, attribute = target.rpartition(":")
+    if not path_text or not attribute:
+        raise Refusal(f"{target!r} is not <file.py>:<source>", "name the file and the dlt source in it, like example_source.py:shop")
+    path = Path(path_text).resolve()
+    if not path.is_file():
+        raise Refusal(f"{path} does not exist")
+    return import_file(path, attribute)
 
 
 def source_of(module: Any, attribute: str, target: str) -> Any:
@@ -1389,72 +1464,12 @@ def make_destination(sink: Sink) -> Any:
     return stage
 
 
-def _dense_type(kind: Any) -> Any:
-    import pyarrow as pa
-
-    if pa.types.is_dictionary(kind):
-        return _dense_type(kind.value_type)
-    if pa.types.is_struct(kind):
-        return pa.struct([field_.with_type(_dense_type(field_.type)) for field_ in kind])
-    if pa.types.is_map(kind):
-        return pa.map_(_dense_type(kind.key_type), _dense_type(kind.item_type))
-    if pa.types.is_fixed_size_list(kind):
-        return pa.list_(kind.value_field.with_type(_dense_type(kind.value_type)), kind.list_size)
-    if pa.types.is_large_list(kind):
-        return pa.large_list(kind.value_field.with_type(_dense_type(kind.value_type)))
-    if pa.types.is_list(kind):
-        return pa.list_(kind.value_field.with_type(_dense_type(kind.value_type)))
-    return kind
-
-
-def _dense(item: Any) -> Any:
-    """The item with every dictionary decoded to its values, as the url built-in does."""
-    kinds = [_dense_type(column.type) for column in item.columns]
-    columns = [c if c.type == kind else c.cast(kind) for c, kind in zip(item.columns, kinds, strict=True)]
-    return type(item).from_arrays(columns, names=item.schema.names)
-
-
-def _scalar(value: Any) -> str:
-    return base64.b64encode(value).decode("ascii") if isinstance(value, (bytes, bytearray)) else str(value)
-
-
-def _key(key: Any) -> str:
-    if isinstance(key, str):
-        return key
-    return json.dumps(key) if key is None or isinstance(key, (bool, int, float)) else _scalar(key)
-
-
-def _jsonable(value: Any) -> Any:
-    if isinstance(value, float):
-        return value if math.isfinite(value) else None
-    if isinstance(value, dict):
-        return {_key(k): _jsonable(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_jsonable(v) for v in value]
-    return value
-
-
-def _dumps(value: Any) -> str:
-    kwargs: dict[str, Any] = {"separators": (",", ":"), "default": _scalar, "ensure_ascii": False, "allow_nan": False}
-    try:
-        return json.dumps(value, **kwargs)
-    except (ValueError, TypeError):
-        return json.dumps(_jsonable(value), **kwargs)
-
-
-def _json_text(values: list[Any], map_type: bool = False) -> Any:
-    import pyarrow as pa
-
-    text = [None if v is None else _dumps({_key(k): x for k, x in v} if map_type else v) for v in values]
-    return pa.ExtensionArray.from_storage(pa.json_(), pa.array(text, type=pa.string()))
-
-
 def _nested_to_json(item: Any) -> Any:
     """The item with each struct, list and map column as one compact JSON text column typed json, as the url built-in writes it."""
     import pyarrow as pa
 
     columns = [
-        _json_text(c.to_pylist(), map_type=pa.types.is_map(c.type)) if pa.types.is_nested(c.type) else c for c in item.columns
+        support.json_text(c.to_pylist(), map_type=pa.types.is_map(c.type)) if pa.types.is_nested(c.type) else c for c in item.columns
     ]
     return type(item).from_arrays(columns, names=item.schema.names)
 
@@ -1466,7 +1481,7 @@ def json_hinted(item: Any) -> Any:
 
     if not isinstance(item, (pa.Table, pa.RecordBatch)):
         return item
-    item = _nested_to_json(_dense(item))
+    item = _nested_to_json(support.dense(item))
     names = [field_.name for field_ in item.schema if field_.type == pa.json_()]
     if not names:
         return item
@@ -1505,7 +1520,7 @@ def convert_column(column: Any, kind: str, name: str) -> Any:
             if kind != "string":
                 raise mismatch(f"column {name!r} is a nested value, which only a string column can hold")
             values = column.to_pylist()
-            return pa.array([None if v is None else _dumps({_key(k): x for k, x in v} if pa.types.is_map(arrow_type) else v) for v in values], pa.string())
+            return pa.array([None if v is None else support.dumps({support.map_key(k): x for k, x in v} if pa.types.is_map(arrow_type) else v) for v in values], pa.string())
         if kind == "number" and (pa.types.is_integer(arrow_type) or pa.types.is_floating(arrow_type)):
             return column.cast(target, safe=True)
         if kind == "boolean" and pa.types.is_boolean(arrow_type):
@@ -1537,7 +1552,7 @@ def declared_item(item: Any, declared: Mapping[str, str], normalize: Callable[[s
             return {key: convert_value(value, declared[normalize(key)]) if normalize(key) in declared else value for key, value in item.items()}
         return {key: convert_value(value, declared[normalize(key)]) for key, value in item.items() if normalize(key) in declared}
     if isinstance(item, (pa.Table, pa.RecordBatch)):
-        item = _dense(item)
+        item = support.dense(item)
         if partial:
             names = list(item.schema.names)
             columns = [convert_column(item.column(name), declared[normalize(name)], name) if normalize(name) in declared else item.column(name) for name in names]
@@ -1711,6 +1726,7 @@ class Pullable:
     spec: Spec
     facts: Facts
     check: Callable[[], None] | None = None  # the source's check of its settings, made once for the run, or None when it has none
+    code_version: str | None = None  # the built-in's `codeVersion`, which `planned` carries; None for a file source
 
 
 # By declared stream name: what the source gave for it, or why it could not be read; a stream the source lacks is absent.
@@ -1725,11 +1741,14 @@ def say(message: str, run: ChildRun | None) -> None:
 
 
 def read_source(run: ChildRun, on_module: Callable[[Any, str], None] | None = None) -> tuple[Any, Callable[[], None] | None]:
-    """The run's source, imported from inside `sources.dir`, and its check of the run's settings (None when the source defines none).
+    """The run's source, a built-in or imported from inside `sources.dir`, and its check of the run's settings (None when the source defines none).
 
     `on_module` hears the module and its source function's name first, before the function is called."""
-    path, attribute = resolve_source(run.source, run.sources_dir)
-    module, attribute = load_module(f"{path}:{attribute}")
+    if run.source.startswith(BUILTIN_PREFIX):
+        module, attribute = load_module(run.source)
+    else:
+        path, attribute = resolve_source(run.source, run.sources_dir)
+        module, attribute = load_module(f"{path}:{attribute}")
     if on_module:
         on_module(module, attribute)
     hook = getattr(module, "check_settings", None)
@@ -1743,7 +1762,7 @@ def read_source(run: ChildRun, on_module: Callable[[Any, str], None] | None = No
 
 
 def plan_stream(
-    name: str, matches: Sequence[Any], normalize: Callable[[str], str], check: Callable[[], None] | None
+    name: str, matches: Sequence[Any], normalize: Callable[[str], str], check: Callable[[], None] | None, code_version: str | None = None
 ) -> Pullable | BaseException:
     """One stream's resource planned from its hints, or why it cannot be."""
     if len(matches) > 1:
@@ -1753,7 +1772,7 @@ def plan_stream(
         )
     try:
         facts = introspect(matches[0])
-        return Pullable(matches[0], spec_from_hints(facts.table, normalize, facts.cursor_path is not None), facts, check)
+        return Pullable(matches[0], spec_from_hints(facts.table, normalize, facts.cursor_path is not None), facts, check, code_version)
     except Exception as error:  # noqa: BLE001 - the stream fails, the others still run
         return error
 
@@ -1766,13 +1785,14 @@ def check_builtin(module: Any, run: ChildRun) -> None:
 
 def open_source(run: ChildRun, normalize: Callable[[str], str]) -> Opened:
     """The run's source, and each declared stream's resource planned from its hints."""
+    version = code_version(resolve_builtin(run.source)) if run.source.startswith(BUILTIN_PREFIX) else None
     source, check = read_source(run, lambda module, _: check_builtin(module, run))
     resources = select_streams(source, None, normalize)
     opened: dict[str, Pullable | BaseException] = {}
     for stream in run.streams:
         matches = [resource for resource in resources if stream_name(resource, normalize) == stream.name]
         if matches:
-            opened[stream.name] = plan_stream(stream.name, matches, normalize, check)
+            opened[stream.name] = plan_stream(stream.name, matches, normalize, check, version)
     return opened
 
 
@@ -1876,6 +1896,7 @@ def run_stream(run: ChildRun, stream: ChildStream, found: Pullable | BaseExcepti
             cursor=spec.cursor,
             key=list(spec.key) or None,
             ranges=[{"range": i, "from": low, "to": high} for i, (low, high) in enumerate(ranges)],
+            **({"codeVersion": found.code_version} if found.code_version else {}),
         )
         if run.plan_only:
             return
@@ -2984,12 +3005,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "sync":
         return child_main(sys.stdin.buffer, claim_stdout())
-    if args.command == "manifest":
-        sys.stdout.write(manifest_text())
-        return 0
+    events = claim_stdout() if args.command == "manifest" else None  # before any source module is imported: a `print` at import must not corrupt the JSON
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(line_buffering=True)  # captured stdout is block-buffered, which prints each error: before its stream header
     try:
+        if events is not None:
+            events.write(manifest_text())
+            events.flush()
+            return 0
         if args.command == "run":
             return run_command(args)
         if args.command == "reset":
