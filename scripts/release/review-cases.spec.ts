@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  CASES_DIR,
   ancestryError,
   findings,
   replayCommands,
@@ -41,6 +42,23 @@ describe("the repository's cases", () => {
     const cases = loadCases();
     expect(cases.length).toBeGreaterThan(0);
     expect(cases.filter((c) => c.errors.length)).toEqual([]);
+  });
+});
+
+describe("a CRLF checkout", () => {
+  // Windows' core.autocrlf checks the case files out with CRLF endings; the
+  // front matter then failed to match and every field read as missing.
+  it("reads the repository's cases as it reads them with LF", () => {
+    const dir = mkdtempSync(join(tmpdir(), "review-cases-crlf-"));
+    for (const f of readdirSync(CASES_DIR).filter((f) => f.endsWith(".md")))
+      writeFileSync(
+        join(dir, f),
+        readFileSync(join(CASES_DIR, f), "utf8").replace(/\r?\n/g, "\r\n"),
+      );
+    const crlf = loadCases(dir);
+    expect(crlf.length).toBeGreaterThan(0);
+    expect(crlf.filter((c) => c.errors.length)).toEqual([]);
+    expect(crlf).toEqual(loadCases());
   });
 });
 
