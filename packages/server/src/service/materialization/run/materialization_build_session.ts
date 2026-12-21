@@ -1031,6 +1031,9 @@ async function buildOnFederatedSession(
          {
             captured,
             sourceType,
+            ...(build?.afterCreate
+               ? { afterCreate: () => build.afterCreate!(session, handle) }
+               : {}),
             ...(recast?.described ? { described: recast.described } : {}),
             ...(params.extract
                ? {
@@ -1455,6 +1458,12 @@ export async function createTableAndDescribe(
        */
       writeOnce?: boolean;
       /**
+       * Run right after the CREATE, in the same transaction, before the table
+       * is read back: a passthrough's source let go once its read is done
+       * (`afterCreate` of passthrough_build.ts).
+       */
+      afterCreate?: () => Promise<void>;
+      /**
        * Run last in the same transaction, before its COMMIT: an extract's
        * build tags the commit with the generation it writes.
        */
@@ -1471,6 +1480,7 @@ export async function createTableAndDescribe(
       await session.runSQL(
          `${options.writeOnce ? "CREATE TABLE" : "CREATE OR REPLACE TABLE"} ${quotedTablePath} AS (${selectSQL})`,
       );
+      await options.afterCreate?.();
       let described = await describeTable(session, quotedTablePath);
       const renames = canonicalRenames(described, options.declaredNames ?? []);
       for (const { from, to } of renames) {

@@ -48,6 +48,7 @@ import {
 } from "../build_read_cost";
 import { BIGQUERY_COST_COLUMNS } from "../warehouse_sql";
 import { runSQLBounded } from "../../../core/bounded_sql";
+import { quoteIdentifier } from "../../../core/quoting";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -565,6 +566,24 @@ export async function splitBigQueryRead(
       jobId,
       cost: bigQueryReadCost(located, jobId, parentJobId),
    };
+}
+
+/**
+ * Detach the federation's attachment (`handle`) once the CREATE has read
+ * through it. Left attached, a read of the session's catalog after it
+ * (`duckdb_tables()`, which the build's column contract reads) has the
+ * extension list the source project's datasets and tables over HTTP: a cost
+ * on every build, and a failure ("No datasets provided") on a project that
+ * holds none. Nothing reads through it after the CREATE: the job record
+ * lookups ran before it, and a cancel goes through BigQuery's API.
+ */
+export async function detachBigQuerySource(
+   session: DuckDBConnection,
+   handle: string,
+): Promise<void> {
+   await session.runSQL(
+      `DETACH DATABASE IF EXISTS ${quoteIdentifier(handle, "duckdb")}`,
+   );
 }
 
 /** One named column from the first row, or null when it is absent or empty. */
