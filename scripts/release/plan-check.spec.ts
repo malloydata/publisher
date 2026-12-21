@@ -35,6 +35,8 @@ function fakeGh(opts: { failCreateAfter?: number; failList?: boolean } = {}) {
       state?: string;
     }[],
     failEdit: false,
+    /** What `gh issue view` says of an issue, by number; default: mine, open. */
+    issues: {} as Record<number, { author?: string; state?: string }>,
     failCreateAfter: opts.failCreateAfter ?? Infinity,
     next: 5000,
     creates: () => fake.calls.filter((c) => c[1] === "create"),
@@ -44,7 +46,11 @@ function fakeGh(opts: { failCreateAfter?: number; failList?: boolean } = {}) {
       if (args[1] === "view") {
         return {
           status: 0,
-          stdout: JSON.stringify({ number: Number(args[2]), state: "OPEN" }),
+          stdout: JSON.stringify({
+            number: Number(args[2]),
+            state: fake.issues[Number(args[2])]?.state ?? "OPEN",
+            author: { login: fake.issues[Number(args[2])]?.author ?? "me" },
+          }),
           stderr: "",
         };
       }
@@ -483,6 +489,7 @@ describe("--generate", () => {
     expect(res.created).toEqual([]);
     expect(fake.calls.filter((c) => c[1] === "view").map((c) => c[2])).toEqual([
       "5001",
+      "2893",
       "5002",
       "5003",
     ]);
@@ -512,6 +519,73 @@ describe("--generate", () => {
     expect(again.failure).toBe(null);
     expect(again.updated).toEqual([{ step: "pr-3", issue: 42 }]);
     expect(pr3(readLedger(dir))).toBe("pending");
+  });
+
+  it("never edits or reuses a named issue that is not this account's open one", () => {
+    const fixed = text.replace(/\| to confirm( *)\|/, "| D7         $1|");
+    const cases: [string, number, { author?: string; state?: string }][] = [
+      ["a recorded issue by another author", 42, { author: "someone-else" }],
+      ["a recorded closed issue", 42, { state: "CLOSED" }],
+      ["a plan-cell issue by another author", 2893, { author: "someone-else" }],
+    ];
+    for (const [what, n, view] of cases) {
+      const first = generate(text, PLAN).ledger;
+      if (n === 42) {
+        first.steps.find((s: { id: string }) => s.id === "pr-3").inputs.issue =
+          42;
+      }
+      const gen = generate(fixed, PLAN, first);
+      const dir = mkdtempSync(path.join(tmpdir(), "plan-check-"));
+      const fake = fakeGh();
+      fake.issues[n] = view;
+      // The search would offer the same issue back; it must not be taken.
+      fake.listed = [
+        {
+          number: n,
+          body: `${rowMarker("0.99.0", n === 42 ? "3" : "C1")}\nx`,
+          author: { login: view.author ?? "me" },
+          state: view.state ?? "OPEN",
+        },
+      ];
+      const res = applyRun(gen, dir, { repo: "o/r", runGh: fake.run });
+      expect(res.failure, what).toBe(null);
+      expect(res.warnings.join(" "), what).toContain(`#${n}`);
+      expect(
+        fake.calls.some((c) => c[1] === "edit" && c[2] === String(n)),
+        what,
+      ).toBe(false);
+      expect(res.reused, what).toEqual([]);
+      const step = readLedger(dir).steps.find(
+        (s: { id: string }) => s.id === (n === 42 ? "pr-3" : "pr-c1"),
+      );
+      expect(step.inputs.issue, what).not.toBe(n);
+      expect(step.inputs.issue, what).toBeGreaterThan(5000);
+    }
+  });
+
+  it("edits a found issue for an unblocked row before it turns pending", () => {
+    const first = generate(text, PLAN).ledger;
+    const fixed = text.replace(/\| to confirm( *)\|/, "| D7         $1|");
+    const gen = generate(fixed, PLAN, first);
+    expect(gen.unblocked).toEqual(["pr-3"]);
+    const dir = mkdtempSync(path.join(tmpdir(), "plan-check-"));
+    const fake = fakeGh();
+    fake.listed = [{ number: 55, body: `${rowMarker("0.99.0", "3")}\nold` }];
+    fake.failEdit = true;
+    const res = applyRun(gen, dir, { repo: "o/r", runGh: fake.run });
+    expect(res.reused).toContainEqual({ step: "pr-3", issue: 55 });
+    expect(res.failure).toContain("issue edit #55");
+    const pr3 = () =>
+      readLedger(dir).steps.find((s: { id: string }) => s.id === "pr-3");
+    expect(pr3().status).toBe("blocked");
+    expect(pr3().inputs.issue).toBe(55);
+    fake.failEdit = false;
+    const again = applyRun(generate(fixed, PLAN, readLedger(dir)), dir, {
+      repo: "o/r",
+      runGh: fake.run,
+    });
+    expect(again.updated).toEqual([{ step: "pr-3", issue: 55 }]);
+    expect(pr3().status).toBe("pending");
   });
 
   it("returns a deferred step to blocked or pending when the row comes back", () => {

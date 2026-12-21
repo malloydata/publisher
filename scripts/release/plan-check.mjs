@@ -741,8 +741,16 @@ function ghLogin(runGh) {
  * running --apply opened. Another author's issue, or a closed one, is never
  * taken as a row's tracking issue, whatever its body says.
  */
-function existingIssues(repo, release, runGh) {
-  const login = ghLogin(runGh);
+export function ownTrackingIssue(issue, login) {
+  return (
+    issue !== null &&
+    typeof issue === "object" &&
+    issue.author?.login === login &&
+    issue.state === "OPEN"
+  );
+}
+
+function existingIssues(repo, release, login, runGh) {
   const out = gh(
     runGh,
     [
@@ -771,28 +779,34 @@ function existingIssues(repo, release, runGh) {
   }
   const found = new Map();
   for (const i of Array.isArray(list) ? list : []) {
-    if (i.author?.login !== login || i.state !== "OPEN") continue;
+    if (!ownTrackingIssue(i, login)) continue;
     const m = /<!-- plan-row: (\S+) (.+?) -->/.exec(i.body ?? "");
     if (m && m[1] === release && !found.has(m[2])) found.set(m[2], i.number);
   }
   return found;
 }
 
-/** Confirm an issue the ledger recorded is still there, before relying on it. */
+/** Read an issue back: its number, state and author. */
 function viewIssue(repo, n, order, runGh) {
   const out = gh(
     runGh,
-    ["issue", "view", String(n), "--repo", repo, "--json", "number,state"],
+    [
+      "issue",
+      "view",
+      String(n),
+      "--repo",
+      repo,
+      "--json",
+      "number,state,author",
+    ],
     `issue view #${n} for ${order}`,
   );
-  let v;
   try {
-    v = JSON.parse(out);
+    const v = JSON.parse(out);
+    return v?.number === n ? v : null;
   } catch {
     throw new PlanError(`gh issue view #${n} gave no JSON`);
   }
-  if (v?.number !== n)
-    throw new PlanError(`gh issue view #${n}: no such issue`);
 }
 
 function ghCreate(repo, item, runGh) {
@@ -830,72 +844,85 @@ function writeLedger(dir, ledger) {
 }
 
 /**
- * Apply a generated run (already validated by generate): write the ledger,
- * then for each row without an issue reuse the one carrying its marker or
- * create one, writing the ledger again after each, so a failure part way
- * leaves every issue made so far recorded. An unblocked row's issue gets its
- * new brief.
+ * Apply a generated run (already validated by generate). Every issue the
+ * ledger or the plan already names is read back first, and kept only when it
+ * is an open issue the running account opened (ownTrackingIssue); one that is
+ * not is never edited or reused, and its row falls back, with a warning, to
+ * the search-or-create path. A row without an issue then takes the open issue
+ * this account opened with its marker, or a new one. The ledger is written
+ * before anything and again after each issue, so a failure part way leaves
+ * every issue made so far recorded. A row this run unblocked stays blocked
+ * until its issue carries the new brief: a new issue does at once, an
+ * existing one once its edit succeeds.
  */
 export function applyRun(gen, dir, { repo, runGh = defaultGh } = {}) {
   const created = [];
   const reused = [];
   const updated = [];
+  const warnings = [];
   const stepOf = (id) => gen.ledger.steps.find((s) => s.id === id);
-  // A step unblocked by this run stays blocked in the ledger until its
-  // issue carries the new brief, so a failed edit is retried on a re-run.
-  const toEdit = gen.items.filter(
-    (it) => it.issue && gen.unblocked.includes(it.step),
-  );
-  for (const it of toEdit) stepOf(it.step).status = "blocked";
+  const unblocked = gen.items.filter((it) => gen.unblocked.includes(it.step));
+  for (const it of unblocked) stepOf(it.step).status = "blocked";
   writeLedger(dir, gen.ledger);
   try {
-    // The ledger's own record comes first: an issue it names is read back,
-    // not searched for, so a re-run never depends on the search index.
+    const login = ghLogin(runGh);
+    // The issues already named come first, read back rather than searched
+    // for, so a re-run never depends on the search index.
     for (const it of gen.items) {
-      if (it.recorded) viewIssue(repo, it.issue, it.order, runGh);
+      if (!it.issue) continue;
+      const v = viewIssue(repo, it.issue, it.order, runGh);
+      if (ownTrackingIssue(v, login)) continue;
+      warnings.push(
+        `#${it.issue} for row ${it.order} is not an open issue opened by ${login}: not edited or reused`,
+      );
+      it.issue = null;
+      stepOf(it.step).inputs.issue = null;
+      writeLedger(dir, gen.ledger);
     }
     const missing = gen.items.filter((it) => !it.issue);
     const found = missing.length
-      ? existingIssues(repo, gen.release, runGh)
+      ? existingIssues(repo, gen.release, login, runGh)
       : new Map();
     for (const it of gen.items) {
-      if (it.issue) {
-        if (toEdit.includes(it)) {
-          gh(
-            runGh,
-            [
-              "issue",
-              "edit",
-              String(it.issue),
-              "--repo",
-              repo,
-              "--body",
-              it.body,
-            ],
-            `issue edit #${it.issue} for ${it.order}`,
-          );
-          updated.push({ step: it.step, issue: it.issue });
-          stepOf(it.step).status = "pending";
-          writeLedger(dir, gen.ledger);
+      let fresh = false;
+      if (!it.issue) {
+        const have = found.get(it.order);
+        if (have) {
+          it.issue = have;
+          reused.push({ step: it.step, issue: have });
+        } else {
+          it.issue = ghCreate(repo, it, runGh);
+          created.push({ step: it.step, issue: it.issue });
+          fresh = true;
         }
-        continue;
+        stepOf(it.step).inputs.issue = it.issue;
+        writeLedger(dir, gen.ledger);
       }
-      const have = found.get(it.order);
-      if (have) {
-        it.issue = have;
-        reused.push({ step: it.step, issue: have });
-      } else {
-        it.issue = ghCreate(repo, it, runGh);
-        created.push({ step: it.step, issue: it.issue });
+      if (!unblocked.includes(it)) continue;
+      if (!fresh) {
+        gh(
+          runGh,
+          [
+            "issue",
+            "edit",
+            String(it.issue),
+            "--repo",
+            repo,
+            "--body",
+            it.body,
+          ],
+          `issue edit #${it.issue} for ${it.order}`,
+        );
+        updated.push({ step: it.step, issue: it.issue });
       }
-      stepOf(it.step).inputs.issue = it.issue;
+      stepOf(it.step).status = "pending";
       writeLedger(dir, gen.ledger);
     }
   } catch (e) {
     if (!(e instanceof PlanError)) throw e;
-    return { created, reused, updated, failure: e.message };
+    return { created, reused, updated, warnings, failure: e.message };
   }
-  return { created, reused, updated, failure: null };
+  return { created, reused, updated, warnings, failure: null };
 }
 
 function shellQuote(s) {
@@ -1000,6 +1027,7 @@ export function main(
         return 0;
       }
       const res = applyRun(gen, dir, { repo: flags.repo, runGh });
+      for (const w of res.warnings ?? []) err(`plan-check: warning: ${w}`);
       for (const c of res.reused) log(`reused #${c.issue} for ${c.step}`);
       for (const c of res.created) log(`created #${c.issue} for ${c.step}`);
       for (const c of res.updated) log(`updated #${c.issue} for ${c.step}`);
