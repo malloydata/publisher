@@ -323,6 +323,10 @@ async function openIn(dir: string): Promise<DuckDBConnection> {
  */
 async function dropUnfinishedStream(dir: string) {
    const connection = await openIn(dir);
+   // Named in a heap snapshot, so a wrapper that is never collected can be
+   // traced to what holds it (droppedWrapperRetainers).
+   (connection as unknown as Record<string, unknown>).retentionProbe =
+      new DroppedWrapperProbe();
    const activeDB = activeDBOf(connection);
    const stream = connection
       .runSQLStream("SELECT i FROM range(10000) t(i)", { rowLimit: 10000 })
@@ -330,6 +334,97 @@ async function dropUnfinishedStream(dir: string) {
    await stream.next();
    await connection.close();
    return { activeDB, wrapper: new WeakRef(connection) };
+}
+
+/** A marker the dropped wrapper holds: its heap snapshot node names it. */
+class DroppedWrapperProbe {}
+
+/**
+ * The shortest chain of references from the heap's roots to each
+ * {@link DroppedWrapperProbe}, read off a heap snapshot: what still holds a
+ * wrapper that should have been collected. Weak edges are left out.
+ */
+function droppedWrapperRetainers(maxDepth = 40): string {
+   const snap = JSON.parse(
+      (
+         Bun as unknown as { generateHeapSnapshot(format: "v8"): string }
+      ).generateHeapSnapshot("v8"),
+   ) as {
+      snapshot: {
+         meta: {
+            node_fields: string[];
+            edge_fields: string[];
+            node_types: [string[]];
+            edge_types: [string[]];
+         };
+      };
+      nodes: number[];
+      edges: number[];
+      strings: string[];
+   };
+   const { meta } = snap.snapshot;
+   const N = meta.node_fields.length;
+   const E = meta.edge_fields.length;
+   const iType = meta.node_fields.indexOf("type");
+   const iName = meta.node_fields.indexOf("name");
+   const iEdges = meta.node_fields.indexOf("edge_count");
+   const eType = meta.edge_fields.indexOf("type");
+   const eName = meta.edge_fields.indexOf("name_or_index");
+   const eTo = meta.edge_fields.indexOf("to_node");
+   const { nodes, edges, strings } = snap;
+   const count = nodes.length / N;
+   const parents: [number, string][][] = Array.from(
+      { length: count },
+      () => [],
+   );
+   let edge = 0;
+   for (let i = 0; i < count; i++) {
+      for (let k = 0; k < nodes[i * N + iEdges]; k++, edge++) {
+         const type = meta.edge_types[0][edges[edge * E + eType]];
+         if (type === "weak") continue;
+         const name =
+            type === "element" || type === "hidden"
+               ? `[${edges[edge * E + eName]}]`
+               : strings[edges[edge * E + eName]];
+         parents[edges[edge * E + eTo] / N].push([i, `${type}:${name}`]);
+      }
+   }
+   const label = (i: number) =>
+      `${meta.node_types[0][nodes[i * N + iType]]}:${strings[nodes[i * N + iName]]}`;
+   const lines: string[] = [];
+   for (let t = 0; t < count; t++) {
+      if (strings[nodes[t * N + iName]] !== "DroppedWrapperProbe") continue;
+      if (meta.node_types[0][nodes[t * N + iType]] !== "object") continue;
+      const prev = new Map<number, [number, string]>();
+      const seen = new Set([t]);
+      let queue = [t];
+      let root = -1;
+      for (let d = 0; d < maxDepth && queue.length > 0 && root < 0; d++) {
+         const next: number[] = [];
+         for (const n of queue) {
+            for (const [p, how] of parents[n]) {
+               if (seen.has(p)) continue;
+               seen.add(p);
+               prev.set(p, [n, how]);
+               if (p === 0) root = p;
+               next.push(p);
+            }
+         }
+         queue = next;
+      }
+      if (root < 0) {
+         lines.push(`${label(t)}: no path to a root within ${maxDepth}`);
+         continue;
+      }
+      const chain: string[] = [];
+      for (let n = root; n !== t; ) {
+         const [child, how] = prev.get(n)!;
+         chain.push(`${label(n)} --${how}-->`);
+         n = child;
+      }
+      lines.push([...chain, label(t)].join("\n   "));
+   }
+   return lines.join("\n") || "no DroppedWrapperProbe in the heap";
 }
 
 /** Count the `closeSync` calls an instance gets, and run them. */
@@ -2745,6 +2840,11 @@ describe("a death is DuckDB's verdict", () => {
          while (closes.calls === 0 && Date.now() < deadline) {
             Bun.gc(true);
             await new Promise((resolve) => setTimeout(resolve, 10));
+         }
+         if (closes.calls === 0) {
+            console.error(
+               `The dropped wrapper was not collected; what holds it:\n${droppedWrapperRetainers()}`,
+            );
          }
          expect(dropped.wrapper.deref()).toBeUndefined();
          expect(closes.calls).toBe(1);
