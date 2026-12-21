@@ -12,7 +12,12 @@
  */
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import { MalloyConfig, PersistSource, Runtime } from "@malloydata/malloy";
+import {
+   InMemoryModelCache,
+   MalloyConfig,
+   PersistSource,
+   Runtime,
+} from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
@@ -205,20 +210,18 @@ async function loadsDuring(
 }
 
 /**
- * The event-loop turns taken before each call of `binder`'s method `name`
- * while `fn` runs, counted by an immediate that queues itself again each
- * turn. Two calls with no turn between them read the same count.
+ * The event-loop turns taken before each call of each of `binder`'s methods
+ * `names` while `fn` runs, counted by an immediate that queues itself again
+ * each turn. Two calls with no turn between them read the same count.
  */
-async function turnsAtEachCall(
+async function turnsAtCalls<N extends string>(
    binder: ExtractBinder,
-   name: string,
+   names: readonly N[],
    fn: () => Promise<unknown>,
-): Promise<number[]> {
-   const original: unknown = Reflect.get(binder, name);
-   if (typeof original !== "function") {
-      throw new Error(`ExtractBinder has no method ${name}`);
-   }
-   const marks: number[] = [];
+): Promise<Record<N, number[]>> {
+   const marks = Object.fromEntries(
+      names.map((n) => [n, [] as number[]]),
+   ) as Record<N, number[]>;
    let turns = 0;
    let counting = true;
    const tick = () => {
@@ -226,15 +229,21 @@ async function turnsAtEachCall(
       if (counting) setImmediate(tick);
    };
    setImmediate(tick);
-   Reflect.set(binder, name, function (this: unknown, ...args: unknown[]) {
-      marks.push(turns);
-      return Reflect.apply(original, this, args);
-   });
+   for (const name of names) {
+      const original: unknown = Reflect.get(binder, name);
+      if (typeof original !== "function") {
+         throw new Error(`ExtractBinder has no method ${name}`);
+      }
+      Reflect.set(binder, name, function (this: unknown, ...args: unknown[]) {
+         marks[name].push(turns);
+         return Reflect.apply(original, this, args);
+      });
+   }
    try {
       await fn();
    } finally {
       counting = false;
-      Reflect.deleteProperty(binder, name);
+      for (const name of names) Reflect.deleteProperty(binder, name);
    }
    return marks;
 }
@@ -348,33 +357,63 @@ describe("a package of many extracts over one large source", () => {
    }, 120_000);
 
    it("hands the event loop a turn between one extract and the next", async () => {
-      /** The turns before each extract's re-root and each extract's build query, on a fresh binding. */
+      /**
+       * The turns before each extract's step, on a fresh binding: its
+       * prediction (its query compiled in the scan), its shape (the re-root's
+       * first compile of it), its re-root and its build query.
+       */
       const marks = async (name: string) => {
          const { binder } = binderOver(name);
-         const scan = await binder.scan();
-         const reroot = await turnsAtEachCall(binder, "copyReroot", () =>
-            binder.rerootedFiles(scan),
+         let scan!: Awaited<ReturnType<ExtractBinder["scan"]>>;
+         const scanned = await turnsAtCalls(
+            binder,
+            ["ownTextModel"],
+            async () => {
+               scan = await binder.scan();
+            },
+         );
+         const rerooted = await turnsAtCalls(
+            binder,
+            ["ownTextModel", "copyReroot"],
+            () => binder.rerootedFiles(scan),
          );
          binder.adopt(scan);
-         const plan = await turnsAtEachCall(binder, "buildSqlOf", () =>
+         const planned = await turnsAtCalls(binder, ["buildSqlOf"], () =>
             binder.planExtracts(),
          );
-         return { reroot, plan };
+         return {
+            predict: scanned.ownTextModel,
+            // The shapes are read, one compile each, before any re-root.
+            shapes: rerooted.ownTextModel.slice(0, FILES * PER_FILE),
+            reroot: rerooted.copyReroot,
+            plan: planned.buildSqlOf,
+         };
       };
+      const steps = ["predict", "shapes", "reroot", "plan"] as const;
       // At 0, every step past the budget yields: every step does.
       const budget = setEventLoopYieldBudgetMsForTesting(0);
       try {
          const yielding = await marks("turns");
-         expect(yielding.reroot).toHaveLength(FILES * PER_FILE);
-         expect(yielding.plan).toHaveLength(FILES * PER_FILE);
-         expect(turnBetweenEach(yielding.reroot)).toBe(true);
-         expect(turnBetweenEach(yielding.plan)).toBe(true);
+         for (const step of steps) {
+            expect([step, yielding[step].length]).toEqual([
+               step,
+               FILES * PER_FILE,
+            ]);
+            expect([step, turnBetweenEach(yielding[step])]).toEqual([
+               step,
+               true,
+            ]);
+         }
          // Never yielding, consecutive extracts run in one turn: no other
          // await in these loops is what gave the turns above.
          setEventLoopYieldBudgetMsForTesting(Infinity);
          const holding = await marks("no_turns");
-         expect(turnBetweenEach(holding.reroot)).toBe(false);
-         expect(turnBetweenEach(holding.plan)).toBe(false);
+         for (const step of steps) {
+            expect([step, turnBetweenEach(holding[step])]).toEqual([
+               step,
+               false,
+            ]);
+         }
       } finally {
          setEventLoopYieldBudgetMsForTesting(budget);
       }
@@ -448,52 +487,87 @@ describe("a load's describes of many extracts at once", () => {
       }
    }, 120_000);
 
-   it("over different definitions, start each translation of them on a turn of its own", async () => {
-      // Four extracts, each over a source of its own, so each describe would
-      // translate different definitions: their checks pass together and the
-      // translations would run back to back.
-      const files: Record<string, string> = {};
-      for (let k = 0; k < 4; k++) {
-         files[`own_${k}.malloy`] = [
-            "##! experimental.persistence",
-            `source: base_${k} is pg.table('main.src') extend {`,
-            `  dimension: label_${k} is concat(name, '${k}')`,
-            "}",
-            `#(extract) into="credible.own_${k}"`,
-            `source: own_${k} is base_${k} -> { select: id, label_${k} }`,
-            "",
-         ].join("\n");
-      }
-      const binder = binderWith("describe_definitions", files, {
-         ...env,
-         describe: async () => ({ columns: [], notices: [], findings: [] }),
-      });
-      const marks: number[] = [];
-      let turns = 0;
-      let counting = true;
-      const tick = () => {
-         turns++;
-         if (counting) setImmediate(tick);
+   it("over different definitions, check the budget before each translation of them starts", async () => {
+      /**
+       * The turn the describe pass's translations began and the turns each
+       * translation of the four sources' definitions started.
+       */
+      const starts = async (name: string) => {
+         // Four extracts, each over a source of its own: four definitions.
+         const files: Record<string, string> = {};
+         for (let k = 0; k < 4; k++) {
+            files[`own_${k}.malloy`] = [
+               "##! experimental.persistence",
+               `source: base_${k} is pg.table('main.src') extend {`,
+               `  dimension: label_${k} is concat(name, '${k}')`,
+               "}",
+               `#(extract) into="credible.own_${k}"`,
+               `source: own_${k} is base_${k} -> { select: id, label_${k} }`,
+               "",
+            ].join("\n");
+         }
+         const binder = binderWith(name, files, {
+            ...env,
+            describe: async () => ({ columns: [], notices: [], findings: [] }),
+         });
+         const marks: number[] = [];
+         let began: number | undefined;
+         let turns = 0;
+         let counting = true;
+         const tick = () => {
+            turns++;
+            if (counting) setImmediate(tick);
+         };
+         setImmediate(tick);
+         const translate: unknown = Reflect.get(
+            binder,
+            "translateSharedDefinitions",
+         );
+         if (typeof translate !== "function") {
+            throw new Error(
+               "ExtractBinder has no method translateSharedDefinitions",
+            );
+         }
+         Reflect.set(
+            binder,
+            "translateSharedDefinitions",
+            function (this: unknown, ...args: unknown[]) {
+               began ??= turns;
+               return Reflect.apply(translate, this, args);
+            },
+         );
+         const original = Runtime.prototype.loadModel;
+         Runtime.prototype.loadModel = function (
+            this: Runtime,
+            ...args: Parameters<Runtime["loadModel"]>
+         ) {
+            if (String(args[0]).includes("source: base_")) marks.push(turns);
+            return original.apply(this, args);
+         };
+         try {
+            await binder.scan().catch(() => undefined);
+         } finally {
+            Runtime.prototype.loadModel = original;
+            counting = false;
+         }
+         return { began: began ?? -1, marks };
       };
-      setImmediate(tick);
-      const original = Runtime.prototype.loadModel;
-      Runtime.prototype.loadModel = function (
-         this: Runtime,
-         ...args: Parameters<Runtime["loadModel"]>
-      ) {
-         if (String(args[0]).includes("source: base_")) marks.push(turns);
-         return original.apply(this, args);
-      };
+      // At 0, every check yields: no translation starts in the turn the
+      // describe pass began.
       const budget = setEventLoopYieldBudgetMsForTesting(0);
       try {
-         await binder.scan().catch(() => undefined);
+         const yielding = await starts("describe_definitions");
+         expect(yielding.marks).toHaveLength(4);
+         expect(yielding.marks.every((m) => m > yielding.began)).toBe(true);
+         // Never yielding, the first starts in that very turn: the turn above
+         // came from the check.
+         setEventLoopYieldBudgetMsForTesting(Infinity);
+         const holding = await starts("describe_definitions_held");
+         expect(holding.marks).toHaveLength(4);
+         expect(holding.marks[0]).toBe(holding.began);
       } finally {
-         Runtime.prototype.loadModel = original;
          setEventLoopYieldBudgetMsForTesting(budget);
-         counting = false;
       }
-      expect(marks.length).toBe(4);
-      expect(turnBetweenEach(marks)).toBe(true);
    }, 120_000);
 });
 
@@ -589,6 +663,58 @@ describe("a load's describes of extracts over different origin tables", () => {
       }
       expect(most).toBeGreaterThan(1);
    }, 120_000);
+
+   it("overlap the schema reads of sources named in their definitions, as many as describe at once", async () => {
+      // Each extract's definitions name its own source over a table of its
+      // own, so the describe pass's translations of them read the tables'
+      // schemas: translations made one at a time would read them one at a time.
+      const TABLES = 6;
+      const lines = ["##! experimental.persistence"];
+      for (let t = 0; t < TABLES; t++) {
+         await origin.runSQL(
+            `CREATE OR REPLACE TABLE near_${t} AS SELECT 1::BIGINT AS id`,
+         );
+         lines.push(
+            `source: near_src_${t} is pg.table('main.near_${t}') extend { dimension: tag_${t} is id + ${t} }`,
+         );
+         lines.push(`#(extract) into="credible.near_${t}"`);
+         lines.push(
+            `source: near_${t} is near_src_${t} -> { select: id, tag_${t} }`,
+         );
+      }
+      const binder = binderWith(
+         "describe_definitions_overlap",
+         { "m.malloy": lines.join("\n") + "\n" },
+         {
+            ...env,
+            describe: async () => ({ columns: [], notices: [], findings: [] }),
+         },
+      );
+      const read = origin.fetchTableSchema.bind(origin);
+      let inFlight = 0;
+      let most = 0;
+      let overlapped!: () => void;
+      const second = new Promise<void>((resolve) => (overlapped = resolve));
+      origin.fetchTableSchema = async (...args) => {
+         most = Math.max(most, ++inFlight);
+         if (inFlight > 1) overlapped();
+         try {
+            await Promise.race([
+               second,
+               new Promise((resolve) => setTimeout(resolve, 2_000)),
+            ]);
+            return await read(...args);
+         } finally {
+            inFlight--;
+         }
+      };
+      try {
+         await binder.scan().catch(() => undefined);
+      } finally {
+         Reflect.deleteProperty(origin, "fetchTableSchema");
+      }
+      expect(most).toBeGreaterThan(1);
+   }, 120_000);
 });
 
 describe("an extract query that reads its own target, as a load binds it", () => {
@@ -656,9 +782,113 @@ query: c_extract is s -> { select: * }
    }, 30_000);
 });
 
+describe("declaring files compiled as written over one shared import", () => {
+   /**
+    * Extracts on plain sources, each in a file of its own that imports one
+    * shared source rooted on a query, which the scan roots each in its file
+    * compiled as written and copies as a query.
+    */
+   function sharedImportBinder(name: string): ExtractBinder {
+      const files: Record<string, string> = {
+         "shared.malloy": [
+            "query: shared_rows is pg.table('main.src') -> { select: id, name }",
+            "source: shared_base is shared_rows extend { dimension: tag is concat(name, 'x') }",
+            "",
+         ].join("\n"),
+      };
+      for (let k = 0; k < 3; k++) {
+         files[`plain_${k}.malloy`] = [
+            "##! experimental.persistence",
+            'import "shared.malloy"',
+            `#(extract) into="credible.plain_${k}"`,
+            `source: plain_${k} is shared_base extend { dimension: tag_${k} is concat(tag, '${k}') }`,
+            "",
+         ].join("\n");
+      }
+      return binderWith(name, files);
+   }
+
+   /** The import's translations kept in, and read from, Malloy's model cache while `fn` runs. */
+   async function importCacheUse(fn: () => Promise<unknown>) {
+      const use = { kept: 0, reused: 0 };
+      const cache = InMemoryModelCache.prototype;
+      const { getModel, setModel } = cache;
+      cache.setModel = async function (this: InMemoryModelCache, ...args) {
+         if (String(args[0]).endsWith("/shared.malloy")) use.kept++;
+         return setModel.apply(this, args);
+      };
+      cache.getModel = async function (this: InMemoryModelCache, ...args) {
+         const model = await getModel.apply(this, args);
+         if (model && String(args[0]).endsWith("/shared.malloy")) use.reused++;
+         return model;
+      };
+      try {
+         await fn();
+      } finally {
+         cache.setModel = setModel;
+         cache.getModel = getModel;
+      }
+      return use;
+   }
+
+   it("translates the import once for the scan's source roots, and once for the re-root's outputs", async () => {
+      const binder = sharedImportBinder("shared_import");
+      let scan!: Awaited<ReturnType<ExtractBinder["scan"]>>;
+      // The scan roots each plain source in its file compiled as written.
+      const scanned = await importCacheUse(async () => {
+         scan = await binder.scan();
+      });
+      expect(scanned).toEqual({ kept: 1, reused: 2 });
+      // The re-root reads each extract's outputs from its file compiled as written.
+      const rerooted = await importCacheUse(() => binder.rerootedFiles(scan));
+      expect(rerooted).toEqual({ kept: 1, reused: 2 });
+   }, 120_000);
+
+   it("checks the budget before compiling each declaring file for its source roots", async () => {
+      /** The turns before each declaring file's compile as written in the scan. */
+      const marks = async (name: string) => {
+         const binder = sharedImportBinder(name);
+         const marked: number[] = [];
+         let turns = 0;
+         let counting = true;
+         const tick = () => {
+            turns++;
+            if (counting) setImmediate(tick);
+         };
+         setImmediate(tick);
+         const original = Runtime.prototype.loadModel;
+         Runtime.prototype.loadModel = function (
+            this: Runtime,
+            ...args: Parameters<Runtime["loadModel"]>
+         ) {
+            if (args[0] instanceof URL) marked.push(turns);
+            return original.apply(this, args);
+         };
+         try {
+            await binder.scan();
+         } finally {
+            Runtime.prototype.loadModel = original;
+            counting = false;
+         }
+         return marked;
+      };
+      const budget = setEventLoopYieldBudgetMsForTesting(0);
+      try {
+         const yielding = await marks("roots_turns");
+         expect(yielding).toHaveLength(3);
+         expect(turnBetweenEach(yielding)).toBe(true);
+         setEventLoopYieldBudgetMsForTesting(Infinity);
+         expect(turnBetweenEach(await marks("roots_no_turns"))).toBe(false);
+      } finally {
+         setEventLoopYieldBudgetMsForTesting(budget);
+      }
+   }, 120_000);
+});
+
 describe("a declaring file that imports a link leading out of the package", () => {
    it("is not compiled as written through the link: nothing is read from where it leads", async () => {
-      const outside = fs.mkdtempSync(path.join(os.tmpdir(), "outside-"));
+      // Beside the package, under the spec's own directory, which afterAll removes.
+      const outside = fs.mkdtempSync(path.join(tmp, "outside-"));
       fs.writeFileSync(
          path.join(outside, "elsewhere.malloy"),
          "source: elsewhere is pg.table('main.src')\n",

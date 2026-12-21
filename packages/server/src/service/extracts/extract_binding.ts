@@ -3405,12 +3405,16 @@ export class ExtractBinder {
     * (`compileQuery`): extracts over one source share everything before that
     * statement, so it is translated once and each extract's query extends it.
     * Extending a model with a statement compiles the same model as translating
-    * the text with the statement in place.
+    * the text with the statement in place. Under a prediction, never a shared
+    * translation still running ({@link predictionModel}): waiting on one that
+    * waits on this prediction would never settle, where a compile of its own
+    * fails "reads its own target".
     */
    private ownTextModel(
       d: Pick<ExtractDeclaration, "compileText" | "compileQuery">,
       scan: ExtractScan,
    ): ModelMaterializer {
+      if (predictingNow.getStore()) return this.predictionModel(d, scan);
       const split = ownTextParts(d);
       return keptModel(this.translationsOf(scan).ownText, d.compileText, () =>
          split
@@ -3959,16 +3963,23 @@ export class ExtractBinder {
 
    /**
     * Translates each set of definitions `declarations` (by default all of
-    * `scan`'s) share, one at a time, outside every prediction, and with a
-    * turn of the event loop between them: before the targets' predictions run,
-    * so a target those definitions read is predicted within its own set, where
-    * a cycle is refused as before, and the predictions after it extend a
-    * finished translation ({@link predictionModel}); and before the describes
+    * `scan`'s) share, outside every prediction, each after a check of the
+    * event loop's budget: before the targets' predictions run, so a target
+    * those definitions read is predicted within its own set, where a cycle is
+    * refused as before, and the predictions after it extend a finished
+    * translation ({@link predictionModel}); and before the describes
     * ({@link describeEach}), so each of their compiles extends one.
+    *
+    * One set at a time unless `concurrency` says more: a set may read an
+    * extract's target, and two predictions started from translations running
+    * at once could each wait on the other. Sets that read no extract
+    * connection start no prediction, so they may run together, and their
+    * origin schema reads overlap.
     */
    private async translateSharedDefinitions(
       scan: ExtractScan,
       declarations: readonly ExtractDeclaration[] = scan.declarations,
+      concurrency = 1,
    ): Promise<void> {
       const shared = new Set<string>();
       for (const d of declarations) {
@@ -3976,12 +3987,15 @@ export class ExtractBinder {
          if (parts) shared.add(parts.definitions);
       }
       const yielder = createEventLoopYielder();
-      for (const definitions of shared) {
-         await yielder.maybeYield();
-         await this.sharedDefinitions(definitions, scan)
-            .getModel()
-            .catch(() => undefined);
-      }
+      await runBounded(
+         [...shared].map((definitions) => async () => {
+            await yielder.maybeYield();
+            await this.sharedDefinitions(definitions, scan)
+               .getModel()
+               .catch(() => undefined);
+         }),
+         concurrency,
+      );
    }
 
    /**
@@ -4031,7 +4045,8 @@ export class ExtractBinder {
                ].sort(),
             };
          },
-         // Each file compiled as written, over the package's own connections.
+         // Each file compiled as written, over the package's own connections,
+         // with a check of the event loop's budget before each.
          sourceRoots: async (files, read) => {
             const runtime = new Runtime({
                urlReader: {
@@ -4064,6 +4079,9 @@ export class ExtractBinder {
                      }
                   },
                },
+               // The files cannot change within the call, so an import
+               // translated for one declaring file serves every other.
+               cacheManager: new CacheManager(new InMemoryModelCache()),
             });
             const out = new Map<
                string,
@@ -4074,7 +4092,9 @@ export class ExtractBinder {
             >();
             /** The origin reads the current file's compile could not make. */
             let reads: OriginReads = { unreachable: [], incompatible: [] };
+            const yielder = createEventLoopYielder();
             for (const file of files) {
+               await yielder.maybeYield();
                reads = { unreachable: [], incompatible: [] };
                try {
                   const model = await runtime
@@ -4243,10 +4263,10 @@ export class ExtractBinder {
    ): Promise<(GeneratedDescription | undefined)[]> {
       // Each describe compiles its query on this thread first, extending the
       // definitions it shares. Those are translated before any describe
-      // starts, one set at a time: concurrent describes over different
-      // definitions would otherwise each start a translation of their own
-      // right after their budget checks, back to back. A described extract
-      // reads no extract connection (describeAtOrigin skips one that does), so
+      // starts, as many sets at once as describe at once, each after a check
+      // of the budget: a set that names its source reads that table's schema
+      // from the origin, and those reads overlap. A described extract reads
+      // no extract connection (describeAtOrigin skips one that does), so
       // translating its definitions starts no prediction. Each describe then
       // checks the budget before its compile, and the compiles overlap, as the
       // schema reads in them should.
@@ -4257,6 +4277,7 @@ export class ExtractBinder {
                  (d) => !d.readsConnections.some((c) => into.has(c)),
               )
             : [],
+         LOAD_DESCRIBE_CONCURRENCY,
       );
       const yielder = createEventLoopYielder();
       return runBounded(
@@ -5250,14 +5271,9 @@ export class ExtractBinder {
       d: ExtractDeclaration,
       scan: ExtractScan,
    ): Promise<CompiledExtractQuery> {
-      // Under a prediction, never waiting on a shared translation still
-      // running ({@link predictionModel}): waiting on one that waits on this
-      // prediction would never settle, where a compile of its own fails
-      // "reads its own target".
-      const model = predictingNow.getStore()
-         ? this.predictionModel(d, scan)
-         : this.ownTextModel(d, scan);
-      const query = model.loadQueryByName(d.compileQueryName);
+      const query = this.ownTextModel(d, scan).loadQueryByName(
+         d.compileQueryName,
+      );
       // The extract's build query: an author declaration, no caller.
       const prepared = await buildPrepared(declaredBuild(query));
       const runTargetSource = await runTargetSourceOf(query);
