@@ -65,8 +65,16 @@ larger ones.
 - 2026-12-20: Red first for `fix:` PRs: the reviewer runs the new test at the base and sees it fail
   before reviewing the fix.
 - 2026-12-20: One shared verdict ladder for reviews, the landing report and the agents.
-- 2026-12-20: One batch rule: a human reads only the flagged sections, once, at release; a patch
-  with nothing flagged releases without a read.
+- 2026-12-21 (Kyle): the landing report keeps exit codes 1 (gaps), 3 (flagged) and 0 (nothing
+  flagged), the messages "landing blocked", "flagged for the maintainer" and "nothing flagged",
+  and the `anyFlagged` key; the "maintainer read required" wording is dropped.
+- 2026-12-21 (Kyle): review and security-review markers count only from members with write access
+  to the repository (with the agent Apps off).
+- 2026-12-21 (Kyle): `landing-report.mjs`, `sync-release-branch.mjs` and
+  `renumber-migrations.mjs` are security paths.
+- 2026-12-20: One batch rule: a human reads only the flagged sections, once, at release; the
+  maintainer's read of a patch's landing report is recorded either way, and with nothing flagged it
+  covers no flagged section.
 - 2026-12-20, improvement 14: the mechanical agents (watchers, rebases, ledger steps, doc moves)
   run on Sonnet 5.5; code, review and design stay on Opus.
 - 2026-12-20, improvement 5: `main` is merged into each open release branch after each patch; the

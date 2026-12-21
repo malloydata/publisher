@@ -11,7 +11,7 @@
 //
 //   ledger.mjs claim <step> --by <name> [<dir>] [--now <ISO time>]
 //   ledger.mjs done <step> [--pr N] [--merge <sha>] [--commit <sha>] [--evidence <text>]... [<dir>]
-//   ledger.mjs route-out <issue> --to <version> --why <text> [<dir>]
+//   ledger.mjs route-out <issue> --to <version|backlog> --why <text> [<dir>]
 //   ledger.mjs except [<dir>] --issue N --pr N --approved-by <login> --what <text>
 //              --consumer-row <text> --add <surface>:<id> [--add ...]
 //   ledger.mjs run [<dir>] --pr N --kind <kind> --model <id> [--step <step>]
@@ -38,12 +38,15 @@
 //
 // The schema is the release-run skill's shape plus, per step, `regressionTest`
 // and `rolloutCheck` (required on a patch's `fix-` steps), and per release
-// `patchGates` (required on a patch), `namedExceptions` and `routedOut`.
+// `patchGates` (required on a patch), `namedExceptions`, `routedOut` (to a
+// version or "backlog") and `waivers` (a process rule set aside, by whom).
 // `caps.fixes` (required on a patch) counts a patch's user-visible `fix-` steps; a step with
 // `"userVisible": false` is behaviour-preserving work (refactor, dead code,
 // tests, docs) that rides without a slot, and once done it must record a
 // patch-gate pass in its evidence (patchGatePassed).
-// A claim's lease is two hours (LEASE_MS), renewed while the step is worked.
+// A done `gates-on-main` step records the commit the gates passed on in
+// `outputs.commit`. A claim's lease is two hours (LEASE_MS), renewed while the
+// step is worked.
 
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -66,6 +69,7 @@ const RELEASE_KEYS = {
   namedExceptions: "optional",
   routedOut: "optional",
   runs: "optional",
+  waivers: "optional",
   steps: "required",
 };
 const STEP_KEYS = {
@@ -123,6 +127,25 @@ const RUN_KEYS = [
 ];
 /** A patch-gate id: `<surface>:<item>`, the surface one the gate reports. */
 const SURFACE_NAMES = SURFACES.map(([name]) => name);
+const WAIVER_KEYS = ["rule", "why", "approvedBy", "date"];
+/** Where a fix routed out of a release goes: another release, or the backlog. */
+export const BACKLOG = "backlog";
+const isRouteTarget = (v) => v === BACKLOG || VERSION.test(String(v));
+/** The step whose done record names the commit the release gates passed on. */
+export const GATES_STEP = "gates-on-main";
+/**
+ * A patch's last step: main merged into the running minor's release branch
+ * through a PR (scripts/release/sync-release-branch.mjs). Done, it records
+ * that PR's number.
+ */
+export const SYNC_STEP = "sync-release-branch";
+/** A commit a ledger names for good: a full SHA, or one of at least 10 characters. */
+const RECORDED_SHA = /^[0-9a-f]{10,64}$/i;
+/** A calendar date written YYYY-MM-DD, one that exists (not 2026-02-31). */
+const isDate = (v) =>
+  /^\d{4}-\d{2}-\d{2}$/.test(String(v)) &&
+  !Number.isNaN(Date.parse(v)) &&
+  new Date(v).toISOString().slice(0, 10) === v;
 
 const VERSION = /^\d+\.\d+\.\d+$/;
 const ISO =
@@ -241,7 +264,9 @@ export function validate(ledger, { now = new Date() } = {}) {
           if (!ROUTED_KEYS.includes(k)) bad(`${at}: unknown key "${k}"`);
         }
         if (!isIssue(r.issue)) bad(`${at}.issue must be an issue number`);
-        if (!VERSION.test(String(r.to))) bad(`${at}.to must be a version`);
+        if (!isRouteTarget(r.to)) {
+          bad(`${at}.to must be a version or "${BACKLOG}"`);
+        }
         if (!isText(r.why)) bad(`${at}.why must be text`);
       }
     }
@@ -284,6 +309,28 @@ export function validate(ledger, { now = new Date() } = {}) {
           if (k in r && !(Number.isInteger(r[k]) && r[k] >= 0)) {
             bad(`${at}.${k} must be a whole number of at least 0`);
           }
+        }
+      }
+    }
+  }
+
+  if ("waivers" in ledger) {
+    if (!Array.isArray(ledger.waivers)) bad("waivers must be a list");
+    else {
+      for (const [i, w] of ledger.waivers.entries()) {
+        const at = `waivers[${i}]`;
+        if (!isObject(w)) {
+          bad(`${at} must be an object`);
+          continue;
+        }
+        for (const k of Object.keys(w)) {
+          if (!WAIVER_KEYS.includes(k)) bad(`${at}: unknown key "${k}"`);
+        }
+        for (const k of ["rule", "why", "approvedBy"]) {
+          if (!isText(w[k])) bad(`${at}.${k} must be text`);
+        }
+        if (!isDate(w.date)) {
+          bad(`${at}.date must be a date such as 2026-12-20`);
         }
       }
     }
@@ -348,6 +395,24 @@ export function validate(ledger, { now = new Date() } = {}) {
     }
     if ("crossPlatform" in s && typeof s.crossPlatform !== "boolean") {
       bad(`${at}.crossPlatform must be true or false`);
+    }
+    if (
+      s.id === GATES_STEP &&
+      s.status === "done" &&
+      !RECORDED_SHA.test(String(s.outputs?.commit ?? ""))
+    ) {
+      bad(
+        `${at} is done but records no outputs.commit: name the commit the gates passed on (a full SHA, or at least 10 characters)`,
+      );
+    }
+    if (
+      s.id === SYNC_STEP &&
+      s.status === "done" &&
+      !(Number.isInteger(s.outputs?.pr) && s.outputs.pr > 0)
+    ) {
+      bad(
+        `${at} is done but records no outputs.pr: name the PR that merges main into the release branch`,
+      );
     }
     if ("status" in s && !STATUSES.includes(s.status)) {
       bad(`${at}.status "${s.status}" is not one of ${STATUSES.join(", ")}`);
@@ -506,6 +571,14 @@ export function summary(ledger) {
       out.push(`- #${r.issue} to ${r.to}: ${stop(r.why)}`);
     }
   }
+  if (ledger.waivers?.length) {
+    out.push("", "## Waivers", "");
+    for (const w of ledger.waivers) {
+      out.push(
+        `- ${w.rule}: waived, ${stop(w.why)} Approved by ${w.approvedBy} on ${w.date}.`,
+      );
+    }
+  }
   out.push(
     "",
     "## Steps",
@@ -627,8 +700,10 @@ export function routeOut(ledger, issue, { to, why }) {
   if (!/^\d+$/.test(String(issue)) || Number(issue) < 1) {
     throw new LedgerError(`${issue} is not an issue number`);
   }
-  if (!VERSION.test(String(to))) {
-    throw new LedgerError("route-out needs --to <version>, such as 0.29.0");
+  if (!isRouteTarget(to)) {
+    throw new LedgerError(
+      `route-out needs --to <version>, such as 0.29.0, or --to ${BACKLOG}`,
+    );
   }
   if (!isText(why)) throw new LedgerError("route-out needs --why <text>");
   if (to === ledger.release) {
@@ -1049,7 +1124,7 @@ function main(argv) {
       "usage: ledger.mjs validate|summary [<ledger.json or dir>] [--now <ISO>] [--check]\n" +
         "       ledger.mjs claim <step> --by <name> [<dir>]\n" +
         "       ledger.mjs done <step> [--pr N] [--merge <sha>] [--commit <sha>] [--evidence <text>] [<dir>]\n" +
-        "       ledger.mjs route-out <issue> --to <version> --why <text> [<dir>]\n" +
+        "       ledger.mjs route-out <issue> --to <version|backlog> --why <text> [<dir>]\n" +
         "       ledger.mjs except [<dir>] --issue N --pr N --approved-by <login> --what <text> --consumer-row <text> --add <surface>:<id>...\n" +
         "       ledger.mjs run [<dir>] --pr N --kind <kind> --model <id> [--step <step>] [--usage-from <transcript.jsonl>]\n" +
         "       ledger.mjs cost [<ledger.json or dir>] [--prices <prices.json>]",

@@ -69,7 +69,7 @@ lines of the chain above; run those. It never commits or pushes itself:
 node scripts/release/ledger.mjs claim <step> --by <run id> "$L"
 node scripts/release/ledger.mjs done <step> [--by <run id>] [--pr N] [--merge <sha>] [--commit <sha>] \
   [--evidence <text>]... "$L"
-node scripts/release/ledger.mjs route-out <issue> --to <version> --why <text> "$L"
+node scripts/release/ledger.mjs route-out <issue> --to <version|backlog> --why <text> "$L"
 node scripts/release/ledger.mjs except "$L" --issue N --pr N --approved-by <login> --what <text> \
   --consumer-row <text> --add <surface>:<id> [--add ...]
 node scripts/release/ledger.mjs run "$L" --pr N --kind <kind> --model <model id> [--step <step>] \
@@ -81,7 +81,8 @@ node scripts/release/ledger.mjs cost "$L" [--prices <prices.json>]
   claimant runs it again to renew. A live claim by another run is refused.
 - `done` sets `done`, clears the claim (a live claim by another run needs `--by <that run>`), records `--pr`, `--merge` and `--commit` as the step's
   `outputs.pr`, `outputs.mergeCommit` and `outputs.commit`, and appends each `--evidence` text.
-  Use the hand-edit only for `blocked` and `failed`.
+  Use the hand-edit only for `blocked` and `failed`. `done gates-on-main` needs `--commit` with
+  the commit the gates passed on (a full SHA, or at least 10 characters).
 - `route-out` appends to `routedOut`; it does not touch the fix's steps.
 - `except` records a named exception when the maintainer approves it, not at release: each
   `--add` is a patch-gate id (`<surface>:<item>`, as `patch-gate.mjs` prints it), and an id
@@ -159,11 +160,25 @@ Its files and lease are set in the process doc's
   patch gate is never marked this way: it is routed out.
 - `namedExceptions` lists each fix the maintainer let past a patch gate, with its `adds` list and
   its `consumerRow`; it is `[]` when there are none. `routedOut` lists each fix moved to another
-  release, and why; it is present only when a fix was routed out.
+  release, or to `"backlog"` when no release is chosen yet, and why; it is present only when a fix
+  was routed out.
+- `waivers` lists each process rule the maintainer set aside for this release, such as the
+  two-business-hour announcement window:
+  `{ "rule": "...", "why": "...", "approvedBy": "maintainer", "date": "2026-12-20" }`. It is
+  present only when a rule was waived, and `SUMMARY.md` lists it.
 - A patch ledger's `gates-on-main` step records the commit the gates passed on, as
-  `"outputs": { "commit": "<full sha>" }`, and its `release` step depends on it. The release is that
+  `"outputs": { "commit": "<full sha>" }` (`ledger.mjs validate` refuses a done one without a
+  commit of at least 10 characters), and its `release` step depends on it. The release is that
   commit, not the newest marked one. A patch releases when its gates are green on the pinned commit, the maintainer read is recorded, and the release is announced on #2227. Then a repository admin lifts `hold-release` and dispatches `release.yml` with `task=release` and `commit=<that sha>`, with no waiting window; the hold goes back on as soon as the release is confirmed. `release.yml` has no schedule, so nothing releases without that dispatch. The plan refuses a commit off `main`'s line since the
   last release or without the three gate marks. Later merges ride the next patch or minor.
+- Before the maintainer's read of a patch, `landing-report.mjs --patch <version> <prev-tag>..<sha>`
+  runs on the pinned commit: exit 1 lists gaps to close, exit 3 what the read covers, exit 0 that
+  nothing is flagged. Record its output link in the `gates-on-main` step's evidence.
+- A patch ledger ends with a `sync-release-branch` step when a minor's release branch is open,
+  depending on the patch's last confirm step:
+  `{ "id": "sync-release-branch", "dependsOn": ["release"], "inputs": { "minor": "0.30" }, "doneCheck": "PR merging main into release/0.30 open; clean, or its resolutions reviewed", ... }`.
+  It runs `sync-release-branch.mjs <minor>` and is done with `--pr <n>`; `ledger.mjs validate`
+  refuses a done one without `outputs.pr`.
 - A minor's ledger has the same step shape. At the top level it has `plan` naming
   `docs/plans/<minor>-plan.md` and CI-minute and concurrent-agent caps, in place of `previous` and
   `patchGates`. Its `train` field belongs to the retired merge train (0.28.0) and is left out from
@@ -230,7 +245,8 @@ job over those files and the open gaps list, then record it with `--record <area
   turned it green first. It never reverts a red it cannot bound (a platform failure the earlier
   merges never ran): it opens a `branch-fix` issue and exits 1, as at the 3-hour backstop; then ask
   the maintainer (docs/release-process.md, "The branch watcher").
-- A patch lands on `main`: sync `main` into each open release branch, as a PR from a
+- A patch lands on `main`: sync `main` into each open release branch with the patch's
+  `sync-release-branch` step (`scripts/release/sync-release-branch.mjs <minor>`), a PR from a
   `sync/<minor>-<first 10 of main's sha>` branch whose head merges that commit into the branch
   (conflicts resolved there), merged with `merge-when-green.mjs --base release/<minor>`, which makes
   it a merge commit when the head has that shape. Its review covers the difference from a clean merge
