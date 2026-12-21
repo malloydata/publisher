@@ -246,3 +246,42 @@ describe("the -dlt image's release path", () => {
     );
   });
 });
+
+describe("docker-image.yml keeps a target's image apart from the plain one", () => {
+  // Both variants are signed by this one workflow, so verify-image.sh cannot tell them apart: only
+  // the build and the digests they hand the merge job keep the -dlt image from being the plain one.
+  type Step = {
+    id?: string;
+    name?: string;
+    with?: Record<string, string>;
+  };
+  const image = Bun.YAML.parse(
+    readFileSync(
+      path.join(import.meta.dir, "../../.github/workflows/docker-image.yml"),
+      "utf8",
+    ),
+  ) as { jobs: Record<string, { steps: Step[] }> };
+  const step = (job: string, name: string) =>
+    image.jobs[job].steps.find((s) => s.name === name || s.id === name)!.with!;
+
+  it("names a platform's digest artifact for its variant", () => {
+    expect(step("build", "Upload digest").name).toContain("${{ env.VARIANT }}");
+  });
+
+  it("merges only its own variant's digests", () => {
+    expect(step("merge", "Download digests").pattern).toBe(
+      "digests-${{ inputs.target || 'final' }}-*",
+    );
+  });
+
+  it("builds the target it is given", () => {
+    expect(step("build", "build").target).toBe("${{ inputs.target }}");
+  });
+
+  it("keeps a separate build cache per target", () => {
+    const build = step("build", "build");
+    for (const ref of [build["cache-from"], build["cache-to"]]) {
+      expect(ref).toContain("inputs.target");
+    }
+  });
+});

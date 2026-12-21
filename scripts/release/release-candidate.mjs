@@ -53,7 +53,8 @@
 // `computed_version` (the version an override replaced, or empty), and for a
 // resume `digest` (the staged image), `dlt_digest` (the staged -dlt image;
 // empty for a release from before it) and `draft_id`; and `dlt_image`, whether
-// the commit has the -dlt image to stage.
+// there is a -dlt image to stage and tag: for a fresh plan, whether its commit
+// has one; for a resume, whether its record names one.
 
 import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
@@ -67,7 +68,7 @@ import {
   RELEASE_BOT,
   shippedOf,
 } from "./draft.mjs";
-import { lastRelease, releaseTags } from "./git.mjs";
+import { hasDltImage, lastRelease, releaseTags } from "./git.mjs";
 import { repo, request } from "./github.mjs";
 import {
   nextRelease,
@@ -219,33 +220,6 @@ function summarize(text) {
 
 function git(...args) {
   return execFileSync("git", args, { encoding: "utf8" }).trim();
-}
-
-/** The file whose presence in a commit means that commit has the -dlt image's Dockerfile target. */
-const DLT_IMAGE_FILE = "docker/dlt/publisher-dlt-supervisor";
-
-// Removable, with `dlt_image` and its release.yml branches, once a release carrying the image is tagged: no plan or resume reaches an older commit then.
-/**
- * Whether `sha` contains the -dlt image. A release stages that image only for
- * a commit that does: the workflow runs from main, but the image builds from
- * the commit, and an older one has no target to build. A sha that is not a
- * commit here throws, so a shallow clone cannot read as "no image".
- */
-export function hasDltImage(
-  sha,
-  run = (...args) => execFileSync("git", args, { stdio: "ignore" }),
-) {
-  try {
-    run("cat-file", "-e", `${sha}^{commit}`);
-  } catch {
-    throw new Error(`${sha} is not a commit in this checkout`);
-  }
-  try {
-    run("cat-file", "-e", `${sha}:${DLT_IMAGE_FILE}`);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 function option(name) {
@@ -401,7 +375,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       tags: record.tags.join(","),
       digest: record.digest,
       dlt_digest: record.dltDigest,
-      dlt_image: hasDltImage(record.sha),
+      dlt_image: record.dltDigest !== "",
       draft_id: resume.id,
       computed_version: record.override?.computed ?? "",
       ...destinations(releasesOfTags(record.tags)),

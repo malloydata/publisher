@@ -30,7 +30,7 @@ cloud credentials are needed -- everything here is local and read-only against p
 | `.github/workflows/security-scan.yml` | `Trivy filesystem scan (vulnerabilities)` | every lockfile in the tree |
 | `.github/workflows/security-scan.yml` | `Trivy config scan (Dockerfiles)` | the Dockerfiles only: Trivy's misconfiguration scanner does not read GitHub Actions workflows |
 | `.github/workflows/security-scan.yml` | `Trivy secret scan` | the working tree |
-| `.github/workflows/image-scan.yml` | `Trivy image scan (built from source, <platform>)` | the `Dockerfile` built from the PR, once per platform the release publishes (`linux/amd64`, `linux/arm64`), and again for the `-dlt` image (`Dockerfile` target `dlt`, named `…, <platform>, dlt`), which no release publishes yet |
+| `.github/workflows/image-scan.yml` | `Trivy image scan (built from source, <platform>)` | the `Dockerfile` built from the PR, once per platform the release publishes (`linux/amd64`, `linux/arm64`), and again for the `-dlt` image (`Dockerfile` target `dlt`, named `…, <platform>, dlt`), which each release publishes as `<version>-dlt` |
 | `.github/workflows/image-scan.yml` | `Trivy image scan (published latest, <platform>)` | `ms2data/malloy-publisher:latest` on both platforms, weekly schedule and dispatch |
 
 Each job uploads its full SARIF to Code Scanning, then runs a second scan scoped to CRITICAL with

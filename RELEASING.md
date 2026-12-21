@@ -316,7 +316,7 @@ access can post a status, and a workflow on any branch can post one with its own
 workflows on `main` can use that App, and it can do nothing else.
 
 **A failed release either claimed nothing or is finished from its draft.** A run that fails while
-staging (step 4) released nothing (only a `stage-<version>` image tag is visible); the next run deletes its draft and stages afresh, from the
+staging (step 4) released nothing (only a `stage-<version>` or `stage-<version>-dlt` image tag is visible); the next run deletes its draft and stages afresh, from the
 newest passing commit. A run that fails after tagging left a draft that holds everything already
 built and checked, and marks the commit `publisher/release` failed. A release is finished only when
 its last step marks the commit `publisher/release` with its tag, not when its GitHub Release is
@@ -325,7 +325,7 @@ the release publishes, and the next release run still finishes it. That run fini
 from its draft, or from its published release, before anything new; a tag it has not created yet is
 created then. It trusts the draft only as far as the tag's
 record: anyone with push access can edit a draft, so every tarball has to match its recorded hash,
-the image is the recorded digest, and the commit has to be the tag's, on `main`, with its gates
+the images are the recorded digests, and the commit has to be the tag's, on `main`, with its gates
 passed. The steps it repeats skip what already
 exists: a version npm already has with the same contents (by its integrity hash), a tag already on
 the signed digest, a release already published. **Re-run failed jobs** finishes it sooner. Never cut

@@ -270,6 +270,29 @@ export function isAncestor(sha, ref = "HEAD", cwd = process.cwd()) {
   }
 }
 
+/** The file whose presence in a commit means that commit has the -dlt image's Dockerfile target. */
+const DLT_IMAGE_FILE = "docker/dlt/publisher-dlt-supervisor";
+
+// Removable with `dlt_image`, release.yml's skipped-when-predates and ::notice branches, and record.mjs's --dlt-image flag and `dltImage === "false"` exemption, once a Publisher release whose record has `image-dlt` is tagged.
+/**
+ * Whether `sha` contains the -dlt image. A fresh release stages that image only
+ * for a commit that does: the workflow runs from main, but the image builds
+ * from the commit, and an older one has no target to build. A sha that is not a
+ * commit here throws, and so does any git failure, so a shallow clone cannot
+ * read as "no image".
+ */
+export function hasDltImage(sha, cwd = process.cwd()) {
+  try {
+    git(["rev-parse", "--verify", "--quiet", `${sha}^{commit}`], cwd);
+  } catch {
+    throw new Error(`${sha} is not a commit in this checkout`);
+  }
+  return (
+    git(["ls-tree", "--name-only", sha, "--", DLT_IMAGE_FILE], cwd).trim() !==
+    ""
+  );
+}
+
 /** The release tags on one commit. */
 export function tagsAt(sha, cwd = process.cwd()) {
   return git(["tag", "--points-at", sha], cwd).split("\n").filter(Boolean);

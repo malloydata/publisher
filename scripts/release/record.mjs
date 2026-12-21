@@ -72,7 +72,7 @@ export function formatRecord({
 export function checkDltDigest({ digest, dltDigest, dltImage }) {
   if (digest && !dltDigest && dltImage !== "false") {
     throw new Error(
-      "the release staged an image but no -dlt image, and its commit has the -dlt image: nothing is tagged",
+      "the release staged an image but no -dlt image, and the plan did not say its commit predates the -dlt image: nothing is tagged",
     );
   }
 }

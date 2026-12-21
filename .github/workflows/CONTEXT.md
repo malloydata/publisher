@@ -608,7 +608,7 @@ was staged).
   release, draft or published, whose tag carries a record and is not finished is resumed, trusting the draft only as far as the tag's
   record (`record.mjs`): every tag it lists that exists must carry the record, on one commit on
   `main`, and each tarball downloaded from the release must match its recorded integrity. The commit, tags and image
-  digest come from the record alone; nothing is staged again. Only drafts the release App created
+  digests come from the record alone; nothing is staged again. Only drafts the release App created
   count, and drafts are addressed by id (`draft.mjs`), never by tag name. Otherwise it takes the newest of `main`'s last 200
   first-parent commits since the newest release tag whose gate marks are all successes (or the one commit a dispatch's `commit` names), and plans it
   with `next-release.mjs`, counting the notes from the last finished release (so an abandoned
@@ -620,7 +620,7 @@ was staged).
   and a `version` that differs from it fails the plan. Under `hold-release` a dispatch with `version`
   fails, where any other release run stops green. Only a token that can write
   contents sees drafts, so this job holds the release App's token; it installs nothing.
-- **`deprecation-gate`** runs before both stage jobs, which need it: it checks out the planned
+- **`deprecation-gate`** runs before the three stage jobs, which need it: it checks out the planned
   commit and runs `PUBLISHER_RELEASE_VERSION=<version> bun test
 ./packages/server/src/deprecations/expiry.spec.ts`, which fails while a register entry is at or past
   its `removeIn`. A failure stages no package and no image; the fix is the removal or a dated slip
@@ -637,11 +637,12 @@ was staged).
   leaves the image as it is.
 - **`stage-docker-dlt`** is `stage-docker` for the `dlt` target (`stage-<version>-dlt`), without the
   Docker Hub page, and required: `stage-draft` waits on it, so a failed build leaves no draft or
-  tag. `publish-docker` tags it `<version>-dlt` from the digest the tag's record holds
-  (`image-dlt`), verifying both images before any tag moves; no floating tag names it. It runs only
-  when the plan's `dlt_image` is true, a fact about the commit (it has
-  `docker/dlt/publisher-dlt-supervisor`): an older commit has no target to build, and
-  `record.mjs tag` refuses a missing -dlt digest for any commit that has it.
+  tag. `publish-docker` tags it `<version>-dlt`, from this job's digest on a fresh release and from
+  the tag's record (`image-dlt`) on a resume, verifying both images before any tag moves; no
+  floating tag names it. It runs only when the plan's `dlt_image` is true: for a fresh plan, a fact
+  about the commit (it has `docker/dlt/publisher-dlt-supervisor`, and an older commit has no target
+  to build); for a resume, whether the record names a -dlt image. `record.mjs tag` refuses a missing
+  -dlt digest unless the plan says the commit predates the image.
 - **`stage-draft`** creates the draft GitHub Release with the tarballs, the plan and the notes as
   assets, and outputs its id.
 - **`tag`** reads the commit's gate marks again before a fresh release tags; a resumed release is
