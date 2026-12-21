@@ -26,6 +26,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import { ArchiveTooLargeError, PackageVersionError } from "../../errors";
+import { copyBoundedFile, SourceChangedError } from "../core/bounded_file_copy";
 
 /** Why an entry was removed from a staged tree. */
 export type DroppedReason =
@@ -165,34 +166,13 @@ export async function copyResolvedFile(
       throw error;
    }
    try {
-      const stats = await handle.stat();
-      if (
-         !stats.isFile() ||
-         stats.dev !== source.dev ||
-         stats.ino !== source.ino
-      ) {
-         throw new PackageTreeChangedError();
-      }
-      const out = await fs.promises.open(target, "w");
       try {
-         const buffer = Buffer.alloc(1 << 20);
-         for (let position = 0; ; ) {
-            const { bytesRead } = await handle.read(
-               buffer,
-               0,
-               buffer.length,
-               position,
-            );
-            if (bytesRead === 0) break;
-            position += bytesRead;
-            // Grown since it was resolved: never more than was counted.
-            if (source.size !== undefined && position > source.size) {
-               throw new PackageTreeChangedError("grew while it was copied");
-            }
-            await out.write(buffer, 0, bytesRead);
+         await copyBoundedFile(handle, target, source, { flags: "w" });
+      } catch (error) {
+         if (error instanceof SourceChangedError) {
+            throw new PackageTreeChangedError(error.detail);
          }
-      } finally {
-         await out.close();
+         throw error;
       }
    } finally {
       await handle.close();

@@ -10,7 +10,7 @@ import {
    it,
    spyOn,
 } from "bun:test";
-import { execFileSync } from "child_process";
+import { execFileSync, spawnSync } from "child_process";
 import crypto from "crypto";
 import fs from "fs";
 import fsp from "fs/promises";
@@ -156,6 +156,16 @@ describe("directoryBytes", () => {
       expect(await directoryBytes(root)).toBe(blocksOf(root, ...dirs, file));
    });
 
+   it("counts a sparse file by its length", async () => {
+      const root = fs.mkdtempSync(path.join(scratch, "walk-"));
+      const sparse = path.join(root, "sparse");
+      fs.writeFileSync(sparse, "");
+      fs.truncateSync(sparse, 32 * 1024 * 1024);
+      expect(await directoryBytes(root)).toBe(
+         blocksOf(root) + 32 * 1024 * 1024,
+      );
+   });
+
    it("does not follow a link out of the tree", async () => {
       const outside = fs.mkdtempSync(path.join(scratch, "outside-"));
       fs.writeFileSync(path.join(outside, "big"), Buffer.alloc(256 * 1024, 1));
@@ -187,7 +197,7 @@ describe("directoryBytes", () => {
 });
 
 describe("stagedBytes", () => {
-   it("sums what files occupy on disk, a sparse file by its blocks and not its length", async () => {
+   it("sums what files occupy, a sparse file by its length: its copy writes that many bytes", async () => {
       const dir = fs.mkdtempSync(path.join(scratch, "staged-"));
       const full = path.join(dir, "full.parquet");
       const sparse = path.join(dir, "sparse.parquet");
@@ -195,8 +205,8 @@ describe("stagedBytes", () => {
       fs.writeFileSync(sparse, "");
       fs.truncateSync(sparse, 64 * 1024 * 1024);
       const total = await stagedBytes([full, sparse]);
-      expect(total).toBeGreaterThanOrEqual(256 * 1024);
-      expect(total).toBeLessThan(8 * 1024 * 1024);
+      expect(total).toBeGreaterThanOrEqual(256 * 1024 + 64 * 1024 * 1024);
+      expect(total).toBeLessThan(65 * 1024 * 1024 + 1024 * 1024);
       expect(await stagedBytes([])).toBe(0);
       await expect(stagedBytes([path.join(dir, "gone")])).rejects.toThrow();
       const link = path.join(dir, "link.parquet");
@@ -246,10 +256,14 @@ describe("run directories", () => {
       expect(modeOf(path.join(root, "host"))).toBe(0o700);
       expect(fs.readdirSync(root).sort()).toEqual(["host", "staging"]);
       const leaf = path.basename(a.staging);
-      expect(leaf).toMatch(/^run-1-stripe-[0-9a-f]{16}$/);
+      expect(leaf).toMatch(
+         new RegExp(`^run-1-stripe-${process.pid}-[0-9a-f]{16}$`),
+      );
       expect(a.staging).toBe(path.join(root, "staging", leaf));
       expect(a.host).toBe(path.join(root, "host", leaf));
-      expect(path.basename(b.staging)).toMatch(/^run-1-hubspot-[0-9a-f]{16}$/);
+      expect(path.basename(b.staging)).toMatch(
+         new RegExp(`^run-1-hubspot-${process.pid}-[0-9a-f]{16}$`),
+      );
       expect(modeOf(a.staging)).toBe(0o2770);
       expect(modeOf(a.host)).toBe(0o700);
       // The child's two directories are Publisher's, made exclusively: dlt's own files and what it stages.
@@ -349,7 +363,8 @@ describe("run directories", () => {
          Buffer.alloc(8, 1) as never,
       );
       try {
-         const leaf = (name: string) => `run-1-${name}-0101010101010101`;
+         const leaf = (name: string) =>
+            `run-1-${name}-${process.pid}-0101010101010101`;
          fs.symlinkSync(outside, path.join(root, "staging", leaf("hubspot")));
          await expect(
             createRunDirs("run-1", ["stripe", "hubspot"]),
@@ -373,6 +388,48 @@ describe("run directories", () => {
             WorkDirUnsafeError,
          );
       } finally {
+         fixed.mockRestore();
+      }
+   });
+
+   it("rolls back what it made innermost first and one at a time, and a removal that fails does not hide the refusal", async () => {
+      const root = preparedRoot(0o3770);
+      const fixed = spyOn(crypto, "randomBytes").mockReturnValue(
+         Buffer.alloc(8, 1) as never,
+      );
+      const removed: string[] = [];
+      const real = fsp.rmdir.bind(fsp);
+      const rmdir = spyOn(fsp, "rmdir").mockImplementation(async (target) => {
+         removed.push(path.basename(String(target)));
+         if (
+            String(target).endsWith("/out") &&
+            !removed.slice(0, -1).includes("out")
+         ) {
+            throw Object.assign(new Error("busy"), { code: "EBUSY" });
+         }
+         return real(target);
+      });
+      try {
+         const leaf = (name: string) =>
+            `run-1-${name}-${process.pid}-0101010101010101`;
+         fs.mkdirSync(path.join(root, "staging", leaf("hubspot")));
+         await expect(
+            createRunDirs("run-1", ["stripe", "hubspot"]),
+         ).rejects.toThrow(/already exists/);
+         // The failing removal does not stop the ones after it: the parent removes what is left.
+         expect(removed).toEqual([
+            leaf("hubspot"),
+            "out",
+            "dlt",
+            "out",
+            leaf("stripe"),
+            leaf("stripe"),
+         ]);
+         await expect(createRunDirs("run-2", ["stripe"])).rejects.toThrow(
+            /could not be removed/,
+         );
+      } finally {
+         rmdir.mockRestore();
          fixed.mockRestore();
       }
    });
@@ -401,6 +458,14 @@ describe("run directories", () => {
       const root = preparedRoot(0o3770);
       fs.chmodSync(root, 0o775);
       await expect(one("run-1")).rejects.toBeInstanceOf(WorkDirUnsafeError);
+   });
+
+   it("refuses an unsafe root before making anything in it", async () => {
+      const root = useWorkDir();
+      fs.mkdirSync(root, { recursive: true });
+      fs.chmodSync(root, 0o775);
+      await expect(one("run-1")).rejects.toBeInstanceOf(WorkDirUnsafeError);
+      expect(fs.readdirSync(root)).toEqual([]);
    });
 
    it("refuses a subtree that is a symlink, and the startup sweep leaves its target alone", async () => {
@@ -678,6 +743,29 @@ describe("run directories", () => {
             }
          });
 
+         it("refuses an object that grew past its measured size while it was copied, and leaves no partial copy", async () => {
+            const { dirs, file } = await staged("parquet");
+            const open = fsp.open.bind(fsp);
+            const opened = spyOn(fsp, "open").mockImplementation(
+               async (target, flags, mode) => {
+                  // The child appends once the host has started the copy.
+                  if (flags === "wx") fs.appendFileSync(file, "more bytes");
+                  return open(target, flags, mode);
+               },
+            );
+            try {
+               await expect(
+                  claimStagedObject(file, dirs, other()),
+               ).rejects.toBeInstanceOf(StagedObjectError);
+            } finally {
+               opened.mockRestore();
+            }
+            expect(fs.existsSync(path.join(dirs.host, "orders"))).toBe(true);
+            expect(
+               fs.existsSync(path.join(dirs.host, "orders", "part-0.parquet")),
+            ).toBe(false);
+         });
+
          it("keeps what the host reads unchanged when the child writes through a descriptor it kept", async () => {
             const { dirs, file } = await staged("parquet");
             const kept = fs.openSync(file, "r+");
@@ -746,8 +834,17 @@ describe("run directories", () => {
    });
 
    describe("prepareWorkDir at startup", () => {
-      // The shape createRunDirs gives a run's directory: <run>-<sync>-<16 hex>.
-      const LEAF = "run-stripe-0123456789abcdef";
+      // The shape createRunDirs gives a run's directory: <run>-<sync>-<pid>-<16 hex>.
+      const leafFor = (pid: number) => `run-stripe-${pid}-0123456789abcdef`;
+      // A process that has exited: its pid is free, so an earlier server's directory names it.
+      const DEAD = spawnSync(process.execPath, ["-e", ""]).pid!;
+      const LEAF = leafFor(DEAD);
+      const LIVE = leafFor(process.ppid);
+      const longAgo = new Date(Date.now() - process.uptime() * 1000 - 60_000);
+      /** Makes this process's own run directories look like an earlier process's: older than it. */
+      const fromEarlierProcess = (...dirs: string[]) => {
+         for (const dir of dirs) fs.utimesSync(dir, longAgo, longAgo);
+      };
       it("does nothing without a transport", async () => {
          const root = useWorkDir();
          await prepareWorkDir();
@@ -761,9 +858,95 @@ describe("run directories", () => {
          expect(modeOf(path.join(root, "host"))).toBe(0o700);
          const dirs = await one("old-run");
          fs.writeFileSync(path.join(dirs.staging, "x.parquet"), "data");
+         fromEarlierProcess(dirs.staging, dirs.host);
          await prepareWorkDir();
          for (const subtree of ["staging", "host"]) {
             expect(fs.readdirSync(path.join(root, subtree))).toEqual([]);
+         }
+      });
+
+      it("leaves the run directories of a live process, whichever subtree, and sweeps those of one that has exited", async () => {
+         const root = useWorkDir({ command: ["uv"] });
+         await prepareWorkDir();
+         for (const subtree of ["staging", "host"]) {
+            fs.mkdirSync(path.join(root, subtree, LIVE));
+            fs.writeFileSync(path.join(root, subtree, LIVE, "mid-run"), "x");
+            fs.mkdirSync(path.join(root, subtree, LEAF));
+         }
+         fs.mkdirSync(path.join(root, "staging", "stray"));
+         // A second server starting on this root while the first is running.
+         await prepareWorkDir();
+         for (const subtree of ["staging", "host"]) {
+            expect(
+               fs.readFileSync(
+                  path.join(root, subtree, LIVE, "mid-run"),
+                  "utf8",
+               ),
+            ).toBe("x");
+            expect(fs.existsSync(path.join(root, subtree, LEAF))).toBe(false);
+         }
+         expect(fs.existsSync(path.join(root, "staging", "stray"))).toBe(false);
+      });
+
+      it("takes a directory named for its own pid only if it is older than this process: a restarted container reuses its pids", async () => {
+         const root = useWorkDir({ command: ["uv"] });
+         await prepareWorkDir();
+         const fresh = await one("fresh");
+         const old = await one("old");
+         fromEarlierProcess(old.staging, old.host);
+         await prepareWorkDir();
+         expect(fs.existsSync(fresh.staging)).toBe(true);
+         expect(fs.existsSync(fresh.host)).toBe(true);
+         expect(fs.existsSync(old.staging)).toBe(false);
+         expect(fs.existsSync(old.host)).toBe(false);
+         expect(fs.readdirSync(path.join(root, "staging"))).toEqual([
+            path.basename(fresh.staging),
+         ]);
+      });
+
+      it("leaves an entry in the staging root that Publisher cannot remove and the child owns to the supervisor, and stays clean; one it owns still closes the work directory", async () => {
+         const root = useWorkDir({ command: ["uv"] });
+         await prepareWorkDir();
+         const theirs = path.join(root, "staging", "child-made");
+         fs.writeFileSync(theirs, "x");
+         const denied = () =>
+            Object.assign(new Error("denied"), { code: "EPERM" });
+         const real = {
+            unlink: fsp.unlink.bind(fsp),
+            lstat: fsp.lstat.bind(fsp),
+         };
+         const unlink = spyOn(fsp, "unlink").mockImplementation(
+            async (target) => {
+               if (String(target).endsWith("child-made")) throw denied();
+               return real.unlink(target);
+            },
+         );
+         const foreign = spyOn(fsp, "lstat").mockImplementation((async (
+            target: string,
+         ) => {
+            const stat = await real.lstat(target);
+            return String(target).endsWith("child-made")
+               ? Object.assign(
+                    Object.create(Object.getPrototypeOf(stat)),
+                    stat,
+                    {
+                       uid: (process.getuid?.() ?? 0) + 1,
+                    },
+                 )
+               : stat;
+         }) as never);
+         try {
+            await prepareWorkDir();
+            await expect(one("run-1")).resolves.toBeDefined();
+            // The same refusal on an entry Publisher owns is a fault.
+            foreign.mockRestore();
+            await prepareWorkDir();
+            await expect(one("run-2")).rejects.toBeInstanceOf(
+               WorkDirUnsafeError,
+            );
+         } finally {
+            foreign.mockRestore();
+            unlink.mockRestore();
          }
       });
 
@@ -795,6 +978,7 @@ describe("run directories", () => {
          const root = useWorkDir({ command: ["uv"] });
          await prepareWorkDir();
          const dirs = await one("old-run");
+         fromEarlierProcess(dirs.staging, dirs.host);
          fs.writeFileSync(path.join(root, "host", "tool.py"), "keep");
          const warn = spyOn(logger, "warn");
          try {
@@ -830,14 +1014,15 @@ describe("run directories", () => {
          expect(fs.existsSync(dirs.staging)).toBe(true);
       });
 
-      it("leaves a name that only looks like part of a run directory: a wrong hex length or case, an invalid sync name", async () => {
+      it("leaves a name that only looks like part of a run directory: no pid, a wrong hex length or case, an invalid sync name", async () => {
          const root = useWorkDir({ command: ["uv"] });
          await prepareWorkDir();
          const names = [
-            "run-stripe-0123456789abcde",
-            "run-stripe-0123456789ABCDEF",
-            "run-Stripe-0123456789abcdef",
-            "run-stripe-0123456789abcdef.bak",
+            "run-stripe-0123456789abcdef",
+            `run-stripe-${DEAD}-0123456789abcde`,
+            `run-stripe-${DEAD}-0123456789ABCDEF`,
+            `run-Stripe-${DEAD}-0123456789abcdef`,
+            `${LEAF}.bak`,
          ];
          for (const name of names) {
             fs.mkdirSync(path.join(root, "host", name));
@@ -849,7 +1034,7 @@ describe("run directories", () => {
 
       it("logs and leaves the server up when a subtree is unsafe, sweeping nothing", async () => {
          const root = useWorkDir({ command: ["uv"] });
-         const run = path.join(root, "host", "run-stripe-0123456789abcdef");
+         const run = path.join(root, "host", LEAF);
          fs.mkdirSync(run, { recursive: true });
          fs.chmodSync(root, 0o755);
          fs.mkdirSync(path.join(root, "staging"));

@@ -1,0 +1,73 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import fs from "fs";
+
+/** A regular file as it was when it was measured. */
+export interface MeasuredFile {
+   dev: number;
+   ino: number;
+   /** Its size then: a copy that reads past it fails. Unbounded when absent. */
+   size?: number;
+}
+
+/** The file being copied is no longer the one measured: another file, or one that grew. */
+export class SourceChangedError extends Error {
+   constructor(readonly detail?: string) {
+      super(detail ?? "The file changed while it was copied");
+   }
+}
+
+/**
+ * Copies the open `source` to a new file at `target` (opened with `flags` and
+ * `mode`), only while `source` is the file `measured` names, and never past
+ * its size, so a file another process keeps writing cannot make the copy
+ * unbounded. A copy that fails after `target` was created removes it; one
+ * that could not create it (`wx` on a name that exists) leaves what was there.
+ */
+export async function copyBoundedFile(
+   source: fs.promises.FileHandle,
+   target: string,
+   measured: MeasuredFile,
+   { flags, mode }: { flags: string; mode?: number },
+): Promise<void> {
+   const stats = await source.stat();
+   if (
+      !stats.isFile() ||
+      stats.dev !== measured.dev ||
+      stats.ino !== measured.ino
+   ) {
+      throw new SourceChangedError();
+   }
+   const out = await fs.promises.open(target, flags, mode);
+   try {
+      const buffer = Buffer.alloc(1 << 20);
+      for (let position = 0; ; ) {
+         const { bytesRead } = await source.read(
+            buffer,
+            0,
+            buffer.length,
+            position,
+         );
+         if (bytesRead === 0) break;
+         position += bytesRead;
+         if (measured.size !== undefined && position > measured.size) {
+            throw new SourceChangedError("grew while it was copied");
+         }
+         // A write may take less than it is given.
+         for (let written = 0; written < bytesRead; ) {
+            const { bytesWritten } = await out.write(
+               buffer,
+               written,
+               bytesRead - written,
+            );
+            written += bytesWritten;
+         }
+      }
+   } catch (error) {
+      await fs.promises.unlink(target).catch(() => undefined);
+      throw error;
+   } finally {
+      await out.close();
+   }
+}
