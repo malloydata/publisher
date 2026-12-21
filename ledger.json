@@ -243,19 +243,20 @@
         "pr": 2807,
         "issue": 2783,
         "base": "release/0.29",
-        "blockedBy": [
-          "plan-check cannot parse Part 4 (no Domains/Size/Design/Reservations/Consumers/Rollout/Monitoring columns), so no row is ready to start until step plan-part4-template merges"
-        ],
         "note": "draft PR opened against main before release/0.29 existed: retarget with gh pr edit --base release/0.29 and rebase onto release/0.29 after the main sync; migration 0033 renumbers; security path"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
-      "status": "blocked",
-      "claimedBy": null,
-      "leaseUntil": null,
+      "status": "claimed",
+      "claimedBy": "agent-0290-pr-9a",
+      "leaseUntil": "2026-12-21T20:22:00.078Z",
       "outputs": {
         "pr": 2807
       },
-      "evidence": []
+      "evidence": [
+        {
+          "note": "manual claim, apply deferred (Kyle 2026-12-21); brief coord029/briefs/pr-9a.md"
+        }
+      ]
     },
     {
       "id": "pr-10",
@@ -355,19 +356,20 @@
         "pr": 2819,
         "issue": 2815,
         "base": "release/0.29",
-        "blockedBy": [
-          "plan-check cannot parse Part 4 (no Domains/Size/Design/Reservations/Consumers/Rollout/Monitoring columns), so no row is ready to start until step plan-part4-template merges"
-        ],
         "note": "draft PR opened against main before release/0.29 existed: retarget with gh pr edit --base release/0.29 and rebase onto release/0.29 after the main sync"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
-      "status": "blocked",
-      "claimedBy": null,
-      "leaseUntil": null,
+      "status": "claimed",
+      "claimedBy": "agent-0290-pr-13",
+      "leaseUntil": "2026-12-21T20:22:00.078Z",
       "outputs": {
         "pr": 2819
       },
-      "evidence": []
+      "evidence": [
+        {
+          "note": "manual claim, apply deferred (Kyle 2026-12-21); brief coord029/briefs/pr-13.md"
+        }
+      ]
     },
     {
       "id": "pr-14",
@@ -401,19 +403,20 @@
         "pr": 2882,
         "issue": 2851,
         "base": "release/0.29",
-        "blockedBy": [
-          "plan-check cannot parse Part 4 (no Domains/Size/Design/Reservations/Consumers/Rollout/Monitoring columns), so no row is ready to start until step plan-part4-template merges"
-        ],
         "note": "draft PR opened against main before release/0.29 existed: retarget with gh pr edit --base release/0.29 and rebase onto release/0.29 after the main sync; API change: maintainer review"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
-      "status": "blocked",
-      "claimedBy": null,
-      "leaseUntil": null,
+      "status": "claimed",
+      "claimedBy": "agent-0290-pr-15",
+      "leaseUntil": "2026-12-21T20:22:00.078Z",
       "outputs": {
         "pr": 2882
       },
-      "evidence": []
+      "evidence": [
+        {
+          "note": "manual claim, apply deferred (Kyle 2026-12-21); brief coord029/briefs/pr-15.md"
+        }
+      ]
     },
     {
       "id": "pr-16",
@@ -465,19 +468,20 @@
         "pr": 2920,
         "issue": null,
         "base": "release/0.29",
-        "blockedBy": [
-          "plan-check cannot parse Part 4 (no Domains/Size/Design/Reservations/Consumers/Rollout/Monitoring columns), so no row is ready to start until step plan-part4-template merges"
-        ],
         "note": "draft PR opened against main before release/0.29 existed: retarget with gh pr edit --base release/0.29 and rebase onto release/0.29 after the main sync; CODEOWNERS annotation surface: maintainer merges"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
-      "status": "blocked",
-      "claimedBy": null,
-      "leaseUntil": null,
+      "status": "claimed",
+      "claimedBy": "agent-0290-pr-18",
+      "leaseUntil": "2026-12-21T20:22:00.078Z",
       "outputs": {
         "pr": 2920
       },
-      "evidence": []
+      "evidence": [
+        {
+          "note": "manual claim, apply deferred (Kyle 2026-12-21); brief coord029/briefs/pr-18.md"
+        }
+      ]
     },
     {
       "id": "pr-19",
@@ -607,19 +611,20 @@
         "pr": 2889,
         "issue": null,
         "base": "release/0.29",
-        "blockedBy": [
-          "plan-check cannot parse Part 4 (no Domains/Size/Design/Reservations/Consumers/Rollout/Monitoring columns), so no row is ready to start until step plan-part4-template merges"
-        ],
         "note": "draft PR opened against main before release/0.29 existed: retarget with gh pr edit --base release/0.29 and rebase onto release/0.29 after the main sync"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
-      "status": "blocked",
-      "claimedBy": null,
-      "leaseUntil": null,
+      "status": "claimed",
+      "claimedBy": "agent-0290-pr-24",
+      "leaseUntil": "2026-12-21T20:22:00.078Z",
       "outputs": {
         "pr": 2889
       },
-      "evidence": []
+      "evidence": [
+        {
+          "note": "manual claim, apply deferred (Kyle 2026-12-21); brief coord029/briefs/pr-24.md"
+        }
+      ]
     },
     {
       "id": "pr-25",
@@ -791,6 +796,36 @@
         "pr": 2915
       },
       "evidence": []
+    },
+    {
+      "id": "pr-16a",
+      "dependsOn": [],
+      "inputs": {
+        "row": "16a",
+        "feature": "update the frozen `annotation_reader.ts` marker path and the `AuthorizeGrammarError` golden key (#2849 item 3)",
+        "pr": 2884,
+        "issue": null,
+        "base": "release/0.29",
+        "domains": [
+          "service/core/"
+        ],
+        "size": "5",
+        "design": "none (a frozen path and a metric description; part 1 rows #2849, #2752)",
+        "reservations": "none",
+        "consumers": "TBD (no part 6 row)",
+        "rollout": "TBD (part 14 not filled)",
+        "monitoring": "TBD"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.29 with its review marker at the head (merge-when-green.mjs)",
+      "status": "claimed",
+      "claimedBy": "agent-0290-pr-16a",
+      "leaseUntil": "2026-12-21T20:22:00.078Z",
+      "outputs": {},
+      "evidence": [
+        {
+          "note": "manual claim, apply deferred (Kyle 2026-12-21); brief coord029/briefs/pr-16a.md"
+        }
+      ]
     }
   ]
 }
