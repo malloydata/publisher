@@ -53,14 +53,17 @@
 // the `gh issue create` commands and the briefs. The ledger is validated by
 // ledger.mjs before anything is printed or written. With --apply it writes
 // ledger.json and SUMMARY.md into --ledger-dir (a worktree of
-// `release-state/<v>`), then gives each row without an issue the issue that
-// already carries its `<!-- plan-row: <release> <order> -->` marker, or a new
-// one, writing the ledger again after each; it updates the body of a row's
-// issue when the row is unblocked, prints the commit command, and never
+// `release-state/<v>`), reads back each issue the ledger already records,
+// then gives each row without one the open issue that the account running it
+// opened with the row's `<!-- plan-row: <release> <order> -->` marker (another
+// author's issue, or a closed one, is never taken), or a new one, writing the
+// ledger again after each. A row it unblocks becomes pending only once its
+// issue carries the new brief, prints the commit command, and never
 // commits, pushes or labels. An existing ledger keeps every step it holds:
 // new steps are added, unstarted ones get their dependencies refreshed, a
 // blocked one the plan made ready becomes pending, and an unstarted one whose
-// row the plan has since deferred becomes `deferred`.
+// row the plan has since deferred becomes `deferred`, and returns to blocked
+// or pending by readiness when the plan takes it out of deferral.
 
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -648,6 +651,7 @@ export function generate(text, file, existing = undefined) {
   const added = [];
   const unblocked = [];
   const deferred = [];
+  const restored = [];
   for (const s of steps) {
     const old = have.get(s.id);
     if (!old) {
@@ -664,6 +668,16 @@ export function generate(text, file, existing = undefined) {
         old.status = s.status;
         if (s.status === "pending") unblocked.push(s.id);
       }
+    } else if (old.status === "deferred" && old.claimedBy == null) {
+      // A row taken out of deferral: back to blocked or pending by readiness.
+      const issue = old.inputs?.issue ?? null;
+      Object.assign(old, {
+        dependsOn: s.dependsOn,
+        inputs: { ...s.inputs, issue: s.inputs.issue ?? issue },
+        status: s.status,
+      });
+      restored.push(s.id);
+      if (s.status === "pending") unblocked.push(s.id);
     }
   }
   // A row the plan has since deferred: a step nobody started becomes
@@ -691,9 +705,12 @@ export function generate(text, file, existing = undefined) {
   // Issues already recorded in the ledger are not created again.
   for (const it of items) {
     const recorded = ledger.steps.find((s) => s.id === it.step)?.inputs?.issue;
-    if (!it.issue && recorded) it.issue = recorded;
+    if (!it.issue && recorded) {
+      it.issue = recorded;
+      it.recorded = true;
+    }
   }
-  return { release, ledger, items, added, unblocked, deferred };
+  return { release, ledger, items, added, unblocked, deferred, restored };
 }
 
 /** The marker that names a row's tracking issue, first line of its body. */
@@ -710,8 +727,22 @@ function gh(runGh, args, what) {
   return r.stdout ?? "";
 }
 
-/** The release's tracking issues already on GitHub, by row marker. */
+/** The login `gh` runs as: only its own issues are ever reused. */
+function ghLogin(runGh) {
+  const login = gh(runGh, ["api", "user", "--jq", ".login"], "api user").trim();
+  if (!/^[\w-]+(\[bot\])?$/.test(login)) {
+    throw new PlanError(`gh api user gave no login: "${login.slice(0, 80)}"`);
+  }
+  return login;
+}
+
+/**
+ * The release's open tracking issues by row marker, among those the account
+ * running --apply opened. Another author's issue, or a closed one, is never
+ * taken as a row's tracking issue, whatever its body says.
+ */
 function existingIssues(repo, release, runGh) {
+  const login = ghLogin(runGh);
   const out = gh(
     runGh,
     [
@@ -720,11 +751,13 @@ function existingIssues(repo, release, runGh) {
       "--repo",
       repo,
       "--state",
-      "all",
+      "open",
+      "--author",
+      login,
       "--search",
       `"plan-row: ${release}" in:body`,
       "--json",
-      "number,body",
+      "number,body,author,state",
       "--limit",
       "1000",
     ],
@@ -737,11 +770,29 @@ function existingIssues(repo, release, runGh) {
     throw new PlanError(`gh issue list gave no JSON: "${out.slice(0, 200)}"`);
   }
   const found = new Map();
-  for (const i of list) {
+  for (const i of Array.isArray(list) ? list : []) {
+    if (i.author?.login !== login || i.state !== "OPEN") continue;
     const m = /<!-- plan-row: (\S+) (.+?) -->/.exec(i.body ?? "");
     if (m && m[1] === release && !found.has(m[2])) found.set(m[2], i.number);
   }
   return found;
+}
+
+/** Confirm an issue the ledger recorded is still there, before relying on it. */
+function viewIssue(repo, n, order, runGh) {
+  const out = gh(
+    runGh,
+    ["issue", "view", String(n), "--repo", repo, "--json", "number,state"],
+    `issue view #${n} for ${order}`,
+  );
+  let v;
+  try {
+    v = JSON.parse(out);
+  } catch {
+    throw new PlanError(`gh issue view #${n} gave no JSON`);
+  }
+  if (v?.number !== n)
+    throw new PlanError(`gh issue view #${n}: no such issue`);
 }
 
 function ghCreate(repo, item, runGh) {
@@ -790,15 +841,26 @@ export function applyRun(gen, dir, { repo, runGh = defaultGh } = {}) {
   const reused = [];
   const updated = [];
   const stepOf = (id) => gen.ledger.steps.find((s) => s.id === id);
+  // A step unblocked by this run stays blocked in the ledger until its
+  // issue carries the new brief, so a failed edit is retried on a re-run.
+  const toEdit = gen.items.filter(
+    (it) => it.issue && gen.unblocked.includes(it.step),
+  );
+  for (const it of toEdit) stepOf(it.step).status = "blocked";
   writeLedger(dir, gen.ledger);
   try {
+    // The ledger's own record comes first: an issue it names is read back,
+    // not searched for, so a re-run never depends on the search index.
+    for (const it of gen.items) {
+      if (it.recorded) viewIssue(repo, it.issue, it.order, runGh);
+    }
     const missing = gen.items.filter((it) => !it.issue);
     const found = missing.length
       ? existingIssues(repo, gen.release, runGh)
       : new Map();
     for (const it of gen.items) {
       if (it.issue) {
-        if (gen.unblocked.includes(it.step)) {
+        if (toEdit.includes(it)) {
           gh(
             runGh,
             [
@@ -813,6 +875,8 @@ export function applyRun(gen, dir, { repo, runGh = defaultGh } = {}) {
             `issue edit #${it.issue} for ${it.order}`,
           );
           updated.push({ step: it.step, issue: it.issue });
+          stepOf(it.step).status = "pending";
+          writeLedger(dir, gen.ledger);
         }
         continue;
       }
@@ -844,7 +908,10 @@ function formatDryRun(gen, repo) {
     "",
     `Ledger steps to add: ${gen.added.length ? gen.added.join(", ") : "none"}` +
       (gen.unblocked.length ? `; unblocked: ${gen.unblocked.join(", ")}` : "") +
-      (gen.deferred.length ? `; deferred: ${gen.deferred.join(", ")}` : ""),
+      (gen.deferred.length ? `; deferred: ${gen.deferred.join(", ")}` : "") +
+      (gen.restored.length
+        ? `; out of deferral: ${gen.restored.join(", ")}`
+        : ""),
     "Issues: each row without one reuses the issue carrying its `<!-- plan-row -->` marker, or gets a new one.",
     "",
     "## ledger.json",

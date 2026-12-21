@@ -230,7 +230,9 @@ When the plan PR merges (it merges once, at kickoff, on the maintainer's review)
    edit made ready becomes `pending` (its issue gets the new brief), and an unstarted step whose
    row the edit deferred becomes `deferred`. No step is removed, and a started one is never reset.
    Each row's issue carries `<!-- plan-row: <release> <order> -->`, so a re-run reuses it rather
-   than opening another.
+   than opening another: the issue the ledger records first, then only an open issue your own
+   account opened with that marker. A row the plan takes out of deferral returns to `blocked` or
+   `pending`; an unblocked row turns `pending` only once its issue edit succeeds.
 
 A row's PR merges into the release branch only once
 `plan-check.mjs docs/plans/<minor>-plan.md --row <order> --stage land` exits 0; until then the PR

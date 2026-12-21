@@ -28,16 +28,38 @@ type Call = string[];
 function fakeGh(opts: { failCreateAfter?: number; failList?: boolean } = {}) {
   const fake = {
     calls: [] as Call[],
-    listed: [] as { number: number; body: string }[],
+    listed: [] as {
+      number: number;
+      body: string;
+      author?: { login: string };
+      state?: string;
+    }[],
+    failEdit: false,
     failCreateAfter: opts.failCreateAfter ?? Infinity,
     next: 5000,
     creates: () => fake.calls.filter((c) => c[1] === "create"),
     run: (args: Call) => {
       fake.calls.push(args);
+      if (args[0] === "api") return { status: 0, stdout: "me\n", stderr: "" };
+      if (args[1] === "view") {
+        return {
+          status: 0,
+          stdout: JSON.stringify({ number: Number(args[2]), state: "OPEN" }),
+          stderr: "",
+        };
+      }
+      if (args[1] === "edit" && fake.failEdit) {
+        return { status: 1, stdout: "", stderr: "HTTP 502" };
+      }
       if (args[1] === "list") {
+        const listed = fake.listed.map((i) => ({
+          author: { login: "me" },
+          state: "OPEN",
+          ...i,
+        }));
         return opts.failList
           ? { status: 1, stdout: "", stderr: "HTTP 502" }
-          : { status: 0, stdout: JSON.stringify(fake.listed), stderr: "" };
+          : { status: 0, stdout: JSON.stringify(listed), stderr: "" };
       }
       if (args[1] === "create") {
         if (fake.creates().length > fake.failCreateAfter) {
@@ -416,6 +438,99 @@ describe("--generate", () => {
       "pr-m0",
       "pr-3",
     ]);
+  });
+
+  it("never reuses another author's issue, or a closed one, that carries the marker", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "plan-check-"));
+    const fake = fakeGh();
+    fake.listed = [
+      {
+        number: 90,
+        body: `${rowMarker("0.99.0", "M0")}\nplanted`,
+        author: { login: "someone-else" },
+      },
+      {
+        number: 91,
+        body: `${rowMarker("0.99.0", "C2")}\nold`,
+        state: "CLOSED",
+      },
+    ];
+    const res = applyRun(generate(text, PLAN), dir, {
+      repo: "o/r",
+      runGh: fake.run,
+    });
+    expect(res.reused).toEqual([]);
+    expect(res.created.map((c: { step: string }) => c.step)).toEqual([
+      "pr-m0",
+      "pr-c2",
+      "pr-3",
+    ]);
+    const list = fake.calls.find((c) => c[1] === "list")!;
+    expect(list).toContain("--author");
+    expect(list[list.indexOf("--author") + 1]).toBe("me");
+    expect(list[list.indexOf("--state") + 1]).toBe("open");
+  });
+
+  it("reads back an issue the ledger records instead of searching for it", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "plan-check-"));
+    const fake = fakeGh();
+    applyRun(generate(text, PLAN), dir, { repo: "o/r", runGh: fake.run });
+    fake.calls.length = 0;
+    const res = applyRun(generate(text, PLAN, readLedger(dir)), dir, {
+      repo: "o/r",
+      runGh: fake.run,
+    });
+    expect(res.created).toEqual([]);
+    expect(fake.calls.filter((c) => c[1] === "view").map((c) => c[2])).toEqual([
+      "5001",
+      "5002",
+      "5003",
+    ]);
+    expect(fake.calls.some((c) => c[1] === "list")).toBe(false);
+  });
+
+  it("keeps an unblocked step blocked until its issue edit succeeds", () => {
+    const first = generate(text, PLAN).ledger;
+    first.steps.find((s: { id: string }) => s.id === "pr-3").inputs.issue = 42;
+    const fixed = text.replace(/\| to confirm( *)\|/, "| D7         $1|");
+    const dir = mkdtempSync(path.join(tmpdir(), "plan-check-"));
+    const fake = fakeGh();
+    fake.failEdit = true;
+    const res = applyRun(generate(fixed, PLAN, first), dir, {
+      repo: "o/r",
+      runGh: fake.run,
+    });
+    expect(res.failure).toContain("issue edit #42");
+    const pr3 = (l: { steps: { id: string; status: string }[] }) =>
+      l.steps.find((s) => s.id === "pr-3")!.status;
+    expect(pr3(readLedger(dir))).toBe("blocked");
+    fake.failEdit = false;
+    const again = applyRun(generate(fixed, PLAN, readLedger(dir)), dir, {
+      repo: "o/r",
+      runGh: fake.run,
+    });
+    expect(again.failure).toBe(null);
+    expect(again.updated).toEqual([{ step: "pr-3", issue: 42 }]);
+    expect(pr3(readLedger(dir))).toBe("pending");
+  });
+
+  it("returns a deferred step to blocked or pending when the row comes back", () => {
+    const first = generate(text, PLAN).ledger;
+    const later = withRow(text, "3", (l) => l.replace("| new  ", "| deferred"));
+    const deferredLedger = generate(later, PLAN, first).ledger;
+    const back = generate(text, PLAN, deferredLedger);
+    const step = (l: { steps: { id: string }[] }) =>
+      l.steps.find((s) => s.id === "pr-3") as {
+        status: string;
+        inputs: { deferred?: string };
+      };
+    expect(back.restored).toEqual(["pr-3"]);
+    expect(step(back.ledger).status).toBe("blocked");
+    expect(step(back.ledger).inputs.deferred).toBeUndefined();
+    const ready = text.replace(/\| to confirm( *)\|/, "| D7         $1|");
+    expect(step(generate(ready, PLAN, deferredLedger).ledger).status).toBe(
+      "pending",
+    );
   });
 
   it("refuses when the issue search fails, creating nothing", () => {
