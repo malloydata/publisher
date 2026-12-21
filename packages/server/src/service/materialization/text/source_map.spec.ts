@@ -10,7 +10,7 @@ import {
    type SourceDef,
 } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { structsReachedFrom } from "../../governance/ir/source_graph";
+import { structsReachedFrom } from "../../model/ir/source_graph";
 import {
    closeCorpus,
    fixtureModels,

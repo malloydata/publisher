@@ -4,7 +4,7 @@
 /**
  * The form the `free_parameter` refusal advises: a parameterized source is
  * not stored, but a query source over a bound invocation of it is, under
- * `#(materialize)` or `#@ persist`. Each is built, and serves the rows live
+ * `#(materialize)` or `#(materialize)`. Each is built, and serves the rows live
  * gives.
  */
 
@@ -12,12 +12,12 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { Environment } from "../../src/service/environment/environment";
+import { parsePackageName } from "../../src/service/core/identity";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
-import { QueryPrivileges } from "../../src/service/model_query_request";
-import type { Package } from "../../src/service/package";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
+import type { Package } from "../../src/service/package/package";
 import type {
    Materialization,
    ResourceRepository,

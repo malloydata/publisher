@@ -8,7 +8,7 @@ import { errorCodeOf } from "../error_code";
 import { logger, redactSensitive } from "../logger";
 import { redactSecretsDeep } from "../redaction";
 import { settings } from "../settings";
-import { accessIdentityOf } from "../service/access_record";
+import { accessIdentityOf } from "../service/governance/access_record";
 import { clipped, emitEvent, eventsEnabled } from "../service/logs/events";
 import {
    lazyCounter,

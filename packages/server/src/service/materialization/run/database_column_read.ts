@@ -23,15 +23,15 @@
  */
 
 import { runBounded } from "../domain/bounded_pool";
-import { runAsInternalStatement } from "../../duckdb_lockdown";
+import { runAsInternalStatement } from "../../duckdb/duckdb_lockdown";
 import type { Connection } from "@malloydata/malloy";
 import { isTransientDatabaseError } from "../../../transient_database_errors";
 import { BadRequestError, sessionBrokerRefusal } from "../../../errors";
 import { causeChain } from "../../../driver_errors";
-import { packageLoadDeadlineEpochMs } from "../../package_load_deadline";
+import { packageLoadDeadlineEpochMs } from "../../sessions/package_load_deadline";
 import { errMessage } from "../../../utils";
-import { TablePath } from "../../quoting";
-import { connectionTypeOf } from "../../connection_type";
+import { TablePath } from "../../core/quoting";
+import { connectionTypeOf } from "../../connections/connection_type";
 import {
    ducklakeStoresAsDouble,
    spelledNativeType,

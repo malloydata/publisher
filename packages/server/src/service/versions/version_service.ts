@@ -7,7 +7,7 @@ import {
    outsideLoadSignal,
    runExclusiveUnlessAborted,
    withPackageLoadDeadline,
-} from "../package_load_deadline";
+} from "../sessions/package_load_deadline";
 import type { VersionPromotionMode } from "../../config";
 import {
    BadRequestError,
@@ -41,13 +41,20 @@ import {
    type VersionPhaseCell,
 } from "./version_cache";
 import { StagedVersion, VersionStore } from "./version_store";
+import type { VersionFiles } from "./package_content_hash";
+import {
+   decodeVersionFiles,
+   encodeVersionFiles,
+   versionFilesDiffer,
+} from "./version_file_hashes";
 import {
    declaredPackageScope,
    readPackageManifest,
    resolvePackageScope,
    type PackageScope,
-} from "../package_manifest";
-import { refuseUnderSimulation, simulationActive } from "../simulation";
+} from "../core/package_manifest";
+import { refuseUnderSimulation, simulationActive } from "../core/simulation";
+import { requestedVersionId } from "../core/version_id";
 import type { BindingRecord } from "../inputs/binding_record";
 
 /** The registry calls the version rules use. */
@@ -66,6 +73,7 @@ export type VersionRegistry = Pick<
    | "setVersionManifestPath"
    | "markVersionHostOwned"
    | "setVersionRestoreStatus"
+   | "setVersionFiles"
    | "deleteVersion"
    | "deletePackageIfNoVersions"
 >;
@@ -97,7 +105,7 @@ export interface VersionHost<P> {
          Version,
          "versionId" | "manifestPath" | "sourceLocation" | "hostOwned"
       > &
-         Partial<Pick<Version, "contentHash" | "gitRef">>,
+         Partial<Pick<Version, "contentHash" | "gitRef" | "fileManifest">>,
       options?: {
          refreshSchemas?: boolean;
          contractLocation?: string;
@@ -221,7 +229,12 @@ export interface VersionHost<P> {
       packageName: string,
       fn: () => Promise<T>,
    ): Promise<T>;
-   /** Whether the package is a watch-mounted source directory. */
+   /**
+    * Whether the package is served from its source directory (watch mode).
+    * Such a package is read as unversioned: its published versions, if it
+    * has any, are kept but not served as its `latest`, and it takes no new
+    * one.
+    */
    isWatchMounted(packageName: string): Promise<boolean>;
    /**
     * The package's materialization scope is now `scope`, the scope of its
@@ -512,6 +525,8 @@ export interface PublishResult<P> {
    version: Version;
    /** False for a re-load of a version this server already had. */
    created: boolean;
+   /** Whether this publish moved the package's `latest` to the version. */
+   promoted?: boolean;
 }
 
 /** One package's registry rows, as request paths read them. */
@@ -521,33 +536,6 @@ interface PackageRecords {
    description: string | null;
    /** Every version, archived ones included, by version. */
    versions: Map<string, Version>;
-}
-
-/** The `versionId` that names a package's `latest`, as omitting it does. */
-export const LATEST_VERSION_ALIAS = "latest";
-
-/**
- * A `versionId` as a request carries it, normalized: absent, `""`, null and
- * `latest` all mean "no version", which serves the package's `latest`. A value
- * that is not a semantic version is refused with 400, so a malformed value is
- * told apart from a version that does not exist.
- */
-export function requestedVersionId(raw: unknown): string | undefined {
-   if (
-      raw === undefined ||
-      raw === null ||
-      raw === "" ||
-      raw === LATEST_VERSION_ALIAS
-   ) {
-      return undefined;
-   }
-   if (typeof raw !== "string" || !isSemver(raw)) {
-      throw new PackageVersionError(
-         "VERSION_ID_INVALID",
-         `versionId ${echo(raw)} is not a semantic version such as "1.2.0" or "1.2.0-rc1".`,
-      );
-   }
-   return raw;
 }
 
 /**
@@ -808,6 +796,13 @@ export class VersionService<P = unknown> {
       rawVersionId?: unknown,
    ): Promise<Version | null> {
       const requested = requestedVersionId(rawVersionId);
+      // A watched package's `latest` is its source directory.
+      if (
+         requested === undefined &&
+         (await this.host?.isWatchMounted(packageName))
+      ) {
+         return null;
+      }
       const records = await this.recordsOf(packageName);
       if (requested !== undefined) {
          const row = records.versions.get(requested);
@@ -869,8 +864,21 @@ export class VersionService<P = unknown> {
       };
    }
 
-   /** Whether the package has any published version. */
+   /**
+    * Whether the package has any published version it serves: false for a
+    * watched package, which serves its source directory instead.
+    */
    async isVersioned(packageName: string): Promise<boolean> {
+      if (await this.host?.isWatchMounted(packageName)) return false;
+      return (await this.recordsOf(packageName)).versions.size > 0;
+   }
+
+   /**
+    * Whether the package has any published version on record, served or
+    * not: true for a watched package that has versions, whose delete must
+    * remove and clean up each of them.
+    */
+   async hasVersionRecords(packageName: string): Promise<boolean> {
       return (await this.recordsOf(packageName)).versions.size > 0;
    }
 
@@ -1015,7 +1023,17 @@ export class VersionService<P = unknown> {
       // One deadline from the fetch to the commit (package_load_deadline.ts),
       // admitted as a package write (withPackageWrite).
       const timed = () => withPackageLoadDeadline(packageName, tracked);
-      return host.withPackageWrite ? host.withPackageWrite(timed) : timed();
+      const result = await (host.withPackageWrite
+         ? host.withPackageWrite(timed)
+         : timed());
+      // A placement of a version already held (every boot's) at debug.
+      logger[result.created ? "info" : "debug"]("Package version published", {
+         packageName,
+         versionId: result.version.versionId,
+         created: result.created,
+         latest: result.promoted === true,
+      });
+      return result;
    }
 
    /**
@@ -1131,7 +1149,7 @@ export class VersionService<P = unknown> {
       }
    }
 
-   /** A watch-mounted package serves its own source directory: no versions. */
+   /** A watched package serves its own source directory: no versions. */
    private async refuseWatchMounted(packageName: string): Promise<void> {
       if (await this.requireHost().isWatchMounted(packageName)) {
          throw new BadRequestError(
@@ -1250,6 +1268,9 @@ export class VersionService<P = unknown> {
                         hostOwned: false,
                         contentHash: staged.contentHash,
                         gitRef: gitRef ?? null,
+                        ...(staged.files
+                           ? { fileManifest: encodeVersionFiles(staged.files) }
+                           : {}),
                      },
                      options.refreshSchemas ||
                         options.contractLocation ||
@@ -1310,6 +1331,11 @@ export class VersionService<P = unknown> {
                      sourceLocation: options.sourceLocation,
                      manifestPath: options.manifestLocation || null,
                      description: staged.description,
+                     // Its file manifest, read with the content hash: what
+                     // its files are verified against when written again.
+                     ...(staged.files
+                        ? { fileManifest: encodeVersionFiles(staged.files) }
+                        : {}),
                      // Its load bound the host manifest it names (not one whose
                      // fetch failed): the row is marked in the same insert.
                      hostOwned: host.hostMarked?.(loaded) ?? false,
@@ -1400,7 +1426,12 @@ export class VersionService<P = unknown> {
          // publisher.json: its first version clears it, so the package reads
          // as its latest version's until a request sets one.
          host.onVersionLoaded?.(packageName, loaded, committed.promoted);
-         return { loaded, version: committed.version, created: true };
+         return {
+            loaded,
+            version: committed.version,
+            created: true,
+            promoted: committed.promoted,
+         };
       });
    }
 
@@ -1433,6 +1464,8 @@ export class VersionService<P = unknown> {
             `Version ${versionId} of package ${packageName} is archived. Unarchive it instead of publishing it again.`,
          );
       }
+      // After the archived check, so a refused publish keeps no manifest.
+      await this.verifyFiles(existing, staged);
       // A placement of a version already published may name where its host
       // keeps its contract, read at its next load (docs/inputs.md, §2):
       // checked and recorded before anything else, so a location that is
@@ -1688,6 +1721,7 @@ export class VersionService<P = unknown> {
                options.description,
             );
          }
+         let promoted = false;
          if (options.promotion === "on-publish") {
             const moved = await this.registry.setLatestVersion(
                this.environmentId,
@@ -1696,6 +1730,7 @@ export class VersionService<P = unknown> {
                (current) => current === null,
             );
             if (moved) {
+               promoted = true;
                this.latestSeen.set(packageName, versionId);
                this.noteLatestWritten(packageName, versionId);
                await host.latestMoved?.(packageName, versionId);
@@ -1711,6 +1746,7 @@ export class VersionService<P = unknown> {
                   versionId,
                )) ?? version,
             created: false,
+            promoted,
          };
       } catch (error) {
          // The placement failed, and its contract location is put back: a
@@ -2201,6 +2237,13 @@ export class VersionService<P = unknown> {
                });
             }
          }
+         // Only a real change: one already in that state returned above.
+         logger.info(
+            archived
+               ? "Package version archived"
+               : "Package version unarchived",
+            { packageName, versionId },
+         );
          return updated;
       });
    }
@@ -2215,7 +2258,9 @@ export class VersionService<P = unknown> {
     * and the tables it alone owns reclaimed, as an archive reclaims them: a
     * refused delete has changed nothing. Deleting the package's only version
     * deletes the package, once no publish of another version of it is in
-    * flight; `packageRemoved` says whether that happened now.
+    * flight; `packageRemoved` says whether that happened now. Not a watched
+    * package's: it is served from its source directory, so it stays, listed
+    * and serving, with no versions.
     */
    async deleteVersion(
       packageName: string,
@@ -2231,6 +2276,7 @@ export class VersionService<P = unknown> {
       await this.getVersion(packageName, versionId);
       let packageGone = false;
       let purgeAttempted = false;
+      const keepsPackage = await host.isWatchMounted(packageName);
       // The package's last version takes the package with it, so what the
       // package's auto-runs built (its `scope: package` tables among them,
       // whose run records go with the package's rows) is reclaimed first,
@@ -2259,7 +2305,7 @@ export class VersionService<P = unknown> {
             this.environmentId,
             packageName,
          );
-         if (all.length <= 1) {
+         if (all.length <= 1 && !keepsPackage) {
             if (!packageLocked) throw new LastVersionUnlocked();
             await host.reclaimRemovedPackage?.(packageName);
          }
@@ -2295,6 +2341,7 @@ export class VersionService<P = unknown> {
                   {
                      within,
                      allowed: () =>
+                        !keepsPackage &&
                         (this.publishesInFlight.get(packageName) ?? 0) === 0,
                   },
                ),
@@ -2334,6 +2381,7 @@ export class VersionService<P = unknown> {
       // Read first without a lock; a delete that finds otherwise under the
       // version's lock starts again under the package's.
       const lastFirst =
+         !keepsPackage &&
          (await this.registry.listVersions(this.environmentId, packageName))
             .length <= 1;
       let deleted: Awaited<ReturnType<typeof deleteLocked>>;
@@ -2356,9 +2404,14 @@ export class VersionService<P = unknown> {
       }
       const packageRemoved = packageGone
          ? await this.finishPackageRemoval(packageName, purgeAttempted)
-         : deleted.wasLast
+         : deleted.wasLast && !keepsPackage
            ? await this.removePackageIfEmpty(packageName)
            : false;
+      logger.info("Package version deleted", {
+         packageName,
+         versionId,
+         packageRemoved,
+      });
       return { version: deleted.version, packageRemoved };
    }
 
@@ -3224,6 +3277,7 @@ export class VersionService<P = unknown> {
             await this.recordsWritten(packageName);
          }
          if (moved) {
+            logger.info("Package latest moved", { packageName, versionId });
             this.latestSeen.set(packageName, versionId);
             this.noteLatestWritten(packageName, versionId);
             await this.notePackageScope(target);
@@ -3608,6 +3662,7 @@ export class VersionService<P = unknown> {
                   return { changed: now };
                }
                await store.place(fetched);
+               if (fetched.files) await this.backfillFiles(now, fetched.files);
                return now;
             },
          );
@@ -3616,6 +3671,55 @@ export class VersionService<P = unknown> {
          if (attempt >= 1) throw missing;
          row = outcome.changed;
       }
+   }
+
+   /**
+    * Hold `staged`, a version's files as just fetched, to the file manifest
+    * it was published with: a file whose content differs (one a link
+    * reaches, which the content hash names only by its target) refuses it
+    * (VERSION_CONFLICT). A version published before its manifest was kept
+    * takes this one, once.
+    */
+   private async verifyFiles(
+      existing: Version,
+      staged: StagedVersion,
+   ): Promise<void> {
+      if (!staged.files) return;
+      const kept = decodeVersionFiles(existing.fileManifest);
+      if (kept) {
+         const differ = versionFilesDiffer(kept, staged.files);
+         if (differ.length > 0) {
+            throw new PackageVersionError(
+               "VERSION_CONFLICT",
+               `Version ${existing.versionId} of package ${existing.packageName} is already published, and these files differ from what was published: ${differ.slice(0, 5).join(", ")}${differ.length > 5 ? `, and ${differ.length - 5} more` : ""}. Bump the "version" in publisher.json and publish again.`,
+            );
+         }
+         return;
+      }
+      await this.backfillFiles(existing, staged.files);
+   }
+
+   /** Keep `files` as the manifest of `version`, which has none. */
+   private async backfillFiles(
+      version: Version,
+      files: VersionFiles,
+   ): Promise<void> {
+      if (version.fileManifest) return;
+      await this.registry
+         .setVersionFiles(
+            this.environmentId,
+            version.packageName,
+            version.versionId,
+            encodeVersionFiles(files),
+         )
+         .catch((error) =>
+            // Its sources fold its id until a later write keeps it.
+            logger.warn("Could not keep a version's file manifest", {
+               packageName: version.packageName,
+               versionId: version.versionId,
+               error,
+            }),
+         );
    }
 
    /** Put a version compiled by its publish into the cache. */
@@ -3655,12 +3759,6 @@ export function promoteOnPublish(
 
 /** How long a failed restore of a version's folder is not tried again. */
 const RESTORE_RETRY_AFTER_MS = 60_000;
-
-/** A short rendering of a refused value: never more than 64 characters. */
-function echo(raw: unknown): string {
-   const text = JSON.stringify(raw) ?? String(raw);
-   return text.length > 64 ? `${text.slice(0, 61)}...` : text;
-}
 
 /**
  * A version a route names in its path or body: required, and semver. The

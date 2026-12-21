@@ -17,8 +17,8 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { components } from "../api";
-import * as connection from "../service/connection";
-import * as lockdown from "../service/duckdb_lockdown";
+import * as connection from "../service/connections/connection";
+import * as lockdown from "../service/duckdb/duckdb_lockdown";
 
 type ApiConnection = components["schemas"]["Connection"];
 

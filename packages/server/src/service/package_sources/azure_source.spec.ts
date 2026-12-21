@@ -17,7 +17,7 @@ import {
    isAzureBlobURL,
    isAzureIdentityURL,
    parseAzureBlobLocation,
-} from "../azure_blob";
+} from "./azure_blob";
 import { AzureBlobPackageSource } from "./azure_source";
 import { PackageSources } from "./index";
 

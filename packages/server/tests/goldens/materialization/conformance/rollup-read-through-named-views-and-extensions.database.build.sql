@@ -5,8 +5,8 @@
 -- ==== source orders__rollup__region__409e9efb
 -- sourceID: orders__rollup__region__409e9efb@<pkg>/m.malloy.preaggregate.malloy
 -- connection: duckdb
--- sourceEntityId: f59e28dc263a95a93f57a37ddad239cafd219f8863304c4da1c005bc52e8ec18
--- compiler key: f59e28dc263a95a93f57a37ddad239cafd219f8863304c4da1c005bc52e8ec18 (the sourceEntityId)
+-- sourceEntityId: b28259cc3edc01234c4a6e6ca19b9189aa96fb3dddde40dadc6fc920e4e45836
+-- compiler key: f59e28dc263a95a93f57a37ddad239cafd219f8863304c4da1c005bc52e8ec18
 -- build SQL:
 SELECT 
    base."region" as "region",

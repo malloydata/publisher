@@ -43,7 +43,7 @@ the load finishes:
 | `inputFindings[]` `load-table-entry-missing`, `load-table-entry-declined` (from 0.27.1) | A stored table the version's build plan holds and the manifest you bound binds no table for: its source answers by its `freshness.fallback` (live, or refused under `refuse`). The host-only `manifestEntry` names the source and its `sourceEntityId`. `missing`: the manifest has no entry for it, and the finding clears once a manifest you bind holds one this server binds. `declined`: the manifest holds one and this server declined it, for `manifestEntry.declineReason` (`no_table_name`, `unusable_name`, `storage_destination`, `refused`, `address_moved`, `connection_mismatch`, `connection_unresolved`, `unquotable_name`, `build_plan_unavailable`); sending the same entry again does not clear it |
 
 **Optional fields.** These are present only when non-empty, and absent means "none":
-`loadErrors`, `unrecoverable`, `databases`, `inputFindings`, `degraded`, `emptyReason`,
+`loadErrors`, `unrecoverable`, `connections`, `inputFindings`, `degraded`, `emptyReason`,
 `initError` and `duckdbMemoryOvercommit` at the top level, and `appliedGeneration` on a version
 entry.
 

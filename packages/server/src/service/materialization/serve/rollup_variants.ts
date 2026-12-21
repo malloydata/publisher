@@ -34,7 +34,7 @@
  *   grain (else `GRAIN_TOO_COARSE`), every measure is one it stores (else
  *   `MISSING_FIELD`);
  * - every aggregate the query computes is a stored measure's merge, read from
- *   the compiled query's IR (governance/ir/prepared_query.ts,
+ *   the compiled query's IR (model/ir/prepared_query.ts,
  *   `queryLevelFacts`): an aggregate written in the query (`count()`,
  *   `x.sum()`, `stddev(…)`), in a field or a `having:`, would count the
  *   rollup's rows, and a `select:` or `index:` stage reads rows the rollup
@@ -87,10 +87,10 @@
  * the first that answers is used.
  */
 
-import { compileFacts } from "../../compile_facts";
-import { surfaceOf } from "../../surface_view";
-import { activeName, fieldNameOf } from "../../governance/ir/fields";
-import { mkSourceID, parseSourceID } from "../../source_identity";
+import { compileFacts } from "../../model/compile_facts";
+import { surfaceOf } from "../../governance/surface_view";
+import { activeName, fieldNameOf } from "../../model/ir/fields";
+import { mkSourceID, parseSourceID } from "../../core/source_identity";
 import type { RollupQuery } from "./rollup_gates";
 import type {
    DerivedMeasure,
@@ -99,7 +99,7 @@ import type {
    VariantTarget,
    VariantUse,
 } from "./rollup_variant_text";
-import { ROLLUP_AUTHOR_COPY_SUFFIX } from "../../variant_copy";
+import { ROLLUP_AUTHOR_COPY_SUFFIX } from "../../core/variant_copy";
 import { VariantCompileCache } from "./variant_compile_cache";
 import { requireUnique, verdictOf, type KeyVerdict } from "../domain/key_check";
 import {
@@ -108,7 +108,7 @@ import {
    queryTimezoneOf,
    recordedTimezoneOf,
    timezoneOf,
-} from "../../governance/ir/compiled_model";
+} from "../../model/ir/compiled_model";
 import type {
    ModelDef,
    ModelMaterializer,
@@ -118,22 +118,26 @@ import * as path from "path";
 import { logger } from "../../../logger";
 import { fileURLToPath, pathToFileURL } from "url";
 import { EMPTY_BUILD_MANIFEST } from "@malloydata/malloy";
-import type { ModelConnectionInput } from "../../model_runtime";
-import { overlayKey } from "../../overlay_key";
-import { doubleQuotedString, identifier } from "../../malloy_text";
+import type { ModelConnectionInput } from "../../model/model_runtime";
+import { overlayKey } from "../../core/overlay_key";
+import {
+   backtickedName,
+   doubleQuotedString,
+   identifier,
+} from "../../core/malloy_text";
 import {
    argumentsOtherThanDefaults,
    fieldNameReads,
    sourceDelta,
    type SourceDelta,
-} from "../../governance/ir/source_graph";
+} from "../../model/ir/source_graph";
 import {
    definitionTextAt,
    extractRunQueryCall,
    extractRunViewCall,
    malloyIdentifiers,
    type TextRange,
-} from "../../query_text";
+} from "../../core/query_text";
 import {
    aggregateOutsideJoin,
    namedViewsRead,
@@ -147,7 +151,7 @@ import {
    setsTimezone,
    sourceFieldJoinReads,
    type QueryLevelFacts,
-} from "../../governance/ir/prepared_query";
+} from "../../model/ir/prepared_query";
 import { servedPackageFiles } from "../text/package_files";
 import { compiledTextsOf } from "../../../utils";
 import {
@@ -164,7 +168,7 @@ import { grainPathOf } from "../domain/rollup_grain";
 import {
    annotatedJoinedOutput,
    carryJoinedFieldAnnotations,
-} from "../../governance/ir/joined_field_output";
+} from "../../model/ir/joined_field_output";
 import { SourceMap, type SourceNode } from "../text/source_map";
 import { relativeImport } from "./author_imports";
 import {
@@ -177,8 +181,11 @@ import {
    type JoinRollupBranch,
 } from "./join_rollup";
 import { compileDeclaringFileVariant } from "./declaring_file_variant";
-import type { GraftRuntime, GraftScope } from "../../gate_classification";
-import { type EnforcedGates } from "../../access_record";
+import type {
+   GraftRuntime,
+   GraftScope,
+} from "../../governance/gate_classification";
+import { type EnforcedGates } from "../../governance/access_record";
 import { sameGateSet } from "../../governance/query_governor";
 import { type ColumnCast } from "./stored_typed_source";
 import { alteredColumnsDetail } from "./view_variants";
@@ -2218,11 +2225,6 @@ function chainBelow(
    return (at < 0 ? chain : chain.slice(0, at)).map((id) => map.node(id)?.def);
 }
 
-/** A name as a decline message shows it, in backticks. */
-function quotedName(name: string): string {
-   return "`" + name + "`";
-}
-
 /**
  * Why a query on a source cannot read the rollups of `baseDef`, the source
  * they aggregate, because the source, or any source between it and the base
@@ -2254,7 +2256,7 @@ export function boundArgumentsDecline(
       ),
    ];
    if (bound.length === 0) return undefined;
-   const params = bound.map(quotedName).join(", ");
+   const params = bound.map(backtickedName).join(", ");
    return new LegDecline(
       "rollup_grain_too_coarse",
       `the query's source invokes \`${baseName}\` with arguments (${params}), ` +
@@ -2932,7 +2934,7 @@ function queryGrainOf(
  * Throw `MISSING_FIELD` when the compiled query returns, as a column, a
  * joined dimension a stored path column holds and the author annotated,
  * without the notes live's column carries (the served copy's rule for an
- * `inline=` record, governance/ir/joined_field_output.ts). The variant's
+ * `inline=` record, model/ir/joined_field_output.ts). The variant's
  * record fields are given those notes before any query compiles
  * (`carryJoinedFieldAnnotations`), so a query's own `group_by:` returns
  * them; a view the variant compiled before that does not, and is answered

@@ -12,13 +12,13 @@ import {
    findingSeverity,
    ROLLUP_NOT_BUILT_CODE,
    type PackageAnnotationFinding,
-} from "../annotation_reader";
+} from "../core/annotations/annotation_reader";
 import { rollupLabel } from "./domain/rollup_measures";
 import { SQL_EMBED_FIX } from "./domain/source_decline";
 import { components } from "../../api";
 import { PACKAGE_MANIFEST_NAME } from "../../constants";
-import { CLASSIFICATION_COVERAGE } from "../classification";
-import type { Model } from "../model";
+import { CLASSIFICATION_COVERAGE } from "../governance/classification";
+import type { Model } from "../package/model";
 import type {
    PackagePlan,
    RefusalNotices,
@@ -26,6 +26,7 @@ import type {
 } from "./domain/package_plan";
 import {
    freshnessGateFindings,
+   freshnessGateLines,
    loadGateText,
    refusalCodeOf,
 } from "./plan/load_gate_text";
@@ -33,7 +34,7 @@ import type {
    CheckedMaterialization,
    FreshnessCheckFinding,
 } from "./plan/freshness_checks";
-import { DUCKLAKE_DATA_INLINING_ON } from "../dialects/ducklake_inlining";
+import { DUCKLAKE_DATA_INLINING_ON } from "../connections/types/ducklake_inlining";
 import { CronEvaluator } from "./run/cron_evaluator";
 import type { Binding } from "./domain/binding";
 import type { PlannedExtract } from "./domain/extract_generation";
@@ -127,24 +128,25 @@ export function loadVerdictOfPlan(
       indexes?: readonly IndexFreshnessFact[];
    },
 ): { refusals: string[]; warnings: ApiPackageWarning[] } {
-   const refusals = loadGateText(outcome, judgement)
-      .split("\n")
-      .filter(Boolean);
+   const freshness = freshnessGateFindings(
+      outcome,
+      judgement.materialization,
+      judgement.indexes ?? [],
+      scheduleGapSeconds,
+   );
+   const refusals = [
+      ...loadGateText(outcome, judgement).split("\n"),
+      ...freshnessGateLines(freshness),
+   ].filter(Boolean);
    return {
       refusals,
-      // A malformed finding is one of the refusals above.
+      // A malformed finding, and an enforceable freshness finding, is one
+      // of the refusals above.
       warnings: [
          ...annotationFindingWarnings(
             outcome.annotationFindings.filter((f) => f.outcome !== "malformed"),
          ),
-         ...freshnessCheckWarnings(
-            freshnessGateFindings(
-               outcome,
-               judgement.materialization,
-               judgement.indexes ?? [],
-               scheduleGapSeconds,
-            ),
-         ),
+         ...freshnessCheckWarnings(freshness),
       ],
    };
 }
@@ -171,17 +173,27 @@ export function scheduleGapSeconds(
 const scheduleGaps = new Map<string, number | undefined>();
 const SCHEDULE_GAP_MEMO_SIZE = 256;
 
-/** The freshness checks' findings as package warnings, each `warn`. */
+/**
+ * The freshness checks' findings that only warn, as package warnings, each
+ * `warn`: a structural chain link. Every enforceable one fails the load
+ * instead (`freshnessGateLines`), so it is left out, but `servedLate`: on a
+ * package that loaded, an enforceable finding is one the gate could not
+ * see (an extract's entry, planned after the gate when its planning
+ * outlasted the bound), which is said rather than dropped.
+ */
 export function freshnessCheckWarnings(
    findings: readonly FreshnessCheckFinding[],
+   options: { servedLate?: boolean } = {},
 ): ApiPackageWarning[] {
-   return findings.map((f) => ({
-      ...(f.model ? { model: f.model } : {}),
-      ...(f.subject ? { subject: f.subject } : {}),
-      code: f.code,
-      message: f.message,
-      severity: "warn",
-   }));
+   return findings
+      .filter((f) => options.servedLate || !f.enforceable)
+      .map((f) => ({
+         ...(f.model ? { model: f.model } : {}),
+         ...(f.subject ? { subject: f.subject } : {}),
+         code: f.code,
+         message: f.message,
+         severity: "warn",
+      }));
 }
 
 /**
@@ -375,8 +387,8 @@ export function lateRowWarnings(
       if (!source) return [];
       const rows = late.count === 1 ? "1 row" : `${late.count} rows`;
       const them = late.count === 1 ? "it" : "them";
-      const annotation =
-         source.origin === "materialize" ? "#(materialize)" : "#@ persist";
+      // A positive `#@ persist` fails the load, so the source is `#(materialize)`.
+      const annotation = "#(materialize)";
       const fields = source.annotationFields ?? {};
       // lookback= is valid only beside merge_key=, so the advice names both
       // when the source has no merge key.
@@ -477,8 +489,8 @@ export function incrementalCheckWarnings(
          ? checks.get(source.sourceEntityId)
          : undefined;
       if (!state) return [];
-      const annotation =
-         source.origin === "materialize" ? "#(materialize)" : "#@ persist";
+      // A positive `#@ persist` fails the load, so the source is `#(materialize)`.
+      const annotation = "#(materialize)";
       const key = source.annotationFields?.merge_key;
       const at = {
          ...(source.modelPath ? { model: source.modelPath } : {}),

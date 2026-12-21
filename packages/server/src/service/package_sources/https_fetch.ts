@@ -6,7 +6,7 @@ import * as https from "node:https";
 import * as net from "node:net";
 import { pipeline, Readable, Transform } from "node:stream";
 import { redactLocation } from "../../redaction";
-import { isAzureBlobObject } from "../azure_blob";
+import { isAzureBlobObject } from "./azure_blob";
 
 /** The platform's `fetch`, as far as a download by location uses it. `startedAt` is when the whole download began, which a redirect's hop counts its deadline from. */
 export type HttpsFetch = (

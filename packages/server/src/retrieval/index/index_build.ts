@@ -21,8 +21,8 @@
  */
 
 import type { ChatModel, EmbeddingModel } from "../llm/types";
-import type { FcjSettings } from "../../service/package_retrieval_settings";
-import type { PackageLookup } from "../../service/environment_ports";
+import type { FcjSettings } from "../../service/package/package_retrieval_settings";
+import type { PackageLookup } from "../../service/server_root/environment_ports";
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import { logger } from "../../logger";
 import { humanizeName } from "./embedding_index";
@@ -45,7 +45,7 @@ import {
    resolveDocParts,
    type DocParts,
 } from "./doc_parts";
-import { getDimensionValueSettings } from "../config";
+import { getDimensionValueSettings } from "../../settings/retrieval_config";
 import { KeywordIndex } from "./keyword";
 import { QUESTIONS_INSTRUCTIONS } from "../llm/prompts/questions";
 import {

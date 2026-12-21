@@ -47,7 +47,7 @@ import {
    fakeSnowflake,
    snowflakeServerError,
 } from "../test_helpers/fake_snowflake";
-import type { ConnectionAdmin } from "../service/environment_ports";
+import type { ConnectionAdmin } from "../service/server_root/environment_ports";
 
 /**
  * The variables the current test has set; the settings are re-installed from

@@ -13,7 +13,7 @@ import {
    duckDBRefusalOfMessage,
    isDuckDBRefusal,
 } from "./errors";
-import { duckDBKillerOf, isKillerMessage } from "./service/duckdb_fatal";
+import { duckDBKillerOf, isKillerMessage } from "./duckdb_fatal";
 import type { ObservedColumns } from "./service/materialization/domain/types";
 
 export type DatabaseFailureClass = "fatal" | "unrecoverable" | "transient";

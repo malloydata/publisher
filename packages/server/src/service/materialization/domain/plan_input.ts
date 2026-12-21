@@ -55,6 +55,7 @@ export interface StoredTextData {
 export type PackageFileData =
    | { path: string; size: number; sha256: string }
    | { path: string; refused: true }
+   | { path: string; versionId: string }
    | { path: string };
 
 /**
@@ -81,6 +82,19 @@ export interface StoredAddressPort {
       connectionName: string,
       handle: string,
    ): Promise<readonly PackageFileData[]>;
+   /**
+    * The package's sandbox: the connection that reads the package's files
+    * by a relative path. A read on it that is not a table read (`.sql()`, a
+    * `%{}` embed) may name any of them in its SQL, so it folds
+    * {@link manifestFiles}, or {@link foldVersionId}.
+    */
+   packageConnection?: string;
+   /**
+    * Every file of a published version's manifest, each as the text address
+    * hashes it; absent outside a published version, and where
+    * {@link foldVersionId} stands for the files.
+    */
+   manifestFiles?: readonly PackageFileData[];
    /**
     * A published version whose files exceed the caps, or were published
     * before their hashes were kept: its id, folded in place of the hashes

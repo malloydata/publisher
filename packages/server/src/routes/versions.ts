@@ -4,7 +4,7 @@
 import type express from "express";
 import type { VersionController } from "../controller/version.controller";
 import { BadRequestError, PackageVersionError } from "../errors";
-import { isLegacyManifestPatch } from "../legacy_package_name";
+import { isLegacyManifestPatch } from "./legacy_package_name";
 import { assertSafePackageName } from "../path_safety";
 import { apiRoute, logRefusal, sendRouteError } from "./json_route";
 

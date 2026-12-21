@@ -16,7 +16,7 @@ import {
    usePackageLoadPool,
    writePackageFiles,
 } from "../../test_helpers/temp_package";
-import { Package } from "../package";
+import { Package } from "../package/package";
 import type { PackageLoadInputs } from "./contract";
 
 usePackageLoadPool();

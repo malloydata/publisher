@@ -5,7 +5,7 @@
  * Which connection types a passthrough read can read a source from, and why
  * a source on a managed catalog that carries author SQL is refused. The
  * types are the configured ones (`postgres`, `duckdb`, `ducklake`, ...),
- * recorded per resolved connection by `service/connection_type.ts`, since a
+ * recorded per resolved connection by `service/connections/connection_type.ts`, since a
  * dialect does not tell DuckDB from DuckLake.
  */
 
@@ -13,7 +13,7 @@
  * Source connection types the query passthrough reads, and so the origins an
  * extract build reads: MySQL through DuckDB's `mysql` extension, the others
  * through their warehouse's own. Each one's registry entry must carry a
- * passthrough (`service/dialects/types.ts`, `FederatedSourceType`).
+ * passthrough (`service/connections/types/types.ts`, `FederatedSourceType`).
  */
 export const PASSTHROUGH_SOURCE_TYPES = [
    "bigquery",

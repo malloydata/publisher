@@ -12,7 +12,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { entryProblems } from "./expiry";
-import { guardRefusal } from "../deprecation_notes";
+import { guardRefusal } from "./deprecation_notes";
 import { RETIRED_SETTINGS } from "../settings/registry/retired";
 import { DEPRECATIONS } from "./registry";
 import type { Deprecation } from "./types";
@@ -21,6 +21,13 @@ const ENTRIES = DEPRECATIONS as readonly Deprecation[];
 const SERVER = path.resolve(import.meta.dir, "../..");
 const REPO = path.resolve(SERVER, "../..");
 const today = new Date().toISOString().slice(0, 10);
+
+/** The register's own files, which name every label without recording one. */
+const REGISTER_FILES = new Set(
+   ["expiry", "reference", "registry", "types"].map(
+      (f) => `src/deprecations/${f}.ts`,
+   ),
+);
 
 /** The server's production sources, from src, as [path, text]. */
 function productionSources(): Array<[string, string]> {
@@ -34,7 +41,7 @@ function productionSources(): Array<[string, string]> {
             f !== "" &&
             !f.endsWith(".spec.ts") &&
             !f.startsWith("src/test_helpers/") &&
-            !f.startsWith("src/deprecations/") &&
+            !REGISTER_FILES.has(f) &&
             f !== "src/api.ts" &&
             f !== "src/api_v1.ts",
       )
@@ -339,8 +346,8 @@ describe("a guard's generic refusal", () => {
    });
 
    it("is refused for a row that is not a guard", () => {
-      expect(() => guardRefusal("persist-directive")).toThrow(
-         "The register has no guard persist-directive",
+      expect(() => guardRefusal("filter-annotation")).toThrow(
+         "The register has no guard filter-annotation",
       );
    });
 });

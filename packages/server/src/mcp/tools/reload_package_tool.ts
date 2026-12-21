@@ -8,7 +8,7 @@ import type { PackageController } from "../../controller/package.controller";
 import { buildMalloyUri } from "../handler_utils";
 import { registerGuardedTool } from "../register_tool";
 import { jsonResource } from "../tool_response";
-import { withPackageLoadDeadline } from "../../service/package_load_deadline";
+import { withPackageLoadDeadline } from "../../service/sessions/package_load_deadline";
 
 const reloadShape = {
    environmentName: z

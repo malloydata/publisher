@@ -22,9 +22,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { components } from "../../../api";
-import * as connection from "../../connection";
-import { storageDestinationRoot } from "../../connection_config";
-import * as lockdown from "../../duckdb_lockdown";
+import * as connection from "../../connections/connection";
+import { storageDestinationRoot } from "../../connections/connection_config";
+import * as lockdown from "../../duckdb/duckdb_lockdown";
 import {
    createIsolatedBuildSession,
    createLocalDataPaths,

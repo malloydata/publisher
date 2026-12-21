@@ -12,7 +12,7 @@
  */
 
 import { BuildPlanRefreshingError } from "../../errors";
-import { within } from "../deadline";
+import { within } from "../core/deadline";
 import type { PlannedExtract } from "./domain/extract_generation";
 
 /** How long a load waits on planning its extracts, as a status read waits (extract_status_cache.ts). */

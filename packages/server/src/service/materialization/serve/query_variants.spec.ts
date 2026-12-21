@@ -23,13 +23,13 @@ source: orders is duckdb.sql("""
   measure: total is amount.sum()
 }
 
-#@ persist
+#(materialize)
 query: q_region is orders -> { group_by: region; aggregate: total; order_by: region }
 
-#@ persist
+#(materialize)
 query: q_grand is orders -> { aggregate: total }
 
-#@ persist
+#(materialize)
 query: q_inline is duckdb.sql("select 'a' as k, 1 as v") -> { group_by: k; aggregate: s is v.sum() }
 
 query: q_plain is orders -> { group_by: region }

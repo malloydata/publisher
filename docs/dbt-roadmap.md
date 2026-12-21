@@ -200,7 +200,7 @@ that answered and why every other candidate did not. What the check covers today
 The honest costs. An extract is never answered live, so its differences are the author's to accept:
 a column declared `compare="exact"` compares, groups and orders exactly where its origin may not, and
 every answer reads the copy as of its generation's `dataAsOf`, until `freshness.max` expires it. On a
-stored table, `freshness.fallback="stale_ok"` serves a table past its window by design ([freshness](materialization.md#freshness-a-window-and-a-fallback)). The
+stored table, a table past its window still serves, marked stale, until its `freshness.max` bound ([freshness](materialization.md#freshness-a-window-and-a-fallback)). The
 executed served-against-live evidence is DuckDB, plus Postgres-to-DuckLake through the nightly suite;
 BigQuery, Snowflake, Databricks and MotherDuck have none yet
 ([the v2 plan](materialization-v2-plan.md)).
@@ -602,7 +602,7 @@ environment binding of a handle the package's `#(pipeline) dbt=` provides is a l
 - **One virtual map per compile, merged.** Publisher already builds its own `virtualMap` for each
   compile that reads a stored table: the served copy, the addressing compile and the generated files
   (`serve/served_copy*.ts`, `plan/addressing.ts` and `text/generated_files.ts` under
-  `packages/server/src/service/materialization/`, and `package_load/served_copy_compile.ts`). The dbt handles must be merged into every
+  `packages/server/src/service/materialization/`, and `service/package/load/served_copy_compile.ts`). The dbt handles must be merged into every
   compile path that passes a map, or a compile over a binding fails with "No virtual-map entry".
 - **A load check Publisher owns.** Malloy never checks a virtual source against its real table: the
   compiler takes the shape on trust. Publisher must compare the columns of the relation it reads

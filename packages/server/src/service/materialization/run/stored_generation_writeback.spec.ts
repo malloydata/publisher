@@ -2,17 +2,17 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A stored table's build instruction may name the host's `generation` for
- * the build, and the entry the build produces carries it back at the top
- * level. Optional: an instruction without one builds as before, and its
- * entry carries none. A reference's `generation` is carried with it and
- * decides nothing. Built end to end on DuckDB.
+ * A stored table's build instruction names the host's `generation` for the
+ * build, and the entry the build produces carries it back at the top level.
+ * Required: an instruction without one is refused. A reference's
+ * `generation` is carried with it, and names the build its readers read.
+ * Built end to end on DuckDB.
  */
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as path from "path";
 import { BuildInstructionsInvalidError } from "../../../errors";
-import { __setPackageLoadPoolForTests } from "../../../package_load/package_load_pool";
+import { __setPackageLoadPoolForTests } from "../../package/load/package_load_pool";
 import type {
    Materialization,
    ResourceRepository,
@@ -25,8 +25,8 @@ import {
    disposeTempStorage,
 } from "../../../test_helpers/temp_storage";
 import { serviceOverEnvironment } from "../../../test_helpers/materialization_service_harness";
-import { Environment } from "../../environment";
-import { parsePackageName } from "../../identity";
+import { Environment } from "../../environment/environment";
+import { parsePackageName } from "../../core/identity";
 import type { ManifestEntry, ManifestReference } from "../domain/types";
 import { withInstructedGeneration } from "./instructed_build";
 import { MaterializationService } from "./materialization_service";
@@ -46,13 +46,13 @@ source: orders is warehouse.sql("""
   ) AS t(order_date, amount)
 """)
 
-#@ persist name="sg_daily"
+#(materialize) name="sg_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
 }
 
-#@ persist name="sg_rollup"
+#(materialize) name="sg_rollup"
 source: rollup is daily -> {
   aggregate: grand_total is total_amount.sum()
 }
@@ -172,16 +172,17 @@ describe("a stored table's instruction generation", () => {
       expect(entry.extract).toBeUndefined();
    }, 120_000);
 
-   it("without one, builds as before and writes an entry with none", async () => {
-      const without = await buildDaily("sg_daily_plain");
-      expect(without.status).toBe("MANIFEST_FILE_READY");
-      const plain = entryNamed(without, "daily");
-      expect("generation" in plain).toBe(false);
-      // The same build with a generation differs by that field alone.
-      const withIt = await buildDaily("sg_daily_plain", 2);
-      expect(withIt.status).toBe("MANIFEST_FILE_READY");
-      const named = entryNamed(withIt, "daily");
-      expect(stable(named)).toEqual({ ...stable(plain), generation: 2 });
+   it("refuses an instruction without one, before any build", async () => {
+      let err: unknown;
+      try {
+         await buildDaily("sg_daily_plain");
+      } catch (e) {
+         err = e;
+      }
+      expect(err).toBeInstanceOf(BuildInstructionsInvalidError);
+      expect(String((err as Error).message)).toContain(
+         "carry no generation: a build instruction names the generation it builds",
+      );
    }, 120_000);
 
    it("refuses one that is not an integer of 1 or more, before any build", async () => {
@@ -213,9 +214,12 @@ describe("a stored table's instruction generation", () => {
       expect(base.status).toBe("MANIFEST_FILE_READY");
       const daily = entryNamed(base, "daily");
       const rollupAddress = await addressOf("rollup");
+      // Each its own build (its own generation): a re-sent generation of
+      // the same build would answer "already built" (already_built.ts).
       const overReference = async (
          table: string,
          reference: ManifestReference,
+         generation: number,
       ) => {
          const created = await service.createMaterialization(ENV, "pa", {
             buildInstructions: [
@@ -224,6 +228,7 @@ describe("a stored table's instruction generation", () => {
                   physicalTableName: table,
                   materializedTableId: `mt-${table}`,
                   realization: "COPY",
+                  generation,
                },
             ],
             referenceManifest: [reference],
@@ -240,19 +245,38 @@ describe("a stored table's instruction generation", () => {
          dataAsOf: daily.dataAsOf,
          contract: daily.contract,
       };
-      const plainRun = await overReference("sg_rollup_plain", reference);
-      const namedRun = await overReference("sg_rollup_plain", {
-         ...reference,
-         generation: daily.generation,
-      });
+      const plainRun = await overReference("sg_rollup_plain", reference, 1);
+      const namedRun = await overReference(
+         "sg_rollup_plain",
+         {
+            ...reference,
+            generation: daily.generation,
+         },
+         2,
+      );
       expect([plainRun.status, namedRun.status]).toEqual([
          "MANIFEST_FILE_READY",
          "MANIFEST_FILE_READY",
       ]);
-      // The rollup built over the referenced table either way, alike.
+      // The rollup built over the referenced table either way, alike but
+      // for the build of it its builtFrom names.
       const plainRollup = entryNamed(plainRun, "rollup");
       const namedRollup = entryNamed(namedRun, "rollup");
-      expect(stable(namedRollup)).toEqual(stable(plainRollup));
+      const {
+         builtFrom: namedFrom,
+         generation: namedGeneration,
+         ...namedRest
+      } = stable(namedRollup);
+      const {
+         builtFrom: plainFrom,
+         generation: plainGeneration,
+         ...plainRest
+      } = stable(plainRollup);
+      expect([plainGeneration, namedGeneration]).toEqual([1, 2]);
+      expect(namedRest).toEqual(plainRest);
+      expect(namedFrom).toEqual([
+         { ...(plainFrom as object[])[0], generation: 5 },
+      ]);
       expect(namedRollup.builtFrom?.map((b) => b.physicalTableName)).toEqual([
          "sg_daily_ref",
       ]);
@@ -277,11 +301,23 @@ describe("the generation an instructed build writes back", () => {
       }
    });
 
-   it("is none for an incremental refresh that applied nothing, which did not write the table", () => {
+   it("keeps the generation of the build that last wrote the table for a refresh that applied nothing", () => {
+      const skipped: ManifestEntry = {
+         ...built,
+         refresh: "none",
+         generation: 2,
+      };
+      expect(withInstructedGeneration(skipped, { generation: 4 })).toEqual(
+         skipped,
+      );
+   });
+
+   it("is the instruction's for a refresh that applied nothing over a build it cannot prove", () => {
       const skipped: ManifestEntry = { ...built, refresh: "none" };
-      const entry = withInstructedGeneration(skipped, { generation: 4 });
-      expect(entry).toEqual(skipped);
-      expect("generation" in entry).toBe(false);
+      expect(withInstructedGeneration(skipped, { generation: 4 })).toEqual({
+         ...skipped,
+         generation: 4,
+      });
    });
 
    it("is none when the instruction names none", () => {

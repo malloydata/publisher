@@ -23,8 +23,8 @@ import { pollFor, TERMINAL_STATUSES } from "./polling";
 
 /**
  * Two environments, two packages each, all on ONE Postgres schema, every
- * package declaring the same four sources with its own rows: a `#@ persist`
- * named after its source, a `#@ persist name=`, a `#(materialize)` named
+ * package declaring the same four sources with its own rows: a `#(materialize)`
+ * named after its source, a `#(materialize) name=`, a `#(materialize)` named
  * after its source, and a `#(materialize) name=`. Built and queried through a
  * real server: every package must answer every source with its own rows,
  * from its own table or live. Before package-owned table names, all four
@@ -44,7 +44,7 @@ const SOURCES = ["summary", "named", "stored", "stored_named_src"];
 function model(who: string): string {
    return [
       "##! experimental.persistence",
-      "#@ persist",
+      "#(materialize)",
       `source: summary is pg.sql("SELECT '${who}' AS who, 's1' AS k") -> { select: who }`,
       '#(materialize) name="named_t"',
       `source: named is pg.sql("SELECT '${who}' AS who, 's2' AS k") -> { select: who }`,
@@ -214,9 +214,12 @@ describe.skipIf(!url)("tables of packages that share a schema", () => {
       expect(
          marks.filter((r) => /__summary__p[0-9a-f]{8}$/.test(String(r.name))),
       ).toHaveLength(4);
-      expect(marks.find((r) => r.name === "named_t")?.comment).toBe(
-         // The mark names where the catalog says the table is.
-         `malloy-publisher:table owner=e1%2Fpa table=${warehouse}.public.named_t`,
+      expect(marks.find((r) => r.name === "named_t")?.comment).toMatch(
+         // The mark names where the catalog says the table is, and the
+         // build that wrote it (its stamp, build_stamp.spec.ts).
+         new RegExp(
+            `^malloy-publisher:table owner=e1%2Fpa table=${warehouse}\\.public\\.named_t build=[0-9a-z]{12}:1:t[0-9a-z]{1,8}$`,
+         ),
       );
    });
 

@@ -12,16 +12,21 @@ import { FixedConnectionMap, MalloyConfig } from "@malloydata/malloy";
 import * as fs from "fs/promises";
 import * as path from "path";
 import { UnknownConnectionKeys } from "../service/address/stored_identity";
-import { recordConnectionType } from "../service/connection_type";
+import { recordConnectionType } from "../service/connections/connection_type";
 import type { BuildPlanPackage } from "../service/materialization/domain/plan_input";
-import type { FinishedBuildPlan } from "../service/materialization/plan/build_plan";
+import type {
+   BuildPlanParts,
+   FinishedBuildPlan,
+} from "../service/materialization/plan/build_plan";
+import type { StoredAddressInputs } from "../service/materialization/plan/text_addresses";
 import { compilePackageBuildPlan } from "../service/materialization/plan/build_plan_compile";
 import { readUpstreamSchemas } from "../service/materialization/run/upstream_schema_read";
-import { storedAddressPortOf } from "../service/stored_address_port";
+import { storedAddressPortOf } from "../service/package/stored_address_port";
 import {
    hashPackageTreeWithFiles,
    type VersionFiles,
 } from "../service/versions/package_content_hash";
+import { fixedAddressInputs } from "./corpus_plan";
 import { tempBuildPlanPackages } from "./incremental_test_harness";
 
 /** Rows any model can read: `${ROWS}` as a source. */
@@ -122,4 +127,48 @@ export function textAddressesIn(
       out[name] = address;
    }
    return out;
+}
+
+/**
+ * The text-address inputs a spec that plans `parts` by hand hands
+ * `finishBuildPlan`: the package at `packagePath` read by the real port,
+ * each connection's identity a fixed one.
+ */
+export async function storedAddressOfParts(
+   parts: BuildPlanParts,
+   packagePath: string,
+): Promise<StoredAddressInputs> {
+   return fixedAddressInputs(
+      parts,
+      await storedAddressPortOf({
+         packagePath,
+         environmentName: "env",
+         packageName: "pkg",
+         versionId: undefined,
+         unknownKeys: new UnknownConnectionKeys(() => {}),
+      }),
+   );
+}
+
+/** The inputs {@link withStoredAddress} read for each spec's parts. */
+const remembered = new WeakMap<BuildPlanParts, StoredAddressInputs>();
+
+/**
+ * `parts`, its text-address inputs read from the package at `packagePath`
+ * ({@link storedAddressOfParts}) and kept for {@link storedAddressFor}.
+ */
+export async function withStoredAddress<T extends BuildPlanParts>(
+   parts: T,
+   packagePath: string,
+): Promise<T> {
+   remembered.set(parts, await storedAddressOfParts(parts, packagePath));
+   return parts;
+}
+
+/** What `finishBuildPlan` takes for `parts`' text addresses, when read. */
+export function storedAddressFor(parts: BuildPlanParts): {
+   storedAddress?: StoredAddressInputs;
+} {
+   const inputs = remembered.get(parts);
+   return inputs ? { storedAddress: inputs } : {};
 }

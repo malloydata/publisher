@@ -12,8 +12,8 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { unrecordedAudit } from "../../../src/service/access_record";
-import { QueryPrivileges } from "../../../src/service/model_query_request";
+import { unrecordedAudit } from "../../../src/service/governance/access_record";
+import { QueryPrivileges } from "../../../src/service/query/model_query_request";
 import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    freshLoadPool,
@@ -46,15 +46,26 @@ source: lines is duckdb.sql("""
   measure: units is qty.sum()
   #(materialize) name="pv_t"
   view: by_sku is { group_by: sku; aggregate: units; order_by: sku }
-  #(materialize) name="shared_t"
-  view: by_sku_shared is { where: id > 0; group_by: sku; aggregate: units; order_by: sku }
 }
 
 #(materialize) name="pq_t"
 query: q_by_sku is lines -> { group_by: sku; aggregate: units; order_by: sku }
+`;
+
+/**
+ * A persisted view and a persisted query of one SQL under one `name=`: two
+ * texts, so two addresses, which may not write one table. Before the text
+ * address they were one address and shared it.
+ */
+const SHARED = `##! experimental { persistence }
+source: lines is duckdb.sql("select 1 as id, 'a' as sku, 2 as qty") extend {
+  measure: units is qty.sum()
+  #(materialize) name="shared_t"
+  view: by_sku_shared is { where: id > 0; group_by: sku; aggregate: units }
+}
 
 #(materialize) name="shared_t"
-query: q_by_sku_shared is lines -> { where: id > 0; group_by: sku; aggregate: units; order_by: sku }
+query: q_by_sku_shared is lines -> { where: id > 0; group_by: sku; aggregate: units }
 `;
 
 /** Each call, the leg that answers it, and its build source's plan name. */
@@ -66,8 +77,8 @@ const CALLS: [string, "view" | "query", string][] = [
 ];
 
 /**
- * A persisted view and a persisted query of one build: under different
- * `name=`s a table each, under one `name=` one table between them.
+ * A persisted view and a persisted query of one build under different
+ * `name=`s: a table each.
  */
 const PAIRS: {
    label: string;
@@ -81,14 +92,6 @@ const PAIRS: {
          ["run: q_by_sku", "query", "q_by_sku__query"],
       ],
       tables: 2,
-   },
-   {
-      label: "one name= (shared_t)",
-      calls: [
-         ["run: lines -> by_sku_shared", "view", "lines__by_sku_shared__view"],
-         ["run: q_by_sku_shared", "query", "q_by_sku_shared__query"],
-      ],
-      tables: 1,
    },
 ];
 
@@ -190,4 +193,18 @@ describe("database persisted views and queries of one build, each under its own 
          }
       });
    }
+});
+
+describe("a database persisted view and query of one SQL under one name=", () => {
+   it("fails the load: two texts are two tables, which one name cannot hold", async () => {
+      await freshLoadPool();
+      const loaded = await loadFixture({ "m.malloy": SHARED }).then(
+         (fixture) => ({ fixture }),
+         (error: unknown) => ({ error }),
+      );
+      if ("fixture" in loaded) await loaded.fixture.dispose();
+      expect("error" in loaded ? String(loaded.error) : "loaded").toContain(
+         "materialization-table-collision",
+      );
+   });
 });

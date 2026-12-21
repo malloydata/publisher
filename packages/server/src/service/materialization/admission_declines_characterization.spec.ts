@@ -33,8 +33,8 @@ import {
    startMetricsHarness,
    type MetricsHarness,
 } from "../../test_helpers/metrics_harness";
-import { variantsOf } from "../query_serving";
-import { type ConsideredVariant, routeQuery } from "../query_router";
+import { variantsOf } from "../query/query_serving";
+import { type ConsideredVariant, routeQuery } from "../query/query_router";
 import type { ComparisonDecline } from "./domain/admission";
 import type { Pinned } from "./domain/binding";
 import { declineOfCode } from "./domain/leg_decline";

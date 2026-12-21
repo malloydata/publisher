@@ -67,7 +67,7 @@ import {
    type ConnectionController,
    listedPathDepth,
 } from "../../controller/connection.controller";
-import type { EnvironmentStore } from "../../service/environment_store";
+import type { EnvironmentStore } from "../../service/server_root/environment_store";
 import {
    ConnectionError,
    ConnectionPoolExhaustedError,
@@ -83,7 +83,7 @@ import {
    sourcePathOf,
 } from "./search_database_schema_tool";
 import { testRetrieval } from "../../test_helpers/test_retrieval";
-import type { QuerySlots } from "../../query_concurrency";
+import type { QuerySlots } from "../../service/query/query_concurrency";
 
 type Handler = (params: Record<string, unknown>) => Promise<{
    isError?: boolean;

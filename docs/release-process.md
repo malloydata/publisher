@@ -1,0 +1,825 @@
+<!--
+Copyright (c) Credible Data Inc.
+SPDX-License-Identifier: MIT
+-->
+
+# The release process: plan, release branch, patch
+
+A minor release runs end to end from one reviewed plan. Agents build it on a release branch, test it
+in tiers, and roll it out. They ask people only in batched rounds. Problems found after a release
+ship as patch releases, with the same pieces at a smaller scale.
+
+This page is the maintainers' process. [RELEASING.md](../RELEASING.md) covers the release machinery
+itself: PR titles, changesets, the release gates, the `hold-release` label and recovering a failed
+run. [CONTRIBUTING.md](../CONTRIBUTING.md) covers contributions from outside the team. The
+`release-run` and `patch-triage` skills in `.claude/skills/` are the agents' briefs. Each rule is
+stated in one of these files, and the others link to it.
+
+A minor's release branch is `release/<major>.<minor>`, such as `release/0.29` for 0.29.0. Ledger
+branches write a version without its dots: 0.29.0's ledger is on `release-state/0290`. (The retired
+merge train's branches, such as `train/0280`, did too.)
+
+At a glance:
+
+1. **Plan.** An engineer writes the release plan. It is reviewed against a rubric, with an API, an
+   architecture and a domain-model review, and an agent dry-runs it for questions.
+2. **Build.** PRs target the minor's release branch and squash-merge into it as they become ready,
+   each after an independent agent review whose reviewer also ran the local checks clean, with no CI
+   on the PR and no human approval. Branch CI is coalesced, so every merge is covered by a run, and
+   a watcher bisects, fixes or reverts whatever turns it red. `main` is merged forward into it after each patch.
+3. **Release.** One human review of the whole minor, from a generated surface report, the release
+   notes and the upgrade guide, on a branch that is green at its tip, the nightly macOS and Windows
+   suites included. The release branch then lands on `main` as one merge commit under
+   `hold-release`, and lifting the hold cuts the release.
+4. **Roll out.** The release moves through the downstream deployment's stages, each checked against
+   the plan's signals.
+5. **Close out.** Costs, a short retrospective, and follow-ups. Problems found later ship as patch
+   releases.
+
+People review in three places: the plan and design docs up front (section 1), one review of the
+whole minor when its release branch lands on `main` (section 3), and, on `main` only, a change to
+the annotation surface or the API surface, enforced by [`.github/CODEOWNERS`](../.github/CODEOWNERS),
+which lists exactly those files. A PR into a release branch has no per-PR human review; one that
+touches a [security path](#security-paths) needs an agent security review instead.
+
+An agent merges with `node scripts/release/merge-when-green.mjs <pr>...`. It pins each PR's head,
+waits while any run of a workflow that reports a required check is queued, running or waiting for
+that head, then waits until every check the base branch's rules require has reported by name and
+passed or was skipped (`main`'s required checks; only `DCO` into a release branch). It checks the
+reviews that base needs at that same head, and merges with `--admin --match-head-commit`. A failed
+required check holds the PR and exits 1 naming it, with no rerun: a flake gets its `ci:flake` issue
+first. A GitHub outage is retried with backoff. A required check that never reports or stays
+pending, or a run queued longer than `--wait-timeout` minutes (default 90), exits 2 naming it. A PR
+found merged at a head other than the pin exits 1. A new push makes every earlier approval and
+marker void. `--dry-run` prints the decisions only.
+
+| PR                                     | Needs at the pinned head                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Merged as                   |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
+| Into `main`                            | If a changed file matches a CODEOWNERS pattern: the code owner's approval, by a review on the commit or a PR comment whose first line is exactly `Maintainer review (YYYY-MM-DD): approved at head <first 10 characters of the sha>`                                                                                                                                                                                                                                                                                                                                                                                                                                       | a squash                    |
+| Into `release/<minor>`                 | `DCO` passed (no other CI on the PR); a write-access member's comment with the result block `<!-- review: pass @<sha> tier: <tier> checks: <each derived check>=pass -->`, the independent reviewer's verdict at the depth the diff needs ([Review depth](#review-depth)) and its clean run of the checks the diff derives ([section 2](#2-build-the-release-branch)); on a security path, also `<!-- security-review: pass @<sha> -->` (the agent security review). The newest marker naming the head decides, and one that is not exactly a pass reads as a fail. Held while the branch is red, unless labelled `branch-fix` ([the branch watcher](#the-branch-watcher)) | a squash                    |
+| `main` or `forward/*` into `release/*` | The same markers: a forward merge, never held by a red branch                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | a merge commit              |
+| `release/<minor>` into `main`          | `main`'s required checks; every check on the branch's tip passed, the security scans and the nightly `Cross Platform Tests / Platform: (macOS, Windows)` among them; the landing approval ([section 3](#3-release))                                                                                                                                                                                                                                                                                                                                                                                                                                                        | a merge commit, the landing |
+
+## Issues, labels and states
+
+The issue is the queue: an agent picks work up from an issue and reports back on it, and nothing is
+worked from a chat thread or a private list.
+
+**Labels.** One scheme: a source (`page`, `rollout`, `telemetry`, `support`, `customer`, `internal`,
+`community`), a type, one priority, an area, and the working labels `triage`, `needs-info`,
+`regression` and `agent-ok` (and `ci:flake`, for the [flake quarantine](../.github/workflows/CONTEXT.md#flake-quarantine)). An issue filed through a form starts with its type and `triage`.
+Every label and its meaning is in [.github/labels.yml](../.github/labels.yml), which
+`bun scripts/sync-labels.ts --apply` syncs to the repository.
+
+**States.** An issue moves through eight states, each with one owner for the step out of it.
+
+| State           | Meaning                                                                | Who moves it on                                                         |
+| --------------- | ---------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| New             | Filed, unread                                                          | The triage agent                                                        |
+| Triaged         | Labelled, deduplicated, reproduced or marked `needs-info`              | The triage agent routes it; a person for security or a product decision |
+| Ready for agent | Reproduced, admitted to a patch or a minor's plan, labelled `agent-ok` | The fix agent claims it                                                 |
+| In fix          | One PR open, with the failing test first                               | The reviewer, then whoever may merge it                                 |
+| In release      | Merged to `main` or a release branch; a row in a release ledger        | The release coordinator                                                 |
+| Rolling out     | The release carrying it is moving through the downstream stages        | The rollout agent                                                       |
+| Verified        | Its rollout check passed in production                                 | The rollout agent closes it and tells the reporter                      |
+| Closed          | Done, declined, duplicate or stale                                     |                                                                         |
+
+Routing decides the vehicle: a patch (section 4) or the next minor's plan. A security problem leaves
+this flow and is handled privately by a person, as [SECURITY.md](../SECURITY.md) describes.
+
+A person, not the triage agent, sets `agent-ok` on an issue from an outside source. An automatic
+patch may not touch dependencies, lockfiles, workflows, or build and publish configuration; a fix
+that needs to goes to a person. Together these keep a public issue from reaching an npm release with
+no required human action.
+
+## 1. Plan the release
+
+The plan decides how often the release stops to ask a person. The goal is a plan good enough that a
+minor completes with at most two rounds of questions.
+
+The plan is a file, `docs/plans/<minor>-plan.md`, opened as a PR so its review is on record. Plans
+live in `docs/plans/` in both this repository and the downstream service's. Copy
+[the template](plans/TEMPLATE-plan.md). It has sixteen parts, from scope to the last production
+check, and a rubric. After kickoff it is the record every agent reads. One plan covers a minor
+across both Publisher and its downstream consumer, so it names consumer steps and PR numbers, but no
+deployment cells, customers or metric values.
+
+### The target design and the three design reviews
+
+A review needs something to review against. The target design is the design the code base is
+aiming for, kept as files: `docs/design/architecture.md` (the components, what each owns, which may
+call which, what state each stores, and what happens when a dependency is down) and
+`docs/design/domain/<area>.md` (an area's concepts, the single owner of each fact, lifecycle states,
+invariants and glossary). Each holds a gaps ledger: where the code falls short today, each gap with
+an owner and a plan or a recorded decision to accept it. The API target is the API spec and its
+design docs, which stay where they are. Only an area's owner approves a change to its target file.
+
+A plan that changes the design changes the target in the same PR: the plan PR carries the diff to
+the target files. A plan that changes no target file is saying it changes no design, and the
+reviewer checks that claim.
+
+Every plan gets three design reviews before kickoff, each against the target and the plan's diff to
+it:
+
+| Review       | The reviewer asks                                                                                                                                                                                                            | Passes when                                                                                                      |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| API          | What does each new or changed endpoint, wire field, reason value and error produce? Is it public? What can a consumer one version older still do? Read against the API spec and [consumer-contract.md](consumer-contract.md) | Every endpoint is placed by its resource, spec-first; every wire change has a Consumers row                      |
+| Architecture | Which component owns each new responsibility? What new call, dependency, background loop or stored state appears? What happens when each dependency is down, and when the two sides are one deploy apart?                    | No responsibility has two owners; every new dependency has a failure mode and a rollback; no boundary is crossed |
+| Domain model | Which concepts does the change add or alter? Where is each fact held, and is it held once? What are the lifecycle states and who moves them?                                                                                 | Every concept has one type and one owner; no fact is stored twice or inferred from another system's state        |
+
+The plan carries a short section for each, which an agent drafts from the code and the design docs.
+To keep the engineer's judgement ahead of the draft, the engineer first writes five lines: the
+resources, their owners, the invariants, and what must not change. The agent expands from those and
+lists where the code disagrees. One engineer may do all three for a small plan.
+
+### Review before kickoff
+
+1. **Engineer review.** A second engineer marks the rubric on the plan PR, including the three
+   design reviews. The maintainer may review a plan they own alone and mark the rubric themselves,
+   with no second engineer. The
+   author revises until every row passes. The release branch opens only when every row passes. This is the
+   first of two human reviews; the second is the release review, when the release branch lands on
+   `main` (section 3).
+2. **Agent dry run.** A fresh agent reads the plan and the code it touches, and lists every question
+   it would have to ask. Each is answered in the plan, or added to Decisions with a default.
+3. **Kickoff.** The plan PR merges. A small PR adds `docs/upgrading-to-<minor>.md` with its empty
+   sections, so later PRs add rows instead of each creating the file.
+
+## 2. Build: the release branch
+
+Each minor has a release branch, `release/<major>.<minor>` (`release/0.29` for 0.29.0), cut from
+`main` at kickoff. The minor's PRs target it and merge into it one at a time as each is ready.
+`main` stays releasable as a patch the whole time, and the release branch lands on `main` once, at
+release (section 3).
+
+1. **Draft the PRs** against the release branch. A design-doc PR merges first when there is one. A
+   PR is stacked on another only when it needs that code. A PR into a release branch runs no CI
+   (only `DCO` and the cheap `Release` title check, plus any path-filtered advisory suite it
+   touches); the branch's push runs test it once merged.
+2. **Get each PR ready on its own:** one independent review by a fresh agent (`pr-review`), with
+   fixes until no major finding remains, and CodeRabbit requested once. **The reviewer, not the
+   author, runs the local checks**, on a scratch worktree of the head it reviewed. The diff derives
+   them: `bun run test:drift`, the typecheck and lint, always; the specs it touches; each changed
+   module's own spec; and the specs that import a changed module, one hop out (a static scan of
+   their imports). The full suites run on the branch. `review-tier.mjs <base>..<head> --run` runs
+   them and prints the result block: the sha, the tier, and each check with its result. Every agent
+   pushes as the maintainer, so an author's own run is self-reported and counts for nothing; the
+   author may run them too. The reviewer's summary at that head carries the block as its marker,
+   `<!-- review: pass @<sha> tier: <tier> checks: drift=pass,typecheck=pass,lint=pass,spec:<path>=pass -->`, posted by whoever started it.
+   The merge check derives the list again at the pinned sha and refuses a marker whose checks differ
+   from it or whose results are not all `pass`. The block is the reviewer's run, from its own
+   scratch worktree, and only the reviewer (or whoever started it) posts it; an author never posts
+   one for its own PR, so a low-tier PR, which merges on the block alone, still merges on someone
+   else's run. The merge check does not yet verify who posted it: TODO(#2933), once identities.mjs
+   lands, the block must come from the reviewer identity (`trustedMarkerAuthor`). A file GitHub shows no diff for (large or binary) makes the PR high tier. How deep the review goes is set by the diff ([Review depth](#review-depth)).
+   A PR touching a [security path](#security-paths) also gets the agent security review
+   (`security-review`).
+3. **Merge it.** `merge-when-green.mjs --base release/<minor> <pr>` squash-merges it into the release branch once `DCO` passed
+   and its markers name its head, with no human approval and no other check. The `release-branches`
+   ruleset requires `DCO` only and no approving review. A PR need not be up to date with the branch;
+   conflicts are resolved on the PR, while the change is fresh. While the branch is red, only a
+   `branch-fix` PR or a forward merge merges ([the branch watcher](#the-branch-watcher)).
+4. **Fix later problems the same way.** A fix to a merged PR is a new PR into the release branch,
+   with its own review. A CI break the branch watcher reports is fixed forward, or its squash is
+   reverted, the same way.
+5. **Stay in step with `main`.** After each patch release, or any merge to `main`, an agent merges
+   `main` forward into every open release branch: a PR from `main` (or, when there are conflicts, a
+   `forward/<minor>-<what>` branch that merges `origin/main` into the release branch and resolves
+   them) into `release/<minor>`, merged as a merge commit, never a squash, so `main`'s commits stay
+   ancestors of the release branch and the landing does not conflict again. Its review covers only
+   the conflict resolutions; when it brings a security path from `main` (a workflow, the release
+   tooling, governance code), it also needs the security review's marker, which checks the
+   resolutions in those paths.
+6. **Watch the branch.** The agent building the minor keeps `branch-watch.mjs` running on it for as
+   long as the branch is open ([the branch watcher](#the-branch-watcher)).
+7. **Run the heavy tier** on the release branch daily if it changed, after a PR touching processes,
+   file paths, storage or locks merges, and once at release:
+   `gh workflow run release-gates.yml --ref release/<minor>` and
+   `gh workflow run hammer-nightly.yml --ref release/<minor>` (the hammer's scenario suite; the
+   gates' upgrade check runs only its upgrade scenario).
+
+**The `release-branches` ruleset** (id 30069080, on `refs/heads/release/*`) requires the `DCO` check
+only. Its other required checks (`Lint and check formatting`, `npx test`, `Typecheck`,
+`Cross Platform Tests / Platform: (ubuntu-latest)`, `Docker smoke test`,
+`Playwright (packages/app)`) are gone, since no CI runs on a release branch's PRs; deletion and
+non-fast-forward stay blocked, and no approving review is required.
+
+A PR that opened against `main` before its minor's release branch existed is retargeted with
+`gh pr edit <n> --base release/<minor>`; its review markers must then name its head again after the
+rebase, if any. A patch-sized fix found while building a minor goes to `main` as a patch and arrives
+on the release branch by the next forward merge, never the other way round.
+
+**Red first, for a fix.** A `fix:` PR, into a release branch or into `main` as a patch, shows its
+bug before it fixes it: the PR body has a "Red first" section with the new or changed test failing
+at the base commit, the command and the failing output. Its independent reviewer runs that test
+again in its scratch worktree, failing at the base and passing at the head, and records both in its
+summary at that head ([REVIEW.md](../REVIEW.md), item 7). Documentation-only changes, refactors and
+features with no bug are exempt.
+
+**Rollback safety for stored state.** A change to anything Publisher writes and a later process
+reads (`publisher.db` tables, columns, and enum or status strings; materialization and extract
+state; manifests; files under `publisher_data`; stored codes) gets one more review question: can the
+previous release read what this one writes? When it cannot, the change is staged as add, move over,
+remove, across releases; the release plan states its rollback floor (the oldest release that can
+still run on the data); and the PR says so ([REVIEW.md](../REVIEW.md), item 5). The upgrade gate
+gains a downgrade step, in a separate PR: after the upgrade, it starts the previous release again on
+the data the new one wrote, and skips below a plan's declared rollback floor with the reason
+recorded.
+
+### Review depth
+
+The diff sets the depth: `node scripts/release/review-tier.mjs <base>..<head>` prints the tier and
+its reasons (`--json` for a script).
+
+| Tier   | The diff                                                                                                                                                                                                     | What the PR needs                                                  |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------ |
+| low    | docs and tests only                                                                                                                                                                                          | the result block of `review-tier.mjs --run` alone, no agent review |
+| medium | code, in one area (a package or a top-level server area) or in several                                                                                                                                       | a medium-effort independent review                                 |
+| high   | a [security path](#security-paths), a code-owned annotation or API surface, a contract surface the patch gate reads (the REST and v1 specs, the goldens, settings, deprecations), a migration, or a workflow | a high-effort independent review plus the agent security review    |
+
+A deleted test (a spec removed, or fewer test cases in one, a tests-only diff included), a new
+`.skip`, `.todo` or `xit`, a new lint or TypeScript suppression, or an edited workflow moves the PR
+up one tier. The marker names the tier: `tier: low` is the result block alone, `tier: medium` the
+block in the review's summary, and `tier: high` the same beside a `security-review` marker.
+`merge-when-green.mjs` computes the tier again from the PR's diff and refuses a marker that claims a
+lower one. A forward merge carries no tier: its review covers the conflict resolutions only.
+
+### Security paths
+
+A release branch's PRs merge with no per-PR human review, so changes that weaken what Publisher
+enforces or keeps secret get three other controls:
+
+- **Scans on every merge, and they gate the landing.** CodeQL and the Trivy scans
+  (`security-scan.yml`, `image-scan.yml`) run on the pushes to a release branch, coalesced so every
+  merge is covered by a run, not on its PRs. A red scan turns the branch red, so the [branch watcher](#the-branch-watcher) maps it to
+  the squash that caused it and that squash is fixed or reverted; and the landing needs every scan
+  passed on the branch's tip (section 3).
+- **An agent security review.** A PR touching a path on the `SECURITY_PATHS` list in
+  [`scripts/release/security-paths.mjs`](../scripts/release/security-paths.mjs) needs a fresh
+  agent's security review ([its brief](../.claude/skills/security-review/SKILL.md)), posted as a
+  comment with `<!-- security-review: pass @<sha> -->` naming the head. `merge-when-green.mjs`
+  refuses the PR without it. The list, confirmed by the maintainer on 2026-12-20, covers access
+  control (the gates, the SQL sites and what discovery shows), givens taken from requests,
+  redaction, secrets and connection credentials, path traversal and the sandbox, the report write,
+  CI and the release scripts that merge, mark or publish, the image, migrations, and the listener
+  and MCP boundaries, and the factory gate's own files: `review-tier.mjs`, this list,
+  `branch-watch.mjs`, the ledger, REVIEW.md, the `pr-review` and `release-run` briefs and this
+  document. Gate files from PRs not merged yet are in `PENDING_SECURITY_PATHS`, which count already
+  and move to the main list when they land. Additions follow the 24-hour default rule
+  ([Decisions](#decisions)). It is one
+  list, read by the merge guard, the review tier, the standing reviews and the surface report, and
+  a drift spec fails an entry that names nothing in the tree, so a rename fails CI rather than
+  silently dropping coverage.
+- **The release review reads them first.** The surface report opens with every security-path
+  change, PR by PR (section 3).
+
+A reported vulnerability is still handled privately by a person, as [SECURITY.md](../SECURITY.md)
+describes, never on a release branch.
+
+### What runs where
+
+| Tier     | What runs                                                           | When                                                                        | Rough cost                                           |
+| -------- | ------------------------------------------------------------------- | --------------------------------------------------------------------------- | ---------------------------------------------------- |
+| Quick    | Lint, typecheck, unit tests                                         | Each push to a draft PR                                                     | about 66 Linux minutes, about 24 minutes of waiting  |
+| PR       | Full Linux CI, path-filtered, and the security scans                | When a PR into `main` is ready, and each push after                         | about 237 Linux minutes                              |
+| Local    | Drift, typecheck, lint, targeted specs, by the independent reviewer | Each PR into a release branch, at the head it reviews                       | minutes on a dev box, no runner                      |
+| Branch   | Full Linux CI, Playwright and the security scans                    | Pushes to a release branch, coalesced: every merge covered, never cancelled | about 135 Linux minutes                              |
+| Nightly  | Windows and macOS                                                   | Nightly on each open release branch's tip, when it has no passing run       | about 150 Windows and macOS minutes                  |
+| Heavy    | Windows and macOS, the upgrade test, the hammer                     | Daily if changed, after a risky PR merges, at release                       | about 150 Windows and macOS minutes, plus the hammer |
+| Consumer | The consumer's load test and plan-diff against the release branch   | At the last heavy run before release                                        | about 20 minutes on a dev box                        |
+| Release  | The release gates on `main` after the landing                       | At release                                                                  | the gates' own run                                   |
+
+`build.yml`, `app-playwright.yml` and the scans run nothing for a PR into `release/**`, and run on
+every push to `release/**`, coalesced: every merge is covered by a run, and a running run is never
+cancelled by a newer push (cancelling a superseded run is for PRs and `main` only). The `Release` title check and the path-filtered advisory
+suites (`store-migrations.yml`, `main-thread-regression.yml` and the like) still run on such a PR,
+and nothing waits on them. `cross-platform-nightly.yml` dispatches itself nightly on each open
+release branch's tip, once the repository variable `NIGHTLY_CROSS_PLATFORM` is `true`; it ships
+off while new nightly automation is paused, and until then the landing's platform run is
+dispatched by hand. `scripts/release/release-branch-ci.spec.ts` holds all of this. The
+consumer tier: before release, the downstream consumer runs its own checks against the release
+branch, so a consumer break is found while the PR that caused it can still be fixed there.
+
+Two cheaper checks are planned to run earlier, and neither is built yet. An OpenAPI breaking-change
+diff runs on every PR, and its result must match the changeset level and a Consumers row in the
+plan. The consumer generates its client from the spec and type-checks it against the release branch
+on every merge.
+
+We considered the alternatives. The merge train (0.28.0; `train.mjs`, now retired) kept every PR
+targeting `main` and replayed them as squashes at release, which needed a human approval per PR to
+reach `main` and a maintainer-run replay. Merging breaking PRs straight to `main` and cutting patches
+from a maintenance branch would make every patch fix a backport, and the release tooling assumes
+`main`. GitHub's merge queue cannot keep breaking changes off `main` until the minor ships.
+
+### The branch watcher
+
+With no CI on its PRs, a release branch is tested by its own push runs, and an agent watches them:
+`node scripts/release/branch-watch.mjs release/<minor> --act --worktree <scratch dir>`, run in the
+background by the agent building the minor (the coordinator, in a release run) from the branch's
+cut until it lands.
+
+- **Branch CI is coalesced.** A run tests one tip and covers every merge since the last run. A
+  running run is never cancelled; merges that land during it are picked up by the next run, which
+  starts when it finishes (one group per branch, `cancel-in-progress` off: GitHub keeps one waiting
+  run and drops the older). Every merge is covered by a run, not each by its own.
+- **It reads the runs.** It walks the branch's first-parent history (each squash and each forward
+  merge is one commit there) and takes the newest commit whose checks finished: all passed is
+  green, any failed is red, and a failed check being re-run still counts as failed. A cancelled or
+  skipped check is no verdict, and `CodeRabbit` and the quarantined `(not required)` job never
+  decide.
+- **On red it names the culprit.** For the failed checks it finds the newest older commit where
+  those same checks passed. When every merge between is accounted for, the oldest failing one is
+  the culprit. When the red run covered several untested merges, it bisects them automatically,
+  one run at a time, on the workflow that failed: first the merge that touched the failing spec
+  files, then the oldest first. A bisect run is a dispatch on a `bisect/<sha>` ref, deleted once the
+  culprit is named.
+- **A platform failure is never blamed on the tip.** When the commits before a failing macOS or
+  Windows run never ran those suites, there is no passing run to bisect from: the watcher reverts
+  nothing, opens a `branch-fix` issue for a person, and stops. The same holds for any red with no
+  passing run within reach.
+- **Merges into a red branch are held.** `merge-when-green.mjs` reads the same state and holds every
+  PR into the branch (it waits, and merges once the branch is green again) except a forward merge
+  or a PR labelled `branch-fix`. The red state is the hold: there is no label to set or clear.
+- **A fix agent gets 30 minutes** (`FIX_WINDOW_MINUTES`, at the top of the script) from the moment
+  the culprit is named, to land a fix-forward PR into the branch, labelled `branch-fix` and reviewed
+  like any other. If a push run on a later commit is still going at minute 30, the revert waits for
+  it to conclude: the fix may be in it.
+- **Then the script reverts.** Still red, it opens a revert of the culprit as a `branch-fix` PR into
+  the branch (`git revert -m 1` for a merge commit, a plain revert for a squash, made in the scratch
+  worktree), which the agent merges after its local checks. A revert that does not apply cleanly is
+  left to a person, with the worktree cleaned. If the branch turns green while the revert PR is
+  open, the script closes it with a comment. Once a revert has merged and the branch is green, it
+  reopens the original PR: a new PR from its branch, recreated at the original head if it was
+  deleted, with a comment carrying the failing job's link.
+- **A known flake is rerun once first.** A failing spec an open `ci:flake` issue names by its full
+  path gets one rerun and one sighting on the issue before the red counts as a break
+  ([Flakes](#flakes-are-diagnosed-before-a-rerun)).
+- **It survives a restart.** What it has done (bisect runs, flake reruns, posted issues, open
+  reverts, PRs to reopen) is kept in a JSON file under the clone's git directory (`--state` names
+  another), and each action also checks GitHub first, so a restarted watcher neither forgets nor
+  repeats one.
+- **The backstop: 3 hours.** A branch still red 3 hours after the earliest suspect merged
+  (`RED_PAUSE_HOURS`) stops the watcher, which posts for the maintainer and exits 1; merges stay
+  held.
+- **The landing needs green at the tip** (section 3), and that includes the nightly platform suites.
+  On the landing PR the newest run of each check name counts, and the PR's own runs share the
+  tip's commit: they test the same tree once the last forward merge is in.
+
+### Flakes are diagnosed before a rerun
+
+- **Before rerunning a failure an agent believes is unrelated to the change**, it opens or updates
+  a `ci:flake` issue with the run link, the failing test and the error excerpt.
+- **A second sighting** of the same test appends its link to that issue.
+- **Two sightings within 7 days** make it a patch fix, owned by the test's owner.
+- **The exception:** a run that failed while `main` or the branch was red is rerun with a link to
+  the fix that turned it green, and needs no flake issue.
+
+The [branch watcher](#the-branch-watcher) does the same before it treats a red as a break: when an
+open `ci:flake` issue names a failing spec by its full path (from the failed job's annotations), it
+reruns each failed run once, records one sighting on that issue, and counts the fix window from the
+rerun.
+
+### Windows hazards
+
+Linux CI does not see a path or line-ending bug, and the release gate's Windows run found #2918's only
+after it reached `main`. So a release branch catches them earlier, in three places. A push run whose
+diff, from the last push run's commit (runs are coalesced), is path- or OS-sensitive also runs the
+macOS and Windows suites:
+`scripts/ci/os-sensitive.mjs` decides, from the diff and not a label, and counts any change under
+`scripts/`, any changed code using `path.`, `fs`, `child_process`, `os.` or `process.platform`, and
+any changed spec that splits on newlines. Every night (once `NIGHTLY_CROSS_PLATFORM` is `true`), each open release branch whose tip changed
+since its last platform run gets the full macOS and Windows run; an unchanged tip is skipped unless
+that run was cancelled, timed out or never started.
+And the drift tier (`bun run test:drift`) runs `scripts/ci/windows-hazards.mjs` over `packages/*/src`
+and the specs. It flags a `path.relative` or `path.join` result compared with a `"/"` string without
+normalizing, a `.split("\n")` on file or process output, and a hard-coded `/tmp` handed to the
+filesystem. A safe hit stays in its `ALLOWED` list with a reason.
+
+### Runner load
+
+Runners are shared by every PR, `main` and the gates, so CI spends them only on the newest work
+([.github/workflows/CONTEXT.md](../.github/workflows/CONTEXT.md#runner-load) has the mechanics):
+
+- **A superseded run on `main` is cancelled.** When `main` moves, the older commit's Linux suites,
+  connection tests and scans stop and the newer commit is tested. A started release-gate run is
+  never cancelled: it finishes and marks its commit, while a waiting one is replaced by the newer
+  push (a debounce, so not every commit is marked). The commit a patch's `gates-on-main` step names
+  is recorded only after its gates passed, so it keeps its three marks.
+- **A documentation-only change skips the suites.** Every required check still reports, so the PR
+  can merge; a doc a spec reads (`CHECKED_DOCS` in `scripts/ci/docs-only.mjs`) and Markdown under
+  `skills/`, `packages/` or `examples/` are not documentation-only and run everything.
+- **A draft runs the quick tier only.** Marking it ready starts the full run on the same head.
+
+### For PR authors
+
+- Open the PR against `release/<minor>`, not `main`, unless it is a patch.
+- Reserve your store migration number in the plan before you write the migration.
+- Add upgrade rows under the existing sections of the release's upgrade guide. Never create the
+  file.
+- Keep a PR as a draft until its full review is done. A draft into `main` runs the quick tier
+  only; a PR into a release branch runs none, so its reviewer's local run is the gate.
+- Run `bun run test:drift` before every push, beside the specs for what you changed. It runs the
+  specs that cross-check the whole codebase (code maps, ratchets, generated references, goldens, the
+  API and MCP surfaces, doc links), which fail when a file they do not name changes without updating
+  them, so a targeted run misses them. It takes under a minute locally, and the quick tier runs it too.
+- Stack a PR on another only when it needs that code.
+- Batch fixes into one push: each push voids the review markers, and needs a delta review.
+- Add the `cross-platform` label for changes to processes, signals, file paths, links or locks.
+- A change to a wire field, reason value, message text or default needs a row in the plan's
+  Consumers part, even when it looks harmless. A consumer may classify some failures by message text
+  and forward only known reason values.
+
+Unchanged: independent review, changesets deciding the version, the release gates and the
+`hold-release` label, and patch releases merging one PR at a time.
+
+### The retired merge train
+
+Until 0.28.0 a minor was built on a merge train: `train/<minor>`, `train.mjs`
+(`build`, `add`, `replay`, `bisect`, `drop`, `checkpoint`), and a maintainer-run replay of the
+squashes onto `main`. It is retired for every minor from 0.29.0. The code and the `train/**` CI
+trigger stay until 0.28's train branch is gone; [RELEASING.md](../RELEASING.md#minor-releases-the-merge-train)
+keeps its reference for that branch only.
+
+## 3. Release
+
+Every PR had its agent review, so a minor's second human review covers the release branch as a whole,
+once, as the review of the PR that lands it on `main`.
+
+1. **Open the landing PR**, `release/<minor>` into `main`, after a last forward merge of `main`, so
+   it has no conflict. Its body links the three things the review reads.
+2. **The surface report.**
+   `node scripts/release/surface-report.mjs <prevTag> origin/release/<minor> --out surface.md`,
+   with `<prevTag>` the newest release the branch contains, attached to the PR. It opens with every
+   [security-path](#security-paths) change, PR by PR, then lists every consumer-contract surface
+   change across the minor (the REST and v1 specs, MCP tools, settings, codes, reasons, messages,
+   deprecations, migrations, the errors golden), the same surfaces the patch gate reads, each to be
+   intended and to carry its upgrade row and Consumers row.
+3. **The release notes and the upgrade guide**, read as a whole, with a report of scope delivered and
+   deferred against the plan, every deviation, and the decision log. From the agent reviews it lists
+   each PR that departed from the plan or touched public API, a removal, a security property or a
+   consumer contract, so the review is spent there.
+4. **Scripted checks.** The branch is green at its tip: every check of the tip's push run, the
+   security scans, and the nightly `Cross Platform Tests / Platform: (macOS, Windows)` passed on
+   that commit (after the last forward merge, dispatch it:
+   `gh workflow run cross-platform-nightly.yml --ref release/<minor>`). `merge-when-green.mjs`
+   refuses the landing otherwise. The last heavy run is green on the branch's head. Every breaking
+   changeset has an upgrade row. Every register entry due is removed. Every consumer confirmation is
+   recorded, or listed as a hold on Credible's bump.
+5. **The approval.** The landing PR is approved at its head by an engineer who wrote no commit on the
+   release branch. Agents push as the maintainer, so the maintainer approving is the author
+   approving. The exception: when no other eligible engineer can, the maintainer may approve, only
+   with the independent agent review's summary posted on the PR (with
+   `<!-- review: pass @<sha> -->`), and each such approval is logged in the exceptions log of
+   [process-decisions.md](process-decisions.md) before the landing. `merge-when-green.mjs` checks
+   both: a non-author's approving review at the head, or the maintainer's approval, the marker and
+   the PR's row in that log on `main`. An approver or marker counts only from someone with write
+   access, and a commit's `Co-authored-by` trailers count as its authors. The exception path rests
+   on trust: agents post as the maintainer, so nothing in the tooling can tell the maintainer's own
+   approval from an agent's. That is why the log is code-owned and on the security paths, and why
+   each use is a row a person can audit.
+6. **Land it.** Set `hold-release`, then `merge-when-green.mjs <landing PR>`: it lands the branch as a
+   **merge commit** (`gh pr merge --merge --admin --match-head-commit <sha>`; `LANDING_METHOD` in the
+   script), so each PR's squash keeps its title, number and revertable diff on `main`, and bisect
+   reaches it. That is the one admin action of the minor: `main`'s ruleset merges through a squash
+   merge queue, which the admin flag bypasses on purpose, since the queue would squash the whole
+   minor into one commit. The release gates run on `main`'s new head; the maintainer lifts the hold
+   to cut the minor. The release branch is kept afterwards (its ruleset forbids deleting it).
+
+The rules that keep this safe:
+
+- `main` stays releasable as a patch until the minor ships.
+- Nothing reaches `main` from a release branch but the landing, after the release review.
+- Conflicts with `main` are resolved in forward merges, while the change is fresh, so the landing
+  itself has none.
+- No merges to `main` while a release runs: a merge during the run can abort it.
+
+**A repository setting the landing needs.** The repository allows squash merges only
+(`allow_merge_commit` is `false`), and a merge commit is refused through the API whatever the
+ruleset allows, admin or not. The maintainer turns on "Allow merge commits" in the repository
+settings before the first forward merge into a release branch, since forward merges are merge
+commits too. `main`'s rulesets keep every other PR into `main` a squash: the merge queue's method is
+squash, and only an admin merge bypasses it.
+
+### Roll out
+
+A release is done when it is healthy in every downstream deployment, not when it is tagged. The
+downstream consumer takes it in one bump PR and moves it through its own stages, each with a
+validation, a watch window, a promoter and a rollback trigger. Its steps and signals are rows in the
+plan and the ledger. The stages, signals and runnable queries live in the consumer's runbook (for
+Credible, in the Credible service repository), not here.
+
+A Publisher release does not move a downstream consumer. Each consumer pins its version and may hold
+at the previous release until its own prerequisites are met.
+
+A release that rebuilds stored tables is paced per deployment, so a cold rebuild never hits every
+warehouse at once. The plan states the expected warehouse cost and the rollback floor: the oldest
+release that can still serve what this release wrote.
+
+The upgrade gate (`publisher/upgrade`) proves the floor as well as the upgrade. After the commit's
+build has served and rebuilt what the last release built, the gate stops it and starts the last
+release again on the same server root and data: the store after the new build's migrations, run
+records, manifests and stored tables. That release must reach `serving` with no load errors, read
+the package and every run record, and answer every probe with an answer it could have given,
+never an error. A failure fails the gate, and its description says so (`failure from 0.28.3;
+downgrade FAILED`). The plan declares its floor on a line of its own in part 9, `Rollback floor:
+vX.Y.Z` (`**0.28.x**` reads as 0.28.0). On a `release/<x.y>` branch, where the gate also runs on
+each push, it reads every plan between the last release and `x.y.0`. When the highest of their
+floors is above the last release, the downgrade is skipped, and the gate's description and job summary say which plan declared it
+(`downgrade skipped: rollback floor v0.29.0 declared in docs/plans/0.30.0-plan.md`). On `main`
+no floor applies and the downgrade always runs: `main` ships patches of the line npm's `latest` is
+on until the minor lands, and a patch must stay readable by the release before it.
+
+Close out: the agent records costs, closes the milestone, files follow-ups, and writes a short
+retrospective of what the plan missed. That feeds the next plan's rubric.
+
+### Process review
+
+After every significant release, the agent proposes improvements to this process. A significant
+release is every minor, and any patch that hit friction on the way: a red `main` after a merge, a
+re-approval, a broken or bypassed check, a rule exception, or a step that had to be redone. The
+agent lists what cost time, from the ledger and the release's PRs, and brings each proposed change
+to the maintainer as one decision with a recommendation. An accepted change lands in this document,
+the agent rules or the tooling the same day; a declined one is recorded with its reason, so it is
+not proposed again without new evidence. Both are recorded in
+[process-decisions.md](process-decisions.md), with the evidence that would reopen each, beside the
+log of exceptions to this process; its decision log lists every decision, newest first. Agents also propose a fix between releases when an
+incident costs a release time, rather than waiting for the review.
+
+### Review cases
+
+Every revert, escaped defect and review miss becomes a review case: one file in
+[`.claude/review-cases/`](../.claude/review-cases/README.md) with the diff that carried the defect,
+the miss's class, the finding a correct review makes at its `path:line`, and the control now
+guarding it. The steps are the `pr-review` skill's
+([When a review misses](../.claude/skills/pr-review/SKILL.md#when-a-review-misses)), and the
+service repository keeps its cases in the same shape.
+
+An agent role is trusted by its record: how many cases it catches when replayed at each case's
+`head_sha` (`node scripts/release/review-cases.mjs check <dir>` scores a replay), and how its live
+work holds up. There is no separate build-out per role, with a charter, an eval set, and shadow and
+assisted stages; the maintainer dropped it on 2026-12-20 in favor of the cases. A role whose record
+slips on the cases gets a narrower brief or a stronger model tier, and a case it keeps missing gets a
+control of its own.
+
+## 4. Patch releases
+
+Problems found after a release are fixed by agents and shipped as patches: a short plan, a fix PR
+with its review, the release gates, and rollout checks. A person can stop any patch, but does not
+have to start one.
+
+### Where issues come from
+
+- **Rollout checks.** A check that breaches its threshold in any rollout stage opens an issue
+  labelled `regression`, with the stage, the version and the evidence.
+- **Reported issues.** Anyone can file one on GitHub. The bug-report form
+  ([#2796](https://github.com/malloydata/publisher/pull/2796)) requires the Publisher version and how
+  it is run, so a report can be reproduced and matched to the release that fixes it.
+
+A triage agent runs daily over new issues. It labels each one, removes duplicates, and reproduces
+the report on the reported version and on `main`. When something is missing, it asks the reporter
+once, labels the issue `needs-info`, and closes it after 14 days without a reply.
+
+| Finding                                              | What happens                                                              |
+| ---------------------------------------------------- | ------------------------------------------------------------------------- |
+| Reproduces, and the fix passes the patch gates below | The agent fixes it in a patch                                             |
+| The fix changes behavior or API, or is breaking      | It goes into the next minor's plan                                        |
+| A security problem                                   | A person handles it privately, as [SECURITY.md](../SECURITY.md) describes |
+| Does not reproduce                                   | `needs-info`, then closed if no reply comes                               |
+
+### The patch flow
+
+1. **Patch plan.** The agent records the issues in scope, each fix, its regression test and the
+   rollout check that will confirm it, as steps in a `release-state/<version>` ledger. Patches need
+   no plan review unless a fix touches an ask category.
+2. **Fix.** One PR per issue. The test that reproduces the report is written first and fails before
+   the fix, shown in the PR's "Red first" section and re-run by the reviewer at the base and the
+   head ([section 2](#2-build-the-release-branch)). Each PR gets one full independent review and the PR test tier, plus Windows and macOS if
+   it is platform-sensitive.
+3. **Merge.** The agent merges a fix PR to `main` only when its review passed (with red first
+   confirmed), its CI is green, and
+   its changeset is a patch. Patches merge one PR at a time. If a minor's release branch is open,
+   `main` is merged forward into it after the patch releases (section 2).
+4. **Announce, then release.** Once the gates pass on `main`, the agent records the gated commit's
+   full sha in the ledger, as the `outputs.commit` of its `gates-on-main` step. It then posts on the
+   "Next release" issue, with `hold-release` set, that the patch, with its fixes, releases in two
+   hours unless someone holds it. When the window ends it removes the hold, and the release is the
+   commit the ledger names, never "the newest marked commit": a repository admin dispatches the
+   `Release` workflow with `-f commit=<sha>`. The plan refuses a commit that is not on `main`'s
+   first-parent line since the last release, or that lacks the three gate marks (unless `skip_gates`); a dispatch while `hold-release` is set, or while an older tagged release is unfinished, fails rather than releasing something else. `main` keeps moving
+   during the window: the patch's notes and version count only the changes up to that commit, and a
+   later merge waits for the next patch or minor. The agent sets the hold again if a minor's release branch is landing or another
+   patch is queued. The two hours are business hours, US Mountain time, so a patch never releases
+   overnight unseen. The maintainer may lift the hold early for an urgent fix.
+5. **Confirm.** The rollout checks for the fixed issues run as for a minor. When they pass, the
+   patch agent hands each issue to the rollout agent, which closes it with a link to the release and
+   tells the reporter.
+6. **Review the process.** If the patch hit friction, the agent runs the
+   [process review](#process-review) before the next patch starts.
+
+### Limits
+
+- **Patch gates.** The API spec is unchanged from the previous release. No error code, reason value,
+  message text or default changes ([consumer-contract.md](consumer-contract.md) maps them). The
+  consumer's plan-diff against the patch is clean. A consumer may classify some failures by message
+  text and forward only known reason values, so a change that looks harmless here can break it. A
+  fix that fails a gate goes to the next minor. An automatic patch's scope is limited further, as
+  [Issues, labels and states](#issues-labels-and-states) says. A named exception needs the
+  maintainer's approval: it is additive and opt-in (such as an optional request field and one new
+  error code, off unless the host sends it), named in the plan, and carries a consumer row showing
+  the consumer tolerates it.
+- At most one patch a day, and at most five user-visible fixes in one. Only a change a user can
+  see counts. Behaviour-preserving work (a refactor, dead-code removal, tests, docs) that passes the
+  patch gates above rides without a slot: its ledger `fix-` step (the id prefix is what the count reads) carries `"userVisible": false`, and once
+  done it records the patch-gate pass in its evidence, or `ledger.mjs validate` fails. A change that
+  fails a patch gate is not behaviour-preserving, whatever its author calls it.
+- A fix that fails its rollout check is reverted in the next patch. A second failed fix for the same
+  issue goes to a person.
+- A patch never carries a breaking changeset; the release check refuses one.
+- A Publisher patch never moves a downstream deployment by itself. Consumer bumps stay
+  human-reviewed, at most one a day.
+
+Done: the label scheme exists on the repository ([.github/labels.yml](../.github/labels.yml)).
+
+To set up: the scheduled triage agent and the patch agent it
+hands reproduced issues to; rollout checks that open issues when they breach. A bad release is
+pulled by moving `latest` back, which a person does ([RELEASING.md](../RELEASING.md)).
+
+### Maintenance patches for a held version (exception)
+
+Only the current line gets patches, with no backports, with one exception. While a downstream
+consumer is held on the previous minor, a defect hurting its production may be fixed in a
+maintenance patch:
+
+- The maintainer approves each one. Agents never start one.
+- It is cut from the previous release's tag on a short-lived `maint/<minor>` branch, with the same
+  fix already merged to `main`.
+- It is published under a non-`latest` npm dist-tag.
+- The branch is deleted when the consumer moves to the current minor.
+- The release workflow releases only from `main`, so this is a manual release. Its steps are written
+  down when first needed.
+
+## 5. Community contributions
+
+PRs from outside the team do not follow this process, and they should not have to.
+[CONTRIBUTING.md](../CONTRIBUTING.md) says what a contributor can expect: labelling, CI, triage, the
+decision, the follow-up work and credit. A maintainer reviews each one and decides whether it goes
+in and into which release. Labelling and the review request are automatic
+([#2797](https://github.com/malloydata/publisher/pull/2797)).
+
+Two agents work around it, and neither decides it. The triage agent does the intake (section 6).
+The community usher, a separate agent, does the process work after acceptance: the changeset, the
+upgrade row, a migration-number reservation, extra tests, docs, and the comment naming the release
+that carries the change. Accepted contributions then go into the minor's release branch or ship in
+a patch like any other PR. No agent merges a community PR without the reviewer's acceptance, or runs a fork's code
+with secrets.
+
+## 6. How agents run it
+
+Each agent has one job, one trigger and the least access that job needs. They hand work to each
+other only through issues and ledger steps.
+
+| Agent               | Trigger                                     | Does                                                                                              |
+| ------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| Triage              | Daily, and on a new issue                   | Labels, deduplicates, reproduces, asks once, routes; the intake summary on a community PR         |
+| Plan dry run        | A plan PR opens                             | Lists every question the plan leaves open (`plan-dry-run`)                                        |
+| Design drafter      | A plan PR opens                             | Drafts the plan's API, architecture and domain-model sections (`design-drafter`)                  |
+| Release coordinator | Kickoff                                     | Runs the release branch: merges PRs, forward merges, heavy runs, keeps the ledger (`release-run`) |
+| Reviewer            | A draft PR is complete                      | One full independent review, then delta reviews of the fixes (`pr-review`)                        |
+| Security reviewer   | A release-branch PR touches a security path | The agent security review and its marker (`security-review`)                                      |
+| Fix and patch       | An issue is ready for an agent              | Test first, one PR per issue; merges and releases patches after the hold (`patch-triage`)         |
+| Rollout             | Each promotion downstream                   | Runs the stage's checks, opens regression issues, closes verified issues and tells the reporter   |
+| Community usher     | A community PR is accepted                  | Adds what the process needs, keeps the author informed (`community-usher`)                        |
+
+### Decisions
+
+**Reversible decisions take their default.** A reversible process decision takes its recommended
+default 24 hours after it is asked, if unanswered, and is logged in
+[process-decisions.md](process-decisions.md) as "default taken (<date>)". The maintainer can
+overturn it at any time. Reversible means a change to repo scripts, CI thresholds, or review or
+process docs that a single revert undoes, and that touches no published package, API, annotation,
+stored state, secret or permission.
+
+**Everything else waits for an answer:** the annotation and API surface, migrations, releases,
+security, public posts, cost and credentials; product direction; and the maintainer's sign-offs.
+
+**One daily digest.** Every pending decision goes into one digest a day, numbered, each with its
+options and a recommendation, answerable with "all recommended" or by number. The coordinator
+(`release-run`) posts it and applies the defaults.
+
+### Standing reviews
+
+The weekly standing review rotates by area, one area a week: governance; materialization and
+extracts; the MCP and REST surface; storage and migrations; the Console and SDK; CI and the release
+scripts. Each review reads only the files changed in its area since that area's last review, plus
+the open gaps list, and runs as one batch job. The [security paths](#security-paths) are reviewed
+every week, whatever the rotation. `node scripts/release/standing-review.mjs --next` (or
+`--area <area>`) prints the list: the area's paths and the record of each area's last review are in
+the script and `scripts/release/standing-reviews.json`, which the review's PR updates with
+`--record`.
+
+### What the agent decides, and what it asks
+
+The agent finishes everything it can before it asks anything.
+
+- **Decides and logs:** anything reversible inside one PR: names, wording, test fixes, refactors,
+  conflict resolutions, CI flakes.
+- **Asks:** public behavior, public API shape, a removal, a security property, a consumer contract,
+  or a reached cap.
+- **Merges:** a PR into a release branch once `merge-when-green.mjs` passes it (its review markers
+  at the head, and the security review on a security path), and forward merges of `main` into a
+  release branch the same way. No human approval is needed for either.
+- **Never:** admin actions, cloud permissions, repository settings, merges to `main`, a release
+  branch's landing without the approval section 3 requires, posting a review marker for a review it
+  did not receive from a fresh reviewer, approving its own PR, anything published in a person's
+  name. Patch fixes are the one exception to merging to `main` (section 4).
+- **How it asks:** a question blocks only its own PR. Open questions go into the daily digest
+  ([Decisions](#decisions)), each with its options and a recommendation; a reversible one takes its
+  default after 24 hours. Answers are written back into the plan, so nothing is asked twice.
+
+### The ledger
+
+The phases run hours or days apart, in separate agent runs. None can rely on another's memory.
+
+- **The spec stays fixed.** Plan parts 1 to 15 change only through a reviewed edit, logged under
+  Decisions.
+- **The steps are a ledger.** Each step records its status (`pending`, `claimed`, `done`,
+  `blocked` or `failed`), who claimed it and until when, its inputs, its outputs (SHAs, run ids,
+  tags, deploy ids) and its evidence.
+- **One writer per step.** An agent claims a step with a two-hour lease and renews it while
+  working. Another run may take over a step whose lease expired, resuming from its recorded
+  outputs.
+- **Every run starts the same way:** read the ledger, take the first step whose dependencies are
+  done, do it, record the result, then stop or take the next.
+- **Where it lives.** The plan merges to `main` with the plan PR. The ledger lives on a
+  `release-state/<minor>` branch, such as `release-state/0290` (`release-state/<version>` for a
+  patch, such as `release-state/0281`), committed with `[skip ci]`, so its history is the audit
+  trail and writes never start CI. The tracking issue mirrors a summary for people and carries the
+  question digests. One ledger covers both repositories: the consumer's steps are rows in it,
+  with the consumer PR, the release brief and the health readouts as evidence. The repository is
+  public, so the plan and the ledger carry no deployment cell names, customer names or metric
+  values; those live in the consumer's private records, linked by reference.
+- **Its files.** The ledger is `ledger.json`, with a readable `SUMMARY.md` generated from it, at
+  the root of that branch. Its schema is the `release-run` skill's: the steps, plus a
+  regression test and a rollout check per fix step, and per release the patch gates, the named
+  exceptions (each with its adds list and consumer row) and the fixes routed out to another release.
+  `scripts/release/ledger.mjs validate` runs before every ledger push, and a failure stops the
+  push; `ledger.mjs summary` regenerates `SUMMARY.md`; `claim`, `done`, `route-out`, `except`
+  (a named exception, recorded when it is approved) and `run` (an agent run, tagged with its PR,
+  which `cost` prices) make the common edits and print the commit command
+  ([the chain](../.claude/skills/release-run/SKILL.md#every-ledger-write)).
+- **Each agent records its own step.** Before it exits, the agent working a step writes that step's
+  outputs, evidence and status into the ledger, under its lease. CI is watched by
+  `scripts/release/watch-ci.mjs`, which the coordinator runs, so the watcher outlives the agent.
+
+### Running unattended
+
+The plan is written locally and the run is handed to a coordinator agent on a long-running dev
+machine. Shell watchers follow CI and wake it only on a result, so waiting costs no tokens. Check in
+by reading the tracking issue.
+
+- **The run's token cannot admin-merge.** It holds a fine-grained token for this repository
+  (contents and PRs on unprotected branches, Actions dispatch, issues). The landing on `main` is the
+  one admin merge of a minor, run with the maintainer's credentials.
+- **Processes do not survive a stop.** Only background agent sessions resume, and watchers do not.
+  The coordinator re-creates them from the ledger.
+- **Caps hold.** The plan sets limits on concurrent agents and review rounds, and the ledger tracks
+  CI minutes and tool calls. At a cap the coordinator stops and asks.
+
+### Costs
+
+Most of the cost was in waiting and in re-running work nobody needed.
+
+- **CI runners.** A PR's CI runs once on its own head; a merge into the release branch runs the
+  branch tier once. Windows and macOS, the scarcest runners, run in the heavy tier only. The
+  `cross-platform` label goes only on platform-sensitive PRs. Rerun failed jobs only, and only after
+  the flake is recorded ([Flakes](#flakes-are-diagnosed-before-a-rerun)). A flake (a failure that
+  passes on a rerun of the same commit) is a sighting, recorded with
+  `bun scripts/ci/flake.mjs sighting`, which opens or updates the test's `ci:flake` issue. The
+  daily triage agent fixes every open `ci:flake` issue first, overnight. A second sighting within 7
+  days labels the issue `bug` and opens a PR that quarantines the spec, owned by `patch-agent` and
+  expiring 7 days out: it still runs and reports, but no longer fails required CI, while the fix
+  lands. A security test is never quarantined; it stays blocking and is fixed first. A spec that
+  imports a security-path module is quarantined only after a `Security-review: approved` comment,
+  which until #2933 only the maintainer's own session posts; the approver then reruns the failed
+  `Release` check (`gh run rerun <run id> --failed`). On
+  expiry the spec blocks again and the drift tier fails naming the issue, so quarantine is the
+  backstop, not the plan. The fix PR runs `flake.mjs release <issue>`
+  ([Flake quarantine](../.github/workflows/CONTEXT.md#flake-quarantine)).
+- **AI tokens.** Agents never wait on CI; a shell watcher resumes them on a failure. Each PR gets one
+  full review, then delta reviews of its fixes. After two delta reviews of a PR, a third goes to the
+  maintainer instead of another agent round (`pr-review`). CodeRabbit is requested once and never
+  waited for.
+- **Model tiers.** Opus 5.5 for full reviews of risky code (addressing, durability, locks, storage),
+  the release coordinator and the fix agents. Sonnet 5.5 for delta reviews, the daily triage,
+  CI-failure triage, docs conflicts and PR descriptions. Opus 5.5 for the security review. Scripts
+  with no model for watchers, gate checks and merges. Any other agent uses the tier its card gives. Each agent's card in
+  `.claude/skills/` carries its tier.
+
+### Agent identities
+
+Agents act through two GitHub Apps of their own, not the maintainer's account: an author App that
+pushes branches and opens pull requests, and a reviewer App that posts review markers and merges
+into `release/*`, never `main`. The scripts use them only when `PUBLISHER_AGENT_IDENTITY=apps` is
+set; with it on, a review marker counts only from the reviewer App or a maintainer. Setup,
+permissions, the ruleset changes and how DCO sign-off works with an App pushing are in
+[agents/github-apps.md](agents/github-apps.md).

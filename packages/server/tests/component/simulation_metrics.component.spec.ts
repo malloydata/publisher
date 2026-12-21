@@ -33,12 +33,12 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { resetMaterializationTelemetryForTesting } from "../../src/materialization_metrics";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { Environment } from "../../src/service/environment/environment";
+import { parsePackageName } from "../../src/service/core/identity";
 import type { MaterializationService } from "../../src/service/materialization/run/materialization_service";
-import { QueryPrivileges } from "../../src/service/model_query_request";
-import type { Package } from "../../src/service/package";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
+import type { Package } from "../../src/service/package/package";
 import type { ResourceRepository } from "../../src/storage/DatabaseInterface";
 import { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
 import { createDuckDBRepository } from "../../src/storage/duckdb/DuckDBRepository";
@@ -52,7 +52,7 @@ import {
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
 
-/** A pair table, an extension over it, and a `#@ persist` source. */
+/** A pair table, an extension over it, and a `#(materialize)` source. */
 const MODEL = `##! experimental.persistence
 source: items is duckdb.sql("""SELECT * FROM (VALUES (100, 1, 3.0), (101, 1, 4.5), (102, 2, 6.0), (103, 3, 1.5)) AS t(item_id, order_id, price)""") extend {
   primary_key: item_id
@@ -69,7 +69,7 @@ source: pe is orders extend {
   dimension: cust_up is upper(cust)
 }
 
-#@ persist
+#(materialize)
 source: p is duckdb.sql("""SELECT * FROM (VALUES ('a', 1), ('a', 2), ('b', 5)) AS t(cat, amt)""") -> {
   group_by: cat
   aggregate: total is amt.sum()
@@ -322,7 +322,7 @@ describe.skipIf(!POSTGRES_URL)(
    },
 );
 
-/** A pair table, and `#@ persist` sources over it, over that, and over the warehouse. */
+/** A pair table, and `#(materialize)` sources over it, over that, and over the warehouse. */
 const POSTGRES_MODEL = `##! experimental.persistence
 source: items is warehouse.table('public.sm_items') extend {
   primary_key: item_id
@@ -334,19 +334,19 @@ source: orders is warehouse.table('public.sm_orders') extend {
   join_many: items is items on items.order_id = id
 }
 
-#@ persist
+#(materialize)
 source: p is orders -> {
   group_by: id
   aggregate: n is count(), price_avg is items.price.avg()
 }
 
-#@ persist
+#(materialize)
 source: p2 is p -> {
   group_by: many is n > 1
   aggregate: c is count()
 }
 
-#@ persist
+#(materialize)
 source: d is warehouse.table('public.sm_orders') -> {
   group_by: cust
   aggregate: k is count()

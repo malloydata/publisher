@@ -31,7 +31,7 @@ describe("settings at startup", () => {
    const readyLine = () =>
       server
          ?.stderr()
-         .split("\n")
+         .split(/\r?\n/)
          .find((line) => line.startsWith("PUBLISHER_READY"));
 
    async function waitForReady(): Promise<string> {
@@ -170,7 +170,7 @@ describe("settings at startup", () => {
 });
 
 describe("--help from the real entry point", () => {
-   const ENTRY = path.join(import.meta.dir, "../../../src/server.ts");
+   const ENTRY = path.join(import.meta.dir, "../../../src/boot/server.ts");
 
    for (const flag of ["--help", "-h"]) {
       it(`${flag} prints every flag and exits 0 without starting`, () => {

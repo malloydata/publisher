@@ -17,8 +17,8 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { AccessDeniedError, QueryCancelledError } from "../../errors";
-import { parseRetrievalConfig } from "../config";
-import { Model } from "../../service/model";
+import { parseRetrievalConfig } from "../../settings/retrieval_config";
+import { Model } from "../../service/package/model";
 import { indexValueFetcherFor } from "../index/values_index";
 import { valueFetcherFor } from "./values";
 import { keptValues } from "./judge";
@@ -32,7 +32,7 @@ import {
    scoreValue,
 } from "./value_match";
 import { fakeOf } from "../../test_helpers/store_fakes";
-import type { PackageLookup } from "../../service/environment_ports";
+import type { PackageLookup } from "../../service/server_root/environment_ports";
 
 // ---------------------------------------------------------------------------
 // 1. The matcher

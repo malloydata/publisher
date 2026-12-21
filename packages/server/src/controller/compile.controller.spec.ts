@@ -6,7 +6,7 @@ import sinon from "sinon";
 import { BadRequestError } from "../errors";
 import { CompileController } from "./compile.controller";
 import { fakeOf } from "../test_helpers/store_fakes";
-import type { PackageLookup } from "../service/environment_ports";
+import type { PackageLookup } from "../service/server_root/environment_ports";
 
 const controllerWith = (compiled: object = { problems: [] }) => {
    const compileSource = sinon.stub().resolves(compiled);

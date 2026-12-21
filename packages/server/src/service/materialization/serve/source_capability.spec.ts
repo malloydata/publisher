@@ -9,15 +9,14 @@ import {
    Runtime,
    SingleConnectionRuntime,
 } from "@malloydata/malloy";
-import { EnvironmentPooledPostgresConnection } from "../../connection";
+import { EnvironmentPooledPostgresConnection } from "../../connections/connection";
 import { testFileURL } from "../../../test_helpers/test_file_url";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { Client as PgClient } from "pg";
 import { sharedCatalogIO } from "./collation/catalog_io";
-import { sessionBroker } from "../../sessions/instance";
 import { inMetadataLane } from "../../sessions/scope";
 import { installSettings } from "../../../test_helpers/settings_env";
-import { recordExtractBoundConnection } from "../../connection_type";
+import { recordExtractBoundConnection } from "../../connections/connection_type";
 import {
    CapabilityReadRound,
    fieldKey,
@@ -26,6 +25,7 @@ import {
    readStringCapabilities,
    stringLeaves,
 } from "./source_capability";
+import { sessionTotals } from "../../../test_helpers/session_totals";
 
 /** A model over `connection`, and what reading its capabilities needs. */
 async function modelOver(connection: Connection, text: string) {
@@ -344,10 +344,9 @@ describe.skipIf(!url)("a Postgres source's capability", () => {
 
    /** Sessions the broker holds open on the spec's database now. */
    const openOn = (name: string) =>
-      sessionBroker()
-         .status()
-         .find((d) => d.connections.some((c) => c.connection === name))?.open ??
-      0;
+      sessionTotals().find((d) =>
+         d.connections.some((c) => c.connection === name),
+      )?.open ?? 0;
 
    it("reads a load's models over one session, each statement once", async () => {
       const pooled = new EnvironmentPooledPostgresConnection({

@@ -59,7 +59,7 @@ beforeAll(async () => {
    eslint = new ESLint({ cwd: SERVER_DIR });
    linter = new eslintApi.Linter({ configType: "flat", cwd: SERVER_DIR });
    const config = await eslint.calculateConfigForFile(
-      path.join(SRC_DIR, "service", "environment.ts"),
+      path.join(SRC_DIR, "service", "environment", "environment.ts"),
    );
    plugin = config?.plugins?.publisher;
    parser = config?.languageOptions?.parser;

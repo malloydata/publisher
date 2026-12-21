@@ -5,28 +5,34 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { getDialect } from "@malloydata/malloy";
 import { z } from "zod/v3";
 import type { ConnectionController } from "../../controller/connection.controller";
-import type { EnvironmentCatalog } from "../../service/environment_ports";
+import type { EnvironmentCatalog } from "../../service/server_root/environment_ports";
 import { schemaEmbeddingEnabled } from "../../config";
 import { getEmbeddingProvider } from "../../retrieval/llm/embedding_provider";
 import { buildMalloyUri } from "../handler_utils";
 import { registerGuardedTool } from "../register_tool";
 import { jsonResource, jsonToolError } from "../tool_response";
 import { logger } from "../../logger";
-import { quotedIdentifier, stringLiteral } from "../../service/malloy_text";
+import {
+   quotedIdentifier,
+   stringLiteral,
+} from "../../service/core/malloy_text";
 import {
    capColumns,
    type RankingMode,
    type SchemaTableEntity,
 } from "../../retrieval/index/schema_index";
 import type { RetrievalService } from "../../retrieval/service";
-import { parseEnvironmentName } from "../../service/identity";
+import { parseEnvironmentName } from "../../service/core/identity";
 import {
    BadRequestError,
    isRaisedRefusal,
    TableNotFoundError,
 } from "../../errors";
-import type { QuerySlotHandle, QuerySlots } from "../../query_concurrency";
-import { withoutCatalogSuggestions } from "../../service/managed_catalog_scope";
+import type {
+   QuerySlotHandle,
+   QuerySlots,
+} from "../../service/query/query_concurrency";
+import { withoutCatalogSuggestions } from "../../service/connections/managed_catalog_scope";
 import type { components } from "../../api";
 
 type ApiTable = components["schemas"]["Table"];

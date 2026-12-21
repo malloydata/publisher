@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { unrecordedAudit } from "../service/access_record";
+import { unrecordedAudit } from "../service/governance/access_record";
 import type * as Malloy from "@malloydata/malloy-interfaces";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import sinon from "sinon";
@@ -15,11 +15,11 @@ import {
    type LoadedTempPackage,
 } from "../test_helpers/temp_package";
 import { QueryUseCase } from "../usecases/query";
-import { QuerySlots } from "../query_concurrency";
-import type { QueryRequest as ModelQueryRequest } from "../service/model_query_request";
+import { QuerySlots } from "../service/query/query_concurrency";
+import type { QueryRequest as ModelQueryRequest } from "../service/query/model_query_request";
 import { QueryController, type QueryRequest } from "./query.controller";
 import { fakeOf } from "../test_helpers/store_fakes";
-import type { PackageLookup } from "../service/environment_ports";
+import type { PackageLookup } from "../service/server_root/environment_ports";
 
 /**
  * Real Malloy results, so the render-tag validator reads what a model really

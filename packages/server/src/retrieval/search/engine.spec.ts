@@ -22,7 +22,7 @@ import {
    FCJ_FILES,
    FCJ_IMPORTS,
 } from "../../test_helpers/fcj_fixture";
-import { DEFAULT_FCJ_SETTINGS } from "../../service/package_retrieval_settings";
+import { DEFAULT_FCJ_SETTINGS } from "../../service/package/package_retrieval_settings";
 import { fcjValueFetcher } from "../../test_helpers/fcj_index_fixture";
 import {
    callPayload,
@@ -36,7 +36,10 @@ import {
 import { ServiceUnavailableError } from "../../errors";
 import { pollFor, pollUntil } from "../../test_helpers/poll";
 import { PROVIDER_FAILURE_COOLDOWN_MS } from "../shared";
-import { loadedRetrievalConfig, setRetrievalConfig } from "../config";
+import {
+   loadedRetrievalConfig,
+   setRetrievalConfig,
+} from "../../settings/retrieval_config";
 import { inScope } from "./authorize";
 import { unresolvedWarnings } from "./engine";
 import { getPackageEmbeddingStatus } from "../index/package_embedding";
@@ -54,10 +57,10 @@ import { deleteEngineRows, ENGINE_TABLES } from "../index/catalog_store";
 import type {
    EnvironmentPeek,
    PackageLookup,
-} from "../../service/environment_ports";
-import type { Environment } from "../../service/environment";
+} from "../../service/server_root/environment_ports";
+import type { Environment } from "../../service/environment/environment";
 import type { IndexValueFetcher } from "../index/values_index";
-import type { Package } from "../../service/package";
+import type { Package } from "../../service/package/package";
 import type { ChatModel, EmbeddingModel } from "../llm/types";
 import { syncVectors, type VectorRow } from "../index/vectors";
 import { generateCached } from "../llm/llm_cache";

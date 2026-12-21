@@ -44,9 +44,7 @@
 
 import { randomUUID } from "crypto";
 import type { Connection } from "@malloydata/malloy";
-import { connectionConfigOf } from "../connection_type";
-import type { ExtractDescribeColumn } from "../governance/ir/extract_query_shape";
-import type { components } from "../../api";
+import type { ExtractDescribeColumn } from "../model/ir/extract_query_shape";
 import {
    type DescribeDeadline,
    DescribeTimeoutError,
@@ -60,15 +58,16 @@ import {
    type OriginColumn,
    type OriginType,
 } from "./extract_types";
-import { parseTrinoType, type TrinoType } from "./trino_type";
+import {
+   parseTrinoType,
+   type TrinoType,
+} from "../materialization/domain/trino_type";
 import {
    type TrinoResult,
    type TrinoSession,
    trinoQuery,
-   trinoSessionOf,
-} from "./trino_session";
-
-type ApiConnection = components["schemas"]["Connection"];
+   trinoSessionOfConnection,
+} from "../connections/types/trino_session";
 
 /**
  * The type of every cast this describe writes in a fix (`::"<type>"`), by
@@ -178,15 +177,6 @@ function namedType(t: Extract<TrinoType, { kind: "named" }>): OriginType {
       default:
          return { kind: "unmapped", origin };
    }
-}
-
-/** The session a Trino connection's extract reads through, from the configuration it was resolved from. */
-export function trinoSessionOfConnection(connection: Connection): TrinoSession {
-   const config = connectionConfigOf(connection) as ApiConnection | undefined;
-   if (config?.type !== "trino") {
-      throw new Error(`${connection.name} has no Trino configuration`);
-   }
-   return trinoSessionOf(config);
 }
 
 /** The words a Trino query begins with. */

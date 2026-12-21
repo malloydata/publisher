@@ -14,6 +14,7 @@
  * Call {@link closeCorpus} from the spec's `afterAll`.
  */
 
+import { routeOfNote } from "../service/core/annotations/annotation_reader";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import * as fs from "fs";
 import * as os from "os";
@@ -105,12 +106,30 @@ function connection(name: string, workingDirectory?: string): DuckDBConnection {
 }
 
 /**
- * A model the v1 corpus records: a `#@ persist`, or a rollup, under the
- * persistence flag.
+ * A model the v1 corpus records: a stored source (`#(materialize)`, or
+ * Malloy's own `#@ persist`), or a rollup, under the persistence flag.
  */
 const persists = (text: string): boolean =>
    /^\s*##!\s*experimental[^\n]*persistence/m.test(text) &&
-   /#@\s*persist|#\(rollup\)/.test(text);
+   /#@\s*persist|#\((materialize|rollup)\)/.test(text);
+
+/**
+ * `text` with each `#(materialize)` line written as Malloy's own
+ * `#@ persist`, the spelling Malloy's build targets walk (and Publisher's
+ * generated build sources carry): the corpus records Malloy's persistence,
+ * which reads no `#(materialize)`.
+ */
+const asMalloyPersist = (text: string): string =>
+   text
+      .split("\n")
+      .map((line) => {
+         const note = line.trimStart();
+         // A CRLF checkout leaves `\r` on each line; route without it.
+         if (routeOfNote(note.trimEnd()) !== "materialize") return line;
+         const indent = line.slice(0, line.length - note.length);
+         return `${indent}${note.replace(/^\S+/, "#@ persist")}`;
+      })
+      .join("\n");
 
 /**
  * A model that materializes anything: one {@link persists} selects, or a
@@ -130,7 +149,7 @@ export function fixtureModels(): CorpusModel[] {
       for (const f of malloys) {
          files.set(
             pathToFileURL(path.join(root, f)).href,
-            fs.readFileSync(path.join(root, f), "utf8"),
+            asMalloyPersist(fs.readFileSync(path.join(root, f), "utf8")),
          );
       }
       for (const f of malloys) {
@@ -194,7 +213,7 @@ function parseScenario(dir: string): Scenario {
       const seed = /^Data\s+(?:\([^)]*\)\s*)?([\w-]+)\.([\w.]+)/.exec(header);
       if (seed) {
          const lines = body
-            .split("\n")
+            .split(/\r?\n/)
             .filter((l) => l.trim().startsWith("|"))
             .map((l) =>
                l
@@ -311,7 +330,10 @@ export async function hammerModels(
          }
          const files = new Map<string, string>();
          for (const [rel, text] of scenario.models) {
-            files.set(`${HAMMER_URL}${rel}`, text);
+            files.set(
+               `${HAMMER_URL}${rel}`,
+               select === persists ? asMalloyPersist(text) : text,
+            );
          }
          for (const [rel] of persisting) {
             models.push({

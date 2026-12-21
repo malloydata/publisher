@@ -19,13 +19,10 @@
  */
 
 import type { BuildTarget, PersistSource } from "@malloydata/malloy";
-import {
-   plannedModelDefOf,
-   sourceDefOf,
-} from "../../governance/ir/compiled_model";
+import { plannedModelDefOf, sourceDefOf } from "../../model/ir/compiled_model";
 import type { SourceBuild } from "../domain/compiled_build_plan";
 import { authorModelOfGenerated } from "../domain/table_name";
-import { mkSourceID, parseSourceID } from "../../source_identity";
+import { mkSourceID, parseSourceID } from "../../core/source_identity";
 import { reachableSourceIDs } from "../text/source_map";
 
 interface TableReads {

@@ -24,8 +24,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "pg";
-import { attachDuckLakeReadWrite } from "../service/connection";
-import { hardCloseOutcome } from "../service/duckdb_hard_close";
+import { attachDuckLakeReadWrite } from "../service/connections/connection";
+import { hardCloseOutcome } from "../service/duckdb/duckdb_hard_close";
 import {
    createIsolatedBuildSession,
    inTransaction,

@@ -10,15 +10,18 @@
  * manifest (rollup_compile.ts, persisted_view_compile.ts).
  */
 
-import { parseSourceID } from "../../source_identity";
+import { parseSourceID } from "../../core/source_identity";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import type { PersistSource } from "@malloydata/malloy";
-import { ownLevelNotes, type AnnotationsDef } from "../../annotations";
-import { declaredNotes } from "../../governance/ir/declared_notes";
+import {
+   ownLevelNotes,
+   type AnnotationsDef,
+} from "../../core/annotations/annotations";
+import { declaredNotes } from "../../model/ir/declared_notes";
 import { SourceMap, reachableSourceIDs } from "../text/source_map";
 import { optedOutBeyond, reachedSourceIDsOf } from "./downstream_upstreams";
-import { overlayKey } from "../../overlay_key";
+import { overlayKey } from "../../core/overlay_key";
 import {
    type MaterializePlan,
    type OverStoredBase,

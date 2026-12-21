@@ -1,0 +1,1113 @@
+#!/usr/bin/env node
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+// Watches a release branch's CI, finds the merge that turned it red, and
+// turns it green again: a fix-forward window, then a revert
+// (docs/release-process.md, "The branch watcher").
+//
+//   branch-watch.mjs <release/x.y> [--act --worktree <dir> [--state <file>]]
+//                    [--once] [--until-green] [--interval <s>] [--depth <n>] [--json]
+//
+// Branch CI is coalesced: a run tests one tip and covers every merge since the
+// last run, so a merge need not have a run of its own. The watcher walks the
+// branch's first-parent history from the tip (each PR's squash and each
+// forward merge is one commit there) and reads each commit's checks; a
+// cancelled or skipped check is no verdict. The newest commit whose checks
+// finished decides the state:
+//
+//   green    every check on it passed;
+//   red      one failed (a failed check being re-run still counts as failed).
+//            For the failed checks' names it looks for the newest older commit
+//            where those same checks passed. The merges between that commit
+//            and the oldest commit where they failed are the suspects:
+//            - none untested: the oldest failing merge is the culprit, named
+//              when both results were in (`redAt`); `redSince` is its merge;
+//            - some untested: it bisects them, one run at a time, on the
+//              workflow that failed (a platform failure on the platform
+//              runner), starting with the merge that touched the failing spec
+//              files, then the oldest first;
+//            - no passing commit within reach (`bounded` false, as when the
+//              earlier commits never ran a platform suite): nothing is
+//              reverted; it posts for a person and stops.
+//   pending  no commit in reach has finished checks yet.
+//
+// While the branch is red, merge-when-green.mjs holds every PR into it except
+// a forward merge or one labelled FIX_LABEL (that state is the hold; there is
+// no label to set or clear).
+//
+// With --act it also acts, in a loop:
+//
+//   0. a failing spec an open FLAKE_LABEL issue names (by its full path) is a
+//      known flake: it reruns the failed runs once, records the sighting on
+//      the issue, and the fix window counts from the rerun;
+//   1. it bisects until the culprit is named;
+//   2. for FIX_WINDOW_MINUTES from then a fix agent may land a fix-forward PR
+//      (labelled FIX_LABEL, reviewed like any other); a push run still going
+//      on a later commit at the end of the window defers the revert until it
+//      concludes;
+//   3. still red, it opens a revert of the culprit as a PR into the branch,
+//      labelled FIX_LABEL (`git revert -m 1` for a merge commit, a plain
+//      revert for a squash), made in --worktree, which the agent merges after
+//      its local checks; a revert that does not apply cleanly is left to a
+//      person;
+//   4. green again: a revert PR still open is closed (a fix landed); one that
+//      merged reopens the original PR (a new PR from its branch, recreated at
+//      the original head if it was deleted), with the failing job's link.
+//
+// What it has done is kept in --state (by default under the clone's git
+// directory), so a restart neither forgets nor repeats an action; each action
+// also checks GitHub first (an open revert PR, a posted sighting).
+//
+// The backstop: a branch red for more than RED_PAUSE_HOURS since the earliest
+// suspect merged stops the watcher (exit 1) for the maintainer; the hold stays.
+//
+// Without --act it watches until the branch turns red and exits 1.
+// --until-green waits for green instead; --once reports and exits. Exit codes:
+//
+//   0  green
+//   1  red (with --act: the backstop, or a red only a person can resolve)
+//   2  pending (--once only)
+//   3  GitHub could not be read, or the arguments are wrong
+
+import { spawnSync } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import process from "node:process";
+import { fileURLToPath } from "node:url";
+import { ghRun, isTransient, TransientError } from "./required-checks.mjs";
+import { fromCheckRun, fromStatus, newestByName } from "./watch-ci.mjs";
+
+/** Minutes from the culprit being named in which a fix-forward PR may land, before the revert. */
+export const FIX_WINDOW_MINUTES = 30;
+
+/** Hours red, from the earliest suspect's merge, before the watcher stops for the maintainer. */
+export const RED_PAUSE_HOURS = 3;
+
+/** Minutes a bisect run may take to report before the watcher leaves it to a person. */
+export const BISECT_TIMEOUT_MINUTES = 120;
+
+/** The label of an issue that tracks a flaky test (docs/release-process.md, "Flakes"). */
+export const FLAKE_LABEL = "ci:flake";
+
+/** The label of a fix-forward or revert PR: the one kind that merges into a red branch. */
+export const FIX_LABEL = "branch-fix";
+
+/** Checks that never decide the branch's state. */
+export const IGNORED = [/coderabbit/i, /\(not required\)/i];
+
+/** Check conclusions that are no verdict: a coalesced run dropped, a job not run. */
+const NO_VERDICT = new Set(["cancelled", "skipped"]);
+
+export const EXIT = { green: 0, red: 1, pending: 2, error: 3 };
+
+/** Workflow-run states that mean a run has not concluded. */
+export const ACTIVE_RUN_STATES = [
+  "queued",
+  "in_progress",
+  "waiting",
+  "requested",
+  "pending",
+];
+
+const isReleaseBranch = (b) => /^release\/\d+\.\d+$/.test(String(b ?? ""));
+const short = (sha) => String(sha ?? "").slice(0, 10);
+const runOf = (url) => String(url ?? "").match(/\/actions\/runs\/(\d+)/)?.[1];
+
+/** The PR number a squash's title names, `(#123)` at its end. */
+export function prOf(title) {
+  const m = String(title ?? "").match(/\(#(\d+)\)\s*$/);
+  return m ? Number(m[1]) : null;
+}
+
+/** `gh` returning stdout; throws on a failure, a TransientError on a GitHub outage. */
+export function defaultGh(args) {
+  const r = ghRun(args);
+  if (isTransient(r))
+    throw new TransientError(`gh ${args.slice(0, 2).join(" ")}: ${r.stderr.trim().split("\n").pop()}`);
+  if (r.status !== 0)
+    throw new Error(`gh ${args.join(" ")}: ${(r.stderr ?? "").trim()}`);
+  return r.stdout;
+}
+
+const lines = (out) =>
+  String(out)
+    .split("\n")
+    .filter(Boolean)
+    .map((l) => JSON.parse(l));
+
+/**
+ * Each check name's newest run, carrying `firstFailed`: when the earliest
+ * failing run of that name finished, so a re-run does not move the red result,
+ * and a re-run still going counts as failed until it passes.
+ */
+export function withFirstFailure(runs) {
+  const first = new Map();
+  for (const r of runs) {
+    if (r.state !== "fail" || !r.done) continue;
+    const had = first.get(r.name);
+    if (!had || r.done < had) first.set(r.name, r.done);
+  }
+  return newestByName(runs).map((r) => ({
+    ...r,
+    firstFailed: first.get(r.name) ?? "",
+  }));
+}
+
+/** Reads a branch's first-parent commits, a commit's checks and its files. */
+export function branchApi(gh = defaultGh) {
+  return {
+    // The commits list is date-ordered over every parent, so a forward merge
+    // of many main commits can push the first-parent line past a page: read
+    // pages until the line reaches `depth`, or the history ends.
+    firstParents(branch, depth, maxPages = 10) {
+      const by = new Map();
+      let first = null;
+      for (let page = 1; page <= maxPages; page++) {
+        const rows = lines(
+          gh([
+            "api",
+            `repos/{owner}/{repo}/commits?sha=${encodeURIComponent(branch)}&per_page=100&page=${page}`,
+            "--jq",
+            '.[] | {sha, parents: [.parents[].sha], title: (.commit.message | split("\\n")[0]), date: .commit.committer.date} | tojson',
+          ]),
+        );
+        for (const r of rows) by.set(r.sha, r);
+        first ??= rows[0] ?? null;
+        const out = [];
+        let c = first;
+        while (c && out.length < depth) {
+          out.push(c);
+          c = by.get(c.parents[0]);
+        }
+        const root = out.length && !out.at(-1).parents[0];
+        if (out.length >= depth || root || rows.length < 100) return out;
+      }
+      throw new Error(
+        `${branch}: the first-parent line did not fit in ${maxPages} pages of commits`,
+      );
+    },
+    checks(sha) {
+      return [
+        ...withFirstFailure(
+          lines(
+            gh([
+              "api",
+              "--paginate",
+              `repos/{owner}/{repo}/commits/${sha}/check-runs?per_page=100`,
+              "--jq",
+              ".check_runs[] | tojson",
+            ]),
+          )
+            .filter((c) => !NO_VERDICT.has(c.conclusion))
+            .map(fromCheckRun),
+        ),
+        ...lines(
+          gh([
+            "api",
+            "--paginate",
+            `repos/{owner}/{repo}/commits/${sha}/statuses?per_page=100`,
+            "--jq",
+            ".[] | tojson",
+          ]),
+        )
+          .filter(
+            (s, i, all) => all.findIndex((x) => x.context === s.context) === i,
+          )
+          .map((s) => ({ ...fromStatus(s), done: s.updated_at ?? "" })),
+      ];
+    },
+    // Workflow runs not finished for a commit, including one queued behind a
+    // coalesced run, which has no check run yet.
+    activeRuns(sha) {
+      let n = 0;
+      for (const status of ACTIVE_RUN_STATES) {
+        n += Number(
+          String(
+            gh([
+              "api",
+              `repos/{owner}/{repo}/actions/runs?head_sha=${sha}&status=${status}&per_page=1`,
+              "--jq",
+              ".total_count",
+            ]),
+          ).trim() || 0,
+        );
+      }
+      return n;
+    },
+    files(sha) {
+      return String(
+        gh([
+          "api",
+          `repos/{owner}/{repo}/commits/${sha}`,
+          "--jq",
+          ".files[].filename",
+        ]),
+      )
+        .split(/\r?\n/)
+        .filter(Boolean);
+    },
+  };
+}
+
+// ---- Assessing ---------------------------------------------------------------
+
+const kept = (e) =>
+  (e.checks ?? []).filter((c) => !IGNORED.some((re) => re.test(c.name)));
+/** A check's state, a failed check being re-run counted as failed. */
+const stateOfCheck = (c) =>
+  c.state === "pending" && c.firstFailed ? "fail" : c.state;
+
+/** A commit's own state over all its checks: none, pending, fail or pass. */
+export function commitState(e) {
+  const st = kept(e).map(stateOfCheck);
+  if (!st.length) return "none";
+  if (st.includes("pending")) return "pending";
+  return st.includes("fail") ? "fail" : "pass";
+}
+
+/** A commit's state for the named checks only: fail, pass, running or untested. */
+function stateFor(e, names) {
+  const ks = kept(e);
+  const st = names.map((n) => {
+    const c = ks.find((k) => k.name === n);
+    return c ? stateOfCheck(c) : "untested";
+  });
+  if (st.includes("fail")) return "fail";
+  if (st.every((x) => x === "pass")) return "pass";
+  return st.includes("pending") ? "running" : "untested";
+}
+
+const latest = (xs) => xs.filter(Boolean).sort().at(-1) ?? "";
+const earliest = (xs) => xs.filter(Boolean).sort()[0] ?? "";
+const brief = (e) => ({
+  sha: e.sha,
+  title: e.title,
+  pr: prOf(e.title),
+  date: e.date,
+});
+
+/**
+ * The branch's state from its first-parent history, newest first: each entry
+ * `{ sha, title, date, parents, checks }`. Pure.
+ */
+export function assess(history, now = Date.now()) {
+  const tip = history[0]?.sha ?? null;
+  const i = history.findIndex((e) => ["pass", "fail"].includes(commitState(e)));
+  if (i < 0) return { state: "pending", tip };
+  if (commitState(history[i]) === "pass")
+    return { state: "green", tip, at: history[i].sha };
+  const failing = history[i];
+  const names = kept(failing)
+    .filter((c) => stateOfCheck(c) === "fail")
+    .map((c) => c.name);
+  let oldestFail = i;
+  let untested = [];
+  let pass = -1;
+  for (let j = i + 1; j < history.length; j++) {
+    const st = stateFor(history[j], names);
+    if (st === "fail") {
+      oldestFail = j;
+      untested = [];
+    } else if (st === "pass") {
+      pass = j;
+      break;
+    } else untested.push(j);
+  }
+  const bounded = pass >= 0;
+  const named = untested.length === 0 ? history[oldestFail] : null;
+  const failedChecks = (e) =>
+    kept(e).filter((c) => names.includes(c.name) && stateOfCheck(c) === "fail");
+  const failTimes = (e) => failedChecks(e).map((c) => c.firstFailed || c.done);
+  const failedOf = (e) =>
+    failedChecks(e).map((c) => ({ name: c.name, url: c.url, id: c.id }));
+  // The culprit is named once its failure and its predecessor's pass are in.
+  const passedAt = bounded
+    ? latest(
+        kept(history[pass])
+          .filter((c) => names.includes(c.name))
+          .map((c) => c.done),
+      )
+    : "";
+  const redAt = named
+    ? latest([earliest(failTimes(named)), passedAt]) || named.date
+    : earliest(failTimes(failing)) || failing.date;
+  const redSince = history[untested.at(-1) ?? oldestFail].date;
+  const redHours = (now - Date.parse(redSince)) / 3.6e6;
+  const redMinutes = (now - Date.parse(redAt)) / 6e4;
+  const culpritAt = named ? oldestFail : -1;
+  return {
+    state: "red",
+    tip,
+    failingAt: failing.sha,
+    checks: names,
+    failed: failedOf(failing),
+    culprit: named
+      ? {
+          ...brief(named),
+          merge: (named.parents?.length ?? 1) > 1,
+          failed: failedOf(named),
+        }
+      : null,
+    // The merges still to bisect, oldest first, and those with a run going.
+    suspects: untested
+      .filter((j) => stateFor(history[j], names) === "untested")
+      .reverse()
+      .map((j) => brief(history[j])),
+    running: untested
+      .filter((j) => stateFor(history[j], names) === "running")
+      .map((j) => history[j].sha),
+    // Unbounded: no commit within reach passed these checks, so an older
+    // commit may be the cause, or the earlier ones never ran them.
+    bounded,
+    // A push run still going on a commit after the culprit: a fix may be in it.
+    // `active`: a workflow run on it not concluded, a queued one included.
+    fixPending:
+      culpritAt > 0 &&
+      history
+        .slice(0, culpritAt)
+        .some((e) => e.active || commitState(e) === "pending"),
+    redSince,
+    redAt,
+    redHours,
+    redMinutes,
+    paused: redHours > RED_PAUSE_HOURS,
+  };
+}
+
+/** Whether `history` reaches far enough: green, or red with its passing bound. */
+function settled(history) {
+  const s = assess(history);
+  return s.state === "green" || (s.state === "red" && s.bounded);
+}
+
+/** Reads and assesses `branch` now. */
+export function branchState({
+  branch,
+  api = branchApi(),
+  depth = 20,
+  now = Date.now(),
+}) {
+  const history = [];
+  for (const c of api.firstParents(branch, depth)) {
+    history.push({ ...c, checks: api.checks(c.sha) });
+    // Past the bound nothing older can be the culprit.
+    if (settled(history)) break;
+  }
+  const s = assess(history, now);
+  // A run queued behind a coalesced run has no check yet: read the commits
+  // after the culprit's workflow runs, so a fix in one defers the revert.
+  if (s.state === "red" && s.culprit && !s.fixPending && api.activeRuns) {
+    const at = history.findIndex((e) => e.sha === s.culprit.sha);
+    for (const e of history.slice(0, at)) e.active = api.activeRuns(e.sha) > 0;
+    return assess(history, now);
+  }
+  return s;
+}
+
+/** The state as the lines a person (or an agent woken by the exit) reads. */
+export function report(branch, s) {
+  if (s.state === "green")
+    return `${branch} ${short(s.tip)}: green (last finished run at ${short(s.at)})`;
+  if (s.state === "pending")
+    return `${branch} ${short(s.tip)}: pending (no finished run within reach)`;
+  const c = s.culprit;
+  const head =
+    `${branch} ${short(s.tip)}: RED at ${short(s.failingAt)} since ${s.redAt}; merges held except forward merges and PRs labelled ${FIX_LABEL}` +
+    (s.paused ? `; red over ${RED_PAUSE_HOURS}h: the maintainer's` : "");
+  const failed = s.failed.map((f) => `  ${f.name} ${f.url}`.trimEnd());
+  if (!s.bounded) {
+    return [
+      head,
+      `  no commit within reach passed ${s.checks.join(", ")}: the cause may be older, or the earlier merges never ran these checks; nothing is reverted, a person decides`,
+      ...failed,
+    ].join("\n");
+  }
+  if (!c) {
+    const left = [...s.running, ...s.suspects.map((x) => x.sha)];
+    return [
+      head,
+      `  bisecting the ${left.length} merge(s) the red run covers: ${left.map(short).join(", ")}`,
+      ...failed,
+    ].join("\n");
+  }
+  const left = Math.max(0, FIX_WINDOW_MINUTES - s.redMinutes);
+  return [
+    head,
+    `  broken by ${short(c.sha)} ${c.title}${c.pr ? "" : " (no PR number in the title)"}`,
+    ...failed,
+    left > 0
+      ? `  fix forward in a PR labelled ${FIX_LABEL} within ${Math.ceil(left)} min; then ${short(c.sha)} is reverted`
+      : `  the fix window is over: revert ${short(c.sha)} (branch-watch --act opens it) and reopen ${c.pr ? `#${c.pr}` : "its PR"}`,
+  ].join("\n");
+}
+
+// ---- Acting ------------------------------------------------------------------
+
+/** `git` in a directory; throws on a failure. */
+export function defaultGit(dir) {
+  return (args) => {
+    const r = spawnSync("git", ["-C", dir, ...args], { encoding: "utf8" });
+    if (r.status !== 0)
+      throw new Error(`git ${args.join(" ")}: ${(r.stderr ?? "").trim()}`);
+    return r.stdout;
+  };
+}
+
+/** The branch a revert of `sha` is pushed to, and the ref a bisect run of `sha` runs on. */
+export const revertBranch = (sha) => `revert/${short(sha)}`;
+export const bisectBranch = (sha) => `bisect/${short(sha)}`;
+
+/** The open or merged revert PR of `sha`, or null: `{ number, state, url }`. */
+export function findRevert({ gh, sha }) {
+  const rows = JSON.parse(
+    gh([
+      "pr",
+      "list",
+      "--head",
+      revertBranch(sha),
+      "--state",
+      "all",
+      "--json",
+      "number,state,url",
+    ]) || "[]",
+  );
+  return rows.find((r) => r.state !== "CLOSED") ?? null;
+}
+
+/**
+ * Opens the revert of the culprit as a PR into `branch`, labelled FIX_LABEL:
+ * `git revert -m 1` for a merge commit, a plain revert for a squash, signed
+ * off (DCO). A retry reuses a revert branch already pushed. A revert that does
+ * not apply leaves the worktree clean and throws. Returns the PR's URL.
+ */
+export function openRevert({ gh, git, branch, culprit }) {
+  const head = revertBranch(culprit.sha);
+  const pushed = git(["ls-remote", "--heads", "origin", head]).trim() !== "";
+  if (!pushed) {
+    git(["fetch", "origin", branch]);
+    git(["checkout", "--no-track", "-B", head, `origin/${branch}`]);
+    try {
+      git([
+        "revert",
+        "--no-edit",
+        "-s",
+        ...(culprit.merge ? ["-m", "1"] : []),
+        culprit.sha,
+      ]);
+    } catch (error) {
+      for (const clean of [
+        ["revert", "--abort"],
+        ["reset", "--hard"],
+      ]) {
+        try {
+          git(clean);
+        } catch {
+          // nothing to abort
+        }
+      }
+      throw new Error(
+        `the revert of ${short(culprit.sha)} does not apply cleanly: ${error.message}`,
+      );
+    }
+    git(["push", "origin", `${head}:refs/heads/${head}`]);
+  }
+  const failing = culprit.failed.map((f) => `- ${f.name}: ${f.url}`).join("\n");
+  return gh([
+    "pr",
+    "create",
+    "--base",
+    branch,
+    "--head",
+    head,
+    "--label",
+    FIX_LABEL,
+    "--title",
+    `revert: ${culprit.title}`.slice(0, 250),
+    "--body",
+    `Reverts ${culprit.sha}${culprit.pr ? ` (#${culprit.pr})` : ""}, which turned ${branch} red, after the ${FIX_WINDOW_MINUTES}-minute fix window (docs/release-process.md, "The branch watcher").\n\nFailing:\n${failing}\n\nMerge after the reviewer's local checks; the original PR is reopened once ${branch} is green.`,
+  ]).trim();
+}
+
+/**
+ * Reopens the reverted PR: a new PR from its branch into `branch` (the branch
+ * recreated at the original head if it was deleted), with a comment on the
+ * original carrying the failing jobs' links. A retry finds the PR it opened.
+ * Returns the new PR's URL.
+ */
+export function reopenOriginal({ gh, branch, culprit }) {
+  const pr = JSON.parse(
+    gh([
+      "pr",
+      "view",
+      String(culprit.pr),
+      "--json",
+      "number,title,headRefName,headRefOid,state,isCrossRepository",
+    ]),
+  );
+  const failing = culprit.failed.map((f) => `- ${f.name}: ${f.url}`).join("\n");
+  const note = `Reverted from ${branch} (${short(culprit.sha)}): its merge turned the branch red and no fix landed within ${FIX_WINDOW_MINUTES} minutes.\n\nFailing:\n${failing}`;
+  if (pr.state === "OPEN") return `#${pr.number}`;
+  if (pr.state === "CLOSED") {
+    // Closed without merging: GitHub can reopen it as it is.
+    gh(["pr", "reopen", String(pr.number)]);
+    gh(["pr", "comment", String(pr.number), "--body", note]);
+    return `#${pr.number}`;
+  }
+  // A fork's branch cannot be reopened from here: carry its head in this repository.
+  const head = pr.isCrossRepository ? `reland/${pr.number}` : pr.headRefName;
+  const already = JSON.parse(
+    gh([
+      "pr",
+      "list",
+      "--head",
+      head,
+      "--base",
+      branch,
+      "--state",
+      "open",
+      "--json",
+      "url",
+    ]) || "[]",
+  );
+  if (already.length) return already[0].url;
+  let exists = false;
+  try {
+    exists =
+      gh([
+        "api",
+        `repos/{owner}/{repo}/branches/${encodeURIComponent(head)}`,
+        "--jq",
+        ".name",
+      ]).trim() === head;
+  } catch {
+    exists = false; // 404: the branch was deleted after the merge
+  }
+  if (!exists) {
+    gh([
+      "api",
+      "-X",
+      "POST",
+      "repos/{owner}/{repo}/git/refs",
+      "-f",
+      `ref=refs/heads/${head}`,
+      "-f",
+      `sha=${pr.headRefOid}`,
+    ]);
+  }
+  const url = gh([
+    "pr",
+    "create",
+    "--base",
+    branch,
+    "--head",
+    head,
+    "--title",
+    pr.title,
+    "--body",
+    `Reopens #${pr.number}, reverted from ${branch}.\n\n${note}`,
+  ]).trim();
+  gh([
+    "pr",
+    "comment",
+    String(pr.number),
+    "--body",
+    `${note}\n\nReopened as ${url}.`,
+  ]);
+  return url;
+}
+
+/** The spec files a failed check's annotations name (scripts/ci/junit-failures.mjs writes them). */
+export function failingSpecs(notes) {
+  const out = new Set();
+  for (const n of notes ?? []) {
+    for (const m of String(n).matchAll(/[\w./-]+\.spec\.[cm]?[jt]sx?/g))
+      out.add(m[0]);
+  }
+  return [...out];
+}
+
+/** The spec paths the failed checks' annotations name. */
+export function failingSpecPaths({ gh, failed }) {
+  const specs = [];
+  for (const f of failed) {
+    if (!f.id) continue;
+    let notes = [];
+    try {
+      notes = String(
+        gh([
+          "api",
+          `repos/{owner}/{repo}/check-runs/${f.id}/annotations?per_page=100`,
+          "--jq",
+          ".[].message, .[].path",
+        ]),
+      ).split(/\r?\n/);
+    } catch {
+      notes = [];
+    }
+    specs.push(...failingSpecs(notes));
+  }
+  return [...new Set(specs)];
+}
+
+/**
+ * An open FLAKE_LABEL issue naming one of the failing specs by its full path
+ * (a bare file name matches nothing), or null: `{ number, specs }`.
+ */
+export function findFlake({ gh, failed }) {
+  const specs = failingSpecPaths({ gh, failed }).filter((p) => p.includes("/"));
+  if (!specs.length) return null;
+  const issues = JSON.parse(
+    gh([
+      "issue",
+      "list",
+      "--label",
+      FLAKE_LABEL,
+      "--state",
+      "open",
+      "--limit",
+      "100",
+      "--json",
+      "number,title,body",
+    ]) || "[]",
+  );
+  for (const i of issues) {
+    const text = `${i.title}\n${i.body}`;
+    const hit = specs.filter((p) => text.includes(p));
+    if (hit.length) return { number: i.number, specs: hit };
+  }
+  return null;
+}
+
+/** The next merge to bisect: the one that touched a failing spec, else the oldest. */
+export function nextBisect({ suspects, specs, filesOf }) {
+  if (specs.length) {
+    for (const x of suspects) {
+      const files = filesOf(x.sha);
+      if (files.some((f) => specs.some((p) => f === p || f.endsWith(`/${p}`))))
+        return x;
+    }
+  }
+  return suspects[0] ?? null;
+}
+
+/** The workflow files that produced the failed checks, read from their runs. */
+function workflowsOf({ gh, failed }) {
+  const out = new Set();
+  for (const f of failed) {
+    const run = runOf(f.url);
+    if (!run) continue;
+    const file = String(
+      gh(["api", `repos/{owner}/{repo}/actions/runs/${run}`, "--jq", ".path"]),
+    ).trim();
+    if (file) out.add(path.posix.basename(file));
+  }
+  return [...out];
+}
+
+/**
+ * Starts the failed workflows on one merge, through a bisect ref at it: a
+ * platform failure bisects on the platform runner, since its own workflow is
+ * the one dispatched.
+ */
+export function dispatchBisect({ gh, sha, failed }) {
+  const workflows = workflowsOf({ gh, failed });
+  if (!workflows.length)
+    throw new Error("no workflow run behind the failed checks to bisect with");
+  const ref = bisectBranch(sha);
+  try {
+    gh([
+      "api",
+      "-X",
+      "POST",
+      "repos/{owner}/{repo}/git/refs",
+      "-f",
+      `ref=refs/heads/${ref}`,
+      "-f",
+      `sha=${sha}`,
+    ]);
+  } catch (error) {
+    if (!/already exists/i.test(error.message)) throw error;
+  }
+  for (const w of workflows) gh(["workflow", "run", w, "--ref", ref]);
+  return { ref, workflows };
+}
+
+/** Posts a red only a person can resolve, once: an issue labelled FIX_LABEL. */
+export function postForPerson({ gh, memo, branch, key, title, body }) {
+  if (memo.posted[key]) return memo.posted[key];
+  const marker = `branch-watch:${key}`;
+  const open = JSON.parse(
+    gh([
+      "issue",
+      "list",
+      "--state",
+      "open",
+      "--search",
+      `"${marker}" in:body`,
+      "--json",
+      "url",
+    ]) || "[]",
+  );
+  if (open.length) return (memo.posted[key] = open[0].url);
+  const text = `${body}\n\n<!-- ${marker} -->`;
+  const full = `${branch}: ${title}`;
+  let url;
+  try {
+    url = gh([
+      "issue",
+      "create",
+      "--label",
+      FIX_LABEL,
+      "--title",
+      full,
+      "--body",
+      text,
+    ]);
+  } catch {
+    url = gh(["issue", "create", "--title", full, "--body", text]);
+  }
+  return (memo.posted[key] = String(url).trim());
+}
+
+/** A fresh memo: what the watcher has done, kept across restarts. */
+export const newMemo = () => ({
+  flakes: {},
+  bisects: {},
+  reverts: {},
+  posted: {},
+});
+
+export function loadMemo(file) {
+  try {
+    return { ...newMemo(), ...JSON.parse(readFileSync(file, "utf8")) };
+  } catch {
+    return newMemo();
+  }
+}
+
+export function saveMemo(file, memo) {
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, `${JSON.stringify(memo, null, 2)}\n`);
+}
+
+function dropBisectRefs({ gh, memo }) {
+  for (const [sha, b] of Object.entries(memo.bisects)) {
+    if (b.dropped) continue;
+    try {
+      gh([
+        "api",
+        "-X",
+        "DELETE",
+        `repos/{owner}/{repo}/git/refs/heads/${bisectBranch(sha)}`,
+      ]);
+    } catch {
+      // already gone
+    }
+    b.dropped = true;
+  }
+}
+
+/** Reruns a known flake once and records the sighting; null when it is no known flake. */
+function rerunFlake({ gh, s, branch, log }) {
+  const flake = findFlake({ gh, failed: s.failed });
+  if (!flake) return null;
+  for (const run of new Set(s.failed.map((x) => runOf(x.url)).filter(Boolean)))
+    gh(["run", "rerun", run, "--failed"]);
+  const marker = `<!-- branch-watch sighting ${s.failingAt} -->`;
+  const said = String(
+    gh([
+      "api",
+      `repos/{owner}/{repo}/issues/${flake.number}/comments?per_page=100`,
+      "--jq",
+      ".[].body",
+    ]),
+  ).includes(marker);
+  if (!said) {
+    gh([
+      "issue",
+      "comment",
+      String(flake.number),
+      "--body",
+      `Sighting on ${branch} at ${short(s.failingAt)}: ${s.failed.map((x) => x.url).join(" ")} (${flake.specs.join(", ")}). Rerun once by the branch watcher.\n${marker}`,
+    ]);
+  }
+  log(`known flake #${flake.number}: rerun ${short(s.failingAt)} once`);
+  return flake;
+}
+
+/** Bisects one more merge, or reports that one is running. */
+function bisectStep({ s, branch, gh, api, memo, log, now }) {
+  if (s.running.length) return "bisecting";
+  const waiting = s.suspects.find((x) => memo.bisects[x.sha]);
+  if (waiting) {
+    if ((now - memo.bisects[waiting.sha].at) / 6e4 < BISECT_TIMEOUT_MINUTES)
+      return "bisecting";
+    postForPerson({
+      gh,
+      memo,
+      branch,
+      key: `bisect-${short(waiting.sha)}`,
+      title: `the bisect run on ${short(waiting.sha)} never reported`,
+      body: report(branch, s),
+    });
+    return "needs-person";
+  }
+  const next = nextBisect({
+    suspects: s.suspects,
+    specs: failingSpecPaths({ gh, failed: s.failed }),
+    filesOf: (sha) => api.files(sha),
+  });
+  try {
+    memo.bisects[next.sha] = {
+      at: now,
+      ...dispatchBisect({ gh, sha: next.sha, failed: s.failed }),
+    };
+  } catch (error) {
+    postForPerson({
+      gh,
+      memo,
+      branch,
+      key: `bisect-${short(next.sha)}`,
+      title: `could not bisect ${short(next.sha)}`,
+      body: `${report(branch, s)}\n\n${error.message}`,
+    });
+    return "needs-person";
+  }
+  log(`bisecting: ${short(next.sha)} ${next.title}`);
+  return "bisect";
+}
+
+/**
+ * One acting step over the plain-object `memo` (newMemo); returns the action:
+ * "flake-rerun", "hold" (in the fix window), "bisect", "bisecting",
+ * "await-fix-run" (a later push run still going at the window's end),
+ * "revert", "await-revert", "close-revert", "reopen", "needs-person",
+ * "backstop" or "none".
+ */
+export function actStep({
+  s,
+  branch,
+  gh,
+  git,
+  memo,
+  api = branchApi(gh),
+  log = () => {},
+  now = Date.now(),
+}) {
+  if (s.state === "red") {
+    if (s.paused) {
+      postForPerson({
+        gh,
+        memo,
+        branch,
+        key: `backstop-${short(s.failingAt)}`,
+        title: `red for over ${RED_PAUSE_HOURS}h`,
+        body: report(branch, s),
+      });
+      return "backstop";
+    }
+    // Before a red counts as a break: a known flake is rerun once, and its
+    // issue gets the sighting. The fix window then counts from the rerun.
+    const f = (memo.flakes[s.failingAt] ??= {});
+    if (!f.checked) {
+      f.checked = true;
+      if (rerunFlake({ gh, s, branch, log })) {
+        f.at = now;
+        return "flake-rerun";
+      }
+    }
+    const sinceRerun = f.at ? (now - f.at) / 6e4 : Infinity;
+    if (sinceRerun < FIX_WINDOW_MINUTES) return "hold";
+    if (!s.bounded) {
+      postForPerson({
+        gh,
+        memo,
+        branch,
+        key: `unbounded-${short(s.failingAt)}`,
+        title: "red, and no passing run within reach to bisect from",
+        body: `${report(branch, s)}\n\nNo commit within reach passed these checks, so the watcher reverts nothing. When the earlier merges never ran them (a platform suite), run them there (\`gh workflow run <workflow> --ref <a branch at the merge>\`) or name the culprit by hand.`,
+      });
+      return "needs-person";
+    }
+    if (!s.culprit) return bisectStep({ s, branch, gh, api, memo, log, now });
+    dropBisectRefs({ gh, memo });
+    const c = s.culprit;
+    const r = (memo.reverts[c.sha] ??= { culprit: c });
+    if (Math.min(s.redMinutes, sinceRerun) < FIX_WINDOW_MINUTES) return "hold";
+    if (s.fixPending) return "await-fix-run";
+    const open = findRevert({ gh, sha: c.sha });
+    if (open) {
+      r.revert = open;
+      return "await-revert";
+    }
+    try {
+      const url = openRevert({ gh, git, branch, culprit: c });
+      r.revert = { url, state: "OPEN" };
+      log(`opened ${url}, reverting ${short(c.sha)}`);
+      return "revert";
+    } catch (error) {
+      postForPerson({
+        gh,
+        memo,
+        branch,
+        key: `revert-${short(c.sha)}`,
+        title: `could not revert ${short(c.sha)}`,
+        body: `${report(branch, s)}\n\n${error.message}`,
+      });
+      return "needs-person";
+    }
+  }
+  if (s.state === "green") {
+    dropBisectRefs({ gh, memo });
+    for (const r of Object.values(memo.reverts)) {
+      if (r.done) continue;
+      const pr = findRevert({ gh, sha: r.culprit.sha });
+      if (!pr) continue;
+      if (pr.state === "OPEN") {
+        gh([
+          "pr",
+          "close",
+          String(pr.number),
+          "--delete-branch",
+          "--comment",
+          `${branch} is green again at ${short(s.tip)}: a fix landed, so this revert is not needed.`,
+        ]);
+        r.done = "closed";
+        log(`closed revert #${pr.number}: ${branch} is green`);
+        return "close-revert";
+      }
+      if (!r.culprit.pr) {
+        r.done = "merged";
+        continue;
+      }
+      r.done = reopenOriginal({ gh, branch, culprit: r.culprit });
+      log(`reopened #${r.culprit.pr} as ${r.done}`);
+      return "reopen";
+    }
+  }
+  return "none";
+}
+
+export function parseArgs(argv) {
+  const out = {
+    once: false,
+    untilGreen: false,
+    act: false,
+    interval: 300,
+    depth: 20,
+    json: false,
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    const num = () => {
+      const v = Number(argv[++i]);
+      if (!(v > 0)) throw new Error(`${a} takes a positive number`);
+      return v;
+    };
+    if (a === "--once") out.once = true;
+    else if (a === "--until-green") out.untilGreen = true;
+    else if (a === "--act") out.act = true;
+    else if (a === "--worktree") out.worktree = argv[++i];
+    else if (a === "--state") out.stateFile = argv[++i];
+    else if (a === "--interval") out.interval = num();
+    else if (a === "--depth") out.depth = num();
+    else if (a === "--json") out.json = true;
+    else if (!a.startsWith("-") && !out.branch) out.branch = a;
+    else throw new Error(`unknown argument: ${a}`);
+  }
+  if (!isReleaseBranch(out.branch)) {
+    throw new Error(
+      "usage: branch-watch.mjs <release/x.y> [--act --worktree <dir> [--state <file>]] [--once] [--until-green] [--interval <s>] [--depth <n>] [--json]",
+    );
+  }
+  if (out.once && out.untilGreen)
+    throw new Error("--once and --until-green are exclusive");
+  if (out.act && (out.once || out.untilGreen))
+    throw new Error("--act runs alone");
+  if (out.act && !out.worktree)
+    throw new Error(
+      "--act needs --worktree <dir>, a scratch worktree for the revert",
+    );
+  return out;
+}
+
+/** Where --act keeps its memo by default: the clone's git directory, shared by its worktrees. */
+export function defaultStateFile(git, worktree, branch) {
+  const common = git(["rev-parse", "--git-common-dir"]).trim();
+  return path.resolve(
+    worktree,
+    common,
+    "branch-watch",
+    `${branch.replace(/\//g, "-")}.json`,
+  );
+}
+
+/** Polls until the state this mode waits for; resolves to the last state. */
+export async function watchBranch({
+  branch,
+  once = false,
+  untilGreen = false,
+  act = false,
+  worktree,
+  stateFile,
+  interval = 300,
+  depth = 20,
+  api = branchApi(),
+  gh = defaultGh,
+  git = worktree ? defaultGit(worktree) : null,
+  memo,
+  clock = () => Date.now(),
+  log = (l) => console.error(l),
+  sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
+}) {
+  const file =
+    act && !memo && !stateFile
+      ? defaultStateFile(git, worktree, branch)
+      : stateFile;
+  memo ??= file ? loadMemo(file) : newMemo();
+  let last = "";
+  let errors = 0;
+  for (;;) {
+    let s;
+    let action = "none";
+    try {
+      s = branchState({ branch, api, depth, now: clock() });
+      if (act)
+        action = actStep({ s, branch, gh, git, memo, api, log, now: clock() });
+      errors = 0;
+    } catch (error) {
+      if (++errors >= 3) return { state: "error", why: error.message };
+      log(`warning: ${error.message}`);
+      await sleep(interval * 1000);
+      continue;
+    } finally {
+      if (act && file) saveMemo(file, memo);
+    }
+    const line = `${s.state} ${s.tip} ${s.culprit?.sha ?? ""} ${action}`;
+    if (line !== last) log(report(branch, s).split("\n")[0]);
+    last = line;
+    if (once) return s;
+    if (act) {
+      if (action === "backstop" || action === "needs-person") return s;
+    } else if (untilGreen ? s.state === "green" : s.state === "red") return s;
+    await sleep(interval * 1000);
+  }
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  let opts;
+  try {
+    opts = parseArgs(process.argv.slice(2));
+  } catch (e) {
+    console.error(e.message);
+    process.exit(EXIT.error);
+  }
+  const s = await watchBranch(opts);
+  if (s.state === "error") {
+    console.error(s.why);
+    process.exit(EXIT.error);
+  }
+  console.log(opts.json ? JSON.stringify(s, null, 2) : report(opts.branch, s));
+  process.exit(EXIT[s.state]);
+}

@@ -4,8 +4,8 @@
 /**
  * `query_metadata` holds string properties only (docs/query-metadata.md): a
  * number, a boolean or a date fails the load on `#(materialize)` and on
- * `#(extract)` alike, as `query-metadata-invalid`, and a `storage=`
- * declaration rewritten to an extract is refused the same way.
+ * `#(extract)` alike, as `query-metadata-invalid`, and a retired `storage=`
+ * declaration's refusal names the same problem.
  */
 
 import { afterEach, describe, expect, it } from "bun:test";
@@ -13,7 +13,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { scanExtracts } from "./extract_scan";
-import { oldKeyForms } from "../old_key_forms";
+import { oldKeyForms } from "../core/annotations/old_key_forms";
 import { compilePackageBuildPlan } from "../materialization/plan/build_plan_compile";
 import { tempBuildPlanPackages } from "../../test_helpers/incremental_test_harness";
 import { installSettings } from "../../test_helpers/settings_env";
@@ -370,29 +370,18 @@ describe("a query_metadata value that is not a string", () => {
       }
    }, 60_000);
 
-   it("refuses a storage= declaration rewritten to an extract the same way", async () => {
+   it("names the problem in a retired storage= declaration's refusal", async () => {
       for (const note of [
          '#(materialize) storage="lake" query_metadata.cost_center=42',
          '#(materialize) storage="lake" query_metadata.since=@2024-01-01',
       ]) {
          const s = await scan(note);
          expect(s.declarations).toEqual([]);
-         // Placed as the rewritten declaration's author wrote it: its own
-         // annotation, never an #(extract) note it does not have.
          const property = /query_metadata\.(\w+)/.exec(note)![1];
-         expect([
-            note,
-            s.findings.map((f) => [f.code, f.line, f.message]),
-         ]).toEqual([
-            note,
-            [
-               [
-                  "query-metadata-invalid",
-                  0,
-                  `#(materialize) storage="lake" on orders (m.malloy:1): \`query_metadata.${property}\` must be a plain name with a string value`,
-               ],
-            ],
-         ]);
+         expect(s.findings.map((f) => f.code)).toEqual(["storage-retired"]);
+         expect(s.findings[0].message).toContain(
+            `\`query_metadata.${property}\` must be a plain name with a string value`,
+         );
       }
    });
 });

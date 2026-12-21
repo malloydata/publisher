@@ -41,7 +41,7 @@ to the supplied value:
 ```malloy
 ##! experimental.givens
 
-#(description="Tenant to scope all rows to")
+#(doc) Tenant to scope all rows to
 given: TENANT :: string
 
 source: orders is duckdb.table('orders.parquet') extend {
@@ -187,6 +187,10 @@ its base. Use it only when that is the intent: its `all()`, windows and `limit` 
 
 A derivation whose base hides the gate's column (`sales extend { except: region } -> { … }`) gives
 the gate nothing to filter, so every query against it is denied.
+
+### Warehouse row-level security and stored tables
+
+This page's gates are Publisher's, evaluated on every query, stored table or not. Row-level security in the warehouse is another matter. The principal a connection runs as is not part of a stored table's identity, so one stored table serves every principal on the connection, built with what its first builder could see. A connection whose principals see different rows (warehouse row-level security, masking policies, authorized views) must not use stored tables, or must be split into one connection per visibility class. See [materialization.md](materialization.md#one-stored-table-serves-every-principal-on-a-connection).
 
 ## Runnable example
 

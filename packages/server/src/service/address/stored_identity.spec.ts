@@ -7,7 +7,10 @@ import { dirname, resolve } from "path";
 import type { components } from "../../api";
 import { PostgresConnection } from "@malloydata/db-postgres";
 import PgConnectionParameters from "pg/lib/connection-parameters";
-import { driverDigestOf, secretFreeDigest } from "../secret_free_digest";
+import {
+   driverDigestOf,
+   secretFreeDigest,
+} from "../connections/secret_free_digest";
 import {
    DIGEST_IDENTITY_PREFIX,
    storedIdentity,
@@ -257,7 +260,7 @@ describe("storedIdentity/1", () => {
          stdout: "pipe",
          stderr: "pipe",
       });
-      const lines = child.stdout.toString().trim().split("\n");
+      const lines = child.stdout.toString().trim().split(/\r?\n/);
       expect(JSON.parse(lines[lines.length - 1])).toEqual(
          Object.fromEntries(
             Object.entries(CONFIGS).map(([k, c]) => [k, identityOf(c)]),
@@ -306,10 +309,47 @@ describe("storedIdentity/1", () => {
             bigqueryConnection: {
                ...CONFIGS.bigquery.bigqueryConnection,
                impersonateServiceAccount: "other@acme.iam",
-               billingProjectId: "other-billing",
             },
          }),
       ).toBe(identityOf(CONFIGS.bigquery));
+   });
+
+   it("reads a DuckLake connection's managed, which sets its search_path", () => {
+      const lake = (managed?: boolean) =>
+         identityOf({
+            ...CONFIGS.ducklake,
+            ...(managed === undefined ? {} : { managed }),
+         });
+      expect(lake(true)).not.toBe(lake());
+      // At its default it is dropped.
+      expect(lake(false)).toBe(lake());
+   });
+
+   it("reads a BigQuery billing project only where it is not the data project", () => {
+      // An unqualified `dataset.table` resolves in the billing project, and
+      // an unqualified build writes there.
+      const bq = (bigqueryConnection: Record<string, unknown>) =>
+         identityOf({ name: "bq", type: "bigquery", bigqueryConnection });
+      const data = bq({ defaultProjectId: "acme-data" });
+      expect(
+         bq({ defaultProjectId: "acme-data", billingProjectId: "acme-data" }),
+      ).toBe(data);
+      expect(
+         bq({ defaultProjectId: "acme-data", billingProjectId: " acme-data " }),
+      ).toBe(data);
+      const billed = bq({
+         defaultProjectId: "acme-data",
+         billingProjectId: "acme-billing",
+      });
+      expect(billed).not.toBe(data);
+      expect(
+         bq({ defaultProjectId: "acme-data", billingProjectId: "other" }),
+      ).not.toBe(billed);
+      // The key's project is the data project when none is set.
+      const key = JSON.stringify({ project_id: "acme-data" });
+      expect(
+         bq({ serviceAccountKeyJson: key, billingProjectId: "acme-data" }),
+      ).toBe(bq({ serviceAccountKeyJson: key }));
    });
 
    it("moves with an identity field", () => {

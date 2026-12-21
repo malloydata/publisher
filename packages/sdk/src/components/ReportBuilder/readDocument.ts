@@ -249,13 +249,16 @@ export function localGivens(
          given.declaration,
       );
       if (!m) continue;
+      const { tags } = blockAbove(parsed, lines, given.line);
+      const notes = tags
+         .map((t) => t.text)
+         .filter((text) => routeOfNote(text) !== "");
       out.push({
          name: m[1],
          type: m[2],
          default: m[3].trim(),
-         ...readControlTags(
-            parse(tagText(blockAbove(parsed, lines, given.line).tags)).tag,
-         ),
+         ...readControlTags(parse(tagText(tags)).tag),
+         ...(notes.length > 0 ? { annotations: notes } : {}),
       });
    }
    return out.length > 0 ? out : undefined;

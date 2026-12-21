@@ -30,7 +30,19 @@ export {
    materializationSummary,
    type MaterializationSummary,
 } from "./materialization_summary";
-export { removeStaleBuildDirs } from "./run/materialization_build_session";
+export {
+   applyLoadSessionSettings,
+   CommitOutcomeUnknownError,
+   createLocalDataPaths,
+   inTransaction,
+   isCatalogDestination,
+   type IsolatedSessionConnection,
+   lockDownDestinationSession,
+   lostCreateRace,
+   pinSessionToUTC,
+   removeStaleBuildDirs,
+   withIsolatedSession,
+} from "./run/materialization_build_session";
 export { readDuckLakeTableStats } from "./run/ducklake_table_stats";
 export { MaterializationService } from "./run/materialization_service";
 // A sync's schema is made in the catalog its destination writes.
@@ -39,8 +51,6 @@ export { keptTablesResolverFor, Reclaimer } from "./run/reclaimer";
 export { runStoreBindingResolverFor } from "./run/run_history";
 // The extract binding confirms a generation's snapshot as its build does.
 export { snapshotsChangingTables } from "./run/extract_catalog";
-// A generated extract refuses an inferred-exact column its readers' gates read.
-export { gateReadsOfSource, queryFilterReadsOfQuery } from "./reads/gate_reads";
 // The package supplies the describe a staged extract build reads.
 export type { OriginDescribe } from "./host";
 export {

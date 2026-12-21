@@ -19,9 +19,9 @@ import {
    openTempStorage,
 } from "../../test_helpers/temp_storage";
 import { writePackageFiles } from "../../test_helpers/temp_package";
-import { Environment } from "../environment";
+import { Environment } from "../environment/environment";
 import { MANIFEST_HTTPS_FOR_TESTS } from "../materialization/run/manifest_loader";
-import { Package } from "../package";
+import { Package } from "../package/package";
 import type { BindingRecord } from "./binding_record";
 import {
    CONTRACT_FORMAT_VERSION,

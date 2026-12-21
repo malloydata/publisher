@@ -7,7 +7,7 @@
  * (conformance/package_runner.ts): the plan's eligibility, the bind, the
  * router and `govern()`.
  *
- *     #@ persist
+ *     #(materialize)
  *     source: orders is orders_raw -> { … }            // ungated
  *     #(access_filter) region in $REGIONS
  *     source: regional is orders extend {}             // gated entry point
@@ -16,7 +16,7 @@
  * and `govern()` grafts and proves the entry point's gate on the answer
  * exactly as on live.
  *
- * The invariants, each pinned below for `#@ persist` and `#(materialize)`
+ * The invariants, each pinned below for `#(materialize)` and `#(materialize)`
  * alike:
  *
  * - every caller (an allowed region, a denied one, no regions, a NULL in the
@@ -45,16 +45,16 @@ import {
    loadFixture,
    type Outcome,
 } from "../../../src/test_helpers/conformance/package_runner";
-import { unrecordedAudit } from "../../../src/service/access_record";
-import { QueryPrivileges } from "../../../src/service/model_query_request";
-import type { Package } from "../../../src/service/package";
+import { unrecordedAudit } from "../../../src/service/governance/access_record";
+import { QueryPrivileges } from "../../../src/service/query/model_query_request";
+import type { Package } from "../../../src/service/package/package";
 import { rowDifference, type Row } from "./harness";
 
 type Givens = Record<string, GivenValue>;
 type Loader = Awaited<ReturnType<typeof loadFixture>>;
 
 /**
- * Every `p_` name is declared twice: `v1_` under `#@ persist`, `mz_` under
+ * Every `p_` name is declared twice: `v1_` under `#(materialize)`, `mz_` under
  * `#(materialize)`. Each stored source selects its own
  * columns, so no two share a content address. Only the stored sources are
  * ungated; every gate is on an entry point over them.
@@ -156,7 +156,7 @@ source: gated_src is orders_raw extend {}
 
 #(materialize) name="gmx_mz_derived"
 source: mz_derived is gated_src -> { select: id, region, status }
-${storedPair("v1", () => "#@ persist")}
+${storedPair("v1", () => "#(materialize)")}
 ${storedPair("mz", (t) => `#(materialize) name="${t}"`)}
 `;
 
@@ -176,7 +176,7 @@ function both(
    regionColumn?: string,
 ): Case[] {
    return (["v1", "mz"] as const).map((p) => ({
-      name: `${p === "v1" ? "#@ persist" : "#(materialize)"}: ${name}`,
+      name: `${p === "v1" ? "#(materialize)" : "#(materialize)"}: ${name}`,
       malloy: query(p),
       ...(regionColumn ? { regionColumn } : {}),
    }));
@@ -531,7 +531,7 @@ describe("g-mixed: a gated entry point over an ungated stored source", () => {
          "v1_cust:serves",
       ]);
       // The one source the plan refused derives from a gated one. A v1
-      // extension that only inherits `#@ persist` has no table and no
+      // extension that only inherits `#(materialize)` has no table and no
       // verdict of its own: it is served through its base's table, its gate
       // grafted and proven at read. Every other gate is on an entry point
       // the plan stores nothing for.

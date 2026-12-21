@@ -31,8 +31,8 @@ import {
    readRouteTag,
    writesPath,
    routeOfNote,
-} from "../../annotation_reader";
-import type { AnnotationNote } from "../../annotations";
+} from "../../core/annotations/annotation_reader";
+import type { AnnotationNote } from "../../core/annotations/annotations";
 import type { ResultLeg } from "../domain/vocabulary";
 import { readNotes } from "./declaration";
 import { carriedPersistKeys } from "./materialize_plan";
@@ -178,6 +178,6 @@ export function bothSpellingsProblem(position: ResultPosition): ResultProblem {
          position === "view"
             ? MATERIALIZE_VIEW_INVALID_CODE
             : MATERIALIZE_QUERY_INVALID_CODE,
-      problem: `the ${position === "view" ? "view" : "query"} also carries #@ persist; declare one or the other`,
+      problem: `the ${position === "view" ? "view" : "query"} also carries #@ persist, which is retired; remove the #@ persist line`,
    };
 }

@@ -4,9 +4,9 @@
 /**
  * `#@ persist` with a Publisher key on a view or a named query fails the load
  * (`persist-retired-key`) with the `#(materialize)` line that carries the
- * same keys; on a source it warns (`deprecated-persist-keys`), with the same
- * rewrite, and builds as before. A bare `#@ persist` is deprecated
- * (`deprecated-persist`) and still planned; `#@ -persist` and the `#@ persist`
+ * same keys; on a source it fails the load as `persist-retired`, with the
+ * same rewrite. A bare `#@ persist` on a source, a view or a named query
+ * fails the load as `persist-retired`; `#@ -persist` and the `#@ persist`
  * lines Publisher generates for its own builds are never reported.
  */
 
@@ -14,15 +14,14 @@ import { describe, expect, it } from "bun:test";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
-import { Environment } from "../../environment";
+import { Environment } from "../../environment/environment";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
 import { planPackages } from "../../../test_helpers/materialization_fixture";
-import { sourcesIn } from "../../../test_helpers/materialization_test_fixtures";
 import { derivePackagePlan } from "./build_plan";
 import { Annotations } from "@malloydata/malloy";
 import { parseAnnotation } from "@malloydata/malloy-tag";
-import { annotationNearMisses } from "../../annotation_near_miss";
-import { persistKeysRetiredFindings } from "../../annotation_reader";
+import { annotationNearMisses } from "../../model/annotation_near_miss";
+import { persistKeysRetiredFindings } from "../../core/annotations/annotation_reader";
 
 import { loadVerdictOfPlan } from "../package_warnings";
 import { testFileURL } from "../../../test_helpers/test_file_url";
@@ -55,7 +54,7 @@ source: child is base extend { where: id > 0 }
 `);
       const rewrites = Object.fromEntries(
          (c.annotationFindings ?? [])
-            .filter((f) => f.code === "deprecated-persist-keys")
+            .filter((f) => f.code === "persist-retired")
             .map((f) => [f.subject, f.rewrite?.split(" in place of")[0]]),
       );
       expect(rewrites).toEqual({
@@ -64,39 +63,30 @@ source: child is base extend { where: id > 0 }
       });
    });
 
-   it("warns on a source, with the #(materialize) line carrying every key, and plans it as that line", async () => {
+   it("fails the load on a source, with the #(materialize) line carrying every key", async () => {
       const c =
          await compiled(`${RAW}#@ persist name="x" freshness.window="1d" query_metadata.team="ops"
 source: s is raw -> { group_by: id, c }
 `);
       expect(retired(c)).toEqual([]);
-      const warned = (c.annotationFindings ?? []).filter(
-         (f) => f.code === "deprecated-persist-keys",
+      const refused = (c.annotationFindings ?? []).filter(
+         (f) => f.code === "persist-retired",
       );
-      expect(warned.map((f) => [f.subject, f.outcome])).toEqual([
-         ["s", "deprecated"],
+      expect(refused.map((f) => [f.subject, f.outcome])).toEqual([
+         ["s", "malformed"],
       ]);
-      expect(warned[0]?.rewrite).toStartWith(
-         'write `#(materialize) name="x" freshness.window="1d" query_metadata.team="ops"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once',
+      expect(refused[0]?.rewrite).toBe(
+         'write `#(materialize) name="x" freshness.window="1d" query_metadata.team="ops"` in place of the `#@ persist` line. A query-shaped source then rebuilds once: the same table name and answers, under a new entity id, and a source whose own `where:` reads no given stores only the rows it admits (docs/materialization-migration.md)',
       );
-      // Built as the `#(materialize)` line it is read as, named x.
-      const plan = derivePackagePlan(c, null).plan;
-      const [entry] = Object.values(plan?.sources ?? {});
-      expect(entry?.origin).toBe("materialize");
-      expect(entry?.annotationFields).toMatchObject({ name: "x" });
-      expect(
-         loadVerdictOfPlan(derivePackagePlan(c, null), {
-            versionScoped: false,
-         }),
-      ).toMatchObject({
-         refusals: [],
-         warnings: [
-            expect.objectContaining({
-               code: "deprecated-persist-keys",
-               severity: "warn",
-            }),
-         ],
+      const verdict = loadVerdictOfPlan(derivePackagePlan(c, null), {
+         versionScoped: false,
       });
+      expect(verdict.refusals).toEqual([
+         expect.stringContaining("[persist-retired]"),
+      ]);
+      expect(verdict.warnings.map((w) => w.code)).not.toContain(
+         "persist-retired",
+      );
    });
 
    it("reports a key inside persist { … } once: an old key form on a source, persist-retired-key on a view or query", () => {
@@ -106,7 +96,7 @@ source: s is raw -> { group_by: id, c }
       expect(oldForms("source")).toEqual(["annotation-old-key-form"]);
       expect(oldForms("view")).toEqual([]);
       expect(oldForms("query")).toEqual([]);
-      // On a source the old key form stands alone: no deprecation beside it.
+      // On a source the old key form carries the keys: no keyed finding beside it.
       expect(
          persistKeysRetiredFindings(
             new Annotations({
@@ -239,7 +229,7 @@ query: q is raw -> { group_by: c }
       }
    });
 
-   it("warns on a bare #@ persist on a source, a view and a named query, and still plans each", async () => {
+   it("fails the load on a bare #@ persist on a source, a view and a named query", async () => {
       const c = await compiled(`${RAW}#@ persist
 source: s is raw -> { group_by: id, c }
 source: t is raw extend {
@@ -250,37 +240,37 @@ source: t is raw extend {
 query: q is raw -> { group_by: c }
 `);
       expect(retired(c)).toEqual([]);
-      expect(
-         Object.values(sourcesIn(c))
-            .map((s) => s.name)
-            .sort(),
-      ).toEqual(["q__query", "s", "t__v__view"]);
-      const deprecated = (c.annotationFindings ?? [])
-         .filter((f) => f.code === "deprecated-persist")
-         .map((f) => [f.subject, f.outcome, f.model, f.message]);
-      expect(deprecated.sort()).toEqual([
+      const refused = (c.annotationFindings ?? [])
+         .filter((f) => f.code === "persist-retired")
+         .map((f) => [f.subject, f.outcome, f.model, f.message, f.rewrite]);
+      const rewrite =
+         "write `#(materialize)` in place of the `#@ persist` line (`#@ -persist` stays valid)";
+      expect(refused.sort()).toEqual([
          [
             "q",
-            "deprecated",
+            "malformed",
             "m.malloy",
-            '#@ persist query "q": `#@ persist` on a named query is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`)',
+            '#@ persist query "q": `#@ persist` on a named query is no longer read: write `#(materialize)`',
+            rewrite,
          ],
          [
             "s",
-            "deprecated",
+            "malformed",
             "m.malloy",
-            '#@ persist source "s": `#@ persist` on a source is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`)',
+            '#@ persist source "s": `#@ persist` on a source is no longer read: write `#(materialize)`',
+            `${rewrite}. A query-shaped source then rebuilds once: the same table name and answers, under a new entity id, and a source whose own \`where:\` reads no given stores only the rows it admits (docs/materialization-migration.md)`,
          ],
          [
             "t -> v",
-            "deprecated",
+            "malformed",
             "m.malloy",
-            '#@ persist view "t -> v": `#@ persist` on a view is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`)',
+            '#@ persist view "t -> v": `#@ persist` on a view is no longer read: write `#(materialize)`',
+            rewrite,
          ],
       ]);
    });
 
-   it("points each deprecation at its #@ persist line", async () => {
+   it("points each refusal at its #@ persist line", async () => {
       const text = `${RAW}#@ persist name="k"
 source: keyed is raw -> { group_by: id, c }
 #@ persist
@@ -298,20 +288,20 @@ query: q is raw -> { group_by: c }
       const lineAbove = (declaring: string) =>
          lines.findIndex((l) => l.trimStart().startsWith(declaring)) - 1;
       const at = (c.annotationFindings ?? [])
-         .filter((f) => f.code.startsWith("deprecated-persist"))
+         .filter((f) => f.code.startsWith("persist-retired"))
          .map((f) => [f.subject, f.code, f.at?.range.start.line])
          .sort();
       expect(at).toEqual([
-         ["base", "deprecated-persist", lineAbove("source: base")],
-         ["keyed", "deprecated-persist-keys", lineAbove("source: keyed")],
-         ["q", "deprecated-persist", lineAbove("query: q")],
-         ["t -> v", "deprecated-persist", lineAbove("view: v")],
+         ["base", "persist-retired", lineAbove("source: base")],
+         ["keyed", "persist-retired", lineAbove("source: keyed")],
+         ["q", "persist-retired", lineAbove("query: q")],
+         ["t -> v", "persist-retired", lineAbove("view: v")],
       ]);
       for (const [, , line] of at)
          expect(lines[line as number]).toContain("#@ persist");
    });
 
-   it("reports a keyed source line once, as deprecated-persist-keys, and never #@ -persist or an inherited #@ persist", async () => {
+   it("reports a keyed source line once, as persist-retired, and never #@ -persist or an inherited #@ persist", async () => {
       const c = await compiled(`${RAW}#@ persist name="k"
 source: keyed is raw -> { group_by: id, c }
 #@ persist
@@ -329,13 +319,13 @@ source: u is t extend {
 }
 `);
       const codes = (c.annotationFindings ?? [])
-         .filter((f) => f.code.startsWith("deprecated-persist"))
+         .filter((f) => f.code.startsWith("persist-retired"))
          .map((f) => [f.subject, f.code])
          .sort();
       expect(codes).toEqual([
-         ["base", "deprecated-persist"],
-         ["keyed", "deprecated-persist-keys"],
-         ["t -> v", "deprecated-persist"],
+         ["base", "persist-retired"],
+         ["keyed", "persist-retired"],
+         ["t -> v", "persist-retired"],
       ]);
    });
 
@@ -385,15 +375,13 @@ query:
       expect(
          (c.annotationFindings ?? [])
             .filter((f) =>
-               ["persist-retired-key", "deprecated-persist-keys"].includes(
-                  f.code,
-               ),
+               ["persist-retired-key", "persist-retired"].includes(f.code),
             )
             .map((f) => [f.subject, f.code])
             .sort(),
       ).toEqual([
-         ["a1", "deprecated-persist-keys"],
-         ["a2", "deprecated-persist-keys"],
+         ["a1", "persist-retired"],
+         ["a2", "persist-retired"],
          ["q3", "persist-retired-key"],
          ["q4", "persist-retired-key"],
          ["t -> v1", "persist-retired-key"],

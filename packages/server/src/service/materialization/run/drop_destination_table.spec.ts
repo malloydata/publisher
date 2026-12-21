@@ -20,7 +20,7 @@ import {
 } from "../../../errors";
 import type { Materialization } from "../../../storage/DatabaseInterface";
 import type { ManifestEntry } from "../domain/types";
-import { WRITES_TARGETS_KEY } from "../domain/serving_line";
+import { WRITES_KEY } from "../domain/serving_line";
 import { stagingSuffix } from "./build_table_names";
 import { Reclaimer } from "./reclaimer";
 
@@ -353,7 +353,7 @@ describe.skipIf(process.platform === "win32")(
          ...run("3", "FAILED", []),
          metadata: {
             mode: "auto",
-            [WRITES_TARGETS_KEY]: [
+            [WRITES_KEY]: [
                {
                   sourceEntityId: "orders__x0123456789abcdef",
                   physicalTableName: TABLE,

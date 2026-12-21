@@ -12,7 +12,7 @@ import { requestContractLocation } from "../service/inputs/contract_location";
 import {
    loadLabelOf,
    withRequestLoadDeadline,
-} from "../service/package_load_deadline";
+} from "../service/sessions/package_load_deadline";
 import { TABLE_INCLUDES } from "../controller/connection.controller";
 import {
    MODEL_READ_INCLUDES,
@@ -24,9 +24,9 @@ import {
 } from "../controller/watch-mode.controller";
 import type { GivenValue } from "@malloydata/malloy";
 import type express from "express";
-import { readBypassAuthorize } from "../authorize_bypass_header";
-import type { AppServices } from "../app_services";
-import { accessIdentityOf } from "../service/access_record";
+import { readBypassAuthorize } from "./authorize_bypass_header";
+import type { AppServices } from "./app_services";
+import { accessIdentityOf } from "../service/governance/access_record";
 import {
    loadFindingsAnswer,
    setPackagePatchDeprecationHeaders,
@@ -36,10 +36,10 @@ import {
    BadRequestError,
    ServiceUnavailableError,
 } from "../errors";
-import { setFilterDeprecationHeaders } from "../filter_deprecation";
+import { setFilterDeprecationHeaders } from "../deprecations/filter_deprecation";
 import { logger, redactSensitive } from "../logger";
 import { normalizeQueryArray } from "../query_param_utils";
-import { timeReportRead } from "../report_metrics";
+import { timeReportRead } from "../service/reports/report_metrics";
 import {
    includeParam,
    assertListingTakesNoVersionId,
@@ -54,9 +54,9 @@ import {
    limitParam,
    offsetParam,
    versionRefOf,
-} from "../route_params";
-import { processStorageDestinationsOrThrow } from "../service/connection_config";
-import { refuseListedDestinationSchema } from "../service/destination_overlap";
+} from "./route_params";
+import { processStorageDestinationsOrThrow } from "../service/connections/connection_config";
+import { refuseListedDestinationSchema } from "../service/connections/destination_overlap";
 import {
    apiRoute,
    disconnectSignal,
@@ -70,8 +70,8 @@ import {
    parseEnvironmentName,
    parsePackageRef,
    VersionRef,
-} from "../service/identity";
-import { requestTimeoutMs } from "../query_request_timeout";
+} from "../service/core/identity";
+import { requestTimeoutMs } from "../service/query/query_request_timeout";
 import { isRestIncludeHiddenFilesAndSources } from "../config";
 import { assertTestSeam } from "../test_seam";
 
@@ -558,7 +558,7 @@ function registerConnectionRoutes(
 /**
  * The `givens` query parameter, a JSON object the trusted tier sets for the
  * caller, so a model read can omit sources the caller cannot enter (see
- * service/discovery_lock.ts). `undefined` when absent.
+ * service/governance/discovery_lock.ts). `undefined` when absent.
  */
 function givensParam(
    req: express.Request,

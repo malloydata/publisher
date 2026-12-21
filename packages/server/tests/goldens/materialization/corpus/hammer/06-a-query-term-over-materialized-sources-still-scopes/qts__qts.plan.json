@@ -1,53 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 33,
-              "line": 10
-            },
-            "start": {
-              "character": 0,
-              "line": 10
-            }
-          },
-          "url": "<hammer>/qts/qts.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"orders_all\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "qts.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"qts_orders_all\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "orders_all"
-      },
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 30,
-              "line": 15
-            },
-            "start": {
-              "character": 0,
-              "line": 15
-            }
-          },
-          "url": "<hammer>/qts/qts.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"vis_all\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "qts.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"qts_vis_all\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "vis_all"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -112,7 +65,6 @@
         "persist": {
           "name": "qts_orders_all"
         },
-        "persistSynonym": true,
         "readTimeTerms": [
           {
             "at": [
@@ -216,7 +168,6 @@
         "persist": {
           "name": "qts_vis_all"
         },
-        "persistSynonym": true,
         "readTimeTerms": [
           {
             "at": [
@@ -316,6 +267,7 @@
     "refusedSources": {},
     "sources": {
       "orders_all@<hammer>/qts/qts.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "qts_orders_all"
         },
@@ -346,9 +298,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "cc23d682c888b6f522ba261b7951ef52145a1b30b3f1b532ac237c9b5bed7777",
+        "sourceEntityId": "a48b6dd2754d64b4edd1ccc77e25fb34091051f1171a032b84175c3c3bf1f5ac",
         "sourceID": "orders_all@<hammer>/qts/qts.malloy",
-        "sql": "sha256:cbcfddef425b157c",
+        "sql": "sha256:e8e766973fb4ce26",
         "strippedTerms": [
           {
             "code": "org_id = $ORG_ID",
@@ -359,6 +311,7 @@
         ]
       },
       "vis_all@<hammer>/qts/qts.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "qts_vis_all"
         },
@@ -385,9 +338,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "078aa0b9c4af42d0dbfe0de503073ec707e9dfd2ebd4b9d37772740cee5ae011",
+        "sourceEntityId": "46a15a0da2904b9709d53eea47c59a89687c9c6453ddb490adda1e5452c2cf24",
         "sourceID": "vis_all@<hammer>/qts/qts.malloy",
-        "sql": "sha256:3d3c25c8b8dfb8da",
+        "sql": "sha256:c6f8744746d20cab",
         "strippedTerms": [
           {
             "code": "org_id = $ORG_ID",

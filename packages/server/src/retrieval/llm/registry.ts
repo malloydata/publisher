@@ -12,21 +12,21 @@ import {
    GeminiChat,
    geminiEmbedChunk,
 } from "./google";
-import {
-   defaultOpenAiBaseUrl,
-   OpenAiCompatibleChat,
-} from "./openai_compatible";
-import { HttpRequestError, type RetryPolicy } from "../../service/http_retry";
+import { OpenAiCompatibleChat } from "./openai_compatible";
+import { defaultOpenAiBaseUrl } from "../../settings/registry/provider_names";
+import { HttpRequestError, type RetryPolicy } from "../../http_retry";
 import {
    EMBEDDING_PROVIDER_NAMES,
    type ChatModel,
    type ChatResult,
    type EmbeddingModel,
-   type EmbeddingSettings,
    type EmbedOptions,
-   type LlmSettings,
    type ProviderDeps,
 } from "./types";
+import type {
+   EmbeddingSettings,
+   LlmSettings,
+} from "../../settings/retrieval_config";
 import {
    adcAccessToken,
    vertexEmbedMaxBatch,

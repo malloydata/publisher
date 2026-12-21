@@ -14,7 +14,10 @@
  * guess.
  */
 
-import { parseRelativeSourceID, parseSourceID } from "../../source_identity";
+import {
+   parseRelativeSourceID,
+   parseSourceID,
+} from "../../core/source_identity";
 import { MalloyError } from "@malloydata/malloy";
 import * as path from "path";
 import { packageRelativeSourceID } from "../text/read_text";
@@ -33,6 +36,7 @@ import {
    ModelCompilationError,
    UnconfiguredConnectionError,
    ContractCaptureFailedError,
+   CutSwapUnsettledError,
    SchemaIncompatibleError,
    UpstreamConnectionUnprovenError,
    sessionBrokerRefusal,
@@ -45,7 +49,7 @@ import {
    snowflakeStateInMessage,
 } from "../../../driver_errors";
 import { errMessage } from "../../../utils";
-import { isDuckDBSpillRefusal } from "../../duckdb_spill";
+import { isDuckDBSpillRefusal } from "../../duckdb/duckdb_spill";
 import {
    HostSuppliedWrongTierError,
    strictMissSourceId,
@@ -193,6 +197,8 @@ export function classifyBuildError(err: unknown): BuildRetryable {
    if (err instanceof DefinitionChangedError) return false;
    // A table's contract did not read back: a retry reads it again.
    if (err instanceof ContractCaptureFailedError) return true;
+   // A swap another runner cut short, not yet settled: a retry, once it is.
+   if (err instanceof CutSwapUnsettledError) return true;
    // DuckDB stopped returning a stream's rows and the statement was interrupted.
    if (err instanceof DuckDBStreamStalledError) return true;
    // The plan was stale: the package derives it again, and a retry builds

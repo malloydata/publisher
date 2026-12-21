@@ -5,33 +5,28 @@
 -- ==== source r
 -- sourceID: r@<hammer>/uxp/uxp.malloy
 -- connection: orders_pg
--- sourceEntityId: b05ff593c05baa5c661267ddc1867e6e45221c23710dd944fe0ad9bc4b18b85c
--- compiler key: b05ff593c05baa5c661267ddc1867e6e45221c23710dd944fe0ad9bc4b18b85c (the sourceEntityId)
+-- sourceEntityId: 2690c5b8c3df2b01c26ab2c32034917106d400d6ddcd6e41ac953181d1e0dcc2
+-- compiler key: 8098fa01338e318a8f81eb3b5d306e1775cd363da28168606cbc0cae75c46991
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."order_date" as "order_date"
+  FROM public.uxp_orders as base
+  GROUP BY 1
+  ORDER BY 1 desc NULLS LAST
+)
 SELECT 
    base."order_date" as "order_date"
-FROM public.uxp_orders as base
-GROUP BY 1
-ORDER BY 1 desc NULLS LAST
+FROM __stage0 as base
 
 -- generated files
-
--- ==== <hammer>/uxp/uxp.malloy
-##! experimental.persistence
-
-source: orders is orders_pg.table('public.uxp_orders')
-
-                       
-source: q is orders -> { group_by: region }
-
-                       
-source: r is orders -> { group_by: order_date }
-
-export { r }
 
 -- ==== <hammer>/uxp/uxp.malloy.materialize.malloy
 ##! experimental.persistence
 import { r__mat__base is r } from 'uxp.malloy'
 
 #@ persist name="uxp_r"
-source: r__mat is r__mat__base
+source: r__mat is r__mat__base -> {
+  select:
+    order_date
+}

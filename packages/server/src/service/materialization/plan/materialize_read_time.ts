@@ -47,8 +47,10 @@ export function withDeclaration(declaration: TermUse | undefined): {
    return declaration ? { declaration } : {};
 }
 
-export function declarationOf(def: SourceDefLike): TermUse | undefined {
-   const location = def.location as
+export function declarationOf(
+   def: SourceDefLike | undefined,
+): TermUse | undefined {
+   const location = def?.location as
       | { url?: unknown; range?: MalloyRange }
       | undefined;
    if (

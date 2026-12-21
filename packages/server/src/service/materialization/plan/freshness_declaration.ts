@@ -21,7 +21,7 @@ import {
    type FreshnessFallback,
 } from "../domain/freshness";
 import type { RouteTag } from "./declaration";
-import { routeGroup } from "../../annotation_reader";
+import { routeGroup } from "../../core/annotations/annotation_reader";
 
 /** What a `freshness` group declares, or why it cannot be read. */
 type FreshnessGroupRead =

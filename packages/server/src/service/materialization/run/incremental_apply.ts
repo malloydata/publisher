@@ -23,8 +23,10 @@
  * repeat, not a corruption.
  */
 
+import { STORED_ADDRESS_SCHEME } from "../../address/stored_address";
+import type { BuildStamp } from "./table_mark_sql";
 import { BuildCancelledError } from "../domain/build_cancelled";
-import { runAsInternalStatement } from "../../duckdb_lockdown";
+import { runAsInternalStatement } from "../../duckdb/duckdb_lockdown";
 import { inMetadataLane, withCancelSignal } from "../../sessions/scope";
 import { logger } from "../../../logger";
 import { errorCodeOf } from "../../../error_code";
@@ -36,7 +38,7 @@ import {
    quoteIdentifier,
    TablePath,
    UnquotableIdentifierError,
-} from "../../quoting";
+} from "../../core/quoting";
 import {
    deltaColumnTypesSql,
    inOneTransaction,
@@ -58,13 +60,14 @@ import {
    type DeltaRange,
 } from "../domain/watermark";
 import { changedColumns, widenedColumns } from "../domain/lossless_widening";
+import { nullSafeKeyMatch } from "../domain/key_match";
 import { fromSubselect } from "../subselect";
 import type { LateRows } from "../domain/types";
 import {
    windowDeleteBefore,
    type RollingWindow,
 } from "../domain/read_time_terms";
-import { runSQLBounded } from "../../bounded_sql";
+import { runSQLBounded } from "../../core/bounded_sql";
 
 /**
  * A watermark boundary, held as CANONICAL SCALAR TEXT plus the watermark's Malloy
@@ -1090,25 +1093,6 @@ export function replaceStatements(params: {
 }
 
 /**
- * The predicate matching `left` to `right` on every key (already quoted),
- * where a key NULL on both sides is a match: with plain `=` a NULL key never
- * matches its own copy, so a merge would write its row again and a delete by
- * key would miss it.
- */
-export function nullSafeKeyMatch(
-   keys: readonly string[],
-   left: string,
-   right: string,
-): string {
-   return keys
-      .map(
-         (key) =>
-            `(${left}.${key} = ${right}.${key} OR (${left}.${key} IS NULL AND ${right}.${key} IS NULL))`,
-      )
-      .join(" AND ");
-}
-
-/**
  * The delta's statements as ONE driver call. A statement-per-call loop could put
  * BEGIN and COMMIT on different pooled sessions, silently autocommitting each
  * write. (Postgres runs it via the simple query protocol; BigQuery as a
@@ -1286,6 +1270,11 @@ export interface RecordedBoundary {
    physicalTableName: string;
    connectionName: string;
    /**
+    * The address scheme its `sourceEntityId` was computed under; absent on
+    * a boundary recorded before the text address.
+    */
+   addressScheme?: string;
+   /**
     * The keys of the wire entry this release does not know, exactly as
     * read. The ledger is opaque to hosts and the publisher may add keys to
     * it, so they are carried onto the entry the run reports
@@ -1325,6 +1314,20 @@ export function ledgerLineageMismatch(
    }
    const changed = (reason: string) =>
       ({ reasonCode: "lineage_changed", reason }) as const;
+   // Recorded under an address from before the text address: every
+   // incremental reseeds once at the flip, reported apart from an edit.
+   if (
+      entry.sourceEntityId !== lineage.sourceEntityId &&
+      entry.addressScheme !== STORED_ADDRESS_SCHEME
+   ) {
+      return {
+         reasonCode: "address_scheme_changed",
+         reason:
+            "the recorded boundary was measured under a stored address from " +
+            `before ${STORED_ADDRESS_SCHEME}, and every stored table is ` +
+            "rebuilt once under its text address",
+      };
+   }
    // A different content address means different build SQL. The declaration
    // checks below are still needed: moving `watermark=` or `merge_key=` does NOT
    // move the address (proven in incremental_compiler_contract.spec.ts).
@@ -1553,6 +1556,21 @@ export interface DeltaTarget {
     * scripting block, see incremental_delta_strategy.ts).
     */
    runSignal?: AbortSignal;
+   /**
+    * Told the range a delta applies just before its script runs, and awaited:
+    * the run records it (target_checkpoints.ts), and a record that fails
+    * stops the delta, with the table and its boundary as they were.
+    */
+   beforeDelta?(range: {
+      start: WatermarkBound;
+      end: WatermarkBound;
+   }): Promise<void>;
+   /**
+    * The build stamp on the table (table_mark_sql.ts), read before a delta
+    * is trusted: undefined when it carries none, `unread` when the read
+    * failed.
+    */
+   readStamp?(): Promise<BuildStamp | "unread" | undefined>;
    /** The table as the CREATE quoted it, for the DML and the emptiness probe. */
    quotedTablePath: string;
    /** The same table as a LOGICAL (unquoted) path, for the column metadata read. */

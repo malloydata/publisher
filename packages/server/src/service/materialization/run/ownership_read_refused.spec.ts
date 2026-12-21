@@ -13,8 +13,9 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { logger } from "../../../logger";
 import type { Materialization } from "../../../storage/DatabaseInterface";
 import type { ManifestEntry } from "../domain/types";
 import { Reclaimer } from "./reclaimer";
@@ -29,6 +30,9 @@ let dir: string;
 let duckdb: DuckDBConnection;
 /** While set, every ownership probe (a read of duckdb_tables()) is refused. */
 let refuseProbe: boolean;
+/** A credential a refusal's driver text may echo. */
+const PASSWORD = "hunter2-connection-secret";
+const CONNECTION_STRING = `postgres://admin:${PASSWORD}@db.internal:5432/app`;
 
 /** The DuckDB connection, with its ownership probes refused while `refuseProbe`. */
 const warehouse = new Proxy({} as DuckDBConnection, {
@@ -37,7 +41,12 @@ const warehouse = new Proxy({} as DuckDBConnection, {
          return (sql: string, options?: unknown) => {
             if (refuseProbe && sql.includes("duckdb_tables()")) {
                return Promise.reject(
-                  new Error("the session broker refused the read"),
+                  Object.assign(
+                     new Error(
+                        `the session broker refused the read for ${CONNECTION_STRING}`,
+                     ),
+                     { code: "EBROKER" },
+                  ),
                );
             }
             return duckdb.runSQL(sql, options as never);
@@ -190,5 +199,32 @@ describe("an ownership read that is refused", () => {
       await markOwnedTable(site, TABLE, OWNER);
       refuseProbe = false;
       expect(parseOwnedTableMark(await comment())).toEqual(before);
+   });
+
+   it("logs the kept table with the error's code and its text masked", async () => {
+      await duckdb.runSQL(`CREATE TABLE ${TABLE} AS SELECT 1 AS x`);
+      const reclaimer = reclaimerOver(new Map([["r1", run()]]));
+      const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+      try {
+         refuseProbe = true;
+         await reclaimer.reclaimVersionTables("e1", "pkg", "1.0.0");
+         const calls = warn.mock.calls as unknown as [string, unknown][];
+         const line = calls.find(([message]) =>
+            String(message).startsWith(
+               "Keeping a table a reclaim would drop: its ownership could not be read",
+            ),
+         );
+         expect(line).toBeDefined();
+         const fields = (line?.[1] ?? {}) as Record<string, unknown>;
+         expect(fields).toMatchObject({
+            runId: "r1",
+            physicalTableName: TABLE,
+            code: "EBROKER",
+         });
+         expect(String(fields.error)).toContain("session broker refused");
+         expect(String(fields.error)).not.toContain(PASSWORD);
+      } finally {
+         warn.mockRestore();
+      }
    });
 });

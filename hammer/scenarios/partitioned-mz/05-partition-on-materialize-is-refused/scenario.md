@@ -10,7 +10,7 @@ SPDX-License-Identifier: MIT
 
 # `partition=` on `#(materialize)` fails the publish and the load
 
-`#(materialize)` once carried `partition=` onto the `#@ persist` line it
+`#(materialize)` once carried `partition=` onto the `#(materialize)` line it
 generates. It is retired there too: the annotation is invalid
 (`materialize-retired-key`), so the publish and the load fail on every path,
 with a message that says to remove it. An invalid annotation is never refused

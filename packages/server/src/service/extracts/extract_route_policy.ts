@@ -31,7 +31,7 @@ import {
    ExtractDeclarationsUnreadableError,
    ExtractTargetRefusedError,
 } from "../../errors";
-import { TablePath } from "../quoting";
+import { TablePath } from "../core/quoting";
 import { extractBinderOf } from "./extract_binding";
 
 /** One identifier as a managed connection's tables are named: anything else is refused. */

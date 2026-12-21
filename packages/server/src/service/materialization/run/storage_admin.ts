@@ -20,15 +20,15 @@ import { BadRequestError, StorageCatalogNotFoundError } from "../../../errors";
 import {
    attachDuckLakeReadOnlyIfPresent,
    attachDuckLakeReadWrite,
-} from "../../connection";
-import { escapeSQL } from "../../duckdb_session_setup";
-import { assertAttachableCatalogName } from "../../reserved_catalog_names";
+} from "../../connections/connection";
+import { escapeSQL } from "../../duckdb/duckdb_session_setup";
+import { assertAttachableCatalogName } from "../../core/reserved_catalog_names";
 import {
    storageDestinationFile,
    storageDestinationRoot,
-} from "../../connection_config";
-import { quoteIdentifier, TablePath } from "../../quoting";
-import { refuseUnderSimulation } from "../../simulation";
+} from "../../connections/connection_config";
+import { quoteIdentifier, TablePath } from "../../core/quoting";
+import { refuseUnderSimulation } from "../../core/simulation";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import {
    destinationSchemaOf,
@@ -46,8 +46,8 @@ import {
    withDestinationSession,
    withIsolatedSession,
 } from "./materialization_build_session";
-import { runSQLBounded } from "../../bounded_sql";
-import { lostCreateRace } from "./storage_table_load";
+import { runSQLBounded } from "../../core/bounded_sql";
+import { lostCreateRace } from "./materialization_build_session";
 
 type ApiConnection = components["schemas"]["Connection"];
 

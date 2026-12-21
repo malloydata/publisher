@@ -226,8 +226,8 @@ Concretely:
   at every scope, the build plan, and the generated build and served-copy models. A `file:` URL
   is read only when its realpath is the package root or inside it. For a versioned package the
   root is the version's own directory, so a version cannot read its siblings or the directory
-  that holds them. Both sides are resolved, so a package mounted as a symlink (watch mode) reads
-  its own files and a `../` between the package's own directories still works. A `../` that
+  that holds them. Both sides are resolved, so a package watch mode serves from its source directory, or
+  through an older release's watch-mode link, reads its own files and a `../` between the package's own directories still works. A `../` that
   climbs past the root, an absolute path, a symlink inside the package that leads out of it, and
   any scheme but `file:` are refused. The refusal is one fixed message, "imports must stay inside
   the package", with no path in it and the same whether or not the target exists, so an import
@@ -356,7 +356,7 @@ Concretely:
   functions other than `range`, `generate_series` and `unnest` are refused, as is a table name that is a
   path, glob or DuckDB catalog name however it is qualified; on a local data path its file allowlist
   is those schemas' files, as its secret is scoped elsewhere; and its schema listing
-  shows only `main` and the listed schemas (`packages/server/src/service/managed_catalog_scope.ts`). DuckDB and DuckLake
+  shows only `main` and the listed schemas (`packages/server/src/service/connections/managed_catalog_scope.ts`). DuckDB and DuckLake
   offer no attach option that hides a schema, the metadata, file statistics or inlined rows from a
   read-only attach, so this check is the control. A storage destination's own session still reads
   every schema.
@@ -531,6 +531,10 @@ that cannot be read answers live. The list is in
 The gate itself is still proven by `govern()` on every answer, and it holds only on reads through
 Publisher, never on a direct read of a destination.
 
+### Stored tables and warehouse-side access control
+
+Publisher's own gates are evaluated per request; the warehouse's are not, for a stored table. The principal a connection runs as is not part of a stored table's identity, so one stored table serves every principal on the connection, built with what its first builder could see. A connection whose principals see different rows (warehouse row-level security, masking policies, authorized views) must not use stored tables, or must be split into one connection per visibility class. See [materialization.md](materialization.md#one-stored-table-serves-every-principal-on-a-connection).
+
 ## Where author code executes today
 
 One surface runs author-written JavaScript, and it runs it with everything the viewer has.
@@ -630,7 +634,7 @@ specific environment, and none returns the whole set.
 Caller SQL reaches DuckDB (a raw `sqlQuery`, on the package sandbox too), and so does model text
 (`duckdb.sql(...)`, `duckdb.table(...)`). Every DuckDB instance Publisher creates now runs under one
 of two policies, chosen by what the instance legitimately needs
-(`packages/server/src/service/duckdb_lockdown.ts`):
+(`packages/server/src/service/duckdb/duckdb_lockdown.ts`):
 
 | Instance                                                                  | Policy                                                                                                                       |
 | ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
@@ -763,7 +767,7 @@ only where the guard already is. The main listener is deliberately not guarded t
 cross-origin development Console (`routes/main_app.ts`). The target is the same guard on every
 listener, each with its own allowed list.
 
-**10. A package's own `publisher.json` can name a non-https manifest, which the server reads with its own identity.** For a package with no versions, `manifestLocation` is read from the package content and bound at every load, so content can name a `gs://`, `s3://` or Azure blob location (read with the server's own cloud credentials) or a local path (a file read). This predates the https manifest, which such a package never binds (above); reading `manifestLocation` from package content is deprecated ([the register](deprecations.md#content-manifest-location)), and 0.28.0 stops reading it (as `location` already is not), leaving only a request to this server to name one. That removal waits on Publisher's install record, which keeps a location a request named apart from content: an unversioned `PATCH` writes `manifestLocation` into `publisher.json` (and stays until 1.0.0), so stopping the content read before the record lands would also stop binding what a request named. A slip edits `removeIn` in the register. The rule for an https manifest is made where an unversioned package binds, so it covers a tree an earlier release (0.26) installed and a local directory, a `file://` location or an absolute path alike.
+**10. A package's own `publisher.json` can name a non-https manifest, which the server reads with its own identity.** For a package with no versions, `manifestLocation` is read from the package content and bound at every load, so content can name a `gs://`, `s3://` or Azure blob location (read with the server's own cloud credentials) or a local path (a file read). This predates the https manifest, which such a package never binds (above); reading `manifestLocation` from package content is deprecated ([the register](deprecations.md#content-manifest-location)), and 0.29.0 stops reading it (as `location` already is not), leaving only a request to this server to name one. That removal waits on Publisher's install record, which keeps a location a request named apart from content: an unversioned `PATCH` writes `manifestLocation` into `publisher.json` (and stays until 1.0.0), so stopping the content read before the record lands would also stop binding what a request named. A slip edits `removeIn` in the register. The rule for an https manifest is made where an unversioned package binds, so it covers a tree an earlier release (0.26) installed and a local directory, a `file://` location or an absolute path alike.
 
 ## If isolation gets built
 

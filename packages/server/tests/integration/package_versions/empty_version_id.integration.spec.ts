@@ -29,7 +29,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { RestE2EEnv, startRestE2E } from "../../harness/rest_e2e";
-import { parseEnvironmentName } from "../../../src/service/identity";
+import { parseEnvironmentName } from "../../../src/service/core/identity";
 
 const ENV_NAME = "empty-version-id-env";
 const VERSIONED = "versioned";

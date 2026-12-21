@@ -14,8 +14,8 @@ import * as fs from "fs";
 import * as path from "path";
 import { Writable } from "stream";
 import winston from "winston";
-import { formatFinding, githubAnnotation } from "./check";
-import { checkErrorLine, githubErrorCommand } from "./check_signals";
+import { formatFinding, githubAnnotation } from "./boot/check";
+import { checkErrorLine, githubErrorCommand } from "./boot/check_signals";
 import {
    BadRequestError,
    ConnectionError,
@@ -29,7 +29,7 @@ import { classifyToolError } from "./mcp/handler_utils";
 import { getMalloyErrorDetails } from "./mcp/error_messages";
 import { jsonResource, jsonToolError } from "./mcp/tool_response";
 import { DIGEST_SECRET_SETTING, redactSecrets } from "./redaction";
-import { withoutSecrets } from "./service/secret_free_digest";
+import { withoutSecrets } from "./service/connections/secret_free_digest";
 
 /** Each form a credential takes in driver text, and the secret in it. */
 const FORMS: [string, string, string][] = [

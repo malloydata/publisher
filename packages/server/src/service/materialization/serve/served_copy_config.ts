@@ -12,7 +12,10 @@ import {
    extractRerooterOf,
    registerExtractRerooter,
 } from "../../extracts/extract_rerooter";
-import { toMalloyConfig, type ModelConnectionInput } from "../../model_runtime";
+import {
+   toMalloyConfig,
+   type ModelConnectionInput,
+} from "../../model/model_runtime";
 
 /**
  * The config a served copy compiles with: the package's connections, under a

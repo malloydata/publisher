@@ -52,24 +52,27 @@ No new applied field is added for it; `appliedGeneration` is a different number 
   `builtAt` stays on every entry as provenance, when a build finished; it is not an identity and
   not a freshness anchor. A host that does not echo `generation` on a reference costs a rebuild,
   never a wrong row.
+
 - **W4. A non-newer generation may be refused.** A stored instruction whose generation is not newer
   than the newest Publisher has committed for its address may be refused. 0.28.0 does not check it;
-  the fence is SD-D3 in 0.29.0 ([server domain](server-domain.md)). Stating it now makes that
+  the fence is SD-D3, opt-in in 0.29.0 and unconditional in 0.30.0 (D2, decided 2026-12-20; [server domain](server-domain.md)). Stating it now makes that
   refusal part of the 0.28.0 contract rather than a new 400 later.
 - **W5. Standalone minting.** With no host, Publisher mints a stored generation for its own runs as
   it does for an extract (`autoGeneration` in `domain/extract_generation.ts`): one more than the
   largest it knows for the address. In 0.28.0 "knows" is its run store's committed entries; C4
-  (0.28.x) adds the run's write records, so a crashed build's number is never reused.
+  (0.28.x) adds the run's write records, so a crashed build's number is never reused, and every
+  run's manifest (0.28.3, #2830), so an address that left the newest manifest keeps its numbers.
 - **W6.** Binding unification's row 4 no longer says `appliedGeneration` shares a meaning with the
   build generation (fixed with this page).
 
 **Versions.**
 
-| Release | A stored instruction's `generation` | A stored entry without one | `extract.generation` |
-| --- | --- | --- | --- |
-| 0.27.2 (on `main`, #2754) | Accepted, optional; written back on the entry as it came; decides nothing; no monotonicity check; standalone runs mint none | Valid | Deprecated alias, warns |
-| 0.28.0 (PR-5) | **Required**: an instruction without one is a 400 (`BUILD_INSTRUCTIONS_INVALID`) | Accepted: a pre-K-E entry, treated as a different build from any that carries one | Removed: 400 (PR-4's B5), if Credible has stopped sending it |
-| 0.29.0 | Required; a non-newer one refused (W4, SD-D3) | See open question 1 | — |
+| Release                   | A stored instruction's `generation`                                                                                         | A stored entry without one                                                        | `extract.generation`                                         |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| 0.27.2 (on `main`, #2754) | Accepted, optional; written back on the entry as it came; decides nothing; no monotonicity check; standalone runs mint none | Valid                                                                             | Deprecated alias, warns                                      |
+| 0.28.0 (PR-5)             | **Required**: an instruction without one is a 400 (`BUILD_INSTRUCTIONS_INVALID`)                                            | Accepted: a pre-K-E entry, treated as a different build from any that carries one | Removed: 400 (PR-4's B5), if Credible has stopped sending it |
+| 0.29.0                    | Required; a non-newer one refused only for a host that opts in to the fence (W4, SD-D3)                                     | See open question 1                                                               | —                                                            |
+| 0.30.0                    | Required; a non-newer one refused unconditionally (W4, D2 of the 0.29.0 plan)                                               | Refused                                                                           | —                                                            |
 
 The 0.27.2 acceptance exists so a host can send the 0.28.0 shape before 0.28.0 requires it: it
 accepts `generation` on five fields, `BuildInstruction`, `ManifestEntry`, `ManifestReference`,
@@ -92,14 +95,14 @@ field. If Credible slips, K-E ships and the alias takes its second slip alone.
 Two numbers are called "generation" on the host wire. They answer different questions and are
 never compared.
 
-| | Build generation | Serving generation |
-| --- | --- | --- |
-| Names | One build of one table: the build that last wrote it | One binding of one version: the set of entries it serves |
-| Scope | Per built address (W1) | Per version |
-| Minted by | The host (Publisher, standalone, W5) | The host |
+|            | Build generation                                                                | Serving generation                                                                                                                                                                                   |
+| ---------- | ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Names      | One build of one table: the build that last wrote it                            | One binding of one version: the set of entries it serves                                                                                                                                             |
+| Scope      | Per built address (W1)                                                          | Per version                                                                                                                                                                                          |
+| Minted by  | The host (Publisher, standalone, W5)                                            | The host                                                                                                                                                                                             |
 | Carried on | `BuildInstruction.generation`, `ManifestEntry.generation` and the W3 references | v0: the binding record of `PUT …/inputs`, reported back as `appliedGeneration`. v1: `servingGeneration`, the same number widened to the whole serving descriptor (decided 2026-12-18; not on `main`) |
-| Moves when | A build writes the table (W2) | The host binds the version again |
-| Ordered | Within one address only | Within one version only |
+| Moves when | A build writes the table (W2)                                                   | The host binds the version again                                                                                                                                                                     |
+| Ordered    | Within one address only                                                         | Within one version only                                                                                                                                                                              |
 
 The layering: a version's serving generation selects a set of entries; each entry names its build
 generation. A serving generation moving says nothing about any table's build, and a build
@@ -132,7 +135,7 @@ not a rollback; getting older data back takes a rebuild.
 
 In v1 a bind may decline a stored entry older than the newest bound for its `builtAddress` (#2730).
 In v0, 0.28.0's bind orders nothing by generation and declines no such entry; the first ordering
-check is SD-D3's fence in 0.29.0 (W4).
+check is SD-D3's fence in 0.29.0 (W4), opt-in there and unconditional in 0.30.0.
 
 **The api-doc wording.** On `main`, v0's sentence that a host may bind an older generation again, "a
 rollback to the last good table", by echoing its entry is on `ExtractManifestFields.generation`, the
@@ -206,11 +209,11 @@ resolve(handle, facts, overlay, policy) -> Resolution
   the run has built. Empty when serving.
 - **`policy`**: where the two paths differ, and nowhere else.
 
-| | Serving policy | Build policy |
-| --- | --- | --- |
-| Freshness | The upstream's own bound, at query time | The reader's window, at plan time. A self-instructed run rebuilds an input past it first (`rebuildStaleUpstreams` in `run/run_instructions.ts`: the narrowest window over a path; an unknown age counts as past). A host-instructed run adds no instruction: a rollup whose base is past the rollup's window, or of unknown age, builds from the warehouse instead of the base table (`baseFreshEnough` in `run/instructed_build.ts`) |
-| Withdrawn and refusing marks | A withdrawn table is unbound and its source follows its declared fallback: live, or 409 under `refuse`; only a `refuse`-declared source gets a refusing mark (`refusingTables` in `binding_lifecycle.ts`) | Read the bound or referenced table regardless of the serving withdraw, behind the drift check: a moved upstream is refused at the pin (`upstream-moved`), and a schema change fails the build, not the read |
-| Pin time | Each query's pin | Each build's pin: facts are seeded once at run start, and every source's build pins its upstreams (`pinBuild`, with the drift check `movedUpstreams`, in `run/source_build.ts`) over the facts plus the overlay built so far; that is why `overlay` is an argument |
+|                              | Serving policy                                                                                                                                                                                            | Build policy                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Freshness                    | The upstream's own bound, at query time                                                                                                                                                                   | The reader's window, at plan time. A self-instructed run rebuilds an input past it first (`rebuildStaleUpstreams` in `run/run_instructions.ts`: the narrowest window over a path; an unknown age counts as past). A host-instructed run adds no instruction: a rollup whose base is past the rollup's window, or of unknown age, builds from the warehouse instead of the base table (`baseFreshEnough` in `run/instructed_build.ts`) |
+| Withdrawn and refusing marks | A withdrawn table is unbound and its source follows its declared fallback: live, or 409 under `refuse`; only a `refuse`-declared source gets a refusing mark (`refusingTables` in `binding_lifecycle.ts`) | Read the bound or referenced table regardless of the serving withdraw, behind the drift check: a moved upstream is refused at the pin (`upstream-moved`), and a schema change fails the build, not the read                                                                                                                                                                                                                           |
+| Pin time                     | Each query's pin                                                                                                                                                                                          | Each build's pin: facts are seeded once at run start, and every source's build pins its upstreams (`pinBuild`, with the drift check `movedUpstreams`, in `run/source_build.ts`) over the facts plus the overlay built so far; that is why `overlay` is an argument                                                                                                                                                                    |
 
 Today these live apart: serving resolution in the binding store at the pin (`domain/binding.ts`),
 build resolution in `domain/build_resolution.ts` (`pinBuild`, `resolveUpstream`,
@@ -257,7 +260,8 @@ Decided by Kyle on 2026-12-18.
 1. **When a generation-less stored entry stops being accepted.** v0 accepts one through 0.28.x and
    refuses it in 0.29.0, together with the W4 fence (a stored generation that is not newer is
    refused): the two are one rule, that every stored entry carries a generation and an older one is
-   refused. 0.28.0 adds the deprecation-register entry `stored-entry-without-generation` (removed in
+   refused. Amended 2026-12-20 (D2 of the 0.29.0 plan): 0.29.0 refuses the generation-less entry, and
+   the W4 refusal is opt-in there (the fence) and unconditional in 0.30.0. 0.28.0 adds the deprecation-register entry `stored-entry-without-generation` (removed in
    0.29.0) and an upgrade-guide row. The 0.28.0 flip rebuilds every stored table, so after a host's
    first full rebuild on 0.28.0 it holds none. v1 requires `(address, generation)` on every entry
    from its first release.

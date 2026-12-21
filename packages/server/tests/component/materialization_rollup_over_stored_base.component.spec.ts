@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A database rollup over a database `#@ persist` base builds from the
+ * A database rollup over a database `#(materialize)` base builds from the
  * base's stored table when the run holds it, rather than from the warehouse,
  * and stores the same rows. End to end through a real Environment and
  * MaterializationService on DuckDB:
@@ -24,11 +24,11 @@ import { DuckDBConnection as MalloyDuckDBConnection } from "@malloydata/db-duckd
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { Environment } from "../../src/service/environment/environment";
+import { parsePackageName } from "../../src/service/core/identity";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
-import { QueryPrivileges } from "../../src/service/model_query_request";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
 import type {
    Materialization,
    ResourceRepository,
@@ -37,7 +37,7 @@ import { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
 import { logger } from "../../src/logger";
 import { resetInstrumentsForTesting } from "../../src/telemetry";
 import { startMetricsHarness } from "../../src/test_helpers/metrics_harness";
-import { __setPackageLoadPoolForTests } from "../../src/package_load/package_load_pool";
+import { __setPackageLoadPoolForTests } from "../../src/service/package/load/package_load_pool";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
 import {
@@ -62,7 +62,7 @@ const RAW = `duckdb.sql("""
 
 function modelOf(
    rollupLine = '#(rollup) grain=["cat"]',
-   persistLine = "#@ persist",
+   persistLine = "#(materialize)",
 ): string {
    return `##! experimental.persistence
 source: raw is ${RAW}
@@ -104,7 +104,7 @@ type Entry = {
    origin?: string;
 };
 
-describe("a database rollup over a database #@ persist base", () => {
+describe("a database rollup over a database #(materialize) base", () => {
    let root: string;
    let envPath: string;
    let db: DuckDBConnection;
@@ -450,18 +450,21 @@ describe("a database rollup over a database #@ persist base", () => {
             dataAsOf?: string;
          };
 
-      it("rebuilds a carried base of unknown age for a windowed rollup, builds the rollup from it, and serves it", async () => {
-         await setUp(modelOf('#(rollup) grain=["cat"] freshness.window="1h"'));
+      // A rollup over a stored base follows its window: a window of the
+      // rollup's own fails the load (freshness-key-on-follower).
+      it("rebuilds a carried base of unknown age for the rollup that follows its window, builds the rollup from it, and serves it", async () => {
+         const base = '#(materialize) freshness.window="1h"';
+         await setUp(modelOf('#(rollup) grain=["cat"]', base));
          const first = await build();
          expect(rollupOf(first, "daily").upstreamReuse).toBe("reused");
          // An entry an earlier release committed carries no anchor.
          expect(entryOf(first, "daily").dataAsOf).toBeDefined();
          await withoutAnchor(first, "daily");
-         await regrain('#(rollup) grain=["sub"] freshness.window="1h"');
+         await regrain('#(rollup) grain=["sub"]', base);
          const started = Date.now();
          const second = await build();
-         // The rollup's edge to its base: a table of unknown age is rebuilt,
-         // not carried, and the rollup reads the rebuilt table.
+         // A windowed base of unknown age is rebuilt, not carried, and the
+         // rollup reads the rebuilt table.
          const rollup = rollupOf(second, "daily") as Entry & {
             dataAsOf?: string;
          };
@@ -473,20 +476,18 @@ describe("a database rollup over a database #@ persist base", () => {
          await expectBySubFromRollup(second);
       });
 
-      it("rebuilds a carried base older than a rollup's narrower window, and builds the rollup from it, so it is served fresh rather than stale on arrival", async () => {
-         const base = '#@ persist freshness.window="1h"';
-         await setUp(
-            modelOf('#(rollup) grain=["cat"] freshness.window="8s"', base),
-         );
+      it("rebuilds a carried base past its window, and builds the rollup that follows it from it, so it is served fresh rather than stale on arrival", async () => {
+         const base = '#(materialize) freshness.window="8s"';
+         await setUp(modelOf('#(rollup) grain=["cat"]', base));
          const first = await build();
          const baseAnchor = entryOf(first, "daily").dataAsOf!;
          // The window is wide enough that the rebuilt rollup is still fresh
          // when it is queried on a loaded runner; the wait outlasts it.
          await until(baseAnchor, 8500);
-         await regrain('#(rollup) grain=["sub"] freshness.window="8s"', base);
+         await regrain('#(rollup) grain=["sub"]', base);
          const started = Date.now();
          const second = await build();
-         // Past the rollup's window, so rebuilt for it.
+         // Past its window, so rebuilt, and the rollup built from it.
          expect(
             Date.parse(entryOf(second, "daily").dataAsOf!),
          ).toBeGreaterThanOrEqual(started - 1000);
@@ -501,14 +502,12 @@ describe("a database rollup over a database #@ persist base", () => {
          await expectBySubFromRollup(second);
       });
 
-      it("builds a windowed rollup from a carried base inside its window, anchored at the base", async () => {
-         const base = '#@ persist freshness.window="1h"';
-         await setUp(
-            modelOf('#(rollup) grain=["cat"] freshness.window="1h"', base),
-         );
+      it("builds the rollup from a carried base inside its window, anchored at the base", async () => {
+         const base = '#(materialize) freshness.window="1h"';
+         await setUp(modelOf('#(rollup) grain=["cat"]', base));
          const first = await build();
          const baseAnchor = entryOf(first, "daily").dataAsOf!;
-         await regrain('#(rollup) grain=["sub"] freshness.window="1h"', base);
+         await regrain('#(rollup) grain=["sub"]', base);
          const second = await build();
          const rollup = rollupOf(second, "daily") as Entry & {
             dataAsOf?: string;
@@ -523,7 +522,7 @@ describe("a database rollup over a database #@ persist base", () => {
          const chained = (where: string) => `##! experimental.persistence
 source: raw is ${RAW}
 
-#@ persist
+#(materialize) freshness.window="1h"
 source: daily is raw -> { group_by: cat, sub; aggregate: total is amt.sum() }
 
 #(materialize) freshness.window="1h"
@@ -566,6 +565,7 @@ source: summed is daily extend { ${where}dimension: big is total > 5 }
                   sourceEntityId: rollup.sourceEntityId,
                   materializedTableId: "host-rollup",
                   physicalTableName: `host_rollup_${Math.random().toString(36).slice(2, 8)}`,
+                  generation: 1,
                   realization: "COPY",
                },
             ],
@@ -605,7 +605,7 @@ source: summed is daily extend { ${where}dimension: big is total > 5 }
       // The window does not move the address: the same table, now windowed.
       fs.writeFileSync(
          path.join(envPath, PKG, "m.malloy"),
-         modelOf(undefined, '#@ persist freshness.window="1h"'),
+         modelOf(undefined, '#(materialize) freshness.window="1h"'),
       );
       await env.getPackage(parsePackageName(PKG), true);
       const started = Date.now();
@@ -637,7 +637,7 @@ given: CAT :: string
 source: raw is ${RAW}
 
 #(access_filter) cat = $CAT
-#@ persist
+#(materialize)
 source: daily is raw -> {
   group_by: cat, sub
   aggregate: total is amt.sum()

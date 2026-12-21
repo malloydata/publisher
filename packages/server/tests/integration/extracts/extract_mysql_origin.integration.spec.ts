@@ -28,7 +28,7 @@ import {
 } from "bun:test";
 import mysql from "mysql2/promise";
 import type { components } from "../../../src/api";
-import { escapeSQL } from "../../../src/service/duckdb_session_setup";
+import { escapeSQL } from "../../../src/service/duckdb/duckdb_session_setup";
 import { describeExtractColumns } from "../../../src/service/extracts/describe_extract";
 import type { PlannedExtract } from "../../../src/service/materialization/domain/extract_generation";
 import { checkExtractInstructions } from "../../../src/service/materialization/domain/extract_instructions";
@@ -457,8 +457,8 @@ describe.skipIf(!mysqlUrl)("a MySQL extract origin", () => {
                      ? base.physicalTableName
                      : `${p.address}__g${generation}`,
                   destination: "credible",
+                  generation,
                   extract: {
-                     generation,
                      ...(base
                         ? {
                              mode: "incremental" as const,

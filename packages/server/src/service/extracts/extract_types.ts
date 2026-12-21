@@ -18,8 +18,8 @@
  * (`ExtractNotice`), never a finding, unless the column is declared exact.
  */
 
-import { identifier } from "../malloy_text";
-import { quoteIdentifier } from "../quoting";
+import { identifier } from "../core/malloy_text";
+import { quoteIdentifier } from "../core/quoting";
 import {
    castAndCompareFix,
    castFix,

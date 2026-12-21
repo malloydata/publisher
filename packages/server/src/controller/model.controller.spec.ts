@@ -15,10 +15,10 @@ import {
    PackageNotFoundError,
 } from "../errors";
 import { API_PREFIX, buildRouteApp } from "../test_helpers/route_app";
-import type { EnvironmentStore } from "../service/environment_store";
+import type { EnvironmentStore } from "../service/server_root/environment_store";
 import { ModelController } from "./model.controller";
 import { fakeOf } from "../test_helpers/store_fakes";
-import type { PackageLookup } from "../service/environment_ports";
+import type { PackageLookup } from "../service/server_root/environment_ports";
 
 /**
  * `getModel` returns the compiled model AND the file's own Malloy text, so a
