@@ -2,10 +2,10 @@
 
     settings: url       the https address of the file, with no user or password and no query string in it
               format    csv, parquet, xlsx or json (a JSON array, or one object per line)
-              options   optional: header (bool), delimiter (one ASCII character but NUL, CR or LF), sheet (str, not blank), skip (int, rows to skip first)
-    secrets:  url       optional: the address when it needs a token in its query; read before `settings.url`, which then is not used
+              options   optional: header (bool), delimiter (one ASCII character but NUL, CR, LF or the quote), sheet (str, not blank), skip (int, rows to skip first)
+    secrets:  url       optional: the address when it needs a token in its query; the address is in this or in `settings.url`, and a sync that sends both is refused
 
-The stream is always `file`. A query in `settings.url` is refused, since settings are read back and logged.
+The stream is always `file`. A query in `settings.url` is refused, since settings are read back and logged. A csv and a json file are read as UTF-8.
 
 The child parses internet bytes so the Publisher server never does; a source parquet is read and re-written, never
 passed through. Which hosts it may reach is the child's `network` setting, which guards every connect, redirects included.
@@ -75,8 +75,6 @@ BATCH_ROWS = 50_000
 BATCH_BYTES = 16 << 20
 # Rows decoded at a time from a parquet, so a batch's size is what was decoded and not what the footer says.
 PARQUET_DECODE_ROWS = 1024
-# Arrow bytes of nested values converted to Python objects at once: those objects run from 4 to over 100 times the arrow size.
-NESTED_SLICE_BYTES = 1 << 20
 # How far into a csv its width is probed for the first row that is not blank.
 CSV_PROBE_BYTES = 2 * READ_BLOCK
 # Thrift-decoding a footer costs about 13 times its size.
@@ -90,12 +88,11 @@ XLSX_MAX_ROWS = 1_048_576
 XLSX_MAX_CELLS = 1 << 25
 SHARED_STRINGS_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"
 TIMEOUT = (10, 60)
-DEFAULT_PORTS = {"https": 443, "http": 80}
 OPTION_TYPES = {"header": bool, "delimiter": str, "sheet": str, "skip": int}
 # A settings url: https, a host with no userinfo, backslash, control character or space, and no query (a url with a query is a secret).
 SETTINGS_URL_PATTERN = r"^https://[^\s\x00-\x1f\x7f/?#@\\]+([/#][^\s\x00-\x1f\x7f?]*)?$"
-# pyarrow takes one ASCII character but NUL, CR and LF as the delimiter, and a blank sheet names none.
-OPTION_RULES: dict[str, dict[str, Any]] = {"delimiter": {"pattern": r"^[\x01-\x09\x0b\x0c\x0e-\x7f]$"}, "sheet": {"pattern": r"^[\s\S]+$"}, "skip": {"minimum": 0}}
+# pyarrow takes one ASCII character but NUL, CR and LF as the delimiter, and the csv module (the width probe) refuses the quote; a blank sheet names none.
+OPTION_RULES: dict[str, dict[str, Any]] = {"delimiter": {"pattern": r"^[\x01-\x09\x0b\x0c\x0e-\x21\x23-\x7f]$"}, "sheet": {"pattern": r"^[\s\S]+$"}, "skip": {"minimum": 0}}
 _JSON_TYPES = {bool: "boolean", str: "string", int: "integer"}
 # What `dlt_sync.py manifest` takes from this module beside the signature: the settings' rules, generated from the constants above, `atLeastOne` and the stream.
 # The address is in `settings.url` or, when it needs a token in its query, `secrets.url`.
@@ -111,6 +108,8 @@ MANIFEST: dict[str, Any] = {
     "atLeastOne": [["settings.url", "secrets.url"]],
     "streams": [{"name": "file", "mode": "replace", "key": None, "cursor": None}],
 }
+# What the manifest says `options` is, which `check` holds a read to.
+OPTIONS_RULE = {"type": "object", **MANIFEST["settings"]["options"]}
 
 
 # A number written in at most this many characters is at most 15 digits, which a double always prints back as written.
@@ -173,15 +172,8 @@ def check(settings: dict[str, Any]) -> None:
     _parse(url)
     if settings.get("format") not in FORMATS:
         raise ValueError("a url source needs a known format")
-    options = _options(settings)
-    # A bool is an int in Python, and `skip: true` is no row count.
-    if not isinstance(options, dict) or any(not isinstance(options.get(k, t()), t) or (t is int and isinstance(options.get(k), bool)) for k, t in OPTION_TYPES.items()):
-        raise ValueError("a url source's options are malformed")
-    if set(options) - set(OPTION_TYPES) or options.get("skip", 0) < 0:
-        raise ValueError("a url source's options are malformed")
-    delimiter = options.get("delimiter", ",")
-    if not (len(delimiter) == 1 and "\x01" <= delimiter <= "\x7f" and delimiter not in "\r\n") or options.get("sheet") == "":
-        raise ValueError("a url source's options are malformed")
+    if fault := dlt_sync_support.rule_breach(OPTIONS_RULE, _options(settings), "options"):
+        raise ValueError(f"a url source's {fault}")
 
 
 def check_url(url: str) -> str:
@@ -448,7 +440,7 @@ def _parquet(path: Path, _options: dict[str, Any], limits: Limits) -> Iterator[p
     pending: list[pa.RecordBatch] = []
     size = rows = 0
     for raw in file.iter_batches(batch_size=PARQUET_DECODE_ROWS, use_threads=False):
-        for batch in _nested_to_json(_seconds(dlt_sync_support.dense(raw))):
+        for batch in dlt_sync_support.nested_to_json(_seconds(dlt_sync_support.dense(raw))):
             pending.append(batch)
             size, rows = size + batch.nbytes, rows + batch.num_rows
             if size >= BATCH_BYTES or rows >= BATCH_ROWS:
@@ -494,23 +486,6 @@ def _footer_bytes(path: Path) -> int:
         handle.seek(-8, io.SEEK_END)
         tail = handle.read(8)
     return int.from_bytes(tail[:4], "little") if tail[4:] == b"PAR1" else 0
-
-
-def _nested_to_json(batch: pa.RecordBatch) -> Iterator[pa.RecordBatch]:
-    """The batch with each struct, list and map column as JSON text typed json, in slices whose nested columns are at most NESTED_SLICE_BYTES of arrow, or one row of at most MAX_OBJECT_BYTES."""
-    nested = [column for column in batch.columns if pa.types.is_nested(column.type)]
-    size = sum(column.nbytes for column in nested)
-    if not nested:
-        yield batch
-    elif size > NESTED_SLICE_BYTES and batch.num_rows > 1:
-        half = batch.num_rows // 2
-        yield from _nested_to_json(batch.slice(0, half))
-        yield from _nested_to_json(batch.slice(half))
-    elif size > MAX_OBJECT_BYTES:
-        raise StreamFailure("stream-too-large")
-    else:
-        columns = [dlt_sync_support.json_text(c.to_pylist(), map_type=pa.types.is_map(c.type)) if pa.types.is_nested(c.type) else c for c in batch.columns]
-        yield pa.RecordBatch.from_arrays(columns, names=batch.schema.names)
 
 
 def _json(path: Path, _options: dict[str, Any], limits: Limits) -> Iterator[pa.RecordBatch]:

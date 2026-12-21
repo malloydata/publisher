@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib
+import os
 import sys
 import warnings
 import zipfile
@@ -215,6 +216,23 @@ class RegistryTests(Support):
         self.refused(lambda: dlt_sync.load_origin(dlt_sync.Origin("readyfile", path=file)))
         module, attribute = dlt_sync.load_module(f"{file}:readyfile")
         self.assertEqual(dlt_sync.source_of(module, attribute, "readyfile").name, "ready")
+
+    def test_a_built_ins_dlt_project_is_the_working_directory_and_a_file_sources_is_its_own_directory(self):
+        monkeypatch = self.monkeypatch()
+        monkeypatch.setenv("DLT_PROJECT_DIR", "")  # restored with the rest of the environment
+        self.site(("acme_dlt", "1", {"acme_fixture": "acme_mod:fixture"}, {"acme_mod": SOURCE}))
+        self.addCleanup(sys.modules.pop, "acme_mod", None)
+        work, here = self.tmp_path(), os.getcwd()
+        os.chdir(work)
+        self.addCleanup(os.chdir, here)
+        for name in ("url", "acme_fixture"):
+            dlt_sync.load_module(f"builtin:{name}")
+            self.assertEqual(os.environ["DLT_PROJECT_DIR"], str(work), name)
+        elsewhere = self.tmp_path() / "mine"
+        elsewhere.mkdir()
+        (elsewhere / "mine.py").write_text("mine = 1\n")
+        dlt_sync.load_module(f"{elsewhere / 'mine.py'}:mine")
+        self.assertEqual(os.environ["DLT_PROJECT_DIR"], str(elsewhere))
 
     def test_a_malformed_entry_points_file_in_an_unrelated_distribution_is_refused_naming_where_it_is(self):
         root = self.site(("bad_dlt", "1", {}, {}, {"entry_text": "[console_scripts]\nno_equals_sign\n"}), ("acme_dlt", "1", {"acme_fixture": "acme_mod:fixture"}, {"acme_mod": SOURCE}))

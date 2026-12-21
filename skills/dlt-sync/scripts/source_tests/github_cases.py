@@ -244,8 +244,6 @@ class GithubStallTests(Support):
         seen: list[dict] = []
 
         def respond(path, query, headers):
-            if len(path.strip("/").split("/")) == 3:
-                return 200, {}, json.dumps({"id": 4242}).encode()
             seen.append(query)
             link = {"Link": f'<http://{headers["Host"]}{path}?{urlencode({**query, "page": len(seen) + 1})}>; rel="next"'} if len(seen) < loops else {}
             return 200, link, json.dumps(rows).encode()

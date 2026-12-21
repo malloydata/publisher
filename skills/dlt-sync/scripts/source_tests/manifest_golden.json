@@ -101,7 +101,7 @@
           "additionalProperties": false,
           "properties": {
             "delimiter": {
-              "pattern": "^[\\x01-\\x09\\x0b\\x0c\\x0e-\\x7f]$",
+              "pattern": "^[\\x01-\\x09\\x0b\\x0c\\x0e-\\x21\\x23-\\x7f]$",
               "type": "string"
             },
             "header": {

@@ -373,10 +373,10 @@ class UrlSourceTests(Support):
     def test_a_null_option_is_unset_not_malformed(self):
         url.check(_settings(options={"header": True, "skip": None}))
 
-    def test_any_ascii_delimiter_but_nul_cr_and_lf_is_taken_and_a_sheet_need_only_be_non_blank(self):
+    def test_any_ascii_delimiter_but_nul_cr_lf_and_the_quote_is_taken_and_a_sheet_need_only_be_non_blank(self):
         for delimiter in ("\t", "\x01", "\x1f", "\x7f"):
             url.check(_settings(options={"delimiter": delimiter}))
-        for delimiter in ("\x00", "\r", "\n"):
+        for delimiter in ("\x00", "\r", "\n", '"'):
             with self.assertRaises(ValueError):
                 url.check(_settings(options={"delimiter": delimiter}))
         url.check(_settings(options={"sheet": "a\nb"}))
@@ -1487,10 +1487,10 @@ class UrlSourceTests(Support):
 
     def test_nested_columns_are_converted_to_json_in_slices_of_a_bounded_arrow_size(self):
         monkeypatch = self.monkeypatch()
-        monkeypatch.setattr(url, "NESTED_SLICE_BYTES", 20_000)
+        monkeypatch.setattr(dlt_sync_support, "NESTED_SLICE_BYTES", 20_000)
         lists = pa.ListArray.from_arrays(pa.array(range(0, 1000 * 200 + 1, 200), type=pa.int32()), pa.repeat(1.5, 1000 * 200))
         batch = pa.RecordBatch.from_arrays([pa.array(range(1000)), lists], names=["id", "l"])
-        slices = list(url._nested_to_json(batch))
+        slices = list(dlt_sync_support.nested_to_json(batch))
         self.assertEqual(sum(b.num_rows for b in slices), 1000)
         self.assertGreaterEqual(len(slices), 80)
         self.assertTrue(all(b.num_rows == 1 or b.column(1).storage.nbytes < 20_000 * 8 for b in slices))
@@ -1720,14 +1720,14 @@ class UrlSourceTests(Support):
     def test_a_single_parquet_row_is_converted_whole_up_to_the_value_cap_and_too_large_past_it(self, items, code):
         tmp_path = self.tmp_path()
         monkeypatch = self.monkeypatch()
-        monkeypatch.setattr(url, "NESTED_SLICE_BYTES", 20_000)
-        monkeypatch.setattr(url, "MAX_OBJECT_BYTES", 200_000)
+        monkeypatch.setattr(dlt_sync_support, "NESTED_SLICE_BYTES", 20_000)
+        monkeypatch.setattr(dlt_sync_support, "MAX_NESTED_ROW_BYTES", 200_000)
         path = tmp_path / "f.parquet"
         pq.write_table(pa.table({"l": pa.array([list(range(items))], type=pa.list_(pa.int64()))}), path)
         if code is None:
             self.assertEqual(_read(path, "parquet").num_rows, 1)
             return
-        with self.assertRaises(StreamFailure) as raised:
+        with self.assertRaises(dlt_sync_support.Refusal) as raised:
             _read(path, "parquet")
         self.assertEqual(raised.exception.code, code)
 

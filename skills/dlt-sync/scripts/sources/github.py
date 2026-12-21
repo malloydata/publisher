@@ -262,7 +262,7 @@ def pages(name: str, owner: str, repo: str, token: str | None, start: datetime |
     """The stream's rows in [start, end): `since` (and for commits `until`) go to the server, an issue's end is applied here."""
     from dlt.sources.rest_api import rest_api_resources
 
-    # Pulls (created desc) and commits (date desc) take a change on a page already read, so offset paging can only repeat a row.
+    # Pulls (created desc) and commits (date desc) page by offset: a row added meanwhile repeats one, and a row removed (a force-push, a spam pull request) shifts later rows left so one is skipped, which a merge on `committed_at` never re-reads.
     client: dict[str, Any] = {"base_url": api_base(), "session": _session(), "paginator": _KeysetPaginator() if name == "issues" else _LinkPaginator()}
     if token:
         client["auth"] = {"type": "bearer", "token": token}

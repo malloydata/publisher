@@ -775,10 +775,34 @@ def builtin_manifest() -> dict[str, Any]:
     return {"schema": MANIFEST_SCHEMA, "builtins": builtins}
 
 
-MANIFEST_TYPES = {"string": str, "object": dict, "boolean": bool, "integer": int}
 # What a module's `MANIFEST` may hold, the rest being derived from the source function; a secret carries no rule, and `type` and `required` are the signature's.
 MANIFEST_KEYS = frozenset({"settings", "atLeastOne", "streams"})
 MANIFEST_RULE_KEYS = frozenset({"enum", "pattern", "maxLength", "minimum", "properties", "additionalProperties"})
+
+
+def rule_fault(rule: Mapping[str, Any]) -> str | None:
+    """What is malformed in the values of one rule (and, for an object, of each of its properties' rules), so `rule_breach` never meets one it cannot read."""
+
+    def whole(value: Any) -> bool:
+        return isinstance(value, int) and not isinstance(value, bool)
+
+    if "pattern" in rule:
+        try:
+            re.compile(rule["pattern"])
+        except (re.error, TypeError, RecursionError):
+            return "a pattern is not a regular expression"
+    if "enum" in rule and not (isinstance(rule["enum"], list) and rule["enum"]):
+        return "an enum is not a non-empty list"
+    if any(name in rule and not whole(rule[name]) for name in ("maxLength", "minimum")):
+        return "a maxLength or minimum is not an integer"
+    if "additionalProperties" in rule and not isinstance(rule["additionalProperties"], bool):
+        return "additionalProperties is not true or false"
+    if "properties" in rule:
+        properties = rule["properties"]
+        if not (isinstance(properties, dict) and all(isinstance(inner, dict) for inner in properties.values())):
+            return "properties is not an object of rules"
+        return next(filter(None, map(rule_fault, properties.values())), None)
+    return None
 
 
 def shape_fault(entry: Any) -> str | None:
@@ -788,6 +812,9 @@ def shape_fault(entry: Any) -> str | None:
     for side in ("settings", "secrets"):
         if side in entry and not (isinstance(entry[side], dict) and all(isinstance(rule, dict) for rule in entry[side].values())):
             return f"{side} is not an object of objects"
+        for key, rule in entry.get(side, {}).items():
+            if fault := rule_fault(rule):
+                return f"{side}.{key}: {fault}"
     if "atLeastOne" in entry and not (isinstance(entry["atLeastOne"], list) and all(isinstance(group, list) and group and all(isinstance(member, str) for member in group) for group in entry["atLeastOne"])):
         return "atLeastOne is not a list of non-empty lists of strings"
     if "streams" in entry and not (isinstance(entry["streams"], list) and all(isinstance(stream, dict) and isinstance(stream.get("name"), str) for stream in entry["streams"])):
@@ -821,7 +848,7 @@ def source_fields(function: Any, where: str) -> dict[str, Field]:
     spec = get_fun_spec(function)
     hints = spec.get_resolvable_fields() if spec else {}
     secrets = secret_fields(spec) if spec else set()
-    names = {kind: name for name, kind in MANIFEST_TYPES.items()}
+    names = {kind: name for name, kind in support.MANIFEST_TYPES.items()}
     fields: dict[str, Field] = {}
     for name, parameter in inspect.signature(getattr(function, "__wrapped__", function)).parameters.items():
         if parameter.kind in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD):
@@ -884,30 +911,6 @@ def module_manifest(module: Any, attribute: str, where: str) -> dict[str, Any]:
     return derive_manifest(getattr(module, attribute), getattr(module, "MANIFEST", None), where)
 
 
-def rule_breach(rule: Mapping[str, Any], value: Any, path: str) -> str | None:
-    """What a present value breaks of its manifest rule (type, enum, pattern, maxLength, minimum and, for an object, properties), as text that names `path` and never quotes the value."""
-    kind = MANIFEST_TYPES.get(rule.get("type", ""))
-    if kind and (not isinstance(value, kind) or (kind is not bool and isinstance(value, bool))):
-        return f"{path} must be of type {rule['type']}"
-    if "enum" in rule and value not in rule["enum"]:
-        return f"{path} is not one of its allowed values"
-    if isinstance(value, str):
-        if "pattern" in rule and not re.fullmatch(rule["pattern"], value):
-            return f"{path} is malformed"
-        if len(value) > rule.get("maxLength", len(value)):
-            return f"{path} is over {rule['maxLength']} characters"
-    if isinstance(value, int) and not isinstance(value, bool) and value < rule.get("minimum", value):
-        return f"{path} is under {rule['minimum']}"
-    if isinstance(value, dict):
-        known = rule.get("properties", {})
-        if rule.get("additionalProperties") is False and set(value) - set(known):
-            return f"{path} holds a key the source does not read"
-        for name, inner in known.items():
-            if value.get(name) is not None and (fault := rule_breach(inner, value[name], f"{path}.{name}")):  # a null is unset, as the sync stored it
-                return fault
-    return None
-
-
 def env_name(key: str) -> str:
     """The name dlt's environment provider reads a key under, `SOURCES__<this>`."""
     return re.sub(r"[^A-Za-z0-9]+", "_", key).upper()
@@ -950,7 +953,7 @@ def check_manifest(manifest: Mapping[str, Any], settings: Mapping[str, Any], sec
         if (name := env_name(key)) not in settings:
             fault = f"settings.{key} is missing" if rule.get("required") else None
         else:
-            fault = rule_breach(rule, settings[name], f"settings.{key}")
+            fault = support.rule_breach(rule, settings[name], f"settings.{key}")
         if fault:
             raise ManifestRefusal(fault, "fix the sync's settings", "config-rejected")
     for group in manifest.get("atLeastOne", ()):
@@ -1451,9 +1454,9 @@ def snake_case() -> Callable[[str], str]:
 
 
 def import_file(path: Path, attribute: str) -> tuple[Any, str]:
-    """Import a source file with dlt's project dir on its directory, so its .dlt/ config is read; a skill file keeps its own name out of the way of the package it imports."""
+    """Import a source file with dlt's project dir on its directory (a skill file's, the working directory), so its .dlt/ config is read; a skill file keeps its own name out of the way of the package it imports."""
     builtin = inside(path, BUILTIN_DIR)
-    os.environ["DLT_PROJECT_DIR"] = CHILD_HOME or str(path.parent)
+    os.environ["DLT_PROJECT_DIR"] = CHILD_HOME or (os.getcwd() if builtin else str(path.parent))  # a built-in's own directory is the skill's, not a place for an operator's secrets
     name = f"dlt_sync_builtin_{path.stem}" if builtin else path.stem  # a built-in's own name (stripe) must not shadow the package it imports
     if not builtin:
         sys.path.insert(0, str(path.parent))
@@ -1467,7 +1470,7 @@ def import_file(path: Path, attribute: str) -> tuple[Any, str]:
 
 
 def import_installed(origin: Origin) -> tuple[Any, str]:
-    """An installed source's module, imported by name, and its function's name; dlt's project dir is the module's directory unless the child has its own."""
+    """An installed source's module, imported by name, and its function's name; dlt's project dir is the working directory unless the child has its own."""
     module_name, _, attribute = origin.entry.partition(":")
     spec = importlib.util.find_spec(module_name)
     if spec is None or not spec.origin:
@@ -1475,7 +1478,7 @@ def import_installed(origin: Origin) -> tuple[Any, str]:
     dist = origin.dist
     if not any(os.path.realpath(dist.locate_file(path)) == os.path.realpath(spec.origin) for path, _ in record_rows(dist)):
         raise Refusal(f"{origin.describe()} has its module at {spec.origin}, which is not a file its distribution's RECORD lists, so its code is not in the codeVersion", "install the package normally, with the source's module in it", UNAVAILABLE)
-    os.environ["DLT_PROJECT_DIR"] = CHILD_HOME or str(Path(spec.origin).parent)
+    os.environ["DLT_PROJECT_DIR"] = CHILD_HOME or os.getcwd()  # not the package's directory, which is the image's
     module = importlib.import_module(module_name)
     if not hasattr(module, attribute):
         raise AttributeError(f"{module_name} has no {attribute!r}")
@@ -1700,16 +1703,6 @@ def make_destination(sink: Sink) -> Any:
     return stage
 
 
-def _nested_to_json(item: Any) -> Any:
-    """The item with each struct, list and map column as one compact JSON text column typed json, as the url built-in writes it."""
-    import pyarrow as pa
-
-    columns = [
-        support.json_text(c.to_pylist(), map_type=pa.types.is_map(c.type)) if pa.types.is_nested(c.type) else c for c in item.columns
-    ]
-    return type(item).from_arrays(columns, names=item.schema.names)
-
-
 def json_hinted(item: Any) -> Any:
     """An Arrow table or batch with nested columns made JSON text, then its pa.json_() columns as plain strings hinted json so the staged column is typed JSON."""
     import dlt
@@ -1717,7 +1710,11 @@ def json_hinted(item: Any) -> Any:
 
     if not isinstance(item, (pa.Table, pa.RecordBatch)):
         return item
-    item = _nested_to_json(support.dense(item))
+    slices = list(support.nested_to_json(support.dense(item)))
+    if len(slices) > 1:
+        item = pa.concat_tables(slices) if isinstance(item, pa.Table) else pa.concat_batches(slices)
+    else:
+        item = slices[0]
     names = [field_.name for field_ in item.schema if field_.type == pa.json_()]
     if not names:
         return item

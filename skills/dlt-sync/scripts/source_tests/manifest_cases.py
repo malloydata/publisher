@@ -15,6 +15,7 @@ import dlt
 from dlt.common.typing import TSecretStrValue
 
 import dlt_sync
+import dlt_sync_support
 from dlt_builtin_testing import SCRIPTS, Support
 
 GOLDEN = SCRIPTS / "source_tests" / "manifest_golden.json"
@@ -41,6 +42,23 @@ def spellings(
     **kwargs: Any,
 ):
     return []
+
+
+# A value a rule cannot hold, one for each kind the shape check refuses.
+BAD_RULES = {
+    "a pattern that does not compile": {"pattern": "("},
+    "a pattern that is not text": {"pattern": 7},
+    "an enum that is a string": {"enum": "ab"},
+    "an empty enum": {"enum": []},
+    "a boolean maxLength": {"maxLength": True},
+    "a text maxLength": {"maxLength": "9"},
+    "a boolean minimum": {"minimum": True},
+    "a fractional minimum": {"minimum": 1.5},
+    "properties as a list": {"properties": []},
+    "a property that is not a rule": {"properties": {"a": 1}},
+    "a property whose rule is malformed": {"properties": {"a": {"pattern": "("}}},
+    "additionalProperties that is not a boolean": {"additionalProperties": "no"},
+}
 
 
 @dlt.source(name="grouped")
@@ -76,7 +94,7 @@ class ManifestTests(Support):
                 self.assertEqual(sorted(stream), ["cursor", "key", "mode", "name"])
                 self.assertIn(stream["mode"], ("merge", "replace"))
             for setting in built["settings"].values():
-                self.assertIn(setting["type"], dlt_sync.MANIFEST_TYPES)
+                self.assertIn(setting["type"], dlt_sync_support.MANIFEST_TYPES)
                 self.assertIsInstance(setting["required"], bool)
             for secret in built["secrets"].values():
                 self.assertIsInstance(secret["required"], bool)
@@ -159,6 +177,14 @@ class ManifestTests(Support):
             with self.subTest(declared=declared), self.assertRaises(dlt_sync.Refusal) as refused:
                 dlt_sync.derive_manifest(spellings, declared, "fixture")
             self.assertEqual(refused.exception.code, "source-unavailable")
+
+    def test_a_rule_value_that_cannot_be_read_is_refused_source_unavailable_when_the_manifest_is_derived(self):
+        for label, rule in BAD_RULES.items():
+            with self.subTest(label), self.assertRaises(dlt_sync.Refusal) as refused:
+                dlt_sync.derive_manifest(spellings, {"settings": {"note": rule}}, "fixture")
+            self.assertEqual(refused.exception.code, "source-unavailable")
+            self.assertIn("MANIFEST is malformed", str(refused.exception))
+            self.assertIn("settings.note", str(refused.exception))
 
     def test_a_group_adds_the_other_sides_entry_for_any_key_not_only_url(self):
         derived = dlt_sync.derive_manifest(grouped, {"atLeastOne": [["settings.alpha", "secrets.alpha", "settings.beta"]]}, "fixture")
@@ -456,6 +482,14 @@ class ManifestAgainstTests(Support):
                 code, out, err = self.against(older, manifest_of(acme()))
                 self.assertEqual((code, out), (2, ""))
                 self.assertIn("cannot read the older manifest", err)
+
+    def test_an_older_manifest_with_a_rule_value_that_cannot_be_read_is_exit_2(self):
+        for label, rule in BAD_RULES.items():
+            with self.subTest(label):
+                code, out, err = self.against(self.changed(lambda entry: entry["settings"]["name"].update(rule)), manifest_of(acme()))
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn("cannot read the older manifest", err)
+                self.assertIn("settings.name", err)
 
     def test_a_missing_file_and_a_current_manifest_that_cannot_be_built_are_exit_2(self):
         out, err = io.StringIO(), io.StringIO()

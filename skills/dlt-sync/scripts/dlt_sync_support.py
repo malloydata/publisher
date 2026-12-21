@@ -1,4 +1,4 @@
-"""What the skill's own sources share with the runner: the refusal a value that breaks its type raises, the staging check, the number rule and the JSON helpers for nested columns.
+"""What the skill's own sources share with the runner: the refusal a value that breaks its type raises, the staging check, the number rule, the manifest's rule check and the JSON helpers for nested columns.
 
 Internal to the skill. `dlt_sync.py` runs as `__main__`, so a source cannot import it: it loads this file by path and registers it in
 `sys.modules`, and the skill's sources `import dlt_sync_support`. Nothing here imports `dlt_sync`, and dlt and pyarrow load inside the functions that need them.
@@ -9,6 +9,7 @@ import base64
 import json
 import math
 import re
+from collections.abc import Iterator, Mapping
 from decimal import Decimal
 from typing import Any, Callable
 
@@ -16,6 +17,12 @@ INTEGER_TEXT = re.compile(r"[+-]?[0-9]+")
 HEX_TEXT = re.compile(r"0x[0-9a-fA-F]+")
 DECIMAL_TEXT = re.compile(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 MAX_EXACT_INT = 2**53
+# The JSON types a manifest rule's `type` names.
+MANIFEST_TYPES = {"string": str, "object": dict, "boolean": bool, "integer": int}
+# Arrow bytes of nested values converted to Python objects at once: those objects run from 4 to over 100 times the arrow size.
+NESTED_SLICE_BYTES = 1 << 20
+# Arrow bytes of the nested values of one row that can be converted.
+MAX_NESTED_ROW_BYTES = 16 << 20
 
 
 class Refusal(Exception):
@@ -127,3 +134,46 @@ def json_text(values: list[Any], map_type: bool = False) -> Any:
 
     text = [None if v is None else dumps({map_key(k): x for k, x in v} if map_type else v) for v in values]
     return pa.ExtensionArray.from_storage(pa.json_(), pa.array(text, type=pa.string()))
+
+
+def nested_to_json(item: Any) -> Iterator[Any]:
+    """The batch or table with each struct, list and map column as JSON text typed json, in slices whose nested columns are at most NESTED_SLICE_BYTES of arrow, or one row of at most MAX_NESTED_ROW_BYTES."""
+    import pyarrow as pa
+
+    nested = [column for column in item.columns if pa.types.is_nested(column.type)]
+    size = sum(column.nbytes for column in nested)
+    if not nested:
+        yield item
+    elif size > NESTED_SLICE_BYTES and item.num_rows > 1:
+        half = item.num_rows // 2
+        yield from nested_to_json(item.slice(0, half))
+        yield from nested_to_json(item.slice(half))
+    elif size > MAX_NESTED_ROW_BYTES:
+        raise Refusal("one row's nested values are too large to convert", "narrow what the source yields", "stream-too-large")
+    else:
+        columns = [json_text(c.to_pylist(), map_type=pa.types.is_map(c.type)) if pa.types.is_nested(c.type) else c for c in item.columns]
+        yield type(item).from_arrays(columns, names=item.schema.names)
+
+
+def rule_breach(rule: Mapping[str, Any], value: Any, path: str) -> str | None:
+    """What a present value breaks of its manifest rule (type, enum, pattern, maxLength, minimum and, for an object, properties), as text that names `path` and never quotes the value."""
+    kind = MANIFEST_TYPES.get(rule.get("type", ""))
+    if kind and (not isinstance(value, kind) or (kind is not bool and isinstance(value, bool))):
+        return f"{path} must be of type {rule['type']}"
+    if "enum" in rule and value not in rule["enum"]:
+        return f"{path} is not one of its allowed values"
+    if isinstance(value, str):
+        if "pattern" in rule and not re.fullmatch(rule["pattern"], value):
+            return f"{path} is malformed"
+        if len(value) > rule.get("maxLength", len(value)):
+            return f"{path} is over {rule['maxLength']} characters"
+    if isinstance(value, int) and not isinstance(value, bool) and value < rule.get("minimum", value):
+        return f"{path} is under {rule['minimum']}"
+    if isinstance(value, dict):
+        known = rule.get("properties", {})
+        if rule.get("additionalProperties") is False and set(value) - set(known):
+            return f"{path} holds a key the source does not read"
+        for name, inner in known.items():
+            if value.get(name) is not None and (fault := rule_breach(inner, value[name], f"{path}.{name}")):  # a null is unset, as the sync stored it
+                return fault
+    return None

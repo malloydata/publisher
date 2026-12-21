@@ -30,8 +30,6 @@ def serve(
         if token is not None and headers.get("Authorization") != f"Bearer {token}":
             return reply(401, {"message": "Bad credentials"})
         parts = path.strip("/").split("/")
-        if len(parts) == 3 and parts[0] == "repos":
-            return reply(200, {"id": 4242, "name": parts[2]})
         endpoint = parts[3]
         seen.append({"endpoint": endpoint, **query})
         page, size = int(query.get("page", 1)), int(query.get("per_page", 30))
