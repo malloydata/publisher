@@ -5,7 +5,7 @@
 // The landing report: what a release branch, or a patch, carries to `main`,
 // read from GitHub and git, with the gaps that stop it.
 //
-//   node scripts/release/landing-report.mjs <minor> [options]
+//   node scripts/release/landing-report.mjs <minor or patch> [options]
 //   node scripts/release/landing-report.mjs --patch <version> <prev-tag>..<commit> [options]
 //
 // Options:
@@ -920,7 +920,7 @@ export function run(argv, io) {
     return {
       code: 2,
       out: "",
-      err: `${e.message}\nUsage: landing-report.mjs <minor> | --patch <version> <prev-tag>..<commit> [--json] [--private-out <path>] [--consumer-rows <path>] [--exception <text>] [--ledger <path>]`,
+      err: `${e.message}\nUsage: landing-report.mjs <minor or patch> | --patch <version> <prev-tag>..<commit> [--json] [--private-out <path>] [--consumer-rows <path>] [--exception <text>] [--ledger <path>]`,
     };
   }
   const report = assess(collect(opts, io));
