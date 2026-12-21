@@ -177,7 +177,10 @@ The draft, the dry run and the three design reviews are design review, so they r
    again with `--apply --ledger-dir <a worktree of release-state/<v>>`. That creates one tracking
    issue per PR row, its body the row's agent brief, and writes one ledger step per row
    (`pr-<order>`, depending only on the rows its "Depends on" cell names) plus part 16's steps,
-   validated by `ledger.mjs`. It prints the commit command; it never pushes.
+   validated by `ledger.mjs` before anything is written; a cycle or an invalid existing ledger
+   stops it (exit 2) with nothing touched. Each issue carries `<!-- plan-row: <release> <order> -->`,
+   and the ledger is written after each, so a re-run reuses issues rather than duplicating them. It
+   prints the commit command; it never pushes.
 
 **Kickoff is gated per PR row, not per plan.** `plan-check.mjs` reports each row of part 4:
 
@@ -836,7 +839,7 @@ The phases run hours or days apart, in separate agent runs. None can rely on ano
 - **The spec stays fixed.** Plan parts 1 to 15 change only through a reviewed edit, logged under
   Decisions.
 - **The steps are a ledger.** Each step records its status (`pending`, `claimed`, `done`,
-  `blocked` or `failed`), who claimed it and until when, its inputs, its outputs (SHAs, run ids,
+  `blocked`, `failed` or `deferred`, for a PR row the plan has since deferred), who claimed it and until when, its inputs, its outputs (SHAs, run ids,
   tags, deploy ids) and its evidence.
 - **One writer per step.** An agent claims a step with a two-hour lease and renews it while
   working. Another run may take over a step whose lease expired, resuming from its recorded

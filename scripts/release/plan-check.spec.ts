@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { validate } from "./ledger.mjs";
@@ -17,10 +17,58 @@ import {
   main,
   parsePlan,
   PlanError,
+  rowMarker,
   sizeOf,
   splitRow,
   stepId,
 } from "./plan-check.mjs";
+
+type Call = string[];
+/** A fake `gh`: issue list answers `listed`, issue create numbers from 5001. */
+function fakeGh(opts: { failCreateAfter?: number; failList?: boolean } = {}) {
+  const fake = {
+    calls: [] as Call[],
+    listed: [] as { number: number; body: string }[],
+    failCreateAfter: opts.failCreateAfter ?? Infinity,
+    next: 5000,
+    creates: () => fake.calls.filter((c) => c[1] === "create"),
+    run: (args: Call) => {
+      fake.calls.push(args);
+      if (args[1] === "list") {
+        return opts.failList
+          ? { status: 1, stdout: "", stderr: "HTTP 502" }
+          : { status: 0, stdout: JSON.stringify(fake.listed), stderr: "" };
+      }
+      if (args[1] === "create") {
+        if (fake.creates().length > fake.failCreateAfter) {
+          return { status: 1, stdout: "", stderr: "rate limited" };
+        }
+        return {
+          status: 0,
+          stdout: `https://github.com/o/r/issues/${++fake.next}\n`,
+          stderr: "",
+        };
+      }
+      return { status: 0, stdout: "", stderr: "" };
+    },
+  };
+  return fake;
+}
+
+const readLedger = (dir: string) =>
+  JSON.parse(readFileSync(path.join(dir, "ledger.json"), "utf8"));
+
+/** The plan with one Part 4 row's line rewritten. */
+function withRow(plan: string, order: string, f: (line: string) => string) {
+  const re = new RegExp(`^\\| ${order} +\\|`);
+  let hit = 0;
+  const out = plan
+    .split("\n")
+    .map((l) => (re.test(l) && ++hit ? f(l) : l))
+    .join("\n");
+  if (hit !== 1) throw new Error(`row ${order} found ${hit} times`);
+  return out;
+}
 
 const FIXTURES = path.join(import.meta.dir, "fixtures", "plans");
 const PLAN = "docs/plans/0.99.0-plan.md";
@@ -267,18 +315,9 @@ describe("--generate", () => {
 
   it("--apply creates only the missing issues, then writes the ledger", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "plan-check-"));
-    const calls: string[][] = [];
-    let n = 5000;
-    const runGh = (args: string[]) => {
-      calls.push(args);
-      return {
-        status: 0,
-        stdout: `https://github.com/o/r/issues/${++n}\n`,
-        stderr: "",
-      };
-    };
+    const fake = fakeGh();
     const gen = generate(text, PLAN);
-    const res = applyRun(gen, dir, { repo: "o/r", runGh });
+    const res = applyRun(gen, dir, { repo: "o/r", runGh: fake.run });
     expect(res.failure).toBe(null);
     // C1 already has #2893; M0, C2 and 3 get one each.
     expect(res.created.map((c: { step: string }) => c.step)).toEqual([
@@ -286,44 +325,170 @@ describe("--generate", () => {
       "pr-c2",
       "pr-3",
     ]);
-    expect(calls[0].slice(0, 4)).toEqual(["issue", "create", "--repo", "o/r"]);
-    const written = JSON.parse(
-      readFileSync(path.join(dir, "ledger.json"), "utf8"),
-    );
+    expect(fake.creates()).toHaveLength(3);
+    expect(fake.creates()[0].slice(0, 4)).toEqual([
+      "issue",
+      "create",
+      "--repo",
+      "o/r",
+    ]);
+    const written = readLedger(dir);
     expect(written.steps[0].inputs.issue).toBe(5001);
     expect(readFileSync(path.join(dir, "SUMMARY.md"), "utf8")).toContain(
       "# 0.99.0 release ledger",
     );
     // A re-run creates nothing: the ledger holds every issue.
-    calls.length = 0;
     const again = generate(text, PLAN, written);
-    expect(applyRun(again, dir, { repo: "o/r", runGh }).created).toEqual([]);
-    expect(calls).toEqual([]);
+    const res2 = applyRun(again, dir, { repo: "o/r", runGh: fake.run });
+    expect(res2.created).toEqual([]);
+    expect(fake.creates()).toHaveLength(3);
   });
 
-  it("--apply records what it created when gh fails part way, and exits 1", () => {
+  it("refuses a dependency cycle, dry and applied, before touching anything", () => {
+    const cyclic = withRow(text, "M0", (l) =>
+      l.replace(/(\|\s*8\s*\|\s*)none/, "$1C2  "),
+    );
+    expect(() => generate(cyclic, PLAN)).toThrow(/cycle/);
+    const dir = mkdtempSync(path.join(tmpdir(), "plan-check-"));
+    writeFileSync(path.join(dir, "plan.md"), cyclic);
+    const fake = fakeGh();
+    const quiet = { log: () => {}, err: () => {}, runGh: fake.run };
+    expect(main([path.join(dir, "plan.md"), "--generate"], quiet)).toBe(2);
+    const apply = [
+      path.join(dir, "plan.md"),
+      "--generate",
+      "--apply",
+      "--ledger-dir",
+      dir,
+    ];
+    expect(main(apply, quiet)).toBe(2);
+    expect(main(apply, quiet)).toBe(2);
+    expect(fake.calls).toEqual([]);
+    expect(existsSync(path.join(dir, "ledger.json"))).toBe(false);
+  });
+
+  it("a re-run after a partial failure creates no duplicate issue", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "plan-check-"));
     writeFileSync(path.join(dir, "plan.md"), text);
-    let calls = 0;
-    const runGh = () =>
-      ++calls === 1
-        ? { status: 0, stdout: "https://github.com/o/r/issues/7\n", stderr: "" }
-        : { status: 1, stdout: "", stderr: "rate limited" };
+    const args = [
+      path.join(dir, "plan.md"),
+      "--generate",
+      "--apply",
+      "--ledger-dir",
+      dir,
+    ];
     const logs: string[] = [];
-    const code = main(
-      [path.join(dir, "plan.md"), "--generate", "--apply", "--ledger-dir", dir],
-      {
-        runGh,
-        log: (s: string) => logs.push(s),
-        err: (s: string) => logs.push(s),
-      },
-    );
-    expect(code).toBe(1);
+    const out = {
+      log: (s: string) => logs.push(s),
+      err: (s: string) => logs.push(s),
+    };
+    // First run: one issue is created, then gh fails.
+    const fake = fakeGh({ failCreateAfter: 1 });
+    expect(main(args, { ...out, runGh: fake.run })).toBe(1);
     expect(logs.join("\n")).toContain("rate limited");
-    const written = JSON.parse(
-      readFileSync(path.join(dir, "ledger.json"), "utf8"),
+    expect(readLedger(dir).steps[0].inputs.issue).toBe(5001);
+    // Second run, with search lagging (the new issue not yet listed): the
+    // ledger already names it, so only the other two are created.
+    fake.failCreateAfter = Infinity;
+    fake.listed = [];
+    expect(main(args, { ...out, runGh: fake.run })).toBe(0);
+    // Three issues in all (the failed call made none).
+    expect(fake.next - 5000).toBe(3);
+    const issues = readLedger(dir).steps.map(
+      (s: { inputs: { issue?: number } }) => s.inputs.issue,
     );
-    expect(written.steps[0].inputs.issue).toBe(7);
+    expect(issues.slice(0, 4)).toEqual([5001, 2893, 5002, 5003]);
+  });
+
+  it("reuses an issue that carries the row's marker when the ledger lost it", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "plan-check-"));
+    const fake = fakeGh();
+    fake.listed = [
+      { number: 77, body: `${rowMarker("0.99.0", "C2")}\nbrief` },
+      { number: 78, body: `${rowMarker("0.98.0", "M0")}\nanother release` },
+    ];
+    const res = applyRun(generate(text, PLAN), dir, {
+      repo: "o/r",
+      runGh: fake.run,
+    });
+    expect(res.reused).toEqual([{ step: "pr-c2", issue: 77 }]);
+    expect(res.created.map((c: { step: string }) => c.step)).toEqual([
+      "pr-m0",
+      "pr-3",
+    ]);
+  });
+
+  it("refuses when the issue search fails, creating nothing", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "plan-check-"));
+    const fake = fakeGh({ failList: true });
+    const res = applyRun(generate(text, PLAN), dir, {
+      repo: "o/r",
+      runGh: fake.run,
+    });
+    expect(res.failure).toContain("issue list failed");
+    expect(fake.creates()).toEqual([]);
+  });
+
+  it("updates the issue of a row the plan unblocked", () => {
+    const first = generate(text, PLAN).ledger;
+    first.steps.find((s: { id: string }) => s.id === "pr-3").inputs.issue = 42;
+    const fixed = text.replace(/\| to confirm( *)\|/, "| D7         $1|");
+    const gen = generate(fixed, PLAN, first);
+    const dir = mkdtempSync(path.join(tmpdir(), "plan-check-"));
+    const fake = fakeGh();
+    const res = applyRun(gen, dir, { repo: "o/r", runGh: fake.run });
+    expect(res.updated).toEqual([{ step: "pr-3", issue: 42 }]);
+    const edit = fake.calls.find((c) => c[1] === "edit")!;
+    expect(edit.slice(0, 3)).toEqual(["issue", "edit", "42"]);
+    expect(edit[edit.length - 1]).toContain("**Ready to start:** yes");
+  });
+
+  it("defers an unstarted step whose row the plan has since deferred", () => {
+    const first = generate(text, PLAN).ledger;
+    const later = withRow(text, "3", (l) => l.replace("| new  ", "| deferred"));
+    const gen = generate(later, PLAN, first);
+    const step = gen.ledger.steps.find((s: { id: string }) => s.id === "pr-3");
+    expect(step.status).toBe("deferred");
+    expect(step.inputs.deferred).toBe("deferred");
+    expect(gen.deferred).toEqual(["pr-3"]);
+    expect(validate(gen.ledger).problems).toEqual([]);
+  });
+
+  it("refuses a plan whose every row is skipped", () => {
+    const none = text
+      .split("\n")
+      .map((l) =>
+        /^\| (M0|C1|C2|3) /.test(l)
+          ? l.replace(/^(\|[^|]*\|)[^|]*\|/, "$1 deferred |")
+          : l,
+      )
+      .join("\n");
+    expect(() => checkPlan(none, PLAN)).toThrow(/every PR row is skipped/);
+    expect(() => generate(none, PLAN)).toThrow(/every PR row is skipped/);
+  });
+
+  it("refuses, and never overwrites, a ledger.json that is not a ledger", () => {
+    for (const bad of ["null", "{}", "[]", "not json"]) {
+      const dir = mkdtempSync(path.join(tmpdir(), "plan-check-"));
+      writeFileSync(path.join(dir, "plan.md"), text);
+      writeFileSync(path.join(dir, "ledger.json"), bad);
+      const logs: string[] = [];
+      const fake = fakeGh();
+      const code = main(
+        [
+          path.join(dir, "plan.md"),
+          "--generate",
+          "--apply",
+          "--ledger-dir",
+          dir,
+        ],
+        { runGh: fake.run, log: () => {}, err: (s: string) => logs.push(s) },
+      );
+      expect(code).toBe(2);
+      expect(logs.join("\n")).toMatch(/not a ledger|not JSON/);
+      expect(readFileSync(path.join(dir, "ledger.json"), "utf8")).toBe(bad);
+      expect(fake.calls).toEqual([]);
+    }
   });
 
   it("prints the run without writing anything by default", () => {

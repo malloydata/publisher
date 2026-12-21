@@ -222,10 +222,15 @@ When the plan PR merges (it merges once, at kickoff, on the maintainer's review)
 2. Run it again with `--apply`. It creates one tracking issue per PR row (the brief is its body),
    writes one ledger step per row, `blocked` when the row is not ready to start, plus part 16's
    steps, and prints the commit command; push as [Every ledger write](#every-ledger-write) says.
-   Exit 1 means it stopped part way: what it created is recorded, so run it again. Exit 2 means the
-   plan does not parse: fix it in a reviewed plan edit.
+   The ledger is validated first, and written again after each issue. Exit 1 means it stopped
+   part way: every issue made so far is recorded, so run it again. Exit 2 means nothing was touched:
+   the plan does not parse, every row is skipped, the steps form a cycle, or the existing
+   `ledger.json` is not a valid ledger; fix it (a plan edit is reviewed).
 3. After any later plan edit, run the same two commands: new rows are added, and a `blocked` row the
-   edit made ready becomes `pending`. Existing steps are never removed or reset.
+   edit made ready becomes `pending` (its issue gets the new brief), and an unstarted step whose
+   row the edit deferred becomes `deferred`. No step is removed, and a started one is never reset.
+   Each row's issue carries `<!-- plan-row: <release> <order> -->`, so a re-run reuses it rather
+   than opening another.
 
 A row's PR merges into the release branch only once
 `plan-check.mjs docs/plans/<minor>-plan.md --row <order> --stage land` exits 0; until then the PR
