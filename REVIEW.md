@@ -55,6 +55,10 @@ Walk these in this order on every first review, so two reviews of the same chang
 same things. Each bullet starts with what in the diff calls for it; skip an item only when the
 change has nothing it applies to.
 
+A pull request that moves files or restructures modules follows
+[Changing the structure](docs/design/server-structure.md#changing-the-structure): guards first,
+split by domain under CodeRabbit's 100-file limit, generated moves apart from hand edits.
+
 Publisher runs three ways. A finding names the mode it affects, and judges cost at the size that
 mode runs at.
 

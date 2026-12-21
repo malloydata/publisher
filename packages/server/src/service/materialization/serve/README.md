@@ -19,6 +19,9 @@ contract is [`docs/materialization.md`](../../../../../../docs/materialization.m
 
 ## Interface
 
+**Public files:** none; outside code enters through the parent module's public
+files.
+
 Materialization's one public entry is [`../index.ts`](../index.ts) (lint rule
 R10). From here it re-exports `connectionMismatch` and `connectionsByAddress`
 ([`bind.ts`](./bind.ts)), `typeDeclaration` and `ServedColumn`

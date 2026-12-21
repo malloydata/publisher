@@ -29,9 +29,10 @@ What it does not do:
 
 ## Interface
 
-Lint rule R18 (SD-R16, `eslint.config.mjs`) declares this directory's
-surface: a file outside it imports only [`environment.ts`](./environment.ts),
-[`package_node.ts`](./package_node.ts) or [`version_slot.ts`](./version_slot.ts).
+**Public files:** `environment.ts`, `package_node.ts` and `version_slot.ts`.
+
+Lint rule R18 (SD-R16, `eslint.config.mjs`) declares this directory's surface,
+not `module_public.mjs`.
 
 - [`environment.ts`](./environment.ts): `Environment`, built by
   `Environment.create(...)`. Its methods cover packages (`getPackage`,

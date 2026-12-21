@@ -20,8 +20,7 @@ Nothing here runs a sync. It does not own the store's sync table
 
 ## Interface
 
-Declared public files (`MODULE_PUBLIC` in `packages/server/module_public.mjs`):
-[`sync_service.ts`](./sync_service.ts) and [`sync_schemas.ts`](./sync_schemas.ts).
+**Public files:** `sync_schemas.ts` and `sync_service.ts`.
 
 - [`sync_service.ts`](./sync_service.ts):
    - `SyncService` (`get`, `list`, `names`, `plan`, `apply`): built once by

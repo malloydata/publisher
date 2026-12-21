@@ -23,6 +23,8 @@ means: gates are `service/governance/`, materialization is
 
 ## Interface
 
+**Public files:** every file (an open library).
+
 - [`annotation_reader.ts`](./annotation_reader.ts): the registry and the
   route readers. `PUBLISHER_ROUTES`, `RouteSpec`, `Placement`, `routeOfNote`,
   `payloadOfNote`, `payloadsOnRoute`, `isOnRoute`, `readRouteTag`,
