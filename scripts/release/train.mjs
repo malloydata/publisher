@@ -80,8 +80,8 @@
 // step's tree whose parents are main's head and the train commit (so the
 // squash merges nothing but that step), and after it main's tree must be the
 // step's. It stops at the first mismatch. Every merge but the last carries
-// `[skip ci]`; the last one's push runs main's gates, which reuse the train's
-// gate run (gate-reuse.mjs) because the trees are equal. It never pushes to
+// `[skip ci]`; then a dispatch of main's gates (no push starts them), which
+// reuse the train's gate run (gate-reuse.mjs) because the trees are equal. It never pushes to
 // main and never force-pushes. RELEASING.md ("Minor releases: the merge
 // train") is the process around it.
 //
@@ -399,8 +399,8 @@ export function mergePlan(manifest, { main = "main" } = {}) {
       tree: manifest.headTree,
       what: "the train's head",
     },
-    // The last merge's push may change only paths the gates ignore; a
-    // dispatch gates main either way, and reuses the train's run.
+    // No push to main starts the gates; this dispatch gates main's head and
+    // reuses the train's run.
     {
       warnOnly: true,
       run: ["gh", "workflow", "run", "release-gates.yml", "--ref", main],

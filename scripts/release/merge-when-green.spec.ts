@@ -321,7 +321,11 @@ const scansPass = [
   "CodeQL",
 ].map((n) => scan(n));
 const dco = scan("DCO");
-const platform = scan("Cross Platform Tests / Platform: (macOS, Windows)");
+const gates = [
+  "Gate (macOS, Windows) / Platform: (macOS, Windows)",
+  "Gate (main thread) / main-thread regression",
+  "Gate (upgrade) / upgrade test",
+].map((n) => scan(n));
 function fakeRepo(files: Record<string, string> = {}) {
   return {
     exists: (f: string) => f in files,
@@ -865,10 +869,11 @@ describe("landing helpers", () => {
     expect(securityChecksVerdict([...scansPass.slice(1), scan(scansPass[0].name, "fail")]).state).toBe("fail");
     expect(securityChecksVerdict(scansPass.filter((c) => !c.name.startsWith("Trivy image"))).state).toBe("pending");
   });
-  it("needs every check on a landing's tip, the scans and the platform roll-up among them", () => {
-    expect(tipVerdict([...pass, ...scansPass, platform]).state).toBe("pass");
-    expect(tipVerdict([...pass, platform]).state).toBe("pending");
-    expect(tipVerdict([...pass, ...scansPass, platform, scan("CodeRabbit", "fail")]).state).toBe("pass");
+  it("needs every check on a landing's tip, the scans and the release gates' roll-ups among them", () => {
+    expect(tipVerdict([...pass, ...scansPass, ...gates]).state).toBe("pass");
+    expect(tipVerdict([...pass, ...gates]).state).toBe("pending");
+    expect(tipVerdict([...pass, ...scansPass, ...gates.slice(1)]).state).toBe("pending");
+    expect(tipVerdict([...pass, ...scansPass, ...gates, scan("CodeRabbit", "fail")]).state).toBe("pass");
   });
   it("finds a PR only in the Exceptions log section", () => {
     const doc = "# Decisions\n\n#7 is mentioned here\n\n## Exceptions log\n\n| 2026-12-21 | #2950 | no other engineer |\n\n## Later\n#8\n";
@@ -1069,7 +1074,7 @@ describe("mergeWhenGreen into a release branch", () => {
 });
 
 describe("mergeWhenGreen landing a release branch on main", () => {
-  const tipGreen = [...pass, ...scansPass, platform];
+  const tipGreen = [...pass, ...scansPass, ...gates];
   const landing = { base: "main", headRef: "release/0.29", checks: pass, allChecks: tipGreen, files: ["api-doc.yaml"] };
   const approve = (who: string, authorAssociation = "MEMBER") => ({
     author: { login: who }, state: "APPROVED", commit: { oid: HEAD }, authorAssociation,
@@ -1080,13 +1085,13 @@ describe("mergeWhenGreen landing a release branch on main", () => {
     expect(LANDING_METHOD).toBe("merge");
     expect(r.merges).toEqual([["pr", "merge", "7", "--merge", "--admin", "--match-head-commit", HEAD]]);
   });
-  it("needs the branch green at its tip, the nightly platform suites included", async () => {
+  it("needs the branch green at its tip, the release gates included", async () => {
     const commits = ["kylenesbit\tweb-flow"];
-    const noNightly = await run(
+    const noGates = await run(
       { ...landing, commits, reviews: [approve("ada")], allChecks: [...pass, ...scansPass] }, { dryRun: true },
     );
-    expect(noNightly.lines).toContain("Platform: (macOS, Windows) (not reported)");
-    expect(noNightly.lines).toContain("gh workflow run cross-platform-nightly.yml --ref release/0.29");
+    expect(noGates.lines).toContain("Gate (macOS, Windows) / Platform: (macOS, Windows) (not reported)");
+    expect(noGates.lines).toContain("gh workflow run release-gates.yml --ref release/0.29");
     const red = await run({ ...landing, commits, reviews: [approve("ada")], allChecks: [...tipGreen, scan("npx test", "fail")] });
     expect(red.merges).toEqual([]);
     expect(red.lines).toContain("is not green");
@@ -1265,7 +1270,7 @@ describe("merge commits into main", () => {
   });
   it("a landing still merges as a merge commit; an ordinary PR into main as a squash", async () => {
     const landed = await run({
-      base: "main", headRef: "release/0.29", checks: pass, allChecks: [...pass, ...scansPass, scan("Cross Platform Tests / Platform: (macOS, Windows)")],
+      base: "main", headRef: "release/0.29", checks: pass, allChecks: [...pass, ...scansPass, ...gates],
       files: ["README.md"], commits: ["kylenesbit\tweb-flow"],
       reviews: [{ author: { login: "ada" }, state: "APPROVED", commit: { oid: HEAD }, authorAssociation: "MEMBER" }],
     });

@@ -25,6 +25,8 @@ In the design's words, this directory holds the version slot's **record**
 
 ## Interface
 
+**Public files:** `version_service.ts`.
+
 The module's one public file (`MODULE_PUBLIC`, lint R21) is
 [`version_service.ts`](./version_service.ts): `VersionService`, `VersionHost`
 (what it needs of the environment), `VersionRegistry`, `requestedVersionId`,

@@ -15,6 +15,23 @@ Below them is the log of exceptions the process allows only on the record.
 One line per decision, newest first. The tables below carry the reasons and what would reopen the
 larger ones.
 
+- 2026-12-21: agents optimize for throughput and latency: parallel by default, start work when its
+  inputs are ready (Kyle).
+- 2026-12-21: only the maintainer's main session posts review markers and approvals, everywhere the
+  docs describe it; no agent or App posts one. Adding a reviewer App as a poster is one reviewed
+  decision that changes the docs and the gate's trusted-author check together (Kyle).
+- 2026-12-21: a delta review round counts toward the two-delta limit unless every changed line is
+  docs, comments or specs, or the reviewer names each code change and why it only narrows behavior
+  (fails closed); a change to a gate's decision (what passes, holds or merges) always counts. Every
+  round still gets a delta review, and every delta summary says `Round counts: yes|no (<why>)`, a
+  `no` listing the code changes it relies on. Security-path and gate-loosening PRs still go to the
+  maintainer at the end (retro, Kyle).
+- 2026-12-21: posting a review marker on a release-branch PR also marks the PR ready
+  (`gh pr ready`), in the same step, so a marked PR is never left as a draft (retro, Kyle).
+- 2026-12-21: [factory PRs](release-process.md#factory-prs) (into `main`) no longer wait for CodeRabbit. One whose independent
+  review and delta reviews passed merges once CI is green and every CodeRabbit thread is answered.
+  When CodeRabbit did not review it (its quota), `@coderabbitai review` is posted after the merge
+  and any finding becomes a follow-up PR (retro, Kyle).
 - 2026-12-21, planning decision 8: design reviews run on Fable (`claude-fable-5-2`), and the whole
   model split is one table, [Models](release-process.md#models): Sonnet 5.5 for mechanical work
   (watchers, rebases, ledger updates, doc moves, triage data gathering, cutting branches, the
@@ -45,6 +62,15 @@ larger ones.
 - 2026-12-21, planning decision 1: kickoff is gated per PR row by `scripts/release/plan-check.mjs`:
   a row starts when it is ready to start (scope, design, reservations) and lands when it is ready to
   land (consumers, rollout, monitoring); an unparsable plan fails closed (Kyle).
+- 2026-12-21: `agent-ok` is set when an issue is created, by source: an agent proposes it when it
+  reports an issue it filed and the maintainer answers; a maintainer adds it when filing; a
+  `ci:flake` issue carries it from a failed push or dispatched run on `main` or a release branch of
+  this repository, or a failed scheduled run on `main`, and a `ci:red-run` issue from a failed scheduled or push run on `main`
+  (not a startup failure); outside issues are unchanged (maintainer; the CI rule is a
+  security-path change).
+- 2026-12-21: scheduled runs on `main` qualify for `agent-ok` at creation (a schedule runs only on
+  the default branch), except the Security Scan and Image Scan workflows, excluded by workflow file
+  (Kyle).
 - 2026-12-21: Workflow files are linted with actionlint on change; startup failures on main open a
   red-run issue; the scheduled startup-failure watch is removed (maintainer).
 - 2026-12-21: a release-branch PR behind its base is refused only on overlap (files or package),
@@ -56,6 +82,12 @@ larger ones.
   (`task=release`, `commit=`). A red scheduled or `main` run opens or updates (or reopens) one
   `ci:red-run` issue per workflow, labelled `triage`, and its next green run closes it
   (`red-run-issue.yml`; workflow review P7 and P9).
+- 2026-12-21: The release gates (`release-gates.yml`) run on release candidates only, never on a
+  push to `main`: a patch's `gates-on-main` commit, dispatched with `-f commit=<sha>`, and a minor's
+  release-branch tip before the landing, whose run the landing merge commit reuses by tree.
+  `release-gates-catchup.yml` is retired. Per-push gates cost about 15,000 weighted runner minutes a
+  day and 64% of finished runs were red; flagged patch PRs run macOS and Windows before merge
+  (#2939) and release branches run them in branch CI.
 - 2026-12-20: the factory gate's own files are security paths (24-hour default).
 - 2026-12-20: New nightly automation paused; the nightly cross-platform run ships off behind
   NIGHTLY_CROSS_PLATFORM.
@@ -145,5 +177,6 @@ Each exception to the process, logged before it is used. `merge-when-green.mjs` 
 on `main` and lands a release branch on the maintainer's own approval only when its PR is named
 here (`#<number>`), with the independent review's marker at the head.
 
-| Date | PR  | Exception | Why no other way | Evidence |
-| ---- | --- | --------- | ---------------- | -------- |
+| Date       | PR    | Exception                              | Why no other way                                                                                | Evidence                                       |
+| ---------- | ----- | -------------------------------------- | ----------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| 2026-12-21 | #3002 | Maintainer approves the 0.28.6 landing | Agents push as the maintainer, so no engineer who wrote no commit on release/0.28.6 can approve | Landing report and independent review on #3002 |

@@ -15,7 +15,7 @@
 //   under that subdirectory (`mappers/`).
 // - `"open"` marks an open library: every file is public, held by the layer
 //   rules instead (core/, model/, governance/, reports/, deprecated/,
-//   controller/).
+//   address/, controller/).
 // - No re-export `index.ts` barrels: a module may have one narrow facade file
 //   that defines or wraps a small surface; one that re-exports everything is
 //   a barrel and is refused in review.
@@ -71,6 +71,9 @@ export const MODULE_PUBLIC = {
    "service/governance": "open",
    "service/reports": "open",
    "service/core": "open",
+   // The hash primitives and stored addresses: every layer reads them, and
+   // R20 keeps digest.ts a leaf.
+   "service/address": "open",
    storage: [
       "DatabaseInterface",
       "StorageManager",

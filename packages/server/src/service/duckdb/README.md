@@ -18,10 +18,10 @@ patches defined here. It is not the catalog store's DuckDB driver, which is
 
 ## Interface
 
-The declared public files (`service/duckdb` in
-[`module_public.mjs`](../../../module_public.mjs)) are `duckdb_lockdown`,
-`duckdb_session_setup` and `duckdb_instance_sharing`. Other files are imported
-from outside only on allowlisted edges.
+**Public files:** `duckdb_instance_sharing.ts`, `duckdb_lockdown.ts` and
+`duckdb_session_setup.ts`.
+
+Other files are imported from outside only on allowlisted edges.
 
 - [`duckdb_lockdown.ts`](./duckdb_lockdown.ts): the option sets an instance
   opens with (`sandboxedDuckDBOptions`, `localLockedDuckDBOptions`,

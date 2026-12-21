@@ -34,7 +34,7 @@ export const MODULE_PUBLIC = {
   controller: "open",
   mcp: ["server"],
   usecases: ["query", "connections"],
-  retrieval: ["service", "registry", "config"],
+  retrieval: ["service", "registry"],
   "service/server_root": ["environment_store", "environment_ports"],
   "service/admin": ["catalog_admin"],
   "service/package": ["package", "model", "load/package_load_pool"],

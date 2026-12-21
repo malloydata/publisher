@@ -16,6 +16,9 @@ and runs it. Its place in the layering is
 
 ## Interface
 
+**Public files:** none; outside code enters through the parent module's public
+files.
+
 One importer: [`../warehouse_sql.ts`](../warehouse_sql.ts), which re-exports
 the helpers other `run/` files need.
 

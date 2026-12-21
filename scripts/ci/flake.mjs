@@ -13,7 +13,11 @@
 //     `patch-agent`, expiring 7 days out), or adding the issue to the file's
 //     entry when it is already listed, unless the spec is a security test
 //     (flake-security.mjs): then it comments that the test stays blocking and
-//     is fixed first. Only sightings posted by SIGHTERS count.
+//     is fixed first. Only sightings posted by SIGHTERS count. The issue
+//     carries `agent-ok` from creation when the first sighting's run, read
+//     from GitHub, is a push or a dispatch on `main` or a release branch of
+//     this repository, or a scheduled run on `main`, and its named job (or one of its
+//     attempts) failed (runAdmitsAgent); a later sighting never adds it.
 //   bun scripts/ci/flake.mjs release <issue> [--pr <number>]
 //     Takes the issue off its file's entry in the checked-in quarantine list,
 //     in the fix PR's own commit. The entry goes, and the file blocks again,
@@ -31,6 +35,7 @@ import { parseArgs } from "node:util";
 import { repo, request } from "../release/github.mjs";
 import { SECURITY_REVIEW_LINE } from "../release/markers.mjs";
 import { backstopReason, securityReason } from "./flake-security.mjs";
+import { AGENT_OK, admitsAgent } from "./red-run-issue.mjs";
 import {
   existsExactly,
   MAX_QUARANTINE_DAYS,
@@ -181,6 +186,58 @@ export function recentSightings(sightings, now = new Date()) {
   return sightings.filter((s) => Date.parse(s.at) >= since);
 }
 
+/**
+ * Whether the run a sighting links to admits its new issue for an agent fix.
+ * Everything is read from GitHub, never taken from the caller: the run must be
+ * the one `runUrl` names (its id and its page), of this repository, and pass
+ * admitsAgent on its event, branch and workflow. The failure must be real too:
+ * a named job (`/job/<id>`) must belong to that run and have failed; with no
+ * job named, some attempt of the run must have failed (a flake passes on its
+ * rerun, so the newest attempt is often green). Anything that cannot be read
+ * or matched admits nothing: the issue opens without the label, for a person.
+ */
+export async function runAdmitsAgent(runUrl) {
+  const R = repo();
+  const ids = RUN_URL.test(runUrl)
+    ? /\/actions\/runs\/(\d+)(?:\/job\/(\d+))?$/.exec(runUrl)
+    : null;
+  if (!ids) return false;
+  const runId = Number(ids[1]);
+  const jobId = ids[2] ? Number(ids[2]) : null;
+  try {
+    const run = await request("GET", `/repos/${R}/actions/runs/${runId}`);
+    if (
+      run?.id !== runId ||
+      run.html_url !== `https://github.com/${R}/actions/runs/${runId}` ||
+      run.repository?.full_name !== R
+    ) {
+      return false;
+    }
+    let failed;
+    if (jobId !== null) {
+      const job = await request("GET", `/repos/${R}/actions/jobs/${jobId}`);
+      if (job?.id !== jobId || job.run_id !== runId) return false;
+      failed = job.conclusion === "failure";
+    } else {
+      failed = run.conclusion === "failure";
+      for (let n = 1; !failed && n < (run.run_attempt ?? 1); n++) {
+        const attempt = await request(
+          "GET",
+          `/repos/${R}/actions/runs/${runId}/attempts/${n}`,
+        );
+        failed = attempt?.id === runId && attempt.conclusion === "failure";
+      }
+    }
+    // admitsAgent reads the run's own conclusion; the failure is checked above.
+    return failed && admitsAgent({ ...run, conclusion: "failure" }, R);
+  } catch (err) {
+    console.error(
+      `flake: could not read run ${runId} (${err.message}); opening the issue without ${AGENT_OK}`,
+    );
+    return false;
+  }
+}
+
 function validateSighting({ runUrl, test }) {
   if (!RUN_URL.test(runUrl ?? "")) {
     throw new Error(
@@ -228,13 +285,18 @@ export async function sighting({
   let issue = open.find((i) => i.title === title && !i.pull_request);
   const created = !issue;
   if (!issue) {
+    const labels = (await runAdmitsAgent(runUrl)) ? [LABEL, AGENT_OK] : [LABEL];
     issue = await request("POST", `/repos/${R}/issues`, {
       title,
-      labels: [LABEL],
+      labels,
       body: [
         `A CI failure believed flaky: ${codeSpan(test)} in ${codeSpan(repoPath)}.`,
         "",
         `Each sighting is a comment below. A second sighting within ${WINDOW_DAYS} days labels this \`bug\` and quarantines the spec for at most ${MAX_QUARANTINE_DAYS} days, owned by \`${OWNER}\`, unless it is a security test. The daily triage agent picks up every open \`${LABEL}\` issue first and hands it to the patch agent ([patch-triage](https://github.com/${R}/blob/main/.claude/skills/patch-triage/SKILL.md)); the fix PR runs \`bun scripts/ci/flake.mjs release <this issue>\` to take it out of quarantine.`,
+        "",
+        labels.includes(AGENT_OK)
+          ? `It carries \`${AGENT_OK}\` because the first sighting is a failed run of this repository, read from GitHub: a push or dispatch on \`main\` or a release branch, or a scheduled run on \`main\`. The fix still needs its review tier, an independent review and the markers to merge.`
+          : `The first sighting could not be confirmed as a failed run of this repository (a push or dispatch on \`main\` or a release branch, or a scheduled run on \`main\`), so a person decides whether to add \`${AGENT_OK}\`; a later sighting does not add it.`,
         "",
         "Recorded by `scripts/ci/flake.mjs`.",
       ].join("\n"),
