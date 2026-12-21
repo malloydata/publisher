@@ -208,6 +208,8 @@ type Fixture = {
   matchStatus?: number;
   /** PLATFORM_CHECK runs by commit sha: [id, status, conclusion]. */
   platform?: Record<string, ([string, string, string] | [string, string, string, string])[]>;
+  /** `gh workflow run` fails with a server error every time. */
+  dispatchDown?: boolean;
 };
 
 /** A fake gh answering from recorded JSON; records every call and the merge calls. */
@@ -243,6 +245,7 @@ function fakeGh(fx: Fixture, headSequence?: string[]) {
     }
     if (args[0] === "workflow" && args[1] === "run") {
       dispatches.push(args);
+      if (fx.dispatchDown) return { status: 1, stdout: "", stderr: "HTTP 502: Bad Gateway" };
       return { status: 0, stdout: "", stderr: "" };
     }
     if (args[0] === "api" && args[1]?.includes("/check-runs?check_name=")) {
@@ -1542,6 +1545,12 @@ describe("a PR into main labelled cross-platform", () => {
   it("times out when no pass arrives", async () => {
     const r = await run({ ...labelled }, { afterSleep: () => {}, waitTimeout: 60 });
     expect(r.dispatches).toHaveLength(1);
+    expect(r.result.timedOut).toEqual([7]);
+  });
+
+  it("times out when every dispatch fails, counted from the first try", async () => {
+    const r = await run({ ...labelled, dispatchDown: true }, { afterSleep: () => {}, waitTimeout: 60 });
+    expect(r.dispatches.length).toBeGreaterThan(0);
     expect(r.result.timedOut).toEqual([7]);
   });
 

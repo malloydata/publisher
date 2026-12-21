@@ -47,6 +47,41 @@ describe("globToRegExp", () => {
 });
 
 describe("the diff readers", () => {
+  it("decodes a quoted path and keeps its lines on it", () => {
+    const files = parseUnifiedDiff(
+      [
+        "diff --git a/x.md b/x.md",
+        "+text",
+        'diff --git "a/scripts/\\303\\251.sh" "b/scripts/\\303\\251.sh"',
+        '--- "a/scripts/\\303\\251.sh"',
+        '+++ "b/scripts/\\303\\251.sh"',
+        "+echo hi",
+      ].join("\n"),
+    );
+    expect(files).toEqual([
+      { path: "x.md", lines: ["text"] },
+      { path: "scripts/é.sh", lines: ["echo hi"] },
+    ]);
+    expect(match(files).match).toBe(true);
+  });
+
+  it("matches a header whose paths it cannot read, and keeps its lines off the file before", () => {
+    const files = parseUnifiedDiff(
+      ["diff --git a/x.md b/x.md", "+text", 'diff --git a/odd "b/\\q"', "+line"].join("\n"),
+    );
+    expect(files[0]).toEqual({ path: "x.md", lines: ["text"] });
+    expect(files[1].unreadable).toBe(true);
+    expect(match(files).reasons.map((r) => r.rule)).toContain("(path not readable)");
+  });
+
+  it("marks a binary code file of a git diff as unreadable lines, which matches", () => {
+    const files = parseUnifiedDiff(
+      ["diff --git a/src/a.ts b/src/a.ts", "Binary files a/src/a.ts and b/src/a.ts differ"].join("\n"),
+    );
+    expect(files[0].noPatch).toBe(true);
+    expect(match(files).match).toBe(true);
+  });
+
   it("reads a git diff's files, renames and changed lines", () => {
     const files = parseUnifiedDiff(
       [

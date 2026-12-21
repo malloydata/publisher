@@ -57,8 +57,10 @@ integration and scaffolder e2e suites. Its callers pick one of two shapes with i
   path globs, and patterns matched against the changed lines of code files (paths as text, file
   URLs, links, processes and signals, permissions, renames and syncs, DuckDB `ATTACH`, wall-clock
   limits), each naming the release-gate failures it comes from; `cross-platform-match.mjs` applies
-  it in both lanes, and its spec pins it against those failures. A person who removes the label opts
-  the PR out, and `select` never adds it back. None of the others is a required check, which is what lets
+  it in both lanes, and its spec pins it against those failures. The label is display only: removing it
+  opts nothing out, since `merge-when-green.mjs` runs the rule itself and `select` labels a match
+  again on the PR's next event; only a PR the rule does not match and nobody labelled skips the
+  platform run. None of the others is a required check, which is what lets
   an unlabelled PR merge without them. The free plan runs at most five macOS jobs at a time
   across the organization and GitHub's macOS capacity is the scarcer (a macOS job that waits
   too long for a runner is cancelled: "The job was not acquired by Runner of type hosted"), so

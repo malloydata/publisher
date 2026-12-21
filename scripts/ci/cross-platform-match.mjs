@@ -12,7 +12,8 @@
 // removed) of a code file that matches a content pattern; a content rule with
 // `inFile` also needs another changed line of that file to match `inFile`. Each rule says which
 // release-gate failures it comes from. A code file whose diff GitHub left out
-// (too large to show) matches, since its lines cannot be read.
+// (too large to show) or git marks binary matches, since its lines cannot be
+// read, and so does a file whose path a `git diff` header does not let us read.
 //
 //   node scripts/ci/cross-platform-match.mjs --pr-files <files.json>
 //       the GitHub "list pull request files" response (an array, or the
@@ -89,20 +90,83 @@ function compile(rules) {
 }
 
 /**
+ * A path git wrote C-style quoted (a non-ASCII byte or a special character),
+ * decoded; null when it is not a well-formed quoted path.
+ */
+export function unquoteGitPath(quoted) {
+  const m = /^"((?:[^"\\]|\\.)*)"$/.exec(quoted);
+  if (!m) return null;
+  const esc = {
+    a: 7,
+    b: 8,
+    f: 12,
+    n: 10,
+    r: 13,
+    t: 9,
+    v: 11,
+    '"': 34,
+    "\\": 92,
+  };
+  const bytes = [];
+  const body = m[1];
+  for (let i = 0; i < body.length; i++) {
+    if (body[i] !== "\\") {
+      bytes.push(...Buffer.from(body[i], "utf8"));
+      continue;
+    }
+    const next = body[++i];
+    const octal = /^[0-7]{3}/.exec(body.slice(i, i + 3));
+    if (octal) {
+      bytes.push(parseInt(octal[0], 8));
+      i += 2;
+    } else if (next in esc) bytes.push(esc[next]);
+    else return null;
+  }
+  return Buffer.from(bytes).toString("utf8");
+}
+
+/** The two paths of a `diff --git` header, or null when they cannot be read. */
+function headerPaths(rest) {
+  const plain = rest.match(/^a\/(.*) b\/(.*)$/);
+  if (plain && !rest.startsWith('"')) return [plain[1], plain[2]];
+  const quoted = rest.match(/^("(?:[^"\\]|\\.)*") ("(?:[^"\\]|\\.)*")$/);
+  if (!quoted) return null;
+  const [a, b] = [unquoteGitPath(quoted[1]), unquoteGitPath(quoted[2])];
+  if (!a?.startsWith("a/") || !b?.startsWith("b/")) return null;
+  return [a.slice(2), b.slice(2)];
+}
+
+/** The reason a file whose path the diff header does not let us read matches. */
+export const UNREADABLE_PATH_RULE = {
+  pattern: "(path not readable)",
+  why: "git wrote this file's path in a form the matcher cannot read, so it cannot be checked against the rules.",
+};
+
+/**
  * The changed files of a unified diff (`git diff`), each with its path, its
- * path before a rename, and its added and removed lines.
+ * path before a rename, and its added and removed lines. A quoted path is
+ * decoded; a header whose paths cannot be read gives an `unreadable` entry,
+ * which matches. A binary file is marked `noPatch`, since its lines cannot be
+ * read.
  */
 export function parseUnifiedDiff(diff) {
   const files = [];
   let file = null;
   for (const line of diff.split("\n")) {
-    const header = line.match(/^diff --git a\/(.*) b\/(.*)$/);
-    if (header) {
-      file = { path: header[2], previousPath: header[1], lines: [] };
+    if (line.startsWith("diff --git ")) {
+      const paths = headerPaths(line.slice("diff --git ".length));
+      file = paths
+        ? { path: paths[1], previousPath: paths[0], lines: [] }
+        : {
+            path: line.slice("diff --git ".length),
+            unreadable: true,
+            lines: [],
+          };
       if (file.previousPath === file.path) delete file.previousPath;
       files.push(file);
     } else if (!file || line.startsWith("+++ ") || line.startsWith("--- "))
       continue;
+    else if (/^Binary files .* differ$/.test(line)) file.noPatch = true;
     else if (line.startsWith("+") || line.startsWith("-"))
       file.lines.push(line.slice(1));
   }
@@ -130,7 +194,7 @@ export function fromPullRequestFiles(entries) {
 /** The reason a code file whose diff GitHub left out matches: its lines cannot be checked. */
 export const NO_PATCH_RULE = {
   pattern: "(diff not shown)",
-  why: "GitHub left out this code file's diff (too large to show), so its changed lines cannot be checked against the rules.",
+  why: "This code file's diff was not shown (too large to show, or binary), so its changed lines cannot be checked against the rules.",
 };
 
 /**
@@ -151,6 +215,10 @@ export function match(files, rules = loadRules()) {
       });
   };
   for (const f of files) {
+    if (f.unreadable) {
+      note(UNREADABLE_PATH_RULE, f.path);
+      continue;
+    }
     for (const path of [f.path, f.previousPath].filter(Boolean)) {
       if (r.ignore.some((re) => re.test(path))) continue;
       for (const rule of r.paths) if (rule.re.test(path)) note(rule, path);

@@ -1220,12 +1220,15 @@ export async function mergeWhenGreen({
   }
   log(`pinned: ${prs.map((p) => `${p}=${pinned.get(p).slice(0, 10)}`).join(" ")}`);
   const result = { merged: [], held: [], timedOut: [] };
-  // When each PR's platform run was dispatched, in milliseconds.
+  // When each PR's platform run was dispatched, and when its first dispatch
+  // was tried, in milliseconds: a dispatch that never succeeds still times out.
   const dispatched = new Map();
+  const attempted = new Map();
   // A flagged PR's platform run starts at the pin, beside its Linux CI.
   for (const pr of dryRun ? [] : prs) {
     const d = platformAtPin({ gh, pr, pinned: pinned.get(pr), base, platformMatch, env });
     if (!d) continue;
+    attempted.set(pr, now());
     const w = gh(["workflow", "run", d.workflow, "--ref", d.ref]);
     if (w.status === 0) {
       dispatched.set(pr, now());
@@ -1282,6 +1285,7 @@ export async function mergeWhenGreen({
       }
       if (d.action === "wait" && d.dispatch && !dryRun && !dispatched.has(pr)) {
         // Once per PR: the run's check takes a while to appear on the head.
+        if (!attempted.has(pr)) attempted.set(pr, now());
         const w = gh(["workflow", "run", d.dispatch.workflow, "--ref", d.dispatch.ref]);
         if (w.status === 0) {
           dispatched.set(pr, now());
@@ -1292,7 +1296,7 @@ export async function mergeWhenGreen({
           d = { action: "skip", why: `${d.why}; dispatching ${d.dispatch.workflow} failed: ${(w.stderr || w.stdout).trim().split("\n").pop()}` };
         }
       }
-      // Timed from the dispatch, and only while no run has started: a run in
+      // Timed from the dispatch (or its first try, when none succeeded), and only while no run has started: a run in
       // progress is waited for, as liveRuns waits for a required check's run.
       // A queued run that never starts is timed from the later of its queueing
       // and the dispatch, the same limit.
@@ -1300,7 +1304,7 @@ export async function mergeWhenGreen({
         ? []
         : [dispatched.get(pr), d.queuedAt].filter(Number.isFinite);
       const platformSince = d.dispatch
-        ? dispatched.get(pr)
+        ? (dispatched.get(pr) ?? attempted.get(pr))
         : queuedSince.length ? Math.max(...queuedSince) : undefined;
       if (d.action === "wait" && platformSince !== undefined && now() - platformSince > waitTimeout * 1000) {
         d = { action: "timeout", why: `${d.why}, ${waitTimeout / 60} minutes after ${d.dispatch ? "the dispatch" : "it was queued"}` };

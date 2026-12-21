@@ -588,9 +588,10 @@ Runners are shared by every PR, `main` and the gates, so CI spends them only on 
   them, so a targeted run misses them. It takes under a minute locally, and the quick tier runs it too.
 - Stack a PR on another only when it needs that code.
 - Batch fixes into one push: each push voids the review markers, and needs a delta review.
-- The `cross-platform` label comes from the rule; add it yourself for a platform-sensitive change it
-  misses (processes, signals, file paths, links or locks). macOS and Windows then run once, on the
-  reviewed head.
+- On a PR into `main`, the `cross-platform` label comes from the rule; add it yourself for a
+  platform-sensitive change it misses (processes, signals, file paths, links or locks). macOS and
+  Windows then run once, on the reviewed head. A PR into a release branch gets no such run: the
+  branch's push run after the merge runs them when the rule matches.
 - A change to a wire field, reason value, message text or default needs a row in the plan's
   Consumers part, even when it looks harmless. A consumer may classify some failures by message text
   and forward only known reason values.
