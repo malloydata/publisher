@@ -1804,6 +1804,24 @@ class UrlSourceTests(Support):
         with self.assertRaises(RuntimeError):
             url.download("https://example.test/a", tmp_path / "f", 10_000, _Session(reply))
 
+    def test_the_runners_staging_budget_stops_a_download_through_the_support_hook(self):
+        monkeypatch = self.monkeypatch()
+        monkeypatch.setattr(url, "DOWNLOAD_CHECK_BYTES", 100)
+        monkeypatch.setattr(dlt_sync, "STAGING_BUDGET", dlt_sync.Budget(limit=100, used=1000))  # already over: the first check refuses
+
+        class Counting(_Reply):
+            read = 0
+
+            def iter_content(self, _size):
+                for chunk in self._chunks:
+                    self.read += 1
+                    yield chunk
+
+        reply = Counting(200, {}, [b"x" * 60] * 10)
+        with self.assertRaises(dlt_sync.StagingFull):
+            url.download("https://example.test/a", self.tmp_path() / "f", 10_000, _Session(reply))
+        self.assertEqual(reply.read, 2, "the download went on past the first check")
+
     def test_the_address_space_is_held_to_the_bound_while_the_file_is_read_and_put_back_after(self):
         directory = self.tmp_path()
         script = tmp_script(directory)

@@ -40,7 +40,7 @@ info:
       message may ride in `detail` (at most 1024 characters), which is for operators: the host redacts it, writes it only
       to its debug log, and never puts it in an event it forwards. `stream_failed.code` and `finished.code` are an open set; the host maps
       `config-rejected`, `credential-rejected`, `source-error`, `source-unavailable`, `staging-full`, `stream-too-large`, `stream-unknown` and `type-mismatch` to its
-      `ingest-*` build-failure codes (`type-mismatch` to `ingest-type-mismatch`, `source-unavailable` to `ingest-source-unavailable`, retryable) and any other to `ingest-source-error`. The host's own verdicts
+      `ingest-*` build-failure codes (`type-mismatch` to `ingest-type-mismatch`, `source-unavailable` (draft, see `ChildCode`) to `ingest-source-unavailable`, retryable) and any other to `ingest-source-error`. The host's own verdicts
       (`ingest-sources-too-large`, `ingest-path-outside-staging`) are never read from a child.
     - The host never rewrites a field it keeps. An event whose bound or path holds
       a secret value it set in the child's environment (at any length: a sync's secrets are at least 8 characters) is refused, a `planned` as a plan that breaks the protocol (`ingest-plan-rejected`). A `detail` has every secret masked, longest first and
@@ -157,7 +157,8 @@ components:
             `github` or `url`, or one an installed package registers under the entry-point group `malloy_publisher.dlt_sources`),
             which `sources.dir` never shadows. An unknown or path-like name, a source whose module will not import, and a
             registry fault (a name defined twice, a name outside `[a-z][a-z0-9_]*`, an editable install, an install with
-            no `RECORD`) fail the run `source-unavailable` before any stream is planned. The host enforces the grammar before a run: `builtin:<name>`
+            no `RECORD` rows, a source module its `RECORD` does not list, unreadable distribution metadata, a distribution installed more
+            than once that declares a source) fail the run `source-unavailable` (draft, see `ChildCode`) before any stream is planned. The host enforces the grammar before a run: `builtin:<name>`
             (`[a-z][a-z0-9_]*`) or `<name>.py:<function>`, the file resolving inside the operator's `sync.sourcesDir` (planned).
           type: string
         settings:

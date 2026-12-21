@@ -51,7 +51,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, BinaryIO, Callable, Iterable, Iterator, Mapping, Sequence, TextIO
+from typing import Any, BinaryIO, Callable, Iterable, Iterator, Mapping, NamedTuple, Sequence, TextIO
 
 UTC = timezone.utc
 
@@ -88,9 +88,9 @@ DLT_ENV = {
     "LOAD__WORKERS": "2",
     "LOAD__RAISE_ON_FAILED_JOBS": "true",  # env outranks the author's config.toml; false would let a refused file become a partial load
     "LOAD__DELETE_COMPLETED_JOBS": "true",
-    "DLT_DISABLE_PLUGINS": "true",  # else `import dlt` runs every installed package's dlt-group plugin, in every vendor's sync
+    "DLT_DISABLE_PLUGINS": "true",  # else dlt runs every installed package's dlt-group plugin, in every vendor's sync
 }
-os.environ.update(DLT_ENV)  # before the first `import dlt`, which reads it
+os.environ.update(DLT_ENV)  # before dlt builds its plugin context, which is lazy: the first use after `import dlt`, not the import itself
 DESTINATION = {
     "batch_size": 0,
     "loader_file_format": "parquet",
@@ -611,6 +611,7 @@ class Origin:
     path: Path | None = None
     entry: str | None = None  # `module:function`
     distribution: tuple[str, str] | None = None  # name and version
+    info: Path | None = None  # the distribution's dist-info directory
 
     def describe(self) -> str:
         if self.path:
@@ -618,34 +619,68 @@ class Origin:
         return f"the entry point {self.name} = {self.entry} of {self.distribution[0]} {self.distribution[1]}"
 
 
-def installed_distributions() -> dict[str, importlib.metadata.Distribution]:
-    """Each installed distribution once, by normalized name: the first on `sys.path`, as the import system sees it."""
-    found: dict[str, importlib.metadata.Distribution] = {}
+class Installed(NamedTuple):
+    key: str  # the normalized name
+    name: str
+    version: str
+    dist: importlib.metadata.Distribution
+
+
+def first_line(text: object, limit: int = 400) -> str:
+    return (str(text).strip().splitlines() or [""])[0][:limit]
+
+
+def dist_info(dist: importlib.metadata.Distribution) -> str:
+    return str(getattr(dist, "_path", ""))
+
+
+@contextlib.contextmanager
+def readable(dist: importlib.metadata.Distribution) -> Iterator[None]:
+    """A distribution whose metadata cannot be read fails the run as the runner's, naming where it is: one bad `entry_points.txt` would otherwise fail every run `source-error`."""
+    try:
+        yield
+    except Exception as error:  # noqa: BLE001 - whatever a malformed file raises, the fault is the environment's
+        raise Refusal(f"the distribution at {dist_info(dist)} has metadata the runner cannot read: {type(error).__name__}: {first_line(error)}", "repair or remove that distribution from the runner's environment", UNAVAILABLE) from error
+
+
+def installed_copies() -> list[Installed]:
+    """Every installed copy of every distribution, sorted by normalized name and then dist-info path; a copy with no `Name` or unreadable metadata is refused."""
+    copies = []
     for dist in importlib.metadata.distributions():
-        if name := dist.metadata["Name"]:
-            found.setdefault(re.sub(r"[-_.]+", "-", name).lower(), dist)
-    return found
+        with readable(dist):
+            name, version = dist.metadata.get("Name"), dist.version
+        if not name:
+            raise Refusal(f"the distribution at {dist_info(dist)} has no Name in its metadata", "repair or remove that distribution from the runner's environment", UNAVAILABLE)
+        copies.append(Installed(re.sub(r"[-_.]+", "-", name).lower(), name, version, dist))
+    return sorted(copies, key=lambda copy: (copy.key, dist_info(copy.dist)))
+
+
+def record_all(dist: importlib.metadata.Distribution) -> list[list[str]]:
+    """The rows of a distribution's `RECORD`; none when it has none or it is empty."""
+    with readable(dist):
+        return [row for row in csv.reader((dist.read_text("RECORD") or "").splitlines()) if row]  # no rows, so a distribution counts in the environment by name and version only
 
 
 def installable(origin: Origin, dist: importlib.metadata.Distribution) -> None:
-    """Refuses an entry point the runner could not hash: a malformed value, an editable install, or a distribution with no `RECORD`."""
+    """Refuses an entry point the runner could not hash: a malformed value, an editable install, or a distribution with no `RECORD` rows."""
     fix = "install the package normally, and give its entry point as module:function"
     if not ENTRY_VALUE.fullmatch(origin.entry):
         raise Refusal(f"{origin.describe()} is not module:function", fix, UNAVAILABLE)
-    try:
-        direct = json.loads(dist.read_text("direct_url.json") or "{}")
-    except ValueError:
-        direct = {}
+    with readable(dist):
+        try:
+            direct = json.loads(dist.read_text("direct_url.json") or "{}")
+        except ValueError:
+            direct = {}
     if isinstance(direct, dict) and isinstance(direct.get("dir_info"), dict) and direct["dir_info"].get("editable"):
         raise Refusal(f"{origin.describe()} is an editable install, which has no installed code to hash", fix, UNAVAILABLE)
-    if dist.read_text("RECORD") is None:
-        raise Refusal(f"{origin.describe()} has no RECORD, so its installed code cannot be hashed", fix, UNAVAILABLE)
+    if not record_all(dist):
+        raise Refusal(f"{origin.describe()} has no RECORD rows, so its installed code cannot be hashed", fix, UNAVAILABLE)
 
 
 def builtin_registry() -> dict[str, Origin]:
     """Each source's name and where its code is: the skill's `sources/*.py`, then the entry points of group `malloy_publisher.dlt_sources`. Reads metadata only; nothing is imported.
 
-    Refuses, for every run and for `manifest`, a name defined twice, a name that is not `BUILTIN_NAME`, and an entry point `installable` refuses."""
+    Refuses, for every run and for `manifest`, a name defined twice, a name that is not `BUILTIN_NAME`, an entry point `installable` refuses, a distribution with unreadable metadata, and a distribution installed more than once when a copy declares a source (which copy imports is not the runner's to say)."""
     found: dict[str, Origin] = {}
 
     def add(origin: Origin) -> None:
@@ -657,10 +692,18 @@ def builtin_registry() -> dict[str, Origin]:
 
     for path in sorted(BUILTIN_DIR.glob("*.py")):
         add(Origin(path.stem, path=path))
-    for _, dist in sorted(installed_distributions().items()):
-        for point in sorted((point for point in dist.entry_points if point.group == ENTRY_POINT_GROUP), key=lambda point: point.name):
-            origin = Origin(point.name, entry=point.value, distribution=(dist.metadata["Name"], dist.version))
-            installable(origin, dist)
+    copies = installed_copies()
+    where: dict[str, list[str]] = {}
+    for copy in copies:
+        where.setdefault(copy.key, []).append(dist_info(copy.dist))
+    for copy in copies:
+        with readable(copy.dist):
+            points = sorted((point for point in copy.dist.entry_points if point.group == ENTRY_POINT_GROUP), key=lambda point: point.name)
+        if points and len(where[copy.key]) > 1:
+            raise Refusal(f"the distribution {copy.name!r} is installed more than once, at {' and at '.join(where[copy.key])}, and a copy declares sources", "keep one copy of it in the runner's environment", UNAVAILABLE)
+        for point in points:
+            origin = Origin(point.name, entry=point.value, distribution=(copy.name, copy.version), info=Path(dist_info(copy.dist)))
+            installable(origin, copy.dist)
             add(origin)
     return found
 
@@ -680,13 +723,11 @@ def record_rows(dist: importlib.metadata.Distribution) -> list[tuple[str, str]]:
 
     The rest differ between installs of identical code: uv's `.dist-info` files hold the wheel's mtime and path, and a `../` console script's shebang holds the venv's path."""
     rows = []
-    for row in csv.reader((dist.read_text("RECORD") or "").splitlines()):
-        if not row:
-            continue
+    for row in record_all(dist):
         path = posixpath.normpath(row[0])
         if re.match(r"/|[A-Za-z]:|\.\.(/|$)", path) or any(part.endswith(".dist-info") for part in path.split("/")):
             continue
-        rows.append((row[0], row[1] if len(row) > 1 else ""))  # a distribution with no `RECORD` has no rows, so it counts by name and version only
+        rows.append((row[0], row[1] if len(row) > 1 else ""))
     return sorted(rows)
 
 
@@ -697,8 +738,8 @@ def environment_digest() -> bytes:
     digest = hashlib.sha256(f"python {PYTHON_VERSION}\0".encode())
     for file in (here, here.with_name("dlt_sync_support.py")):
         digest.update(hashlib.sha256(file.read_bytes()).digest())
-    for key, dist in sorted(installed_distributions().items()):
-        digest.update(json.dumps([key, dist.version, record_rows(dist)]).encode() + b"\0")
+    for copy in installed_copies():  # every copy, not one per name: a shadowed copy's code is on disk too
+        digest.update(json.dumps([copy.key, copy.version, record_rows(copy.dist)]).encode() + b"\0")
     return digest.digest()
 
 
@@ -720,7 +761,7 @@ def builtin_manifest() -> dict[str, Any]:
     """Each source as its own code declares it (`MANIFEST` in its module): settings, secret keys and streams with key, cursor and mode, and a `codeVersion` that changes with its code; an installed source adds its `distribution`."""
     builtins = []
     for name, origin in sorted(builtin_registry().items()):
-        module, _ = load_module(f"{BUILTIN_PREFIX}{name}")
+        module, _ = load_origin(origin)
         declared = getattr(module, "MANIFEST", None)
         if not isinstance(declared, dict):
             raise Refusal(f"{origin.describe()} declares no MANIFEST")
@@ -1250,6 +1291,9 @@ def import_installed(origin: Origin) -> tuple[Any, str]:
     spec = importlib.util.find_spec(module_name)
     if spec is None or not spec.origin:
         raise ModuleNotFoundError(module_name)
+    dist = importlib.metadata.PathDistribution(origin.info)
+    if not any(os.path.realpath(dist.locate_file(path)) == os.path.realpath(spec.origin) for path, _ in record_rows(dist)):
+        raise Refusal(f"{origin.describe()} has its module at {spec.origin}, which is not a file its distribution's RECORD lists, so its code is not in the codeVersion", "install the package normally, with the source's module in it", UNAVAILABLE)
     os.environ["DLT_PROJECT_DIR"] = CHILD_HOME or str(Path(spec.origin).parent)
     module = importlib.import_module(module_name)
     if not hasattr(module, attribute):
@@ -1257,14 +1301,20 @@ def import_installed(origin: Origin) -> tuple[Any, str]:
     return module, attribute
 
 
+def load_origin(origin: Origin) -> tuple[Any, str]:
+    """A built-in's module and its source's name. One that will not import is `source-unavailable`."""
+    try:
+        return import_file(origin.path, origin.name) if origin.path else import_installed(origin)
+    except Refusal:
+        raise
+    except (Exception, SystemExit) as error:  # noqa: BLE001 - whatever a module does at import, the run fails as the runner's fault, with the child alive to say so
+        raise Refusal(f"{origin.describe()} could not be loaded: {type(error).__name__}: {first_line(error)}", "fix the package, or reinstall it in the runner's environment", UNAVAILABLE) from error
+
+
 def load_module(target: str) -> tuple[Any, str]:
-    """Import `builtin:<name>` or `<file.py>:<source>`; the module and the source's name. A built-in that will not import is `source-unavailable`."""
+    """Import `builtin:<name>` or `<file.py>:<source>`; the module and the source's name."""
     if target.startswith(BUILTIN_PREFIX):
-        origin = resolve_builtin(target)
-        try:
-            return import_file(origin.path, origin.name) if origin.path else import_installed(origin)
-        except (Exception, SystemExit) as error:  # noqa: BLE001 - whatever a module does at import, the run fails as the runner's fault, with the child alive to say so
-            raise Refusal(f"{origin.describe()} could not be loaded: {type(error).__name__}: {error}", "fix the package, or reinstall it in the runner's environment", UNAVAILABLE) from error
+        return load_origin(resolve_builtin(target))
     path_text, _, attribute = target.rpartition(":")
     if not path_text or not attribute:
         raise Refusal(f"{target!r} is not <file.py>:<source>", "name the file and the dlt source in it, like example_source.py:shop")
@@ -1740,12 +1790,12 @@ def say(message: str, run: ChildRun | None) -> None:
     print(scrub(message, run.secrets.values() if run else ()), file=sys.stderr)
 
 
-def read_source(run: ChildRun, on_module: Callable[[Any, str], None] | None = None) -> tuple[Any, Callable[[], None] | None]:
-    """The run's source, a built-in or imported from inside `sources.dir`, and its check of the run's settings (None when the source defines none).
+def read_source(run: ChildRun, on_module: Callable[[Any, str], None] | None = None, origin: Origin | None = None) -> tuple[Any, Callable[[], None] | None]:
+    """The run's source, a built-in (`origin`, when the caller has already resolved it) or imported from inside `sources.dir`, and its check of the run's settings (None when the source defines none).
 
     `on_module` hears the module and its source function's name first, before the function is called."""
     if run.source.startswith(BUILTIN_PREFIX):
-        module, attribute = load_module(run.source)
+        module, attribute = load_origin(origin or resolve_builtin(run.source))
     else:
         path, attribute = resolve_source(run.source, run.sources_dir)
         module, attribute = load_module(f"{path}:{attribute}")
@@ -1785,8 +1835,9 @@ def check_builtin(module: Any, run: ChildRun) -> None:
 
 def open_source(run: ChildRun, normalize: Callable[[str], str]) -> Opened:
     """The run's source, and each declared stream's resource planned from its hints."""
-    version = code_version(resolve_builtin(run.source)) if run.source.startswith(BUILTIN_PREFIX) else None
-    source, check = read_source(run, lambda module, _: check_builtin(module, run))
+    origin = resolve_builtin(run.source) if run.source.startswith(BUILTIN_PREFIX) else None
+    version = code_version(origin) if origin else None
+    source, check = read_source(run, lambda module, _: check_builtin(module, run), origin)
     resources = select_streams(source, None, normalize)
     opened: dict[str, Pullable | BaseException] = {}
     for stream in run.streams:
@@ -3025,7 +3076,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except LostReply as error:
         fail(f"no reply from Publisher ({error})", "run again")
     except Exception as error:  # noqa: BLE001 - whatever else fails is one redacted line, never a traceback that carries a secret's text
-        fail(f"unexpected failure: {type(error).__name__}: {(str(error).strip().splitlines() or [''])[0][:400]}", "run again; `check` shows the stream's own errors")
+        fail(f"unexpected failure: {type(error).__name__}: {first_line(error)}", "run again; `check` shows the stream's own errors")
     return 1
 
 

@@ -40,16 +40,22 @@ def install(
     record: bool = True,
     editable: bool = False,
     stamp: str = "",
+    unlisted: bool = False,
+    empty: bool = False,
+    named: bool = True,
+    entry_text: str | None = None,
 ) -> None:
     """Files under `root`: each of `modules` (name to text), and the dist-info with `entries` (source name to `module:function`) in `group`.
 
-    `stamp` goes in the files that differ between installs of one wheel: the dist-info's `WHEEL` and a `../` console script."""
+    `stamp` goes in the files that differ between installs of one wheel: the dist-info's `WHEEL` and a `../` console script.
+    `unlisted` leaves the modules out of `RECORD`, `empty` writes a `RECORD` with no rows, `named` false leaves `Name` out of `METADATA`,
+    and `entry_text` is the whole of `entry_points.txt` in place of `entries`."""
     files = {f"{name}.py": text.encode() for name, text in (modules or {}).items()}
     info = f"{dist}-{version}.dist-info"
     meta = {
-        f"{info}/METADATA": f"Metadata-Version: 2.1\nName: {dist}\nVersion: {version}\n".encode(),
+        f"{info}/METADATA": f"Metadata-Version: 2.1\n{f'Name: {dist}' if named else 'Summary: none'}\nVersion: {version}\n".encode(),
         f"{info}/WHEEL": f"Wheel-Version: 1.0\nGenerator: {stamp}\n".encode(),
-        f"{info}/entry_points.txt": (f"[{group}]\n" + "".join(f"{name} = {value}\n" for name, value in entries.items())).encode(),
+        f"{info}/entry_points.txt": (entry_text if entry_text is not None else f"[{group}]\n" + "".join(f"{name} = {value}\n" for name, value in entries.items())).encode(),
     }
     if editable:
         meta[f"{info}/direct_url.json"] = json.dumps({"url": "file:///src", "dir_info": {"editable": True}}).encode()
@@ -58,7 +64,7 @@ def install(
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
     if record:
-        rows = [(path, hash_of(data)) for path, data in {**files, **meta}.items()]
+        rows = [(path, hash_of(data)) for path, data in {**({} if unlisted else files), **meta}.items()]
         rows.append((f"../../bin/{dist}", hash_of(stamp.encode())))  # a console script, which holds the venv's path
         rows.append((f"{info}/RECORD", ""))
-        (root / info / "RECORD").write_text("".join(f"{path},{digest},\n" for path, digest in rows))
+        (root / info / "RECORD").write_text("" if empty else "".join(f"{path},{digest},\n" for path, digest in rows))

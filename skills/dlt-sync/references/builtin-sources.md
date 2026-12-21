@@ -1,10 +1,10 @@
 # The built-in sources and their manifest
 
-The three sources `builtin:<name>` runs, and the manifest the script prints for them. The rules every source meets are in `contract.md`.
+The sources `builtin:<name>` runs, and the manifest the script prints for them. The rules every source meets are in `contract.md`.
 
 ## The built-in sources
 
-`source: "builtin:<name>"` runs one of the three sources Publisher ships (`scripts/sources/`, and `/opt/dlt/skill/sources/` in the `-dlt` image that Publisher's builder, planned in `docs/ingest-design.md`, will add). A built-in is an ordinary dlt source, so every rule in `contract.md` applies to it: its mode, key and cursor are its resources' hints, and only the fields you declare are staged. Its settings and secrets arrive as `SOURCES__<NAME>` like any other source's. `check` takes the same names (`builtin:stripe`).
+`source: "builtin:<name>"` runs one of the sources Publisher ships (`stripe`, `github` and `url` in `scripts/sources/`, and `/opt/dlt/skill/sources/` in the `-dlt` image that Publisher's builder, planned in `docs/ingest-design.md`, will add). A built-in is an ordinary dlt source, so every rule in `contract.md` applies to it: its mode, key and cursor are its resources' hints, and only the fields you declare are staged. Its settings and secrets arrive as `SOURCES__<NAME>` like any other source's. `check` takes the same names (`builtin:stripe`).
 
 | Name | Settings | Secrets | Streams: mode, key, cursor | What a field arrives as |
 |---|---|---|---|---|
@@ -32,15 +32,19 @@ Every format is also held to 512 MiB of decoded bytes and read on one thread, an
 ```json
 {"schema": 1, "builtins": [{
   "name": "github", "codeVersion": "<64 hex digits>",
-  "distribution": {"name": "acme-dlt", "version": "1.2.3"},
   "settings": {"owner": {"type": "string", "required": true, "pattern": "^…$"}},
   "secrets": {"token": {"required": false}},
-  "streams": [{"name": "issues", "mode": "merge", "key": ["id"], "cursor": "updated_at"}]}]}
+  "streams": [{"name": "issues", "mode": "merge", "key": ["id"], "cursor": "updated_at"}]
+}, {
+  "name": "acme_billing", "codeVersion": "<64 hex digits>",
+  "distribution": {"name": "acme-dlt", "version": "1.2.3"},
+  "settings": {}, "secrets": {"key": {"required": true}},
+  "streams": [{"name": "invoices", "mode": "replace", "key": null, "cursor": null}]}]}
 ```
 
 - `name` follows `builtin:`. A setting has a `type` (`string`, `object`, `boolean`, `integer`), `required`, and where the code has them an `enum`, a `pattern` (the whole value matches), a `maxLength`, or for an object `properties` (a `type`, and a `minimum` where set) and `additionalProperties`. A secret says only whether it is `required`. `url` has `atLeastOne`: groups of `settings.x` or `secrets.x`, one of which each group needs.
 - A stream has `name`, `mode` (`merge` or `replace`), `key` (a list, or `null` for none, as `planned` has it) and `cursor` (a column or `null`): its hints as the child reads them, which a model need not restate. The manifest grows additively under `schema` 1, so a consumer ignores any key it does not know.
-- `codeVersion` is a sha256 over the environment and the source's own code, so it changes whenever one does. The environment is, computed once per process: the interpreter's `major.minor.micro`, the bytes of `dlt_sync.py` and `dlt_sync_support.py`, and every installed distribution by name (sorted) with its version and the rows (path and hash) of its `RECORD` that lie inside the install and outside any `*.dist-info/` (a `../` row and a `.dist-info` row are left out, since uv's `.dist-info` files hold the wheel's mtime and path and a console script's shebang holds the venv's path, and one wheel in two environments must give one `codeVersion`; a distribution with no `RECORD` counts by name and version only). The source's own code is its file and every file under `sources/vendor/` (each by relative path, `__pycache__` aside), or, for an installed source, its entry-point value. The lock files (`dlt_sync.py.lock`, `requirements.lock.txt`) are not hashed: what they install is. A snapshot will record it as the identity of the built-in's code. It does not cover the image's operating system libraries.
+- `codeVersion` is a sha256 over the environment and the source's own code, so it changes whenever one does. The environment is, computed once per process: the interpreter's `major.minor.micro`, the bytes of `dlt_sync.py` and `dlt_sync_support.py`, and every installed distribution by name (sorted) with its version and the rows (path and hash) of its `RECORD` that lie inside the install and outside any `*.dist-info/` (a `../` row and a `.dist-info` row are left out, since uv's `.dist-info` files hold the wheel's mtime and path and a console script's shebang holds the venv's path, and one wheel in two environments must give one `codeVersion`; a distribution with no `RECORD` counts by name and version only). The source's own code is its file and every file under `sources/vendor/` (each by relative path, `__pycache__` aside), or, for an installed source, its entry-point value. The lock files (`dlt_sync.py.lock`, `requirements.lock.txt`) are not hashed: what they install is. A snapshot will record it as the identity of the built-in's code. It does not cover the image's operating system libraries, a package edited in place after install, code no `RECORD` lists (a `.pth` file, `sitecustomize`) or `.pyc` files: the image builder vouches for the image, not this hash.
 - `distribution` (`name` and `version`) is on an installed source's entry and not on a skill source's. Draft, pending Nathan's hand review: the manifest's shape and the `distribution` key.
 
 ## Where a built-in comes from
@@ -51,4 +55,4 @@ A built-in is a file of the skill's `sources/*.py`, or an entry point of an inst
 
 Draft, pending Nathan's hand review: the `dlt_sync_support` surface. A source imports `dlt_sync_support`, which the runner loads beside itself before any source and which does not import the runner: `staging_check()` (a hook the runner sets so a download stops at `staging.maxBytes`; a no-op standalone), `mismatch(what)` (the refusal that fails a stream `type-mismatch`), `dense(batch)`, `json_text(values, map_type=False)` and `number_of_text(text)`, the child's conversions for dictionary columns, nested values and numbers.
 
-Each of these fails every run and `manifest` with `source-unavailable`, naming both origins for a duplicate: a name defined twice (by a skill file and an entry point, or by two distributions), a name outside `[a-z][a-z0-9_]*`, an entry value that is not `module:function`, an editable install (PEP 610 `direct_url.json` with `dir_info.editable`), and a distribution with no `RECORD`, since the last two have no installed code to hash. An unknown `builtin:<name>`, a module that fails to import and a module without its function are `source-unavailable` too.
+Each of these fails every run and `manifest` with `source-unavailable`, naming both origins for a duplicate: a name defined twice (by a skill file and an entry point, or by two distributions), a name outside `[a-z][a-z0-9_]*`, an entry value that is not `module:function`, an editable install (PEP 610 `direct_url.json` with `dir_info.editable`), and a distribution with no `RECORD` rows, since those two have no installed code to hash; an entry point whose module file its own distribution's `RECORD` does not list, which would run code the `codeVersion` does not cover; a distribution with no `Name` or metadata the runner cannot read (a malformed `entry_points.txt` in any distribution, say), named by its dist-info path; and a distribution installed more than once when a copy declares a source, naming each dist-info, since which copy imports is not the runner's to say. Every copy is in the environment part of the `codeVersion`, sorted by name and then dist-info path. An unknown `builtin:<name>`, a module that fails to import and a module without its function are `source-unavailable` too.

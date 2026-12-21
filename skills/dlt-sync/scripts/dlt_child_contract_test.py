@@ -1380,11 +1380,15 @@ class ChildContractTests(unittest.TestCase):
         self.child_env["PYTHONPATH"] = str(site)
         return site
 
-    def manifest_of_child(self):
+    def manifest_process(self):
         env = {name: os.environ[name] for name in ENV_ALLOWLIST if name in os.environ}
         env.update(self.child_env)
         argv = ["uv", "run", str(SCRIPT), "manifest"] if shutil.which("uv") else [sys.executable, str(SCRIPT), "manifest"]
-        done = subprocess.run(argv, cwd=self.outside, env=env, capture_output=True, text=True, check=True)
+        return subprocess.run(argv, cwd=self.outside, env=env, capture_output=True, text=True)
+
+    def manifest_of_child(self):
+        done = self.manifest_process()
+        self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout)
 
     def test_an_installed_source_runs_and_its_planned_event_carries_the_code_version_the_manifest_reports(self):
@@ -1398,11 +1402,20 @@ class ChildContractTests(unittest.TestCase):
         self.assertEqual(planned["codeVersion"], entry["codeVersion"])
         self.assertRegex(planned["codeVersion"], r"^[0-9a-f]{64}$")
 
-    def test_a_source_of_the_skills_own_has_a_code_version_too_and_a_file_source_has_none(self):
+    def test_a_source_of_the_skills_own_plans_with_the_code_version_the_manifest_reports_and_a_file_source_has_none(self):
         events, _ = self.run_to_end(self.run_input(source="shop.py:shop", planOnly=True))
         self.assertEqual([e for e in events if e["type"] == "planned" and "codeVersion" in e], [])
         manifest = self.manifest_of_child()
         self.assertTrue(all(len(b["codeVersion"]) == 64 and "distribution" not in b for b in manifest["builtins"]))
+        entries = {b["name"]: b["codeVersion"] for b in manifest["builtins"]}
+        self.stripe_mock()
+        body, columns, _ = self.url_files()["csv"]
+        for name, run in (("stripe", self.stripe_input(planOnly=True)), ("url", self.url_input(self.tls_mock(body), "csv", columns, planOnly=True))):
+            events, stderr = self.run_to_end(run)
+            self.assert_clean(events)
+            planned = [e for e in events if e["type"] == "planned"]
+            self.assertTrue(planned, stderr)
+            self.assertEqual({e["codeVersion"] for e in planned}, {entries[name]}, name)
 
     def test_an_installed_source_that_will_not_load_fails_the_run_as_unavailable(self):
         self.install_fixture("raise RuntimeError('boom')")
@@ -1414,6 +1427,19 @@ class ChildContractTests(unittest.TestCase):
         events, stderr = self.run_to_end(self.run_input(source="builtin:stripe", secrets={"key": "sk_test_x"}, streams=[self.stream("customers")], planOnly=True))
         self.assertEqual((events[-1]["outcome"], events[-1]["code"]), ("failed", "source-unavailable"), stderr)
         self.assertIn("editable", stderr)
+        done = self.manifest_process()
+        self.assertEqual((done.returncode, done.stdout), (1, ""))
+        self.assertIn("editable", done.stderr)
+
+    def test_a_malformed_distribution_anywhere_fails_every_run_and_the_manifest_as_unavailable_naming_it(self):
+        site = self.install_fixture()
+        install(site, "bad_dlt", "1", {}, {}, entry_text="[console_scripts]\nno_equals_sign\n")
+        events, stderr = self.run_to_end(self.run_input(source="builtin:stripe", secrets={"key": "sk_test_x"}, streams=[self.stream("customers")], planOnly=True))
+        self.assertEqual((events[-1]["outcome"], events[-1]["code"]), ("failed", "source-unavailable"), stderr)
+        self.assertIn(str(site / "bad_dlt-1.dist-info"), stderr)
+        done = self.manifest_process()
+        self.assertEqual((done.returncode, done.stdout), (1, ""))
+        self.assertIn(str(site / "bad_dlt-1.dist-info"), done.stderr)
 
     def test_dlts_own_plugins_are_not_loaded_by_a_run(self):
         site = self.install_fixture()

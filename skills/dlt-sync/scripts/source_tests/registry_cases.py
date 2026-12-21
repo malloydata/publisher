@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib
 import sys
+import warnings
 
 import dlt_sync
 from dlt_builtin_testing import Support
@@ -113,7 +114,7 @@ class RegistryTests(Support):
         self.assertEqual(version("/venv-b/bin/python wheel mtime 2"), first, "the dist-info and a `../` script differ between installs of one wheel")
         self.assertNotEqual(version("/venv-a/bin/python wheel mtime 1", "acme_mod:other"), first)
 
-    def test_a_changed_module_changes_the_code_version_of_its_distribution_alone(self):
+    def test_a_changed_module_changes_its_own_code_version_and_every_sources_through_the_environment(self):
         def versions(text: str) -> dict[str, str]:
             self.site(("acme_dlt", "1", {"acme_fixture": "acme_mod:fixture"}, {"acme_mod": text}))
             registry = dlt_sync.builtin_registry()
@@ -125,9 +126,62 @@ class RegistryTests(Support):
         self.assertNotEqual(before["acme_fixture"], after["acme_fixture"])
         self.assertNotEqual(before["url"], after["url"], "a distribution's rows are in the environment every source's version covers")
 
+    def test_a_distribution_installed_twice_is_refused_naming_both_copies_when_one_declares_a_source(self):
+        first = self.site(("acme_dlt", "1", {"acme_fixture": "acme_mod:fixture"}, {"acme_mod": SOURCE}))
+        second = self.site(("acme_dlt", "1", {}, {"acme_mod": SOURCE}))
+        message = self.refused(dlt_sync.builtin_registry)
+        self.assertIn(str(first / "acme_dlt-1.dist-info"), message)
+        self.assertIn(str(second / "acme_dlt-1.dist-info"), message)
+        self.refused(dlt_sync.manifest_text)
+
+    def test_a_distribution_installed_twice_without_a_source_is_no_fault_and_every_copy_is_in_the_environment_digest(self):
+        def digest(shadow: str) -> bytes:
+            self.site(("acme_dlt", "1", {}, {"acme_mod": shadow}))  # the copy later on sys.path, which the import system never reaches
+            self.site(("acme_dlt", "1", {}, {"acme_mod": SOURCE}))
+            dlt_sync.builtin_registry()
+            result = dlt_sync.environment_digest()
+            self.doCleanups()
+            return result
+
+        self.assertNotEqual(digest("X = 1\n"), digest("X = 2\n"))
+
+    def test_a_malformed_entry_points_file_in_an_unrelated_distribution_is_refused_naming_where_it_is(self):
+        root = self.site(("bad_dlt", "1", {}, {}, {"entry_text": "[console_scripts]\nno_equals_sign\n"}), ("acme_dlt", "1", {"acme_fixture": "acme_mod:fixture"}, {"acme_mod": SOURCE}))
+        message = self.refused(dlt_sync.builtin_registry)
+        self.assertIn(str(root / "bad_dlt-1.dist-info"), message)
+        self.refused(dlt_sync.manifest_text)
+
+    def test_a_distribution_with_no_name_is_refused_naming_where_it_is(self):
+        root = self.site(("nameless_dlt", "1", {}, {}, {"named": False}))
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            message = self.refused(dlt_sync.builtin_registry)
+        self.assertIn(str(root / "nameless_dlt-1.dist-info"), message)
+        self.assertIn("no Name", message)
+        self.assertEqual([w.message for w in caught if issubclass(w.category, DeprecationWarning)], [], "`metadata['Name']` warns where `get` does not")
+
+    def test_a_distribution_whose_record_has_no_rows_is_refused_like_one_with_none(self):
+        self.site(("acme_dlt", "1", {"acme_fixture": "acme_mod:fixture"}, {"acme_mod": SOURCE}, {"empty": True}))
+        self.assertIn("RECORD", self.refused(dlt_sync.builtin_registry))
+
+    def test_a_source_module_its_distributions_record_does_not_list_is_refused_before_it_is_imported(self):
+        self.site(("acme_dlt", "1", {"acme_fixture": "acme_mod:fixture"}, {"acme_mod": "raise SystemExit(7)"}, {"unlisted": True}))
+        self.addCleanup(sys.modules.pop, "acme_mod", None)
+        message = self.refused(lambda: dlt_sync.load_module("builtin:acme_fixture"))
+        self.assertIn("RECORD", message)
+        self.assertNotIn("acme_mod", sys.modules)
+
+    def test_an_import_failure_names_its_first_line_only_and_at_most_400_characters(self):
+        self.site(("acme_dlt", "1", {"acme_fixture": "acme_mod:fixture"}, {"acme_mod": "raise RuntimeError('first ' + 'x' * 1000 + '\\nsecond line')"}))
+        self.addCleanup(sys.modules.pop, "acme_mod", None)
+        message = self.refused(lambda: dlt_sync.load_module("builtin:acme_fixture"))
+        self.assertIn("first ", message)
+        self.assertNotIn("second line", message)
+        self.assertLess(len(message), 700)
+
     def test_the_record_rows_that_count_are_the_ones_inside_the_install_and_outside_the_dist_info(self):
         root = self.site(("acme_dlt", "1", {"acme_fixture": "acme_mod:fixture"}, {"acme_mod": SOURCE}))
-        dist = dlt_sync.installed_distributions()["acme-dlt"]
+        dist = next(copy.dist for copy in dlt_sync.installed_copies() if copy.key == "acme-dlt")
         self.assertEqual([path for path, _ in dlt_sync.record_rows(dist)], ["acme_mod.py"])
         self.assertTrue((root / "acme_dlt-1.dist-info" / "RECORD").is_file())
 
