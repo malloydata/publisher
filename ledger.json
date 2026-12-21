@@ -29,17 +29,24 @@
       "id": "plan-part4-template",
       "dependsOn": [],
       "inputs": {
-        "text": "Plan edit PR into main: Part 4 rewritten with TEMPLATE-plan.md's columns, finished/moved rows marked so plan-check skips them, Part 16 step cells made step ids; reviewed by the maintainer (a plan edit is reviewed, release-process.md 'The ledger')"
+        "text": "Plan edit PR into main: Part 4 rewritten with TEMPLATE-plan.md's columns, finished/moved rows marked so plan-check skips them, Part 16 step cells made step ids; reviewed by the maintainer (a plan edit is reviewed, release-process.md 'The ledger')",
+        "blockedBy": [
+          "awaiting maintainer review of PR #2990"
+        ]
       },
       "doneCheck": "plan edit merged to main; plan-check.mjs docs/plans/0.29.0-plan.md exits 0 or 1 (parses); --generate dry run reviewed; then --generate --apply run by the coordinator",
-      "status": "claimed",
-      "claimedBy": "agent-0290-plan-part4-template",
-      "leaseUntil": "2026-12-21T19:35:45.829Z",
-      "outputs": {},
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 2990,
+        "commit": "c54ef5e7c9923db5d02ad94d81d8282fa8a16503"
+      },
       "evidence": [
         {
           "note": "2026-12-21: ledger initialized by hand in plan-check --generate shape (pr-<order> ids, blocked rows) because plan-check.mjs exits 2 on this plan: Part 4 lacks the template columns. A later --generate --apply refreshes the unstarted rows and opens their issues."
-        }
+        },
+        "plan-check docs/plans/0.29.0-plan.md at c54ef5e7c9: exit 1 (parses; was exit 2), 24 PR rows, 14 ready to start, 0 ready to land; --generate dry run against release-state/0290 exit 0, adds s1b/s1c/s1d/s10-s14, unblocks 14 rows, removes nothing; https://github.com/malloydata/publisher/pull/2990"
       ]
     },
     {
