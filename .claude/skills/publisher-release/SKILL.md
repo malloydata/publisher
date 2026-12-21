@@ -135,11 +135,14 @@ a failure.
 ## Merge a PR
 
 Merge with `node scripts/release/merge-when-green.mjs [--dry-run] <pr>...`, not `gh pr merge` by hand.
-It pins the head, waits for the required checks, and refuses a PR that touches a
+It pins the head, waits for any queued or running run of a workflow that reports a required check,
+then for every check the base branch's rules require (passed or skipped), retries through GitHub
+outages, exits 2 naming what is still pending after `--wait-timeout` minutes (default 90), and refuses a PR that touches a
 `.github/CODEOWNERS` path until the code owner approved the pinned head (an approving review on that
-commit, or an owner comment starting `Maintainer review` containing `approved at head <first 10 of
-the sha>`). It merges with `--squash --admin --match-head-commit`, so a push after pinning is
-refused. It exits 1 if any PR was held. It does nothing about labels or releases.
+commit, or an owner comment whose first line is exactly `Maintainer review (YYYY-MM-DD): approved at
+head <first 10 of the sha>`). It merges with `--squash --admin --match-head-commit`, so a push after pinning is
+refused. It exits 1 if any PR was held, a failed required check included: it never reruns one, so
+record a flake on its `ci:flake` issue first. It does nothing about labels or releases.
 
 ## Check your work
 
