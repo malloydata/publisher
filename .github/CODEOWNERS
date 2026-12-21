@@ -1,8 +1,9 @@
 # CODEOWNERS: the maintainer reviews every change to the annotation surface and the API surface.
 #
 # Rule (maintainer, 2026-12-20): nobody adds or changes the annotation surface or the API surface
-# without the maintainer's review. These two lists are the whole file; nothing else is owned, so
-# other PRs are unaffected when "require code owner review" is on in the ruleset.
+# without the maintainer's review. These two lists, this file and the process-decision record are
+# the whole file; nothing else is owned, so other PRs are unaffected when "require code owner
+# review" is on in the ruleset.
 #
 # Keep this list in step with the surfaces: when a reader, a route registry, a spec or a doc that
 # defines one of them moves or is added, update the pattern in the same PR. The last matching
@@ -12,6 +13,10 @@
 
 # The ownership list itself
 /.github/CODEOWNERS                                                    @kylenesbit
+
+# The process-decision record: its exceptions log lets a release branch land on the maintainer's
+# own approval (scripts/release/merge-when-green.mjs), so no row goes in unreviewed.
+/docs/process-decisions.md                                             @kylenesbit
 
 # --- Annotation surface: the route registry, the readers, placement and near-miss checks ---
 /packages/server/src/service/core/annotations/                         @kylenesbit

@@ -1,0 +1,100 @@
+<!--
+Copyright (c) Credible Data Inc.
+SPDX-License-Identifier: MIT
+-->
+
+# Process decisions
+
+The record of changes to [the release process](release-process.md): each one accepted or declined,
+why, and the evidence that would reopen it, so a decision is not argued again without new evidence.
+The [process review](release-process.md#process-review) adds to it after every significant release.
+Below them is the log of exceptions the process allows only on the record.
+
+## Decision log
+
+One line per decision, newest first. The tables below carry the reasons and what would reopen the
+larger ones.
+
+- 2026-12-20: the factory gate's own files are security paths (24-hour default).
+- 2026-12-20: New nightly automation paused; the nightly cross-platform run ships off behind
+  NIGHTLY_CROSS_PLATFORM.
+- 2026-12-20: The security-path list is confirmed by the maintainer (81 paths, in
+  `scripts/release/security-paths.mjs`); a drift spec fails an entry that names nothing in the
+  tree. Additions follow the 24-hour default rule.
+- 2026-12-20, optimization 4: reversible process decisions (repo scripts, CI thresholds, review or
+  process docs; one revert undoes them; no published package, API, annotation, stored state,
+  secret or permission) take their recommended default after 24 hours unanswered, logged as
+  "default taken (<date>)"; everything else waits for an answer. Every pending decision goes into
+  one numbered daily digest, answerable with "all recommended" or by number.
+- 2026-12-20, optimization 12: the weekly standing reviews rotate by area, one a week (governance;
+  materialization and extracts; the MCP and REST surface; storage and migrations; Console and SDK;
+  CI and the release scripts), each reading only its area's files changed since its last review
+  plus the open gaps list, as one batch job; the security paths are reviewed every week
+  (`standing-review.mjs`).
+- 2026-12-20, optimization 11: from 0.29.0 the release loop is driven by scripts and the ledger (watchers, merge-when-green, landing-report, ledger claim and record) with a Sonnet 5.5 coordinator that claims the next ready step and dispatches the agent it names. Exceptions go to an Opus agent or the maintainer: a red run past its window, a verdict of 'Needs eyes on the code' or 'Do not merge', a flagged section, or any decision. It starts once #2912, #2909 and #2928 merge.
+- 2026-12-20, optimization 7: the reviewer's local checks are derived from the diff (drift,
+  typecheck and lint always; the specs it touches; each changed module's own spec; the specs
+  importing a changed module, one hop out). `review-tier.mjs --run` runs them and writes the result
+  block the marker carries; the merge check derives the list again at the pinned sha and refuses a
+  block that differs or records a failure. A low-tier PR merges on the block alone.
+- 2026-12-20, optimization 6: branch CI is coalesced: one run per tip covers every merge since the
+  last run, a running run is never cancelled, and every merge is covered by a run. On red the
+  watcher bisects the covered merges (the one touching the failing spec first, then oldest first)
+  and starts the fix-forward window only once the culprit is named.
+- 2026-12-20, optimization 10: review depth is set from the diff: low (docs and tests: scripted
+  checks only), medium (code: a medium-effort review), high (security paths, annotation or API
+  surface, migrations, workflows: a high-effort review plus the security review). A deleted test,
+  a new skip or suppression, or an edited workflow moves a PR up one tier.
+- 2026-12-20: The one-patch-a-day rule is relaxed while the process settles; the 5-fix cap and the
+  gates still apply.
+- 2026-12-20: Flakes: a `ci:flake` issue before any rerun; 2 sightings in 7 days make it a patch fix.
+- 2026-12-20: Rollback safety: a reviewer checks every stored-state change for rollback safety, and
+  the upgrade gate also runs the previous release on the data the new one wrote (#2921), with a
+  `Rollback floor:` line where a change raises it.
+- 2026-12-20: Red first for `fix:` PRs: the reviewer runs the new test at the base and sees it fail
+  before reviewing the fix.
+- 2026-12-20: One shared verdict ladder for reviews, the landing report and the agents.
+- 2026-12-20: One batch rule: a human reads only the flagged sections, once, at release; a patch
+  with nothing flagged releases without a read.
+- 2026-12-20, improvement 14: the mechanical agents (watchers, rebases, ledger steps, doc moves)
+  run on Sonnet 5.5; code, review and design stay on Opus.
+- 2026-12-20, improvement 5: `main` is merged into each open release branch after each patch; the
+  forward merge is reviewed only for its conflict resolutions.
+- 2026-12-20, improvement 4: the landing report is generated, with its flagged section first and
+  exit 3 when anything is flagged.
+- 2026-12-20, improvement 3: a 30-minute fix-forward window on a red release branch, then an
+  automatic revert of the breaking merge and a reopen of its PR.
+- 2026-12-20, improvement 2: macOS and Windows run on OS-sensitive merges, plus a nightly run and
+  the Windows hazard lint in the drift tier.
+- 2026-12-20, improvement 1: migration numbers are assigned when a PR merges into the release
+  branch, not when it is written.
+- 2026-12-20: Working rules: cancel CI that is doomed; wait while runs are queued; approve only
+  green heads; one PR turns `main` green; read head shas from GitHub; no checkouts in the
+  maintainer's own checkout; the merge script checks the review record; resume agents rather than
+  start new ones; tag each agent run with its PR; and `ledger.mjs except` records an exception.
+- 2026-12-20: Release branches with agent-only merges and no per-PR CI: a PR merges on `DCO` and the
+  reviewer's marker with its local checks.
+
+## Accepted
+
+| Date       | Decision                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | Why                                                                                                                                                                                                                      | Reopen if                                                                                                                                              |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 2026-12-20 | Release branches replace the merge train from 0.29.0. A minor's PRs squash-merge into `release/<minor>` with one independent agent review, and no human approval; `main` is merged forward after each patch.                                                                                                                                                                                                                                                                          | The train needed a human approval per PR to reach `main`, which made the maintainer the bottleneck, and a maintainer-run replay at release. Conflicts are cheap for agents to resolve in forward merges.                 | Forward merges cost more than a day of agent time in a minor, or a release branch's landing conflicts with `main`.                                     |
+| 2026-12-20 | A release branch lands on `main` as a merge commit, through the admin bypass of `main`'s squash merge queue: one admin action per minor. The branch is kept afterwards.                                                                                                                                                                                                                                                                                                               | Each PR's identity (its title, number and independently revertable diff) must survive landing, and bisect must reach it. A squash of the branch would lose all three.                                                    | GitHub's merge queue gains a merge-commit landing for one PR, or a landing's merge commit breaks a release tool that reads `main`'s first-parent line. |
+| 2026-12-20 | No per-PR human review on a release branch, security paths included. Instead: CodeQL and Trivy on every push to `release/**`, green at the tip before landing; a required agent security review, by marker, on any PR touching `SECURITY_PATHS`; and the surface report's security-path section, first and PR by PR, read at the release review.                                                                                                                                      | A per-PR human gate on security paths would keep the bottleneck for the PRs that touch the most-reviewed code anyway; the release review still reads every such change.                                                  | A security-relevant defect merges to a release branch past the agent security review and is found only at the release review or later.                 |
+| 2026-12-20 | No CI on a PR into a release branch. It merges on `DCO`, the independent reviewer's verdict and the reviewer's own clean local run (drift, typecheck, lint, targeted specs) at the head, in one marker. CI runs on each push to the branch, never cancelled; a watcher finds the breaking merge, holds merges, gives a fix 30 minutes, then reverts it and reopens its PR; 3 hours red stops for the maintainer. The landing needs the tip green, nightly macOS and Windows included. | Per-PR CI spent most of the runners and waited hours per PR for checks the branch run repeats. The reviewer runs the local checks because every agent pushes as the maintainer, so an author's own run is self-reported. | A red branch costs more agent time than per-PR CI saved, or a break the local checks should have caught reaches the branch more than once a week.      |
+| 2026-12-20 | The landing PR's approver wrote no commit on the release branch. When no other eligible engineer can, the maintainer may approve, only with the independent agent review's summary on the PR, and the approval is logged below.                                                                                                                                                                                                                                                       | Agents push as the maintainer, so the maintainer approving is the author approving.                                                                                                                                      | A minor lands with no eligible non-author engineer twice in a row: the exception has become the rule.                                                  |
+
+## Declined
+
+| Date | Proposal | Why declined | Reopen if |
+| ---- | -------- | ------------ | --------- |
+
+## Exceptions log
+
+Each exception to the process, logged before it is used. `merge-when-green.mjs` reads this section
+on `main` and lands a release branch on the maintainer's own approval only when its PR is named
+here (`#<number>`), with the independent review's marker at the head.
+
+| Date | PR  | Exception | Why no other way | Evidence |
+| ---- | --- | --------- | ---------------- | -------- |

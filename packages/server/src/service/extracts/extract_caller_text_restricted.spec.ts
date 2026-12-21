@@ -88,7 +88,7 @@ beforeAll(async () => {
       ["duckdb", recording(duckdb)],
    ]);
    const url = pathToFileURL(path.join(tmp, "m.malloy")).toString();
-   const lines = MODEL.split("\n");
+   const lines = MODEL.split(/\r?\n/);
    const at = (line: number, name: string) => ({
       url,
       line,

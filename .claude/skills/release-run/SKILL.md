@@ -1,6 +1,6 @@
 ---
 name: release-run
-description: Coordinate a Publisher minor or patch release from its plan and ledger - read the release-state ledger, claim the next ready step with a lease, do it, record outputs and evidence, then stop or continue. Use when asked to run, resume or check on a release run, a merge train, or a release-state ledger. Not for writing release notes or changesets (publisher-release) or for triaging issues (patch-triage).
+description: Coordinate a Publisher minor or patch release from its plan and ledger - read the release-state ledger, claim the next ready step with a lease, do it, record outputs and evidence, then stop or continue. Use when asked to run, resume or check on a release run, a release branch, or a release-state ledger. Not for writing release notes or changesets (publisher-release) or for triaging issues (patch-triage).
 ---
 
 <!--
@@ -14,11 +14,14 @@ You are the coordinator of a release run. The process is
 [docs/release-process.md](../../../docs/release-process.md); read it first. The plan,
 `docs/plans/<minor>-plan.md`, is your brief. The ledger on the `release-state/<minor>` branch
 (`release-state/<version>` for a patch) is your memory. Nothing else carries over between runs.
-Branch names write the version without dots: `train/0290` and `release-state/0290` for 0.29.0.
+A minor builds on `release/<major>.<minor>` (`release/0.29` for 0.29.0); its ledger branch writes the
+version without dots, `release-state/0290`.
 
 **Model:** Opus 5.5. The watchers, gate checks and replay it relies on are scripts, with no model.
 Delegate CI-failure triage, docs conflicts and PR descriptions to Sonnet 5.5, and reviews to
 `pr-review`, which sets their tier.
+
+2026-12-20, optimization 11: from 0.29.0 the release loop is driven by scripts and the ledger (watchers, merge-when-green, landing-report, ledger claim and record) with a Sonnet 5.5 coordinator that claims the next ready step and dispatches the agent it names. Exceptions go to an Opus agent or the maintainer: a red run past its window, a verdict of 'Needs eyes on the code' or 'Do not merge', a flagged section, or any decision. It starts once #2912, #2909 and #2928 merge.
 
 ## Every run
 
@@ -164,57 +167,98 @@ Its files and lease are set in the process doc's
   off `main`'s line since the last release or without the three gate marks). Later merges ride the
   next patch or minor.
 - A minor's ledger has the same step shape. At the top level it has `plan` naming
-  `docs/plans/<minor>-plan.md`, CI-minute and concurrent-agent caps, and a train
-  (`"train": { "branch": "train/0290", "boarded": [] }`) in place of `previous` and `patchGates`.
+  `docs/plans/<minor>-plan.md` and CI-minute and concurrent-agent caps, in place of `previous` and
+  `patchGates`. Its `train` field belongs to the retired merge train (0.28.0) and is left out from
+  0.29.0; the release branch is named by the plan.
 
 ## Decide, ask, never
 
 Finish everything you can before you ask anything.
 
 - **Decide and log** (in the step's evidence): anything reversible inside one PR: names, wording,
-  test fixes, refactors, conflict resolutions, CI flakes.
+  test fixes, refactors, conflict resolutions, CI flakes. A flake is diagnosed before a rerun:
+  open or update a `ci:flake` issue with the run link, the failing test and the error excerpt; a
+  second sighting appends its link; two within 7 days make it a patch fix, owned by the test's
+  owner. A run that failed while `main` or the branch was red is rerun with a link to the fix
+  instead (docs/release-process.md, "Flakes are diagnosed before a rerun").
 - **Ask:** public behavior, public API shape, a removal, a security property, a consumer contract, or
   a reached cap. Mark the step `blocked` with the question and your recommended answer. A question
   blocks only its own PR; keep the other lanes moving.
-- **Never:** admin actions, cloud permissions, repository settings, merges to `main`, a minor's
-  replay, setting or lifting `hold-release` for a minor, anything published in a person's name.
-  Never approve or dispatch a consumer's production deploy or rollback.
-- **The exception:** a patch fix PR may be merged to `main` by the agent, under the rule in the
-  `patch-triage` skill. A minor's PRs reach `main` only through the maintainer's
-  `train.mjs replay --execute`, run with the maintainer's own credentials.
+- **Never:** admin actions, cloud permissions, repository settings, merges to `main`, a release
+  branch's landing, setting or lifting `hold-release` for a minor, posting a review marker for a
+  review you did not receive from a fresh reviewer, anything published in a person's name. Never
+  approve or dispatch a consumer's production deploy or rollback.
+- **The exceptions:** a patch fix PR may be merged to `main` by the agent, under the rule in the
+  `patch-triage` skill. A minor's PRs, and forward merges of `main`, are merged into the release
+  branch by the agent with `merge-when-green.mjs`. A minor reaches `main` only by its landing PR,
+  approved as the process doc's section 3 says and merged with the maintainer's credentials.
 
-**How to ask.** Collect open questions into one digest on the tracking issue, each with a recommended
-answer. Post it once a day, or when every lane is blocked. Write each answer back into the plan
-(Decisions) and the ledger, so nothing is asked twice.
+**How to ask.** Collect every pending decision into one daily digest on the tracking issue:
+numbered, each with its options and a recommendation, answerable with "all recommended" or by
+number. Post it once a day, or when every lane is blocked. A reversible process decision (a change
+to repo scripts, CI thresholds, or review or process docs that one revert undoes, touching no
+published package, API, annotation, stored state, secret or permission) unanswered 24 hours after
+it was asked takes its recommended default: apply it, and log it as "default taken (<date>)"; the
+maintainer can overturn it at any time. Everything else waits for an answer
+(docs/release-process.md, "Decisions"). Write each answer back into the plan (Decisions) and the
+ledger, so nothing is asked twice.
 
-## Train steps
+**The weekly standing review.** One area a week, in rotation:
+`node scripts/release/standing-review.mjs --next` prints the area's files changed since its last
+review and the security paths changed since theirs (read every week). Run it as one batch review
+job over those files and the open gaps list, then record it with `--record <area> <sha>` and
+`--record security <sha>` in the review's PR (docs/release-process.md, "Standing reviews").
 
-- Board a ready PR with `train.mjs add <pr>`. Resolve conflicts then; `git rerere` records them.
-  Code fixes go to the PR and its review, never onto the train.
-- A fix to a boarded PR: pushed to that PR, delta review, board again.
-- A patch lands on `main`: merge `main` into the train once.
-- Checkpoints: the heavy tier on the train tip daily if it changed, after a PR touching processes,
-  file paths, storage or locks boards, and once at release. On a failure, bisect over the boardings
-  since the last green checkpoint: `train.mjs bisect --test "<command>"` lists them, and with
-  `--execute` finds the first that fails. Take a PR off the train with `train.mjs drop <pr>`, which
-  rebuilds it onto `train/<v>-next`; that branch replaces the train once its CI is green.
-- Consumer tier: before release, at the last checkpoint, the downstream consumer runs its own checks
-  (its load test and plan-diff) against the train tip. Record the result as a ledger row; a break is
-  fixed on the train while the PR that caused it is still open.
+## Release branch steps
+
+- A ready PR into `release/<minor>` (it runs no CI): its independent review, with fixes until no
+  major finding remains, posted with
+  the result block of `review-tier.mjs <base>..<head> --run`,
+  `<!-- review: pass @<head sha> tier: <tier> checks: <check>=pass,... -->` (a low tier needs no review), the checks run
+  clean by the REVIEWER on a scratch worktree of that head (`pr-review`), never the author's own
+  run; and on a security path (`scripts/release/security-paths.mjs`)
+  a separate agent's security review (`security-review`) posted with
+  `<!-- security-review: pass @<head sha> -->`. Then `merge-when-green.mjs --base release/<minor> <pr>` squash-merges it.
+  Conflicts are resolved on the PR. Code fixes are PRs into the branch with their own review.
+- The branch watcher: from the cut until the landing, keep
+  `node scripts/release/branch-watch.mjs release/<minor> --act --worktree <scratch dir>` running in
+  the background. Branch CI is coalesced (every merge is covered by a run, not each by its own), so
+  on red the watcher bisects the merges the red run covered until it names the culprit, and
+  `merge-when-green.mjs` holds every PR but a forward merge or a `branch-fix` one meanwhile. Start a
+  fix agent once the culprit is named: it has 30 minutes from then to land a fix-forward PR
+  labelled `branch-fix`, with the usual review. After that (and after any push run still going on a
+  later commit) the watcher opens the revert as a `branch-fix` PR; merge it after its local checks,
+  and the watcher reopens the original PR once the branch is green, or closes the revert if a fix
+  turned it green first. It never reverts a red it cannot bound (a platform failure the earlier
+  merges never ran): it opens a `branch-fix` issue and exits 1, as at the 3-hour backstop; then ask
+  the maintainer (docs/release-process.md, "The branch watcher").
+- A patch lands on `main`: merge `main` forward into each open release branch, as a PR from `main`
+  (or a `forward/<minor>-<what>` branch when there are conflicts) merged with `merge-when-green.mjs --base release/<minor>`,
+  which makes it a merge commit. Its review covers the conflict resolutions only.
+- Heavy runs: `gh workflow run release-gates.yml --ref release/<minor>` and
+  `gh workflow run hammer-nightly.yml --ref release/<minor>` daily if the branch changed,
+  after a PR touching processes, file paths, storage or locks merges, and once at release. On a
+  failure, bisect the branch's first-parent squashes since the last green run (`git bisect
+start --first-parent <bad> <good>`) and revert the PR that broke it with a PR into the branch.
+- Consumer tier: before release, at the last heavy run, the downstream consumer runs its own checks
+  (its load test and plan-diff) against the release branch. Record the result as a ledger row; a
+  break is fixed on the branch while the PR that caused it is fresh.
 - The plan and the ledger are public: no deployment cell names, customer names or metric values.
   Link the consumer's private records by reference.
 - Release: prepare the plan-against-result report (scope delivered and deferred, every deviation,
   the decision log, and each PR that departed from the plan or touched public API, a removal, a
   security property or a consumer contract), the scripted checks (every consumer confirmation
   recorded, or listed as a hold on Credible's bump) and the combined text for the final review.
-  Then stop and hand the replay to the maintainer, who sets `hold-release` before the first replayed
-  merge (`replay --execute` refuses without it) and lifts it to cut the minor.
+  Open the landing PR (`release/<minor>` into `main`) after a last forward merge, and attach
+  `node scripts/release/surface-report.mjs <prevTag> origin/release/<minor>`. Then stop: the landing
+  needs the approval the process doc's section 3 describes, `hold-release` set first, and lifting
+  the hold cuts the minor.
 
 ## Cost rules
 
 - Never wait on CI. Start `scripts/release/watch-ci.mjs --pr <n>` in the background, and stop;
   its exit wakes you (4: the head moved, watch the new one).
-- No CI on train steps or ledger commits: `[skip ci]`. Windows and macOS run at checkpoints only.
+- No CI on ledger commits: `[skip ci]`. Windows and macOS run in heavy runs only.
 - Rerun failed jobs only. Quarantine a flaky test as the process doc's
   [Costs](../../../docs/release-process.md#costs) says.
 - Each PR: one full independent review, then delta reviews of its fixes, up to the cap in
