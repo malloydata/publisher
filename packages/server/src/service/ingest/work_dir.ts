@@ -169,7 +169,7 @@ async function ensureWorkDirs(): Promise<{
       fs.lstat(roots.host),
    ]);
    const uid = process.getuid?.();
-   // On a runner the owner of the first three is not Publisher's UID, so only their modes are held to account.
+   // On a runner the root and staging are not owned by Publisher's UID, so only their modes are held to account.
    const checks = [
       [root, rootStat, writableByOthers, "is writable by its group or others"],
       [

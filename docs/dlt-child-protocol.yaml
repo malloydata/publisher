@@ -31,7 +31,7 @@ info:
     `finished`, with an `outcome` of `done`, `failed` (with a `code`) or `cancelled`; a child that exits without one is lost.
 
     **Rules.**
-    - Both sides ignore unknown fields. The host refuses a line with no known `type`, malformed JSON, a `code` outside
+    - Both sides ignore unknown fields, but for the child's refusal of `sources` below. The host refuses a line with no known `type`, malformed JSON, a `code` outside
       `^[a-z][a-z0-9-]{0,63}$`, a `stream` the input did not name, and a `planned.cursor` or `planned.key`
       naming a column the stream's `type` does not declare, and a `planned` that is a merge without a key and a
       cursor, or a replace with other than one range.
@@ -57,7 +57,8 @@ info:
       (it takes none), fail `source-error`.
     - The child runs only a `builtin:<name>` source, which it finds in its own environment, and stages only under
       `staging.dir/out`. A `source` in any other form fails the run `config-rejected` naming `RunInput.source` (it is no
-      key's value), and so does a request that carries `sources`, which protocol 2 sent: a request the child does not take. `staging.dir` is the child's to write, and the host removes it: create every file and
+      key's value). A request that still carries `sources`, which protocol 2 sent, fails `source-error`, as any other
+      request the child does not take does. `staging.dir` is the child's to write, and the host removes it: create every file and
       directory group-writable (umask 002) so the host, in the child's group, can.
     - The host makes every (run, sync) directory of a run, `staging.dir` included, before it sends the run's first
       input, and never reuses a name that already exists: do not create entries in `staging` outside your own

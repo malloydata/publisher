@@ -1547,6 +1547,9 @@ class ChildTest(unittest.TestCase):
     def assert_plan_only(self, events, stderr):
         self.assertEqual(events[0], {"type": "started", "version": 3})
         self.assertIn("planned", types(events))
+        for event in events:
+            if event["type"] == "planned":
+                self.assertRegex(event["codeVersion"], r"^[0-9a-f]{64}$")
         self.assertEqual(events[-1], {"type": "finished", "outcome": "done"})
         self.assertEqual(stderr, "")
 

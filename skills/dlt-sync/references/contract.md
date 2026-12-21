@@ -4,7 +4,7 @@ The rules `scripts/dlt_sync.py` applies. They are the rules of Publisher's build
 
 ## Pins
 
-`dlt==1.33.0` and `pyarrow==26.0.1`, as in the script's header, with the built-in sources' own: `stripe==15.6.2`, `requests==2.34.2`, `openpyxl==3.1.5`, `defusedxml==0.7.1` and `pendulum==3.3.0`. Under another interpreter the script warns on a different version and refuses a pyarrow below 19, which has no JSON type. `uv run` reads the hashes from `scripts/dlt_sync.py.lock`, which ships with the skill. `requirements.lock.txt` is that lock's `uv export`, kept in the repository, not shipped, for the `-dlt` image (built, and not used by a sync run yet), where a source can import only what it holds (these pins and their dependencies); anything else fails as `ingest-source-error`. A test holds the two equal.
+`dlt==1.33.0` and `pyarrow==26.0.1`, as in the script's header, with the built-in sources' own: `stripe==15.6.2`, `requests==2.34.2`, `openpyxl==3.1.5`, `defusedxml==0.7.1` and `pendulum==3.3.0`. Under another interpreter the script warns on a different version and refuses a pyarrow below 19, which has no JSON type. `uv run` reads the hashes from `scripts/dlt_sync.py.lock`, which ships with the skill. `requirements.lock.txt` is that lock's `uv export`, kept in the repository, not shipped, for the `-dlt` image, where a source can import only what it holds (these pins and their dependencies); a built-in that imports anything else fails as `ingest-source-unavailable`. A test holds the two equal.
 
 ## The rules
 

@@ -541,7 +541,9 @@ release publishes it yet: there is no `ms2data/malloy-publisher:<version>-dlt` t
 covers only `:latest`. Publisher's transport to it is built, and no run of a sync starts a child through it yet. It is not Publisher: the plain image stays the parent, and the `-dlt`
 image is the child an [ingest](ingest-design.md) runs in. It holds Python, the pinned `dlt` and `pyarrow` and the
 dependencies of the [`dlt-sync` skill](../skills/dlt-sync/SKILL.md)'s `dlt_sync.py` (a hashed lock in a read-only virtual
-environment, so nothing installs at run time), and that script. A source
+environment, so nothing installs at run time), and that script with its built-in sources (`sources/`, `dlt_sync_support.py`)
+and the lock at `/opt/dlt/requirements.lock.txt`. The build runs `dlt_sync.py manifest`, so a built-in that does not load
+fails the build. A source
 of the operator's own is a package installed into an image built `FROM` this one, which registers it under the entry-point group `malloy_publisher.dlt_sources`; the lock holds what the image itself needs. The image sets no `ENV`.
 
 Its `CMD` is `/usr/local/bin/publisher-dlt-supervisor`, which listens on the abstract socket `@publisher-dlt-child` and runs

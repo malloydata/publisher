@@ -58,16 +58,15 @@ directory it cannot reach, both under `sync.workDir`. A staged object is claimed
 | -------------------------------------------- | -------------------------------------------------------- |
 | [`child_protocol.ts`](./child_protocol.ts)   | Request and event types, parsing, mapped codes, messages |
 | [`child_transport.ts`](./child_transport.ts) | Spawning the child, framing, cancel, `ChildRuns`         |
-| [`work_dir.ts`](./work_dir.ts)               | Run directories and staged-object claims         |
+| [`work_dir.ts`](./work_dir.ts)               | Run directories and staged-object claims                 |
 | [`dlt_relay.ts`](./dlt_relay.ts)             | The relay script; imports only `node:net`                |
 | `testdata/`                                  | Fake children the specs run                              |
 
 **Concurrency.** The `syncChild` lock (rank 48, `service/locks/`) is the only
 shared state.
 
-**Dependencies in:** `error_code`, `logger`, `path_safety`, `redaction`,
-`settings`, `test_seam`, `service/locks/`, `service/address/digest.ts`,
-`service/syncs/sync_names.ts`.
+**Dependencies in:** `error_code`, `logger`, `redaction`, `settings`,
+`test_seam`, `service/locks/`, `service/syncs/sync_names.ts`.
 
 ## Where to start reading
 

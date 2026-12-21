@@ -512,7 +512,7 @@ no run has a time limit.
 | Event `type` (names pending, [Decision 3](external-pipelines.md#7-open-decisions)) | Fields | Meaning |
 |---|---|---|
 | `started` | `version` | the version check: another version than the host's is `ingest-child-protocol-mismatch`, retryable |
-| `planned` | `stream`, `mode`, `cursor`, `key`, `ranges[{range, from, to}]` | the stream's plan, a pure function of the request |
+| `planned` | `stream`, `codeVersion`, `mode`, `cursor`, `key`, `ranges[{range, from, to}]` | the stream's plan, a pure function of the request and of `codeVersion`, the running source's code version (draft) |
 | `range_complete` | `stream`, `range`, `from`, `to`, `objects[{path, rows, bytes}]` | the range is staged as Parquet |
 | `stream_failed` | `stream`, `range`, `code` | the stream ends: `config-rejected`, `credential-rejected`, `source-error`, `stream-unknown`, `stream-too-large`, `staging-full`, `type-mismatch`, each mapped to its `ingest-*` code, an unknown one to `ingest-source-error`. The child's codes are a new family under [annotation rules §2](annotation-rules.md#2-casing), so kebab-case |
 | `finished` | `outcome`, `code` when the run can't go on, and `detail` for a manifest or key-name refusal | a cancel ends `{"type":"finished","outcome":"cancelled"}`; a child that ends without it, relay or direct, ends its own run's remaining syncs `ingest-child-lost` too, and nothing latches past the run. `detail` is the refusal's text, which names the key and never a value; the host redacts it and writes it to its debug log only |
