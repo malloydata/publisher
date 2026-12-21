@@ -87,7 +87,7 @@ interface Probe {
 
 const PROBES: Probe[] = [
    {
-      id: "persist-database",
+      id: "named-materialize-database",
       route: "#(materialize) name= (database tier, Postgres)",
       tier: "database",
       query: "run: pg_daily -> { select: order_date, total_amount; order_by: order_date asc }",

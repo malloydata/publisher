@@ -600,16 +600,19 @@ source: published is duckdb.sql("select 1 as id") extend {
                }
             }
             // A floor on the smaller run's time keeps a near-zero divisor from
-            // reading a millisecond of jitter as superlinear growth.
+            // reading a millisecond of jitter as superlinear growth. Each
+            // caller sizes `n` so its smaller run sits well above it (about
+            // 20 ms or more), so the floor never sets the ratio.
             return fastLarge / Math.max(fastSmall, 5);
          };
 
          it("refuses a body of many annotations in time linear in its size", async () => {
             // The request's annotation total refuses every size before this
-            // check reads it; 62,500 notes is already past the total.
+            // check reads it; 250,000 notes is already past the total, and
+            // large enough that the smaller run is well above the floor.
             const ratio = await growth(
                (n) => `${"# a\n".repeat(n)}${run}`,
-               62_500,
+               250_000,
                "add up to more than 65536",
             );
             expect(ratio).toBeLessThan(10);
@@ -625,7 +628,7 @@ source: published is duckdb.sql("select 1 as id") extend {
             // check reads it, so no tag is parsed however deep it goes.
             const ratio = await growth(
                (depth) =>
-                  `${`# ${"a{".repeat(depth)}${"}".repeat(depth)}\n`.repeat(500)}${run}`,
+                  `${`# ${"a{".repeat(depth)}${"}".repeat(depth)}\n`.repeat(2_000)}${run}`,
                675,
                "16 deep",
             );
