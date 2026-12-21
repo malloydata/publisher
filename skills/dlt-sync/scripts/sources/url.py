@@ -315,7 +315,7 @@ def _csv(path: Path, options: dict[str, Any], limits: Limits) -> Iterator[pa.Rec
     if _csv_width(path, skip, delimiter) > limits.maxColumns:
         raise StreamFailure("stream-too-large")
     read = pacsv.ReadOptions(block_size=READ_BLOCK, skip_rows=skip, autogenerate_column_names=not header, use_threads=False)
-    parse = pacsv.ParseOptions(delimiter=delimiter)
+    parse = pacsv.ParseOptions(delimiter=delimiter, newlines_in_values=True)  # else a read block ends at any raw newline, quoted or not
     try:
         names = _csv_names(path, read, parse)
         types = _csv_types(path, read, parse, names)

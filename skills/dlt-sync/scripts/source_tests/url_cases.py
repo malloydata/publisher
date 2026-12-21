@@ -630,6 +630,19 @@ class UrlSourceTests(Support):
         self.assertEqual(url._csv_width(path, 0, ","), 300)
         self.assertEqual(_read(path, "csv").num_columns, 300)
 
+    def test_a_quoted_line_break_that_crosses_a_read_block_stays_in_its_value(self):
+        monkeypatch = self.monkeypatch()
+        monkeypatch.setattr(url, "READ_BLOCK", 1024)
+        path = self.tmp_path() / "f.csv"
+        path.write_bytes(b'id,"v\nw"\n' + b"".join(b'%d,"x%d\ny,z"\n' % (i, i) for i in range(600)))
+        self.assertGreater(path.stat().st_size, 4 * 1024)
+        self.assertEqual(url._csv_width(path, 0, ","), 2)
+        table = _read(path, "csv")
+        self.assertEqual(table.num_rows, 600)
+        self.assertEqual(table.num_columns, 2)
+        self.assertEqual(table.schema.field(0).type, pa.int64())
+        self.assertEqual(table.column(1).to_pylist(), [f"x{i}\ny,z" for i in range(600)])
+
     def test_a_csv_with_a_value_that_is_not_utf8_is_unreadable(self):
         tmp_path = self.tmp_path()
         monkeypatch = self.monkeypatch()
