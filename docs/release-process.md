@@ -262,8 +262,8 @@ release (section 3).
    security path, and is held while the branch is red unless the PR is labelled `branch-fix`.
 6. **Watch the branch.** The agent building the minor keeps `branch-watch.mjs` running on it for as
    long as the branch is open ([the branch watcher](#the-branch-watcher)).
-7. **Run the heavy tier** on the release branch daily if it changed, after a PR touching processes,
-   file paths, storage or locks merges, and once at release:
+7. **Run the heavy tier** on the release branch after a PR touching processes, file paths, storage
+   or locks merges, and once at release, on the tip the landing will merge (no schedule starts it):
    `gh workflow run release-gates.yml --ref release/<minor>` and
    `gh workflow run hammer-nightly.yml --ref release/<minor>` (the hammer's scenario suite; the
    gates' upgrade check runs only its upgrade scenario).
@@ -371,16 +371,16 @@ describes, never on a release branch.
 
 ### What runs where
 
-| Tier     | What runs                                                           | When                                                                        | Rough cost                                           |
-| -------- | ------------------------------------------------------------------- | --------------------------------------------------------------------------- | ---------------------------------------------------- |
-| Quick    | Lint, typecheck, unit tests                                         | Each push to a draft PR                                                     | about 66 Linux minutes, about 24 minutes of waiting  |
-| PR       | Full Linux CI, path-filtered, and the security scans                | When a PR into `main` is ready, and each push after                         | about 237 Linux minutes                              |
-| Local    | Drift, typecheck, lint, targeted specs, by the independent reviewer | Each PR into a release branch, at the head it reviews                       | minutes on a dev box, no runner                      |
-| Branch   | Full Linux CI, Playwright and the security scans                    | Pushes to a release branch, coalesced: every merge covered, never cancelled | about 135 Linux minutes                              |
-| Nightly  | Windows and macOS                                                   | Nightly on each open release branch's tip, when it has no passing run       | about 150 Windows and macOS minutes                  |
-| Heavy    | Windows and macOS, the upgrade test, the hammer                     | Daily if changed, after a risky PR merges, at release                       | about 150 Windows and macOS minutes, plus the hammer |
-| Consumer | The consumer's load test and plan-diff against the release branch   | At the last heavy run before release                                        | about 20 minutes on a dev box                        |
-| Release  | The release gates on `main` after the landing                       | At release                                                                  | the gates' own run                                   |
+| Tier     | What runs                                                               | When                                                                        | Rough cost                                           |
+| -------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------- | ---------------------------------------------------- |
+| Quick    | Lint, typecheck, unit tests                                             | Each push to a draft PR                                                     | about 66 Linux minutes, about 24 minutes of waiting  |
+| PR       | Full Linux CI, path-filtered, and the security scans                    | When a PR into `main` is ready, and each push after                         | about 237 Linux minutes                              |
+| Local    | Drift, typecheck, lint, targeted specs, by the independent reviewer     | Each PR into a release branch, at the head it reviews                       | minutes on a dev box, no runner                      |
+| Branch   | Full Linux CI, Playwright and the security scans                        | Pushes to a release branch, coalesced: every merge covered, never cancelled | about 135 Linux minutes                              |
+| Nightly  | Windows and macOS                                                       | Nightly on each open release branch's tip, when it has no passing run       | about 150 Windows and macOS minutes                  |
+| Heavy    | Windows and macOS, the upgrade test, the hammer                         | After a risky PR merges, and at release (by hand)                           | about 150 Windows and macOS minutes, plus the hammer |
+| Consumer | The consumer's load test and plan-diff against the release branch       | At the last heavy run before release                                        | about 20 minutes on a dev box                        |
+| Release  | The release gates on the branch's tip, reused on `main` for the landing | At release                                                                  | the gates' own run                                   |
 
 `build.yml`, `app-playwright.yml` and the scans run nothing for a PR into `release/**`, and run on
 every push to `release/**`, coalesced: every merge is covered by a run, and a running run is never
@@ -388,8 +388,8 @@ cancelled by a newer push (cancelling a superseded run is for PRs and `main` onl
 suites (`store-migrations.yml`, `main-thread-regression.yml` and the like) still run on such a PR,
 and nothing waits on them. `cross-platform-nightly.yml` dispatches itself nightly on each open
 release branch's tip, once the repository variable `NIGHTLY_CROSS_PLATFORM` is `true`; it ships
-off while new nightly automation is paused, and until then the landing's platform run is
-dispatched by hand. `scripts/release/release-branch-ci.spec.ts` holds all of this. The
+off while new nightly automation is paused. The landing does not wait on it: it needs the release
+gates on the tip ([section 3](#3-release)). `scripts/release/release-branch-ci.spec.ts` holds all of this. The
 consumer tier: before release, the downstream consumer runs its own checks against the release
 branch, so a consumer break is found while the PR that caused it can still be fixed there.
 
@@ -513,10 +513,20 @@ Runners are shared by every PR, `main` and the gates, so CI spends them only on 
 ([.github/workflows/CONTEXT.md](../.github/workflows/CONTEXT.md#runner-load) has the mechanics):
 
 - **A superseded run on `main` is cancelled.** When `main` moves, the older commit's Linux suites,
-  connection tests and scans stop and the newer commit is tested. A started release-gate run is
-  never cancelled: it finishes and marks its commit, while a waiting one is replaced by the newer
-  push (a debounce, so not every commit is marked). The commit a patch's `gates-on-main` step names
-  is recorded only after its gates passed, so it keeps its three marks.
+  connection tests and scans stop and the newer commit is tested.
+- **The release gates run on release candidates only**, never on a push: a patch's candidate
+  commit, and a minor's release-branch tip and landing commit, each dispatched with
+  `gh workflow run release-gates.yml` ([section 3](#3-release), [the patch flow](#the-patch-flow)).
+  A started gate run is never
+  cancelled. So `main` gets no macOS, Windows, main-thread or upgrade run between candidates: a
+  platform break or an upgrade break that merges is found at the next candidate's gate run, not
+  at its merge. What covers the gap is the flagged patch PR's macOS and Windows run before it
+  merges ([#2939](https://github.com/malloydata/publisher/pull/2939), once merged), and on a
+  release branch its own CI and the heavy tier. Every push to `main` used to start one, at about 15,000 weighted runner minutes a day
+  with most finished runs red ([process-decisions.md](process-decisions.md)); instead, a flagged
+  patch PR runs macOS and Windows once before it merges
+  ([#2939](https://github.com/malloydata/publisher/pull/2939)), and a release branch runs them in
+  its own CI.
 - **A documentation-only change skips the suites.** Every required check still reports, so the PR
   can merge; a doc a spec reads (`CHECKED_DOCS` in `scripts/ci/docs-only.mjs`) and Markdown under
   `skills/`, `packages/` or `examples/` are not documentation-only and run everything.
@@ -572,10 +582,12 @@ once, as the review of the PR that lands it on `main`.
    each PR that departed from the plan or touched public API, a removal, a security property or a
    consumer contract, so the review is spent there.
 4. **Scripted checks.** The branch is green at its tip: every check of the tip's push run, the
-   security scans, and the nightly `Cross Platform Tests / Platform: (macOS, Windows)` passed on
-   that commit (after the last sync merge, dispatch it:
-   `gh workflow run cross-platform-nightly.yml --ref release/<minor>`). `merge-when-green.mjs`
-   refuses the landing otherwise. The last heavy run is green on the branch's head. Every breaking
+   security scans, and the release gates (`Gate (macOS, Windows)`, `Gate (main thread)` and
+   `Gate (upgrade)`, `GATE_CHECKS` in `merge-when-green.mjs`) passed on that commit (after the last
+   sync merge, dispatch them: `gh workflow run release-gates.yml --ref release/<minor>`).
+   `merge-when-green.mjs` refuses the landing otherwise. That run is the release's gate run: off
+   `main` it posts no marks, but it records its result, and the landing commit, which has the tip's
+   tree, is marked from it. The last heavy run is green on the branch's head. Every breaking
    changeset has an upgrade row. Every register entry due is removed. Every consumer confirmation is
    recorded, or listed as a hold on Credible's bump.
 5. **The approval.** The landing PR is approved at its head by an engineer who wrote no commit on the
@@ -595,8 +607,13 @@ once, as the review of the PR that lands it on `main`.
    script), so each PR's squash keeps its title, number and revertable diff on `main`, and bisect
    reaches it. That is the one admin action of the minor: `main`'s ruleset merges through a squash
    merge queue, which the admin flag bypasses on purpose, since the queue would squash the whole
-   minor into one commit. The release gates run on `main`'s new head; the maintainer lifts the hold
-   and dispatches the release with `-f commit=<the landing's sha>` to cut the minor. The release branch is kept afterwards (its ruleset forbids deleting it).
+   minor into one commit. Then dispatch the release gates on the landing merge commit:
+   `gh workflow run release-gates.yml --ref main -f commit=<merge sha>`. It has the tip's tree, so
+   the run reuses the tip's gate run and marks the commit in minutes, running no suite again
+   (`gate-reuse.mjs`); a gate whose tip result cannot be reused (the upgrade gate, when npm's
+   `latest` moved since) runs again. Once the three marks pass, the maintainer lifts the hold and
+   dispatches the release with `-f commit=<the landing's sha>` to cut the minor. The release branch
+   is kept afterwards (its ruleset forbids deleting it).
 
 **The landing report.** `node scripts/release/landing-report.mjs <minor or patch>` builds the landing PR's
 body for `release/<minor>` into `main` from GitHub and git; `--patch <version> <prev-tag>..<commit>`
@@ -751,17 +768,20 @@ once, labels the issue `needs-info`, and closes it after 14 days without a reply
    confirmed), its CI is green, and
    its changeset is a patch. Patches merge one PR at a time. If a minor's release branch is open,
    `main` is synced into it after the patch releases (section 2).
-4. **Announce, then release.** Once the gates pass on `main`, the agent records the gated commit's
-   full sha in the ledger, as the `outputs.commit` of its `gates-on-main` step. A patch releases when
-   its gates are green on the pinned commit, the maintainer read is recorded, and the release is
-   announced on #2227. Then a repository admin lifts `hold-release` and dispatches `release.yml` with
-   `task=release` and `commit=<that sha>`, with no waiting window; the hold goes back on as soon as
-   the release is confirmed. `release.yml` has no schedule, so nothing releases without that
-   dispatch. The plan refuses a commit that is not on `main`'s first-parent line since the last
-   release, or that lacks the three gate marks (unless `skip_gates`); a dispatch while `hold-release`
-   is set, or while an older tagged release is unfinished, fails rather than releasing something
-   else. The patch's notes and version count only the changes up to that commit, and a later merge
-   waits for the next patch or minor. Before the maintainer's read, the agent runs
+4. **Announce, then release.** The agent dispatches the release gates on the candidate commit, the
+   last fix's squash on `main`:
+   `gh workflow run release-gates.yml --ref main -f commit=<full sha>`. No push starts them. Once
+   its three marks pass, the agent records that commit's full sha in the ledger, as the
+   `outputs.commit` of its `gates-on-main` step. A patch releases when its gates are green on the
+   pinned commit, the maintainer read is recorded, and the release is announced on #2227. Then a
+   repository admin lifts `hold-release` and dispatches `release.yml` with `task=release` and
+   `commit=<that sha>`, with no waiting window; the hold goes back on as soon as the release is
+   confirmed. `release.yml` has no schedule, so nothing releases without that dispatch. The plan
+   refuses a commit that is not on `main`'s first-parent line since the last release, or that lacks
+   the three gate marks (unless `skip_gates`); a dispatch while `hold-release` is set, or while an
+   older tagged release is unfinished, fails rather than releasing something else. The patch's
+   notes and version count only the changes up to that commit, and a later merge waits for the
+   next patch or minor. Before the maintainer's read, the agent runs
    `node scripts/release/landing-report.mjs --patch <version> <prev-tag>..<sha>` on that commit and
    posts its output on the "Next release" issue. Exit 1 means a gap to close first; exit 3 lists
    what is flagged for the read to cover; exit 0 means nothing is flagged. The read is recorded

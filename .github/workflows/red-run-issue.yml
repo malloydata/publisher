@@ -40,7 +40,6 @@ on:
       - hammer-nightly
       - Image Scan
       - nightly
-      - Release gates catch-up
       - Security Scan
       - Warehouse Conformance
     types: [completed]

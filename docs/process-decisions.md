@@ -58,6 +58,12 @@ larger ones.
   (`task=release`, `commit=`). A red scheduled or `main` run opens or updates (or reopens) one
   `ci:red-run` issue per workflow, labelled `triage`, and its next green run closes it
   (`red-run-issue.yml`; workflow review P7 and P9).
+- 2026-12-21: The release gates (`release-gates.yml`) run on release candidates only, never on a
+  push to `main`: a patch's `gates-on-main` commit, dispatched with `-f commit=<sha>`, and a minor's
+  release-branch tip before the landing, whose run the landing merge commit reuses by tree.
+  `release-gates-catchup.yml` is retired. Per-push gates cost about 15,000 weighted runner minutes a
+  day and 64% of finished runs were red; flagged patch PRs run macOS and Windows before merge
+  (#2939) and release branches run them in branch CI.
 - 2026-12-20: the factory gate's own files are security paths (24-hour default).
 - 2026-12-20: New nightly automation paused; the nightly cross-platform run ships off behind
   NIGHTLY_CROSS_PLATFORM.

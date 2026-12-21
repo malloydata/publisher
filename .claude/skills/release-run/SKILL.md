@@ -171,11 +171,17 @@ Its files and lease are set in the process doc's
   two-business-hour announcement window:
   `{ "rule": "...", "why": "...", "approvedBy": "maintainer", "date": "2026-12-20" }`. It is
   present only when a rule was waived, and `SUMMARY.md` lists it.
-- A patch ledger's `gates-on-main` step records the commit the gates passed on, as
-  `"outputs": { "commit": "<full sha>" }` (`ledger.mjs validate` refuses a done one without a
-  commit of at least 10 characters), and its `release` step depends on it. The release is that
-  commit, not the newest marked one. A patch releases when its gates are green on the pinned commit, the maintainer read is recorded, and the release is announced on #2227. Then a repository admin lifts `hold-release` and dispatches `release.yml` with `task=release` and `commit=<that sha>`, with no waiting window; the hold goes back on as soon as the release is confirmed. `release.yml` has no schedule, so nothing releases without that dispatch. The plan refuses a commit off `main`'s line since the
-  last release or without the three gate marks. Later merges ride the next patch or minor.
+- A patch ledger's `gates-on-main` step dispatches the gates on the candidate,
+  `gh workflow run release-gates.yml --ref main -f commit=<full sha>` (no push to `main` starts
+  them), and records the commit they passed on, as `"outputs": { "commit": "<full sha>" }`
+  (`ledger.mjs validate` refuses a done one without a commit of at least 10 characters); its
+  `release` step depends on it. The release is that commit, not the newest marked one. A patch
+  releases when its gates are green on the pinned commit, the maintainer read is recorded, and the
+  release is announced on #2227. Then a repository admin lifts `hold-release` and dispatches
+  `release.yml` with `task=release` and `commit=<that sha>`, with no waiting window; the hold goes
+  back on as soon as the release is confirmed. `release.yml` has no schedule, so nothing releases
+  without that dispatch. The plan refuses a commit off `main`'s line since the last release or
+  without the three gate marks. Later merges ride the next patch or minor.
 - Before the maintainer's read of a patch, `landing-report.mjs --patch <version> <prev-tag>..<sha>`
   runs on the pinned commit: exit 1 lists gaps to close, exit 3 what the read covers, exit 0 that
   nothing is flagged. Record its output link in the `gates-on-main` step's evidence.
@@ -291,8 +297,8 @@ landing report and open the landing PR while the gates run on the final tip.
   (`git merge-tree` of its parents): none carries no tier; any is tiered, security-reviewed on a
   security path, and held on a red branch unless labelled `branch-fix`.
 - Heavy runs: `gh workflow run release-gates.yml --ref release/<minor>` and
-  `gh workflow run hammer-nightly.yml --ref release/<minor>` daily if the branch changed,
-  after a PR touching processes, file paths, storage or locks merges, and once at release. On a
+  `gh workflow run hammer-nightly.yml --ref release/<minor>` after a PR touching processes, file
+  paths, storage or locks merges, and once at release on the tip the landing will merge. On a
   failure, bisect the branch's first-parent squashes since the last green run (`git bisect
 start --first-parent <bad> <good>`) and revert the PR that broke it with a PR into the branch.
 - Consumer tier: before release, at the last heavy run, the downstream consumer runs its own checks
@@ -305,9 +311,13 @@ start --first-parent <bad> <good>`) and revert the PR that broke it with a PR in
   security property or a consumer contract), the scripted checks (every consumer confirmation
   recorded, or listed as a hold on Credible's bump) and the combined text for the final review.
   Open the landing PR (`release/<minor>` into `main`) after a last sync merge, and attach
-  `node scripts/release/surface-report.mjs <prevTag> origin/release/<minor>`. Then stop: the landing
-  needs the approval the process doc's section 3 describes, `hold-release` set first, and lifting
-  the hold cuts the minor.
+  `node scripts/release/surface-report.mjs <prevTag> origin/release/<minor>`. Dispatch the gates on
+  the branch's tip after that sync merge
+  (`gh workflow run release-gates.yml --ref release/<minor>`): `merge-when-green.mjs` refuses the
+  landing until they pass there. Then stop: the landing needs the approval the process doc's
+  section 3 describes, `hold-release` set first. After it lands, dispatch the gates on the merge
+  commit (`gh workflow run release-gates.yml --ref main -f commit=<merge sha>`), which reuses the
+  tip's run by tree; lifting the hold once its marks pass cuts the minor.
 
 ## Cost rules
 
