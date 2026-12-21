@@ -52,6 +52,12 @@ changes the module layout follows four rules:
    confirm each reaches commits from before the move. An edit large enough to break git's rename
    detection breaks this, which is one more reason to keep edits out of the moves commit.
 
+Each code directory under `service/` (the domain modules of §1, principle 1) has a README in the shape
+of [module-readme-template.md](module-readme-template.md): Purpose, Interface, Domain model,
+Architecture, Where to start reading. Its Interface names the module's public files, which
+`src/module_readme.spec.ts` checks against `module_public.mjs`, so a move that changes a surface
+changes the README with it.
+
 ---
 
 ## 1. Principles

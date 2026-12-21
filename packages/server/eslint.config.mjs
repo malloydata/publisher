@@ -304,7 +304,7 @@ const SD_ENVIRONMENT_DIR = /^service\/environment\//;
 const SD_VERSION_SLOT = "service/environment/version_slot.ts";
 const SD_ENVIRONMENT_DIR_INDEX = "service/environment";
 // What a file outside service/environment/ may import from it.
-const SD_ENVIRONMENT_PUBLIC = new Set([
+export const SD_ENVIRONMENT_PUBLIC = new Set([
    SD_ENVIRONMENT_DIR_INDEX,
    "service/environment/environment",
    "service/environment/package_node",

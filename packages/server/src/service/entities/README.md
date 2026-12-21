@@ -23,7 +23,9 @@ never re-derived here.
 
 ## Interface
 
-Declared public files ([`module_public.mjs`](../../../module_public.mjs)):
+**Public files:** `extract.ts`, `plan.ts` and `to_api.ts`.
+
+Each, as [`module_public.mjs`](../../../module_public.mjs) declares it:
 
 - [`plan.ts`](./plan.ts): `planModelFileEntities` and `ModelEntitiesPlan`.
   Called by `service/package/load/package_load_worker.ts`; the plan type

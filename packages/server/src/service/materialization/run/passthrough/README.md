@@ -22,6 +22,9 @@ The contract is
 
 ## Interface
 
+**Public files:** none; outside code enters through the parent module's public
+files.
+
 These files are read by [`../passthrough_build.ts`](../passthrough_build.ts)
 alone, which assembles them into `PASSTHROUGH_BUILDS`. Its
 `passthroughBuildOf` is called by the build session.
