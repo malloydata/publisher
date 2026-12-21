@@ -157,6 +157,8 @@ type Fixture = {
   mergedHead?: string;
   /** This many gh calls fail with a DNS error before any answers. */
   outage?: number;
+  /** Like outage, but the read of the rules still answers: an outage inside one PR's decision. */
+  decisionOutage?: number;
   /** The merge call answers 502, and the merge lands anyway. */
   mergeLost?: boolean;
   headRef?: string;
@@ -192,6 +194,10 @@ function fakeGh(fx: Fixture, headSequence?: string[]) {
     const out = (v: unknown) => ({ status: 0, stdout: JSON.stringify(v), stderr: "" });
     if (fx.outage) {
       fx.outage--;
+      return { status: 1, stdout: "", stderr: "error connecting to api.github.com: dial tcp: lookup api.github.com: ENOTFOUND" };
+    }
+    if (fx.decisionOutage && !(args[0] === "api" && args[2]?.includes("/rules/branches/"))) {
+      fx.decisionOutage--;
       return { status: 1, stdout: "", stderr: "error connecting to api.github.com: dial tcp: lookup api.github.com: ENOTFOUND" };
     }
     const tsv = (rows: string[][]) => ({ status: 0, stdout: rows.map((r) => r.join("\t")).join("\n"), stderr: "" });
@@ -418,6 +424,21 @@ describe("2. every context the ruleset requires, by name", () => {
     expect(r.lines).toContain("required checks pending: Typecheck (not reported)");
     expect(r.result.merged).toEqual([7]);
   });
+  it("reads the rules again each round, so a check required mid-wait that fails is not merged past", async () => {
+    const r = await run(
+      { checks: [{ name: "ci", bucket: "pending" }], files: ["README.md"], required: ["ci"] },
+      {
+        afterSleep: (fx) => {
+          fx.required = ["ci", "Typecheck"];
+          fx.checks = [...pass, { name: "Typecheck", bucket: "fail", startedAt: "2026-12-20T11:00:00Z" }];
+        },
+      },
+    );
+    expect(r.merges).toEqual([]);
+    expect(r.result).toMatchObject({ merged: [], held: [7] });
+    expect(r.lines).toContain("required check failed: Typecheck");
+    expect(r.calls.filter((c) => c[0] === "api" && c[2]?.includes("/rules/branches/")).length).toBe(2);
+  });
 });
 
 describe("3. queued and running workflow runs", () => {
@@ -487,7 +508,7 @@ describe("4. network outages", () => {
     const r = await run(fx, {
       afterSleep: (f) => {
         round++;
-        if (round === 1) f.outage = 1;
+        if (round === 1) f.decisionOutage = 1;
         f.checks = pass;
       },
     });
