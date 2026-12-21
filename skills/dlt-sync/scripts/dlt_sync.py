@@ -10,7 +10,8 @@
     dlt_sync.py run   <file.py>:<source> [same] [--sync S] [--admin URL] [--api URL] [--environment E] [--connection C] [--catalog C] [--network N]
     dlt_sync.py reset <sync> [--admin URL] [--catalog C]
     dlt_sync.py sync                       (Publisher's child: one RunInput line on stdin, NDJSON events on stdout)
-    dlt_sync.py manifest                   (every built-in source's manifest, the installed ones included, as JSON on stdout)
+    dlt_sync.py manifest [--against OLDER] (every built-in source's manifest, the installed ones included, as JSON on stdout; with --against, each
+                                            way it breaks the older manifest file, `-` for stdin: exit 1 on a break, 2 when it cannot compare)
 
 `check` runs the same code `sync` does, over a temporary staging directory; it needs no Publisher.
 `run` pulls the source in this process the same way and commits each range through Publisher's admin API; its progress is
@@ -33,6 +34,7 @@ import importlib.util
 import inspect
 import ipaddress
 import json
+import operator
 import os
 import posixpath
 import re
@@ -51,7 +53,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, BinaryIO, Callable, Iterable, Iterator, Mapping, NamedTuple, Sequence, TextIO
+from typing import Any, BinaryIO, Callable, Iterable, Iterator, Mapping, NamedTuple, Sequence, TextIO, get_origin
 
 UTC = timezone.utc
 
@@ -762,24 +764,103 @@ def code_version(origin: Origin) -> str:
 
 
 def builtin_manifest() -> dict[str, Any]:
-    """Each source as its own code declares it (`MANIFEST` in its module): settings, secret keys and streams with key, cursor and mode, and a `codeVersion` that changes with its code; an installed source adds its `distribution`."""
+    """Each source's manifest entry, derived by `derive_manifest` from its function and its module's `MANIFEST`, with its `codeVersion`; an installed source adds its `distribution`."""
     builtins = []
     registry = builtin_registry()
     environment_digest()  # before any import, as a run takes it: a module that extends `sys.path` would otherwise change what every source's codeVersion covers
     for name, origin in sorted(registry.items()):
-        module, _ = load_origin(origin)
-        declared = getattr(module, "MANIFEST", None)
-        if not isinstance(declared, dict):
-            raise Refusal(f"{origin.describe()} declares no MANIFEST")
+        module, attribute = load_origin(origin)
         distribution = {"distribution": {"name": origin.distribution[0], "version": origin.distribution[1]}} if origin.distribution else {}
-        builtins.append({"name": name, "codeVersion": code_version(origin), **distribution, **declared})
+        builtins.append({"name": name, "codeVersion": code_version(origin), **distribution, **derive_manifest(getattr(module, attribute), getattr(module, "MANIFEST", None), origin.describe())})
     return {"schema": MANIFEST_SCHEMA, "builtins": builtins}
 
 
 MANIFEST_TYPES = {"string": str, "object": dict, "boolean": bool, "integer": int}
-# What a manifest may carry, which `rule_breach` and `check_manifest` enforce; `streams` is the plan's, read by no check.
-MANIFEST_KEYS = frozenset({"settings", "secrets", "atLeastOne", "streams"})
-MANIFEST_RULE_KEYS = frozenset({"required", "type", "enum", "pattern", "maxLength", "minimum", "properties", "additionalProperties"})
+# What a module's `MANIFEST` may hold, the rest being derived from the source function; a secret carries no rule, and `type` and `required` are the signature's.
+MANIFEST_KEYS = frozenset({"settings", "atLeastOne", "streams"})
+MANIFEST_RULE_KEYS = frozenset({"enum", "pattern", "maxLength", "minimum", "properties", "additionalProperties"})
+
+
+class Field(NamedTuple):
+    """One parameter a sync can set, as dlt's spec of the source function reads it."""
+
+    secret: bool
+    required: bool  # a dlt sentinel default and a hint that is not optional
+    type: str | None  # a `MANIFEST_TYPES` name, for the four hints that have one
+
+
+def secret_fields(spec: Any) -> set[str]:
+    """The fields of a dlt spec that dlt reads as secrets: the one answer to "is this a secret", for the manifest, for keeping a run's secrets out of its output and for `missing_secret`."""
+    from dlt.common.configuration.specs.base_configuration import is_secret_hint
+
+    return {name for name, hint in spec.get_resolvable_fields().items() if is_secret_hint(hint)}
+
+
+def source_fields(function: Any, where: str) -> dict[str, Field]:
+    """The source function's parameters a sync can set, from dlt's spec of it; a parameter dlt would never fill from config is refused."""
+    import dlt
+    from dlt.common.configuration.inject import get_fun_spec
+    from dlt.common.typing import extract_inner_type, is_optional_type
+
+    if not callable(function):
+        return {}
+    spec = get_fun_spec(function)
+    hints = spec.get_resolvable_fields() if spec else {}
+    secrets = secret_fields(spec) if spec else set()
+    names = {kind: name for name, kind in MANIFEST_TYPES.items()}
+    fields: dict[str, Field] = {}
+    for name, parameter in inspect.signature(getattr(function, "__wrapped__", function)).parameters.items():
+        if parameter.kind in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD):
+            continue
+        sentinel = parameter.default is dlt.config.value or parameter.default is dlt.secrets.value
+        if name not in hints:
+            if sentinel or parameter.default is parameter.empty:  # a plain default is no sync's to set
+                reason = "its type hint is one dlt does not read from config" if sentinel else "it has no default, so dlt never reads it from config"
+                raise Refusal(f"{where}: the parameter {name!r} of the source function cannot be set by a sync, since {reason}", "give it `dlt.config.value` or `dlt.secrets.value` as its default with a plain type hint, or a plain default", UNAVAILABLE)
+            continue
+        inner = extract_inner_type(hints[name], preserve_literal=True, preserve_new_types=True)
+        fields[name] = Field(name in secrets, sentinel and not is_optional_type(hints[name]), names.get(get_origin(inner) or inner))
+    return fields
+
+
+def derive_manifest(function: Any, declared: Any, where: str) -> dict[str, Any]:
+    """A source's manifest less its name and versions: each parameter's side, required flag and type from dlt's spec of `function`, and from its module's `MANIFEST` (`declared`, optional) the rules, `atLeastOne` and streams.
+
+    A group member is never required on its own and may sit on both sides, so its group adds the other side's entry. A refusal is `source-unavailable`, as any other defect in the image."""
+
+    def refuse(what: str) -> Refusal:
+        return Refusal(f"{where}: {what}", "fix the source's signature or its MANIFEST", UNAVAILABLE)
+
+    declared = {} if declared is None else declared
+    if not isinstance(declared, dict) or set(declared) - MANIFEST_KEYS:
+        raise refuse(f"MANIFEST holds only {', '.join(sorted(MANIFEST_KEYS))}: a secret and each parameter's required flag and type come from the signature")
+    rules, groups, streams = declared.get("settings", {}), declared.get("atLeastOne", []), declared.get("streams", [])
+    if not (isinstance(rules, dict) and isinstance(groups, list) and isinstance(streams, list) and all(isinstance(g, list) and all(isinstance(m, str) for m in g) for g in groups)):
+        raise refuse("MANIFEST is malformed")
+    fields = source_fields(function, where)
+    grouped = {member.partition(".")[2] for group in groups for member in group}
+    settings: dict[str, Any] = {}
+    secrets: dict[str, Any] = {}
+
+    def setting(name: str) -> dict[str, Any]:
+        field = fields[name]
+        return {"required": field.required and name not in grouped, **({"type": field.type} if field.type else {})}
+
+    for name, field in fields.items():
+        if field.secret:
+            secrets[name] = {"required": field.required and name not in grouped}
+        else:
+            settings[name] = setting(name)
+    for member in sorted({member for group in groups for member in group}):
+        side, _, key = member.partition(".")
+        if side not in ("settings", "secrets") or key not in fields:
+            raise refuse(f"atLeastOne names {member!r}, which is not settings or secrets and a parameter of the source function")
+        (settings if side == "settings" else secrets).setdefault(key, setting(key) if side == "settings" else {"required": False})
+    for key, rule in rules.items():
+        if key not in settings or not isinstance(rule, dict) or set(rule) - MANIFEST_RULE_KEYS:
+            raise refuse(f"MANIFEST.settings.{key} must be a rule ({', '.join(sorted(MANIFEST_RULE_KEYS))}) for a parameter the source function reads as a setting")
+        settings[key] = {**settings[key], **rule}
+    return {"settings": settings, "secrets": secrets, **({"atLeastOne": groups} if groups else {}), "streams": streams}
 
 
 def rule_breach(rule: Mapping[str, Any], value: Any, path: str) -> str | None:
@@ -811,8 +892,8 @@ def env_name(key: str) -> str:
     return re.sub(r"[^A-Za-z0-9]+", "_", key).upper()
 
 
-def by_env_name(values: Mapping[str, Any], scope: str, code: str) -> dict[str, Any]:
-    """The set values by the name the source reads each under, so a check sees what the source will: two keys that name one are refused, naming both and no value."""
+def by_env_name(values: Mapping[str, Any], scope: str, code: str) -> dict[str, tuple[str, Any]]:
+    """The set values by the name the source reads each under, each with the key as sent, so a check sees what the source will: two keys that name one are refused, naming both and no value."""
     named: dict[str, tuple[str, Any]] = {}
     for key, value in values.items():
         if value is None:
@@ -822,15 +903,23 @@ def by_env_name(values: Mapping[str, Any], scope: str, code: str) -> dict[str, A
             first, second = sorted((named[name][0], key))  # the keys' order on the wire is the host's, not the sync's
             raise ManifestRefusal(f"{scope}.{first} and {scope}.{second} name the same {scope[:-1]}", f"keep one of them in the sync's {scope}", code)
         named[name] = (key, value)
-    return {name: value for name, (_, value) in named.items()}
+    return named
 
 
 def check_manifest(manifest: Mapping[str, Any], settings: Mapping[str, Any], secrets: Mapping[str, Any]) -> None:
-    """Refuses a run whose secrets or settings break what a built-in's `MANIFEST` declares: a missing required secret is `credential-rejected`, a missing or malformed setting `config-rejected`.
+    """Refuses a run whose settings or secrets do not fit its source's manifest: a key the manifest does not declare on the side it was sent on (`config-rejected`, `credential-rejected` for a secret), a key declared on both sides sent on both (`config-rejected`), a missing required secret (`credential-rejected`), a missing or malformed setting (`config-rejected`).
 
-    The server does not validate settings against the manifest, so this is the only check of them. A message names the key, never a value.
-    Each declared key is looked up by the name the source reads it under. A secret of the same folded name replaces the setting only in `settings_env`, so the source gets a value this check did not see; each built-in checks its own settings again."""
-    settings, secrets = by_env_name(settings, "settings", "config-rejected"), by_env_name(secrets, "secrets", "credential-rejected")
+    The server does not validate settings against the manifest, so this is the only check of them. A message names the side and key, never a value.
+    A key is looked up by the name the source reads it under. A name sent on both sides is refused here, since a secret's value would reach the source without the setting's rules, which a secret does not carry."""
+    sent = {"settings": by_env_name(settings, "settings", "config-rejected"), "secrets": by_env_name(secrets, "secrets", "credential-rejected")}
+    declared = {side: {env_name(key) for key in manifest.get(side, {})} for side in sent}
+    for name in sorted(declared["settings"] & declared["secrets"] & sent["settings"].keys() & sent["secrets"].keys()):
+        raise ManifestRefusal(f"settings.{sent['settings'][name][0]} and secrets.{sent['secrets'][name][0]} name the same key, which the source reads from either side", "send it on one side only", "config-rejected")
+    for side, code in (("secrets", "credential-rejected"), ("settings", "config-rejected")):
+        for name, (key, _) in sent[side].items():
+            if name not in declared[side]:
+                raise ManifestRefusal(f"{side}.{key} is not a {side[:-1]} the source declares", "send only the keys the source's manifest declares, each on its declared side", code)
+    settings, secrets = ({name: value for name, (_, value) in sent[side].items()} for side in sent)
     for key, rule in manifest.get("secrets", {}).items():
         if rule.get("required") and not secrets.get(env_name(key)):
             raise ManifestRefusal(f"secrets.{key} is missing", "give the sync that secret", "credential-rejected")
@@ -849,6 +938,69 @@ def check_manifest(manifest: Mapping[str, Any], settings: Mapping[str, Any], sec
 
 def manifest_text() -> str:
     return json.dumps(builtin_manifest(), indent=2, sort_keys=True) + "\n"
+
+
+LOOSENINGS = {"maxLength": operator.ge, "minimum": operator.le}  # the only rule changes a released source may make, as (new, old)
+
+
+def rule_changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> list[str]:
+    """What changed in one key's rule, less a higher `maxLength` and a lower `minimum`. A rule added or removed, and a key made optional, count; an `enum` is compared as a set."""
+
+    def shown(value: Any) -> str:
+        return "unset" if value is None else json.dumps(value, sort_keys=True)
+
+    changes = []
+    for name in sorted(before.keys() | after.keys()):
+        old, new = before.get(name), after.get(name)
+        if name == "required":
+            if bool(old) != bool(new):
+                changes.append("was made required" if new else "was made optional")
+            continue
+        if name == "enum" and isinstance(old, list) and isinstance(new, list):
+            old, new = sorted(json.dumps(value, sort_keys=True) for value in old), sorted(json.dumps(value, sort_keys=True) for value in new)
+        numbers = all(isinstance(value, (int, float)) and not isinstance(value, bool) for value in (old, new))
+        if old != new and not (numbers and name in LOOSENINGS and LOOSENINGS[name](new, old)):
+            changes.append(f"{name} changed from {shown(before.get(name))} to {shown(after.get(name))}")
+    return changes
+
+
+def manifest_breaks(older: Mapping[str, Any], current: Mapping[str, Any]) -> list[str]:
+    """Each way `current` breaks what the older manifest promised, one line each naming the source, ignoring `codeVersion` and `distribution`.
+
+    A released source may gain a stream, an optional key, a key in an existing `atLeastOne` group, and a new source appears freely; it may raise a `maxLength` and lower a `minimum`. Everything else is a break."""
+    now = {entry["name"]: entry for entry in current["builtins"]}
+    breaks: list[str] = []
+    for before in older["builtins"]:
+        name = before["name"]
+        after = now.get(name)
+        if after is None:
+            breaks.append(f"{name}: the source is lost")
+            continue
+        for side, other in (("settings", "secrets"), ("secrets", "settings")):
+            old, new = before.get(side, {}), after.get(side, {})
+            for key in sorted(old.keys() | new.keys()):
+                elsewhere_before, elsewhere_after = key in before.get(other, {}), key in after.get(other, {})
+                if key in old and key not in new:
+                    breaks.append(f"{name}: {side}.{key} moved to {other}" if elsewhere_after and not elsewhere_before else f"{name}: {side}.{key} is lost")
+                elif key in new and key not in old:
+                    if new[key].get("required") and not (elsewhere_before and not elsewhere_after):  # a key that moved is reported on the side it left
+                        breaks.append(f"{name}: {side}.{key} was added as required")
+                elif key in old:
+                    breaks.extend(f"{name}: {side}.{key} {change}" for change in rule_changes(old[key], new[key]))
+        groups = [frozenset(group) for group in after.get("atLeastOne", [])]
+        was = [frozenset(group) for group in before.get("atLeastOne", [])]
+        breaks.extend(f"{name}: the atLeastOne group {sorted(group)} is lost, or a key left it" for group in was if not any(group <= kept for kept in groups))
+        breaks.extend(f"{name}: the atLeastOne group {sorted(group)} is new" for group in groups if not any(kept <= group for kept in was))
+        streams = {stream["name"]: stream for stream in after.get("streams", [])}
+        for stream in before.get("streams", []):
+            kept = streams.get(stream["name"])
+            if kept is None:
+                breaks.append(f"{name}: the stream {stream['name']} is lost")
+                continue
+            for field in sorted(stream.keys() | kept.keys()):
+                if stream.get(field) != kept.get(field):
+                    breaks.append(f"{name}: the stream {stream['name']}'s {field} changed from {json.dumps(stream.get(field))} to {json.dumps(kept.get(field))}")
+    return breaks
 
 
 def resolve_builtin(source: str) -> Origin:
@@ -872,9 +1024,11 @@ def resolve_source(source: str, sources_dir: str) -> tuple[Path, str]:
 
 
 def settings_env(settings: Mapping[str, Any], secrets: Mapping[str, str]) -> dict[str, str]:
-    """The source's settings and secrets as dlt's environment provider reads them: `SOURCES__<NAME>`."""
-    values = {**by_env_name(settings, "settings", "config-rejected"), **by_env_name(secrets, "secrets", "credential-rejected")}  # a secret replaces a setting of the same name
-    return {"SOURCES__" + name: v if isinstance(v, str) else json.dumps(v) for name, v in values.items()}
+    """The source's settings and secrets as dlt's environment provider reads them: `SOURCES__<NAME>`.
+
+    The merge lets a secret replace a setting of the same name, so `check_manifest` refuses a name on both sides before the source is built."""
+    values = {**by_env_name(settings, "settings", "config-rejected"), **by_env_name(secrets, "secrets", "credential-rejected")}
+    return {"SOURCES__" + name: v if isinstance(v, str) else json.dumps(v) for name, (_, v) in values.items()}
 
 
 CREDENTIAL_WORDS = frozenset({"password", "passwd", "pwd", "secret", "token", "key", "apikey", "credential", "credentials", "auth", "bearer", "session", "cookie", "signature"})
@@ -925,11 +1079,10 @@ def is_missing_field_error(error: BaseException) -> bool:
 
 
 def missing_secret(error: Any) -> bool:
-    """Whether a field dlt found no value for is a secret: a `dlt.secrets.value`, or a field of a credentials spec."""
-    from dlt.common.configuration.specs.base_configuration import CredentialsConfiguration, is_secret_hint
+    """Whether a field dlt found no value for is a secret: one `secret_fields` names, or a field of a credentials spec, whose own fields are plain hints though the credential as a whole is secret."""
+    from dlt.common.configuration.specs.base_configuration import CredentialsConfiguration
 
-    hints = type(error.config).get_resolvable_fields()
-    return isinstance(error.config, CredentialsConfiguration) or any(is_secret_hint(hints[name]) for name in error.fields)
+    return isinstance(error.config, CredentialsConfiguration) or bool(secret_fields(type(error.config)) & set(error.fields))
 
 
 def child_code(error: BaseException) -> str:
@@ -1835,17 +1988,16 @@ def plan_stream(
         return error
 
 
-def check_builtin(module: Any, run: ChildRun) -> None:
-    """A built-in's settings and secrets against its manifest, before its source is built."""
-    if run.source.startswith(BUILTIN_PREFIX):
-        check_manifest(module.MANIFEST, run.settings, run.secrets)
+def check_run_manifest(module: Any, attribute: str, run: ChildRun) -> None:
+    """The run's settings and secrets against the manifest derived from its source function and its module's `MANIFEST`, before the source is built."""
+    check_manifest(derive_manifest(getattr(module, attribute), getattr(module, "MANIFEST", None), run.source), run.settings, run.secrets)
 
 
 def open_source(run: ChildRun, normalize: Callable[[str], str]) -> Opened:
     """The run's source, and each declared stream's resource planned from its hints."""
     origin = resolve_builtin(run.source) if run.source.startswith(BUILTIN_PREFIX) else None
     version = code_version(origin) if origin else None
-    source, check = read_source(run, lambda module, _: check_builtin(module, run), origin)
+    source, check = read_source(run, lambda module, attribute: check_run_manifest(module, attribute, run), origin)
     resources = select_streams(source, None, normalize)
     opened: dict[str, Pullable | BaseException] = {}
     for stream in run.streams:
@@ -2703,6 +2855,7 @@ def endpoint_addresses(*urls: str) -> frozenset[tuple[str, int]]:
 def dlt_secrets(module: Any, attribute: str) -> dict[str, Any]:
     """The source function's secrets as dlt's config providers hold them, by parameter name, so the run keeps them out of its output. Best effort; a value not found is left out."""
     import dlt
+    from dlt.common.configuration.inject import get_fun_spec
 
     secrets: dict[str, Any] = {}
     try:
@@ -2711,9 +2864,8 @@ def dlt_secrets(module: Any, attribute: str) -> dict[str, Any]:
         sections = [f"sources.{module.__name__}.{attribute}", f"sources.{module.__name__}", f"sources.{attribute}", "sources"]
         if isinstance(name, str):
             sections.insert(2, f"sources.{name}")
-        for key, parameter in inspect.signature(getattr(function, "__wrapped__", function)).parameters.items():
-            if parameter.default is not dlt.secrets.value:
-                continue
+        spec = get_fun_spec(function)
+        for key in sorted(secret_fields(spec)) if spec else ():
             for section in sections:
                 found = dlt.secrets.get(f"{section}.{key}")
                 if found is not None:
@@ -3030,6 +3182,31 @@ def child_main(stdin: BinaryIO, stdout: TextIO) -> int:
         CHILD_HOME = None
 
 
+def against_command(source: str, out: TextIO) -> int:
+    """`manifest --against`: each break of the older manifest (a file, or `-` for stdin) on `out`; exit 0 for none, 1 for a break, 2 when the two cannot be compared."""
+    try:
+        older = json.loads(sys.stdin.read() if source == "-" else Path(source).read_text(encoding="utf-8"))
+        if not isinstance(older, dict) or older.get("schema") != MANIFEST_SCHEMA:
+            raise ValueError(f"its schema is not {MANIFEST_SCHEMA}, the only one this runner knows")
+        older_names = [entry["name"] for entry in older["builtins"]]
+        if len(set(older_names)) != len(older_names):
+            raise ValueError("a source is listed twice")
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        fail(f"cannot read the older manifest: {first_line(error)}", "give the output of `dlt_sync.py manifest`, from the file or on stdin")
+        return 2
+    try:
+        breaks = manifest_breaks(older, builtin_manifest())
+    except Refusal as refusal:  # a fault of this environment is no break
+        fail(f"cannot build the current manifest: {refusal}", refusal.fix)
+        return 2
+    except (KeyError, TypeError, AttributeError) as error:
+        fail(f"cannot compare: the older manifest is malformed ({type(error).__name__}: {first_line(error)})", "give the output of `dlt_sync.py manifest`")
+        return 2
+    out.write("".join(f"{line}\n" for line in breaks))
+    out.flush()
+    return 1 if breaks else 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="dlt_sync.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -3058,7 +3235,8 @@ def build_parser() -> argparse.ArgumentParser:
     reset.add_argument("--admin", default=DEFAULT_ADMIN)
     reset.add_argument("--catalog", default=DEFAULT_CATALOG)
     commands.add_parser("sync")
-    commands.add_parser("manifest")
+    manifest = commands.add_parser("manifest")
+    manifest.add_argument("--against", metavar="OLDER", help="an older manifest file (`-` for stdin, with or without codeVersion and distribution): print each break of it, and exit 1 if there is one")
     return parser
 
 
@@ -3071,6 +3249,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stdout.reconfigure(line_buffering=True)  # captured stdout is block-buffered, which prints each error: before its stream header
     try:
         if events is not None:
+            if args.against is not None:
+                return against_command(args.against, events)
             events.write(manifest_text())
             events.flush()
             return 0

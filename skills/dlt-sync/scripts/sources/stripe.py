@@ -21,10 +21,8 @@ import dlt
 sys.path.insert(0, str(Path(__file__).resolve().parent / "vendor"))
 from stripe_analytics import stripe_source  # noqa: E402
 
-# What `dlt_sync.py manifest` publishes for this built-in; the source below is built from its streams.
+# What `dlt_sync.py manifest` takes from this module beside the signature: the streams, which the source below is built from.
 MANIFEST: dict[str, Any] = {
-    "settings": {},
-    "secrets": {"key": {"required": True}},
     "streams": [
         {"name": "charges", "mode": "merge", "key": ["id"], "cursor": "created"},
         {"name": "charges_full", "mode": "replace", "key": ["id"], "cursor": None},

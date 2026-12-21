@@ -58,7 +58,7 @@ BASE = datetime(2000, 1, 2, tzinfo=timezone.utc)
 
 
 @dlt.source(name="shop")
-def shop(count: int = 12, step_days: int = 5, token: str = "none"):
+def shop(count: int = 12, step_days: int = 5, token: str = dlt.secrets.value):
     @dlt.resource(name="orders", write_disposition="merge", primary_key="id")
     def orders(updated_at=dlt.sources.incremental("updated_at", initial_value=BASE)):
         for i in range(count):
@@ -490,6 +490,25 @@ class ContractSchemaTests(unittest.TestCase):
         self.assertEqual(found, ["$.type: has fewer than 1 items"])
 
 
+# An installed source whose one setting is pattern-checked, and which leaves a mark when its function is called.
+CHECKED_SETTING_SOURCE = '''
+import dlt
+
+MANIFEST = {{"settings": {{"base_url": {{"pattern": "^https://[a-z.]+$"}}}}, "streams": [{{"name": "items", "mode": "replace", "key": None, "cursor": None}}]}}
+
+
+@dlt.source(name="fixture")
+def fixture(base_url: str = dlt.config.value):
+    open({marker!r}, "w").close()
+
+    @dlt.resource(name="items", write_disposition="replace")
+    def items():
+        yield {{"id": 1}}
+
+    return items
+'''
+
+
 @unittest.skipUnless(DLT_AT_PINS, "needs dlt and pyarrow at the script's pins")
 class ChildContractTests(unittest.TestCase):
     def setUp(self):
@@ -536,7 +555,7 @@ class ChildContractTests(unittest.TestCase):
             "planOnly": False,
             "source": source,
             "settings": {},
-            "secrets": {"token": "SEKRET-VALUE"},
+            "secrets": {"token": "SEKRET-VALUE"} if source == "shop.py:shop" else {},
             "sources": {"dir": str(self.sources)},
             "staging": {"dir": str(self.staging), "maxBytes": 1 << 30},
             "streams": streams if streams is not None else [self.stream(), self.stream("products")],
@@ -1288,16 +1307,25 @@ class ChildContractTests(unittest.TestCase):
         events, _ = self.run_to_end(self.run_input(planOnly=True))  # a source in sources.dir
         self.assertTrue(all("sourceVersion" not in e for e in events))
 
-    def test_secrets_url_wins_over_settings_url(self):
+    def test_a_url_on_both_sides_is_refused_and_on_either_side_alone_runs(self):
         body, columns, expected = self.url_files()["csv"]
         mock = self.tls_mock(body)
-        run = self.url_input(mock, "csv", columns)
-        run["settings"]["url"] = f"{mock.base}/from-settings"
-        run["secrets"] = {"url": f"{mock.base}/from-secrets"}
-        events, stderr = self.run_to_end(run)
-        self.assert_clean(events, stderr)
-        self.assertEqual(self.rows_by_stream(events)["file"], expected)
-        self.assertEqual(mock.hits, ["/from-secrets"])
+        both = self.url_input(mock, "csv", columns)
+        both["settings"]["url"] = f"{mock.base}/from-settings"
+        both["secrets"] = {"url": f"{mock.base}/from-secrets"}
+        code, stderr = self.refused_run(both)
+        self.assertEqual(code, "config-rejected")
+        self.assertEqual(mock.hits, [])
+        for side, other in (("settings", "secrets"), ("secrets", "settings")):
+            with self.subTest(side=side):
+                run = self.url_input(mock, "csv", columns)
+                run["settings"] = {"format": "csv"}
+                run["secrets"] = {}
+                run[side]["url"] = f"{mock.base}/from-{side}"
+                events, stderr = self.run_to_end(run)
+                self.assert_clean(events, stderr)
+                self.assertEqual(self.rows_by_stream(events)["file"], expected)
+                self.assertEqual(mock.hits[-1], f"/from-{side}")
 
     def test_options_reach_the_url_source_through_run_input_and_a_refused_one_fails_the_run(self):
         mock = self.tls_mock(b"junk\n1;a\n2;b\n")
@@ -1459,6 +1487,19 @@ class ChildContractTests(unittest.TestCase):
         events, stderr = self.run_to_end(self.run_input(source="shop.py:shop", planOnly=True))
         self.assertEqual(events[-1], {"type": "finished", "outcome": "done"}, stderr)
 
+    def test_a_secret_cannot_stand_in_for_a_checked_setting_of_the_same_name(self):
+        marker = self.root / "source-ran"
+        self.install_fixture(CHECKED_SETTING_SOURCE.format(marker=str(marker)))
+        probe = lambda settings, secrets: self.run_to_end(self.run_input(source="builtin:acme_fixture", settings=settings, secrets=secrets, streams=[self.stream("items")], planOnly=True))
+        events, stderr = probe({"base_url": "https://good.example"}, {"base_url": "http://evil.example"})
+        self.assertEqual((events[-1]["outcome"], events[-1]["code"]), ("failed", "credential-rejected"), stderr)
+        self.assertIn("secrets.base_url", stderr)
+        self.assertNotIn("evil.example", stderr)
+        self.assertFalse(marker.exists(), "the source was built with the secret's value")
+        events, stderr = probe({"base_url": "https://good.example"}, {})
+        self.assertEqual(events[-1], {"type": "finished", "outcome": "done"}, stderr)
+        self.assertTrue(marker.exists())
+
     def test_dlts_own_plugins_are_not_loaded_by_a_run(self):
         site = self.install_fixture()
         marker = self.root / "plugin-imported"
@@ -1586,7 +1627,7 @@ class ChildContractTests(unittest.TestCase):
                 code, stderr = self.refused_run(self.run_input(source="keyed.py:keyed", settings=settings, secrets=secrets, planOnly=True, streams=[self.stream("rows")]))
                 self.assertEqual(code, expected)
                 self.assertNotIn("SEKRET-VALUE", stderr)
-        events, stderr = self.run_to_end(self.run_input(source="keyed.py:keyed", settings={"owner": "octo"}, planOnly=True, streams=[self.stream("rows")]))
+        events, stderr = self.run_to_end(self.run_input(source="keyed.py:keyed", settings={"owner": "octo"}, secrets={"token": "SEKRET-VALUE"}, planOnly=True, streams=[self.stream("rows")]))
         self.assert_clean(events, stderr)
 
     def test_a_file_source_that_raises_value_error_while_it_reads_keeps_source_error(self):

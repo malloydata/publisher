@@ -1,0 +1,140 @@
+{
+  "builtins": [
+    {
+      "name": "github",
+      "secrets": {
+        "token": {
+          "required": false
+        }
+      },
+      "settings": {
+        "owner": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,38}$",
+          "required": true,
+          "type": "string"
+        },
+        "repo": {
+          "pattern": "^(?!\\.{1,2}$)[A-Za-z0-9._-]{1,100}$",
+          "required": true,
+          "type": "string"
+        }
+      },
+      "streams": [
+        {
+          "cursor": "updated_at",
+          "key": [
+            "id"
+          ],
+          "mode": "merge",
+          "name": "issues"
+        },
+        {
+          "cursor": null,
+          "key": [
+            "id"
+          ],
+          "mode": "replace",
+          "name": "pull_requests"
+        },
+        {
+          "cursor": "committed_at",
+          "key": [
+            "sha"
+          ],
+          "mode": "merge",
+          "name": "commits"
+        }
+      ]
+    },
+    {
+      "name": "stripe",
+      "secrets": {
+        "key": {
+          "required": true
+        }
+      },
+      "settings": {},
+      "streams": [
+        {
+          "cursor": "created",
+          "key": [
+            "id"
+          ],
+          "mode": "merge",
+          "name": "charges"
+        },
+        {
+          "cursor": null,
+          "key": [
+            "id"
+          ],
+          "mode": "replace",
+          "name": "charges_full"
+        }
+      ]
+    },
+    {
+      "atLeastOne": [
+        [
+          "settings.url",
+          "secrets.url"
+        ]
+      ],
+      "name": "url",
+      "secrets": {
+        "url": {
+          "required": false
+        }
+      },
+      "settings": {
+        "format": {
+          "enum": [
+            "csv",
+            "parquet",
+            "xlsx",
+            "json"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "delimiter": {
+              "pattern": "^[\\x01-\\x09\\x0b\\x0c\\x0e-\\x7f]$",
+              "type": "string"
+            },
+            "header": {
+              "type": "boolean"
+            },
+            "sheet": {
+              "pattern": "^[\\s\\S]+$",
+              "type": "string"
+            },
+            "skip": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": false,
+          "type": "object"
+        },
+        "url": {
+          "maxLength": 2048,
+          "pattern": "^https://[^\\s\\x00-\\x1f\\x7f/?#@\\\\]+([/#][^\\s\\x00-\\x1f\\x7f?]*)?$",
+          "required": false,
+          "type": "string"
+        }
+      },
+      "streams": [
+        {
+          "cursor": null,
+          "key": null,
+          "mode": "replace",
+          "name": "file"
+        }
+      ]
+    }
+  ],
+  "schema": 1
+}

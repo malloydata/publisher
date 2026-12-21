@@ -162,14 +162,18 @@ components:
             (`[a-z][a-z0-9_]*`) or `<name>.py:<function>`, the file resolving inside the operator's `sync.sourcesDir` (planned).
           type: string
         settings:
-          description: The source's parameters.
+          description: >-
+            The source's parameters. Every run checks them against the manifest its source's signature and `MANIFEST`
+            declare: a key the source does not declare as a setting fails the run `config-rejected`, and so does a name
+            sent here and in `secrets` that the source declares on both sides.
           type: object
           additionalProperties: true
         secrets:
           description: >-
             Each secret's name, and the environment variable of the child that holds its value:
             `DLT_SECRET_<n>`. The host sets the values in the child's environment when it starts it and never writes
-            one on stdin; the child reads them from there, and redacts them from anything it keeps. Never logged.
+            one on stdin; the child reads them from there, and redacts them from anything it keeps. Never logged. A name the
+            source does not declare as a secret fails the run `credential-rejected`.
           type: object
           additionalProperties:
             type: string

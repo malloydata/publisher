@@ -97,20 +97,17 @@ SETTINGS_URL_PATTERN = r"^https://[^\s\x00-\x1f\x7f/?#@\\]+([/#][^\s\x00-\x1f\x7
 # pyarrow takes one ASCII character but NUL, CR and LF as the delimiter, and a blank sheet names none.
 OPTION_RULES: dict[str, dict[str, Any]] = {"delimiter": {"pattern": r"^[\x01-\x09\x0b\x0c\x0e-\x7f]$"}, "sheet": {"pattern": r"^[\s\S]+$"}, "skip": {"minimum": 0}}
 _JSON_TYPES = {bool: "boolean", str: "string", int: "integer"}
-# What `dlt_sync.py manifest` publishes for this built-in, its schema generated from the constants above. The address is in
-# `settings.url` or, when it needs a token in its query, `secrets.url`.
+# What `dlt_sync.py manifest` takes from this module beside the signature: the settings' rules, generated from the constants above, `atLeastOne` and the stream.
+# The address is in `settings.url` or, when it needs a token in its query, `secrets.url`.
 MANIFEST: dict[str, Any] = {
     "settings": {
-        "url": {"type": "string", "required": False, "pattern": SETTINGS_URL_PATTERN, "maxLength": MAX_URL_LENGTH},
-        "format": {"type": "string", "required": True, "enum": list(FORMATS)},
+        "url": {"pattern": SETTINGS_URL_PATTERN, "maxLength": MAX_URL_LENGTH},
+        "format": {"enum": list(FORMATS)},
         "options": {
-            "type": "object",
-            "required": False,
             "properties": {name: {"type": _JSON_TYPES[kind], **OPTION_RULES.get(name, {})} for name, kind in OPTION_TYPES.items()},
             "additionalProperties": False,
         },
     },
-    "secrets": {"url": {"required": False}},
     "atLeastOne": [["settings.url", "secrets.url"]],
     "streams": [{"name": "file", "mode": "replace", "key": None, "cursor": None}],
 }

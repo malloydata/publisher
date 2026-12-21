@@ -1627,6 +1627,28 @@ class ManifestCheckTests(unittest.TestCase):
         error = self.refused(secrets={"key": "k", "KEY": "LEAKY"})
         self.assertEqual((error.code, str(error)), ("credential-rejected", "secrets.KEY and secrets.key name the same secret"))
 
+    def test_a_key_the_manifest_does_not_declare_is_refused_on_the_side_it_was_sent_on(self):
+        for settings, secrets, code, text in (
+            ({"owner": "octo", "format": "csv", "extra": "LEAKY"}, {}, "config-rejected", "settings.extra is not a setting the source declares"),
+            ({}, {"key": "k", "EXTRA": "LEAKY"}, "credential-rejected", "secrets.EXTRA is not a secret the source declares"),
+            ({"key": "LEAKY"}, {}, "config-rejected", "settings.key is not a setting the source declares"),
+            ({}, {"owner": "LEAKY"}, "credential-rejected", "secrets.owner is not a secret the source declares"),
+        ):
+            with self.subTest(settings=settings, secrets=secrets):
+                error = self.refused(settings={"owner": "octo", "format": "csv", **settings}, secrets={"key": "k", **secrets})
+                self.assertEqual((error.code, str(error)), (code, text))
+                self.assertNotIn("LEAKY", str(error) + str(error.fix))
+
+    def test_a_name_declared_on_both_sides_is_refused_when_sent_on_both_and_runs_on_either_alone(self):
+        manifest = {"settings": {"url": {"type": "string", "required": False}}, "secrets": {"url": {"required": False}}, "atLeastOne": [["settings.url", "secrets.url"]]}
+        for settings, secrets in (({"url": "a"}, {}), ({}, {"url": "b"})):
+            dlt_sync.check_manifest(manifest, settings, secrets)
+        for settings, secrets in (({"url": "LEAKYA"}, {"URL": "LEAKYB"}), ({"URL": "LEAKYA"}, {"url": "LEAKYB"})):
+            with self.subTest(settings=settings), self.assertRaises(dlt_sync.ManifestRefusal) as refused:
+                dlt_sync.check_manifest(manifest, settings, secrets)
+            self.assertEqual(refused.exception.code, "config-rejected")
+            self.assertNotIn("LEAKY", str(refused.exception) + str(refused.exception.fix))
+
     def test_a_missing_secret_is_named_before_a_malformed_setting(self):
         self.assertEqual(self.refused(settings={"owner": "Octo"}, secrets={}).code, "credential-rejected")
 

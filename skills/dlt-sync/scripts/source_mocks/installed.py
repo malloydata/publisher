@@ -8,11 +8,11 @@ from pathlib import Path
 
 GROUP = "malloy_publisher.dlt_sources"
 
-# A source that sets its own manifest and yields one row, so the child can plan and pull it.
+# A source that declares its stream and yields one row, so the child can plan and pull it.
 SOURCE = '''
 import dlt
 
-MANIFEST = {"settings": {}, "secrets": {}, "streams": [{"name": "items", "mode": "replace", "key": None, "cursor": None}]}
+MANIFEST = {"streams": [{"name": "items", "mode": "replace", "key": None, "cursor": None}]}
 
 
 @dlt.source(name="fixture")

@@ -28,13 +28,9 @@ from requests import Request, Response, Session
 # The catalog's patterns, repeated because both go into a URL path.
 OWNER = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}")
 REPO = re.compile(r"(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}")
-# What `dlt_sync.py manifest` publishes for this built-in, its patterns the ones above.
+# What `dlt_sync.py manifest` takes from this module beside the signature: the settings' rules, built from the patterns above, and the streams.
 MANIFEST: dict[str, Any] = {
-    "settings": {
-        "owner": {"type": "string", "required": True, "pattern": f"^{OWNER.pattern}$"},
-        "repo": {"type": "string", "required": True, "pattern": f"^{REPO.pattern}$"},
-    },
-    "secrets": {"token": {"required": False}},
+    "settings": {"owner": {"pattern": f"^{OWNER.pattern}$"}, "repo": {"pattern": f"^{REPO.pattern}$"}},
     "streams": [
         {"name": "issues", "mode": "merge", "key": ["id"], "cursor": "updated_at"},
         {"name": "pull_requests", "mode": "replace", "key": ["id"], "cursor": None},
