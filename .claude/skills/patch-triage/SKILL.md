@@ -42,6 +42,14 @@ Run over issues and PRs opened or updated since the last run.
      sighting (`bun scripts/ci/flake.mjs sighting …`) adds evidence, and a second within 7 days
      quarantines it.
 
+**`ci:red-run` issues next.** `red-run-issue.yml` opens one per workflow whose scheduled or
+`main` run is red (`CI: <workflow file> is red on main`, labelled `triage`), naming the failing
+jobs, the first red run and the last green run, closes it itself when the workflow is green
+again, and reopens it on the next red run (a reopened issue is a flaky workflow); never close one by hand while the workflow is red. Find the cause from the failing jobs'
+logs, say it on the issue with the evidence, and route it as any other finding (below): a flake
+gets its `ci:flake` sighting, a code fault goes to the patch agent, and fixture or infrastructure
+drift gets the owner's area label. Keep `ci:red-run` on it.
+
 1. **Label.** A source, a type, one priority and an area, from the scheme in the process doc, and
    remove `triage` when done. `regression` for a rollout check that breached its threshold (it
    carries the stage, the version and the evidence). `needs-info` when something needed to
@@ -109,12 +117,13 @@ acceptance belongs to the community usher, a separate agent, not to you.
    time. If a minor's release branch is open, `main` is synced into it after the patch releases.
 5. **Announce, then release.** A patch releases when its gates are green on the pinned commit, the
    maintainer read is recorded, and the release is announced on #2227. Then a repository admin
-   dispatches `release.yml` with `task=release` and `commit=<that sha>`, with no waiting window.
-   `hold-release` stays on between releases, so the daily scheduled run releases nothing unless the
-   hold is lifted. The hold goes back on as soon as the release is confirmed. Record the pinned
-   commit's sha as the `outputs.commit` of the ledger's `gates-on-main` step ([patch
-   flow](../../../docs/release-process.md#the-patch-flow)). If someone objects before the dispatch, do
-   not release, and stop.
+   lifts `hold-release` and dispatches `release.yml` with `task=release` and `commit=<that sha>`
+   (`gh workflow run release.yml --ref main -f task=release -f commit=<sha>`), with no waiting
+   window, and the hold goes back on as soon as the release is confirmed. `release.yml` has no
+   schedule, so nothing releases without that dispatch, and a dispatch naming a commit fails while
+   the hold is on. Record the pinned commit's sha as the `outputs.commit` of the ledger's
+   `gates-on-main` step ([patch flow](../../../docs/release-process.md#the-patch-flow)). If someone
+   objects before the dispatch, do not release, and stop.
 6. **Confirm.** The rollout checks for the fixed issues run as for a minor. When they pass, hand
    each issue to the rollout agent, which closes it with a link to the release and tells the
    reporter.

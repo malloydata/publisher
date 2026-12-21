@@ -162,7 +162,7 @@ Its files and lease are set in the process doc's
   release, and why; it is present only when a fix was routed out.
 - A patch ledger's `gates-on-main` step records the commit the gates passed on, as
   `"outputs": { "commit": "<full sha>" }`, and its `release` step depends on it. The release is that
-  commit, not the newest marked one. A patch releases when its gates are green on the pinned commit, the maintainer read is recorded, and the release is announced on #2227. Then a repository admin dispatches `release.yml` with `task=release` and `commit=<that sha>`, with no waiting window. `hold-release` stays on between releases, so the daily scheduled run releases nothing unless the hold is lifted. The hold goes back on as soon as the release is confirmed. The plan refuses a commit off `main`'s line since the
+  commit, not the newest marked one. A patch releases when its gates are green on the pinned commit, the maintainer read is recorded, and the release is announced on #2227. Then a repository admin lifts `hold-release` and dispatches `release.yml` with `task=release` and `commit=<that sha>`, with no waiting window; the hold goes back on as soon as the release is confirmed. `release.yml` has no schedule, so nothing releases without that dispatch. The plan refuses a commit off `main`'s line since the
   last release or without the three gate marks. Later merges ride the next patch or minor.
 - A minor's ledger has the same step shape. At the top level it has `plan` naming
   `docs/plans/<minor>-plan.md` and CI-minute and concurrent-agent caps, in place of `previous` and

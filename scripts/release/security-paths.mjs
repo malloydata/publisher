@@ -97,6 +97,7 @@ export const SECURITY_PATHS = [
   "/scripts/ci/docs-only.mjs", // can skip tests
   "/scripts/ci/test-gate.mjs", // test gate
   "/scripts/ci/quarantine.mjs", // flake quarantine
+  "/scripts/ci/red-run-issue.mjs", // writes issues from workflow_run
   "/Dockerfile", // release image
   "/.trivyignore.yaml", // accepted scan findings
   "/SECURITY.md", // security policy

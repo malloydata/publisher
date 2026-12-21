@@ -20,6 +20,10 @@ larger ones.
 - 2026-12-21: no release window; one patch-release rule (Kyle).
 - 2026-12-21: #2912 owns the sync-branch name (`sync/<minor>-<main sha10>`), the gate's comment
   markers (`scripts/release/markers.mjs`) and the one security-path list; #2909 imports them (Kyle).
+- 2026-12-21: `release.yml` has no schedule: a release is dispatched by commit
+  (`task=release`, `commit=`). A red scheduled or `main` run opens or updates (or reopens) one
+  `ci:red-run` issue per workflow, labelled `triage`, and its next green run closes it
+  (`red-run-issue.yml`; workflow review P7 and P9).
 - 2026-12-20: the factory gate's own files are security paths (24-hour default).
 - 2026-12-20: New nightly automation paused; the nightly cross-platform run ships off behind
   NIGHTLY_CROSS_PLATFORM.
