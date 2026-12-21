@@ -47,6 +47,15 @@ larger ones.
 - 2026-12-21, planning decision 1: kickoff is gated per PR row by `scripts/release/plan-check.mjs`:
   a row starts when it is ready to start (scope, design, reservations) and lands when it is ready to
   land (consumers, rollout, monitoring); an unparsable plan fails closed (Kyle).
+- 2026-12-21: `agent-ok` is set when an issue is created, by source: an agent proposes it when it
+  reports an issue it filed and the maintainer answers; a maintainer adds it when filing; a
+  `ci:flake` issue carries it from a failed push or dispatched run on `main` or a release branch of
+  this repository, or a failed scheduled run on `main`, and a `ci:red-run` issue from a failed scheduled or push run on `main`
+  (not a startup failure); outside issues are unchanged (maintainer; the CI rule is a
+  security-path change).
+- 2026-12-21: scheduled runs on `main` qualify for `agent-ok` at creation (a schedule runs only on
+  the default branch), except the Security Scan and Image Scan workflows, excluded by workflow file
+  (Kyle).
 - 2026-12-21: Workflow files are linted with actionlint on change; startup failures on main open a
   red-run issue; the scheduled startup-failure watch is removed (maintainer).
 - 2026-12-21: a release-branch PR behind its base is refused only on overlap (files or package),
