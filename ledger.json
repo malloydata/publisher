@@ -316,11 +316,15 @@
       ],
       "inputs": {},
       "doneCheck": "each fix's rollout check passed downstream; issues handed to the rollout agent",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "npm @malloy-publisher/server dist-tag latest is 0.28.5 and the version exists",
+        "docker manifest inspect ms2data/malloy-publisher:0.28.5 succeeds",
+        "GitHub release v0.28.5 published (not a draft) 2026-12-21T06:04:43Z"
+      ]
     }
   ],
   "routedOut": [],

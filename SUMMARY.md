@@ -22,6 +22,6 @@ Patch gates: API spec unchanged; no error code, reason value, message text or de
 | gates-on-main | merge-2927, merge-2928, merge-2921, merge-2908, merge-2929, merge-2933, merge-2932, merge-2935, merge-2879, merge-2895, merge-2896 | done | release gate marks on main's head c417955a91, or a maintainer waiver recorded |
 | announce | gates-on-main | done | hold-release set; comment on #2227 that 0.28.5 releases in two hours unless held |
 | release | announce | done | window passed with no objection; hold lifted; 0.28.5 on npm and Docker; hold set again if another patch is queued |
-| confirm | release | pending | each fix's rollout check passed downstream; issues handed to the rollout agent |
+| confirm | release | done | each fix's rollout check passed downstream; issues handed to the rollout agent |
 
 Public repository: no deployment cell names, customer names or metric values; consumer evidence is linked by reference.
