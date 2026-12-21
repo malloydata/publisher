@@ -15,6 +15,7 @@
 //                                          Maintainer read (YYYY-MM-DD): read at head <full sha>
 //   exceptionLogged                        a named exception in docs/process-decisions.md's Exceptions log
 //   SECURITY_REVIEW_LINE, approvesQuarantine   Security-review: approved (a backstop quarantine)
+//   watcherMarker, watcherSaid             <!-- merge-main-when-ready <key> --> (dedups the main-lane watcher's notes)
 //   markerAuthorTrusted                    whose comment counts
 //
 // Who counts: with the agent Apps on (PUBLISHER_AGENT_IDENTITY=apps), the
@@ -230,6 +231,20 @@ export function exceptionLogged(text, pr) {
   }
   return false;
 }
+
+// ---- Main-lane watcher comments --------------------------------------------
+
+/**
+ * The hidden marker on each comment merge-main-when-ready.mjs posts:
+ * `<!-- merge-main-when-ready <key> -->`, the key a digest of the head and the
+ * decision. It only stops the watcher repeating itself, so who wrote it does
+ * not matter: a forged one can suppress a note, never cause a merge.
+ */
+export const watcherMarker = (key) => `<!-- merge-main-when-ready ${key} -->`;
+
+/** Whether any of `bodies` carries the watcher's marker for `key`. */
+export const watcherSaid = (bodies, key) =>
+  (bodies ?? []).some((b) => String(b ?? "").includes(watcherMarker(key)));
 
 // ---- Quarantine security review --------------------------------------------
 
