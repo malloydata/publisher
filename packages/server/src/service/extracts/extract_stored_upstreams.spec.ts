@@ -156,6 +156,25 @@ describe("an extract's stored upstreams", () => {
       expect(found.refused?.message).toContain("(reads_given)");
    });
 
+   it("reads a stored source declared under a dot-directory as an unstored one", () => {
+      const found = storedUpstreamsOf(
+         extract([{ name: "b", modelPath: ".shared/b.malloy" }]),
+         plan(
+            [],
+            [
+               refused({
+                  name: "b",
+                  sourceID: "b@.shared/b.malloy",
+                  modelPath: ".shared/b.malloy",
+                  reason: "dot_directory",
+               }),
+            ],
+         ),
+      );
+      expect(found.refused).toBeUndefined();
+      expect(found.upstreams).toEqual([]);
+   });
+
    it("refuses an extract over a rollup base only when no rollup of that base is planned", () => {
       const refusedRollup = refused({
          name: "r.total",
