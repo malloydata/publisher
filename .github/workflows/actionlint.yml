@@ -1,0 +1,57 @@
+# Copyright (c) Credible Data Inc.
+# SPDX-License-Identifier: MIT
+
+# Lints the workflow files with actionlint (https://github.com/rhysd/actionlint)
+# on any pull request that changes one, and in the merge queue. It catches what
+# YAML formatting cannot: a bad expression, an unknown key or context, a typo in
+# a `needs:`, a shell bug shellcheck finds in a `run:` script. A workflow that
+# fails at startup shows no check on the pull request that broke it, so this is
+# the check that does.
+#
+# actionlint is pinned by version and by the SHA-256 of the release tarball,
+# written here rather than read from the release's own checksum file. shellcheck
+# is the runner image's. Accepted findings live in .github/actionlint.yaml, each
+# with its reason. Not a required check.
+
+name: actionlint
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/**"
+      - ".github/actionlint.yaml"
+  # `paths:` does not apply to the queue, and the lint takes seconds.
+  merge_group:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: actionlint-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  actionlint:
+    name: actionlint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      ACTIONLINT_VERSION: "1.7.12"
+      ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - name: Install actionlint
+        run: |
+          set -euo pipefail
+          tarball="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$tarball" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/$tarball"
+          echo "$ACTIONLINT_SHA256  $RUNNER_TEMP/$tarball" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP" actionlint
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Lint the workflow files
+        run: |
+          shellcheck --version | sed -n 2p
+          actionlint -color

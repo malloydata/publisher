@@ -1,0 +1,25 @@
+# Copyright (c) Credible Data Inc.
+# SPDX-License-Identifier: MIT
+
+# Does nothing but finish, so that label-community.yml, which runs on this
+# workflow's `workflow_run`, can label a pull request when it opens. GitHub
+# blocks `pull_request_target` in public repositories by default from
+# 2026-12-02, and a `pull_request` run from a fork holds only a read token, so
+# the labelling that needs a write token waits for this run instead (#2917).
+# It holds no permission and reads nothing from the pull request.
+
+name: Pull request opened
+
+on:
+  pull_request:
+    types: [opened, reopened]
+
+permissions: {}
+
+jobs:
+  opened:
+    name: Pull request opened
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - run: echo "Pull request ${{ github.event.pull_request.number }} opened."

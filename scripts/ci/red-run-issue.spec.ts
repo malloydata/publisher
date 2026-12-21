@@ -9,8 +9,10 @@ import {
   issueTitle,
   LABEL,
   LABELS,
+  newestPerWorkflow,
   report,
   summarize,
+  sweepStartupFailures,
 } from "./red-run-issue.mjs";
 
 const R = "malloydata/publisher";
@@ -61,8 +63,12 @@ type Issue = {
 };
 
 /** An in-memory GitHub behind a mocked fetch. */
-function fakeGitHub(history: Run[], jobs: Record<number, object[]> = {}) {
-  const calls: { method: string; path: string }[] = [];
+function fakeGitHub(
+  history: Run[],
+  jobs: Record<number, object[]> = {},
+  startupFailures: Run[] = [],
+) {
+  const calls: { method: string; path: string; query?: string }[] = [];
   const issues: Issue[] = [];
   const labels = new Set<string>();
   let next = 1;
@@ -114,6 +120,10 @@ function fakeGitHub(history: Run[], jobs: Record<number, object[]> = {}) {
     if (/^\/actions\/workflows\/\d+\/runs$/.test(path)) {
       return json({ workflow_runs: history });
     }
+    if (method === "GET" && path === "/actions/runs") {
+      calls[calls.length - 1].query = u.search;
+      return json({ workflow_runs: startupFailures });
+    }
     if ((m = /^\/actions\/runs\/(\d+)\/attempts\/\d+\/jobs$/.exec(path))) {
       return json({ jobs: jobs[Number(m[1])] ?? [] });
     }
@@ -126,8 +136,12 @@ let gh: ReturnType<typeof fakeGitHub>;
 const realFetch = globalThis.fetch;
 const realToken = process.env.GH_TOKEN;
 const realRepo = process.env.GITHUB_REPOSITORY;
-function useGitHub(history: Run[], jobs: Record<number, object[]> = {}) {
-  gh = fakeGitHub(history, jobs);
+function useGitHub(
+  history: Run[],
+  jobs: Record<number, object[]> = {},
+  startupFailures: Run[] = [],
+) {
+  gh = fakeGitHub(history, jobs, startupFailures);
   globalThis.fetch = gh.fetchMock as unknown as typeof fetch;
 }
 beforeEach(() => {
@@ -200,6 +214,88 @@ describe("summarize", () => {
     );
     expect(s.state).toBe("green");
     expect(s.newest.run_number).toBe(5);
+  });
+});
+
+describe("summarize, startup failures", () => {
+  it("counts a startup failure as red, in the same streak as a failure", () => {
+    const s = summarize(
+      [
+        run(3, "success"),
+        run(4, "failure"),
+        run(5, "cancelled"),
+        run(6, "startup_failure"),
+      ],
+      R,
+    );
+    expect(s.state).toBe("red");
+    expect(s.newest.run_number).toBe(6);
+    expect(s.first.run_number).toBe(4);
+    expect(s.count).toBe(2);
+  });
+});
+
+describe("newestPerWorkflow", () => {
+  it("keeps each workflow's newest counted run, newest first", () => {
+    const other = {
+      workflow_id: 9,
+      name: "docker",
+      path: ".github/workflows/docker.yml",
+    };
+    const picked = newestPerWorkflow(
+      [
+        run(3, "startup_failure"),
+        run(5, "startup_failure"),
+        run(4, "startup_failure", other),
+        run(8, "startup_failure", { ...other, event: "pull_request" }),
+        run(9, "startup_failure", { ...other, head_branch: "release/0.29" }),
+      ],
+      R,
+    );
+    expect(picked.map((r) => [r.workflow_id, r.run_number])).toEqual([
+      [7, 5],
+      [9, 4],
+    ]);
+  });
+});
+
+describe("sweepStartupFailures", () => {
+  it("lists a week of startup failures on main and reports each workflow once", async () => {
+    const red = run(5, "startup_failure", { event: "push" });
+    useGitHub([red, run(4, "success")], {}, [red, run(3, "startup_failure")]);
+    const results = await sweepStartupFailures(
+      new Date("2026-12-21T12:00:00Z"),
+    );
+    expect(results).toEqual([
+      { workflow: ".github/workflows/nightly.yml", action: "open", issue: 1 },
+    ]);
+    const listing = gh.calls.find((c) => c.path === "/actions/runs")!;
+    const q = new URLSearchParams(listing.query);
+    expect(q.get("branch")).toBe("main");
+    expect(q.get("status")).toBe("startup_failure");
+    expect(q.get("created")).toBe(">=2026-12-14");
+    expect(gh.issues).toHaveLength(1);
+  });
+
+  it("closes the issue once the workflow's newest counted run is green", async () => {
+    const red = run(5, "startup_failure", { event: "push" });
+    useGitHub([red, run(4, "success")], {}, [red]);
+    await sweepStartupFailures(new Date("2026-12-21T12:00:00Z"));
+    const { issues } = gh;
+    useGitHub([red, run(6, "success")], {}, [red]);
+    gh.issues.push(...issues);
+    expect(
+      await sweepStartupFailures(new Date("2026-12-21T12:00:00Z")),
+    ).toEqual([
+      { workflow: ".github/workflows/nightly.yml", action: "close", issue: 1 },
+    ]);
+    expect(gh.issues[0].state).toBe("closed");
+  });
+
+  it("does nothing when no workflow failed at startup", async () => {
+    useGitHub([], {}, []);
+    expect(await sweepStartupFailures()).toEqual([]);
+    expect(gh.calls).toHaveLength(1);
   });
 });
 
@@ -329,6 +425,17 @@ describe("report", () => {
     expect(gh.calls).toEqual([{ method: "GET", path: "/issues" }]);
   });
 
+  it("opens an issue for a run that failed at startup, reading no jobs", async () => {
+    const red = run(5, "startup_failure", { event: "push" });
+    useGitHub([red, run(4, "success")]);
+    expect(await report(red)).toEqual({ action: "open", issue: 1 });
+    const [issue] = gh.issues;
+    expect(issue.body).toContain("failed at startup, before any job ran");
+    expect(issue.body).toContain("**Failing jobs:** none ran.");
+    expect(issue.body).toContain("1 red run in a row");
+    expect(gh.calls.some((c) => c.path.includes("/jobs"))).toBe(false);
+  });
+
   it("ignores a cancelled run", async () => {
     useGitHub([]);
     expect(await report(run(5, "cancelled"))).toEqual({ action: "ignored" });
@@ -378,5 +485,15 @@ describe("red-run-issue.yml", () => {
     }
     const watched = yaml("red-run-issue.yml").on.workflow_run!.workflows!;
     expect([...watched].sort()).toEqual([...new Set(expected)].sort());
+  });
+
+  it("sweeps startup failures in a job of its own", () => {
+    const doc = Bun.YAML.parse(
+      readFileSync(join(WORKFLOWS, "red-run-issue.yml"), "utf8"),
+    ) as { jobs: Record<string, { steps: { run?: string }[] }> };
+    const runs = doc.jobs.startup_failures.steps.map((s) => s.run ?? "");
+    expect(runs).toContain(
+      "node scripts/ci/red-run-issue.mjs --startup-failures",
+    );
   });
 });

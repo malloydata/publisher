@@ -65,7 +65,7 @@ jobs:
       - name: Prepare
         run: |
           platform=${{ matrix.platform }}
-          echo "PLATFORM_PAIR=${platform//\//-}" >> $GITHUB_ENV
+          echo "PLATFORM_PAIR=${platform//\//-}" >> "$GITHUB_ENV"
 
       - name: Install iptables
         run: |
@@ -213,9 +213,12 @@ jobs:
         env:
           STAGE_TAG: ${{ inputs.stage_tag }}
         run: |
+          # One source per platform digest; each file here is named for one.
+          sources=()
+          for digest in *; do sources+=("${REGISTRY_IMAGE}@sha256:${digest}"); done
           docker buildx imagetools create -t "${REGISTRY_IMAGE}:${STAGE_TAG}" \
             --metadata-file "${{ runner.temp }}/imagetools-metadata.json" \
-            $(printf "${REGISTRY_IMAGE}@sha256:%s " *)
+            "${sources[@]}"
 
       # The digest of the manifest list just pushed, read from what `imagetools
       # create` wrote rather than by resolving a tag, which could move between the

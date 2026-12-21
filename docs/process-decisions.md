@@ -15,6 +15,8 @@ Below them is the log of exceptions the process allows only on the record.
 One line per decision, newest first. The tables below carry the reasons and what would reopen the
 larger ones.
 
+- 2026-12-21: Workflow files are linted with actionlint on change; startup failures on main open a
+  red-run issue; the scheduled startup-failure watch is removed (maintainer).
 - 2026-12-21: a release-branch PR behind its base is refused only on overlap (files or package),
   lockfiles, security paths or high tier (Kyle).
 - 2026-12-21: no release window; one patch-release rule (Kyle).

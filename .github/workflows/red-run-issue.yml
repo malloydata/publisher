@@ -12,8 +12,13 @@
 # fails when a scheduled workflow is missing from the list below). A pull
 # request's run belongs to its PR, and a release branch's run to the branch
 # watcher (docs/release-process.md), so neither opens an issue here. A
-# cancelled run says nothing; a run that fails at startup is
-# startup-failure-watch.yml's.
+# cancelled run says nothing.
+#
+# A run that fails at startup counts as red, but has no job, shows no check, and
+# does not fire `workflow_run` (red-run-issue.mjs says how we know), and an
+# unwatched workflow would not wake this one anyway. So the `startup_failures` job sweeps every workflow's
+# `startup_failure` runs on `main` of the last week whenever a watched run
+# completes there, and reports each such workflow by the same rules.
 #
 # `workflow_run` runs in main's context, with this file's token. That is safe
 # here because nothing from the run that woke it is executed: the checkout is
@@ -32,7 +37,6 @@ on:
       - nightly
       - Release gates catch-up
       - Security Scan
-      - Startup failure watch
       - Warehouse Conformance
     types: [completed]
 
@@ -49,6 +53,8 @@ jobs:
   report:
     name: Open, update or close the workflow's red-run issue
     # Pre-filtered here so most runs start no runner; the script checks again.
+    # A `startup_failure`, should one wake this, is left to the sweep below,
+    # so the sweep alone reports startup failures.
     if: >-
       github.repository == 'malloydata/publisher'
       && github.event.workflow_run.head_repository.full_name == github.repository
@@ -72,3 +78,33 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RUN_JSON: ${{ toJSON(github.event.workflow_run) }}
         run: node scripts/ci/red-run-issue.mjs
+
+  startup_failures:
+    name: Report workflows failing at startup on main
+    if: >-
+      github.repository == 'malloydata/publisher'
+      && github.event.workflow_run.head_repository.full_name == github.repository
+      && github.event.workflow_run.head_branch == 'main'
+      && (github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'push')
+    # One sweep at a time across all workflows, so two cannot open the same
+    # issue. The sweep reads everything afresh, so one replaced while waiting
+    # loses nothing.
+    concurrency:
+      group: red-run-issue-startup-failures
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci/red-run-issue.mjs --startup-failures

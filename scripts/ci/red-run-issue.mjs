@@ -8,12 +8,25 @@
 // the issues it opens.
 //
 //   RUN_JSON='<github.event.workflow_run>' node scripts/ci/red-run-issue.mjs
+//   node scripts/ci/red-run-issue.mjs --startup-failures
 //
 // A run counts when it ran on this repository's `main`, from its schedule or
 // from a push: a pull request's run belongs to its PR, and a release branch's
-// to the branch watcher. Among counted runs, `failure` and `timed_out` are
-// red, `success` is green, and every other conclusion (`cancelled`, `skipped`,
-// `startup_failure`, which startup-failure-watch.yml reports) says nothing.
+// to the branch watcher. Among counted runs, `failure`, `timed_out` and
+// `startup_failure` are red, `success` is green, and every other conclusion
+// (`cancelled`, `skipped`) says nothing.
+//
+// A run that fails at startup (an invalid workflow file, a trigger an Actions
+// policy blocks) has no job and shows no check, and it does not fire
+// `workflow_run`: GitHub's docs do not say it does, and build.yml's startup
+// failure on `main` on 2026-12-07 (run 47900178572) woke no run of
+// rerun-preempted.yml, which watches build. An unwatched workflow would not
+// wake this script anyway. So `--startup-failures` sweeps instead: it lists every
+// workflow's counted `startup_failure` runs of the last SWEEP_DAYS days and
+// reports the newest of each workflow as if it had woken this script. The
+// workflow then follows the same rules (its issue closes when its newest
+// counted run is green, at a later sweep). red-run-issue.yml runs the sweep
+// whenever any watched workflow completes on `main`.
 //
 // The issue's state follows the workflow's newest counted run, read from its
 // run history rather than from the run that woke this script, so runs that
@@ -32,6 +45,8 @@ export const LABELS = [LABEL, "triage", "internal", "area:ci"];
 export const HISTORY = 100;
 /** The most failing jobs an issue lists; the run link has the rest. */
 export const MAX_JOBS = 20;
+/** How far back the startup-failure sweep looks. */
+export const SWEEP_DAYS = 7;
 const WORKFLOW_FILE = ".github/workflows/red-run-issue.yml";
 
 /**
@@ -53,7 +68,13 @@ export function counted(run, repository) {
 
 /** `red`, `green`, or null for a conclusion that says nothing. */
 export function colour(conclusion) {
-  if (conclusion === "failure" || conclusion === "timed_out") return "red";
+  if (
+    conclusion === "failure" ||
+    conclusion === "timed_out" ||
+    conclusion === "startup_failure"
+  ) {
+    return "red";
+  }
   if (conclusion === "success") return "green";
   return null;
 }
@@ -102,6 +123,10 @@ export function decide(summary, existing) {
 }
 
 const day = (iso) => iso.slice(0, 10);
+const HOW = {
+  timed_out: "timed out",
+  startup_failure: "failed at startup, before any job ran",
+};
 const link = (run) => `[#${run.run_number}](${run.html_url})`;
 /** `@` with a word joiner (U+2060) after it, so no name here mentions anyone. */
 const noMentions = (text) => String(text).replace(/@/g, "@\u2060");
@@ -113,9 +138,13 @@ export function issueBody(workflow, summary, failingJobs) {
     `<!-- ci:red-run workflow=${workflow.path} -->`,
     `\`${noMentions(workflow.name)}\` (\`${workflow.path}\`) is red on \`main\`: its newest scheduled or \`main\` push run did not pass.`,
     "",
-    `- **Newest red run:** ${link(newest)}, ${newest.event}, ${day(newest.created_at)}, commit \`${newest.head_sha.slice(0, 10)}\`, ${newest.conclusion === "timed_out" ? "timed out" : "failed"}.`,
+    `- **Newest red run:** ${link(newest)}, ${newest.event}, ${day(newest.created_at)}, commit \`${newest.head_sha.slice(0, 10)}\`, ${HOW[newest.conclusion] ?? "failed"}.`,
   ];
-  if (failingJobs.length === 0) {
+  if (newest.conclusion === "startup_failure") {
+    lines.push(
+      "- **Failing jobs:** none ran. Open the run for its annotation: usually an invalid workflow file (actionlint finds most) or an event an Actions policy blocks.",
+    );
+  } else if (failingJobs.length === 0) {
     lines.push(
       "- **Failing jobs:** none reported failed; open the run for the reason.",
     );
@@ -159,6 +188,8 @@ async function findIssue(title, state = "open") {
 }
 
 async function failingJobs(run) {
+  // A startup failure created no job, and its attempt's job list is empty.
+  if (run.conclusion === "startup_failure") return [];
   const R = repo();
   const jobs = [];
   for (let page = 1; ; page++) {
@@ -245,12 +276,55 @@ export async function report(run) {
   return { action, issue: created.number };
 }
 
+/**
+ * The newest counted run of each workflow among `runs`, newest first: the run
+ * the sweep reports for that workflow.
+ */
+export function newestPerWorkflow(runs, repository) {
+  const newest = new Map();
+  for (const run of runs) {
+    if (!counted(run, repository)) continue;
+    const seen = newest.get(run.workflow_id);
+    if (!seen || run.run_number > seen.run_number) {
+      newest.set(run.workflow_id, run);
+    }
+  }
+  return [...newest.values()].sort((a, b) =>
+    b.created_at.localeCompare(a.created_at),
+  );
+}
+
+/**
+ * Report each workflow whose counted runs of the last SWEEP_DAYS days include
+ * a `startup_failure`, by the newest such run. `now` is for the spec.
+ */
+export async function sweepStartupFailures(now = new Date()) {
+  const R = repo();
+  const since = new Date(now.getTime() - SWEEP_DAYS * 86_400_000);
+  const runs = [];
+  for (let page = 1; ; page++) {
+    const { workflow_runs: some } = await request(
+      "GET",
+      `/repos/${R}/actions/runs?branch=main&status=startup_failure&created=${encodeURIComponent(`>=${day(since.toISOString())}`)}&per_page=100&page=${page}`,
+    );
+    runs.push(...some);
+    if (some.length < 100) break;
+  }
+  const results = [];
+  for (const run of newestPerWorkflow(runs, R)) {
+    results.push({ workflow: run.path, ...(await report(run)) });
+  }
+  return results;
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     if (!process.env.GH_TOKEN && !process.env.GITHUB_TOKEN) {
       throw new Error("set GH_TOKEN");
     }
-    const result = await report(JSON.parse(process.env.RUN_JSON ?? ""));
+    const result = process.argv.includes("--startup-failures")
+      ? await sweepStartupFailures()
+      : await report(JSON.parse(process.env.RUN_JSON ?? ""));
     console.log(JSON.stringify(result));
   } catch (err) {
     console.error(`red-run-issue: ${err.message}`);
