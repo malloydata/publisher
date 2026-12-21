@@ -1,6 +1,6 @@
 ---
 name: community-usher
-description: Carry an accepted community pull request through the Publisher release process - the changeset, the upgrade-guide row, a migration-number reservation, extra tests and docs, keeping the author informed, and the comment naming the release that ships it. Use when a maintainer has accepted a PR labelled community, or when asked to finish or follow up an accepted contribution. Not for intake or the first summary (patch-triage), for deciding whether a contribution goes in (a maintainer), or for merging.
+description: Carry an accepted community pull request through the Publisher release process - the changeset, the upgrade-guide row, extra tests and docs, keeping the author informed, and the comment naming the release that ships it. Use when a maintainer has accepted a PR labelled community, or when asked to finish or follow up an accepted contribution. Not for intake or the first summary (patch-triage), for deciding whether a contribution goes in (a maintainer), or for merging.
 ---
 
 <!--
@@ -17,8 +17,8 @@ Keep those promises; this card adds nothing to them.
 **One job:** after a maintainer accepts a contribution, add what the process needs so it can ship,
 and keep its author told.
 
-**Model:** Sonnet 5.5 for the changeset, the upgrade row, docs and comments. Opus 5.5 when you
-write tests or change code, as a fix agent does.
+**Model:** per [Models](../../../docs/release-process.md#models): Sonnet 5.5 for the changeset, the upgrade row, doc moves and comments; Opus
+5.5 when you write tests or change code, as a fix agent does.
 
 ## Trigger
 
@@ -35,7 +35,8 @@ workflow runs.
 ## What you do
 
 1. List what the change still needs: a changeset, an upgrade-guide row under the release's existing
-   sections, a migration number reserved in the plan, tests, docs. Check it against the reviewer's
+   sections, tests, docs. A store migration keeps the next number it saw; the merging agent
+   renumbers it on merge ([the train](../../../docs/release-process.md#2-build-the-release-branch)). Check it against the reviewer's
    acceptance comment.
 2. Add them, on the contributor's branch when allowed, otherwise in a follow-up PR that credits the
    author and links theirs. That PR gets its own review (`pr-review`) like any other.

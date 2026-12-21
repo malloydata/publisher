@@ -82,6 +82,9 @@ env:
   DOCKER_IMAGE: ms2data/malloy-publisher
   # The one account whose commit statuses count as marks (statuses.mjs).
   EVIDENCE_BOT: "malloy-publisher-ci-evidence[bot]"
+  # A merge that names a release branch but is not its landing fails the step
+  # that reads it (scripts/release/git.mjs), so no release plans from it.
+  RELEASE_LANDINGS: strict
 
 permissions: {}
 
