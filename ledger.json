@@ -1,0 +1,83 @@
+{
+  "release": "0.28.7",
+  "plan": "this ledger (patch plan). Cut from main at 203679381043caa87fa91060315191b66ddb3932. 0.28.6 lands first; a sync from main then brings it into release/0.28.7. Fixes: #1016, #2926, #2925, #2746.",
+  "previous": "0.28.6",
+  "patchGates": "API spec unchanged; no error code, reason value, message text or default changes; consumer plan-diff clean",
+  "caps": {
+    "fixes": 5,
+    "patchesPerDay": 1
+  },
+  "spent": {
+    "linuxMinutes": 0,
+    "crossPlatformMinutes": 0,
+    "toolCalls": 0
+  },
+  "steps": [
+    {
+      "id": "fix-1016",
+      "dependsOn": [],
+      "inputs": {
+        "issue": 1016,
+        "title": "test(app): delete the packages lifecycle spec environment when the test fails"
+      },
+      "regressionTest": "packages.spec.ts deletes its environment when the test fails",
+      "rolloutCheck": "none beyond CI",
+      "doneCheck": "test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "fix-2926",
+      "dependsOn": [],
+      "inputs": {
+        "issue": 2926,
+        "title": "test(server): cut the environment delete at its row delete, not when its folder goes"
+      },
+      "regressionTest": "store_rows_missing_crash_windows.spec.ts no longer flakes at boot",
+      "rolloutCheck": "none beyond CI",
+      "doneCheck": "test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "fix-2925",
+      "dependsOn": [],
+      "inputs": {
+        "issue": 2925,
+        "title": "test(server): allow a created file to be announced twice on Linux in the watch-mode spec"
+      },
+      "regressionTest": "watch-mode.controller.spec.ts tolerates duplicate create events on Linux",
+      "rolloutCheck": "none beyond CI",
+      "doneCheck": "test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "fix-2746",
+      "dependsOn": [],
+      "inputs": {
+        "issue": 2746,
+        "title": "fix(server): a run commit skips the recompile when its entries are unchanged"
+      },
+      "regressionTest": "run_commit_if_changed.spec.ts",
+      "rolloutCheck": "no extra recompile on an unchanged run commit",
+      "doneCheck": "test-first evidence; one full independent review passed; PR CI green on final head; patch gates pass",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    }
+  ],
+  "routedOut": [],
+  "namedExceptions": []
+}
