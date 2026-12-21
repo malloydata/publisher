@@ -1,6 +1,7 @@
 ---
 name: pr-review
 description: Review a Publisher pull request as the independent reviewer of the release process - one full review of the whole change against REVIEW.md's checklist, then delta reviews of the fixes only; after two delta reviews a third goes to the maintainer. Use when a draft PR's own work is complete and it needs its independent review, or when fixes to an earlier review need checking. Not for CodeRabbit's review, for merging, or for reviewing a release plan (plan-dry-run).
+model: claude-opus-5-5
 ---
 
 <!--
@@ -19,10 +20,8 @@ what you may do.
 
 ## Model
 
-- **Full review of a change touching addressing, durability, locks or storage code** (`area:addressing`,
-  `area:concurrency`, `area:storage` when labelled): Opus 5.5.
-- **Full review of anything else:** Opus 5.5, until the maintainer sets another tier.
-- **Delta review:** Sonnet 5.5.
+**Model:** Opus 5.5 (`claude-opus-5-5`), full and delta reviews alike, per [Models](../../../docs/release-process.md#models). A review run on a
+lower tier does not count and is run again.
 
 ## Trigger and input
 

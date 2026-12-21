@@ -15,6 +15,36 @@ Below them is the log of exceptions the process allows only on the record.
 One line per decision, newest first. The tables below carry the reasons and what would reopen the
 larger ones.
 
+- 2026-12-21, planning decision 8: design reviews run on Fable (`claude-fable-5-2`), and the whole
+  model split is one table, [Models](release-process.md#models): Sonnet 5.5 for mechanical work
+  (watchers, rebases, ledger updates, doc moves, triage data gathering, cutting branches, the
+  coordinator's loop), Opus 5.5 for writing code and every code review (independent, delta and
+  security), Fable 5.2 for design review (`design-drafter`, `plan-dry-run`, a plan's API,
+  architecture and domain-model reviews). A review on a lower tier than its row does not count and
+  is rerun; when in doubt, the higher tier (Kyle).
+- 2026-12-21, planning decision 7: a feature that changes no patch-gate surface ships as a patch; one
+  that adds or changes API waits for the next minor's plan. A named exception is for a fix, never a
+  feature (Kyle).
+- 2026-12-21, planning decision 6: a PR row is split when it crosses more than one domain directory
+  (`docs/design/server-structure.md` §2) or is likely over 100 files (CodeRabbit's limit);
+  `plan-check.mjs` warns on a row naming more than one domain (Kyle).
+- 2026-12-21, planning decision 5: no target date in the plan template or rubric; part 12 states a
+  release trigger (the conditions to cut the release) with a default scope cap. No effort or calendar
+  estimates anywhere (Kyle).
+- 2026-12-21, planning decision 4: planning decisions are collected in one daily digest comment on
+  the plan PR, answered "all recommended" or by number; the plan merges once, at kickoff, never as a
+  draft; `docs/plans/` is in CODEOWNERS for the maintainer (Kyle).
+- 2026-12-21, planning decision 3: `design-drafter` drafts without the engineer's five lines when the
+  maintainer is the only reviewer, taking them from the PR rows and the code and listing its
+  assumptions; the API review is one list the maintainer signs once; design reviews read against the
+  existing docs (`architecture.md`, `publisher-v1.md`, `design/server-structure.md`), with no empty
+  target-design files (Kyle).
+- 2026-12-21, planning decision 2: when the plan merges, `plan-check.mjs --generate` makes the run:
+  one `release-state/<minor>` ledger step, one tracking issue and one agent brief per PR row; dry run
+  by default, `--apply` to create (Kyle).
+- 2026-12-21, planning decision 1: kickoff is gated per PR row by `scripts/release/plan-check.mjs`:
+  a row starts when it is ready to start (scope, design, reservations) and lands when it is ready to
+  land (consumers, rollout, monitoring); an unparsable plan fails closed (Kyle).
 - 2026-12-21: Workflow files are linted with actionlint on change; startup failures on main open a
   red-run issue; the scheduled startup-failure watch is removed (maintainer).
 - 2026-12-21: a release-branch PR behind its base is refused only on overlap (files or package),

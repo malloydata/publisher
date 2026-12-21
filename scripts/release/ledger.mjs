@@ -56,7 +56,14 @@ import { SURFACES } from "./patch-gate.mjs";
 
 /** A claim's lease: two hours, renewed while the step is worked. */
 export const LEASE_MS = 2 * 60 * 60 * 1000;
-export const STATUSES = ["pending", "claimed", "done", "blocked", "failed"];
+export const STATUSES = [
+  "pending",
+  "claimed",
+  "done",
+  "blocked",
+  "failed",
+  "deferred",
+];
 
 const RELEASE_KEYS = {
   release: "required",

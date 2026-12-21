@@ -15,8 +15,8 @@ issue states at its top, then sections 4 and 5. This
 skill has two roles: the daily triage agent, and the patch agent it hands reproduced issues to. A
 person can stop any patch, but does not have to start one.
 
-**Model:** the daily triage agent, and CI-failure triage, run on Sonnet 5.5. The patch agent is a
-fix agent and runs on Opus 5.5; its PR's review tier is set by `pr-review`. Watchers and gate
+**Model:** per [Models](../../../docs/release-process.md#models): the triage's data gathering (labels, duplicates, CI-failure logs) on Sonnet 5.5;
+the reproduction's code, the patch agent's fix and every review of it on Opus 5.5. Watchers and gate
 checks are scripts, with no model.
 
 ## The triage agent (daily)
@@ -72,6 +72,12 @@ drift gets the owner's area label. Keep `ci:red-run` on it.
 | The fix changes behavior or API, or is breaking | Add it to the next minor's plan                                                     |
 | A security problem                              | Stop. A person handles it privately, per `SECURITY.md`. Do not discuss it in public |
 | Does not reproduce                              | `needs-info`, then close if no reply comes                                          |
+
+**A feature request** routes by the same gates: a feature that changes none of the surfaces
+`patch-gate.mjs` checks (the API specs, MCP tools, settings and defaults, error codes, reason values,
+message texts, migrations, deprecations) ships as a patch fix would; one that adds or changes any of
+them waits for the next minor's plan, as a PR row. A named exception is for a fix, never a feature
+([How features ship](../../../docs/release-process.md#1-plan-the-release)).
 
 **Community PRs.** You do the intake that [CONTRIBUTING.md](../../../CONTRIBUTING.md) promises the
 author: the thank-you, the DCO check and the summary, within two business days. The labelling
@@ -154,6 +160,5 @@ acceptance belongs to the community usher, a separate agent, not to you.
 Never wait on CI; the [ledger section](../../../docs/release-process.md#the-ledger) says who
 watches it. One full review per PR, then delta
 reviews of its fixes, up to the cap in the process doc's
-[Costs](../../../docs/release-process.md#costs); a review past it goes to the maintainer. Costs also gives the triage and fix agents' model
-tiers and the rule for a test that flakes twice. Rerun failed jobs only. Request CodeRabbit once and
+[Costs](../../../docs/release-process.md#costs); a review past it goes to the maintainer. [Models](../../../docs/release-process.md#models) gives the triage and fix agents' models; Costs gives the rule for a test that flakes twice. Rerun failed jobs only. Request CodeRabbit once and
 never wait for it.

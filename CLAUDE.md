@@ -11,6 +11,10 @@ Publisher is a microservice: it runs locally with your own permissions, or insid
 
 A PR's title sets how it releases. Write a conventional title (`fix(server): …`, `feat(sdk): …`), and add `!` (`feat!: …`) only for a change [RELEASING.md](RELEASING.md#what-counts-as-breaking) calls breaking. Features and fixes both ship as a patch; a `!` change ships as a minor. A changeset's level is `patch`, even for a feature, unless the title has `!`; then it is `minor` and its note is the migration step. `npx changeset` offers `minor` for a feature: do not take it, and the `Release` check refuses it. See RELEASING.md, [Titles, levels and changesets](RELEASING.md#titles-levels-and-changesets).
 
+## Agent models
+
+Every agent runs on the model its kind of work names: Sonnet for mechanical work, Opus for code and code review, Fable for design review. The one table, and the rule that a review on a lower tier is rerun, is [Models in docs/release-process.md](docs/release-process.md#models).
+
 ## CodeRabbit
 
 CodeRabbit reviews a PR into `main` once, when it opens ready or is marked ready, and raises everything it finds in that review, nits included; then it pauses, and later pushes are not reviewed on their own ([.coderabbit.yaml](.coderabbit.yaml), [REVIEW.md](REVIEW.md#one-complete-review-then-checks-of-the-fixes)).
