@@ -8,17 +8,17 @@
 # by scripts/ci/cross-platform-match.mjs (docs/release-process.md, "Windows
 # hazards").
 #
-# - A pull request into main: on each event of a ready PR, the `select` job
-#   runs the rule over its diff and labels a match `cross-platform`, and the
-#   suite starts at once, beside build.yml's Linux run, when the diff matches
-#   or a person added the label. A new push cancels the run in flight and
-#   starts one on the new head. The label is display only:
-#   merge-when-green.mjs runs the same rule on the diff at its pinned head and
-#   refuses the merge until `Cross Platform Tests / Platform: (macOS,
-#   Windows)` passes on that commit, dispatching this workflow on the PR's
-#   branch when no run is there; removing the label opts nothing out. A
-#   draft is neither labelled nor run. No job here needs a write credential
-#   beyond the label.
+# - A pull request into main: the `select` job runs the rule over a ready
+#   PR's diff and labels a match `cross-platform`, for display only. The
+#   suite does NOT run on the PR's pushes: it runs once per flagged PR, on its
+#   reviewed head. merge-when-green.mjs, run once the head is reviewed, runs
+#   the same rule on the diff at its pinned head and, with no run of `Cross
+#   Platform Tests / Platform: (macOS, Windows)` there, dispatches this
+#   workflow on the PR's branch at once, beside that head's Linux CI; it
+#   refuses the merge until that check passes on that commit. Removing the
+#   label opts nothing out. A draft is not labelled. No job here needs a
+#   write credential beyond the label: the dispatch comes from
+#   merge-when-green's own `gh`.
 # - A push to a release branch (coalesced, one run per merge or fewer): the
 #   `push_select` job runs the same rule over the diff from the last push
 #   run's commit to the new tip, and the suite runs when it matches.
@@ -46,7 +46,7 @@ permissions:
   contents: read
 
 # The usual rule (CONTEXT.md): a PR's runs share a group and a new one cancels
-# the one in flight (a suite on an older head tests nothing that merges); a
+# the one in flight (only `select` runs on a PR, so nothing long is lost); a
 # push to a release branch is coalesced, never cancelled; every other event
 # gets a group of its own.
 concurrency:
@@ -106,21 +106,21 @@ jobs:
             gh workflow run cross-platform-nightly.yml --repo "$REPO" --ref "$branch"
           done <<<"$branches"
 
-  # A pull request into main: whether its change is platform-sensitive, which
-  # starts the suite (cross_platform_test) and labels it for display.
+  # A pull request into main: whether its change is platform-sensitive, shown
+  # as a label. It only labels: the suite runs once, on the reviewed head
+  # (merge-when-green.mjs), not on each push.
   select:
     name: Platform-sensitive change?
     if: >-
       github.event_name == 'pull_request'
       && github.base_ref == 'main'
       && !github.event.pull_request.draft
+      && !contains(github.event.pull_request.labels.*.name, 'cross-platform')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
       pull-requests: write
-    outputs:
-      match: ${{ steps.match.outputs.match }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -141,9 +141,7 @@ jobs:
       # Display only, so best effort: a fork's token cannot write, and
       # merge-when-green.mjs decides from the diff, not the label.
       - name: Label the pull request
-        if: >-
-          steps.match.outputs.match == 'true'
-          && !contains(github.event.pull_request.labels.*.name, 'cross-platform')
+        if: steps.match.outputs.match == 'true'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -192,18 +190,16 @@ jobs:
 
   cross_platform_test:
     name: Cross Platform Tests
-    needs: [push_select, select]
-    # On a dispatch (merge-when-green.mjs for a flagged PR's head with no run,
-    # or a person), on a release-branch push the rule matched, and on a ready
-    # PR into main the rule matched or a person labelled, beside Linux CI.
-    # `!cancelled()` so the selector an event skips does not skip this job.
+    needs: push_select
+    # On a dispatch (merge-when-green.mjs for a flagged PR's reviewed head, or
+    # a person), and on a release-branch push the rule matched. Never on a
+    # pull_request event: a flagged PR runs once, on its reviewed head.
+    # `!cancelled()` so a skipped `push_select` (every event but a push) does
+    # not skip this job.
     if: >-
       !cancelled() && (
       github.event_name == 'workflow_dispatch'
-      || (github.event_name == 'push' && needs.push_select.outputs.match == 'true')
-      || (github.event_name == 'pull_request' && needs.select.result == 'success' && (
-        needs.select.outputs.match == 'true'
-        || contains(github.event.pull_request.labels.*.name, 'cross-platform'))))
+      || (github.event_name == 'push' && needs.push_select.outputs.match == 'true'))
     uses: ./.github/workflows/cross-platform-tests.yml
     with:
       linux: false

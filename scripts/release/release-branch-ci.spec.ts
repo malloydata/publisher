@@ -116,19 +116,14 @@ describe("release branch CI", () => {
     );
   });
 
-  it("starts the platform suites on a ready PR's push, beside Linux CI, when the rule matches or a person labelled it", () => {
+  it("never runs the platform suites on a pull request's push, labelled or not", () => {
     const wf = doc("cross-platform-nightly.yml");
     expect(on("cross-platform-nightly.yml").pull_request.types).not.toContain("labeled");
-    const select = wf.jobs.select;
-    expect(String(select.if)).toContain("!github.event.pull_request.draft");
-    // Every ready PR is matched, labelled or not: the label does not gate the run.
-    expect(String(select.if)).not.toContain("labels");
     const cond = String(wf.jobs.cross_platform_test.if).replace(/\s+/g, " ");
-    expect(cond).toContain(
-      "github.event_name == 'pull_request' && needs.select.result == 'success' && ( needs.select.outputs.match == 'true' || contains(github.event.pull_request.labels.*.name, 'cross-platform'))",
-    );
+    expect(cond).not.toContain("pull_request");
+    expect(cond).not.toContain("labels");
     // The label is display only: a person's removal opts nothing out.
-    expect(JSON.stringify(select.steps)).not.toContain("unlabeled");
+    expect(JSON.stringify(wf.jobs.select.steps)).not.toContain("unlabeled");
   });
 
   it("dispatches the nightly platform suites on each open release branch", () => {

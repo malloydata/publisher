@@ -351,11 +351,13 @@ describe("cross-platform-nightly.yml (the select job)", () => {
   const steps = wf.jobs.select.steps as Array<{ run?: string; name?: string }>;
   const script = steps.map((s) => s.run ?? "").join("\n");
 
-  it("matches every ready pull request into main, labelled or not", () => {
+  it("labels only ready pull requests into main that do not carry the label", () => {
     const cond = wf.jobs.select.if.replace(/\s+/g, " ");
     expect(cond).toContain("github.base_ref == 'main'");
     expect(cond).toContain("!github.event.pull_request.draft");
-    expect(cond).not.toContain("labels");
+    expect(cond).toContain(
+      "!contains(github.event.pull_request.labels.*.name, 'cross-platform')",
+    );
     expect(wf.on.pull_request.types).toEqual([
       "opened",
       "synchronize",
@@ -364,27 +366,16 @@ describe("cross-platform-nightly.yml (the select job)", () => {
     ]);
   });
 
-  it("runs the matcher, starts the suite beside Linux CI on a match, and labels for display", () => {
+  it("runs the matcher and labels; the suite waits for the reviewed head", () => {
     expect(script).toContain(
       "node scripts/ci/cross-platform-match.mjs --pr-files",
     );
-    expect(wf.jobs.select.outputs).toEqual({
-      match: "${{ steps.match.outputs.match }}",
-    });
-    expect(wf.jobs.cross_platform_test.needs).toEqual(["push_select", "select"]);
-    expect(wf.jobs.cross_platform_test.if).toContain(
-      "needs.select.outputs.match == 'true'",
-    );
+    expect(wf.jobs.select.outputs).toBeUndefined();
+    expect(wf.jobs.cross_platform_test.needs).toBe("push_select");
     expect(wf.jobs.cross_platform_test.with).toEqual({
       linux: false,
       macos_windows: true,
     });
-    const label = steps.find((s) => s.name === "Label the pull request") as {
-      if: string;
-    };
-    expect(label.if.replace(/\s+/g, " ")).toContain(
-      "!contains(github.event.pull_request.labels.*.name, 'cross-platform')",
-    );
   });
 
   it("never removes a label, and reads no person's removal: the label decides nothing", () => {

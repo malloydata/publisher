@@ -36,11 +36,12 @@
 //        scripts/ci/cross-platform-match.mjs on it; a diff it cannot read is
 //        refused) or a person added the PLATFORM_LABEL, PLATFORM_CHECK passed AT
 //        THE PINNED HEAD. The label is display only: one the workflow failed to
-//        write, or a person removed, skips nothing. cross-platform-nightly.yml
-//        starts the macOS and Windows suite beside Linux CI on each push of a
-//        matched PR; with no run at the pinned head, this dispatches
-//        PLATFORM_WORKFLOW on the PR's branch once and waits, timed out
-//        `--wait-timeout` after the dispatch if no run starts. A pass at an
+//        write, or a person removed, skips nothing. The suite runs once per
+//        flagged PR, on its reviewed head: this is run once the head is
+//        reviewed, and with no run at the pinned head it dispatches
+//        PLATFORM_WORKFLOW on the PR's branch at the pin, beside the head's
+//        Linux CI, and waits, timed out `--wait-timeout` after the dispatch if
+//        no run starts. A push voids the review and so the run; a pass at an
 //        older head counts for nothing;
 //      - into `release/<minor>`: no human approval. The independent reviewer's
 //        marker, review-tier.mjs --run's result block,
@@ -685,17 +686,13 @@ export function decide({
   // The matcher decides, on the diff itself, not the label: a label the
   // workflow failed to write, or a person removed, skips nothing. A label a
   // person added asks for the run too. A matcher that cannot run refuses.
-  let flagged;
+  let why;
   try {
-    flagged = platformMatch({ gh, pr });
+    why = platformReason({ gh, pr, platformMatch });
   } catch (e) {
     if (e instanceof TransientError) throw e;
     return { action: "skip", why: `could not run the cross-platform matcher on the PR's diff (${e.message}); refused` };
   }
-  const { labels } = view(gh, pr, "labels");
-  const why = flagged.match
-    ? `the diff is platform-sensitive (${flagged.reasons.map((r) => `${r.rule} in ${r.file}`).slice(0, 2).join("; ")})`
-    : hasLabel(labels, PLATFORM_LABEL) ? `labelled ${PLATFORM_LABEL}` : null;
   if (why) {
     const p = platformDecision({ gh, pinned, now, why });
     if (p) return p;
@@ -705,6 +702,38 @@ export function decide({
     };
   }
   return { action: "merge", method: "squash", why: "required checks pass" + approved };
+}
+
+/**
+ * Why a PR into main needs the macOS and Windows run, or null: its diff
+ * matches the rule, or a person labelled it. Throws when the matcher cannot run.
+ */
+function platformReason({ gh, pr, platformMatch }) {
+  const flagged = platformMatch({ gh, pr });
+  if (flagged.match) {
+    return `the diff is platform-sensitive (${flagged.reasons.map((r) => `${r.rule} in ${r.file}`).slice(0, 2).join("; ")})`;
+  }
+  const { labels } = view(gh, pr, "labels");
+  return hasLabel(labels, PLATFORM_LABEL) ? `labelled ${PLATFORM_LABEL}` : null;
+}
+
+/**
+ * The platform run to dispatch at the pin, or null: a flagged PR into main
+ * still open at the pinned head with no run there. merge-when-green.mjs is run
+ * once the head is reviewed, so the suite starts then, beside the head's Linux
+ * CI, rather than after it. Anything unreadable here is left to decide(),
+ * which refuses on it.
+ */
+function platformAtPin({ gh, pr, pinned, base, platformMatch }) {
+  try {
+    const now = view(gh, pr, "state,headRefOid,baseRefName,headRefName,isCrossRepository");
+    if (now.state !== "OPEN" || now.headRefOid !== pinned || now.baseRefName !== base) return null;
+    if (isReleaseBranch(now.baseRefName) || isLanding(now)) return null;
+    const why = platformReason({ gh, pr, platformMatch });
+    return why ? (platformDecision({ gh, pinned, now, why })?.dispatch ?? null) : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -1163,6 +1192,16 @@ export async function mergeWhenGreen({
   const result = { merged: [], held: [], timedOut: [] };
   // When each PR's platform run was dispatched, in milliseconds.
   const dispatched = new Map();
+  // A flagged PR's platform run starts at the pin, beside its Linux CI.
+  for (const pr of dryRun ? [] : prs) {
+    const d = platformAtPin({ gh, pr, pinned: pinned.get(pr), base, platformMatch });
+    if (!d) continue;
+    const w = gh(["workflow", "run", d.workflow, "--ref", d.ref]);
+    if (w.status === 0) {
+      dispatched.set(pr, now());
+      log(`${pr}: dispatched ${d.workflow} on ${d.ref} at the pin`);
+    }
+  }
   let pending = [...prs];
   let outages = 0;
   for (let round = 0; pending.length; round++) {

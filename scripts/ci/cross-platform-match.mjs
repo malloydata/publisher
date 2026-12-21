@@ -4,8 +4,8 @@
 
 // Whether a change touches platform-sensitive code, so it should run the suite
 // on macOS and Windows: a pull request into main (cross-platform-nightly.yml
-// starts the suite and labels it `cross-platform`; merge-when-green.mjs runs
-// this rule again and needs the suite passed on the head that merges), and the
+// labels it `cross-platform`; merge-when-green.mjs runs this rule again and
+// runs the suite once, on the reviewed head that merges), and the
 // merges a release-branch push run covers. One
 // rule for both lanes, as data, in cross-platform-rules.json:
 // a changed file that matches a path glob, or a changed line (added or

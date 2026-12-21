@@ -1548,20 +1548,27 @@ describe("a PR into main labelled cross-platform", () => {
     expect(r.result.merged).toEqual([7]);
   });
 
-  it("times the platform run from its dispatch, not from the start of the run", async () => {
-    // Linux CI takes 50 s of a 60 s timeout; the platform run then needs 50 s more.
+  it("dispatches at the pin, beside the head's Linux CI, not after it", async () => {
     let rounds = 0;
     const r = await run({ ...labelled, checks: [{ name: "ci", bucket: "pending" }] }, {
-      waitTimeout: 60,
       afterSleep: (fx) => {
         rounds++;
-        if (rounds === 50) fx.checks = pass;
-        if (rounds === 100) fx.platform = { [HEAD]: [passed] };
+        if (rounds === 2) fx.platform = { [HEAD]: [["5", "in_progress", ""]] };
+        if (rounds === 4) fx.checks = pass;
+        if (rounds === 6) fx.platform = { [HEAD]: [passed] };
       },
     });
-    expect(r.dispatches).toHaveLength(1);
-    expect(r.result.timedOut).toEqual([]);
+    expect(r.dispatches).toEqual([["workflow", "run", "cross-platform-nightly.yml", "--ref", "fix/x"]]);
+    expect(r.lines).toContain("7: dispatched cross-platform-nightly.yml on fix/x at the pin");
+    expect(r.lines.indexOf("at the pin")).toBeLessThan(r.lines.indexOf("required checks pending"));
     expect(r.result.merged).toEqual([7]);
+  });
+
+  it("dispatches nothing at the pin when a run is already at the head, or the diff is unflagged", async () => {
+    const running = await run({ ...labelled, platform: { [HEAD]: [passed] } });
+    expect(running.dispatches).toEqual([]);
+    const plain = await run({ checks: pass, files: ["README.md"] });
+    expect(plain.dispatches).toEqual([]);
   });
 
   it("does not time out a platform run in progress", async () => {
