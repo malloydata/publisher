@@ -273,11 +273,15 @@
       ],
       "inputs": {},
       "doneCheck": "window passed with no objection; hold lifted; 0.28.3 on npm and Docker; hold set again if another patch is queued",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "commit": "6665a58fb1065ca21fa60244bf5a34a3dea53658"
+      },
+      "evidence": [
+        "Kyle released early at 23:35Z ('release now'); only comment after announce was his. Run 50695530295 success with skip_gates (macOS waived). npm latest=0.28.3; Docker 0.28.3 present; GitHub Release v0.28.3 at 23:58Z. hold-release set again on #2227 for 0.28.4."
+      ]
     },
     {
       "id": "confirm",
