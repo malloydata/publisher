@@ -532,8 +532,10 @@ DuckDB `ATTACH`, wall-clock limits; each rule names the release-gate failures it
   final reviewed head: `merge-when-green.mjs` pins the head and, for a labelled PR, finds
   `Cross Platform Tests / Platform: (macOS, Windows)` on that commit. With none, it dispatches
   `cross-platform-nightly.yml` on the PR's branch and waits; it merges only on a pass at the pinned
-  head, refuses on a failure, and a pass at an older head counts for nothing. A fork's branch cannot
-  be dispatched: push its head to a branch here first.
+  head, refuses on a failure (a cancelled run included), and a pass at an older head counts for
+  nothing. The label, the check's name and its verdict on one commit are `markers.mjs`'s
+  (`PLATFORM_LABEL`, `PLATFORM_CHECK`, `platformAtHead`, through the shared `checksVerdict`). A
+  fork's branch cannot be dispatched: push its head to a branch here first.
 - **A release branch.** A push run whose coalesced diff, from the last push run's commit, the rule
   matches also runs the macOS and Windows suites. Every night (once `NIGHTLY_CROSS_PLATFORM` is
   `true`), each open release branch whose tip changed since its last platform run gets the full
