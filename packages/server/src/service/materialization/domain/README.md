@@ -156,6 +156,7 @@ in `mz/` are left out of the column).
 | `column_contract.ts`   | A built table's column contract (`ManifestEntry.contract`): shape, tolerant reader, digest, each column's `compare` and `gateExact`, and key-check naming (`contractKeyName`) | `mz/plan`, `mz/run`, `mz/serve`, `inputs`, `package`, root `materialization_metrics.ts` |
 | `upstream_schemas.ts`  | The native column types of a build's upstream tables and what the content address folds from them, and each stored column's origin                                            | `mz/plan`, `mz/run`, `package`, `package/load`                                          |
 | `key_check.ts`         | What a key check proves and what its failure does, by kind; the three-state key verdict                                                                                       | `mz/plan`, `mz/run`, `mz/serve`, `mz/text`                                              |
+| `key_match.ts`         | The NULL-safe key predicate an incremental merge and the admin table load match rows by: `=` on every key, a key NULL on both sides a match                                   | `mz/run`, `admin`                                                                       |
 | `key_type_probe.ts`    | DuckDB `HUGEINT` against `UHUGEINT` keys, which Malloy records alike: the 128-bit test and the probe's column names                                                           | `mz/plan`, `mz/run`, `mz/serve`, `mz/text`                                              |
 
 #### The plan

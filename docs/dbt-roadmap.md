@@ -602,7 +602,7 @@ environment binding of a handle the package's `#(pipeline) dbt=` provides is a l
 - **One virtual map per compile, merged.** Publisher already builds its own `virtualMap` for each
   compile that reads a stored table: the served copy, the addressing compile and the generated files
   (`serve/served_copy*.ts`, `plan/addressing.ts` and `text/generated_files.ts` under
-  `packages/server/src/service/materialization/`, and `package_load/served_copy_compile.ts`). The dbt handles must be merged into every
+  `packages/server/src/service/materialization/`, and `service/package/load/served_copy_compile.ts`). The dbt handles must be merged into every
   compile path that passes a map, or a compile over a binding fails with "No virtual-map entry".
 - **A load check Publisher owns.** Malloy never checks a virtual source against its real table: the
   compiler takes the shape on trust. Publisher must compare the columns of the relation it reads

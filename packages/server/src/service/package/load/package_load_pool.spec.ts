@@ -56,7 +56,7 @@ import {
 } from "../../../errors";
 import { packageLoadFailureStatus } from "../package";
 import { loadOutcomeOrThrow } from "../package_load_gates";
-import { withPackageLoadDeadline } from "../../core/package_load_deadline";
+import { withPackageLoadDeadline } from "../../sessions/package_load_deadline";
 import { currentSessionScope, waitDeadlineOf } from "../../sessions/scope";
 import { memoryDuckdbConfig } from "../../../test_helpers/memory_duckdb";
 import {

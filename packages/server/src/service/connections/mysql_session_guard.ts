@@ -30,7 +30,7 @@ function isOpen(session: MySQLSession): boolean {
 /**
  * Make a MySQL connection's sessions fail closed: no statement runs on a
  * session until its setup (the driver's own, then `setupSQL`, which clears
- * NO_BACKSLASH_ESCAPES; dialects/mysql.ts) has finished, a session whose
+ * NO_BACKSLASH_ESCAPES; connections/types/mysql.ts) has finished, a session whose
  * setup failed is destroyed rather than kept, and a session that has ended or
  * failed is replaced by a new one, which runs the setup again.
  *

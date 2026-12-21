@@ -31,7 +31,7 @@ import { Package } from "./package";
 import {
    packageLoadSignal,
    withPackageLoadDeadline,
-} from "../core/package_load_deadline";
+} from "../sessions/package_load_deadline";
 import { PackageStatus } from "./package_lifecycle";
 import { PackageSources } from "../package_sources";
 import { PackageLoadPool } from "./load/package_load_pool";

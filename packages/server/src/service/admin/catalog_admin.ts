@@ -97,7 +97,6 @@ import {
    compactionMessage,
    compactStorageTable,
    defineStorageTable,
-   lostCreateRace,
    schemaDroppedMeanwhile,
    flushCommittedLoad,
    loadStorageTable,
@@ -107,6 +106,7 @@ import {
 } from "./storage_table_load";
 import { runSQLBounded } from "../core/bounded_sql";
 import {
+   lostCreateRace,
    parseOwnedTableComment,
    readDuckLakeTableStats,
 } from "../materialization";

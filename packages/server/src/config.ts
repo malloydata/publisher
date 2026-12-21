@@ -14,7 +14,6 @@ import {
 } from "./constants";
 import { logger } from "./logger";
 import { caseVariantOf } from "./path_safety";
-import { defaultOpenAiBaseUrl } from "./retrieval/llm/openai_compatible";
 import {
    describeSource,
    referencedVariable,
@@ -25,18 +24,21 @@ import {
    type SettingKey,
    type SettingValue,
 } from "./settings";
+import {
+   defaultOpenAiBaseUrl,
+   type ProviderName,
+} from "./settings/registry/provider_names";
 import type {
    EmbeddingSettings,
    LlmSettings,
-   ProviderName,
-} from "./retrieval/llm/types";
+} from "./settings/retrieval_config";
 import {
    loadedRetrievalConfig,
    parseRetrievalConfig,
    type RetrievalConfig,
    type RetrievalEmbeddingConfig,
    type RetrievalLlmConfig,
-} from "./retrieval/config";
+} from "./settings/retrieval_config";
 
 // Re-exported: callers import these from here.
 export {

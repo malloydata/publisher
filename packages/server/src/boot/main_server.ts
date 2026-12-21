@@ -36,10 +36,11 @@ import {
    whenListening,
    setCatalogReachableProbe,
    setMemoryStuckProbe,
+   setTelemetryShutdown,
    type StoreCloser,
 } from "../service/server_root/health";
 import { logListening, longTimeouts, querySocketTimeoutMs } from "./listen";
-import { getPrometheusMetricsHandler } from "./instrumentation";
+import { getPrometheusMetricsHandler, shutdownSDK } from "./instrumentation";
 import { logger } from "../logger";
 import {
    assertDuckDBResourceConfig,
@@ -60,7 +61,7 @@ import {
    getRetrievalConfig,
    runShutdownWaits,
 } from "../config";
-import { setRetrievalConfig } from "../retrieval/config";
+import { setRetrievalConfig } from "../settings/retrieval_config";
 import { checkHeapConfiguration } from "./heap_check";
 import {
    meterQuerySlots,
@@ -285,6 +286,8 @@ export function prepareBoot(): void {
  */
 export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    prepareBoot();
+   // Every shutdown path below stops the SDK last (health.ts).
+   setTelemetryShutdown(shutdownSDK);
    const buildHost = settings.get("role") === "build";
 
    const PUBLISHER_PORT = settings.get("port");

@@ -8,12 +8,12 @@ import {
    getLlmSettings,
    parseRetrievalConfig,
 } from "../config";
-import { setRetrievalConfig } from "./config";
+import { setRetrievalConfig } from "./retrieval_config";
 import {
    _clearEmbeddingProviderForTests,
    embeddingConfigured,
    getEmbeddingProvider,
-} from "./llm/embedding_provider";
+} from "../retrieval/llm/embedding_provider";
 import { installSettings, withSettings } from "../test_helpers/settings_env";
 
 describe("retrieval.llm validation", () => {

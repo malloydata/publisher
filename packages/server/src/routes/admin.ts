@@ -23,7 +23,7 @@ import {
    isLoopbackHost,
    normalizeAllowedHost,
 } from "./host_origin_guard";
-import { httpMetricsMiddleware } from "../boot/instrumentation";
+import { httpMetricsMiddleware } from "../http_metrics";
 import { logger, loggerMiddleware } from "../logger";
 import type { WatchModeController } from "../controller/watch-mode.controller";
 import {

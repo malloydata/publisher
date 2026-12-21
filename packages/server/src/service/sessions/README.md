@@ -41,7 +41,7 @@ reached today through allowlisted imports from `service/connections/`,
   `inMetadataLane`, `withCancelSignal`, `withSessionWaitDeadline`,
   `withStatementDeadline`, `currentSessionScope`. Used by every caller that
   sets a lane, signal or deadline: `service/connections/`,
-  `service/core/package_load_deadline.ts`, `service/extracts/`,
+  `service/sessions/package_load_deadline.ts`, `service/extracts/`,
   `service/package/load/`, `service/query/query_timeout.ts`, and
   `service/materialization/run/` and `serve/collation/` for build and catalog
   reads.

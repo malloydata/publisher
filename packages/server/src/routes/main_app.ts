@@ -19,7 +19,7 @@ import {
    drainingGuard,
    registerHealthEndpoints,
 } from "../service/server_root/health";
-import { httpMetricsMiddleware } from "../boot/instrumentation";
+import { httpMetricsMiddleware } from "../http_metrics";
 import {
    legacyPackageNameBodyMiddleware,
    legacyPackageNameMiddleware,

@@ -29,7 +29,10 @@ import {
    NoCredentialError,
 } from "./credential_file";
 import { createChatModel, createEmbeddingModel } from "./registry";
-import type { EmbeddingSettings, LlmSettings } from "./types";
+import type {
+   EmbeddingSettings,
+   LlmSettings,
+} from "../../settings/retrieval_config";
 
 const NO_RETRY = {
    maxAttempts: 1,

@@ -5,7 +5,9 @@
  * The `retrieval` block of publisher.config.json: the server operator's
  * settings for `get_context` (keys live in environment variables or in a
  * credential file, never here). The package author's side is `publisher.json`; see
- * ../service/package_retrieval_settings.ts.
+ * ../service/package/package_retrieval_settings.ts. What `retrieval.llm` and
+ * `retrieval.embedding` resolve to (config.ts) is here too, so config.ts reads
+ * no module of retrieval/.
  */
 
 import path from "path";
@@ -14,7 +16,7 @@ import {
    EMBEDDING_PROVIDER_NAMES,
    PROVIDER_NAMES,
    type ProviderName,
-} from "./llm/types";
+} from "./registry/provider_names";
 
 import {
    DEFAULT_LLM_CONCURRENCY,
@@ -22,7 +24,7 @@ import {
    DEFAULT_LLM_MAX_CALLS_PER_SYNC,
    DEFAULT_LLM_TIMEOUT_MS,
    DIMENSION_VALUE_DEFAULTS,
-} from "../settings/registry/retrieval_defaults";
+} from "./registry/retrieval_defaults";
 
 export {
    DEFAULT_LLM_CONCURRENCY,
@@ -587,4 +589,46 @@ export function loadedRetrievalConfig(): RetrievalConfig | undefined {
 /** The `retrieval.dimensionValues` settings in force, defaults filled in. */
 export function getDimensionValueSettings(): Required<DimensionValuesConfig> {
    return { ...DIMENSION_VALUE_DEFAULTS, ...loaded?.dimensionValues };
+}
+
+/** What `retrieval.llm` resolves to, with the API key from `LLM_API_KEY`. */
+export interface LlmSettings {
+   provider: ProviderName;
+   model: string;
+   baseUrl?: string;
+   projectId?: string;
+   location?: string;
+   apiKey?: string;
+   timeoutMs: number;
+   concurrency: number;
+   maxCallsPerSync: number;
+   maxCallsPerRequest: number;
+   /**
+    * A credential file whose key, base URL and headers are read at each call
+    * and win over `apiKey` and `baseUrl` (retrieval/llm/credential_file.ts).
+    */
+   credentialFile?: string;
+   /** Extra request headers; they never replace one the client sets. */
+   headers?: Record<string, string>;
+}
+
+/** What `retrieval.embedding` resolves to, with the key from `EMBEDDING_API_KEY`. */
+export interface EmbeddingSettings {
+   provider: ProviderName;
+   model: string;
+   dimensions?: number;
+   baseUrl?: string;
+   projectId?: string;
+   location?: string;
+   apiKey?: string;
+   minSimilarity: number;
+   queryPrefix: string;
+   documentPrefix: string;
+   /**
+    * A credential file whose key, base URL and headers are read at each call
+    * and win over `apiKey` and `baseUrl` (retrieval/llm/credential_file.ts).
+    */
+   credentialFile?: string;
+   /** Extra request headers; they never replace one the client sets. */
+   headers?: Record<string, string>;
 }

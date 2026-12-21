@@ -17,7 +17,7 @@ import {
    enterLoadPhase,
    packageLoadSignal,
    throwIfLoadAborted,
-} from "../core/package_load_deadline";
+} from "../sessions/package_load_deadline";
 import {
    codesOfLines,
    joinLoadMessages,

@@ -33,7 +33,7 @@ import {
    WAIT_DEADLINE_GRACE_MS,
    withSessionScope,
    withSessionScopeSync,
-} from "../sessions/scope";
+} from "./scope";
 import type { Lock } from "../locks";
 
 /** One load's deadline, shared by every entry nested in it. */

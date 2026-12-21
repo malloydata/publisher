@@ -16,7 +16,7 @@ import { logger } from "../../logger";
 import { settings } from "../../settings";
 import { installSettings, withSettings } from "../../test_helpers/settings_env";
 import { isTransientDatabaseError } from "../../transient_database_errors";
-import { codesOfLines } from "./annotations/annotation_reader";
+import { codesOfLines } from "../core/annotations/annotation_reader";
 import {
    setTransientRetryPolicyForTesting,
    TransientRetries,
@@ -35,12 +35,8 @@ import {
    withPackageLoadDeadline,
 } from "./package_load_deadline";
 import { loadOutcomeOrThrow } from "../package/package_load_gates";
-import {
-   currentSessionScope,
-   inMetadataLane,
-   waitDeadlineOf,
-} from "../sessions/scope";
-import { SessionBroker } from "../sessions/broker";
+import { currentSessionScope, inMetadataLane, waitDeadlineOf } from "./scope";
+import { SessionBroker } from "./broker";
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
